@@ -571,11 +571,20 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
 
   // ── Deshacer ─────────────────────────────────────────────────────────────
 
-  async function reconcile(store: SpecStore, entry_id: number): Promise<void> {
-    const bank = await db().bank_accounts.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Banco', account_number: String(++sequence), bank_name: 'Banco' } });
-    const movement = await db().bank_transactions.create({ data: { bank_account_id: bank.id, transaction_date: new Date('2026-10-15'), description: 'x', amount: 1, type: 'credit' } });
-    const reconciliation = await db().bank_reconciliations.create({ data: { bank_account_id: bank.id, period_start: new Date('2026-10-01'), period_end: new Date('2026-10-31'), opening_balance: 0, statement_balance: 0 } });
-    await db().bank_reconciliation_matches.create({ data: { reconciliation_id: reconciliation.id, bank_transaction_id: movement.id, accounting_entry_id: entry_id, match_type: 'manual' } });
+  async function reconcile(store: SpecStore, entry_id: number, way: 'directa' | 'agrupada' | 'ajuste' = 'directa', client: any = db(), closed = false): Promise<void> {
+    const bank = await client.bank_accounts.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Banco', account_number: String(++sequence), bank_name: 'Banco' } });
+    const movement = await client.bank_transactions.create({ data: { bank_account_id: bank.id, transaction_date: new Date('2026-10-15'), description: 'x', amount: 1, type: 'credit' } });
+    const reconciliation = await client.bank_reconciliations.create({ data: { bank_account_id: bank.id, period_start: new Date('2026-10-01'), period_end: new Date('2026-10-31'), opening_balance: 0, statement_balance: 0, ...(closed ? { status: 'completed', completed_at: new Date(), closing_basis: 'ledger' } : {}) } });
+    if (way === 'ajuste') {
+      await client.bank_reconciliation_adjustments.create({ data: { reconciliation_id: reconciliation.id, concept: 'comision', status: 'approved', amount: 1, accounting_entry_id: entry_id } });
+      return;
+    }
+    await client.bank_reconciliation_matches.create({
+      data: {
+        reconciliation_id: reconciliation.id, bank_transaction_id: movement.id, match_type: 'manual',
+        ...(way === 'directa' ? { accounting_entry_id: entry_id } : { items: { create: [{ accounting_entry_id: entry_id, amount: 1 }] } }),
+      },
+    });
   }
 
   it('deshacer uno solo; después el resto: el conciliado queda bloqueado con su motivo', async () => {
@@ -703,6 +712,37 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     expect((await errorsOf(answered)).length).toBeGreaterThan(0);
     expect(await db().accounting_entries.count({ where: { accounting_entity_id: store.entity } })).toBe(before);
     expect(await Promise.all([...early.entries, ...late.entries].map(chainOf))).toEqual([[], []]);
+  });
+
+  it.each(['directa', 'agrupada', 'ajuste'] as const)('carga inicial en una conciliación (%s): no se ofrece sacarla y dice por qué (u5-25)', async (way) => {
+    const store = await readyStore();
+    const loads = await stock(store, [600, 400]);
+    await reconcile(store, loads.entries[1], way);
+    const [card] = (await preview(store, await createRun(store, [sheet(purchase('FC-1', 1_000))]))).cards;
+    expect(card.options.map((o) => o.value)).toEqual(['keep']);
+    expect(card.message).toContain('conciliación');
+  });
+
+  it('la conciliación de una carga inicial se completa entre el chequeo y la escritura: la tabla completa se devuelve y ningún asiento cambia (u5-25)', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, [600, 400]);
+    const job = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    const adapter = ImportEntryReversalAdapter.prototype as any;
+    const real = adapter.decide;
+    let raced = false;
+    jest.spyOn(adapter, 'decide').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const decision = await real.apply(this, args);
+      if (!raced && decision.kind === 'revertible') {
+        raced = true;
+        await reconcile(store, loads.entries[0], 'directa', args[2], true);
+      }
+      return decision;
+    });
+    await execute(store, job);
+    expect(raced).toBe(true);
+    expect((await errorsOf(job)).map((e) => e.message).join()).toContain('conciliación bancaria');
+    expect([await historical(store), await Promise.all(loads.entries.map(chainOf)), await registerOf(job)]).toEqual([[], [[], []], []]);
   });
 
   it('conciliada después de responder: la tabla completa se devuelve', async () => {

@@ -2,6 +2,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
 import {
   IMPORT_REVERT_DEPENDENCIES,
+  IMPORT_REVERT_SOFT_DEPENDENCIES,
   IMPORT_TARGET_KEYS,
   type ImportRevertNode,
   type ImportRevertPreview,
@@ -188,9 +189,21 @@ export function importRevertReaches(
   return nodes.includes(node) || dependentsOf(nodes).has(node);
 }
 
+/** Whether going from `before` to `after` takes out something «Deshacer también» would add again. */
+export function importRevertDropsIncluded(
+  modules: readonly ImportRevertModule[],
+  before: ReadonlySet<string>,
+  after: ReadonlySet<string>,
+): boolean {
+  return (IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances ?? []).some(
+    (node) => importRevertReaches(modules, before, node) && !importRevertReaches(modules, after, node),
+  );
+}
+
 type SoftDependency = ImportRevertPreview['soft_dependencies'][number];
 
 const PORTFOLIO: ReadonlySet<ImportRevertNode> = new Set(['receivables_opening', 'payables_opening']);
+const STOCK: ReadonlySet<ImportRevertNode> = new Set(['inventory_adjustments', 'org_inventory_adjustments']);
 
 /** One warning of D17 with its «Deshacer también» box: it never stops the undo. */
 export interface ImportRevertSoft {
@@ -242,7 +255,7 @@ export function importRevertSoft(
     const portfolio = nodes.some((node) => PORTFOLIO.has(node));
     out.push({
       direction: 'subledger_only',
-      notice: ticked ? '' : copy.softSubledger(nodes.includes('inventory_adjustments') || !portfolio, portfolio),
+      notice: ticked ? '' : copy.softSubledger(nodes.some((node) => STOCK.has(node)) || !portfolio, portfolio),
       full: outside[0]?.notice ?? '',
       label: copy.softAlso(copy.softBalance(entries)),
       targets: ['opening_balances'],

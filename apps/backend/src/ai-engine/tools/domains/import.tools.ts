@@ -730,6 +730,9 @@ function handoffOfError(error: unknown): ImportVexHandoff | null {
   return details?.reason && details.handoff?.url ? { reason: details.reason, message, url: details.handoff.url } : null;
 }
 
+/** Words of the block of the chat (`IMPORT_VEX_COPY.estimate`, §14.9): the person has a balance, not tokens. */
+const aiUnits = (units: number): string => `${count(units, 'unidad', 'unidades')} de tu saldo de IA`;
+
 const MOVEMENT_LABELS: Partial<Record<MovementKind, string>> = {
   create: 'crear',
   update: 'actualizar',
@@ -770,11 +773,12 @@ async function previewConfirm(deps: ImportToolDeps, args: Record<string, unknown
     field: 'ai_used',
     label: 'IA usada',
     from: null,
-    to: view.counters.ai_tokens > 0 ? count(view.counters.ai_tokens, 'token', 'tokens') : 'Ninguna',
+    to: view.counters.ai_tokens > 0 ? aiUnits(view.counters.ai_tokens) : 'Ninguna',
   });
   if (estimate) {
-    const percent = estimate.plan_month_percent === null ? '' : ` (${estimate.plan_month_percent.toLocaleString('es-CO')} % de tu mes)`;
-    changes.push({ field: 'ai_estimate', label: 'IA estimada', from: null, to: `${count(estimate.tokens_with_margin, 'token', 'tokens')}${percent}` });
+    const { tokens_with_margin, plan_month_percent } = estimate;
+    const percent = plan_month_percent === null ? '' : ` · ${plan_month_percent.toLocaleString('es-CO')} % de lo que trae tu plan al mes`;
+    changes.push({ field: 'ai_estimate', label: 'IA estimada', from: null, to: `Hasta ${aiUnits(tokens_with_margin)}${percent}` });
   }
   const undo = !saveOnly && IMPORT_ENABLED_SCOPE.undo;
   if (undo) {

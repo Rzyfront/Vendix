@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
+import { entryReconciliationSql } from '../accounting/import-entry-reversal.adapter';
 import {
   importScopedQueryRaw,
   importScopedSql,
@@ -919,7 +920,16 @@ export class PosteriorActivityProbe {
       SELECT 1 FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id"
       WHERE f."run_id" = ${this.run.run_id} AND f."store_id" = ${this.run.store_id}
         AND f."kind" = 'accounting_entry' AND f."ref_id" = ${entry}
-        AND i."revert_status" = 'pending')`;
+        AND ${this.ownItemPending})`;
+  }
+
+  /** Item `i` is still to be decided; in the preview of a retry, what is tried again too. */
+  private get ownItemPending(): Prisma.Sql {
+    const pending = Prisma.sql`i."revert_status" = 'pending'`;
+    return this.keptItemIds === null
+      ? pending
+      : Prisma.sql`(${pending} OR (i."revert_status" = ANY(${ALIVE_OWN_ITEM_STATUSES}::text[])
+          AND i."id" <> ALL(${[...this.keptItemIds]}::bigint[])))`;
   }
 
   private get storeScope(): ImportTenantScope {
@@ -1815,7 +1825,8 @@ export class PosteriorActivityProbe {
 
   /**
    * `posted` items (`entity_id` = the entry): voided with its reversal →
-   * `already_reverted`; a bank reconciliation match → `entry_reconciled`; a
+   * `already_reverted`; in a bank reconciliation, in any state and in any way
+   * (`entryReconciliationSql`) → `entry_reconciled`; a
    * declaration `submitted/accepted/paid` covering `entry_date` →
    * `declaration_presented` (also in an open period; an entry without
  * `accounting_entity_id` matches any declaration of the organization, fail
@@ -1835,7 +1846,7 @@ export class PosteriorActivityProbe {
       entry_year: number;
       period_status: string;
       reversal_id: number | null;
-      match_id: number | null;
+      reconciliation_id: number | null;
       declaration_id: number | null;
       open_period_id: number | null;
     }>(
@@ -1847,8 +1858,7 @@ export class PosteriorActivityProbe {
           (SELECT r."id" FROM "accounting_entries" r
             WHERE r."reversal_of_entry_id" = e."id" AND r."organization_id" = e."organization_id"
             ORDER BY r."id" LIMIT 1) AS reversal_id,
-          (SELECT m."id" FROM "bank_reconciliation_matches" m
-            WHERE m."accounting_entry_id" = e."id" ORDER BY m."id" LIMIT 1) AS match_id,
+          ${entryReconciliationSql(Prisma.sql`e."id"`)} AS reconciliation_id,
           (SELECT d."id" FROM "tax_declaration_drafts" d
             WHERE d."organization_id" = e."organization_id"
               AND (d."accounting_entity_id" = e."accounting_entity_id"
@@ -1892,10 +1902,10 @@ export class PosteriorActivityProbe {
               }
             : undefined,
         );
-      } else if (entry.match_id !== null) {
+      } else if (entry.reconciliation_id !== null) {
         block('entry_reconciled', {
-          ref_table: 'bank_reconciliation_matches',
-          ref_id: toId(entry.match_id),
+          ref_table: 'bank_reconciliations',
+          ref_id: toId(entry.reconciliation_id),
         });
       } else if (entry.declaration_id !== null) {
         block('declaration_presented', {

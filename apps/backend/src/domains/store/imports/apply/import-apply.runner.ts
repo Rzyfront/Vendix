@@ -98,6 +98,8 @@ import {
   importItemActionOf,
   isApplyCapableHandler,
   IMPORT_COUNT_EXCLUDED,
+  importFoldedRecord,
+  importResultRecord,
   isImportApprovalRequiredError,
   rowsWithoutStockOwner,
   type ImportDerivedRow,
@@ -592,7 +594,7 @@ export class ImportApplyRunner {
         : computed;
 
     if (run.status === 'queued') {
-      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id))) {
+      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id, jobId))) {
         return this.stopQueued(run, jobId, keys, 'cancel');
       }
       const got = await this.locks.acquireAll(run.public_id, keys);
@@ -667,7 +669,7 @@ export class ImportApplyRunner {
       // «Descartar» that arrived before the first page of this job (u2-07,
       // §13.3): nothing written yet → `cancelled` (or `partial` for a
       // continuation); otherwise the check runs between pages.
-      const early = (await this.signals.cancelRequested(run.public_id)) ? ({ kind: 'cancel' } as const) : null;
+      const early = (await this.signals.cancelRequested(run.public_id, jobId)) ? ({ kind: 'cancel' } as const) : null;
       let stop: LoopStop | null;
       try {
         stop = early ?? (await this.loadTables(plans, state));
@@ -690,7 +692,7 @@ export class ImportApplyRunner {
   private async saveOnly(run: ImportApplyRunRow, jobId: string): Promise<ImportApplyOutcome> {
     const db = this.tx.base();
     if (run.status === 'queued') {
-      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id))) {
+      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id, jobId))) {
         return this.stopQueued(run, jobId, [], 'cancel');
       }
       if (!(await this.repo.claimApplying(db, run.store_id, run.id, jobId, new Date(this.clock.now())))) return 'skipped';
@@ -1857,7 +1859,10 @@ export class ImportApplyRunner {
         if (row.action !== 'skip' && !outcomes.has(row.id)) {
           // The rows of a stock table are the adjustments themselves; in Productos they are the product.
           const left_out = !!handler.requestApprovals && importAdjustmentsExcluded(decisions);
-          outcomes.set(row.id, left_out ? leftOut(row.id) : { row_id: row.id, outcome: !isChosen(row) && keeps ? 'existing' : 'unchanged' });
+          const folded = importFoldedRecord(result, plan.target);
+          if (left_out) outcomes.set(row.id, leftOut(row.id));
+          else if (folded) outcomes.set(row.id, { row_id: row.id, outcome: 'unchanged', ...folded });
+          else outcomes.set(row.id, { row_id: row.id, outcome: !isChosen(row) && keeps ? 'existing' : 'unchanged' });
         }
         continue;
       }
@@ -1869,8 +1874,7 @@ export class ImportApplyRunner {
       outcomes.set(row.id, {
         row_id: row.id,
         outcome: result.status === 'created' ? 'created' : 'updated',
-        entity: result.entity ?? plan.target,
-        entity_id: typeof result.entity_id === 'number' ? result.entity_id : (result.items?.[0]?.entity_id ?? null),
+        ...importResultRecord(result, plan.target),
       });
       const movement = result.movement ?? plan.table.movement ?? rowMovement(row.action);
       const origin = {
@@ -2475,7 +2479,7 @@ export class ImportApplyRunner {
 
   /** Between pages: «Descartar», then the 55-minute plan and SIGTERM. */
   private async yieldPoint(state: LoadState): Promise<LoopStop | null> {
-    if (await this.signals.cancelRequested(state.run.public_id)) return { kind: 'cancel' };
+    if (await this.signals.cancelRequested(state.run.public_id, state.jobId)) return { kind: 'cancel' };
     if (this.signals.shutdownRequested()) return { kind: 'chain' };
     if (this.clock.now() - state.started >= IMPORT_LIMITS.applyChainAfterMs) return { kind: 'chain' };
     return null;

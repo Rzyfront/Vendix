@@ -12,7 +12,7 @@ import {
 } from '../../../../../../shared/constants/imports-contract';
 import { ImportProgressBarComponent } from '../../../settings/imports/components/import-progress-bar/import-progress-bar.component';
 import { ImportStatusBadgeComponent } from '../../../settings/imports/components/import-status-badge/import-status-badge.component';
-import { IMPORT_TARGET_LABELS } from '../../../settings/imports/constants/copy/common';
+import { IMPORT_FAILURE_COPY, IMPORT_TARGET_LABELS } from '../../../settings/imports/constants/copy/common';
 import { IMPORT_HANDOFF_REASON_ICONS, IMPORT_VEX_COPY } from '../../../settings/imports/constants/copy/vex';
 import { IMPORTS_BASE_ROUTE } from '../../../settings/imports/constants/import-return';
 import { IMPORT_TARGET_ICONS } from '../../../settings/imports/constants/import-target-icons';
@@ -26,6 +26,9 @@ const HANDOFF_URL = /^\/admin\/settings\/imports\/[\w%.-]+\?(?:context=[a-z_]+&)
 
 /** What it says of a reading that was waiting; past that state it no longer holds. */
 const AI_REASONS: readonly string[] = ['ai_consent', 'ai_unavailable'];
+
+/** «Este análisis falló» would be false: what stopped was the load, or the check of the file. */
+const OWN_FAILURE_TEXT: readonly string[] = ['apply_nothing_applied', 'upload_unverified'];
 
 type Ended = 'failed' | 'cancelled' | 'expired';
 const isEnded = (status: string): status is Ended => status === 'failed' || status === 'cancelled' || status === 'expired';
@@ -173,8 +176,11 @@ export class VexBlockImportHandoffComponent {
   });
 
   readonly endedText = computed(() => {
-    const status = this.view()?.status;
-    return status && isEnded(status) ? this.copy.ended[status] : '';
+    const view = this.view();
+    if (view?.status === 'failed' && view.failure_code && OWN_FAILURE_TEXT.includes(view.failure_code)) {
+      return IMPORT_FAILURE_COPY[view.failure_code].text;
+    }
+    return view && isEnded(view.status) ? this.copy.ended[view.status] : '';
   });
 
   /** Why it goes on there. What the import says now wins over what was true when the block was written. */

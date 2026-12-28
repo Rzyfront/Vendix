@@ -1082,7 +1082,8 @@ describe('u4-03 · factura leída con IA en Revisar', () => {
       const { run, tables } = await read(w, [{ ...wrong[0], target: null }]);
       const before = await seen(w, run);
       expect(before.tables[0].document_check!.total).toMatchObject({ balanced: false });
-      expect(before.decisions).toEqual([]);
+      // Nobody knows where it goes: only that is asked (u4-09).
+      expect(before.decisions).toEqual([expect.objectContaining({ kind: 'target', status: 'open', table_id: String(tables[0]) })]);
       await w.staging.moveTable(run.public_id, tables[0], { revision: await revision(w, run), target_key: 'products' });
       expect(await seen(w, run)).toMatchObject({ status: 'needs_input', can_confirm: false });
     }));

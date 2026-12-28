@@ -484,7 +484,7 @@ describe('ImportRunsService', () => {
       const job = { getState: jest.fn(async () => 'active'), remove: jest.fn() };
       queue.getJob.mockResolvedValue(job);
       await as({}, () => service.cancel(PUBLIC_ID));
-      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBe('1');
+      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBe('analysis');
       expect(await redis.ttl(importCancelKey(PUBLIC_ID))).toBe(24 * 3600);
       expect(state.runs[0].cancel_requested_at).toBeInstanceOf(Date);
     });

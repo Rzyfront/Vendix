@@ -48,6 +48,12 @@ import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsController } from '../imports.controller';
 import { ImportsModule } from '../imports.module';
+import { ImportApplySignals } from '../apply/import-apply.ports';
+import { ImportApplyProcessor } from '../apply/import-apply.processor';
+import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
+import { BullImportArchiveQueue, ImportArchiveQueue } from '../apply/import-archive-job';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
+import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -55,6 +61,7 @@ import { ImportStagingDecisionsService } from '../staging/import-staging-decisio
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { TableNormalizerSession } from '../normalize/table-normalizer';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
@@ -474,6 +481,20 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await runOf(run)).toMatchObject(
       blocking ? { status: 'needs_input', needs_input_reason: 'decisions' } : { status: 'ready', needs_input_reason: null },
     );
+  });
+
+  it('un .xlsx se lee sin copiarlo: el hilo recibe los mismos bytes que guarda el análisis (u5-18)', async () => {
+    const extract = jest.spyOn(XlsxWorkerExtractor.prototype, 'extract');
+    const file = xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] });
+    const run = await analyzed(a, { 'productos.xlsx': file });
+    expect(await rowsOf(run)).toHaveLength(3);
+    // Once for the columns and once for the rows.
+    const given = extract.mock.calls.map(([input]) => input.buffer!);
+    expect(given.length).toBeGreaterThanOrEqual(2);
+    for (const bytes of given) {
+      expect(bytes.buffer).toBeInstanceOf(SharedArrayBuffer);
+      expect(bytes.equals(file)).toBe(true);
+    }
   });
 
   it('una tabla que nadie reconoce llega con todas sus filas y se mapea a mano', async () => {
@@ -1764,5 +1785,15 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await runOf(run)).error_detail.sources).toEqual([
       { source_id: lost.id, code: 'file_unreadable', message: 'El archivo no terminó de subir. Intenta de nuevo.' },
     ]);
+  });
+
+  it('el módulo real entrega el archivo histórico a quien lo pide, lo escribe y lo reintenta (u6-02)', () => {
+    const queue = app.get(ImportArchiveQueue, { strict: false });
+    expect(queue).toBeInstanceOf(BullImportArchiveQueue);
+    expect((app.get(ImportRunOutcomesService, { strict: false }) as any).archives).toBe(queue);
+    expect((app.get(ImportApplyReconciler, { strict: false }) as any).archives).toBe(queue);
+    const worker = app.get(ImportApplyProcessor, { strict: false }) as any;
+    expect(worker.archives).toBeInstanceOf(ImportArchiveWriterService);
+    expect(worker.signals).toBeInstanceOf(ImportApplySignals);
   });
 });

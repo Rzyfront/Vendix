@@ -11,7 +11,6 @@ import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
   IMPORT_APPLY_QUEUE,
   checkImportRunTransition,
-  importCancelKey,
   importRunRequestId,
   isNeedsInputReason,
   type ImportRunCloseReason,
@@ -19,6 +18,7 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { askImportCancel, clearImportCancel } from '../common/import-cancel-signal';
 import {
   importScopedExecuteRaw,
   importScopedQueryRaw,
@@ -40,7 +40,6 @@ import { ImportRunTransitionHooks } from './import-run-hooks';
 import {
   IMPORT_AUDIT_ACTIONS,
   IMPORT_AUDIT_RESOURCE,
-  IMPORT_CANCEL_KEY_TTL_SECONDS,
   ImportRunsService,
 } from './import-runs.service';
 
@@ -113,6 +112,7 @@ interface LoadRun {
   needs_input_reason: NeedsInputReason | null;
   origin: string;
   apply_job_id: string | null;
+  cancel_requested_at: Date | null;
   completed_at: Date | null;
   undo_until: Date | null;
   confirmed_revision: number | null;
@@ -236,15 +236,13 @@ export class ImportRunControlService {
 
   /** `applying`: cooperative stop between pages (§13.3). */
   private async requestStop(run: LoadRun, userId: number, retried = false): Promise<ImportRunCancelOutcome> {
-    const key = importCancelKey(run.public_id);
-    await this.redis.set(key, '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
-    // The load may have left `applying` between the read and the SET (the
-    // job already cleared the key on its way out): a stale key would cancel
-    // the next «Continuar» on its first page. Re-read and act on the status
-    // the run really has.
+    await askImportCancel(this.redis, run.public_id, run.apply_job_id);
+    // The load may have left `applying` between the read and the SET. The key
+    // is of that launch, so it never stops the next one; re-read and act on
+    // the status the run really has.
     const current = await this.load(run.store_id, run.public_id);
     if (current?.status !== 'applying') {
-      await this.redis.del(key).catch(() => 0);
+      await clearImportCancel(this.redis, run.public_id, run.apply_job_id);
       if (!current || current.status === 'cancelled') return 'noop';
       if (retried) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
       // Back to `ready` (dead before its first page) or still cancellable:
@@ -252,13 +250,33 @@ export class ImportRunControlService {
       if (current.status === 'completed' || current.status === 'partial') {
         throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
       }
+      // Loaded again meanwhile and waiting its turn: nobody asked to stop that one.
+      if (current.status === 'queued' && current.apply_job_id !== run.apply_job_id) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      }
       return this.cancel(run.public_id, true);
     }
+    if (current.apply_job_id !== run.apply_job_id) {
+      // That load ended and another one is already running: nobody asked to
+      // stop this one here. If somebody did, the SET above went over it.
+      if (current.cancel_requested_at) await askImportCancel(this.redis, run.public_id, current.apply_job_id);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+    }
     // When the person asked (audit of §13.3; the first request wins).
-    await this.tx.base().import_runs.updateMany({
-      where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'applying', cancel_requested_at: null }),
+    const asked = await this.tx.base().import_runs.updateMany({
+      where: tenantWhere(
+        { store_id: run.store_id },
+        { id: run.id, status: 'applying', apply_job_id: run.apply_job_id, cancel_requested_at: null },
+      ),
       data: { cancel_requested_at: new Date() },
     });
+    // Again, once the row says it: a late request of an earlier launch that
+    // wrote its own meanwhile finds this one in the row and puts it back.
+    // Not when that load already ended: its signal would only be in the way.
+    const still = asked.count > 0 ? run : await this.load(run.store_id, run.public_id);
+    if (still?.status === 'applying' && still.apply_job_id === run.apply_job_id) {
+      await askImportCancel(this.redis, run.public_id, run.apply_job_id);
+    }
     await this.audit.log({
       userId,
       storeId: run.store_id,
@@ -435,7 +453,8 @@ export class ImportRunControlService {
             ...(reason === 'auto_closed' ? { undo_until: { lte: now } } : {}),
           },
         ),
-        data: { status: 'completed', close_reason: reason },
+        // What the close recognises of a cut page changes the state of its archived rows (u6-02).
+        data: { status: 'completed', close_reason: reason, archive_status: 'pending' },
       });
       return moved.count === 0 ? null : { adoption: await this.adoptInterrupted(tx, run, now) };
     }, IMPORT_LIMITS.tx.accountingTable);
@@ -760,6 +779,7 @@ export class ImportRunControlService {
         needs_input_reason: true,
         origin: true,
         apply_job_id: true,
+        cancel_requested_at: true,
         completed_at: true,
         undo_until: true,
         confirmed_revision: true,

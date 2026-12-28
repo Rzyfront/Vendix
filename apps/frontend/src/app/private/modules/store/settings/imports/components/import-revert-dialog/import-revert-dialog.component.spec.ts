@@ -518,6 +518,52 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
     });
 
+    it('con «Deshacer también» marcada por la cartera, quitar Stock no lo vuelve a sumar (u5-42)', () => {
+      const PORTFOLIO: Partial<ImportRevertPreview> = {
+        soft_dependencies: [{ target: 'receivables_opening', count: 38, direction: 'opening_only', notice: OPENING_TEXT }],
+        notices: [OPENING_TEXT],
+      };
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('receivables_opening');
+      answer({ to_revert: 413, ...PORTFOLIO });
+      expect(el().querySelector('[data-testid="soft"] app-icon')).not.toBeNull();
+      soft()!.click();
+      fixture.detectChanges();
+      expect(answer({ to_revert: 451, ...PORTFOLIO })).toEqual({
+        scope: 'modules',
+        modules: jasmine.arrayWithExactContents(['opening_balances', 'inventory_adjustments']),
+        include_soft: true,
+      });
+      // Accepted: nothing is left to warn about.
+      expect(el().querySelector('[data-testid="soft"] app-icon')).toBeNull();
+
+      pick('inventory_adjustments');
+      expect(answer({ to_revert: 1, ...STOCK_AND_PORTFOLIO })).toEqual({ scope: 'modules', modules: ['opening_balances'] });
+      expect(soft()!.checked).toBeFalse();
+      expect(box('inventory_adjustments').checked || box('inventory_adjustments').disabled).toBeFalse();
+
+      confirmButton().click();
+      const start = http.expectOne(`${RUN}/revert`);
+      expect(start.request.body).toEqual({ scope: 'modules', modules: ['opening_balances'] });
+      start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
+    });
+
+    it('existencias de la organización junto con cartera: el aviso nombra las dos (u5-25)', () => {
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances');
+      answer({
+        to_revert: 450,
+        nodes: ['org_inventory_adjustments', 'receivables_opening'],
+        soft_dependencies: [
+          { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['org_inventory_adjustments', 'receivables_opening'], notice: INVERSE_TEXT },
+        ],
+        notices: [INVERSE_TEXT],
+      });
+      expect(part('soft')).toContain('Tus saldos iniciales incluyen este inventario y esta cartera');
+    });
+
     it('solo Stock inicial: aviso inverso y «Deshacer también Saldos iniciales» sin marcar, que se marca y se quita ahí mismo', () => {
       const inverse: Partial<ImportRevertPreview> = {
         to_revert: 412,
@@ -554,6 +600,45 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       expect(document.activeElement).toBe(input);
       expect(answer(inverse)).toEqual({ scope: 'modules', modules: ['inventory_adjustments'] });
       expect(input.checked || box('opening_balances').checked).toBeFalse();
+    });
+
+    it('quitar Saldos iniciales desde su aviso también olvida «Deshacer también Cartera» (u5-42)', () => {
+      const check = (direction: string): HTMLInputElement => el().querySelector(`[data-soft="${direction}"] input`)!;
+      const click = (direction: string): void => {
+        check(direction).click();
+        fixture.detectChanges();
+      };
+      const stockOnly: Partial<ImportRevertPreview> = {
+        to_revert: 412,
+        nodes: ['inventory_adjustments'],
+        soft_dependencies: [
+          { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice: INVERSE_TEXT },
+        ],
+      };
+      const withBalance: Partial<ImportRevertPreview> = {
+        to_revert: 413,
+        nodes: ['opening_balances', 'inventory_adjustments'],
+        soft_dependencies: [{ target: 'receivables_opening', count: 38, direction: 'opening_only', notice: OPENING_TEXT }],
+      };
+      const both = {
+        scope: 'modules',
+        modules: jasmine.arrayWithExactContents(['inventory_adjustments', 'opening_balances']),
+      };
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances', 'receivables_opening');
+      answer(stockOnly);
+      click('subledger_only');
+      expect(answer(withBalance)).toEqual(both);
+      click('opening_only');
+      expect(answer(withBalance)).toEqual({ ...both, include_soft: true });
+
+      click('subledger_only');
+      expect(answer(stockOnly)).toEqual({ scope: 'modules', modules: ['inventory_adjustments'] });
+      click('subledger_only');
+      expect(answer(withBalance)).toEqual(both);
+      expect(check('opening_only').checked).toBeFalse();
+      expect(box('receivables_opening').checked).toBeFalse();
     });
 
     it('solo Cartera: el aviso inverso habla de la cartera', () => {

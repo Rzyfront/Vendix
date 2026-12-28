@@ -11,6 +11,7 @@ import {
   importAnalyzeJobId,
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
+import { retriedAnalysisSources } from '../analysis/analysis-sources';
 import { stockEntrySnapshot, type ImportStockEntryBlock } from '../accounting/import-stock-entry.check';
 import { ImportSourceArchiveService, type ImportArchiveNotice } from '../archive/import-source-archive.service';
 import { maskClassifierText } from '../classify/masker';
@@ -307,6 +308,9 @@ export class ImportRunLifecycleService {
    * «Analizar» (after adding or correcting files) and «Reintentar análisis»
    * (`staging_capacity`): the run goes back to `analyzing` with a new
    * revision and a new analysis job; a job of an older revision skips.
+   *
+   * After an analysis that did not fit, the new one covers the same files plus
+   * the ones added since, never one the AI already read.
    */
   async analyze(publicId: string, body: { revision: number }): Promise<{ revision: number; status: 'analyzing' }> {
     const run = await this.access.authored(publicId);
@@ -328,6 +332,11 @@ export class ImportRunLifecycleService {
     }
     const revision = run.revision + 1;
     const context = record(run.context);
+    const recounted = (await this.decisions.list(run.id)).filter(
+      (d) => d.table_id === null && (d.kind === 'staging_capacity' || d.kind === 'row_limit') && d.status !== 'obsolete',
+    );
+    const pending = importPendingAnalysis(run);
+    const didNotFit = recounted.some((d) => d.kind === 'staging_capacity');
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: run.status },
       data: {
@@ -339,7 +348,7 @@ export class ImportRunLifecycleService {
         context: {
           ...context,
           [IMPORT_PENDING_ANALYSIS_KEY]: [],
-          [IMPORT_ANALYSIS_SOURCES_KEY]: importPendingAnalysis(run),
+          [IMPORT_ANALYSIS_SOURCES_KEY]: didNotFit ? retriedAnalysisSources(run.context, pending, sources) : pending,
         } as Prisma.InputJsonValue,
       },
     });
@@ -347,9 +356,6 @@ export class ImportRunLifecycleService {
     // The new analysis recounts and reserves again: it reopens them if they
     // still hold. They go BEFORE the job exists, so a fast worker's fresh
     // card is never the one marked obsolete.
-    const recounted = (await this.decisions.list(run.id)).filter(
-      (d) => d.table_id === null && (d.kind === 'staging_capacity' || d.kind === 'row_limit') && d.status !== 'obsolete',
-    );
     await this.decisions.obsolete(run.id, null, 'staging_capacity');
     await this.decisions.obsolete(run.id, null, 'row_limit');
     try {

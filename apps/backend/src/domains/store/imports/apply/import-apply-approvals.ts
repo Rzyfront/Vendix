@@ -182,7 +182,7 @@ export async function askImportApprovals(
       counts = error;
       if (error.status === 'pending') {
         out.waiting = true;
-        out.pending += Math.max(0, error.required - error.approved);
+        out.pending += Math.max(0, error.required - error.approved - (error.rejected ?? 0));
         if (out.held.length < heldCap) out.held.push(...rows);
       }
     }

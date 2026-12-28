@@ -1279,6 +1279,8 @@ interface Assessment {
 interface DocumentOutcome {
   entity_id?: number;
   head?: number;
+  /** Lines the order was written without. */
+  left_out?: ReadonlySet<number>;
   notices?: ImportRowIssue[];
   error?: { code: string; message: string; field?: string };
 }
@@ -2198,7 +2200,11 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       if (outcome.error) results.push({ row_id: rowId, status: 'error', error: outcome.error });
       else if (outcome.entity_id !== undefined && outcome.head === row.id) {
         results.push({ row_id: rowId, status: 'created', entity_id: outcome.entity_id, ...(outcome.notices ? { notices: outcome.notices } : {}) });
-      } else results.push({ row_id: rowId, status: 'skipped' });
+      } else {
+        // Its order was written with another line of the invoice; one the order does not have is of no order.
+        const folded = outcome.entity_id !== undefined && !outcome.left_out?.has(row.id);
+        results.push({ row_id: rowId, status: 'skipped', ...(folded ? { entity_id: outcome.entity_id } : {}) });
+      }
     }
     return results;
   }
@@ -2225,9 +2231,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         entity: this.key,
         table_id: { in: document.tables.map((t) => BigInt(t.id)) },
       },
-      select: { id: true },
+      select: { entity_id: true },
     });
-    if (written) return {};
+    if (written) return written.entity_id === null ? {} : { entity_id: written.entity_id };
     if (document.rows.some((row) => row.status === 'error')) {
       return fail('document_lines_invalid', 'La factura tiene líneas con errores; corrígelas o exclúyelas en Revisar');
     }
@@ -2253,6 +2259,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     return {
       entity_id: created.id,
       head: live[0]?.id,
+      left_out: assessment.left_out,
       ...(created.tax_warning ? { notices: [issue('tax_rate', 'tax_warning', created.tax_warning, 'warning')] } : {}),
     };
   }

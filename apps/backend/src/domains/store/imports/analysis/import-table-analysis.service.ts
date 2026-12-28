@@ -18,6 +18,7 @@ import {
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import type { TabularChunk, TabularExtractWarning } from '../extract/tabular/tabular-extract.types';
 import type { ImportSourceVerification } from '../extract/tabular/tabular-source-verifier';
+import { sharedBytes } from '../extract/tabular/tabular-worker';
 import type {
   NormalizeDeclaredColumn,
   NormalizedColumn,
@@ -262,13 +263,19 @@ export class ImportTableAnalysisService {
 
   // ─── Reading ──────────────────────────────────────────────────────────────
 
+  /** The bytes of a source; those of an xlsx are held once, not here and in its thread. */
+  private async download(source: TabularSource): Promise<Buffer> {
+    const buffer = await downloadSource(this.s3, source.row);
+    return source.verification.detected?.sheetFormat === 'xlsx' ? sharedBytes(buffer) : buffer;
+  }
+
   private async readLayouts(
     run: StagingRunRecord,
     source: TabularSource,
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<{ tables: TableLayout[]; head: string | null }> {
-    const buffer = await downloadSource(this.s3, source.row);
+    const buffer = await this.download(source);
     let read = await this.collectLayouts(run, source, buffer, stages, signal);
     // The declared types of a profile come from the headers of the first
     // chunk; a table that starts later is read once more with its own.
@@ -662,7 +669,7 @@ export class ImportTableAnalysisService {
       entry.before = 0;
       entry.buffer = [];
     };
-    const buffer = await downloadSource(this.s3, source.row);
+    const buffer = await this.download(source);
     for await (const part of this.normalized(run, source, buffer, signal, true)) {
       for (const batch of part.batches) {
         const entry = open.get(batch.table_key);

@@ -209,15 +209,18 @@ export class ImportCascadePersistenceService {
     @Optional() private readonly audit?: AuditService,
   ) {}
 
-  /** Persists every table; returns `table_id` (cascade) → `import_tables.id`. */
-  async persist(run: CascadePersistRun, result: CascadeRunResult): Promise<Map<string, bigint>> {
+  /**
+   * Persists every table; returns `table_id` (cascade) → `import_tables.id`.
+   * `only_these`: the other tables of those sources are not stale.
+   */
+  async persist(run: CascadePersistRun, result: CascadeRunResult, opts: { only_these?: boolean } = {}): Promise<Map<string, bigint>> {
     const ids = new Map<string, bigint>();
     for (const table of result.tables) {
       const id = await this.persistTable(run, table);
       ids.set(table.table_id, id);
       if (table.classifier_payload_sha256) await this.auditPayload(run, id, table);
     }
-    await this.skipStaleTables(run, result, ids);
+    if (!opts.only_these) await this.skipStaleTables(run, result, ids);
     return ids;
   }
 

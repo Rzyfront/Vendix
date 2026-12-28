@@ -1210,6 +1210,8 @@ export class ImportApplyRepository {
         ...(to.status === 'needs_input' && to.needs_input_reason === 'approval' && run.completed_at === null
           ? { expires_at: importDraftExpiry(now) }
           : {}),
+        // The result of its rows is known: their historical archive is due (§18.2, u6-02).
+        ...(LOAD_ENDS.includes(to.status) ? { archive_status: 'pending' } : {}),
       },
     });
     if (moved.count === 0) return null;
@@ -1222,6 +1224,7 @@ export class ImportApplyRepository {
       from: { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
       to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
       sets_completion: check.sets_completion,
+      job_id: from.job_id,
     };
   }
 

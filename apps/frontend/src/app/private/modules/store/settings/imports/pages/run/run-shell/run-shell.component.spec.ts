@@ -289,12 +289,17 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
 
   describe('El enlace de Vex (u5-13)', () => {
     const CONVERSATION = `${environment.apiUrl}/store/ai-chat/conversations/77`;
-    const fromVex = async (view: ImportRunView, query = '?from=vex&conversation=77'): Promise<void> => {
-      await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}${query}`);
+    const fromVex = async (view: ImportRunView, mine = true): Promise<void> => {
+      await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}?from=vex&conversation=77`);
       http.expectOne(`${BASE}/${view.public_id}`).flush({ success: true, data: view });
       await settle();
       harness.detectChanges();
-      for (const request of http.match(CONVERSATION)) if (!request.cancelled) request.flush({ success: true, data: { id: 77 } });
+      const asked = http.match(CONVERSATION).filter((request) => !request.cancelled);
+      expect(asked.length).toBeGreaterThan(0);
+      for (const request of asked) {
+        if (mine) request.flush({ success: true, data: { id: 77 } });
+        else request.flush({ message: 'x' }, { status: 404, statusText: 'Not Found' });
+      }
       await settle();
       harness.detectChanges();
     };
@@ -313,6 +318,13 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
         expect(buttonByText('Volver a Vex', shell())).toBeDefined();
       });
     }
+
+    it('con la conversación de otra persona (404): aviso neutro y sin «Volver a Vex» (u5-45)', async () => {
+      await fromVex(importRunViewFixture({ status: 'completed', origin: 'vex', public_id: 'imp_vex_ajena' }), false);
+      expect(shell().querySelector('app-import-vex-banner')!.textContent).toContain('Viene de una conversación del chat');
+      expect(shell().textContent).not.toContain('Viene de tu conversación con Vex');
+      expect(buttonByText('Volver a Vex', shell())).toBeUndefined();
+    });
 
     it('hecha en pantalla: sin aviso', async () => {
       await open(importRunViewFixture({ status: 'completed', public_id: 'imp_screen' }));

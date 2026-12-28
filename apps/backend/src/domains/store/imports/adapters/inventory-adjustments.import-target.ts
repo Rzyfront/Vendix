@@ -23,6 +23,7 @@ import {
   ImportEntryReversalAdapter,
   withEntryReversalRetry,
 } from '../accounting/import-entry-reversal.adapter';
+import { subledgersStoresOf } from './import-subledgers-answer';
 import {
   importScopedExecuteRaw,
   importScopedQueryRaw,
@@ -258,6 +259,8 @@ export class ImportApprovalRequiredError extends Error {
     /** Of them, already approved and not used. */
     readonly approved: number,
     readonly gate_id: number | null,
+    /** Of them, already rejected: they do not wait, and each row says so. */
+    readonly rejected: number = 0,
   ) {
     super(
       status === 'rejected'
@@ -374,6 +377,8 @@ export interface InitialStockLine {
   unit_cost: number;
   /** `false`: the opening balances already include the inventory (D17). */
   emits: boolean;
+  /** Store of the location (`null`: central warehouse), when the file goes to several. */
+  store_id?: number | null;
 }
 
 /** One count over a product the store has, before loading (§18.4.3). */
@@ -383,6 +388,8 @@ export interface ExistingCountLine {
   change: number;
   /** Cost the writer values them at (0 = none). */
   unit_cost: number;
+  /** As {@link InitialStockLine.store_id}. */
+  store_id?: number | null;
 }
 
 /** A repeated product whose quantity the load sets, in `import_staging_rows r`. */
@@ -409,14 +416,23 @@ export interface StockLocationCard {
   unavailable: string | null;
 }
 
-interface StoredDecision {
+export interface StoredDecision {
   kind: string;
   chosen: unknown;
   table_id: string | null;
+  /** Only read of D17: the stores its card named. */
+  suggested?: unknown;
 }
 
+/** Answer of D17 for the stock of a store: `null` when nobody asked about its balance. */
+export const subledgersAnswer = (decisions: readonly StoredDecision[], store_id: number | null): string | null => {
+  const card = decisions.find((d) => d.kind === INVENTORY_NO_ENTRY_DECISION.kind);
+  if (!card || subledgersStoresOf(card.suggested)?.has(store_id) === false) return null;
+  return chosenValue(card.chosen);
+};
+
 /** Answer of a card of the table, else of the run. */
-const decisionReader = (decisions: readonly StoredDecision[]) =>
+export const decisionReader = (decisions: readonly StoredDecision[]) =>
   (kind: string, tableId: string): string | null => {
     const own = decisions.find((d) => d.kind === kind && d.table_id === tableId);
     const runWide = decisions.find((d) => d.kind === kind && d.table_id === null);
@@ -673,6 +689,35 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     runStoreId: number,
   ): Promise<number> {
     return runStoreId;
+  }
+
+  /** Store of the stock a page writes, whose balance D17 asks about. Here it is the run's. */
+  protected stockStoreId(runStoreId: number): number | null {
+    return runStoreId;
+  }
+
+  /** Whether D17 has to be answered for the stock of that store and is not. */
+  protected async asksSubledgers(tenant: { store_id: number; organization_id: number }, runId: number): Promise<boolean> {
+    return !!(await this.opening()?.subledgersCard(tenant, runId));
+  }
+
+  /** Whether the entries of that store exist at all: without its own books, the stock loads and announces nothing. */
+  protected async postsStock(_storeId: number | null): Promise<boolean> {
+    return true;
+  }
+
+  /** Names for the approval requests, when a product may be of another store than the location. */
+  protected async approvalProductNames(_db: Db, _dtos: readonly CreateAdjustmentDto[]): Promise<ReadonlyMap<number, string> | undefined> {
+    return undefined;
+  }
+
+  /** Whether the initial stock of a location makes its entry, in the preview (D17). */
+  protected async emitsInPreview(
+    _db: Db,
+    scope: ImportValidateScope,
+    _location: LocationRow,
+  ): Promise<boolean> {
+    return scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value;
   }
 
   /** §9.3 «Regla de costo» over the columns of the products of the run. */
@@ -1164,7 +1209,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const fileCost = facts?.owners.get(textKey(parsed.sku) ?? '')?.cost ?? 0;
       if (parsed.unit_cost === null && fileCost > 0) result.data = { ...row.data, unit_cost: money(fileCost) };
       const current = await this.runningStock(running, db, organizationId, at, loc.id);
-      const emits = !initial || scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value;
+      const emits = !initial || (await this.emitsInPreview(db, scope, loc));
       const plan = await this.planRow(db, catalog, { parsed, movement, product: at, location: loc, current, emits });
       if ('dto' in plan) running.set(stockKey(at, loc.id), Number(plan.dto.quantity_after));
       if ('error' in plan) {
@@ -1272,15 +1317,17 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const db = this.prisma.withoutScope() as unknown as Db;
     const { locations } = await this.loadCatalog(db, storeId, [], null);
     const at: Catalog = { products: new Map(), locations };
-    const decided = decisionReader(
-      ((await this.prisma.import_decisions.findMany({
+    const answers: StoredDecision[] = (
+      (await this.prisma.import_decisions.findMany({
         where: { run_id: runId, status: 'resolved' },
-        select: { kind: true, chosen: true, table_id: true },
-      })) as { kind: string; chosen: unknown; table_id: bigint | null }[]).map((d) => ({
+        select: { kind: true, chosen: true, table_id: true, suggested: true },
+      })) as { kind: string; chosen: unknown; suggested: unknown; table_id: bigint | null }[]
+    ).map((d) => ({
         ...d,
         table_id: d.table_id === null ? null : String(d.table_id),
-      })),
-    );
+      }));
+    const decided = decisionReader(answers);
+    const emits = subledgersAnswer(answers, storeId) !== INVENTORY_NO_ENTRY_DECISION.value;
     const out: InitialStockLine[] = [];
     const taken = new Set<string>();
     const received = new Map<string, { units: number; value: number }>();
@@ -1311,7 +1358,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         location_id: location?.id ?? null,
         quantity: row.quantity,
         unit_cost,
-        emits: decided(INVENTORY_NO_ENTRY_DECISION.kind, row.table_id) !== INVENTORY_NO_ENTRY_DECISION.value,
+        emits,
       });
     };
 
@@ -1986,8 +2033,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     if (toRequest.length > 0) {
       try {
+        const product_names = await this.approvalProductNames(db, toRequest);
         await this.adjustments.requestAdjustmentApprovals(toRequest, {
           retry_by_requester: true,
+          ...(product_names ? { product_names } : {}),
         });
       } catch (error) {
         // The 409 of a pending request (inventory-adjustments.service.ts
@@ -2020,7 +2069,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const organization_id = Number(RequestContextService.getOrganizationId());
     for (const table of tables) await markImportRequests(db, { organization_id }, open, table);
     if (counts.pending > 0) {
-      throw new ImportApprovalRequiredError('pending', counts.required, counts.approved, gateId);
+      throw new ImportApprovalRequiredError('pending', counts.required, counts.approved, gateId, counts.rejected);
     }
     return counts;
   }
@@ -2047,7 +2096,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const decisions = await rows<StoredDecision>(
       tx,
       importScopedSql`
-        SELECT d."kind", d."chosen", d."table_id"::text AS table_id
+        SELECT d."kind", d."chosen", d."table_id"::text AS table_id,
+          CASE WHEN d."kind" = ${INVENTORY_NO_ENTRY_DECISION.kind} THEN d."suggested" END AS suggested
         FROM "import_decisions" d
         WHERE d."run_id" = ${toId(run.id)} AND ${tenantSql(store, 'd')}
           AND d."status" = 'resolved'
@@ -2094,9 +2144,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     let savepoints = 0;
     // A balance posted after the review: the person has not said yet whether it includes this stock.
     let asks: boolean | null = null;
-    const unanswered = async (tableId: string): Promise<boolean> => {
-      if (decided(INVENTORY_NO_ENTRY_DECISION.kind, tableId) !== null) return false;
-      asks ??= !!(await this.opening()?.subledgersCard({ store_id: storeId, organization_id: organizationId }, toId(run.id)));
+    const stockStore = this.stockStoreId(storeId);
+    const included = subledgersAnswer(decisions, stockStore);
+    /** Read once for the page: unread, it would be asked again for each row of its transaction. */
+    let posts: boolean | undefined;
+    const unanswered = async (): Promise<boolean> => {
+      if (included !== null) return false;
+      asks ??= await this.asksSubledgers({ store_id: storeId, organization_id: organizationId }, toId(run.id));
       return asks;
     };
 
@@ -2146,10 +2200,6 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         fail(first?.code ?? 'invalid', first?.message ?? 'Fila inválida', first?.field);
         continue;
       }
-      if (movement === 'initial_stock' && (await unanswered(tableId))) {
-        fail(INVENTORY_OPENING_UNANSWERED, OPENING_UNANSWERED_MESSAGE);
-        continue;
-      }
       const place = await this.resolvePlace(tx, catalog, parsed, decided('location', tableId));
       if ('issue' in place) {
         fail(place.issue.code, place.issue.message, place.issue.field);
@@ -2172,9 +2222,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // inventario y cartera?»): it only silences the initial stock of the
       // table; a count or a damage of the same run keeps its 5295 entry.
       const emits =
-        movement !== 'initial_stock' ||
-        decided(INVENTORY_NO_ENTRY_DECISION.kind, tableId) !==
-          INVENTORY_NO_ENTRY_DECISION.value;
+        movement !== 'initial_stock' || included !== INVENTORY_NO_ENTRY_DECISION.value;
       const plan = await this.planRow(tx, catalog, {
         parsed, movement, product: at, location: loc, current: stock?.quantity_on_hand ?? 0, emits,
       });
@@ -2184,6 +2232,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       }
       if ('skip' in plan) {
         results.push({ row_id: rowId, status: 'skipped' });
+        continue;
+      }
+      // Asked of what is written: an initial stock that loads as a count says
+      // nothing about the balance, and «Revisar» does not ask about it.
+      if (plan.movement === 'initial_stock' && (await unanswered())) {
+        fail(INVENTORY_OPENING_UNANSWERED, OPENING_UNANSWERED_MESSAGE);
         continue;
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the
@@ -2217,6 +2271,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           decision,
           mark,
           emit,
+          posts: (posts ??= await this.postsStock(stockStore)),
         });
         await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
         const warnings = [...(plan.warning ? [plan.warning] : []), ...(parsed.has_batch ? [BATCH_WARNING] : [])];
@@ -2295,12 +2350,17 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /** A count over a product that never had stock at the warehouse: the writer asks for its row, at 0. */
-  private async ensureStockLevel(tx: Db, storeId: number, product: ProductRef, locationId: number): Promise<void> {
+  private async ensureStockLevel(
+    tx: Db,
+    { organizationId, storeId }: { organizationId: number; storeId: number },
+    product: ProductRef,
+    locationId: number,
+  ): Promise<void> {
     await importScopedExecuteRaw(
       tx,
       importScopedSql`INSERT INTO "stock_levels" ("product_id", "product_variant_id", "location_id")
         SELECT p."id", ${product.variant_id}::int, l."id" FROM "products" p
-        JOIN "inventory_locations" l ON l."id" = ${locationId} AND l."store_id" = p."store_id"
+        JOIN "inventory_locations" l ON l."id" = ${locationId} AND ${tenantSql({ organization_id: organizationId }, 'l')}
         WHERE p."id" = ${product.product_id} AND ${tenantSql({ store_id: storeId }, 'p')} AND NOT EXISTS (
           SELECT 1 FROM "stock_levels" s WHERE s."product_id" = p."id" AND s."location_id" = l."id"
             AND s."product_variant_id" IS NOT DISTINCT FROM ${product.variant_id}::int)
@@ -2324,6 +2384,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       decision: GateDecision;
       mark: string;
       emit: boolean;
+      /** The books of the store take its stock ({@link postsStock}). */
+      posts: boolean;
     },
   ): Promise<{
     adjustment_id: number;
@@ -2332,12 +2394,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     result: AdjustmentTransactionResult;
   }> {
     const { organizationId, storeId, product, locationId, plan } = input;
-    if (plan.movement === 'stock_count') await this.ensureStockLevel(tx, storeId, product, locationId);
     const org: ImportTenantScope = { organization_id: organizationId };
     const scope = {
       organizationId,
       storeId: await this.productStoreId(tx, organizationId, product.product_id, storeId),
     };
+    if (plan.movement === 'stock_count') await this.ensureStockLevel(tx, scope, product, locationId);
     const layersBefore = await this.layersOf(tx, organizationId, product.product_id, product.variant_id, locationId);
     const costBefore = await this.costColumns(tx, scope, product.product_id, product.variant_id, locationId);
     const watermark = toId(
@@ -2461,7 +2523,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       amount: String(costAmount),
       ref_status: !input.emit
         ? 'skipped_by_decision'
-        : Math.abs(costAmount) > 0
+        : input.posts && Math.abs(costAmount) > 0
           ? 'emit_pending'
           : 'none',
     });

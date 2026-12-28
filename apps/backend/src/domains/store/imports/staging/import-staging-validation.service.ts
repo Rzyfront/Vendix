@@ -45,6 +45,7 @@ import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
+import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
@@ -217,11 +218,16 @@ const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 /** The opening balance target says whether the run has to ask D17 (§6.4). */
 type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
 
+/** The organization stock target says to which stores its initial stock goes (u5-25). */
+type PlacesStock = Pick<OrgInventoryAdjustmentsImportTarget, 'initialStockStores'>;
+
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
 
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
+const isOrgStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
+  table.target_key === ORG_STOCK_TARGET && table.movement === INITIAL_STOCK;
 
 /** What the homonyms of a file need of its rows. */
 const HOMONYM_COLUMNS = { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, existing_choice: true } as const;
@@ -352,6 +358,35 @@ export class ImportStagingValidationService {
   }
 
   /**
+   * {@link revalidateTable} of several tables that changed together (the pages
+   * of one invoice, u4-09): each one, then once what depends on them. One by
+   * one, every page would validate again all the others.
+   */
+  async revalidateTables(
+    run: StagingRunRecord,
+    tableIds: readonly bigint[],
+    checkpoint?: () => Promise<void>,
+    { documents = true, regrouped = [] }: { documents?: boolean; regrouped?: readonly bigint[] } = {},
+  ): Promise<void> {
+    const tables: StagingTableRecord[] = [];
+    for (const id of new Set(tableIds)) tables.push(await this.validateTable(run, id, checkpoint));
+    /** The first table of each `key`: it speaks for the rest. */
+    const oneOf = (key: (table: StagingTableRecord) => string) =>
+      [...new Map([...tables].sort((a, b) => (a.id < b.id ? 1 : -1)).map((table) => [key(table), table])).values()];
+    const pages = new Set<bigint>([...regrouped, ...tables.map((table) => table.id)]);
+    for (const table of oneOf((t) => `${t.source_id}|${t.target_key}`)) {
+      (await this.documentTables(run, table)).forEach((id) => pages.add(id));
+    }
+    // The first ones were validated before their siblings had their columns.
+    await this.revalidateDocuments(run, [...pages], checkpoint);
+    for (const table of oneOf((t) => `${t.target_key}|${t.movement}`)) await this.revalidateStockSheets(run, table, checkpoint);
+    if (!documents) return;
+    for (const table of oneOf((t) => String(t.source_id))) {
+      if (isDocumentTable(table)) await this.validateDocuments(run, table.source_id, checkpoint);
+    }
+  }
+
+  /**
    * Tables whose document depends on `table` (u4-07). With `regroup`, the ones
    * a change of its module or header can put in another document: read before
    * the change and validated after it, because by then `table` may have left.
@@ -443,6 +478,8 @@ export class ImportStagingValidationService {
     if (this.comparesWholeTable(ctx.table)) {
       await this.validateTable(run, tableId);
       if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+      // Another warehouse may be of a store whose balance has to be asked about.
+      if (isOrgStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
       return;
     }
     // What the rows said before the edit also decided the ones with their name.
@@ -452,7 +489,10 @@ export class ImportStagingValidationService {
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
     await this.syncCounts(ctx);
-    if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    // The same table with other cells: no stock sheet reads the customers.
+    if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) {
+      await this.revalidateStockSheets(run, ctx.table, undefined, { stock: ctx.table.target_key !== 'customers' });
+    }
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
@@ -578,32 +618,35 @@ export class ImportStagingValidationService {
    * first, and never twice for one product. A stock sheet only decides about
    * the ones after it. `null`: a whole file left the run. `answered`: the
    * person answered D17, which every stock and portfolio sheet reads.
+   * `stock: false`: nothing the stock sheets read changed, only the others go.
    */
   async revalidateStockSheets(
     run: StagingRunRecord,
     table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
     checkpoint?: () => Promise<void>,
-    { answered = false } = {},
+    { answered = false, stock = true } = {},
   ): Promise<void> {
     const asked = (await this.syncSubledgersCard(run)) || answered;
     // With another answer, no sheet keeps what it said before.
     const from = asked ? null : table;
     const sheets = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, target_key: STOCK_TARGET, movement: INITIAL_STOCK },
+      where: { run_id: run.id, target_key: { in: [STOCK_TARGET, ORG_STOCK_TARGET] }, movement: INITIAL_STOCK },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
+      if (from && !stock) break;
+      // It creates nothing: only the answer of D17 changes what its rows say.
+      if (isOrgStockSheet(sheet) && !asked) continue;
       if (from && (sheet.id === from.id || (isInitialStockSheet(from) && sheet.id < from.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }
     if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
     await this.revalidateSheets(run, checkpoint, (sheet) => {
-      if (sheet.target_key === ORG_STOCK_TARGET) return asked && sheet.movement === INITIAL_STOCK;
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
-    }, [ORG_STOCK_TARGET, ...PORTFOLIO_TARGETS]);
+    }, PORTFOLIO_TARGETS);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
     if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
     else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
@@ -637,7 +680,10 @@ export class ImportStagingValidationService {
     if (!target?.subledgersCard) return false;
     const before = await this.decisions.find(run.id, null, IMPORT_SUBLEDGERS_KIND);
     const answer = before ? this.decisions.toView(before).chosen : null;
-    const card = await target.subledgersCard({ store_id: run.store_id, organization_id: run.organization_id }, run.id);
+    const stock = this.registry.get(ORG_STOCK_TARGET) as unknown as Partial<PlacesStock> | undefined;
+    const stores = await stock?.initialStockStores?.(run);
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    const card = await target.subledgersCard(tenant, run.id, stores);
     if (!card) {
       if (before) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND);
       return !!answer;

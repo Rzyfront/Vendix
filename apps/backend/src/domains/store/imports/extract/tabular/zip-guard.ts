@@ -101,11 +101,12 @@ export function assertZipDeclaredFits(
 /**
  * Pre-check of a workbook in a ZIP container (xlsx, ods): declared
  * uncompressed size ≤ `IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES` and at most
- * `maxSheetsPerWorkbook` sheets. Nothing is inflated.
+ * `maxSheetsPerWorkbook` sheets, unless `anySheets`. Nothing is inflated.
  */
-export function assertWorkbookFits(buffer: Buffer): void {
+export function assertWorkbookFits(buffer: Buffer, anySheets = false): void {
   const entries = readZipDirectory(buffer);
   assertZipDeclaredFits(entries);
+  if (anySheets) return;
   const sheets = entries.filter((e) =>
     /^xl\/worksheets\/[^/]+\.xml$/i.test(e.name),
   ).length;

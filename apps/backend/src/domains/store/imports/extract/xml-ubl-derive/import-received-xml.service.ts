@@ -311,7 +311,8 @@ export class ImportReceivedXmlService {
         const { count } = await tx.import_runs.updateMany({
           where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'ready', revision: run.revision }),
           // No `undo_until`: there is nothing to undo.
-          data: { status: 'completed', close_reason: 'handed_off', ...(check.sets_completion ? { completed_at: new Date() } : {}) },
+          // Its original was kept: its historical archive is due, like after a load (§18.2, u6-02).
+          data: { status: 'completed', close_reason: 'handed_off', archive_status: 'pending', ...(check.sets_completion ? { completed_at: new Date() } : {}) },
         });
         if (count > 0) await settleRowOutcomes(tx, run);
         return count;

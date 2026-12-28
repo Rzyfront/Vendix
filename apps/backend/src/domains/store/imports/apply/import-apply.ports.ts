@@ -43,7 +43,8 @@ export abstract class ImportApplyPermissionsReader {
 /** Cooperative stops: deploy (SIGTERM) and «Descartar» (§13.3). */
 export abstract class ImportApplySignals {
   abstract shutdownRequested(): boolean;
-  abstract cancelRequested(publicId: string): Promise<boolean>;
+  /** Whether the person asked to stop the launch `jobId`; what was asked during an earlier one does not count. */
+  abstract cancelRequested(publicId: string, jobId: string): Promise<boolean>;
 }
 
 /** Time source (fake clock in the 55-minute spec). */

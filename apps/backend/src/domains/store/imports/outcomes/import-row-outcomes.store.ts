@@ -163,19 +163,27 @@ export async function saveStagedRows(
 /**
  * A received XML registered after its import loaded: its rows, left out by
  * «Cargar», say that the document is in Documentos recibidos. The counts of
- * the tally do not change.
+ * the tally do not change. The archived row says it too: if the import has its
+ * historical archive (or waits for it), its states are read again (u6-02).
  */
 export async function recordRegisteredRows(
-  db: Pick<Db, 'import_row_outcomes'>,
+  db: Pick<Db, 'import_row_outcomes' | '$executeRaw'>,
   table: { run_id: number; store_id: number; source_id: number; table_key: string },
 ): Promise<void> {
-  await db.import_row_outcomes.updateMany({
+  const { count } = await db.import_row_outcomes.updateMany({
     where: tenantWhere(
       { store_id: table.store_id },
       { run_id: table.run_id, source_id: table.source_id, table_key: table.table_key, outcome: { in: ['excluded', 'pending'] } },
     ),
     data: { failure_code: IMPORT_OUTCOME_CODES.registered },
   });
+  if (count === 0) return;
+  // Raw: `updated_at` is the clock of other sweeps and this is not a change of the import.
+  await importScopedExecuteRaw(
+    db,
+    importScopedSql`UPDATE "import_runs" SET "archive_status" = 'pending'
+      WHERE "id" = ${table.run_id} AND ${tenantSql({ store_id: table.store_id })} AND "archive_status" IS NOT NULL`,
+  );
 }
 
 /** A load that ends without loading anything leaves no result (§18.2). */

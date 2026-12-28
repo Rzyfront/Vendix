@@ -10,7 +10,6 @@ import * as ExcelJS from 'exceljs';
 import { RequestContextService } from 'src/common/context/request-context.service';
 import { AiScanJobService } from 'src/common/ai-scan-jobs/ai-scan-job.service';
 import { S3Service } from 'src/common/services/s3.service';
-import { PurchaseOrdersImportTarget } from 'src/domains/store/imports/adapters/purchases/purchase-orders.import-target';
 import { anotarEvidencia, CLAVE, espera, levantar, type EntornoB1 } from './imports-e2e/b1/entorno';
 import { Base, crearTienda, Importacion, type Archivo, type Tienda } from './imports-e2e/b1/tienda';
 
@@ -264,7 +263,7 @@ const MONTAJES = (dist: string): string[] => [
 
 const precarga = publicar('precarga.cjs', PRECARGA);
 
-interface Muestra { actual: number; estadistica: number; anon: number; swap: number }
+interface Muestra { actual: number; estadistica: number; anon: number; swap: number; en: number }
 
 /** El worker de producción en su contenedor, con su memoria segundo a segundo. */
 class WorkerMedido {
@@ -315,7 +314,7 @@ class WorkerMedido {
       const p = l.split(/\s+/);
       const de = (k: string): number => Number(p[p.indexOf(k) + 1]) / MIB;
       const actual = Number(p[0]) / MIB;
-      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB });
+      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB, en: Date.now() });
     });
     this.muerte = new Promise((_, rechazar) => {
       this.vigia = setInterval(() => {
@@ -353,9 +352,18 @@ class WorkerMedido {
       const mayor = (t: string, k: string): number | null => eventos.filter((x) => x.t === t).reduce((a, x) => Math.max(a ?? 0, x[k]), null as number | null);
       const redondo = (x?: Muestra): number | null => (x ? Math.round(x.estadistica) : null);
       const tx = eventos.filter((x) => x.t === 'tx');
+      // De quién es el pico: cuándo cayó, qué tenía Node y si se estaban entregando filas de un libro.
+      const cima = muestras.reduce((a, x) => (!a || x.estadistica > a.estadistica ? x : a), undefined as Muestra | undefined);
+      const node = cima && eventos.filter((x) => x.t === 'memoria' && x.en <= cima.en).at(-1);
+      const enElPico = cima && {
+        a_los_s: seg(cima.en - muestras[0].en),
+        heap: node?.heap,
+        fuera_del_heap: node?.fuera,
+        leyendo: eventos.some((x) => x.t === 'lectura' && x.en >= cima.en && x.en - x.ms <= cima.en),
+      };
       const ms = tx.map((x) => x.ms).sort((a, b) => a - b);
       return {
-        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB },
+        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB, en_el_pico: enElPico },
         // Sin swap en el equipo, `--memory-swap` no actúa: un 0 no demuestra nada.
         swap_mib: this.equipoConSwap() ? pico('swap') : 'no comprobable: el equipo no tiene swap',
         transacciones: { n: ms.length, p50: ms[Math.floor(ms.length / 2)], p95: ms[Math.floor(ms.length * 0.95)], max: ms.at(-1), con_error: tx.filter((x) => x.error).map((x) => x.error) },
@@ -1219,9 +1227,12 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   // ── F6: el peor escenario único ──
 
   fase('peor', async () => {
+    // Sin una parte se sabe cuánta memoria pone: `lector`, `cargas` e `ia` (con el escáner de RUT).
+    const partes = (process.env.U515_PEOR ?? 'lector,cargas,ia').split(',');
+    const cuantas = (parte: string, total: number): number => (partes.includes(parte) ? total : 0);
     modelo.maximo = 0;
     const cargas: Importacion[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < cuantas('cargas', 4); i++) {
       const imp = await abrir(await crearTienda(e), await productos(n(3_000), `PC${i}`));
       await analizar(imp);
       await responder(imp, { column_movement: () => 'initial_stock' });
@@ -1229,7 +1240,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     }
     const pdf = { nombre: 'escaneado.pdf', contenido: await escaneado(50, 1.11 * MIB) };
     const lectores: Importacion[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < cuantas('ia', 3); i++) {
       const suya = await crearTienda(e);
       // El escáner de RUT solo lee si el plan de la tienda incluye la IA en segundo plano.
       await e.sql.query(`UPDATE store_subscriptions SET plan_id = p.id, paid_plan_id = p.id FROM (SELECT id FROM subscription_plans WHERE ai_feature_flags->'async_queue'->>'enabled' = 'true' ORDER BY id DESC LIMIT 1) p WHERE store_id = $1`, [suya.store_id]);
@@ -1237,8 +1248,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       await analizar(imp);
       lectores.push(imp);
     }
-    const hojas: Importacion[] = [await abrir(await crearTienda(e), await ancho(n(Number(process.env.U515_ANCHO ?? 100_000)), 'PEOR', 40, 8))];
-    for (let i = 0; i < 3; i++) hojas.push(await abrir(await crearTienda(e), await productos(n(50_000), `PH${i}`)));
+    const hojas: Importacion[] = [];
+    if (cuantas('lector', 1)) hojas.push(await abrir(await crearTienda(e), await ancho(n(Number(process.env.U515_ANCHO ?? 100_000)), 'PEOR', 40, 8)));
+    for (let i = 0; i < cuantas('lector', 3); i++) hojas.push(await abrir(await crearTienda(e), await productos(n(50_000), `PH${i}`)));
     // El escáner de RUT lee con IA hasta 10 páginas y 15 MiB. El S3 simulado no recibe subidas por partes: aquí va en una sola.
     const rut = await escaneado(10, 1.6 * MIB);
     S3Service.prototype.uploadFile = async function (this: S3Service, cuerpo, clave, tipo) {
@@ -1248,8 +1260,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const inicio = performance.now();
     const parar = w.marcar();
     const antes = atascados.length;
-    const t = lectores[0].tienda;
-    const escaneos = await Promise.all([0, 1, 2].map(() => RequestContextService.runIsolated(
+    const t = lectores[0]?.tienda;
+    const escaneos = await Promise.all(lectores.map(() => RequestContextService.runIsolated(
       { organization_id: t.organization_id, store_id: t.store_id, user_id: t.dueno.id, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: [] } as any,
       () => e.servicio(AiScanJobService).enqueue('rut', [{ buffer: rut, originalName: 'rut.pdf', mimeType: 'application/pdf' } as any]),
     )));
@@ -1263,7 +1275,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       ...lectores.map((l, i) => cronometrar(`ia_${i}`, l, () => leerConIa(l))),
       ...cargas.map((c, i) => cronometrar(`carga_${i}`, c, () => c.cargar({}, HORA))),
     ]);
-    anotar('peor', { pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
+    anotar('peor', { partes, pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
     const fallidos = Object.entries(fines).filter(([, x]) => typeof x === 'string');
     if (fallidos.length) throw new Error(`El escenario no corrió completo: ${JSON.stringify(fallidos)}`);
   });
@@ -1293,15 +1305,17 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     anotar('dividir-ancho', { filas: 100_000, columnas: 40, total_s: seg(performance.now() - inicio), estado: [imp.vista.status, imp.vista.error_detail?.reason], ...parar() });
   });
 
-  /** Elige el módulo de cada tabla leída que quedó sin él, como la persona: una petición por tabla. */
+  /** Elige el módulo de las tablas que quedaron sin él, como la persona: la respuesta de una vale para las demás de su documento. */
   async function elegirModulo(imp: Importacion, target_key: string, movement: string): Promise<number[]> {
     const ms: number[] = [];
-    for (const tabla of imp.vista.tables.filter((x: any) => !x.target)) {
+    const hechas = new Set<string>();
+    for (;;) {
       await imp.ver();
+      const tabla = imp.vista.tables.find((x: any) => !x.target && !hechas.has(x.table_id));
+      if (!tabla) return ms;
+      hechas.add(tabla.table_id);
       ms.push((await imp.exigir('PATCH', `/tables/${tabla.table_id}/target`, { revision: imp.vista.revision, target_key, movement })).ms);
     }
-    await imp.ver();
-    return ms;
   }
 
   async function leerConIa(imp: Importacion): Promise<void> {
@@ -1379,12 +1393,6 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   fase('factura-paginas', async () => {
     const [latencia, filas] = [modelo.latencia_ms, modelo.filas];
     modelo.latencia_ms = 300;
-    const revisiones: number[] = [];
-    const revisar = PurchaseOrdersImportTarget.prototype.validateRows;
-    PurchaseOrdersImportTarget.prototype.validateRows = async function (...args) {
-      const inicio = performance.now();
-      try { return await revisar.apply(this, args); } finally { revisiones.push(performance.now() - inicio); }
-    };
     try {
       for (const paginas of [1, 5, 10, 50]) {
         const t = await tiendaConFactura();
@@ -1400,21 +1408,19 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
         const leer_s = seg(performance.now() - inicio);
         const lotes = modelo.llamadas - llamadas;
         const lectura = m();
-        // Las tablas leídas con IA quedan sin módulo y sin tarjeta: la persona lo elige página por página,
-        // y cada una vuelve a revisar las que ya son de la misma factura. Eso corre en la API, no en el worker.
-        revisiones.length = 0;
-        const modulo_s = (await elegirModulo(imp, 'purchase_orders', 'purchase')).map(seg);
-        const revisar_al_elegir = { n: revisiones.length, total_ms: Math.round(revisiones.reduce((a, x) => a + x, 0)), max_ms: Math.round(Math.max(0, ...revisiones)) };
+        // Nadie elige el módulo a mano: cada página llega como compra, o una sola tarjeta lo pregunta para todas (u4-09).
+        const sin_modulo = imp.vista.tables.filter((x: any) => !x.target).length;
+        const preguntas = (await imp.decisiones()).filter((d: any) => d.kind === 'target' && d.status === 'open').length;
+        if (preguntas > 1 || (sin_modulo > 0 && preguntas === 0)) throw new Error(`factura-paginas: ${sin_modulo} páginas sin módulo y ${preguntas} tarjetas`);
         const tarjetas_s = await responder(imp, COMPRA);
         const tablas = imp.vista.tables.filter((x: any) => x.target === 'purchase_orders').length;
         const editar_s = await editarCelda(imp, 'purchase_orders', 'quantity', '4');
         const m2 = w.marcar();
         await imp.cargar({ ai_review_ack: true }, HORA);
         const carga = m2();
-        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, memoria_leer: lectura.memoria_mib, modulo_s, revisar_al_elegir, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
+        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, memoria_leer: lectura.memoria_mib, sin_modulo, preguntas, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
       }
     } finally {
-      PurchaseOrdersImportTarget.prototype.validateRows = revisar;
       modelo.facturar(null);
       Object.assign(modelo, { latencia_ms: latencia, filas });
     }

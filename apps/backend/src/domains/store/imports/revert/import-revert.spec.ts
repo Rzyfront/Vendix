@@ -143,8 +143,15 @@ class MemoryRevertStore extends ImportRevertStore {
     return new Map(this.tablesMap);
   }
 
-  async affectedStoreIds() {
-    return [];
+  /** Stores of the warehouses an organization run still has to undo in, by item. */
+  readonly places = new Map<number, number>();
+
+  async affectedStoreIds(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[] | null) {
+    return [...new Set([...this.places].filter(([id]) => !ids || ids.includes(id)).map(([, store]) => store))];
+  }
+
+  async storeNames(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    return new Map(ids.map((id) => [id, `Tienda ${id}`]));
   }
 
   async liveItems(
@@ -561,6 +568,8 @@ class Harness {
     { notify: this.notify } as unknown as NotificationDispatcher,
     this.interrupted,
     this.hooks as never,
+    undefined,
+    this.perms,
   );
   readonly runner = new ImportRevertRunner(
     this.engine,
@@ -1873,6 +1882,23 @@ describe('D17 soft dependents (§9.5)', () => {
     // Already gone: there is no balance left to show anything.
     h.handler('opening_balances').blocked.set(1, { reason: 'not_found' });
     expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([]);
+  });
+
+  it('stock of the organization is stock too: undone alone, or with the balance held, it is named', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    h.addItem(h.table('org_inventory_adjustments'), 2, 'inventory_adjustments', 500);
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '120000000' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['org_inventory_adjustments'] }));
+    expect(only.preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    ]);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento.',
+    ]);
   });
 
   it('undoing only Stock with D17 = «Sí» warns the other way and the balance stays posted', async () => {

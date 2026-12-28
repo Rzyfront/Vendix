@@ -26,6 +26,7 @@ import {
   TabularWorkerOutcome,
   runTabularWorker,
   runTabularWorkerToEnd,
+  wholeFileOptions,
 } from './tabular-worker';
 import { assertWorkbookFits } from './zip-guard';
 
@@ -33,9 +34,9 @@ const WORKBOOK_EXTENSIONS = ['xlsx', 'xlsm', 'xls', 'ods'];
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
 /** xlsx / ods are ZIP containers: their directory is checked first. */
-function preCheckWorkbook(buffer: Buffer): void {
+function preCheckWorkbook(buffer: Buffer, whole = false): void {
   assertImportSourceSize('sheet', buffer.length);
-  if (buffer.subarray(0, 4).equals(ZIP_SIGNATURE)) assertWorkbookFits(buffer);
+  if (buffer.subarray(0, 4).equals(ZIP_SIGNATURE)) assertWorkbookFits(buffer, whole);
 }
 
 export interface WorkbookCount {
@@ -61,7 +62,7 @@ export interface XlsxRunOptions {
  * last row read still has a value, `truncated` is set and `rows` is a lower
  * bound (the declared `<dimension>` is never trusted: it counts formatted
  * empty cells). ZIP workbooks are checked against a lying header in the
- * thread before SheetJS inflates them. The C4
+ * thread before SheetJS reads them. The C4
  * fingerprint is computed in the SAME thread, never in the job's.
  */
 export async function countWorkbookRows(
@@ -113,10 +114,11 @@ export async function fingerprintInWorker(
  * `worker_thread` (never `SheetParserService`, whose `XLSX.read` is
  * synchronous on the main thread) with `sheetRows =
  * sheetRowCap(IMPORT_SPLIT_MAX_ROWS)` (the read cap of the count),
- * one slot of the parse semaphore, capped heap and time. Each sheet is one
+ * one slot of the parse semaphore, capped heap and time. An xlsx is read by
+ * parts, never whole in memory (`xlsx-stream.source.ts`, u5-18). Each sheet is one
  * table (`table_key = s<position>`, locator = sheet name), delivered in chunks
  * of ≤ 1.000 rows with backpressure; the hidden ones are marked (`hidden`) and
- * out of the row cap: one longer than the read cap is read whole, by parts,
+ * out of the row cap: one longer than the read cap is read to its end,
  * after the others (u6-21a).
  */
 export class XlsxWorkerExtractor implements TabularExtractor {
@@ -145,7 +147,7 @@ export class XlsxWorkerExtractor implements TabularExtractor {
       IMPORT_LIMITS.maxBytesByFormat.sheet,
       ctx.signal,
     );
-    preCheckWorkbook(buffer);
+    preCheckWorkbook(buffer, ctx.whole);
     const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
     yield* runTabularWorker(
       {
@@ -157,7 +159,7 @@ export class XlsxWorkerExtractor implements TabularExtractor {
         // Same read cap as the count of `uploaded`: a sheet whose data runs
         // past row `maxRows` through blank rows is read as it was counted,
         // so the run never fails here with fewer rows than the cap.
-        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows, skipHidden: !!ctx.skipHidden },
+        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows, skipHidden: !!ctx.skipHidden, ...wholeFileOptions(ctx) },
       },
       this.options.onOutcome,
     );

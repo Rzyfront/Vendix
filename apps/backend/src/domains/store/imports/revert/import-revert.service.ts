@@ -66,7 +66,7 @@ import {
 } from '../common/import-tenant-sql';
 import { assertImportUndoOn } from '../common/import-scope';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
-import { ImportApplyClock } from '../apply/import-apply.ports';
+import { ImportApplyClock, ImportApplyPermissionsReader } from '../apply/import-apply.ports';
 import type { ImportApplyDb } from '../apply/import-apply.repository';
 import {
   IMPORT_APPLY_JOB_DEADLINE_MS,
@@ -1085,6 +1085,7 @@ const BLOCK_LABELS: Readonly<Record<RevertBlockReason, readonly [string, string]
   approval_required: ['requiere aprobación', 'requieren aprobación'],
   key_taken: ['con su código o documento en otro registro', 'con su código o documento en otro registro'],
   tax_not_approved: ['con un impuesto por aprobar', 'con un impuesto por aprobar'],
+  location_store_changed: ['con la bodega en otra tienda', 'con la bodega en otra tienda'],
 };
 
 /** Tables whose reference means «vendido» (orders and their lines). */
@@ -1161,7 +1162,7 @@ export function importRevertNotices(
     });
   }
   const labels = [
-    ...(withoutEntry.has('inventory_adjustments') ? ['este inventario'] : []),
+    ...(withoutEntry.has('inventory_adjustments') || withoutEntry.has('org_inventory_adjustments') ? ['este inventario'] : []),
     ...(portfolio ? ['esta cartera'] : []),
   ];
   if (labels.length > 0 && (openingHeld || directions.has('subledger_only'))) {
@@ -1436,6 +1437,8 @@ export abstract class ImportRevertStore {
    * every item of the run). The central warehouse has none.
    */
   abstract affectedStoreIds(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[] | null): Promise<number[]>;
+  /** Names of stores of the organization of the run. */
+  abstract storeNames(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]): Promise<Map<number, string>>;
   /**
    * Built-in references of §9.5: a product → its categories and brand, a
    * variant → its product, an entry → the accounts of its lines, an opening receivable / payable → its
@@ -1560,6 +1563,8 @@ export interface ImportRevertUnitContext {
   owner_job_id: string | null;
   /** Products the run created (`createdProductsOf`): a unit may not hold the parent of its sizes. */
   created_products: ReadonlySet<number>;
+  /** Stores the job locked (`RevertCtx.store_ids`). */
+  store_ids?: readonly number[];
 }
 
 /** Planning data of a run: live items with their handler, effects and references. */
@@ -2027,6 +2032,7 @@ export class ImportRevertEngine {
       tx,
       revert_public_id: c.revert.public_id,
       now: c.now,
+      ...(c.store_ids ? { store_ids: c.store_ids } : {}),
       ...(c.attempt ? { attempt: c.attempt } : {}),
     };
     const effects = await this.store.effects(tx, c.run, described.map((i) => i.id));
@@ -2329,6 +2335,8 @@ export class ImportRevertService {
     private readonly interrupted: ImportRevertInterruptedPages,
     @Optional() private readonly hooks?: ImportRunTransitionHooks,
     @Optional() private readonly progressPublisher?: ImportProgressPublisher,
+    /** Only an organization run asks for it, and without it that run is not undone. */
+    @Optional() private readonly permissions?: ImportApplyPermissionsReader,
   ) {}
 
   /** After the commit, like every move of a run: the post-move seam and the screen. Never breaks the move. */
@@ -2719,6 +2727,52 @@ export class ImportRevertService {
     return this.view(run, { ...revert, status: 'queued' }, 'reverting');
   }
 
+  /**
+   * An organization run (u3-19) also writes in the stores of the warehouses
+   * that still have something to undo: the job asks for the permission in each
+   * one (`ImportRevertRunner`), so it is said here, with the store, before
+   * anything starts or any approval is requested.
+   */
+  private async assertStorePermissions(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    scope: readonly ImportRevertItem[],
+    caller: Caller,
+  ): Promise<void> {
+    if (!run.org_scope || caller.granted === 'all' || scope.length === 0) return;
+    if (!this.permissions) throw new Error('An organization undo needs the permissions of each store');
+    const stores = await this.store.affectedStoreIds(db, run, scope.map((i) => i.id));
+    const snapshot = {
+      run_id: run.id,
+      public_id: run.public_id,
+      store_id: run.store_id,
+      organization_id: run.organization_id,
+      user_id: caller.user_id,
+      roles: caller.roles,
+      permissions: caller.permissions,
+      request_id: importRunRequestId(run.public_id),
+    };
+    const targets = new Set<ImportTargetKey>();
+    const denied: number[] = [];
+    for (const store_id of stores) {
+      if (store_id === run.store_id) continue;
+      const missing = importRevertMissingPermissions(scope, await this.permissions.current(snapshot, store_id));
+      if (missing.length === 0) continue;
+      denied.push(store_id);
+      for (const target of missing) targets.add(target);
+    }
+    if (denied.length === 0) return;
+    const names = await this.store.storeNames(db, run, denied);
+    const said = denied.map((id) => names.get(id) ?? `n.º ${id}`);
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      `No tienes permiso para deshacer ${[...targets].map((t) => IMPORT_TARGET_LABELS[t]).join(', ')} en ${
+        said.length === 1 ? `la tienda ${said[0]}` : `las tiendas ${said.join(', ')}`
+      }. No se deshizo nada.`,
+      { targets: [...targets], stores: denied.map((id, i) => ({ id, name: said[i] })) },
+    );
+  }
+
   /** Expanded scope of a new undo: 403 without a permission, 409 with nothing to undo. */
   private async planStart(
     db: ImportApplyDb,
@@ -2731,6 +2785,7 @@ export class ImportRevertService {
     const data = await this.engine.planData(db, run);
     const plan = this.engine.plan(data, request);
     assertRevertPermissions(await this.engine.missingPermissions(db, run, plan.scope, caller.granted));
+    await this.assertStorePermissions(db, run, plan.scope, caller);
     if (plan.scope.length === 0) {
       const rest = toCheck > 0
         ? ` La carga se interrumpió y ${toCheck === 1 ? 'quedó 1 fila para revisar' : `quedaron ${toCheck} filas para revisar`} a mano en la tienda.`
@@ -2864,6 +2919,7 @@ export class ImportRevertService {
       .plan(data, normalizeRequest(request))
       .scope.filter((i) => this.engine.handler(i.target)?.requestRevertApprovals);
     assertRevertPermissions(await this.engine.missingPermissions(this.tx.base(), run, scope, caller.granted));
+    await this.assertStorePermissions(this.tx.base(), run, scope, caller);
     const total: ImportRevertApprovalCounts = { required: 0, approved: 0, rejected: 0, pending: 0 };
     const byTarget = new Map<ImportTargetKey, number[]>();
     for (const item of scope) pushTo(byTarget, item.target, item.id);
@@ -2879,8 +2935,8 @@ export class ImportRevertService {
         counts = {
           required: error.required,
           approved: error.approved,
-          rejected: error.status === 'rejected' ? Math.max(0, error.required - error.approved) : 0,
-          pending: error.status === 'pending' ? Math.max(0, error.required - error.approved) : 0,
+          rejected: error.status === 'rejected' ? Math.max(0, error.required - error.approved) : (error.rejected ?? 0),
+          pending: error.status === 'pending' ? Math.max(0, error.required - error.approved - (error.rejected ?? 0)) : 0,
         };
       }
       total.required += counts.required;
@@ -3658,10 +3714,19 @@ export class PrismaImportRevertStore extends ImportRevertStore {
         SELECT DISTINCT l."store_id" FROM "import_run_effects" f
         JOIN "inventory_locations" l ON l."id" = f."location_id" AND l."organization_id" = f."organization_id"
         WHERE ${tenantSql(storeScope(run.store_id), 'f')} AND f."run_id" = ${run.id}
-          AND f."kind" = 'inventory_adjustment' AND l."store_id" IS NOT NULL ${which}
+          AND f."kind" = 'inventory_adjustment' AND f."compensated_by_ref_id" IS NULL
+          AND l."store_id" IS NOT NULL ${which}
         ORDER BY l."store_id"`,
     );
     return found.map((row) => Number(row.store_id));
+  }
+
+  async storeNames(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]): Promise<Map<number, string>> {
+    const found = await db.stores.findMany({
+      where: { organization_id: run.organization_id, id: { in: [...ids] } },
+      select: { id: true, name: true },
+    });
+    return new Map(found.map((s) => [s.id, s.name]));
   }
 
   async loadRunByPublicId(db: ImportApplyDb, storeId: number, publicId: string): Promise<ImportRevertRunRow | null> {
@@ -4105,6 +4170,8 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       },
     });
     if (moved.count === 0) return null;
+    // The archived rows that were undone have to say it (§18.2, u6-02).
+    if (from.status === 'reverting' || to.revert_reason) await this.askArchiveStates(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,
@@ -4112,6 +4179,14 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       to: { status: to.status, needs_input_reason: null },
       sets_completion: false,
     };
+  }
+
+  /** Only an import that has (or waits for) its archive: an older one has none. */
+  private async askArchiveStates(db: ImportApplyDb, run: Pick<ImportRevertRunRow, 'id' | 'store_id'>): Promise<void> {
+    await db.import_runs.updateMany({
+      where: tenantWhere(storeScope(run.store_id), { id: run.id, archive_status: { not: null } }),
+      data: { archive_status: 'pending' },
+    });
   }
 
   async touch(db: ImportApplyDb, run: ImportRevertRunRow, jobId: string, now: Date): Promise<boolean> {

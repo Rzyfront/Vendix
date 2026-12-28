@@ -759,11 +759,20 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
       const early = await seed(h, h.a, { status: 'completed' });
       await retention.sweep(NOW);
       await setMark(early);
+      // A page that only created keeps no originals, but what its writer said of accounts and members goes too (u5-30).
+      const created = await seed(h, h.a, { status: 'completed' });
+      const { updates: _updates, ...only } = ids;
+      await retention.sweep(NOW);
+      await h.tx.import_tables.updateMany({
+        where: { id: created.table_id, store_id: h.a.store_id },
+        data: { page_mark: { ...only, evidence: { employee_accounts: { 7: { main_store_id: 1, app_type: 'STORE_ADMIN' } } } } },
+      });
 
       expect((await retention.sweep(NOW)).errors).toEqual([]);
 
       expect((await tableOf(h, due)).page_mark).toEqual(ids);
       expect((await tableOf(h, early)).page_mark).toEqual(ids);
+      expect((await tableOf(h, created)).page_mark).toEqual(only);
       expect((await tableOf(h, open)).page_mark).toEqual(mark);
       expect((await tableOf(h, failed)).page_mark).toEqual(ids);
     });

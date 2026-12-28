@@ -730,7 +730,7 @@ export class ImportRunViewService {
     if (!this.stockEntry) return null;
     if (this.access.isEditable(run)) {
       const loadsStock = tables.some(
-        (t) => this.isIncluded(t) && (t.target_key === 'inventory_adjustments' || stockColumnMovement(t.column_map) !== null),
+        (t) => this.isIncluded(t) && (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments' || stockColumnMovement(t.column_map) !== null),
       );
       return loadsStock ? this.stockEntry.preview(run) : null;
     }

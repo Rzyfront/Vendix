@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { ModuleRef } from '@nestjs/core';
 import { Test, type TestingModule } from '@nestjs/testing';
 import type { Prisma } from '@prisma/client';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
@@ -55,6 +56,8 @@ import { InventoryTransactionsService } from '../../../inventory/transactions/in
 import { ImportStockEntryCheck } from '../../accounting/import-stock-entry.check';
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { InventoryAdjustmentsImportTargetsRegistrar } from '../inventory-adjustments-import-targets.registrar';
+import { OrgAdjustmentsImportTargetsRegistrar } from '../org-adjustments/org-adjustments-import-targets.registrar';
+import type { OrgInventoryAdjustmentsImportTarget } from '../org-adjustments/org-inventory-adjustments.import-target';
 import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { importDecisionKey } from '../../staging/staging.types';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
@@ -129,7 +132,7 @@ interface SpecStore {
 }
 type Row = Record<string, unknown>;
 interface Sheet {
-  target: 'opening_balances' | 'chart_of_accounts' | 'receivables_opening' | 'payables_opening' | 'inventory_adjustments' | 'products';
+  target: 'opening_balances' | 'chart_of_accounts' | 'receivables_opening' | 'payables_opening' | 'inventory_adjustments' | 'org_inventory_adjustments' | 'products';
   rows: Row[];
   /** Text of the date of the document. */
   date?: string | null;
@@ -183,9 +186,9 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       fn,
     );
 
-  async function createStore({ puc = true }: { puc?: boolean } = {}): Promise<SpecStore> {
+  async function createStore({ puc = true, of }: { puc?: boolean; of?: number } = {}): Promise<SpecStore> {
     const slug = `u310-${tag}-${++sequence}`;
-    const { id: organization_id } = await db().organizations.create({ data: { name: slug, slug, email: `${slug}@harness.test` } });
+    const organization_id: number = of ?? (await db().organizations.create({ data: { name: slug, slug, email: `${slug}@harness.test` } })).id;
     const store = await db().stores.create({ data: { organization_id, name: slug, slug: `s-${slug}`, tax_id: `9${Date.now() % 100_000_000}${sequence}` } });
     const user = await db().users.create({
       data: { organization_id, username: slug, email: `u-${slug}@harness.test`, first_name: 'Contador', last_name: 'A', password: 'not-a-real-hash' },
@@ -210,7 +213,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const table = await db().import_tables.create({
         data: {
           ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: sheet.target,
-          movement: { chart_of_accounts: 'chart_upsert', inventory_adjustments: 'initial_stock', products: 'create' }[sheet.target as string] ?? 'opening_balance',
+          movement: { chart_of_accounts: 'chart_upsert', inventory_adjustments: 'initial_stock', org_inventory_adjustments: 'initial_stock', products: 'create' }[sheet.target as string] ?? 'opening_balance',
           status: 'ready', row_ledger: { first_row: 1, last_row: sheet.rows.length },
           ...(sheet.target === 'products' ? { column_map: [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] } : {}),
           ...(sheet.date ? { document_header: [{ key: 'date', value: sheet.date }] } : {}),
@@ -1254,6 +1257,93 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await openingsOf(store)).toHaveLength(1);
   });
 
+  it('PUC y balance bloqueados por una declaración: el reintento anuncia exactamente lo que después deshace', async () => {
+    const store = await createStore();
+    const job = await load(store, OWN_CHART, {}, { puc_intermediate: 'create' });
+    const declaration = await declare(store);
+    await undo(store, job);
+    const again: ImportRevertRequest = { scope: 'all', retry: 'blocked' };
+    const seen = async () => (await inStore(store, () => reverts.preview(job.public_id, again), { is_super_admin: true })).preview;
+    const live = async () => (await itemsOf(job)).filter((i) => i.revert_status !== 'reverted').length;
+    const active = () => db().chart_of_accounts.count({ where: { accounting_entity_id: store.entity, code: { in: ['110598', '310598'] }, is_active: true } });
+    const held = await live();
+    expect(held).toBeGreaterThanOrEqual(3);
+
+    // Still filed: nothing goes, and no account with a live entry is turned off.
+    expect(await seen()).toMatchObject({ to_revert: 0, blocked_total: held });
+    await undo(store, job, again);
+    expect([await live(), await active(), (await openingsOf(store)).length]).toEqual([held, 2, 1]);
+
+    await db().tax_declaration_drafts.delete({ where: { id: declaration.id } });
+    expect(await seen()).toMatchObject({ to_revert: held, blocked_total: 0 });
+    await undo(store, job, again);
+    expect([await live(), await active(), (await openingsOf(store)).length]).toEqual([0, 0, 0]);
+    expect(await statusOf(job)).toBe('reverted');
+  });
+
+  // ── Conciliación bancaria (P5) ───────────────────────────────────────────
+
+  type Way = 'directa' | 'agrupada' | 'ajuste';
+  /** The entry in a bank reconciliation, through `client`. */
+  async function reconcile(client: any, store: SpecStore, entry_id: number, way: Way, status: 'in_progress' | 'completed'): Promise<void> {
+    const n = ++sequence;
+    const account = await client.bank_accounts.create({
+      data: { organization_id: store.organization_id, store_id: store.store_id, name: `Banco ${n}`, account_number: `${tag}-${n}`, bank_name: 'Banco' },
+    });
+    const reconciliation = await client.bank_reconciliations.create({
+      data: {
+        bank_account_id: account.id, period_start: new Date('2026-12-01'), period_end: new Date('2026-12-31'), opening_balance: 0, statement_balance: 0,
+        status, ...(status === 'completed' ? { completed_at: new Date(), closing_basis: 'ledger' } : {}),
+      },
+    });
+    if (way === 'ajuste') {
+      await client.bank_reconciliation_adjustments.create({
+        data: { reconciliation_id: reconciliation.id, concept: 'comision', status: 'approved', amount: 1, accounting_entry_id: entry_id },
+      });
+      return;
+    }
+    const movement = await client.bank_transactions.create({
+      data: { bank_account_id: account.id, store_id: store.store_id, transaction_date: new Date('2026-12-31'), description: 'Consignación', amount: 1, type: 'credit' },
+    });
+    await client.bank_reconciliation_matches.create({
+      data: {
+        reconciliation_id: reconciliation.id, bank_transaction_id: movement.id, match_type: 'manual',
+        ...(way === 'directa' ? { accounting_entry_id: entry_id } : { items: { create: [{ accounting_entry_id: entry_id, amount: 1 }] } }),
+      },
+    });
+  }
+
+  it.each<[Way, 'in_progress' | 'completed']>([
+    ['directa', 'in_progress'], ['directa', 'completed'], ['agrupada', 'in_progress'], ['agrupada', 'completed'], ['ajuste', 'in_progress'], ['ajuste', 'completed'],
+  ])('asiento en una conciliación (%s, %s): la vista previa y el deshacer dan el mismo motivo y el asiento sigue publicado', async (way, status) => {
+    const store = await createStore();
+    const job = await load(store, [balance(SQUARE)]);
+    const [entry] = await openingsOf(store);
+    await reconcile(db(), store, entry.id, way, status);
+    const { preview: seen } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
+    expect(seen).toMatchObject({ to_revert: 0, blocked_total: 1, blocked: [expect.objectContaining({ revert_reason: 'entry_reconciled' })] });
+    await undo(store, job);
+    expect(await itemsOf(job)).toEqual([expect.objectContaining({ revert_status: 'blocked', revert_reason: 'entry_reconciled' })]);
+    expect((await entriesOf(store)).map((e) => [e.id, e.status])).toEqual([[entry.id, 'posted']]);
+  });
+
+  it('la conciliación se completa entre el chequeo y la escritura: queda bloqueado, con el asiento publicado y sin reversión', async () => {
+    const store = await createStore();
+    const job = await load(store, [balance(SQUARE)]);
+    const [entry] = await openingsOf(store);
+    const adapter = ImportEntryReversalAdapter.prototype as any;
+    const real = adapter.decide;
+    const decide = jest.spyOn(adapter, 'decide').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const decision = await real.apply(this, args);
+      if (decision.kind === 'revertible') await reconcile(args[2], store, entry.id, 'directa', 'completed');
+      return decision;
+    });
+    await undo(store, job);
+    expect(decide).toHaveBeenCalled();
+    expect(await itemsOf(job)).toEqual([expect.objectContaining({ revert_status: 'blocked', revert_reason: 'entry_reconciled' })]);
+    expect((await entriesOf(store)).map((e) => [e.id, e.status])).toEqual([[entry.id, 'posted']]);
+  });
+
   // ── Cuenta de apertura (§18.6.1) ─────────────────────────────────────────
 
   it('la elección anterior de la carga inicial de inventario pasa a la llave que manda; la segunda pasada no cambia nada', async () => {
@@ -1660,6 +1750,189 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const engine = new AutoEntryService(prisma, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never, { recordSkip: jest.fn(), recordFailure: jest.fn(), resolveFor: jest.fn() } as never);
     jest.spyOn(events, 'emitAsync').mockImplementation(async (name, event) => (name === 'inventory.adjusted' ? [await engine.onInventoryAdjusted(event)] : []));
   }
+
+  it('el asiento de un ajuste en un mes abierto se revierte en su mismo periodo y con su misma fecha', async () => {
+    const { store } = await ready();
+    const { sku, created } = await stockable(store);
+    const job = await createRun(store, [stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+    await created(job);
+    postStockEntries();
+    await execute(store, job);
+    const [original] = await entriesOf(store);
+    expect(original).toMatchObject({ source_type: 'inventory.adjusted', status: 'posted' });
+    await undo(store, job, { scope: 'modules', modules: ['inventory_adjustments'] as any });
+    const [voided, reversal] = await entriesOf(store);
+    expect(voided).toMatchObject({ id: original.id, status: 'voided' });
+    expect(reversal).toMatchObject({
+      reversal_of_entry_id: original.id, status: 'posted', fiscal_period_id: original.fiscal_period_id, entry_date: original.entry_date,
+    });
+  });
+
+  /** The organization stock with everything real: the target, its accounts and the engine that posts. */
+  function orgStock(): OrgInventoryAdjustmentsImportTarget {
+    if (!registry.get('org_inventory_adjustments')) {
+      const check = new ImportStockEntryCheck(
+        prisma, registry, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true } as never,
+      );
+      new OrgAdjustmentsImportTargetsRegistrar(
+        registry, prisma, module.get(InventoryAdjustmentsService), module.get(OperatingScopeService), check, module.get(ModuleRef),
+      ).onModuleInit();
+    }
+    return registry.get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
+  }
+
+  it('D17 con el stock de dos tiendas: la tarjeta nombra solo la que tiene balance, y las demás hacen su asiento', async () => {
+    const { store: a } = await ready();
+    const c = await createStore({ of: a.organization_id });
+    await december(c);
+    const org = orgStock();
+    const nameOf = async (store: SpecStore) => (await db().stores.findUniqueOrThrow({ where: { id: store.store_id } })).name as string;
+    const rowOf = async (store: SpecStore) => {
+      const { sku, product } = await stockable(store);
+      const { code } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+      return { row: { sku, location: code, quantity: 6, unit_cost: 10 }, product };
+    };
+    const orgRun = async () => {
+      const [inA, inC] = [await rowOf(a), await rowOf(c)];
+      const job = await createRun(a, [{ target: 'org_inventory_adjustments', rows: [inA.row, inC.row] }]);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { context: { scope: 'organization' } } });
+      const run = { id: job.run_id, store_id: a.store_id, organization_id: a.organization_id };
+      const card = await inStore(a, async () => target().subledgersCard(run, job.run_id, await org.initialStockStores(run)));
+      return { job, card };
+    };
+    // Nobody has a balance: nothing to ask.
+    expect((await orgRun()).card).toBeNull();
+
+    await load(c, [balance(SQUARE)]);
+    const { job, card } = await orgRun();
+    expect(card?.details).toEqual({
+      message: expect.stringContaining(await nameOf(c)),
+      stores: [{ id: c.store_id, name: await nameOf(c) }],
+    });
+    expect((card?.details as { message: string }).message).not.toContain(await nameOf(a));
+
+    await answer({ id: job.run_id, ...a }, null, 'opening_includes_subledgers', 'yes', card?.details);
+    postStockEntries();
+    await execute(a, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect(await statusOf(job)).toBe('completed');
+    const stockEntries = (store: SpecStore) => entriesOf(store, { source_type: 'inventory.adjusted' });
+    expect([(await stockEntries(a)).length, (await stockEntries(c)).length]).toEqual([1, 0]);
+    expect(await booked(a, '1435')).toBe(60);
+  });
+
+  describe('D17 y lo que entra como conteo: una tienda con balance y existencias', () => {
+    /** Two stores; `shared`: one accounting for both. */
+    async function twoStores(shared: boolean) {
+      let a: SpecStore;
+      if (shared) {
+        const store = await createStore({ puc: false });
+        await db().organizations.update({ where: { id: store.organization_id }, data: { fiscal_scope: 'ORGANIZATION', tax_id: `5${Date.now() % 100_000_000}` } });
+        const books = await module.get(FiscalScopeService).resolveAccountingEntityForFiscal({ organization_id: store.organization_id, store_id: store.store_id });
+        a = { ...store, entity: books.id };
+        await inStore(a, () => module.get(DefaultChartOfAccountsSeederService).seed({ organization_id: a.organization_id, store_id: a.store_id }));
+        await december(a);
+      } else a = (await ready()).store;
+      const c = await createStore({ of: a.organization_id, puc: !shared });
+      if (!shared) await december(c);
+      return { a, c };
+    }
+    /** A sheet of the organization, reviewed as «Revisar» leaves it: one product per store, with what it already has. */
+    async function reviewed(a: SpecStore, places: { store: SpecStore; has: number }[]) {
+      const org = orgStock();
+      const products: { id: number; location_id: number }[] = [];
+      const rows: Row[] = [];
+      for (const { store, has } of places) {
+        const { sku, product } = await stockable(store);
+        const location = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id }, orderBy: { id: 'desc' } });
+        if (has > 0) {
+          await db().stock_levels.create({
+            data: { product_id: product.id, location_id: location.id, quantity_on_hand: has, quantity_reserved: 0, quantity_available: has, cost_per_unit: 10 },
+          });
+        }
+        products.push({ id: product.id, location_id: location.id });
+        rows.push({ sku, location: location.code, quantity: 15, unit_cost: 10 });
+      }
+      const job = await createRun(a, [{ target: 'org_inventory_adjustments', rows }]);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { context: { scope: 'organization' } } });
+      const { id: table_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+      const staged = await db().import_staging_rows.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+      const checked = await inStore(a, () =>
+        org.validateRows(
+          staged.map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id), issues: [] })),
+          { table_id: String(table_id), run_id: job.run_id, movement: 'initial_stock' } as never,
+        ));
+      for (const row of checked) {
+        await db().import_staging_rows.update({ where: { id: row.row_id }, data: { status: row.status, action: row.action, errors: row.issues as any } });
+      }
+      const run = { id: job.run_id, store_id: a.store_id, organization_id: a.organization_id };
+      const card = () => inStore(a, async () => target().subledgersCard(run, job.run_id, await org.initialStockStores(run)));
+      const stock = async () => {
+        const out: (number | null)[] = [];
+        for (const p of products) {
+          const level = await db().stock_levels.findFirst({ where: { product_id: p.id, location_id: p.location_id } });
+          out.push(level ? Number(level.quantity_on_hand) : null);
+        }
+        return out;
+      };
+      return { job, card, stock, codes: checked.map((r) => r.issues.map((i) => i.code)) };
+    }
+    const codesOf = async (job: { run_id: number }) => (await errorsOf(job)).filter((e) => e.severity !== 'warning').map((e) => e.code);
+
+    it('A sin balance y C con balance y existencias: no se pregunta nada, y la de C carga como conteo', async () => {
+      const { a, c } = await twoStores(false);
+      await load(c, [balance(SQUARE)]);
+      const { job, card, stock, codes } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 10 }]);
+      expect(codes).toEqual([[], ['count_fallback']]);
+      expect(await card()).toBeNull();
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual([]);
+      expect([await statusOf(job), await stock()]).toEqual(['completed', [15, 15]]);
+      expect([(await entriesOf(a, { source_type: 'inventory.adjusted' })).length, (await entriesOf(c, { source_type: 'inventory.adjusted' })).length]).toEqual([1, 1]);
+    });
+
+    it('una sola contabilidad para las dos: la tarjeta nombra a A, y la de C carga como conteo', async () => {
+      const { a, c } = await twoStores(true);
+      await manual(a, SQUARE.map((r) => [r.account_code as string, Number(r.debit ?? 0), Number(r.credit ?? 0)]), { source_type: 'import_opening' });
+      const { job, card, stock } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 10 }]);
+      const asked = await card();
+      expect(asked?.details).toMatchObject({ stores: [{ id: a.store_id }] });
+      await answer({ id: job.run_id, ...a }, null, 'opening_includes_subledgers', 'yes', asked?.details);
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual([]);
+      expect(await stock()).toEqual([15, 15]);
+      // Only the count posts: the balance already includes the stock of A.
+      expect(await entriesOf(a, { source_type: 'inventory.adjusted' })).toHaveLength(1);
+    });
+
+    it('C con balance, sin existencias y sin respuesta: la fila sigue esperando la pregunta y no escribe', async () => {
+      const { a, c } = await twoStores(false);
+      const { job, card, stock } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 0 }]);
+      expect(await card()).toBeNull();
+      // Published after the review.
+      await load(c, [balance(SQUARE)]);
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual(['opening_unanswered']);
+      expect(await stock()).toEqual([15, null]);
+      // Once the row is validated again, it is asked about.
+      await db().import_staging_rows.updateMany({ where: { run_id: job.run_id, status: 'error' }, data: { status: 'valid', errors: [] } });
+      expect((await card())?.details).toMatchObject({ stores: [{ id: c.store_id }] });
+    });
+
+    it('un archivo que solo son conteos no pregunta por los saldos de la tienda que importa', async () => {
+      const { a, c } = await twoStores(false);
+      await load(a, [balance(SQUARE)]);
+      const { job, card, stock } = await reviewed(a, [{ store: a, has: 10 }, { store: c, has: 10 }]);
+      expect(await card()).toBeNull();
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual([]);
+      expect(await stock()).toEqual([15, 15]);
+    });
+  });
 
   /** Balance, stock of a product the run created, and portfolio, in one import. */
   async function everything(d17: 'yes' | 'no', inventory: number) {

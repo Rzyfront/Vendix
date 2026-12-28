@@ -6,6 +6,7 @@ import {
   tryResolveVoidPlacement,
 } from '../../accounting/journal-entries/journal-entry-flow.service';
 import {
+  EntryReversalRollbackError,
   ImportEntryReversalAdapter,
   type EntryReversalAttempt,
   entryNumberLockKey,
@@ -131,6 +132,8 @@ function mockTx(opts: MockOpts = {}) {
       ),
     },
     $executeRaw: jest.fn(async () => opts.lock_rows ?? 1),
+    // Every way an entry can be reconciled is read in one statement (P5 of PERLA).
+    $queryRaw: jest.fn(async () => [{ reconciliation_id: opts.match?.reconciliation_id ?? null }]),
   };
   return tx;
 }
@@ -517,6 +520,15 @@ describe('ImportEntryReversalAdapter', () => {
     expectNoWrites(tx);
   });
 
+  it('la conciliación se completa entre la decisión y la escritura: pide revertir la transacción, con su motivo', async () => {
+    const tx = mockTx();
+    tx.bank_reconciliation_matches.findFirst.mockResolvedValue({ id: 4 });
+    const error = await adapter.revert(input, ctxOf(tx)).catch((e) => e);
+    expect(error).toBeInstanceOf(EntryReversalRollbackError);
+    expect(error).toMatchObject({ reason: 'entry_reconciled', entry_id: 70 });
+    expect(tx.accounting_entries.create).not.toHaveBeenCalled();
+  });
+
   it('already reverted (voided with its reversal): reverted / already_reverted, no new reversal', async () => {
     const tx = mockTx({ entry: baseEntry({ status: 'voided' }), reversal: { id: 71, status: 'posted' } });
     const result = await adapter.revert(input, ctxOf(tx));
@@ -675,6 +687,8 @@ describe('resolveVoidPlacement with db = tx and without db', () => {
     entry_number: 'MAN-2027-000010',
     entry_date: new Date('2027-01-15T00:00:00.000Z'),
     accounting_entity_id: ENTITY,
+    fiscal_period_id: 1,
+    source_type: null,
     total_debit: 100,
     fiscal_period: { name: 'Enero 2027', status: 'closed' },
   };
@@ -1000,6 +1014,7 @@ class FakeDb {
       bank_reconciliation_adjustments: { findFirst: async () => null },
       tax_declaration_drafts: { findFirst: async () => null },
       fiscal_periods: { findFirst: async () => null },
+      $queryRaw: async () => [{ reconciliation_id: null }],
       async $executeRaw(query: { sql: string; values: unknown[] }) {
         // A statement: it would take the snapshot if it were the first one.
         const snapshot = db.snapshotOf(state);
