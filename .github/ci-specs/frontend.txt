@@ -28,6 +28,7 @@
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
 **/core/guards/vex-access.guard.spec.ts
+**/core/interceptors/charged-here.interceptor.spec.ts
 **/core/interceptors/image-sizes.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.plan-sale.spec.ts
@@ -49,10 +50,13 @@
 **/core/services/panel-order.service.spec.ts
 **/core/services/panel-voice-preferences.service.spec.ts
 **/core/services/panel-voice-test.service.spec.ts
+**/core/services/payment-voice/charged-here.service.spec.ts
+**/core/services/payment-voice/payment-voice.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
 **/core/services/reading-preferences.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
+**/core/services/spoken-queue.service.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
 **/core/services/theme.service.dark-fields.spec.ts
@@ -385,6 +389,7 @@
 **/payment-center/pages/bank-guide-page/bank-guide-page.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
+**/payment-center/pages/payment-voice-page/payment-voice-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
 **/payroll/components/advances/advance-detail/advance-detail.component.spec.ts

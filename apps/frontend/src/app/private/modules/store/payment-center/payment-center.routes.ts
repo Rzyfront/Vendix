@@ -40,6 +40,14 @@ export const PAYMENT_CENTER_TABS: ModuleTab[] = [
     route: '/admin/payments/assistant',
     permission: PAYMENTS_VIEW_PERMISSION,
   },
+  {
+    id: 'voice',
+    label: 'Voz',
+    description: 'La caja dice en voz alta cuando entra un pago',
+    icon: 'volume-2',
+    route: '/admin/payments/voice',
+    permission: PAYMENTS_VIEW_PERMISSION,
+  },
 ];
 
 export const PAYMENT_CENTER_ROUTES: Routes = [
@@ -95,6 +103,13 @@ export const PAYMENT_CENTER_ROUTES: Routes = [
         loadComponent: () =>
           import('./pages/payment-assistant-page/payment-assistant-page.component').then(
             (c) => c.PaymentAssistantPageComponent,
+          ),
+      },
+      {
+        path: 'voice',
+        loadComponent: () =>
+          import('./pages/payment-voice-page/payment-voice-page.component').then(
+            (c) => c.PaymentVoicePageComponent,
           ),
       },
     ],

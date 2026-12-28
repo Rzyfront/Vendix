@@ -4,6 +4,7 @@ import { Actions } from '@ngrx/effects';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
+import { PaymentVoiceService } from '../../../core/services/payment-voice/payment-voice.service';
 import { ThemeService } from '../../../core/services/theme.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 import * as AuthActions from '../../../core/store/auth/auth.actions';
@@ -37,6 +38,8 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     owner = false,
     appType = 'STORE_ADMIN',
     vex = false,
+    paymentVoice = false,
+    seesOrders = true,
     firstRead = null as Observable<unknown> | null,
   } = {}) {
     const read = of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: {} } } });
@@ -64,11 +67,13 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
             ownerFlag: signal(owner),
             adminFlag: signal(false),
             userSettings: signal({ app_type: appType }),
+            hasPermission: (name: string) => seesOrders && name === 'store:orders:read',
             setDefaultPanelUi,
             updateUserSettings,
           },
         },
-        { provide: StoreSettingsFacade, useValue: { vexEnabled: signal(vex) } },
+        { provide: StoreSettingsFacade, useValue: { vexEnabled: signal(vex), settings: signal({ payment_voice: { enabled: paymentVoice } }) } },
+        { provide: PaymentVoiceService, useValue: { test: () => undefined, testing: signal(false) } },
         { provide: ToastService, useValue: { error: () => undefined } },
         { provide: ThemeService, useValue: theme },
       ],
@@ -212,6 +217,16 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     const { preferences } = updateUserSettings.calls.mostRecent().args[0].config;
     expect(preferences.theme).toBe('glass');
     expect(preferences.ui_scale).toBe('medium');
+  });
+
+  it('QUI-1465: quien ve órdenes ajusta la voz de los pagos en su equipo si la tienda la encendió; cocina no', async () => {
+    expect((await setup({ paymentVoice: true })).page['hasPaymentVoice']()).toBeTrue();
+    TestBed.resetTestingModule();
+    expect((await setup()).page['hasPaymentVoice']()).toBeFalse();
+    TestBed.resetTestingModule();
+    expect((await setup({ paymentVoice: true, seesOrders: false })).page['hasPaymentVoice']()).toBeFalse();
+    TestBed.resetTestingModule();
+    expect((await setup({ appType: 'ORG_ADMIN', paymentVoice: true })).page['hasPaymentVoice']()).toBeFalse();
   });
 
   it('los módulos están en «Mi panel»; la voz es de quien puede usar a Vex', async () => {

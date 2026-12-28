@@ -9349,6 +9349,8 @@ export const ErrorCodes = {
   PAYVAL_CHECK_IN_PROGRESS: { code: 'PAYVAL_CHECK_IN_PROGRESS', httpStatus: 409, devMessage: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.' },
   PAYVAL_CHECK_RECEIPT_USED: { code: 'PAYVAL_CHECK_RECEIPT_USED', httpStatus: 409, devMessage: 'Este comprobante ya se usó en otra venta. No lo uses para esta.' },
   PAYVAL_CHECK_NEEDS_REVIEW: { code: 'PAYVAL_CHECK_NEEDS_REVIEW', httpStatus: 409, devMessage: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.' },
+  // QUI-1465: anuncio de pagos en voz alta.
+  PAYVOICE_EVENT_NOT_FOUND: { code: 'PAYVOICE_EVENT_NOT_FOUND', httpStatus: 404, devMessage: 'Ese anuncio de pago no existe o ya venció.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

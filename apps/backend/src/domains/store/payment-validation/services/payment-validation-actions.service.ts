@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
@@ -16,6 +17,7 @@ import {
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
+import { PAYMENT_CONFIRMED_EVENT, type PaymentConfirmedEvent } from '../contracts/payment-events.contract';
 import {
   NoticeCandidate,
   parseValidatableRef,
@@ -121,6 +123,7 @@ export class PaymentValidationActionsService {
     private readonly matching: PaymentMatchingService,
     private readonly audit: AuditService,
     @Optional() private readonly blocked?: BlockedAttemptRecorder,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   async validate(ref: string, input: ValidatePaymentInput = {}) {
@@ -185,6 +188,7 @@ export class PaymentValidationActionsService {
 
     const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
     if (claim) await this.blocked?.resolveMissingNotice({ payment_ref: ref });
+    await this.emitConfirmed(ctx.storeId, payment, claim ? (input.notice_id as number) : null, 'manual');
 
     return {
       payment_ref: ref,
@@ -245,6 +249,7 @@ export class PaymentValidationActionsService {
       this.logger.warn(`[auto] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
     }
     await this.auditValidated(ctx, ref, parsed, noticeId, scored, 'assistant');
+    await this.emitConfirmed(ctx.storeId, payment, noticeId, 'assistant');
     return scored as unknown as NoticeCandidate;
   }
 
@@ -538,6 +543,42 @@ export class PaymentValidationActionsService {
         score: scored?.score ?? null,
       },
     });
+  }
+
+  /**
+   * QUI-1465 — avisa que el pago quedó confirmado. Va después de guardar y nunca
+   * afecta el cobro: un fallo aquí, o de quien escucha, solo queda en el registro.
+   */
+  private async emitConfirmed(
+    storeId: number,
+    payment: LoadedPayment,
+    noticeId: number | null,
+    source: PaymentConfirmedEvent['source'],
+  ): Promise<void> {
+    if (!this.events) return;
+    try {
+      const where = { id: payment.source_id };
+      const row =
+        payment.source_type === 'order_payment'
+          ? await this.prisma.payments.findFirst({
+              where: { ...where, orders: { store_id: storeId } },
+              select: { currency: true },
+            })
+          : await this.prisma.payment_requests.findFirst({ where, select: { currency: true } });
+      const event: PaymentConfirmedEvent = {
+        event_id: `confirmed:${payment.ref}:${noticeId ?? 'manual'}`,
+        store_id: storeId,
+        payment_ref: payment.ref,
+        amount: payment.amount,
+        currency: row?.currency ?? 'COP',
+        source,
+        notice_id: noticeId,
+        occurred_at: new Date().toISOString(),
+      };
+      this.events.emit(PAYMENT_CONFIRMED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(`[confirmed] ${payment.ref} sin anunciar: ${(error as Error)?.message}`);
+    }
   }
 
   private async wasValidatedByAssistant(

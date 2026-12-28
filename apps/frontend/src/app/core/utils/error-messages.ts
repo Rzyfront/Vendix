@@ -1791,6 +1791,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este pago ya no está pendiente: no necesitas subir el comprobante.',
   PAYVAL_RECEIPT_DINER_LIMIT:
     'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.',
+  PAYVOICE_EVENT_NOT_FOUND: 'Ese anuncio de pago ya no está disponible.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:
