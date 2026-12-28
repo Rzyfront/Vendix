@@ -9,7 +9,7 @@ import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis
 import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { importScopedTx } from '../common/import-tenant-sql';
-import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
+import { IMPORT_ALL_OR_NOTHING_TARGETS, IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
   IMPORT_MOVEMENT_CATALOG,
@@ -188,7 +188,8 @@ export class ImportStagingService {
 
   /**
    * «Reintentar filas con error»: the rows that were fine and only missed
-   * their turn (another operation had the record, the time ran out) are read
+   * their turn (another operation had the record, the time ran out, or the
+   * rest of a sheet that loads whole or not at all failed) are read
    * again, so they are ready to load, with the choice they had and what they
    * change TODAY. The other ones keep their error until the person corrects
    * them. A failure here leaves the retry as it was; asking again repeats it.
@@ -197,12 +198,17 @@ export class ImportStagingService {
     try {
       const run = await this.access.authored(publicId);
       if (!this.access.isEditable(run) || stagingEditLease(run)) return;
+      const whole = (await this.view.tables(run.id)).filter((t) => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? ''));
       const rows = (await this.prisma.import_staging_rows.findMany({
         where: {
           run_id: run.id,
           status: 'error',
           excluded: false,
-          OR: IMPORT_MISSED_TURN_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })),
+          OR: [
+            ...IMPORT_MISSED_TURN_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })),
+            // Every row of such a sheet has the reason of the sheet: nothing in them has to be corrected.
+            { table_id: { in: whole.map((t) => t.id) } },
+          ],
         },
         select: { id: true, table_id: true },
         orderBy: { id: 'asc' },
