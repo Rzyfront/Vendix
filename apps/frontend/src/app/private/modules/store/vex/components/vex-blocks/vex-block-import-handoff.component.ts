@@ -27,6 +27,9 @@ const HANDOFF_URL = /^\/admin\/settings\/imports\/[\w%.-]+\?(?:context=[a-z_]+&)
 /** What it says of a reading that was waiting; past that state it no longer holds. */
 const AI_REASONS: readonly string[] = ['ai_consent', 'ai_unavailable'];
 
+/** «Este análisis falló» would be false: what stopped was the load, or the check of the file. */
+const OWN_FAILURE_TEXT: readonly string[] = ['apply_nothing_applied', 'upload_unverified'];
+
 type Ended = 'failed' | 'cancelled' | 'expired';
 const isEnded = (status: string): status is Ended => status === 'failed' || status === 'cancelled' || status === 'expired';
 
@@ -174,9 +177,8 @@ export class VexBlockImportHandoffComponent {
 
   readonly endedText = computed(() => {
     const view = this.view();
-    // «Este análisis falló» would be false: what stopped was the load.
-    if (view?.status === 'failed' && view.failure_code === 'apply_nothing_applied') {
-      return IMPORT_FAILURE_COPY.apply_nothing_applied.text;
+    if (view?.status === 'failed' && view.failure_code && OWN_FAILURE_TEXT.includes(view.failure_code)) {
+      return IMPORT_FAILURE_COPY[view.failure_code].text;
     }
     return view && isEnded(view.status) ? this.copy.ended[view.status] : '';
   });
