@@ -5,6 +5,9 @@
 // está en voz-ia.permitidos.json con el motivo: quién la activa. Si agregas algo que
 // habla en el panel, léelo con `PanelMessageReadoutService`, que respeta la elección.
 //
+// `veces`: cuántas veces pide voz. `revisa`: cuántas veces mira si la voz elegida es la
+// del dispositivo. Quitar una de esas revisiones también falla.
+//
 //   node --test apps/frontend/scripts/voz-ia.test.cjs
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -21,11 +24,16 @@ const PANEL = [
   /\/kds\/voice[`'"]/g,
   /\/warm[`'"]/g,
   // Pedirle al servidor que hable, o llamar a quien lo hace.
-  /\bspeak['"]?\s*:\s*true\b/g,
+  // Cualquier valor que no sea `false`: `speak: true`, `speak: this.on()`, `{ speak }`.
+  // Una lista o un texto (`speak: ['text']`) es el paso «Voz» de Flujos, no un pedido.
+  /(?<!case ['"])\bspeak['"]?\s*:(?!\s*(?:false|boolean|undefined)\b)(?!\s*['"[])/g,
+  /(?<=[{,]\s*)\bspeak\b(?=\s*[,}])/g,
   /\bappend\(\s*['"]speak['"]/g,
   /\.synthesizeSpeech\s*(?:\?\.)?\(/g,
   /\.warm\s*(?:\?\.)?\(/g,
 ];
+// Mirar si la voz elegida es la gratis antes de pedir audio.
+const REVISION = [/\b(?:mode(?:\(\))?|voiceMode)\s*[!=]==\s*'device'/g];
 const SERVIDOR = [
   /\.(?:runSpeech|generateSpeech|synthesize|synthesizeText|synthesizeVexiSpeech|warmFillers|speak)\s*\(/g,
 ];
@@ -50,6 +58,9 @@ test('reconoce lo que genera voz con IA', () => {
   assert.equal(count("this.http.post('/store/kds/voice', { text });", PANEL), 1);
   assert.equal(count('this.api.stream(id, { speak: true });', PANEL), 1);
   assert.equal(count("form.append('speak', 'true');", PANEL), 1);
+  assert.equal(count('this.api.stream(id, { speak: this.on() });', PANEL), 1);
+  assert.equal(count('this.api.stream(id, { text, speak });', PANEL), 1);
+  assert.equal(count("interface A { speak?: boolean }\nconst b = { speak: ['text'] };", PANEL), 0);
   assert.equal(count('void this.voice.warm();', PANEL), 1);
   assert.equal(count('void this.voice.warm?.();', PANEL), 1);
   assert.equal(count('// this.voice.warm();\nspeak: false', PANEL), 0);
@@ -80,6 +91,18 @@ test('cada lugar que habla con IA dice quién lo activa', () => {
   );
   const stale = Object.keys(PERMITIDOS).filter((file) => (found[file] ?? 0) !== PERMITIDOS[file].veces);
   assert.deepEqual(stale, [], 'La lista de permitidos ya no coincide con el código: actualízala.');
+  const unchecked = Object.entries(PERMITIDOS)
+    .filter(([file]) => file.startsWith('apps/frontend/'))
+    .map(([file, { revisa = 0 }]) => [file, count(read(file), REVISION), revisa])
+    .filter(([, checks, expected]) => checks !== expected)
+    .map(([file, checks, expected]) => `  ${file}: ${checks} (en la lista: ${expected})`);
+  assert.equal(
+    unchecked.length,
+    0,
+    'Cambió cuántas veces se mira si la voz elegida es la del dispositivo antes de pedir audio:\n' +
+      `${unchecked.join('\n')}\n` +
+      'Si quitaste una revisión, esa voz gastaría saldo sin que nadie la activara. Si agregaste una, actualiza `revisa`.',
+  );
   for (const [file, { motivo }] of Object.entries(PERMITIDOS)) assert.ok(motivo?.trim(), `${file}: falta el motivo`);
 });
 

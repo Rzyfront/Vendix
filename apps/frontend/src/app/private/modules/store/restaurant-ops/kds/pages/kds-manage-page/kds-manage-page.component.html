@@ -178,7 +178,7 @@
           <p class="display-hint" data-testid="kds-voice-quota-summary">
             <strong>Voz de Vendix este mes:</strong>
             @if (!quota.enabled) {
-              No incluidos en tu plan (puedes usar la voz del dispositivo, que es gratis).
+              No incluida en tu plan (puedes usar la voz del dispositivo, que es gratis).
             } @else if (quota.cap === null) {
               {{ formatVoiceMinutes(quota.used) }} usados · Sin límite.
             } @else {
@@ -227,8 +227,9 @@
               [activeSource]="voice.activeSource()"
               [notice]="voice.notice()?.message ?? null"
               [inherited]="voicePreferences.inherited()"
+              [storeMode]="voicePreferences.storeMode()"
               (modeChange)="voice.setMode($event)"
-              (useStoreRequested)="voicePreferences.useStoreMode()"
+              (useStoreRequested)="voice.useStoreMode()"
               (voiceURIChange)="voicePreferences.setVoiceURI($event)"
               (rateChange)="voicePreferences.setRate($event)"
               (volumeChange)="setVoiceVolume($event)"

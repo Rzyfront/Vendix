@@ -3,6 +3,7 @@ import { voiceInUseLabel } from '../../../../../../../core/services/voice-readou
 import {
   VOICE_COST_MESSAGE,
   VoiceUsageService,
+  hasVoiceBalance,
   voiceBalanceMessage,
 } from '../../../../../../../core/services/voice-usage.service';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -50,11 +51,11 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
               {{ text }}
             }
           </span>
-          @if (cost()) {
+          @if (canActivate()) {
             <app-button variant="outline" size="sm" (clicked)="voice.setMode('vendix')">
               Activar la Voz de Vendix
             </app-button>
-          } @else {
+          } @else if (!cost()) {
             <app-button variant="outline" size="sm" (clicked)="askCost()">
               Volver a la Voz de Vendix
             </app-button>
@@ -126,10 +127,13 @@ export class KdsVoiceBarComponent {
 
   /** Lo que gasta la Voz de Vendix, antes de volver a activarla. */
   protected readonly cost = signal<string | null>(null);
+  /** Ya se vio el gasto y la Voz de Vendix sonaría: el plan la incluye y queda saldo. */
+  protected readonly canActivate = signal(false);
 
   protected async askCost(): Promise<void> {
     const usage = await this.injector.get(VoiceUsageService).load();
     this.cost.set(`${VOICE_COST_MESSAGE} ${voiceBalanceMessage(usage)}`);
+    this.canActivate.set(hasVoiceBalance(usage));
   }
 
   /** Indica qué voz se está usando en esta pantalla cuando la voz está encendida. */

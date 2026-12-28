@@ -87,6 +87,42 @@ describe('VoiceModeSelectorComponent', () => {
     expect(button('Activar')!.disabled).toBeTrue();
   });
 
+  it('sin saldo no deja activar la de Vendix, pero sí la Automática', async () => {
+    usage = { enabled: true, used: 1800, cap: 1800 };
+    await choose('vendix');
+    expect(find('voice-cost-confirm')!.textContent).toContain('Ya se gastó el saldo');
+    expect(button('Activar')!.disabled).toBeTrue();
+    await choose('auto');
+    expect(button('Activar')!.disabled).toBeFalse();
+  });
+
+  it('tocar la voz que hereda de la tienda la deja fija en este equipo', async () => {
+    await choose('device');
+    expect(chosen).toEqual([]);
+    fixture.componentRef.setInput('inherited', true);
+    await choose('device');
+    expect(chosen).toEqual(['device']);
+  });
+
+  it('volver a la de la tienda, si gasta, también dice antes cuánto', async () => {
+    let back = 0;
+    fixture.componentInstance.useStoreRequested.subscribe(() => back++);
+    fixture.componentRef.setInput('inherited', false);
+    fixture.componentRef.setInput('storeMode', 'vendix');
+    await fixture.whenStable();
+    expect(find('voice-store-choice')!.textContent).toContain('La de la tienda es «Voz de Vendix»');
+
+    button('Usar la de la tienda')!.click();
+    await fixture.whenStable();
+    expect(back).toBe(0);
+    expect(find('voice-cost-confirm')!.textContent).toContain('Quedan 20 min de 30 min este mes');
+
+    button('Activar')!.click();
+    await fixture.whenStable();
+    expect(back).toBe(1);
+    expect(chosen).toEqual([]);
+  });
+
   it('volver a la del dispositivo es un toque', async () => {
     fixture.componentRef.setInput('mode', 'vendix');
     await fixture.whenStable();
@@ -113,6 +149,7 @@ describe('VoiceModeSelectorComponent', () => {
     expect(find('voice-store-choice')!.textContent).toContain('toda la tienda');
 
     fixture.componentRef.setInput('inherited', false);
+    fixture.componentRef.setInput('storeMode', 'device');
     await fixture.whenStable();
     button('Usar la de la tienda')!.click();
     expect(back).toBe(1);

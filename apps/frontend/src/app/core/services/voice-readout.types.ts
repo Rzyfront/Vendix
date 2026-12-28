@@ -84,6 +84,11 @@ export function activeVoiceSourceLabel(source: ActiveVoiceSource): string {
   return source === 'vendix' ? 'Voz de Vendix' : 'Voz del dispositivo';
 }
 
+/** El nombre de cada opción, igual en todas las pantallas. */
+export function voiceModeLabel(mode: VoiceReadoutMode): string {
+  return VOICE_MODE_OPTIONS.find((option) => option.id === mode)?.label ?? '';
+}
+
 /** Cuál voz se está usando, en una línea: «Voz del dispositivo · gratis». */
 export function voiceInUseLabel(mode: VoiceReadoutMode, source: ActiveVoiceSource): string {
   // Solo la automática cambia de voz sola; en las otras manda lo elegido.

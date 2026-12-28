@@ -20,9 +20,11 @@ const DEFAULT_KINDS: readonly KdsVoiceKind[] = ['new', 'ready', 'cancelled', 'de
  * la tienda (`restaurant.kds_voice_enabled`) es aparte.
  *
  * Sin elegir, la pantalla usa la voz de la tienda, que empieza en la del
- * dispositivo. Al pasar de la versión 1 (QUI-1466), «device» y «auto» se
- * conservan porque alguien los eligió; la de Vendix pudo ser heredada: pasa a
- * la del dispositivo y se avisa una vez (`moved`), con la opción de volver.
+ * dispositivo. Al pasar de la versión 1 (QUI-1466), «auto» se conserva porque
+ * alguien la eligió. «device» pudo ser elegida o la de fábrica: se conserva
+ * también, para que ninguna pantalla empiece a gastar sola; volver a la de la
+ * tienda es un toque. La de Vendix pudo ser heredada: pasa a la del dispositivo
+ * y se avisa una vez (`moved`), con la opción de volver.
  */
 @Injectable({ providedIn: 'root' })
 export class KdsVoicePreferencesService {

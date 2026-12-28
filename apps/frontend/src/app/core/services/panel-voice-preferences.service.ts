@@ -12,6 +12,12 @@ import {
   type VoiceReadoutPrefs,
 } from './voice-readout.types';
 
+/**
+ * Desde este día la voz empieza en la del dispositivo (QUI-1466). Quien creó su
+ * usuario después nunca oyó la de Vendix sin activarla: no hay cambio que avisar.
+ */
+const DEVICE_VOICE_SINCE = Date.parse('2026-12-29T00:00:00Z');
+
 type SavedPrefs = Partial<Record<keyof VoiceReadoutPrefs | 'moved', unknown>>;
 
 /**
@@ -164,8 +170,11 @@ export class PanelVoicePreferencesService {
     if (isVoiceReadoutMode(prefs?.mode) && (saved || prefs.mode !== 'vendix')) {
       this._ownMode.set(prefs.mode);
     }
-    // Sin nada guardado también sonaba la de Vendix: se avisa igual, una vez.
-    this._moved.set(saved ? saved.moved === true : this._ownMode() === null);
+    // Sin nada guardado también sonaba la de Vendix: se avisa igual, una vez, a
+    // quien ya usaba Vendix antes del cambio.
+    this._moved.set(
+      saved ? saved.moved === true : this._ownMode() === null && (legacy !== null || this.isEarlierUser()),
+    );
     if (!prefs) return;
     if (typeof prefs.voiceURI === 'string' && prefs.voiceURI.trim()) {
       this._voiceURI.set(prefs.voiceURI.trim());
@@ -176,6 +185,11 @@ export class PanelVoicePreferencesService {
     if (typeof prefs.volume === 'number') {
       this._volume.set(clampVoiceVolume(prefs.volume));
     }
+  }
+
+  private isEarlierUser(): boolean {
+    const user = this.authFacade?.user?.() as { created_at?: string | null } | null | undefined;
+    return Date.parse(user?.created_at ?? '') < DEVICE_VOICE_SINCE;
   }
 
   private read(prefix: string, key: string): SavedPrefs | null {

@@ -429,6 +429,24 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
       expect(api.synthesizeSpeech).not.toHaveBeenCalled();
     });
 
+    for (const decision of ['approved', 'rejected'] as const) {
+      it(`con la voz del dispositivo, seguir después de «${decision}» no pide audio al servidor`, async () => {
+        TestBed.inject(PanelVoicePreferencesService).setMode('device');
+        store.toggleVoiceMode();
+        store.continueBatchDecision('b-1', decision, 10);
+        await settle();
+
+        expect(api.createStreamIntent).toHaveBeenCalledTimes(1);
+        const options = api.createStreamIntent.calls.mostRecent().args[2];
+        expect(options?.continuation).toBe(decision);
+        expect(options?.speak).not.toBeTrue();
+
+        stream$.next({ type: 'text', content: 'Quedó listo. ' });
+        expect(voice.startDeviceTurn).toHaveBeenCalledTimes(1);
+        expect(voice.startTurn).not.toHaveBeenCalled();
+      });
+    }
+
     it('en modo automático si «Escuchar» falla con Voz Vendix pasa una sola vez a la voz del equipo', async () => {
       const panelVoice = TestBed.inject(PanelVoicePreferencesService);
       panelVoice.setMode('auto');

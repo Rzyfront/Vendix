@@ -19,12 +19,14 @@ import {
   VOICE_MODE_OPTIONS,
   spanishVoiceSteps,
   voiceInUseLabel,
+  voiceModeLabel,
   type ActiveVoiceSource,
   type VoiceReadoutMode,
 } from '../../../core/services/voice-readout.types';
 import {
   VOICE_COST_MESSAGE,
   VoiceUsageService,
+  hasVoiceBalance,
   voiceBalanceMessage,
   type VoiceUsage,
 } from '../../../core/services/voice-usage.service';
@@ -68,7 +70,7 @@ import {
         }
       </div>
 
-      @if (asking(); as wanted) {
+      @if (asking()) {
         <div class="vms__alert" role="alert" data-testid="voice-cost-confirm">
           <app-icon name="alert-triangle" [size]="16" />
           <div class="vms__alert-body">
@@ -79,7 +81,7 @@ import {
                 variant="primary"
                 size="sm"
                 [disabled]="!canActivate()"
-                (clicked)="activate(wanted)"
+                (clicked)="activate()"
               >
                 Activar
               </app-button>
@@ -103,8 +105,13 @@ import {
           @if (inherited()) {
             <span>Es la voz elegida para toda la tienda.</span>
           } @else {
-            <span>Este equipo tiene su propia voz.</span>
-            <app-button variant="ghost" size="sm" (clicked)="useStoreRequested.emit()">
+            <span>
+              Este equipo tiene su propia voz.
+              @if (storeModeLabel(); as label) {
+                La de la tienda es «{{ label }}».
+              }
+            </span>
+            <app-button variant="ghost" size="sm" (clicked)="useStore()">
               Usar la de la tienda
             </app-button>
           }
@@ -405,6 +412,8 @@ export class VoiceModeSelectorComponent {
   readonly showDeviceControls = input<boolean>(true);
   /** ¿Usa la de la tienda? `null` = aquí no aplica. */
   readonly inherited = input<boolean | null>(null);
+  /** La voz de toda la tienda, para decir cuál es y si gasta antes de volver a ella. */
+  readonly storeMode = input<VoiceReadoutMode | null>(null);
   readonly testing = input<boolean>(false);
   readonly activeSource = input<ActiveVoiceSource | null>(null);
   readonly notice = input<string | null>(null);
@@ -418,8 +427,8 @@ export class VoiceModeSelectorComponent {
   readonly useStoreRequested = output<void>();
 
   private readonly injector = inject(Injector);
-  /** Voz que gasta y espera el sí de la persona. */
-  protected readonly asking = signal<VoiceReadoutMode | null>(null);
+  /** Voz que gasta y espera el sí de la persona: una de las opciones o la de la tienda. */
+  protected readonly asking = signal<VoiceReadoutMode | 'store' | null>(null);
   /** `undefined` mientras se lee; `null` si no se pudo leer. */
   private readonly usage = signal<VoiceUsage | null | undefined>(undefined);
   protected readonly balance = computed(() => {
@@ -428,7 +437,15 @@ export class VoiceModeSelectorComponent {
   });
   protected readonly canActivate = computed(() => {
     const usage = this.usage();
-    return usage !== undefined && usage?.enabled !== false;
+    if (usage === undefined) return false;
+    const asked = this.asking();
+    const mode = asked === 'store' ? this.storeMode() : asked;
+    // Sin saldo la Automática todavía habla, con la del dispositivo.
+    return mode === 'auto' ? usage?.enabled !== false : hasVoiceBalance(usage);
+  });
+  protected readonly storeModeLabel = computed(() => {
+    const mode = this.storeMode();
+    return mode && voiceModeLabel(mode);
   });
 
   readonly modeOptions = VOICE_MODE_OPTIONS;
@@ -475,17 +492,31 @@ export class VoiceModeSelectorComponent {
   selectMode(mode: VoiceReadoutMode): void {
     this.browserSpeech.unlock();
     this.asking.set(null);
-    if (mode === this.mode()) return;
+    if (mode === this.mode()) {
+      // Tocar la que hereda de la tienda la deja fija en este equipo.
+      if (this.inherited()) this.modeChange.emit(mode);
+      return;
+    }
     if (this.mode() === 'device') void this.askBeforeSpending(mode);
     else this.modeChange.emit(mode);
   }
 
-  protected activate(mode: VoiceReadoutMode): void {
+  /** Volver a la de la tienda también pregunta si se pasa de la gratis a una que gasta. */
+  protected useStore(): void {
+    this.browserSpeech.unlock();
     this.asking.set(null);
-    this.modeChange.emit(mode);
+    if (this.mode() === 'device' && this.storeMode() !== 'device') void this.askBeforeSpending('store');
+    else this.useStoreRequested.emit();
   }
 
-  private async askBeforeSpending(mode: VoiceReadoutMode): Promise<void> {
+  protected activate(): void {
+    const mode = this.asking();
+    this.asking.set(null);
+    if (mode === 'store') this.useStoreRequested.emit();
+    else if (mode) this.modeChange.emit(mode);
+  }
+
+  private async askBeforeSpending(mode: VoiceReadoutMode | 'store'): Promise<void> {
     this.usage.set(undefined);
     this.asking.set(mode);
     this.usage.set(await this.injector.get(VoiceUsageService).load());

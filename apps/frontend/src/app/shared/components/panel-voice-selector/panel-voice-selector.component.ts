@@ -19,6 +19,7 @@ import { VoiceModeSelectorComponent } from '../voice-mode-selector/voice-mode-se
       [ariaLabel]="ariaLabel()"
       [mode]="voice.mode()"
       [inherited]="voice.inherited()"
+      [storeMode]="voice.storeMode()"
       [voiceURI]="voice.voiceURI()"
       [rate]="voice.rate()"
       [volume]="voice.volume()"

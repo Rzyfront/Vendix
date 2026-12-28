@@ -2,7 +2,13 @@ import { Injectable, Injector, inject } from '@angular/core';
 
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { PanelVoicePreferencesService } from './panel-voice-preferences.service';
-import { VOICE_COST_MESSAGE, type VoiceUsage, VoiceUsageService, voiceBalanceMessage } from './voice-usage.service';
+import {
+  VOICE_COST_MESSAGE,
+  type VoiceUsage,
+  VoiceUsageService,
+  hasVoiceBalance,
+  voiceBalanceMessage,
+} from './voice-usage.service';
 
 const TITLE = 'Ahora habla la voz del dispositivo';
 
@@ -20,7 +26,7 @@ export class VoiceMoveNoticeService {
     if (!this.preferences.moved()) return;
     this.preferences.acknowledgeMove();
     const usage = await this.readUsage();
-    const canPay = !usage || (usage.enabled && (usage.cap === null || usage.used < usage.cap));
+    const canPay = hasVoiceBalance(usage);
     this.toast.show({
       title: TITLE,
       description: canPay

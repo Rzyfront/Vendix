@@ -25,6 +25,11 @@ export function formatVoiceMinutes(seconds: number): string {
 export const VOICE_COST_MESSAGE =
   'Cada minuto que hable gasta 1 minuto de voz de tu plan. Más o menos: medio minuto por una respuesta de Vex y 4 segundos por un aviso de cocina.';
 
+/** ¿Sonaría hoy la Voz de Vendix? Si no se pudo leer el saldo, se deja intentar. */
+export function hasVoiceBalance(usage: VoiceUsage | null): boolean {
+  return !usage || (usage.enabled && (usage.cap === null || usage.used < usage.cap));
+}
+
 /** Cuánto queda este mes. `null` = no se pudo leer. */
 export function voiceBalanceMessage(usage: VoiceUsage | null): string {
   if (!usage) return 'No pudimos ver cuánto saldo de voz queda este mes.';

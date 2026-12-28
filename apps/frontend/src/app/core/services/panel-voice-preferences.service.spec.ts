@@ -6,7 +6,7 @@ import { PanelVoicePreferencesService } from './panel-voice-preferences.service'
 import { type VoiceReadoutMode, autoFallbackNotice } from './voice-readout.types';
 
 describe('PanelVoicePreferencesService (QUI-1298)', () => {
-  const currentUser = signal<{ id: number } | null>({ id: 101 });
+  const currentUser = signal<{ id: number; created_at?: string } | null>({ id: 101 });
 
   const storeMode = signal<VoiceReadoutMode>('device');
 
@@ -123,6 +123,15 @@ describe('PanelVoicePreferencesService (QUI-1298)', () => {
       const reloaded = TestBed.runInInjectionContext(() => new PanelVoicePreferencesService());
       expect(reloaded.mode()).toBe('device');
       expect(reloaded.moved()).toBeFalse();
+    });
+
+    it('sin nada guardado avisa a quien ya usaba Vendix, no a un usuario nuevo', () => {
+      currentUser.set({ id: 101, created_at: '2026-11-02T15:00:00.000Z' });
+      expect(TestBed.inject(PanelVoicePreferencesService).moved()).toBeTrue();
+
+      currentUser.set({ id: 202, created_at: '2027-01-15T15:00:00.000Z' });
+      TestBed.flushEffects();
+      expect(TestBed.inject(PanelVoicePreferencesService).moved()).toBeFalse();
     });
 
     it('quien vuelve a la de Vendix la conserva', () => {

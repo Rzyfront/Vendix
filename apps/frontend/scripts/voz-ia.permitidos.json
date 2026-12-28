@@ -5,10 +5,12 @@
   },
   "apps/frontend/src/app/core/services/panel-voice-test.service.ts": {
     "veces": 2,
+    "revisa": 1,
     "motivo": "«Probar voz»: solo si la persona tiene elegida la Voz de Vendix o la Automática."
   },
   "apps/frontend/src/app/core/services/vexi-voice-consent.service.ts": {
     "veces": 1,
+    "revisa": 1,
     "motivo": "Acuse de una aprobación por voz: no lo pide con la voz del dispositivo."
   },
   "apps/frontend/src/app/core/services/vexi-voice-pipeline.service.ts": {
@@ -16,23 +18,26 @@
     "motivo": "Prepara las muletillas de la Voz de Vendix. Quien lo llama revisa antes la voz elegida."
   },
   "apps/frontend/src/app/core/services/vexi-api.service.ts": {
-    "veces": 2,
+    "veces": 4,
     "motivo": "Pasa lo que decide vexi.effects, que revisa la voz elegida."
   },
   "apps/frontend/src/app/core/store/vexi/vexi.facade.ts": {
-    "veces": 1,
-    "motivo": "Dice que la persona hablaba; el audio ya vino con el acuse o lo lee el dispositivo."
+    "veces": 4,
+    "motivo": "Pasa si la persona hablaba; vexi.effects revisa la voz elegida antes de pedir audio."
   },
   "apps/frontend/src/app/shared/components/vexi-dock/vexi-panel.component.ts": {
     "veces": 1,
+    "revisa": 1,
     "motivo": "Al abrir el modo voz, solo si la voz elegida no es la del dispositivo."
   },
   "apps/frontend/src/app/private/modules/store/restaurant-ops/kds/services/kds-voice.service.ts": {
     "veces": 1,
+    "revisa": 6,
     "motivo": "Avisos de cocina: solo si la pantalla o la tienda eligió la Voz de Vendix o la Automática."
   },
   "apps/frontend/src/app/private/modules/store/vex/state/vex-chat.store.ts": {
-    "veces": 3,
+    "veces": 7,
+    "revisa": 5,
     "motivo": "Modo voz y «Escuchar» de Vex: revisan la voz elegida antes de pedir audio."
   },
   "apps/frontend/src/app/private/modules/store/vex/services/vex-api.service.ts": {
@@ -42,6 +47,20 @@
   "apps/frontend/src/app/private/modules/store/apps/page-builder/vex-design-chat-panel.component.ts": {
     "veces": 1,
     "motivo": "«Escuchar» del chat de diseño, por PanelMessageReadoutService."
+  },
+  "apps/frontend/src/app/core/store/vexi/vexi.effects.ts": {
+    "veces": 10,
+    "revisa": 6,
+    "motivo": "Mensajes y aprobaciones de Vexi: solo piden audio si la voz elegida no es la del dispositivo."
+  },
+  "apps/frontend/src/app/core/store/vexi/vexi.reducer.ts": {
+    "veces": 2,
+    "motivo": "Guarda si el último mensaje fue hablado, para repetirlo igual. No pide audio."
+  },
+  "apps/frontend/src/app/core/services/panel-message-readout.service.ts": {
+    "veces": 0,
+    "revisa": 1,
+    "motivo": "Lee por todos los avisos y «Escuchar»: con la voz del dispositivo no llama a quien pide el audio."
   },
   "apps/backend/src/domains/superadmin/ai-engine/ai-voice-profiles.service.ts": {
     "veces": 1,
