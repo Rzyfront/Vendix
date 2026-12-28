@@ -297,6 +297,16 @@ export class CashSessionReportPrintService {
         section('Cómo se llega al efectivo', breakdown) +
         section('Entradas de la sesión', inflowsHtml) +
         section('Salidas de la sesión', outflowsHtml) +
+        // QUI-1463: informativo, no entra al arqueo.
+        (r.transfers
+          ? section(
+              'Transferencias',
+              table(
+                row(`Confirmadas (${r.transfers.confirmed.count})`, fmt(r.transfers.confirmed.total)) +
+                  row(`Faltan por confirmar (${r.transfers.missing.count})`, fmt(r.transfers.missing.total)),
+              ),
+            )
+          : '') +
         section('Ventas', sales);
     } else {
       top =

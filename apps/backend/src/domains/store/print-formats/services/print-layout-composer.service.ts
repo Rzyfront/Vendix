@@ -2835,6 +2835,16 @@ export class PrintLayoutComposerService {
         block('Cómo se llega al efectivo', breakdown) +
         block('Entradas de la sesión', inflowsHtml) +
         block('Salidas de la sesión', outflowsHtml) +
+        // QUI-1463: informativo, no entra al arqueo.
+        (r.transfers
+          ? block(
+              'Transferencias',
+              table(
+                row(`Confirmadas (${r.transfers.confirmed.count})`, fmt(r.transfers.confirmed.total)) +
+                  row(`Faltan por confirmar (${r.transfers.missing.count})`, fmt(r.transfers.missing.total)),
+              ),
+            )
+          : '') +
         block('Ventas', sales);
     } else {
       // Respaldo legacy (backend sin consolidado / desglose).

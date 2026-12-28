@@ -247,6 +247,15 @@ export function buildBlindCloseEmail(
           '',
         ]
       : []),
+    // QUI-1463: informativo, igual que en pantalla; no entra al arqueo.
+    ...(r.transfers
+      ? [
+          'TRANSFERENCIAS',
+          `Confirmadas (${r.transfers.confirmed.count}): ${money(r.transfers.confirmed.total)}`,
+          `Faltan por confirmar (${r.transfers.missing.count}): ${money(r.transfers.missing.total)}`,
+          '',
+        ]
+      : []),
     'VENTAS',
     `Órdenes: ${sales.orders_count}`,
     `Subtotal: ${money(sales.subtotal)}`,

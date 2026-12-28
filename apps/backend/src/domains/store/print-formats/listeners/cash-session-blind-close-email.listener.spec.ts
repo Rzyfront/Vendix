@@ -215,6 +215,15 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
       report: { ...REPORT, reversals }, storeName: 'T', openedAt: 'a', closedAt: 'b',
     }).text;
 
+  it('QUI-1463: trae las transferencias confirmadas y las que faltan, solo si las hubo', () => {
+    const transfers = { confirmed: { count: 2, total: 150000 }, missing: { count: 1, total: 30000 } };
+    const body = buildBlindCloseEmail({
+      report: { ...REPORT, transfers }, storeName: 'T', openedAt: 'a', closedAt: 'b',
+    }).text;
+    expect(body).toContain('TRANSFERENCIAS\nConfirmadas (2): $150.000\nFaltan por confirmar (1): $30.000');
+    expect(text()).not.toContain('TRANSFERENCIAS');
+  });
+
   it('trae cantidad, valor, impuesto, listado corto y lo que falta explicar', () => {
     const body = text(REVERSALS);
     expect(body).toContain('Canceladas (17): $90.000 · Impuesto: $4.200');
