@@ -79,6 +79,7 @@ export class PaymentsAnalyticsController {
     tz: string,
     query: PaymentsAnalyticsQueryDto,
     rowCount: number,
+    note?: string,
   ) {
     const filters = await this.report_filter_labels_service.describe(
       query,
@@ -88,7 +89,7 @@ export class PaymentsAnalyticsController {
     if (rowCount >= PAYMENTS_EXPORT_CAP) {
       filters.push(truncationNotice(rowCount));
     }
-    filters.push(noteFilter(REFUND_NOTES.payments));
+    if (note) filters.push(noteFilter(note));
     return { title, tz, range: query, filters };
   }
 
@@ -203,7 +204,7 @@ export class PaymentsAnalyticsController {
           informative: true,
         },
       ],
-      await this.context('Pagos', tz, query, rows.length),
+      await this.context('Pagos', tz, query, rows.length, REFUND_NOTES.payments),
     );
   }
 
