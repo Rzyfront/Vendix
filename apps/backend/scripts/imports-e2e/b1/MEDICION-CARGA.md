@@ -4,7 +4,9 @@
 
 **Resultado: `no_cabe`.** Con los límites de producción, el peor escenario mata el worker por memoria. En el código integrado hoy, «Reemplazar» 50.000 saldos lo mata sin otra carga corriendo: una corrida con los límites de producción y dos con el heap bajado a 1.536 MB, las tres con el worker muerto.
 
-**Actualizado por u5-37 (27-dic):** los límites de saldos y numeración ya se cumplen. Ver [Saldos y cartera después de u5-37](#saldos-y-cartera-después-de-u5-37). Lo que sigue es lo medido antes de ese arreglo.
+**Actualizado por u5-37 (27-dic):** los límites de saldos y numeración ya se cumplen. Ver [Saldos y cartera después de u5-37](#saldos-y-cartera-después-de-u5-37).
+
+**Actualizado por u5-18 (27-dic):** el peor escenario ya cabe, con 4 y con 2 cargas a la vez, pero con poco margen. Ver [Memoria después de u5-18](#memoria-después-de-u5-18). Lo que sigue es lo medido antes de esos dos arreglos.
 
 Ocho límites no se cumplen y uno no se midió:
 
@@ -114,16 +116,44 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez)
 - **Choques de número.** En esas dos corridas un ítem del deshacer llegó a su cuarto reintento; antes había tres. Los asientos automáticos no toman el candado de numeración, así que mientras otra tienda carga productos el choque es normal.
 - **La línea `dos-cargas-reemplazar` de `a8c08e9d1d` no terminó «Reemplazar»**, y está bien: la otra tienda registró su inventario después de analizar los saldos y la carga se frenó para no contarlo dos veces (§6.4). El script ahora lo registra antes.
 - **La espera por la apertura no cambió:** si dos tiendas cargan los saldos iniciales de la misma contabilidad a la vez, la segunda espera a que la primera termine (de 3,6 a 16,8 s) y se rechaza con aviso.
-- **No medido:** productos sin inventario con cuatro cargas a tamaño real. El peor escenario incluye leer el libro ancho, que no cabe hasta u5-18; hay que repetirlo ahí. El reintento del inventario se probó contra Postgres.
+- **No medido:** productos sin inventario con cuatro cargas a tamaño real. Se midió en u5-18: 0 o 1 de 12.000. El reintento del inventario se probó contra Postgres.
+
+## Memoria después de u5-18
+
+El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1 MB de XML. Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048). En la evidencia, las líneas llevan `"unidad": "u5-18"`. Código final: `2ae82a536f`.
+
+| Prueba | Antes | Ahora | Tope: 2.253 MiB |
+|---|---|---|---|
+| Peor escenario, 4 cargas a la vez, dos corridas | Worker muerto | **2.237 y 2.231** | Cabe, con 16 y 22 de margen |
+| Peor escenario, 2 cargas a la vez | Worker muerto | **2.248** | Cabe, con 5 de margen |
+| Dividir el libro de 100.000 × 40, solo | 2.250 | 1.774 | Cabe |
+| Los cuatro libros del peor escenario, solos | 2.279 | 1.851 | Cabe |
+| Hilo lector solo, 100.000 × 40: memoria que agrega | 673 y 678 | 71 y 84 | — |
+
+Las dos últimas filas comparan los dos lectores en la misma máquina y el mismo día. En las tres corridas completas: 12.000 de 12.000 productos creados, uno sin inventario en una de ellas, ninguna transacción vencida, ningún trabajo atascado y ningún mensaje de más de 1.000 filas.
+
+**De quién es la memoria del peor escenario.** Cada parte se corrió sola (`U515_PEOR`). Los picos no se suman, porque no caen en el mismo momento:
+
+| Parte | Pico (MiB) |
+|---|---|
+| Reposo | 1.356 |
+| Las cargas, con 4 y con 2 a la vez | 1.713 y 1.717 |
+| Los cuatro libros | 1.851 |
+| La IA: tres PDF de 50 páginas y tres RUT | 1.904; 579 de ellos fuera del heap |
+
+- **El margen es de 5 a 22 MiB.** Cualquier función que agregue memoria en reposo al worker puede volver a pasarse. Lo siguiente por bajar es la IA, no el lector.
+- **Con ventanas de 4 MB no cabía:** 2.270 con 4 cargas y 2.302 con 2. Por eso son de 1 MB; leen en un tiempo parecido.
+- **Leer tarda más:** el libro de 100.000 × 40, solo en el hilo, pasa de unos 6 a unos 13 s. Dentro del peor escenario, la lectura más larga fue de 28,9 s (tope, 120 s).
+- **Cinco corridas no cuentan:** el kernel mató el worker porque se agotó la memoria de la máquina de Docker (5,9 GiB, compartida con otros contenedores), sin llegar al tope del contenedor. Tres están en la evidencia; las otras dos murieron al arrancar y no dejaron línea.
 
 ## Qué hacer con los límites (los integra el padre en `IMPORT_LIMITS`)
 
 | Valor | Hoy | Propuesta |
 |---|---|---|
-| Cargas a la vez | 4 | 2 hasta volver a medir con u5-18. Bajar el número **no basta**: con 2 también murió, y «Reemplazar» saldos muere sin otra carga a la vez. El lector por partes de u5-18 no toca ese caso |
+| Cargas a la vez | 4 | **Se quedan 4** (u5-18): bajar a 2 no ahorra memoria. Las cargas solas llegan a 1.713 MiB con 4 y a 1.717 con 2 |
 | Análisis a la vez / IA a la vez | 3 / 3 | Sin cambio |
 | Tope descomprimido / heap del hilo | 128 MB / 512 MB | Sin cambio: 120 MB usan 451 |
-| Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen |
+| Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen. Con u5-18, de 13 a 18 s sin otro trabajo en esta máquina y hasta 28,9 s en el peor escenario |
 | Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto. Corregido en u5-37: 91 ms |
 | `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
 | `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. **Hecho en u5-37:** ahora tarda 1,6 s |
@@ -138,6 +168,6 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez)
 | Peor escenario, 4 cargas de 3.000 (sin leer el libro ancho) | 14,1 s | 0 | 34 de 12.000 |
 | Peor escenario, 4 cargas, heap de 1.536 | **16,7 s**; una de cada veinte pasó de 10,2 s | **4** | **747 de 12.000** |
 
-Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). **Con 2 cargas no hay cifra**, porque esa corrida murió: hay que confirmar los 15 s al repetirla.
+Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). Con u5-18 ninguna transacción venció, pero la más larga llegó a 14,9 s con 4 cargas y a 13,1 s con 2: los 15 s alcanzan sin margen.
 
 Conviene pasar a segundo plano, con su avance en pantalla, la **vista previa del deshacer** (primero, porque es la que no cabe) y la respuesta de las tarjetas de «Cantidad» y bodega, si no se logra bajarlas a menos de 20 s (u5-38).
