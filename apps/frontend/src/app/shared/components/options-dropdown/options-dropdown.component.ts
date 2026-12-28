@@ -22,6 +22,7 @@ import { switchMap } from 'rxjs/operators';
 
 import { IconComponent } from '../icon/icon.component';
 import { IconName } from '../icon/icons.registry';
+import { InputComponent } from '../input/input.component';
 import { SelectorComponent } from '../selector/selector.component';
 import { MultiSelectorComponent } from '../multi-selector/multi-selector.component';
 import { DateRangeFilterComponent } from '../date-range-filter/date-range-filter.component';
@@ -62,6 +63,7 @@ const VIEWPORT_MARGIN = 8;
   imports: [
     FormsModule,
     IconComponent,
+    InputComponent,
     SelectorComponent,
     MultiSelectorComponent,
     DateRangeFilterComponent,
