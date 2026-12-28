@@ -1,5 +1,9 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { checkAiBaseUrl, resolveConfigApiKey } from '../ai-config-security';
+import {
+  type AiConfigKeySource,
+  checkAiBaseUrl,
+  resolveConfigApiKey,
+} from '../ai-config-security';
 import {
   DECISIONS_PATH,
   OPENROUTER_ORIGIN,
@@ -34,11 +38,9 @@ export type DecisionsHttpClient = (
 /** Token del cliente HTTP inyectable (por defecto `globalThis.fetch`). */
 export const DECISIONS_CHOICE_HTTP = Symbol('DECISIONS_CHOICE_HTTP');
 
-export interface DecisionsConfigLike {
-  provider?: string | null;
+/** Read the row with `AI_CONFIG_KEY_INCLUDE` so its saved key applies. */
+export interface DecisionsConfigLike extends AiConfigKeySource {
   model_id?: string | null;
-  base_url?: string | null;
-  api_key_ref?: string | null;
 }
 
 export interface DecisionsTarget {
@@ -94,7 +96,11 @@ export class DecisionsChoiceClient {
   resolveTarget(config: DecisionsConfigLike | null | undefined): DecisionsTarget | null {
     const model = config?.model_id?.trim();
     if (!config || !model || !supportsDecisions(model)) return null;
-    const apiKey = resolveConfigApiKey(config, (name) => process.env[name]).trim();
+    const apiKey = resolveConfigApiKey(
+      config,
+      (name) => process.env[name],
+      config.base_url?.trim() || OPENROUTER_ORIGIN,
+    ).trim();
     if (!apiKey) return null;
     let origin: string = OPENROUTER_ORIGIN;
     const baseUrl = config.base_url?.trim();
