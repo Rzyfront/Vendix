@@ -746,6 +746,17 @@ describe('DocumentPagesService', () => {
       expect(mock.getDocument).not.toHaveBeenCalled();
     });
 
+    it('a page that cannot be drawn keeps the real error as the cause, never in the body (u5-34)', async () => {
+      const memory = new Error('Create skia surface failed');
+      installPdfMock([createPage(1, [], undefined, memory)]);
+      const error: any = await service
+        .renderPdfPages(pdfFile().buffer, { pageRange: { from: 1, to: 1 }, maxPages: 1 })
+        .catch((e: unknown) => e);
+      expect(error).toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      expect(error.cause).toBe(memory);
+      expect(JSON.stringify(error.getResponse())).not.toContain('skia');
+    });
+
     it('OpenedPdf can only be built by openPdf', () => {
       expect(() => new OpenedPdf(Symbol('OpenedPdf'), 1, {}, async () => undefined)).toThrow(
         'OpenedPdf solo puede crearse mediante DocumentPagesService.openPdf().',

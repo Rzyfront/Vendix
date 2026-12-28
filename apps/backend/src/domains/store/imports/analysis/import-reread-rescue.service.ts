@@ -37,10 +37,16 @@ export interface ImportRereadTarget {
 /** Tries of the same rescue before the platform team is told (once). */
 export const IMPORT_REREAD_RESCUE_ALERT_TRIES = 3;
 
-/** `ai_usage.reread_rescue`: how many times the rescue of that reread has been tried. A rescue that works leaves no next one. */
-function rescueTriesOf(aiUsage: unknown, acceptedAt: string): number {
+/**
+ * `ai_usage.reread_rescue`: how many times the rescue of that reread has been
+ * tried, and whether the platform team was already told. A rescue that works
+ * leaves no next one.
+ */
+function rescueTriesOf(aiUsage: unknown, acceptedAt: string): { tries: number; alerted: boolean } {
   const kept = record(record(aiUsage).reread_rescue);
-  return kept.accepted_at === acceptedAt ? Number(kept.tries) || 0 : 0;
+  return kept.accepted_at === acceptedAt
+    ? { tries: Number(kept.tries) || 0, alerted: kept.alerted === true }
+    : { tries: 0, alerted: false };
 }
 
 const json = (value: unknown): Prisma.InputJsonValue => value as Prisma.InputJsonValue;
@@ -200,9 +206,13 @@ export class ImportRereadRescueService {
       | null;
     if (!run) return false;
     const sources = await this.sourcesOf(target);
-    const tries = rescueTriesOf(run.ai_usage, opts.accepted_at) + 1;
+    const before = rescueTriesOf(run.ai_usage, opts.accepted_at);
+    const tries = before.tries + 1;
+    // The process died in the try that had to tell: this one does it first.
+    const untold = !before.alerted && before.tries >= IMPORT_REREAD_RESCUE_ALERT_TRIES;
     const counted = usageWithAsked(run.ai_usage, sources.flatMap((s) => openBatches(s.ai_batches, opts.accepted_at)));
-    const usage = { ...counted, reread_rescue: { accepted_at: opts.accepted_at, tries } };
+    const rescue = { accepted_at: opts.accepted_at, tries, ...(before.alerted || untold ? { alerted: true } : {}) };
+    const usage = { ...counted, reread_rescue: rescue };
     // Taking the run also moves `updated_at`: another sweep leaves it alone.
     const taken = await this.prisma.import_runs.updateMany({
       where: {
@@ -213,19 +223,39 @@ export class ImportRereadRescueService {
       data: { ai_usage: json(usage) },
     });
     if ((taken?.count ?? 0) === 0) return false;
+    if (untold) this.tellPlatform(run, before.tries);
 
     try {
       for (const source of sources) await this.closeBatches(run, source, opts.accepted_at, usage);
       await this.restoreTables(run, rereadMarkOf({ ...target, ai_usage: usage })?.tables ?? {}, changedBy(sources, opts.accepted_at));
       return await this.leave(run, mine);
     } catch (error) {
-      if (tries === IMPORT_REREAD_RESCUE_ALERT_TRIES) this.tellPlatform(run, tries, error);
+      if (!rescue.alerted && tries >= IMPORT_REREAD_RESCUE_ALERT_TRIES && (await this.markAlerted(mine, usage, rescue))) {
+        this.tellPlatform(run, tries, error);
+      }
       throw error;
     }
   }
 
+  /** Recorded before telling, so nobody tells it twice. Not recorded: the next try tells. */
+  private async markAlerted(
+    mine: Prisma.import_runsWhereInput,
+    usage: Record<string, unknown>,
+    rescue: Record<string, unknown>,
+  ): Promise<boolean> {
+    try {
+      const marked = await this.prisma.import_runs.updateMany({
+        where: { ...mine, ai_usage: { equals: json(usage) } },
+        data: { ai_usage: json({ ...usage, reread_rescue: { ...rescue, alerted: true } }) },
+      });
+      return (marked?.count ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
   /** One alert per import that cannot go back to review: ids and figures, never what the file says. */
-  private tellPlatform(run: StagingRunRecord, tries: number, error: unknown): void {
+  private tellPlatform(run: StagingRunRecord, tries: number, error?: unknown): void {
     this.alerts?.capture({
       source: 'job',
       process: 'cron import-ai-orphans · volver a leer páginas',
@@ -233,7 +263,7 @@ export class ImportRereadRescueService {
       severity: 'critical',
       title: 'Una importación no logra volver a revisión después de leer sus páginas otra vez',
       message: `Falló ${tries} veces seguidas. Se sigue intentando.`,
-      details: { run_id: run.id, tries, error: (error as Error)?.name ?? 'Error' },
+      details: { run_id: run.id, tries, error: error === undefined ? 'process_died' : ((error as Error)?.name ?? 'Error') },
       storeId: run.store_id,
       organizationId: run.organization_id,
       groupKey: `import-reread-not-closed-${run.id}`,

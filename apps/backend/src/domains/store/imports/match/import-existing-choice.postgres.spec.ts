@@ -1367,10 +1367,11 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       afterPage?: () => Promise<unknown>;
       /** Right after the commit of the first late round that wrote: what it throws, the runner gets. */
       afterRound?: () => void;
+      signals?: ManualSignals;
     }
 
     /** `load` with a runner whose pages leave all their stock for later; answers also the rows each round tried to count. */
-    async function loadLate(store: SpecStore, p: Preview, { afterPage, afterRound }: Moments = {}) {
+    async function loadLate(store: SpecStore, p: Preview, { afterPage, afterRound, signals = new ManualSignals() }: Moments = {}) {
       const handler = registry.get('products') as any;
       const clock = new LateClock();
       let page = false;
@@ -1392,7 +1393,8 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       });
       const claimed: number[][] = [];
       if (handler.claimCounts) {
-        const claim = handler.claimCounts.bind(handler);
+        // What the test already put in its place, if anything.
+        const claim = handler.claimCounts.getMockImplementation?.() ?? handler.claimCounts.bind(handler);
         jest.spyOn(handler, 'claimCounts').mockImplementation(async (counts: any, ctx: any) => {
           claimed.push(counts.map(({ row }: any) => row.row_number));
           return claim(counts, ctx);
@@ -1414,7 +1416,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       }
       const own = runner;
       runner = new ImportApplyRunner(
-        new ImportApplyRepository(), new ImportApplyLockService(new FakeRedis() as any), registry, new WatchedTransactions(prisma), granted, new ManualSignals(), clock,
+        new ImportApplyRepository(), new ImportApplyLockService(new FakeRedis() as any), registry, new WatchedTransactions(prisma), granted, signals, clock,
       );
       try {
         return { ...(await load(store, p)), claimed };
@@ -1485,14 +1487,26 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
         ['updated', null],
         ['unchanged', 'stock_not_loaded'],
       ]);
-      expect(await reasons(p)).toEqual(['stock_moved', 'stock_moved', null, 'stock_busy'].map((r) => (r === 'stock_busy' ? expect.stringMatching(/^stock_(busy|no_time)$/) : r)));
+      expect(await reasons(p)).toEqual(['stock_moved', 'stock_moved', null, 'stock_busy']);
       const said = (await rowsOf(a, p)).map((r) => noticeOf(r)?.message);
       expect(said[0]).toMatch(/^El producto quedó como estaba.*hubo movimientos.*vuelve a contarlo/);
       expect(said[1]).toMatch(/^Se guardó el producto, pero no su inventario.*hubo movimientos.*vuelve a contarlo/);
       expect(counters).toMatchObject({ updated: 2, skipped: 2, errors: 0 });
       expect(run.tally.tables[0]).toMatchObject({ updated_without_stock: 1, updated_stock_reasons: { stock_moved: 1 } });
-      // Whoever moved is not tried again; only the busy one is.
-      expect(claimed).toEqual([[2, 3, 4, 5], [5]]);
+      expect(run.tally.tables[0]).toMatchObject({ unchanged_without_stock: 2, unchanged_stock_reasons: { stock_moved: 1, stock_busy: 1 } });
+      expect(run.tally.total).toMatchObject({ received: 4, outcomes: { updated: 2, unchanged: 2 }, updated_without_stock: 1, unchanged_without_stock: 2 });
+      // The download brings the same rows the count names, each with its reason.
+      const reports = app.get(ImportReportsService, { strict: false });
+      const { buffer } = await inStore(a, () => reports.errors(p.run.public_id), [...PERMISSIONS, 'store:products:read']);
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const lines: string[] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push(`${line.getCell(3).text}|${line.getCell(10).text}|${line.getCell(8).text}`));
+      expect(lines).toEqual([
+        expect.stringMatching(/:2\|.*movimientos/), expect.stringMatching(/:3\|.*movimientos/), expect.stringMatching(/:5\|.*estaba usando el producto/),
+      ]);
+      // Whoever moved is not tried again; only the busy one is, in every round there is.
+      expect(claimed).toEqual([[2, 3, 4, 5], [5], [5], [5]]);
     });
 
     it('nadie vende: entra una sola vez, con su asiento por 2, y deshacer vuelve a 10', async () => {
@@ -1512,6 +1526,268 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       expect(await reasons(p)).toEqual([null]);
       expect(await undo(a, p)).toBe('reverted');
       expect(await stockOf(old.id)).toBe(10);
+      await undoneOnce(a, 1, 800);
+    });
+
+    /** The store is new: all its entries are of the load and of its undo, one reversal for each. */
+    const undoneOnce = async (store: SpecStore, entries: number, each?: number) => {
+      const read = () => db().accounting_entries.findMany({ where: { organization_id: store.organization_id }, orderBy: { id: 'asc' } });
+      const all = await read();
+      const loads = all.filter((e: any) => e.reversal_of_entry_id === null);
+      const back = all.filter((e: any) => e.reversal_of_entry_id !== null);
+      expect(loads).toHaveLength(entries);
+      expect(back.map((e: any) => e.reversal_of_entry_id).sort((x: number, y: number) => x - y)).toEqual(loads.map((e: any) => e.id));
+      if (each) expect(totals(all)).toEqual(all.map(() => each));
+    };
+    /** The process ends right after the commit of the page: nothing of its late stock ran. */
+    const cutAfterPage = async (store: SpecStore, p: Preview) => {
+      const cut = await loadLate(store, p, {
+        afterPage: async () => {
+          throw new Error('worker killed');
+        },
+      });
+      // With only counts nothing was loaded yet: the import is ready to load again.
+      expect(['partial', 'ready']).toContain(cut.outcome);
+      expect(cut.claimed).toEqual([]);
+      return cut;
+    };
+
+    it('la carga se corta entre la página y las rondas, y «Continuar»: un producto que ya existía queda contado una vez (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old, p } = await counted(a, 2, { 1: 1_500 });
+      const cut = await cutAfterPage(a, p);
+      expect(await reasons(p)).toEqual(['stock_no_time', 'stock_no_time']);
+      expect(cut.counters).toMatchObject({ updated: 1, skipped: 1 });
+      expect(await cursorOf(p)).toMatchObject({ written: 1 });
+
+      const { outcome, counters, results, run } = await load(a, p);
+      expect(outcome).toBe('completed');
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([12, 12]);
+      expect(totals(await entriesOf(a, p, 2))).toEqual([800, 800]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: old.map((r) => r.id) } } })).toBe(2);
+      expect(results.map((r) => [r.outcome, r.failure_code, r.entity_id])).toEqual(old.map((r) => ['updated', null, r.id]));
+      expect(counters).toMatchObject({ updated: 2, skipped: 0, errors: 0 });
+      expect(await cursorOf(p)).toMatchObject({ written: 2, errors: 0 });
+      expect(await reasons(p)).toEqual([null, null]);
+      expect(run.tally.tables[0]).not.toHaveProperty('unchanged_without_stock');
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([10, 10]);
+      await undoneOnce(a, 2, 800);
+    });
+
+    it('productos nuevos con el mismo corte: existencias completas, un asiento por producto y deshacer los deja en 0 (u5-32)', async () => {
+      const a = await createStore('A');
+      const skus = [1, 2, 3].map((i) => `CORTE-${uid()}-${i}`);
+      const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'cost_price', 'stock_quantity'], skus.map((sku, i) => [sku, `Nuevo ${sku}`, 1_000, 400, i + 2]));
+      await cutAfterPage(a, p);
+      const saved = await db().products.findMany({ where: { store_id: a.store_id, sku: { in: skus } }, orderBy: { id: 'asc' } });
+      expect(await Promise.all(saved.map((r: any) => stockOf(r.id)))).toEqual([0, 0, 0]);
+      // Going on twice loads it once.
+      const { counters, results } = await load(a, p);
+      await load(a, p);
+      expect(await Promise.all(saved.map((r: any) => stockOf(r.id)))).toEqual([2, 3, 4]);
+      expect(totals(await entriesOf(a, p, 3))).toEqual([800, 1_200, 1_600]);
+      expect(await reasons(p)).toEqual([null, null, null]);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual(Array(3).fill(['created', null]));
+      expect(counters).toMatchObject({ created: 3, updated: 0, errors: 0 });
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await Promise.all(saved.map((r: any) => stockOf(r.id)))).toEqual([0, 0, 0]);
+      await undoneOnce(a, 3);
+    });
+
+    it('el corte, una venta y «Continuar»: el conteo no entra y la fila conserva su aviso (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [sold, calm], p } = await counted(a, 2);
+      await cutAfterPage(a, p);
+      await sell(db(), sold.id);
+      const { results, run } = await load(a, p);
+      expect([await stockOf(sold.id), await stockOf(calm.id)]).toEqual([9, 12]);
+      expect(await reasons(p)).toEqual(['stock_moved', null]);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['unchanged', 'stock_not_loaded'], ['updated', null]]);
+      expect(run.tally.tables[0]).toMatchObject({ unchanged_without_stock: 1, unchanged_stock_reasons: { stock_moved: 1 } });
+      expect(await db().inventory_adjustments.count({ where: { product_id: sold.id } })).toBe(0);
+    });
+
+    it('el corte, alguien carga a mano el inventario del producto nuevo y lo vende todo: «Continuar» no lo agrega otra vez (u5-32)', async () => {
+      const a = await createStore('A');
+      const sku = `MANO-${uid()}`;
+      const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'cost_price', 'stock_quantity'], [[sku, 'A mano', 1_000, 400, 5]]);
+      await cutAfterPage(a, p);
+      const { id } = await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } });
+      await db().inventory_transactions.createMany({ data: [['stock_in', 5], ['sale', -5]].map(([type, quantity_change]) => ({ organization_id: a.organization_id, product_id: id, type, quantity_change })) as any });
+      await load(a, p);
+      expect([await stockOf(id), await reasons(p)]).toEqual([0, ['stock_moved']]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: id } })).toBe(0);
+    });
+
+    /** The row as the person leaves it in Revisar while the import is back in «Lista». */
+    const editing = async (store: SpecStore, p: Preview, change: (revision: number) => Promise<unknown>) => {
+      const { status, revision } = await db().import_runs.findUniqueOrThrow({ where: { id: p.run.id } });
+      expect(status).toBe('ready');
+      await inStore(store, () => change(revision));
+    };
+
+    it('el corte, la persona excluye una fila en Revisar y vuelve a cargar: esa no se cuenta, la otra sí (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [out, stays], p } = await counted(a, 2);
+      await cutAfterPage(a, p);
+      const [first] = await rowsOf(a, p);
+      await editing(a, p, (revision) => staging.setRowExcluded(p.run.public_id, p.table_id, first.row_ref, revision, true));
+      const { outcome, results, counters } = await load(a, p);
+      expect([outcome, await stockOf(out.id), await stockOf(stays.id)]).toEqual(['completed', 10, 12]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: out.id } })).toBe(0);
+      expect(totals(await entriesOf(a, p, 1))).toEqual([800]);
+      expect(results.map((r) => r.outcome)).toEqual(['excluded', 'updated']);
+      expect(counters).toMatchObject({ updated: 1, skipped: 0, errors: 0 });
+    });
+
+    it('el corte, la persona vuelve a elegir «Actualizar» en una fila: las dos se cuentan una vez (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old, p } = await counted(a, 2);
+      await cutAfterPage(a, p);
+      const [first] = await rowsOf(a, p);
+      await editing(a, p, (revision) => staging.setRowExcluded(p.run.public_id, p.table_id, first.row_ref, revision, true));
+      await editing(a, p, (revision) => staging.setRowExcluded(p.run.public_id, p.table_id, first.row_ref, revision, false));
+      // Its notice left with the check: only the other one still has it.
+      expect(await reasons(p)).toEqual([null, 'stock_no_time']);
+      const { outcome, results, counters } = await load(a, p);
+      expect([outcome, await reasons(p)]).toEqual(['completed', [null, null]]);
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([12, 12]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: old.map((r) => r.id) } } })).toBe(2);
+      expect(totals(await entriesOf(a, p, 2))).toEqual([800, 800]);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['updated', null], ['updated', null]]);
+      expect(counters).toMatchObject({ updated: 2, skipped: 0, errors: 0 });
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([10, 10]);
+    });
+
+    it('un archivado con el mismo SKU y movimientos viejos no deja al nuevo sin inventario (u5-32)', async () => {
+      const a = await createStore('A');
+      const gone = await product(a);
+      await db().inventory_transactions.create({ data: { organization_id: a.organization_id, product_id: gone.id, type: 'stock_in', quantity_change: 5 } as any });
+      const sku = `ARCH-${uid()}`;
+      const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'cost_price', 'stock_quantity'], [[sku, 'Nuevo', 1_000, 400, 5]]);
+      await cutAfterPage(a, p);
+      const { id } = await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } });
+      await db().products.update({ where: { id: gone.id }, data: { sku, state: 'archived' } });
+      // The product itself moved before this load: nobody loaded by hand what is missing.
+      await db().inventory_transactions.create({ data: { organization_id: a.organization_id, product_id: id, type: 'stock_in', quantity_change: 0, created_at: new Date(Date.now() - 86_400_000) } as any });
+      await load(a, p);
+      expect([await stockOf(id), await reasons(p)]).toEqual([5, [null]]);
+    });
+
+    it('el servidor se apaga entre rondas: no sigue, y «Continuar» lo completa (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1, { 0: 1_500 });
+      const signals = new ManualSignals();
+      let release: () => Promise<void> = async () => undefined;
+      afterClaim(1, async () => {
+        await release();
+        signals.shutdown = true;
+      });
+      const { claimed, outcome } = await loadLate(a, p, { signals, afterPage: async () => void (release = await hold(old.id)) });
+      expect([outcome, claimed, await stockOf(old.id), await reasons(p)]).toEqual(['chained', [[2]], 10, ['stock_busy']]);
+      await load(a, p);
+      expect([await stockOf(old.id), await reasons(p)]).toEqual([12, [null]]);
+    });
+
+    it('se pierde la respuesta del commit de la página: su inventario entra una vez en la misma carga (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1);
+      const { outcome, counters } = await loadLate(a, p, {
+        afterPage: async () => {
+          throw Object.assign(new Error('Transaction already closed: a query cannot be executed on an expired transaction.'), { code: 'P2028' });
+        },
+      });
+      expect([outcome, await stockOf(old.id), await reasons(p)]).toEqual(['completed', 12, [null]]);
+      expect(counters).toMatchObject({ updated: 1, skipped: 0, errors: 0 });
+      expect(await cursorOf(p)).toMatchObject({ written: 1, errors: 0 });
+      expect(totals(await entriesOf(a, p, 1))).toEqual([800]);
+    });
+
+    /** Another operation has the stock of `product_id` until `free`. */
+    const hold = async (product_id: number) => {
+      let free: () => void = () => undefined;
+      let done: Promise<unknown> = Promise.resolve();
+      await new Promise<void>((locked, failed) => {
+        done = db().$transaction(
+          async (tx: any) => {
+            await tx.$queryRawUnsafe('SELECT id FROM stock_levels WHERE product_id = $1 FOR UPDATE', product_id);
+            locked();
+            await new Promise<void>((resolve) => (free = resolve));
+          },
+          { maxWait: 10_000, timeout: 60_000 },
+        );
+        done.catch(failed);
+      });
+      return async () => {
+        free();
+        await done;
+      };
+    };
+    /** Runs `then` when the round `n` ends its look at the counts. */
+    const afterClaim = (n: number, then: () => Promise<unknown> | void) => {
+      const handler = registry.get('products') as any;
+      const real = handler.claimCounts.bind(handler);
+      let calls = 0;
+      return jest.spyOn(handler, 'claimCounts').mockImplementation(async (...args: any[]) => {
+        const busy = await real(...args);
+        if (++calls === n) await then();
+        return busy;
+      });
+    };
+
+    it('todo ocupado en una ronda y libre en la siguiente: entra (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1);
+      let release: () => Promise<void> = async () => undefined;
+      afterClaim(1, () => release());
+      const { claimed } = await loadLate(a, p, { afterPage: async () => void (release = await hold(old.id)) });
+      expect([claimed, await stockOf(old.id), await reasons(p)]).toEqual([[[2], [2]], 12, [null]]);
+    });
+
+    it('«Descartar» entre rondas: no sigue; y «Continuar» después lo completa (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1, { 0: 1_500 });
+      const signals = new ManualSignals();
+      let release: () => Promise<void> = async () => undefined;
+      afterClaim(1, async () => {
+        await release();
+        signals.cancelled.add(p.run.public_id);
+      });
+      const { claimed, outcome } = await loadLate(a, p, { signals, afterPage: async () => void (release = await hold(old.id)) });
+      expect([outcome, claimed, await stockOf(old.id), await reasons(p)]).toEqual(['partial', [[2]], 10, ['stock_busy']]);
+      await load(a, p);
+      expect([await stockOf(old.id), await reasons(p)]).toEqual([12, [null]]);
+    });
+
+    it('alguien toma las existencias después de reservarlas la ronda: la comparación espera lo mismo que la página y queda ocupado (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1);
+      const handler = registry.get('products') as any;
+      let release: () => Promise<void> = async () => undefined;
+      jest.spyOn(handler, 'claimCounts').mockResolvedValue(new Set());
+      try {
+        const { outcome } = await loadLate(a, p, { afterPage: async () => void (release = await hold(old.id)) });
+        expect([outcome, await reasons(p)]).toEqual(['completed', ['stock_busy']]);
+      } finally {
+        await release();
+      }
+      expect(await stockOf(old.id)).toBe(10);
+    });
+
+    it('dos variantes contadas y venta de una sola en el medio: entra la otra (u5-32)', async () => {
+      const a = await createStore('A');
+      const parent = await product(a);
+      const [s, m] = await Promise.all(['S', 'M'].map((size) => db().product_variants.create({ data: { product_id: parent.id, sku: `${parent.sku}-${size}`, name: size, attributes: { Talla: size }, price_override: 1_000, cost_price: 400 } })));
+      for (const v of [s, m]) await stocked(a, parent.id, 10, v.id);
+      const p = await preview(a, 'products', ['parent_sku', 'sku', 'variant_size', 'base_price', 'stock_quantity'], [[parent.sku, s.sku, 'S', 1_000, 12], [parent.sku, m.sku, 'M', 1_000, 12]]);
+      await chooseAll(a, p, 'update');
+      await loadLate(a, p, {
+        afterPage: () => db().$executeRawUnsafe('UPDATE stock_levels SET quantity_on_hand = quantity_on_hand - 1, quantity_available = quantity_available - 1 WHERE product_variant_id = $1', s.id),
+      });
+      expect([await stockOf(parent.id, s.id), await stockOf(parent.id, m.id)]).toEqual([9, 12]);
+      expect(await reasons(p)).toEqual(['stock_moved', null]);
     });
 
     it('se pierde la respuesta del commit de esa ronda: un solo conteo y un solo asiento', async () => {
@@ -2571,6 +2847,66 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       ['CC', luis, 'Luis', 'Paz', '', 'Calle 2', 'Cali', '3005550000'],
     ]);
     expect(messageOf((await rowsOf(a, q))[0], REPEATED)).toContain('El teléfono de la fila 3 no se usa:');
+  });
+
+  describe('un cliente en dos filas y la carga cortada después de la primera (u5-32)', () => {
+    const CELLS = ['document_type', 'document_number', 'first_name', 'last_name', 'phone', 'address_line_1', 'city'];
+    const rowsFor = (document: string) => [['CC', document, 'Sara', 'Ruiz', '3001112233', 'Calle 1 # 2-3', 'Bogotá'], ['CC', document, 'Sara', 'Ruiz', '3001112233', 'Carrera 9 # 8-7', 'Cali']];
+    /** The writer saves the first row and the process ends: nothing of the page says so. */
+    const cutAfterFirst = async (store: SpecStore, p: Preview) => {
+      const handler = registry.get('customers') as any;
+      const real = handler.applyPage.bind(handler);
+      const spy = jest.spyOn(handler, 'applyPage').mockImplementation(async (rows: any, ctx: any) => {
+        await real(rows.slice(0, 1), ctx);
+        throw new Error('worker killed');
+      });
+      expect((await load(store, p)).outcome).toBe('partial');
+      spy.mockRestore();
+    };
+    /** Its addresses stay with it in the archive; `loose` = the ones nobody has. */
+    const undone = async (store: SpecStore, p: Preview, id: number) => {
+      expect(await undo(store, p)).toBe('reverted');
+      const [saved] = await photo('users', [id]);
+      return { state: saved.state, addresses: saved.addresses.length, loose: await db().addresses.count({ where: { store_id: store.store_id, user_id: null } }) };
+    };
+    /** «Crear y actualizar» keeps one row per customer in a sheet: there, the second one comes in another sheet. */
+    const sheetsFor = (store: SpecStore, document: string, movement: 'create' | 'upsert') => {
+      const rows = rowsFor(document);
+      return previewSheets(store, 'customers', movement === 'create' ? [{ fields: CELLS, rows }] : rows.map((row) => ({ fields: CELLS, rows: [row] })), movement);
+    };
+
+    it.each([
+      ['create', 'sin corte', false, true], ['create', 'con «Continuar»', true, true], ['create', 'sin «Continuar»', true, false],
+      ['upsert', 'sin corte', false, true], ['upsert', 'con «Continuar»', true, true], ['upsert', 'sin «Continuar»', true, false],
+    ] as const)('nuevo, hoja «%s», %s: un solo ítem «created», y deshacer lo archiva sin direcciones sueltas', async (movement, _how, cut, finish) => {
+      const a = await createStore('A');
+      const document = nit();
+      const [p] = await sheetsFor(a, document, movement);
+      if (cut) await cutAfterFirst(a, p);
+      if (finish) {
+        const { outcome, items, counters } = await load(a, p);
+        expect(outcome).toBe('completed');
+        expect(items.map((i) => [i.entity, i.action, i.before])).toEqual([['customers', 'created', null]]);
+        expect(counters).toMatchObject({ created: 1, updated: 1, errors: 0 });
+      }
+      const { id } = await db().users.findFirstOrThrow({ where: { organization_id: a.organization_id, document_number: document } });
+      expect((await citiesOf(id)).length).toBe(finish ? 2 : 1);
+      expect(await undone(a, p, id)).toEqual({ state: 'archived', addresses: finish ? 2 : 1, loose: 0 });
+    });
+
+    it('uno que ya existía, con el mismo corte: sigue «updated» y deshacer lo deja como estaba, activo', async () => {
+      const a = await createStore('A');
+      const document = nit();
+      const old = await customer(a, { document_type: 'CC', document_number: document, first_name: 'Sara', last_name: 'Ruiz', phone: '3001112233' });
+      const before = await photo('users', [old.id]);
+      const [p] = await sheetsFor(a, document, 'upsert');
+      await cutAfterFirst(a, p);
+      const { items } = await load(a, p);
+      expect(items.map((i) => [i.entity_id, i.action])).toEqual([[old.id, 'updated']]);
+      expect(await citiesOf(old.id)).toEqual(['Bogotá', 'Cali']);
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await photo('users', [old.id])).toEqual(before);
+    });
   });
 
   it('un cliente que ya existe en dos filas con dos direcciones: sigue la tarjeta de siempre y «Actualizar» no da error', async () => {

@@ -45,4 +45,11 @@ describe('contabilidad de la organización: una sola regla de permisos', () => {
     expect(await sharedLoadPermissions(db, scopeOf('STORE'), 'chart_of_accounts', 1)).toEqual([]);
     expect([await storesSharingBooks(db, scopeOf('ORGANIZATION'), 1), await storesSharingBooks(db, scopeOf('STORE'), 1)]).toEqual([4, null]);
   });
+
+  it('«afecta la contabilidad de N tiendas» no cuenta las inactivas, y el permiso se pide igual (u5-32)', async () => {
+    const stores = [{ is_active: true }, { is_active: false }, { is_active: true }];
+    const own = { stores: { count: jest.fn(async ({ where }: { where: { is_active?: boolean } }) => stores.filter((s) => where.is_active === undefined || s.is_active === where.is_active).length) } } as never;
+    expect(await storesSharingBooks(own, scopeOf('ORGANIZATION'), 1)).toBe(2);
+    expect((await sharedLoadPermissions(own, scopeOf('ORGANIZATION'), 'journal_entries', 1)).sort()).toEqual(ENTRIES);
+  });
 });

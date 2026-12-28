@@ -9,7 +9,7 @@ import { AiTopupService } from '../../subscriptions/services/ai-topup.service';
 import { AiEstimatePort, type ImportAiWork } from '../analysis/ai-estimate.port';
 import { hasRegisteredAiConsent } from '../analysis/ai-consent';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
-import { dropUnfinishedPages } from '../analysis/import-half-read';
+import { dropUnfinishedPages, withUnsolvedPages } from '../analysis/import-half-read';
 import { importAiAcceptedMark } from '../analysis/import-analyze-ai.types';
 import { AiPauseService, IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE } from '../analysis/ai-pause.service';
 import { importScopedTx } from '../common/import-tenant-sql';
@@ -158,6 +158,15 @@ interface ConsentSourceRow {
   pages_total: number | null;
   pages_pending: number[];
   ai_batches: unknown;
+}
+
+/** A source as it was before the acceptance. */
+interface SourceSnapshot {
+  id: number;
+  pages_pending: number[];
+  ai_batches: unknown;
+  /** Pages the acceptance left out half read: their rows are already out of the preview. */
+  half_read?: number[];
 }
 
 const OPENROUTER_CACHE_MS = 60_000;
@@ -493,7 +502,7 @@ export class AiConsentService {
       provider_note: providerNote,
     };
 
-    const snapshot = sources.map((s) => ({ id: s.id, pages_pending: s.pages_pending, ai_batches: s.ai_batches }));
+    const snapshot: SourceSnapshot[] = sources.map((s) => ({ id: s.id, pages_pending: s.pages_pending, ai_batches: s.ai_batches }));
     if (atReset) {
       return this.readAtReset(run, body.revision, consent, new Date(balance.resets_at as string), {
         sources,
@@ -571,7 +580,7 @@ export class AiConsentService {
       sources: ConsentSourceRow[];
       pendingOf: Map<number, number[]>;
       selection: Map<number, number[]>;
-      snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[];
+      snapshot: SourceSnapshot[];
     },
   ): Promise<ImportAiReadResult> {
     const pauses = this.pauses;
@@ -618,7 +627,7 @@ export class AiConsentService {
     run: StagingRunRecord,
     revision: number,
     pauseSeq: number,
-    snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[],
+    snapshot: SourceSnapshot[],
   ): Promise<void> {
     try {
       const previous = run.ai_consent;
@@ -676,9 +685,9 @@ export class AiConsentService {
 
   /**
    * Pages pending AI that were not accepted become an `excluded` batch
-   * (`skipped`). A photo or a text read only in part loads nothing: its saved
-   * parts go in the same transaction. `snapshot` learns it, so putting the
-   * card back never says that those parts are still there.
+   * (`skipped`). A photo or a text read only in part loads nothing: the rows
+   * of its saved parts leave the preview in the same transaction. `snapshot`
+   * learns it, so putting the card back never offers to read only the rest.
    */
   private async excludeNotAccepted(
     run: Pick<StagingRunRecord, 'id' | 'public_id' | 'store_id'>,
@@ -687,7 +696,7 @@ export class AiConsentService {
     selection: Map<number, number[]>,
     revision: number,
     who: { accepted_by: number; accepted_at: string },
-    snapshot: { id: number; ai_batches: unknown }[] = [],
+    snapshot: SourceSnapshot[] = [],
   ): Promise<void> {
     for (const source of sources) {
       const pending = pendingOf.get(source.id);
@@ -709,8 +718,9 @@ export class AiConsentService {
         accepted_at: who.accepted_at,
       };
       const mine = { run_id: run.id, store_id: run.store_id };
-      const batches = await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
-        const left = await dropUnfinishedPages(tx, mine, source, dropped);
+      const half = await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
+        const read = await dropUnfinishedPages(tx, mine, source, dropped);
+        const left = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
         await tx.import_sources.updateMany({
           where: { ...mine, id: source.id },
           data: {
@@ -718,10 +728,10 @@ export class AiConsentService {
             ai_batches: [...left, excluded] as unknown as Prisma.InputJsonValue,
           },
         });
-        return left;
+        return read;
       });
       const before = snapshot.find((s) => s.id === source.id);
-      if (before && Array.isArray(before.ai_batches)) before.ai_batches = batches;
+      if (before && half.length) before.half_read = half;
     }
   }
 
@@ -735,7 +745,7 @@ export class AiConsentService {
     run: StagingRunRecord,
     revision: number,
     previousConsent: unknown,
-    snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[],
+    snapshot: SourceSnapshot[],
   ): Promise<void> {
     try {
       const moved = await this.prisma.import_runs.updateMany({
@@ -756,17 +766,26 @@ export class AiConsentService {
     }
   }
 
-  /** `pages_pending` and `ai_batches` of the sources as they were before the acceptance. */
+  /**
+   * `pages_pending` and `ai_batches` of the sources as they were before the
+   * acceptance. A page left out half read comes back as one to solve, not to
+   * go on reading: what was read of it is kept, but not in the preview.
+   */
   private async restoreSources(
     run: Pick<StagingRunRecord, 'id' | 'public_id'>,
-    snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[],
+    snapshot: SourceSnapshot[],
   ): Promise<void> {
     try {
       for (const s of snapshot) {
+        const half = s.half_read ?? [];
+        const now = half.length
+          ? await this.prisma.import_sources.findFirst({ where: { id: s.id, run_id: run.id }, select: { pages_failed_ai: true } })
+          : null;
         await this.prisma.import_sources.updateMany({
           where: { id: s.id, run_id: run.id },
           data: {
-            pages_pending: s.pages_pending,
+            pages_pending: s.pages_pending.filter((page) => !half.includes(page)),
+            ...(half.length ? { pages_failed_ai: withUnsolvedPages(now?.pages_failed_ai, half) as unknown as Prisma.InputJsonValue } : {}),
             ai_batches: s.ai_batches == null ? Prisma.DbNull : (s.ai_batches as Prisma.InputJsonValue),
           },
         });

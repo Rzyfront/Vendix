@@ -633,12 +633,13 @@ export class ApplyResultComponent {
   /** Products the store already had whose quantity did not go in: another case, never mixed with the created ones. */
   readonly updatedWithoutStock = computed(() => {
     const tally = this.view()?.tally;
-    const count = tally?.total.updated_without_stock ?? 0;
+    // Also the rows that only brought a count: what did not go in is the same for the person.
+    const count = (tally?.total.updated_without_stock ?? 0) + (tally?.total.unchanged_without_stock ?? 0);
     if (!tally || count === 0) return null;
     return {
       title: this.copy.updatedWithoutStock(count),
       text: this.copy.updatedWithoutStockText(count),
-      reasons: this.reasonLines(tally.tables.flatMap((table) => table.updated_stock_reasons ?? [])),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => [...(table.updated_stock_reasons ?? []), ...(table.unchanged_stock_reasons ?? [])])),
     };
   });
 
@@ -734,6 +735,7 @@ export class ApplyResultComponent {
       (total?.outcomes.error ?? view?.counters.errors ?? 0) +
       (total?.created_without_stock ?? 0) +
       (total?.updated_without_stock ?? 0) +
+      (total?.unchanged_without_stock ?? 0) +
       this.loadedWithNotice();
     return failed > 0 && !this.summaryOnly();
   });

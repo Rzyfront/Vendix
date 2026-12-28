@@ -31,11 +31,11 @@ export function mayInBooks(granted: Granted, permission: string, shared_stores: 
   return [permission, ...(shared_stores === null ? [] : organizationPairs([permission]))].every((p) => granted.includes(p));
 }
 
-/** Stores that keep these books, or `null` when they are only of this one. Before the entity exists too. */
+/** Open stores that keep these books, or `null` when they are only of this one: a closed store has nothing to be told. Before the entity exists too. */
 export async function storesSharingBooks(db: Db, fiscalScope: Pick<FiscalScopeService, 'getFiscalScope'>, organization_id: number): Promise<number | null> {
   // With a client the scope is read again, never from the cache.
   if ((await fiscalScope.getFiscalScope(organization_id, db)) !== 'ORGANIZATION') return null;
-  return db.stores.count({ where: { organization_id } });
+  return db.stores.count({ where: { organization_id, is_active: true } });
 }
 
 /** What loading `target` asks for besides «Cargar» of §5.5. */
@@ -88,6 +88,6 @@ export async function sharedRevertPermissions(db: Db, target: ImportTargetKey, r
 /** «Esta reversión afecta la contabilidad de 4 tiendas» (§6.6). */
 export async function sharedRevertNotices(db: Db, run: { id: number; store_id: number }, item_ids: readonly number[]): Promise<string[]> {
   if (!(await undoesSharedBooks(db, run, item_ids))) return [];
-  const stores = await db.stores.count({ where: { organizations: { import_runs: { some: { id: run.id } } } } });
+  const stores = await db.stores.count({ where: { is_active: true, organizations: { import_runs: { some: { id: run.id } } } } });
   return [`Esta reversión afecta la contabilidad de ${storesText(stores)}.`];
 }

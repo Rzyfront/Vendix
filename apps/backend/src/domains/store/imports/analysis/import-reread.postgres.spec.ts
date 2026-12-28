@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-// The real module pulls the email stack; nothing here raises an alert.
+// The real module pulls the email stack; the alerts here go to a double.
 jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
   PlatformAlertService: class PlatformAlertService {},
 }));
@@ -61,6 +61,10 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
   const stores: SpecStore[] = [];
   const extract = jest.fn();
   const enqueue = jest.fn();
+  /** The alerts of a rescue that cannot finish. */
+  const alerted = jest.fn();
+  /** What happens when the rescue puts a table back, instead of doing it. */
+  let restoreFault: (() => Promise<never>) | null = null;
 
   const db = () => prisma.withoutScope() as any;
   const inStore = <T>(s: SpecStore, fn: () => Promise<T>): Promise<T> =>
@@ -265,6 +269,13 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
       } as never,
       decisions,
     );
+    const rescuePrisma = new Proxy(prisma, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target) as any;
+        if (key !== 'import_tables' || !restoreFault) return typeof value === 'function' ? value.bind(target) : value;
+        return { findMany: (query: unknown) => value.findMany(query), deleteMany: (query: unknown) => value.deleteMany(query), updateMany: restoreFault };
+      },
+    });
     const queue = { add: enqueue, getJob: async () => undefined, getJobs: async () => [] };
     pauses = new AiPauseService(
       prisma,
@@ -275,7 +286,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
       undefined,
       undefined,
       undefined,
-      new ImportRereadRescueService(prisma, staging, decisions),
+      new ImportRereadRescueService(rescuePrisma, staging, decisions, undefined, { capture: alerted } as never),
     );
     reader = new GenericDocumentExtractor(
       prisma,
@@ -309,6 +320,8 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
   beforeEach(() => {
     extract.mockReset();
     enqueue.mockReset();
+    alerted.mockReset();
+    restoreFault = null;
     extract.mockImplementation(async (o: Row) => {
       const text = (o.messages[0].content as Row[]).find((p) => p.type === 'text')?.text ?? '';
       const pages = /Páginas de este lote: ([\d, ]+)/.exec(text)![1].split(',').map(Number);
@@ -467,4 +480,53 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
       expect((await runOf(other)).status).toBe('analyzing');
     },
   );
+
+  it('u5-34: no se puede devolver a Revisar y el proceso muere en el tercer intento → una sola alerta, y al arreglarse vuelve con sus filas', async () => {
+    const run = await seedReread(a, [2, 3]);
+    const other = await seedReread(b, [2, 3]);
+    const before = await shown(run);
+    const theirs = await everything(b);
+    const down = () => Promise.reject(new Error('db down'));
+    let dead!: () => void;
+    const died = new Promise<void>((resolve) => (dead = resolve));
+    const sweep = async (): Promise<void> => {
+      const silent = new Date(Date.now() - IMPORT_AI_ORPHAN_SILENCE_MS - 60_000);
+      await db().import_runs.update({ where: { id: run.id }, data: { updated_at: silent } });
+      await pauses.sweepOrphans();
+    };
+
+    // Twice the tables cannot be put back.
+    restoreFault = down;
+    await sweep();
+    await sweep();
+    expect(alerted).not.toHaveBeenCalled();
+
+    // The third time the process dies there, before telling anybody.
+    restoreFault = () => {
+      dead();
+      return new Promise<never>(() => undefined);
+    };
+    void sweep().catch(() => undefined);
+    await died;
+    expect(alerted).not.toHaveBeenCalled();
+
+    // The next one tells it, and the ones after it do not repeat it.
+    restoreFault = down;
+    await sweep();
+    expect(alerted).toHaveBeenCalledTimes(1);
+    expect(alerted.mock.calls[0][0]).toMatchObject({ errorType: 'IMPORT_REREAD_NOT_CLOSED', storeId: a.store_id });
+    expect(JSON.stringify(alerted.mock.calls)).not.toContain('antes p');
+    await sweep();
+    expect(alerted).toHaveBeenCalledTimes(1);
+    expect((await runOf(run)).status).toBe('analyzing');
+
+    restoreFault = null;
+    await sweep();
+    expect(await runOf(run)).toMatchObject({ status: 'ready', failure_code: null });
+    expect(await shown(run)).toEqual(before);
+    expect(alerted).toHaveBeenCalledTimes(1);
+    expect(extract).not.toHaveBeenCalled();
+    expect(await everything(b)).toBe(theirs);
+    expect((await runOf(other)).status).toBe('analyzing');
+  });
 });

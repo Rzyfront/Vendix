@@ -442,6 +442,34 @@ describe('ImportRereadRescueService (u4-06)', () => {
     expect(w.alerts.capture).toHaveBeenCalledTimes(1);
   });
 
+  it('u5-34: el proceso muere en el tercer intento, sin llegar a avisar → el siguiente avisa, y una sola vez', async () => {
+    const w = build();
+    w.old[0].row_count = 5;
+    w.validate.mockRejectedValue(new Error('No existe «corregido 1»'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('No existe «corregido 1»'));
+    for (let i = 0; i < 2; i += 1) await w.sweep();
+    expect(w.alerts.capture).not.toHaveBeenCalled();
+    // The third one takes the import and nothing else of it is ever heard.
+    let dead!: () => void;
+    const died = new Promise<void>((resolve) => (dead = resolve));
+    w.validate.mockImplementationOnce(() => {
+      dead();
+      return new Promise<never>(() => undefined);
+    });
+    void w.sweep();
+    await died;
+    expect(w.run.ai_usage.reread_rescue.tries).toBe(3);
+    expect(w.alerts.capture).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 3; i += 1) await w.sweep();
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    expect(w.alerts.capture.mock.calls[0][0]).toMatchObject({ errorType: 'IMPORT_REREAD_NOT_CLOSED', details: { run_id: 1, tries: 3 } });
+    ensure.mockRestore();
+    await w.sweep();
+    expect(w.run.status).toBe('needs_input');
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+  });
+
   it('u6-23: el proveedor rechazó la llamada sin cobrar y el proceso muere esperando: el gasto no sube', async () => {
     const w = build();
     const limited = new AiExtractionError('ai_failed', 'Too many requests', { success: false, error: 'Too many requests', failure_reason: 'rate_limited' } as never);

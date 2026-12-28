@@ -3,7 +3,7 @@ import { of } from 'rxjs';
 
 import { ChartAccountLookupService } from '../../../../../../../shared/services/chart-account-lookup.service';
 import type { ImportDecisionView } from '../../../../../../../shared/constants/imports-contract';
-import { importDecisionText } from '../../constants/copy/review';
+import { importDecisionText, importTypedConsequence } from '../../constants/copy/review';
 import { importDecisionFixture, importReviewProviders } from '../../pages/run/review/review.testing';
 import { ImportDecisionCardComponent, type ImportDecisionAnswer } from './import-decision-card.component';
 
@@ -342,6 +342,15 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(texts.every((text) => text.title !== 'Necesitamos que elijas cómo seguir')).toBeTrue();
     const own = importDecisionFixture({ kind: 'opening_exists', details: { message: 'Ya cargaste saldos al 31/12/2026' } });
     expect(importDecisionText(own, where).title).toBe('Ya cargaste saldos al 31/12/2026');
+  });
+
+  it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {
+    const card = (details: Record<string, unknown>) => importDecisionFixture({ kind: 'opening_double_count', details });
+    const where = { sheet: '', column: '' };
+    expect(importDecisionText(card({ documents: 2 }), where).name).toBe('Documentos repetidos');
+    expect(importTypedConsequence(card({ documents: 2 }))).toBe('Esos documentos quedarán dos veces en Cartera');
+    expect(importDecisionText(card({ count: 3 }), where).name).toBe('Saldos ya registrados');
+    expect(importTypedConsequence(card({ count: 3 }))).toBe('Inventario y cartera quedarán dos veces');
   });
 
   it('compras: proveedor, líneas sin producto y bodega preguntan por la compra; la bodega de un ajuste, por el inventario', () => {

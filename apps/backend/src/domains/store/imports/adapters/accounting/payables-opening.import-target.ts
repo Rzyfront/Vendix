@@ -49,7 +49,7 @@ export class PayablesOpeningImportTarget extends OpeningPortfolioImportTarget {
         side: 'credit',
         entry_label: 'Cuenta por pagar de apertura',
         fields: PAYABLES_OPENING_FIELDS,
-        texts: { party: { the: 'el proveedor', one: 'proveedor', many: 'proveedores', where: 'Proveedores' }, account: 'Cuentas por pagar' },
+        texts: { party: { the: 'el proveedor', one: 'proveedor', many: 'proveedores', where: 'Proveedores' }, account: 'Cuentas por pagar', movement: 'compra' },
       },
       deps,
     );

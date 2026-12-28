@@ -16,6 +16,8 @@ export async function discountedByOpening(db: Db, run: { id: number; store_id: n
     db,
     importScopedSql`SELECT DISTINCT b."id" FROM "import_runs" r
         JOIN "accounting_entries" b ON b."organization_id" = r."organization_id" AND b."source_type" = ${OPENING_SOURCE_TYPE} AND b."status" = 'posted'
+          -- The balance of this same import never discounts what it brings: that is D17 (§6.4).
+          AND b."source_id" <> r."id"
         JOIN "import_decisions" d ON d."organization_id" = b."organization_id" AND d."run_id" = b."source_id"
           AND d."kind" = 'opening_double_count' AND d."status" = 'resolved' AND d."chosen" ->> 'value' = ${OPENING_VALUES.discount}
         WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')}`,

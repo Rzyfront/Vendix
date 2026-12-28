@@ -9,6 +9,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { ReceivedDocumentsService } from '../../../../received-documents/received-documents.service';
 import { ReceivedDocumentsContextService } from '../../../../received-documents/services/received-documents-context.service';
 import { ImportSourceArchiveService } from '../../archive/import-source-archive.service';
+import { LOAD_END_TX } from '../../apply/import-apply.repository';
 import { tenantWhere } from '../../common/import-tenant-sql';
 import { IMPORTS_S3_PREFIX, checkImportRunTransition } from '../../contracts/imports-contract';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
@@ -130,7 +131,11 @@ export class ImportReceivedXmlService {
       await saveReceivedXml(db, table, { status: 'failed', at: new Date().toISOString(), message: message ?? RETRY_TEXT });
       throw message === null ? new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, RETRY_TEXT) : error;
     }
-    await saveReceivedXml(db, table, { status: 'registered', at: new Date().toISOString(), document_id: documentId });
+    // The document exists: failing to note it here is not failing to register it. The
+    // claim expires and the same action finds that document again.
+    await saveReceivedXml(db, table, { status: 'registered', at: new Date().toISOString(), document_id: documentId }).catch((error: unknown) =>
+      this.logger.error(`Received XML of import run ${run.public_id} registered but not noted: ${(error as Error)?.message}`),
+    );
     // Loaded before: its row already had a result, and now it says where the document went.
     await recordRegisteredRows(db, table).catch((error: unknown) =>
       this.logger.warn(`Result of the received XML of import run ${run.public_id} not updated: ${(error as Error)?.message}`),
@@ -257,6 +262,15 @@ export class ImportReceivedXmlService {
    * run open, and the same action (or the expiry) closes it.
    */
   private async closeWhenDone(before: StagingRunRecord): Promise<StagingRunRecord> {
+    try {
+      return await this.close(before);
+    } catch (error) {
+      this.logger.warn(`Import run ${before.public_id} not closed after registering its document: ${(error as Error)?.message}`);
+      return this.access.reload(before).catch(() => before);
+    }
+  }
+
+  private async close(before: StagingRunRecord): Promise<StagingRunRecord> {
     const run = await this.access.reload(before);
     if (run.status !== 'ready' || stagingEditLease(run) || importPendingAnalysis(run).length > 0) return run;
     const db = this.prisma.withoutScope();
@@ -301,7 +315,8 @@ export class ImportReceivedXmlService {
         });
         if (count > 0) await settleRowOutcomes(tx, run);
         return count;
-      });
+        // The same time as the end of a load: a big sheet left out is counted here too.
+      }, LOAD_END_TX);
     } catch (error) {
       this.logger.warn(`Import run ${run.public_id} stays open, its result could not be written: ${(error as Error)?.message}`);
       return run;

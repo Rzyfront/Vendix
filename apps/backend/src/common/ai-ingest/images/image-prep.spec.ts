@@ -100,4 +100,10 @@ describe('image-prep', () => {
       ImagePrepError,
     );
   });
+
+  it('keeps what sharp said as the cause: the server can tell a broken photo from a lack of memory', async () => {
+    const error = await prepareImageForAi(Buffer.from('not an image')).catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: 'unreadable', message: 'No se pudo leer la imagen.' });
+    expect((error as ImagePrepError).cause).toBeInstanceOf(Error);
+  });
 });

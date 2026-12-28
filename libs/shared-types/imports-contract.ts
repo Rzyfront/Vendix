@@ -2007,6 +2007,8 @@ export interface ImportTableTally {
   created_without_stock: number;
   /** The same for the rows that changed or brought back a product the store had; missing = 0. */
   updated_without_stock?: number;
+  /** The same for the rows that only brought a count: their product stayed as it was. */
+  unchanged_without_stock?: number;
   /** Loaded, or left as it was, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
   loaded_with_notice?: number;
   /** Only the rows a retry took from its parent. */
@@ -2024,6 +2026,8 @@ export interface ImportTableTallyView extends ImportTableTally {
   stock_reasons: { code: string; count: number; text: string }[];
   /** The same for the ones that were already in the store; missing = none. */
   updated_stock_reasons?: { code: string; count: number; text: string }[];
+  /** The same of `unchanged_without_stock`; missing = none. */
+  unchanged_stock_reasons?: { code: string; count: number; text: string }[];
   /** Present when the table has no count. */
   notice?: string;
 }
@@ -2032,7 +2036,7 @@ export interface ImportTableTallyView extends ImportTableTally {
 export interface ImportRunTallyView {
   tables: ImportTableTallyView[];
   /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number; loaded_with_notice?: number };
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number; unchanged_without_stock?: number; loaded_with_notice?: number };
   /** Tables that say nothing until they are analysed again. */
   uncounted_tables: number;
 }

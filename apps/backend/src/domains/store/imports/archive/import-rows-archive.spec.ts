@@ -218,6 +218,69 @@ it('una página que la parte 1 volvió a leer después de «Dividir» no cambia 
   expect((await w.rowsOf(two, s2)).map((r) => r.cells[0])).toEqual(['Línea 1', 'antes de dividir', 'A-1']);
 });
 
+/**
+ * u5-34 · Como dueño de una tienda que dividió su importación, quiero que la
+ * parte 2 guarde lo que se leyó de mi factura aunque volver a leer una página
+ * falle, para no perder filas que ya pagué.
+ */
+describe('la parte 2 vuelve a leer una página (u5-34)', () => {
+  const divided = async () => {
+    const w = world();
+    const group = uuid();
+    const one = w.run({ split_group_id: group, split_part: 1 });
+    const two = w.run({ split_group_id: group, split_part: 2 });
+    const s1 = await w.read(one, [{ pages: [1, 2], rows: [row(1), row(1, 2)] }]);
+    const s2 = w.source(two, FILE, { s3_key: s1.s3_key, ai_batches: null, archive_rows_key: null });
+    const again = async (status: string, pages = [1], rows: ImportReadRow[] | null = null) => {
+      const dedup_id = importAiBatchDedupId(two.public_id, s2.id, 1, 1);
+      if (rows) await writeReadBatch(w.s3, two, dedup_id, rows);
+      w.rowOf('import_sources', s2.id).ai_batches = [{ pages, status, mode: 'reread', dedup_id, calls: 1, accepted_at: new Date().toISOString() }];
+    };
+    const texts = async (run: any, source: any) => (await w.rowsOf(run, source)).map((r) => [r.page, r.cells[0]]);
+    return { ...w, one, two, s1, s2, again, texts };
+  };
+
+  it.each(['failed', 'excluded'])('un lote propio sin filas (%s) no borra lo que se leyó antes de dividir', async (status) => {
+    const w = await divided();
+    await w.again(status);
+    await w.confirm(w.two);
+    expect(await w.texts(w.two, w.s2)).toEqual([[1, 'Línea 1'], [2, 'Línea 1']]);
+  });
+
+  it('si la relectura sale bien, reemplaza solo su página y solo en la parte 2', async () => {
+    const w = await divided();
+    await w.again('saved', [1], [row(1, 1, 'bien leída', 'ai-p1-t2')]);
+    await w.confirm(w.one);
+    await w.confirm(w.two);
+    expect(await w.texts(w.one, w.s1)).toEqual([[1, 'Línea 1'], [2, 'Línea 1']]);
+    expect(await w.texts(w.two, w.s2)).toEqual([[2, 'Línea 1'], [1, 'bien leída']]);
+  });
+
+  it('también cuando la parte 1 ya cargó y su copia de trabajo no está', async () => {
+    const w = await divided();
+    await w.again('saved', [1], [row(1, 1, 'bien leída')]);
+    await w.confirm(w.one);
+    const key = importReadBatchKey(w.one, w.rowOf('import_sources', w.s1.id).ai_batches[0].dedup_id);
+    await w.s3.deleteFile(key, w.bucket.versionsOf(key)[0].versionId as string);
+    await w.confirm(w.two);
+    expect(await w.texts(w.two, w.s2)).toEqual([[2, 'Línea 1'], [1, 'bien leída']]);
+  });
+
+  it('una tabla leída con IA que trae filas y no tiene un lote guardado no se carga', async () => {
+    const w = world();
+    const run = w.run();
+    const source = await w.read(run, [{ pages: [1], rows: null, status: 'failed' }]);
+    const table = w.mem.tables.import_tables.find((t) => t.source_id === source.id)!;
+    table.row_ledger = { received: 2, first_row: 1, last_row: 2, discarded: [] };
+    await refused(w.confirm(run), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+    // Only with rows the person added, nothing of it was read.
+    table.row_ledger = { received: 0, first_row: null, last_row: null, discarded: [] };
+    await w.confirm(run);
+    expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Quién las ve y cuándo se borran (u6-23)', () => {
   const kept = async () => {
     const w = world();
@@ -336,6 +399,26 @@ describe('Lo escrito a mano en un reintento (u6-23)', () => {
     expect(w.archiveKeys()).toEqual([]);
   });
 
+  it('una fila agregada a la tabla que ya venía queda en la copia y en el recuento, también al repetir tras un fallo (u5-34)', async () => {
+    const { w, parent, source, child, inherited, ownKey } = await retry();
+    const table = w.mem.tables.import_tables.find((t) => t.run_id === child.id && t.table_key === 'm1')!;
+    const add = (row_number: number, sku: string) =>
+      w.mem.insert('import_staging_rows', {
+        id: BigInt(90_000 + row_number), run_id: child.id, store_id: child.store_id, table_id: table.id, row_number, raw: { cells: ['', ''], edits: { '0': sku, '1': 'Pan' } },
+      });
+    add(2, 'A-2');
+    w.hooks.before = (name, input) => {
+      if (name === 'PutObjectCommand' && input.Key === ownKey) throw new Error('S3 unavailable');
+    };
+    await refused(w.confirm(child), 503);
+    w.hooks.before = undefined;
+    add(3, 'A-3');
+    await w.confirm(child);
+    expect(texts(await w.rowsOf(child, inherited))).toEqual([['ai-p1', 'Línea 1'], ['ai-p1', 'Línea 2'], ['m1', 'A-1'], ['m1', 'A-2'], ['m1', 'A-3']]);
+    expect(texts(await w.rowsOf(parent, source))).toEqual([['ai-p1', 'Línea 1'], ['ai-p1', 'Línea 2'], ['m1', 'A-1']]);
+    expect(table.row_ledger).toMatchObject({ received: 3, first_row: 1, last_row: 3, retry: true });
+  });
+
   it('cancelado sin tablas nuevas: suelta las de origen sin borrarlas, y el barrido no lo vuelve a encontrar', async () => {
     const { w, source, child, inherited, parentKey } = await retry();
     await w.finish(child, 'cancelled');
@@ -368,7 +451,7 @@ it('una tabla de un PDF leído sin IA cuyas filas nadie guardó no se carga (u6-
   const run = w.run();
   const source = await w.read(run, [{ pages: [1], rows: [row(1)] }]);
   w.mem.insert('import_tables', { id: BigInt(9999), run_id: run.id, store_id: run.store_id, source_id: source.id, table_key: 'p2', target_key: 'products', is_manual: false, column_map: [] });
-  await refused(w.confirm(run), 503, 'IMPORT_INFRA_UNAVAILABLE');
+  await refused(w.confirm(run), 409, 'IMPORT_RUN_STATE_CONFLICT');
   expect(w.launcher.launch).not.toHaveBeenCalled();
   const dedup_id = importAiBatchDedupId(run.public_id, source.id, 2, 1);
   await writeReadBatch(w.s3, run, dedup_id, [row(1, 2, 'Texto', 'p2')]);

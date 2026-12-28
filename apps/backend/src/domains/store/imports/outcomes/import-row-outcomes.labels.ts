@@ -99,6 +99,8 @@ const EXCLUSION_TEXTS: Readonly<Record<ImportExclusionCode, string>> = {
   invalid_date: 'Una línea del asiento no trae una fecha válida.',
   account_missing: 'Una cuenta del asiento no está en tu plan de cuentas.',
   account_not_postable: 'Una cuenta del asiento está inactiva o no acepta movimiento.',
+  third_party_too_long: 'El documento del tercero de una línea tiene más de 50 caracteres.',
+  issued_after_cutoff: 'El documento se emitió después de la fecha de corte de tu balance, que no puede incluirlo.',
   period_closed: 'El periodo del asiento está cerrado.',
   period_missing: 'Ningún periodo contable cubre la fecha del asiento.',
   declaration_presented: 'Ya presentaste la declaración del periodo del asiento.',

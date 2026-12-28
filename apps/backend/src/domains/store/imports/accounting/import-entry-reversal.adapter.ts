@@ -19,12 +19,16 @@ import { entryReversalChain, type EntryChainLink } from './entry-reversal-chain'
 
 /**
  * Accounting undo of the importer (odd/tasks/importador-universal.md §6.6,
- * u3-02). There is no new writer: the reversal is `voidEntryWithReversal`,
- * the same function behind «Anular» and the payroll revert, so the reversal
- * copies third parties, cost centers and stores, sets `source_type =
- * 'reversal'` and `reversal_of_entry_id`, and runs in the caller's
- * transaction. This adapter only decides, without throwing and before any
- * write, whether the entry can be reverted and where the reversal is booked.
+ * u3-02). The header of the reversal is always written by
+ * `voidEntryWithReversal`, the same function behind «Anular» and the payroll
+ * revert, so it sets `source_type = 'reversal'` and `reversal_of_entry_id`,
+ * and runs in the caller's transaction. That function writes the lines too,
+ * with their third parties, cost centers and stores, except those of an entry
+ * of more than {@link REVERSAL_LINES_IN_MEMORY}: {@link copyReversedLines}
+ * writes them here, and must bring every column the void brings (a test
+ * compares both with the columns the table really has). The rest of the
+ * adapter only decides, without throwing and before any write, whether the
+ * entry can be reverted and where the reversal is booked.
  * It never resolves accounts (CONTRATO-CONTABLE).
  *
  * Used by the handlers that post entries: stock adjustments (u3-05), opening

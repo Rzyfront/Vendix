@@ -13,6 +13,7 @@ import {
   type TwoStoreHarness,
 } from '../../../../../../test/imports/two-store.harness';
 import { PERMISSIONS_KEY } from '../../../../auth/decorators/permissions.decorator';
+import { LOAD_END_TX } from '../../apply/import-apply.repository';
 import { buildArchiveWorld, sha, uuid, versionedS3 } from '../../archive/import-archive.world-spec';
 import { ImportSourceDisposalService } from '../../cleanup/import-source-disposal.service';
 import { IMPORT_PERMISSIONS, importSourceS3Key } from '../../contracts/imports-contract';
@@ -335,6 +336,33 @@ describe('ImportReceivedXmlService · registrar', () => {
     expect(w.documents.importXml).toHaveBeenCalledTimes(1);
   });
 
+  it('el cierre tiene el mismo tiempo que el de una carga: una hoja grande por fuera no lo corta (u5-34)', async () => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const start = client.$transaction;
+    const given: unknown[] = [];
+    client.$transaction = (fn: unknown, options?: unknown) => {
+      given.push(options);
+      return start(fn);
+    };
+    await w.register();
+    expect(given).toContainEqual(LOAD_END_TX);
+  });
+
+  it('si algo falla al cerrar, responde bien, el documento queda registrado una vez y la acción lo termina (u5-34)', async () => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const read = client.import_decisions.findMany;
+    client.import_decisions.findMany = jest.fn(async () => {
+      throw new Error('statement timeout');
+    });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(w.state()).toMatchObject({ status: 'registered', document_id: 90 });
+    client.import_decisions.findMany = read;
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'completed' } });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
   it('si no se pudo guardar el original, el documento queda registrado y el run sigue abierto con su archivo', async () => {
     const w = build();
     jest.spyOn(w.archive, 'secure').mockRejectedValueOnce(new Error('S3 down'));
@@ -354,7 +382,14 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
     const proxy: any = new Proxy(h.tx as object, {
       get: (target, prop) => {
         if (prop === 'withoutScope') return () => proxy;
-        if (prop === '$transaction') return (arg: any) => (typeof arg === 'function' ? arg(proxy) : Promise.all(arg));
+        // Prisma does not commit one that took longer than its `timeout` (5 s if it says none).
+        if (prop === '$transaction')
+          return async (arg: any, options?: { timeout?: number }) => {
+            const start = Date.now();
+            const result = await (typeof arg === 'function' ? arg(proxy) : Promise.all(arg));
+            if (Date.now() - start > (options?.timeout ?? 5_000)) throw new Error('Transaction already closed');
+            return result;
+          };
         return Reflect.get(target, prop);
       },
     });
@@ -454,6 +489,32 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
       const count = await w.as(() => new ImportRowOutcomesService(h.tx as any).count(run as any));
       expect(count.tally!.tables[0]).toMatchObject({ received: 1, notice: 'Quedó registrado en Documentos recibidos.' });
     }));
+
+  it('con una hoja de 50.000 filas por fuera y la base lenta, responde bien, cierra y cuenta todas (u5-34)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const mine = { run_id: w.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+      const source_id = (await h.insert('import_sources', { ...mine, file_name: 'lista.xlsx', sha256: 'b'.repeat(64), size_bytes: 1 })) as number;
+      const sheet = (await h.insert('import_tables', { ...mine, source_id, table_key: 's1', status: 'skipped', row_count: 50_000 })) as number;
+      await h.tx.import_tables.updateMany({
+        where: { id: BigInt(sheet), store_id: h.a.store_id },
+        data: { row_ledger: { received: 50_000, first_row: 1, last_row: 50_000, discarded: [] } },
+      });
+      await h.tx.$executeRawUnsafe(
+        `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, data, action, status, created_at, updated_at)
+         SELECT $1, $2, $3, $4, 'x:s1:' || n, n, '{}'::jsonb, 'create', 'valid', now(), now() FROM generate_series(1, 50000) AS n`,
+        w.run.id, h.a.store_id, h.a.organization_id, sheet,
+      );
+      // Over the 5 s a transaction has when it asks for none. It goes with the rollback of the harness.
+      await h.tx.$executeRawUnsafe(`CREATE FUNCTION u534_slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5.2); RETURN NULL; END $$`);
+      await h.tx.$executeRawUnsafe(`CREATE TRIGGER u534_slow BEFORE UPDATE OF tally ON import_runs FOR EACH STATEMENT EXECUTE FUNCTION u534_slow()`);
+
+      const out = await w.as(() => w.service.register(w.run.public_id, String(w.run.table_id)));
+      expect(out).toMatchObject({ document_id: 90, run: { status: 'completed', close_reason: 'handed_off' } });
+      expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+      const counted = await h.tx.import_row_outcomes.groupBy({ by: ['outcome'], where: { run_id: w.run.id, store_id: h.a.store_id, table_key: 's1' }, _count: { _all: true } });
+      expect(counted.map((c) => [c.outcome, c._count._all])).toEqual([['excluded', 50_000]]);
+    }), 90_000);
 
   it('dos tiendas: B y C (misma organización) no ven el run de A, y no tocan su estado', () =>
     withTwoStores(async (h) => {

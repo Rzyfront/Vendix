@@ -5,7 +5,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
-import { dropUnfinishedPages } from '../analysis/import-half-read';
+import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
@@ -484,6 +484,10 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // It loads nothing and nobody can bring it back: the row would be lost there.
+    if (isEmptiedTable(table)) {
+      throw invalid('Lo que se leyó de esta página quedó por fuera: esta tabla no se carga. Agrega tus filas en una tabla escrita a mano.');
+    }
     // The analysis resumes after the last row number: a row added before those of
     // the file would take their place.
     if (!table.is_manual && !table.table_key.startsWith('ai-') && (await this.repo.maxRowNumber(this.access.tenantOf(run), run.id, tableId)) === 0) {
@@ -496,7 +500,7 @@ export class ImportStagingService {
     const width = Math.max(1, columns.filter((c) => c.column_index !== null).length + compileLayout(readLayoutOps(table.layout_ops)).merges.length);
     return this.access.edit(run, body.revision, async (bumped) => {
       const tenant = this.access.tenantOf(run);
-      const last = await this.repo.maxRowNumber(tenant, run.id, tableId);
+      const last = Math.max(await this.repo.maxRowNumber(tenant, run.id, tableId), await this.lastReadNumber(run, table));
       const rows = Array.from({ length: count }, (_, i) => {
         const row_number = last + i + 1;
         const row_ref = stagingRowRef(table.source_id, table.table_key, row_number);
@@ -512,6 +516,40 @@ export class ImportStagingService {
       await this.decisions.settle(bumped);
       return { revision: bumped.revision, row_refs: rows.map((r) => r.row_ref) };
     });
+  }
+
+  /**
+   * Last number already taken by a row that is not in the staging: one read
+   * from a page that was left out, or one of the import a retry comes from
+   * (its staging only has the rows that failed). A row added with that number
+   * would be taken for it in the kept copy and in the count.
+   */
+  private async lastReadNumber(run: StagingRunRecord, table: StagingTableRecord): Promise<number> {
+    const lastOf = (value: unknown): number => {
+      const last = record(value).last_row;
+      return typeof last === 'number' ? last : 0;
+    };
+    if (!table.is_manual && documentTablePage(table) === null) return 0;
+    const own = (await this.prisma.import_tables.findFirst({
+      where: { id: table.id, run_id: run.id },
+      select: { row_ledger: true },
+    })) as { row_ledger: unknown } | null;
+    let last = table.is_manual ? 0 : lastOf(own?.row_ledger);
+    if (record(own?.row_ledger).retry !== true) return last;
+    last = lastOf(own?.row_ledger);
+    const seen = new Set<number>([run.id]);
+    for (let parent = run.parent_run_id ?? null; parent !== null && !seen.has(parent); ) {
+      seen.add(parent);
+      const where = { run_id: parent, store_id: run.store_id, table_key: table.table_key, is_manual: table.is_manual };
+      const tables = (await this.prisma.import_tables.findMany({ where, select: { row_ledger: true } })) as { row_ledger: unknown }[];
+      last = Math.max(last, ...tables.map((t) => lastOf(t.row_ledger)));
+      const next = (await this.prisma.import_runs.findFirst({
+        where: { id: parent, store_id: run.store_id },
+        select: { parent_run_id: true },
+      })) as { parent_run_id: number | null } | null;
+      parent = next?.parent_run_id ?? null;
+    }
+    return last;
   }
 
   /** Removes a row of a MANUAL table; any other table excludes instead (409). */
@@ -879,29 +917,30 @@ export class ImportStagingService {
 
   /**
    * The page now written by hand leaves the AI lane. If the AI had read only a
-   * part of it (a long photo or text), those rows go with it: they would load
-   * next to the ones the person writes.
+   * part of it (a long photo or text), those rows leave the preview: they would
+   * load next to the ones the person writes. The page stays unsolved behind the
+   * table: leaving that table out brings it back (`failedAiPages`).
    */
   private async replaceUnfinishedPage(run: StagingRunRecord, source: StagingSourceRecord, page: number): Promise<void> {
     const mine = { run_id: run.id, store_id: run.store_id };
     const pending = source.pages_pending ?? [];
     const unfinished = pending.includes(page) || failedPagesOf(source.pages_failed_ai).some((p) => p.page === page);
     await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
-      const batches = unfinished ? await dropUnfinishedPages(tx, mine, source, [page], { split: true }) : null;
+      if (unfinished) await dropUnfinishedPages(tx, mine, source, [page]);
       await tx.import_sources.updateMany({
         where: { ...mine, id: source.id },
         data: {
           pages_pending: pending.filter((p) => p !== page),
-          ...(batches?.length ? { ai_batches: json(batches) } : {}),
+          ...(pending.includes(page) ? { pages_failed_ai: json(withUnsolvedPages(source.pages_failed_ai, [page])) } : {}),
         },
       });
     });
   }
 
   /**
-   * `exclude_pages`: the rows read from those pages leave their tables, the
-   * failed AI batches of the pages become `excluded` and the pages stop
-   * counting for `can_confirm` (§7.6, §13.4). A table written by hand for one
+   * `exclude_pages`: the rows read from those pages leave their tables (the
+   * ones the person added stay), the failed AI batches of the pages become
+   * `excluded` and the pages stop counting for `can_confirm` (§7.6, §13.4). A table written by hand for one
    * of them is left out whole, like «No importar esta hoja»: what the person
    * wrote stays and can come back.
    */
@@ -940,9 +979,9 @@ export class ImportStagingService {
         const doomed: bigint[] = [];
         await this.forEachRow(run.id, table.id, async (rows) => {
           for (const row of rows) {
+            // A row added by hand has no page: nobody read it.
             const page = rowPage(row.row_ref);
-            const tablePage = /^(?:ai-)?p(\d+)(?:-?t\d+)?$/.exec(table.table_key);
-            if ((page !== null && set.has(page)) || (page === null && tablePage && set.has(Number(tablePage[1])))) doomed.push(row.id);
+            if (page !== null && set.has(page)) doomed.push(row.id);
           }
         });
         try {
@@ -958,6 +997,11 @@ export class ImportStagingService {
         }
         if (doomed.length) await this.validation.revalidateTable(bumped, table.id, undefined, { documents: false });
       }
+      const unfinished = pages.filter((p) => source.pages_pending?.includes(p) || failed.some((f) => f.page === p));
+      // Half read, it ends like with «Seguir sin IA»: same copy, same count.
+      await importScopedTx(this.prisma, { store_id: run.store_id }, (tx) =>
+        dropUnfinishedPages(tx, { run_id: run.id, store_id: run.store_id }, source, unfinished),
+      );
       if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
@@ -1315,6 +1359,10 @@ export class ImportStagingService {
     }
     if (table.status === 'skipped' && record(table.decided_by).ignored_reason === 'totals') {
       throw invalid('Esta tabla solo trae filas de totales: no hay nada para cargar. Queda guardada con tu archivo.');
+    }
+    // Its page was left out or written by hand: what was read is only kept.
+    if (isEmptiedTable(table)) {
+      throw invalid('Lo que se leyó de esta página quedó por fuera: no hay filas para cargar. Queda guardado con tu archivo.');
     }
     // §18.3: history tells what already happened; it goes to no module, not even by hand.
     if (await this.view.isStockHistory(run, table)) {

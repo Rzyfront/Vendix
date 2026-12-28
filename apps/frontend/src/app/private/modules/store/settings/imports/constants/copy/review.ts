@@ -756,6 +756,10 @@ const detail = (decision: Pick<ImportDecisionView, 'details'>, key: string): str
   return typeof value === 'string' ? value.trim() : '';
 };
 
+/** The card of opening portfolio about documents already in Cartera or in the file, not about balances. */
+const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
+  decision.kind === 'opening_double_count' && Number(decision.details?.['documents'] ?? 0) > 0;
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'> & { column?: string | null },
@@ -773,7 +777,7 @@ export function importDecisionText(
     // The same kind asks, apart, whether the accounts that end on the other side are right.
     if (decision.column === 'sides') return { title: detail(decision, 'message') || card.title, name: 'Cuentas con el saldo al otro lado' };
   }
-  if (card) return { title: detail(decision, 'message') || card.title, name: card.name };
+  if (card) return { title: detail(decision, 'message') || card.title, name: repeatsDocuments(decision) ? 'Documentos repetidos' : card.name };
   switch (decision.kind) {
     case 'target':
       return { title: `¿Qué datos tiene «${where.sheet}»?`, name: `Datos de «${where.sheet}»` };
@@ -849,8 +853,9 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
   puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
 };
 
-export function importTypedConsequence(kind: ImportDecisionView['kind'], value: string | null = null): string {
-  if (kind !== 'auto_entries_overlap') return TYPED_CONSEQUENCE[kind] ?? '';
+export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind' | 'details'>, value: string | null = null): string {
+  if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
+  if (decision.kind !== 'auto_entries_overlap') return TYPED_CONSEQUENCE[decision.kind] ?? '';
   const answer = importAutoEntriesAnswer(value);
   return [
     answer?.autos === 'import_anyway' && 'Esos periodos quedarán contabilizados dos veces',

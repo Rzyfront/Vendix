@@ -86,7 +86,7 @@ export class ImportRowOutcomesService {
         ...tally,
         tables: tally.tables.map((table) => {
           const named = byId.get(table.table_id);
-          const { updated_stock_reasons, ...rest } = table;
+          const { updated_stock_reasons, unchanged_stock_reasons, ...rest } = table;
           return {
             ...rest,
             file_name: names.files.get(table.source_id) ?? '',
@@ -94,6 +94,7 @@ export class ImportRowOutcomesService {
             label: tableLabel(named),
             stock_reasons: stockReasonsView(table.stock_reasons),
             ...(updated_stock_reasons ? { updated_stock_reasons: stockReasonsView(updated_stock_reasons) } : {}),
+            ...(unchanged_stock_reasons ? { unchanged_stock_reasons: stockReasonsView(unchanged_stock_reasons) } : {}),
             ...(table.received === null
               ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS }
               : named?.target_key === 'received_documents_xml' && isReceivedXmlRegistered(named)

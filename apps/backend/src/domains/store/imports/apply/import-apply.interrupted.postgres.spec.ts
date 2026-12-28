@@ -1030,7 +1030,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
               locked();
               await new Promise<void>((resolve) => (free = resolve));
             },
-            { timeout: 60_000 },
+            { timeout: 120_000 },
           );
           sale?.catch(failed);
         });
@@ -1047,8 +1047,8 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       free();
       await sale;
     }
-    // The page and, once it commits, a single new try of what is still held (u5-37): each one under its 15 s.
-    expect(Date.now() - started).toBeLessThan(30_000);
+    // The page and, once it commits, the four rounds for what is still held (u5-37, u5-32): each one under its 15 s.
+    expect(Date.now() - started).toBeLessThan(5 * 15_000);
     const notices = (await rowsOf(job)).map((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
     expect(notices).toEqual([[], ...Array.from({ length: 11 }, () => ['stock_busy'])]);
     expect(await itemsOf(job, 'products')).toHaveLength(12);
