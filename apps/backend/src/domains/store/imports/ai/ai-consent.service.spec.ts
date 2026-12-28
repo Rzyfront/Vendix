@@ -383,14 +383,14 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
         return { w, run, photo, other, manual, read, tables };
       };
 
-      it('«Seguir sin IA»: 0 filas de esa foto, ninguna tabla vacía y lo escrito a mano intacto; lo gastado no cambia', async () => {
+      it('«Seguir sin IA»: 0 filas de esa foto en Revisar y lo escrito a mano intacto; lo leído y pagado se sigue contando (u5-34)', async () => {
         const h = await half();
         await h.read({ mode: 'skip' });
-        expect(h.tables()).toEqual(['m1']);
+        expect(h.w.db.rows('import_tables').map((t) => [t.table_key, t.status === 'skipped'])).toEqual([['ai-p1', true], ['m1', false]]);
         expect(h.w.db.rows('import_staging_rows').every((r) => r.table_id === h.manual.id)).toBe(true);
         expect(h.w.db.rows('import_staging_rows')).toHaveLength(2);
         expect(source(h.w, h.photo)).toMatchObject({ pages_pending: [] });
-        expect(source(h.w, h.photo).ai_batches.map((b: any) => [b.status, b.tokens_in])).toEqual([['excluded', 60], ['excluded', 0]]);
+        expect(source(h.w, h.photo).ai_batches.map((b: any) => [b.status, b.tokens_in])).toEqual([['saved', 60], ['excluded', 0]]);
         expect(fresh(h.w, h.run).ai_usage.llm_tokens).toBe(100);
       });
 
@@ -402,15 +402,20 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
         expect(source(h.w, h.photo).pages_pending).toEqual([1]);
       });
 
-      it('leer solo la otra foto: la que quedó por fuera a medias también se va; si la cola falla, la tarjeta vuelve sin decir que esa parte sigue leída', async () => {
+      it('leer solo la otra foto: la que quedó por fuera a medias también se va; si la cola falla, vuelve como página por resolver y no se ofrece leer solo el resto', async () => {
         const ranges = (h: Awaited<ReturnType<typeof half>>) => ({ mode: 'range', ranges: [{ source_id: h.other.id, from: 1, to: 1 }] });
         const h = await half();
         await h.read(ranges(h));
-        expect(h.tables()).toEqual(['m1']);
+        expect(h.w.db.rows('import_staging_rows').every((r) => r.table_id === h.manual.id)).toBe(true);
 
         const down = await half({ queueFails: true });
         await expectError(down.read(ranges(down)), 'IMPORT_RUN_ENQUEUE_FAILED');
-        expect(source(down.w, down.photo)).toMatchObject({ pages_pending: [1], ai_batches: [expect.objectContaining({ dedup_id: 'first-half', status: 'excluded' })] });
+        expect(source(down.w, down.photo)).toMatchObject({
+          pages_pending: [],
+          pages_failed_ai: [{ page: 1, code: 'skipped' }],
+          ai_batches: [expect.objectContaining({ dedup_id: 'first-half', status: 'saved' })],
+        });
+        expect(source(down.w, down.other).pages_pending).toEqual([1]);
       });
 
       it('la base falla a la mitad: no se pierde nada', async () => {

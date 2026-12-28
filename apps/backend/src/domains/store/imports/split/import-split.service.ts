@@ -32,6 +32,8 @@ import {
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import { countedImportRows, verifyImportSource } from '../extract/tabular/tabular-source-verifier';
+import { documentTablePage } from '../extract/document/document-check.types';
+import { failedAiPages, handwrittenPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import type { ImportRowLedger } from '../normalize/row-ledger';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -50,6 +52,8 @@ import {
 } from '../staging/staging.types';
 import {
   IMPORT_COUNTED_STORAGE,
+  IMPORT_DIVIDED_FILES_MESSAGE,
+  IMPORT_DIVIDED_MESSAGE,
   IMPORT_SPLIT_ORDER_MESSAGE,
   IMPORT_SPLIT_PREVIOUS_DONE,
   importFilesRowLimit,
@@ -73,6 +77,8 @@ const SPLIT_TX_OPTIONS = { timeout: 5 * 60_000, maxWait: 10_000 } as const;
 const RELATIONS_KEY = 'split_relations';
 
 const PENDING_FILE_MESSAGE = 'Analiza primero el archivo que agregaste';
+const UNSOLVED_PAGES_MESSAGE =
+  'Quedaron páginas sin leer. Antes de dividir, vuelve a leerlas, escríbelas a mano o exclúyelas.';
 
 /** Without columns: their tables only come from the text or from the AI. */
 const NOT_TABULAR: readonly string[] = ['pdf', 'image'];
@@ -111,7 +117,6 @@ const CUT_KEY = Prisma.sql`COALESCE(CASE WHEN s."action" = 'skip' AND s."matched
     ORDER BY k."row_number", k."id" LIMIT 1) END, s."group_key", s."row_ref")`;
 
 const SPLIT_OFF_MESSAGE = 'Dividir una importación llega en una próxima versión. Divide el archivo y súbelo por partes.';
-const DIVIDED_MESSAGE = 'Esta importación ya se dividió en 2.';
 
 /** Cards recounted by every analysis: never copied to part 2. */
 const NOT_COPIED_DECISION_KINDS: readonly string[] = ['row_limit', 'staging_capacity'];
@@ -170,12 +175,19 @@ interface CutTable {
   target_key: string | null;
   atomicity: string | null;
   status: string;
+  is_manual?: boolean;
   column_map?: unknown;
   document_header?: unknown;
 }
 
 /** A file of the run, as «Dividir» looks at it. */
-type SplitSource = ImportCountedSource & { lane: string | null; format_class: string | null; pages_pending: number[] | null };
+type SplitSource = ImportCountedSource & {
+  lane: string | null;
+  format_class: string | null;
+  pages_pending: number[] | null;
+  pages_failed_ai: unknown;
+  ai_batches: unknown;
+};
 
 /**
  * «Dividir en 2 importaciones» (odd/tasks/importador-universal.md §12.1,
@@ -220,7 +232,7 @@ export class ImportSplitService implements ImportSplitStage {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, SPLIT_OFF_MESSAGE, { reason: 'split_off' });
     }
     if (await this.isDivided(run)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, DIVIDED_MESSAGE);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_DIVIDED_MESSAGE);
     }
     const reviewing = run.status === 'needs_input' && run.needs_input_reason === 'decisions';
     // Asked before, and the pages for the AI were left out: nobody cut it yet.
@@ -239,6 +251,9 @@ export class ImportSplitService implements ImportSplitStage {
     if (files === 0) {
       throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, 'Sube al menos un archivo.');
     }
+    if (run.status !== 'uploaded' && (await this.hasUnsolvedPages(run.id, live_ids))) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, UNSOLVED_PAGES_MESSAGE, { reason: 'unsolved_pages' });
+    }
     const impossible = [limit, noticed].find((l) => l?.can_split === false);
     if (impossible) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, impossible.reason, { row_limit: impossible });
@@ -255,7 +270,10 @@ export class ImportSplitService implements ImportSplitStage {
       const unread = [...new Set([...waiting, ...(await this.unreadFiles(run, live_ids))])];
       // The rows are all in the preview (recount after the AI, §12.1 point 5):
       // the cut runs now and nothing is read again.
-      if (staged > IMPORT_MAX_ROWS && !unread.length) return this.cutNow(run);
+      // Also when the card only waited for some pages: leaving them out may have
+      // brought it under the cap, and then there is nothing to cut nor to read.
+      const solved = noticed?.reason === UNSOLVED_PAGES_MESSAGE;
+      if ((staged > IMPORT_MAX_ROWS || solved) && !unread.length) return this.cutNow(run);
       // The analysis stopped at the cap without the rows of some file: only
       // those are read, so what was reviewed of the others stays.
       // With none waiting and all of them unread, the analysis already reads all.
@@ -275,6 +293,21 @@ export class ImportSplitService implements ImportSplitStage {
     // One already read waits again when «Quitar archivo» leaves it without its
     // rows, or by «Importar esta hoja»: «Dividir» reads it.
     return (await this.sourcesOf(run.id)).some((s) => pending.includes(s.id) && !s.lane);
+  }
+
+  /**
+   * Whether a live file has pages the AI did not read, or left half read. The
+   * parts share their files: cut now, each would have those pages by its own,
+   * and solving them in one would not solve them in the other.
+   */
+  private async hasUnsolvedPages(runId: number, live: readonly number[]): Promise<boolean> {
+    const sources = (await this.sourcesOf(runId)).filter((s) => live.includes(s.id));
+    if (!sources.some((s) => failedAiPages(s).length > 0)) return false;
+    const manual = (await this.prisma.import_tables.findMany({
+      where: { run_id: runId, source_id: { in: sources.map((s) => s.id) }, is_manual: true },
+      select: { source_id: true, table_key: true, locator: true, status: true, is_manual: true },
+    })) as HandwrittenTable[];
+    return sources.some((s) => failedAiPages({ ...s, handwritten: handwrittenPages(s.id, manual) }).length > 0);
   }
 
   /** Files that count and whose rows, or pages for the AI, are not in the preview. */
@@ -328,20 +361,20 @@ export class ImportSplitService implements ImportSplitStage {
   /**
    * «Dividir en 2» with the whole staging already written: under the lease of
    * an edit, so nobody changes a row meanwhile. Cut impossible: the card says
-   * why and the answer is 409 `IMPORT_RUN_ROW_LIMIT`.
+   * why and the answer is 409 `IMPORT_RUN_ROW_LIMIT`. Cut not needed any more:
+   * the card goes and the run stays whole.
    */
   private async cutNow(run: StagingRunRecord): Promise<{ public_id: string }> {
     return this.access.edit(run, run.revision, async (bumped) => {
       await this.mark(bumped);
       const outcome = await this.closeStructure({ id: run.id });
-      if (outcome.kind !== 'split' && outcome.kind !== 'row_limit') {
-        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-      }
-      if (outcome.kind === 'split') await this.decisions.obsolete(run.id, null, 'row_limit');
+      if (outcome.kind === 'not_requested') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      if (outcome.kind !== 'row_limit') await this.decisions.obsolete(run.id, null, 'row_limit');
+      const { row_limit: _noticed, ...detail } = record(run.error_detail);
       await this.prisma.import_runs.updateMany({
         where: { id: run.id, revision: bumped.revision },
         data: {
-          error_detail: { ...record(run.error_detail), row_limit: outcome.row_limit } as unknown as Prisma.InputJsonValue,
+          error_detail: { ...detail, ...(outcome.kind === 'not_needed' ? {} : { row_limit: outcome.row_limit }) } as unknown as Prisma.InputJsonValue,
         },
       });
       await this.decisions.settle(bumped);
@@ -366,7 +399,7 @@ export class ImportSplitService implements ImportSplitStage {
   async assertAnalyzeRowLimit(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
     if (await this.isDivided(run)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${IMPORT_DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
     }
     // Past `uploaded`, only an analysis that stopped at the cap says the count
     // still holds: one asked to divide may have found that it fits.
@@ -384,10 +417,7 @@ export class ImportSplitService implements ImportSplitStage {
   /** The parts share their files: none is added to or taken out of only one of them. */
   async assertFilesEditable(publicId: string): Promise<void> {
     if (await this.isDivided(await this.access.authored(publicId))) {
-      throw new VendixHttpException(
-        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
-        `${DIVIDED_MESSAGE} Para cambiar sus archivos, descarta las dos partes y crea otra importación.`,
-      );
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_DIVIDED_FILES_MESSAGE);
     }
   }
 
@@ -417,6 +447,16 @@ export class ImportSplitService implements ImportSplitStage {
       await this.clearMark(run);
       return { kind: 'not_needed' };
     }
+    if (await this.hasUnsolvedPages(run.id, (await this.readLimit(run as unknown as StagingRunRecord)).live_ids)) {
+      // Whole, with «Dividir» still offered: once they are solved the cut runs.
+      return this.leaveWhole(run, {
+        rows: staged,
+        max: IMPORT_MAX_ROWS,
+        split_max: IMPORT_SPLIT_MAX_ROWS,
+        can_split: null,
+        reason: UNSOLVED_PAGES_MESSAGE,
+      });
+    }
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } },
       select: {
@@ -427,6 +467,7 @@ export class ImportSplitService implements ImportSplitStage {
         target_key: true,
         atomicity: true,
         status: true,
+        is_manual: true,
         column_map: true,
         document_header: true,
       },
@@ -463,27 +504,21 @@ export class ImportSplitService implements ImportSplitStage {
       label: this.labelOf(t),
       target_key: t.target_key,
       atomicity: this.atomicityOf(t),
-      ai: t.table_key.startsWith('ai-'),
+      // The page stays in part 1: apart from the table written for it, that part
+      // would ask for it again and its lines would load in both.
+      ai: t.table_key.startsWith('ai-') || (!!t.is_manual && documentTablePage({ ...t, is_manual: true }) !== null),
       document: this.documentOf(t, lines.get(String(t.id)) ?? 0),
       groups: byTable.get(String(t.id)) ?? [],
     }));
     const plan = planImportSplit(cutTables, this.parentsOf(inCut, cutTables));
     if (!plan.ok) {
-      const limit: ImportRowLimit = {
+      return this.leaveWhole(run, {
         rows: staged,
         max: IMPORT_MAX_ROWS,
         split_max: IMPORT_SPLIT_MAX_ROWS,
         can_split: false,
         reason: plan.reason,
-      };
-      await this.decisions.ensure(run as unknown as StagingRunRecord, {
-        kind: 'row_limit',
-        table_id: null,
-        impact: 'high',
-        options: importRowLimitOptions(limit),
-        details: { ...limit },
       });
-      return { kind: 'row_limit', row_limit: limit };
     }
 
     const sibling = await this.cut(run, inCut, plan, staged, await this.omittedTwins(run, plan, twins));
@@ -492,6 +527,18 @@ export class ImportSplitService implements ImportSplitStage {
       `[ImportSplit] run=${run.public_id} split: part1=${plan.part1_rows} part2=${plan.part2_rows} rows → ${sibling.public_id}`,
     );
     return { kind: 'split', row_limit: this.splitLimit(run, staged) };
+  }
+
+  /** Not cut: the card says why and what can be done. */
+  private async leaveWhole(run: SplitRun, limit: ImportRowLimit): Promise<ImportSplitOutcome> {
+    await this.decisions.ensure(run as unknown as StagingRunRecord, {
+      kind: 'row_limit',
+      table_id: null,
+      impact: 'high',
+      options: importRowLimitOptions(limit),
+      details: { ...limit },
+    });
+    return { kind: 'row_limit', row_limit: limit };
   }
 
   /**
@@ -699,6 +746,8 @@ export class ImportSplitService implements ImportSplitStage {
         lane: true,
         format_class: true,
         pages_pending: true,
+        pages_failed_ai: true,
+        ai_batches: true,
       },
       orderBy: { id: 'asc' },
     })) as SplitSource[];

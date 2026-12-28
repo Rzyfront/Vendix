@@ -733,6 +733,43 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
     });
   });
 
+  it('una página a medias que quedó sin filas en Revisar: las que leyó la IA se cuentan como dejadas por fuera con su página (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await loadOf(h, h.a, 2);
+      await addTable(h, h.a, spec, 'ai-p1', { status: 'skipped', row_ledger: ledger(1, 3) });
+      await addTable(h, h.a, spec, 's2', { status: 'skipped', row_ledger: ledger(1, 1) });
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      await expectCount(h, spec.run.id, 6, { created: 2, excluded: 4 });
+      expect((await outcomesOf(h, spec.run.id)).filter((r) => r.outcome === 'excluded').map((r) => [r.table_key, r.failure_code])).toEqual([
+        ['ai-p1', 'page_excluded'],
+        ['ai-p1', 'page_excluded'],
+        ['ai-p1', 'page_excluded'],
+        // «No importar esta hoja» is still told as such.
+        ['s2', 'table_skipped'],
+      ]);
+    });
+  });
+
+  it('una hoja que pasa a estar fuera de alcance sin que se sepa de qué es: el resultado de antes cambia en todas sus filas (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      await makeEnv(h, [productsHandler()]);
+      const { run, table } = await loadOf(h, h.a, 2);
+      await mark(h, table, 1, 1, ERROR);
+      const mine = { id: run.id, store_id: h.a.store_id };
+      await settleRowOutcomes(h.tx, mine);
+      await expectCount(h, run.id, 2, { error: 1, pending: 1 });
+
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET status = 'unsupported', unsupported_kind = NULL, deferred_kind = NULL WHERE id = $1`, table);
+      await settleRowOutcomes(h.tx, mine);
+      await expectCount(h, run.id, 2, { out_of_scope: 2 });
+      expect((await outcomesOf(h, run.id)).map((r) => [r.row_number, r.outcome, r.failure_code])).toEqual([
+        [1, 'out_of_scope', null],
+        [2, 'out_of_scope', null],
+      ]);
+    });
+  });
+
   it('en la tabla y en el recuento no queda ningún valor del archivo (D15)', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [productsHandler({ failSku: 'Ana Ruiz 1020304050' })]);

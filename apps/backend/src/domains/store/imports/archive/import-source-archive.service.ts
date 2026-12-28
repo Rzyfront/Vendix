@@ -20,7 +20,7 @@ import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
-import { ImportReadRowsGoneError, ImportRowsArchive, type HandWrittenRows, type ImportReadRow } from './import-rows-archive';
+import { ImportReadRowsGoneError, ImportRowsArchive, NOTHING_BY_HAND, type HandWrittenRows, type ImportReadRow } from './import-rows-archive';
 
 /** Files copied at once: a run holds up to 10, of up to 50 MB each. */
 const COPY_CONCURRENCY = 3;
@@ -476,7 +476,7 @@ export class ImportSourceArchiveService {
     const codes = new Set<ImportArchiveNotice['code']>();
     for (let i = 0; i < sources.length; i += COPY_CONCURRENCY) {
       const batch = await Promise.allSettled(
-        sources.slice(i, i + COPY_CONCURRENCY).map((source) => this.secureSource(run, source, handWritten.get(source.id) ?? { rows: [], added: [] })),
+        sources.slice(i, i + COPY_CONCURRENCY).map((source) => this.secureSource(run, source, handWritten.get(source.id) ?? NOTHING_BY_HAND)),
       );
       // Every copy of the batch settles before the lock goes.
       for (const result of batch) {
@@ -490,7 +490,7 @@ export class ImportSourceArchiveService {
   private async secureSource(
     run: ImportArchiveRun,
     source: SecuredSource,
-    { rows, added }: HandWrittenRows,
+    byHand: HandWrittenRows,
   ): Promise<ImportArchiveNotice['code'] | null> {
     // The owner already deleted it from the import it came from.
     if (source.archive_deleted_at) return 'original_deleted';
@@ -506,17 +506,17 @@ export class ImportSourceArchiveService {
       }
       const inherited = await this.rowsArchive.inheritedKey(run, source);
       if (!inherited) {
-        await this.rowsArchive.secure(run, source, rows);
+        await this.rowsArchive.secure(run, source, byHand.rows);
         return null;
       }
       if (!(await this.rowsArchive.isThere(inherited))) {
         throw new ImportInheritedCopyGoneError(`inherited rows ${inherited} of source ${source.id} are missing`);
       }
-      await this.rowsArchive.secureRetry(run, source, inherited, added);
+      await this.rowsArchive.secureRetry(run, source, inherited, byHand);
       return null;
     }
     if (source.archive_key && source.archived_at && (await this.isKept(source))) {
-      await this.rowsArchive.secure(run, source, rows);
+      await this.rowsArchive.secure(run, source, byHand.rows);
       return null;
     }
     if (!source.s3_key) {
@@ -525,7 +525,7 @@ export class ImportSourceArchiveService {
       throw new ImportWorkingCopyGoneError(`source ${source.id} has no file left in imports/`);
     }
     await this.copy(run, source, source.s3_key);
-    await this.rowsArchive.secure(run, source, rows);
+    await this.rowsArchive.secure(run, source, byHand.rows);
     return null;
   }
 

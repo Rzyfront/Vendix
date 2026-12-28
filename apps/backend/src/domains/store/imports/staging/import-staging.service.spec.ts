@@ -1003,7 +1003,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         const cards = (kind: string) => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === kind && c.status !== 'obsolete');
-        const decide = (card: { id: number }, value: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value } as any));
+        const decide = (card: any, value: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value } as any));
         const seen = () => (portfolio.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
         return { w, run, tableId, portfolioId, question, subledgersCard, decisionCards, again, cards, decide, seen };
@@ -1763,6 +1763,20 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     });
   });
 
+  it('u5-34: una página que la IA nunca empezó, escrita a mano y omitida después, vuelve a salir por resolver', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], { source: { format_class: 'pdf', pages_total: 2, pages_pending: [2], ai_batches: [] } });
+    const pages = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).sources.find((s) => s.source_id === source.id)!.pages_failed_ai.map((p) => p.page);
+    const { table_id } = await asUser(AUTHOR, () =>
+      w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page: 2 }),
+    );
+    expect(await pages()).toEqual([]);
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, BigInt(table_id), { revision: fresh(w, run).revision, target_key: null }));
+    expect(await pages()).toEqual([2]);
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [2] }));
+    expect(await pages()).toEqual([]);
+  });
+
   it.each([['sin terminar', { pages_pending: [1] }], ['que falló en su segunda parte', { pages_failed_ai: [{ page: 1, code: 'timeout' }] }]])(
     'u6-23: escribir a mano una foto %s quita las filas que la IA alcanzó a leer de ella, y deja las de la persona',
     async (_what, pages) => {
@@ -1776,13 +1790,72 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const { table_id } = await asUser(AUTHOR, () =>
         w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page: 1 }),
       );
-      expect(w.db.rows('import_tables').map((t) => t.id)).toEqual([...others, BigInt(table_id)]);
+      expect(w.db.rows('import_tables').filter((t) => t.status !== 'skipped').map((t) => t.id)).toEqual([...others, BigInt(table_id)]);
       expect(w.db.rows('import_staging_rows', { table_id: half.id })).toEqual([]);
       const s = w.db.rows('import_sources', { id: source.id })[0];
       expect(s.pages_pending).toEqual([]);
-      expect(s.ai_batches).toEqual([expect.objectContaining({ status: 'excluded', split: true })]);
+      expect(s.ai_batches).toEqual([expect.objectContaining({ status: 'saved' })]);
+
+      // u5-34: leaving that table out brings the page back to solve, and it can be read again.
+      const screen = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).sources[0].pages_failed_ai.map((p) => p.page);
+      expect(await screen()).toEqual([]);
+      await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, BigInt(table_id), { revision: fresh(w, run).revision, target_key: null }));
+      expect(w.db.rows('import_tables', { id: BigInt(table_id) })[0].status).toBe('skipped');
+      expect(await screen()).toEqual([1]);
+      expect(isRereadablePage(w.db.rows('import_sources', { id: source.id })[0] as any, 1)).toBe(true);
     },
   );
+
+  it('u5-34: excluir una foto a medias deja lo que la persona agregó, y lo que se leyó queda contado como dejado por fuera', async () => {
+    const w = build();
+    const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
+      table_key: 'ai-p1',
+      source: { format_class: 'image', pages_total: 1, pages_pending: [1], ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }] },
+    });
+    for (const row of rowsOf(w, tableId)) row.row_ref = `${source.id}:p1:f${row.row_number}`;
+    const ledger = { received: 2, first_row: 1, last_row: 2, discarded: [] };
+    const table = w.db.rows('import_tables', { id: tableId })[0];
+    table.row_ledger = ledger;
+    await asUser(AUTHOR, () => w.staging.addRows(run.public_id, tableId, { revision: fresh(w, run).revision, count: 1 }));
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1] }));
+    expect(rowsOf(w, tableId).map((r) => r.row_number)).toEqual([3]);
+    expect(table).toMatchObject({ row_ledger: ledger, row_count: 1 });
+    expect(table.status).not.toBe('skipped');
+    expect(w.db.rows('import_sources', { id: source.id })[0]).toMatchObject({ pages_pending: [], pages_failed_ai: [] });
+    expect(w.db.rows('import_sources', { id: source.id })[0].ai_batches.map((b: any) => b.status)).toEqual(['saved', 'excluded']);
+  });
+
+  it('u5-34: una tabla vaciada con su página no recibe filas ni se vuelve a importar: ahí se perderían', async () => {
+    const w = build();
+    const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
+      table_key: 'ai-p1',
+      source: { format_class: 'image', pages_total: 1, pages_pending: [1], ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }] },
+    });
+    for (const row of rowsOf(w, tableId)) row.row_ref = `${source.id}:p1:f${row.row_number}`;
+    w.db.rows('import_tables', { id: tableId })[0].row_ledger = { received: 2, first_row: 1, last_row: 2, discarded: [] };
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1] }));
+    await expectHttp(asUser(AUTHOR, () => w.staging.addRows(run.public_id, tableId, { revision: fresh(w, run).revision, count: 1 })), 422);
+    expect(rowsOf(w, tableId)).toEqual([]);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: fresh(w, run).revision, target_key: 'products' })),
+      422,
+    );
+  });
+
+  it('u5-34: en un reintento, la fila agregada a una tabla a mano sigue después de la última de la importación de origen', async () => {
+    const w = build();
+    const { run: parent, source: first } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);
+    fresh(w, run).parent_run_id = parent.id;
+    const manual = (r: any, s: any, row_ledger: unknown) =>
+      w.db.insert('import_tables', { run_id: r.id, store_id: r.store_id, organization_id: r.organization_id, source_id: s.id, table_key: 'm1', is_manual: true, target_key: 'products', movement: 'upsert', column_map: PRODUCT_MAP, status: 'ready', row_ledger });
+    manual(parent, first, { received: 5, first_row: 1, last_row: 5, discarded: [] });
+    // Only the row 2 failed: it is the one the retry brings.
+    const table = manual(run, source, { received: 1, first_row: 2, last_row: 2, discarded: [], retry: true });
+    w.db.insert('import_staging_rows', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id: table.id, row_number: 2, row_ref: `${source.id}:m1:2`, raw: { cells: productRow(2) } });
+    await asUser(AUTHOR, () => w.staging.addRows(run.public_id, table.id, { revision: fresh(w, run).revision, count: 1 }));
+    expect(rowsOf(w, table.id).map((r) => r.row_number)).toEqual([2, 6]);
+  });
 
   it('u6-23: en un reintento que solo trae la segunda tabla a mano, una nueva no escribe sobre ella', async () => {
     const w = build();

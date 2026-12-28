@@ -569,6 +569,22 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
       expect(w.bucket.versionsOf(same.s3_key)).toEqual([]);
     });
 
+    it('se van las páginas y las filas leídas de ese archivo, con todas sus versiones; las de los demás quedan (u5-34)', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const other = seedRun(w, STORE_B);
+      const one = seedSource(w, run, SHA.big);
+      // The same file uploaded twice shares the working copy, never the pages.
+      const same = seedSource(w, run, SHA.big);
+      const pages = (r: any, id: number | string) => `imports/${r.organization_id}/${r.store_id}/${r.public_id}/pages/${id}-`;
+      const own = ['1.jpg', '1.txt', '2.not-drawn', 'b1-a1.rows.ndjson'].map((name) => `${pages(run, one.id)}${name}`);
+      const others = [`${pages(run, same.id)}1.jpg`, `${pages(run, `${one.id}3`)}b1-a1.rows.ndjson`, `${pages(other, one.id)}1.jpg`];
+      for (const key of [...own, ...own, ...others]) w.bucket.seed(key, Buffer.from('x'));
+      await remove(w, run, one.id);
+      expect(own.flatMap((key) => w.bucket.versionsOf(key))).toEqual([]);
+      expect(w.bucket.liveKeys()).toEqual(expect.arrayContaining([...others, same.s3_key]));
+    });
+
     it('si S3 falla, el archivo sigue quitado y se responde bien', async () => {
       const w = build();
       const run = seedRun(w);
@@ -857,11 +873,15 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
     }
   });
 
-  it('con la otra parte creada, la marca no se toca', async () => {
+  it('la otra parte se creó mientras se pedía: 409, y el archivo, sus filas y lo leído de sus páginas siguen (u5-34)', async () => {
     const { w, run, sources } = notCut([60_000, 30_000]);
     seedRun(w, { split_group_id: GROUP, split_part: 2, status: 'ready' });
-    await remove(w, run, sources[0].id);
+    const read = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/pages/${sources[0].id}-b1-a1.rows.ndjson`;
+    w.bucket.seed(read, Buffer.from('leído'));
+    await refused(remove(w, run, sources[0].id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    expect(sourceIds(w, run)).toEqual(sources.map((s) => s.id));
     expect(runOf(w, run)).toMatchObject({ split_group_id: GROUP, split_part: 1 });
+    expect(w.bucket.liveKeys()).toContain(read);
   });
 });
 

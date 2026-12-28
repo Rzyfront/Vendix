@@ -274,13 +274,13 @@ async function insertReceivedRows(db: Db, run: Run, only?: { table_id: bigint; f
         CASE
           WHEN t.out_of_scope THEN COALESCE(t."unsupported_kind", t."deferred_kind")
           WHEN d.row_number IS NOT NULL THEN d.reason
-          WHEN t."status" = 'skipped' THEN ${IMPORT_OUTCOME_CODES.tableSkipped}
           WHEN ${isPageLeftOut(run)} THEN ${IMPORT_OUTCOME_CODES.pageExcluded}
+          WHEN t."status" = 'skipped' THEN ${IMPORT_OUTCOME_CODES.tableSkipped}
         END, NULL, NULL, NULL, now(), now()
       FROM tables t
       JOIN received r ON r.table_id = t."id"
       LEFT JOIN discarded d ON d.table_id = r.table_id AND d.row_number = r.row_number
-      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending' OR (EXCLUDED."failure_code" = ${IMPORT_OUTCOME_CODES.pageExcluded} AND o."outcome" <> 'pending')`)}`,
+      ${onConflict(Prisma.sql`EXCLUDED."outcome" = 'pending' OR (EXCLUDED."failure_code" IS NOT DISTINCT FROM ${IMPORT_OUTCOME_CODES.pageExcluded} AND o."outcome" <> 'pending')`)}`,
   );
 }
 

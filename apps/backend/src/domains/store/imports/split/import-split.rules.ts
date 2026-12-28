@@ -21,6 +21,11 @@ export const IMPORT_SPLIT_PREVIOUS_DONE: readonly ImportRunStatus[] = [
   'failed',
 ];
 
+export const IMPORT_DIVIDED_MESSAGE = 'Esta importación ya se dividió en 2.';
+
+/** The parts share their files: none is added to or taken out of only one of them. */
+export const IMPORT_DIVIDED_FILES_MESSAGE = `${IMPORT_DIVIDED_MESSAGE} Para cambiar sus archivos, descarta las dos partes y crea otra importación.`;
+
 /** Copy of 409 `IMPORT_SPLIT_ORDER` (§14.9). */
 export const IMPORT_SPLIT_ORDER_MESSAGE = 'Carga primero la parte 1';
 
@@ -106,7 +111,10 @@ export interface ImportSplitTable {
   target_key: string | null;
   /** `'table'` = accounting (D9): never split. */
   atomicity: string | null;
-  /** Read with AI (`table_key` `ai-…`): whole in part 1, never paid twice. */
+  /**
+   * Read with AI (`table_key` `ai-…`), never paid twice, or written by hand for
+   * a page of a document: whole in part 1, which keeps the pages of the file.
+   */
   ai: boolean;
   /**
    * The table is the lines of ONE document (an expense, an invoice): never
@@ -135,7 +143,8 @@ export const importSplitCount = (n: number): string => String(Math.trunc(n)).rep
  * Cut of one run in two parts (§12.1 «Reglas de corte»), over the tables in
  * topological order:
  * 1. A parent table (another table of the run references it) goes whole to
- *    part 1; a table read with AI too. Alone over `max` → impossible.
+ *    part 1; a table read with AI, or written by hand for a page, too. Alone
+ *    over `max` → impossible.
  * 2. An accounting table (`atomicity = 'table'`) is never split: whole into
  *    the part with more room; if it fits in none → impossible. The same for
  *    the lines of one document (`document`), with all the tables it has; if
