@@ -531,7 +531,8 @@ export class UserDropdownComponent implements OnInit {
   }
 
   protected goToProfile(section?: MyProfileSectionId) {
-    this.userUiService.openProfile(section);
+    if (section) this.userUiService.openProfile(section);
+    else this.userUiService.openProfile();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();

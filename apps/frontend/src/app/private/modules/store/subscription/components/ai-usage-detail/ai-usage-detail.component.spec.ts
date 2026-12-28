@@ -61,7 +61,7 @@ describe('QUI-1476 · detalle del uso de IA', () => {
         provideZonelessChangeDetection(),
         { provide: AiUsageDetailService, useValue: { get: () => response } },
         { provide: AiTopupService, useValue: { getSummary } },
-        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` } },
         {
           provide: AiUsageStatusService,
           useValue: {

@@ -19,7 +19,7 @@ describe('QUI-1476 · tarjeta del chip del plan', () => {
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: SubscriptionFacade, useValue: { current } },
-        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` } },
         {
           provide: AiUsageStatusService,
           useValue: {
