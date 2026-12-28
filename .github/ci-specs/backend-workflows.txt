@@ -305,6 +305,8 @@ src/domains/store/invoicing/utils/invoice-number-generator.spec.ts
 src/domains/store/invoicing/utils/note-prefix-cross-account.spec.ts
 src/domains/store/invoicing/utils/resolution-selection.util.spec.ts
 src/domains/store/kds/sessions/kds-sessions.service.spec.ts
+src/domains/store/kds/voice/kds-voice.controller.spec.ts
+src/domains/store/kds/voice/kds-voice.service.spec.ts
 src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/auto-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts

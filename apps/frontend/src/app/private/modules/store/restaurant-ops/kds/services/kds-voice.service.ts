@@ -10,6 +10,7 @@ import {
   type ActiveVoiceSource,
   type VoiceReadoutMode,
 } from '../../../../../../core/services/voice-readout.types';
+import { StoreVoiceModeService } from '../../../../../../core/services/store-voice-mode.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import type { KdsClosedTicketRef, KitchenTicket } from '../interfaces';
@@ -112,6 +113,7 @@ export class KdsVoiceService {
   private readonly sounds = inject(NotificationSoundPlayerService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly preferences = inject(KdsVoicePreferencesService);
+  private readonly storeVoice = inject(StoreVoiceModeService);
 
   private readonly tracker = new KdsVoiceTracker();
   private readonly phrases = new Map<string, ArrayBuffer>();
@@ -141,7 +143,8 @@ export class KdsVoiceService {
   readonly available = this.storeSwitch.asReadonly();
   readonly enabled = computed(() => this.available() && this.preferences.enabled());
 
-  private readonly _activeSource = signal<ActiveVoiceSource>(
+  /** Sigue a la voz elegida, aunque la cambie la tienda; el respaldo automático la corrige. */
+  private readonly _activeSource = linkedSignal<ActiveVoiceSource>(() =>
     this.preferences.mode() === 'device' ? 'device' : 'vendix',
   );
   readonly activeSource = this._activeSource.asReadonly();
@@ -189,8 +192,19 @@ export class KdsVoiceService {
   setMode(mode: VoiceReadoutMode): void {
     this.browserSpeech.unlock();
     this.preferences.setMode(mode);
+    this.restartSource();
+  }
+
+  /** Vuelve a la voz de la tienda, con los avisos de respaldo en limpio. */
+  useStoreMode(): void {
+    this.browserSpeech.unlock();
+    this.preferences.useStoreMode();
+    this.restartSource();
+  }
+
+  private restartSource(): void {
     this.autoFallbackActive = false;
-    this._activeSource.set(mode === 'device' ? 'device' : 'vendix');
+    this._activeSource.set(this.preferences.mode() === 'device' ? 'device' : 'vendix');
     this._notice.set(null);
   }
 
@@ -232,16 +246,17 @@ export class KdsVoiceService {
   }
 
   /**
-   * Lee el interruptor de la tienda al entrar al tablero.
+   * Lee el interruptor y la voz de la tienda al entrar al tablero.
    * Si el modo es «este equipo» no se toca ningún endpoint de síntesis; este
-   * GET solo consulta el ajuste de la tienda (no depende del plan ni del cupo).
+   * GET solo consulta los ajustes de la tienda (no depende del plan ni del cupo).
    */
   private readSwitch(): void {
     this.switchRead?.unsubscribe();
     this.switchRead = this.http
-      .get<{ data: { enabled: boolean } }>(`${environment.apiUrl}/store/kds/voice/status`)
+      .get<{ data: { enabled: boolean; mode?: VoiceReadoutMode } }>(`${environment.apiUrl}/store/kds/voice/status`)
       .subscribe({
         next: (response) => {
+          this.storeVoice.sync(response?.data?.mode);
           const enabled = response?.data?.enabled;
           if (typeof enabled !== 'boolean' || enabled === this.available()) return;
           this.storeSwitch.set(enabled);
@@ -443,10 +458,10 @@ export class KdsVoiceService {
 
     const fallbackMessage =
       code === 'KDS_VOICE_QUOTA_EXHAUSTED'
-        ? 'Se agotaron los minutos de voz Vendix; anunciando con la voz de este equipo.'
+        ? 'Se agotó el saldo de la Voz de Vendix; anunciando con la voz del dispositivo.'
         : code === 'KDS_VOICE_NOT_IN_PLAN'
-          ? 'Tu plan no incluye voz Vendix; anunciando con la voz de este equipo.'
-          : 'No se pudo usar la voz Vendix; anunciando con la voz de este equipo.';
+          ? 'Tu plan no incluye la Voz de Vendix; anunciando con la voz del dispositivo.'
+          : 'No se pudo usar la Voz de Vendix; anunciando con la voz del dispositivo.';
 
     const outcome = await this.sayWithDevice(phrase, isCurrent, false);
     if (outcome === 'spoken' && isCurrent()) {
@@ -492,7 +507,7 @@ export class KdsVoiceService {
       } else if (result.reason !== 'empty') {
         this._notice.set({
           kind: 'problem',
-          message: 'No se pudo reproducir la voz de este equipo. El tablero sigue funcionando.',
+          message: 'No se pudo reproducir la voz del dispositivo. El tablero sigue funcionando.',
         });
       }
       return 'failed';
