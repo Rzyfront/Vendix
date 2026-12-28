@@ -246,6 +246,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'order_item.restocked': doc('Costo de lo devuelto', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
   'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
+  // Su source_id es el renglón del reembolso (`refund_items.id`).
+  'order_item.refund_dish_disposition': doc('Costo de plato devuelto', null),
   'production.completed': doc('Producción', null),
   'production.sale_cogs': doc('Costo de producción vendida', null),
   'production.sale_waste': doc('Merma de producción', null),

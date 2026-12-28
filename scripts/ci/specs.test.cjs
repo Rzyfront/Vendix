@@ -122,9 +122,19 @@ test('importador-postgres: pruebas del Importador contra la base, sin la regla d
   }
   assert.deepEqual(s.listErrors('backend-workflows', ['src/i/c.service.spec.ts'], files), []);
   // El paso «contra Postgres» lee las dos listas, una por una y con la base limpia.
-  const pgStep = s.jobBlocks(ci)['backend-workflows-postgres'];
+  const pgStep = s.jobBlocks(ci)['backend-workflows-postgres-partes'];
   assert.match(pgStep, /specs\.cjs lista backend-workflows-postgres > "\$RUNNER_TEMP\/specs\.txt"/);
   assert.match(pgStep, /specs\.cjs lista importador-postgres >> "\$RUNNER_TEMP\/specs\.txt"/);
+  // Reparto en partes: cada prueba cae en una y solo una, y el trabajo con el
+  // nombre que exige la rama solo pasa si pasan todas.
+  const jobs = s.jobBlocks(ci);
+  for (const [job, summary] of [['backend-workflows-postgres-partes', 'backend-workflows-postgres'], ['frontend-karma', 'frontend']]) {
+    const partes = /parte: \[([\d, ]+)\]/.exec(jobs[job])[1].split(',').map(Number);
+    const total = Number(/\(NR - 1\) % (\d+) == p - 1/.exec(jobs[job])[1]);
+    assert.deepEqual(partes, Array.from({ length: total }, (_, i) => i + 1), job);
+    assert.match(jobs[summary], new RegExp(`needs\\.${job}\\.result`), summary);
+  }
+  assert.match(jobs.frontend, /needs\.frontend-build\.result/);
 });
 
 test('una prueba escrita a mano en ci.yml no pasa', () => {
