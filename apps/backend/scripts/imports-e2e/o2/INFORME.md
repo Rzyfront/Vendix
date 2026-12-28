@@ -1,9 +1,8 @@
 # u6-qa2 · Aceptación de O2: repetidos y deshacer
 
-**Resultado:** las cuatro opciones y su deshacer cumplen en productos, clientes y
-proveedores cuando se eligen por fila o para todos. **«Crear y actualizar» no
-cumple todavía** en las direcciones (H1, es de u6-35): O2 no debe entregarse sin
-esa corrección. Lo demás de ese movimiento sí vuelve a su foto.
+**Resultado:** las cuatro opciones, «Crear y actualizar» y su deshacer cumplen en
+productos, clientes y proveedores, también en las direcciones (H1, corregido en
+u6-35).
 
 Todo corrió con la app real (`main.ts`) por HTTP, comprobado con SQL propio. No
 hubo navegador. Los datos de cada caso están en `EVIDENCIA.jsonl`; cómo correrlo
@@ -36,8 +35,8 @@ y poder deshacer la carga, para poner al día mi tienda sin perder nada.
 | T3 | «Reemplazar» con el teléfono vacío en todas las filas: sin asignar la columna no cambia; asignada, se limpia y al deshacer vuelve | Cumple (era H3) |
 | D1 | Deshacer lo cargado con el alcance de B1 | Cumple, y se puede volver a cargar; ver O5 |
 | D2 | Ventas, cliente con compra y proveedor con orden, después de cargar: registros, existencias, capas de costo y asientos | Cumple |
-| D3 | «Crear y actualizar» deshecho tras la carga completa, tras un corte sin continuar y tras «Continuar», en los tres módulos y en productos también con conteo | Cumple en todo menos las direcciones. En clientes, sin continuar, pide «Continuar» primero |
-| H1 | Lo mismo de D3 con la foto completa, direcciones incluidas | **No cumple**: 5 casos `it.failing` |
+| D3 | «Crear y actualizar» deshecho tras la carga completa, tras un corte sin continuar y tras «Continuar», en los tres módulos y en productos también con conteo | Cumple |
+| H1 | Lo mismo de D3 con la foto completa, direcciones incluidas | Cumple: 6 casos (era H1) |
 | D4 | «Actualizar» para todos, cortado, en los tres módulos | Cumple, también direcciones |
 | D5 | Segunda dirección que no alcanzó a cargar: reintentar | Cumple; ver O2 |
 | D6 | «Detener» a la mitad y «Continuar» (u2-13) | Cumple: 50 de 400 al parar, 400 sin repetir al terminar |
@@ -45,16 +44,16 @@ y poder deshacer la carga, para poner al día mi tienda sin perder nada.
 | D8 | Cajero (403), otra tienda (404) y plazo vencido (409) | Cumple |
 | D9 | Compuerta de O2: 4 opciones y deshacer abiertos; 22 destinos, IA y PDF cerrados | Cumple |
 | D10 | Ajuste de inventario por la vía de siempre, comparado con la base | Cumple |
-| Pantalla | Botones «Detener» y «Continuar», `apply-step.component.spec.ts` | 74 de 74 |
+| Pantalla | Botones «Detener» y «Continuar», `apply-step.component.spec.ts` | 79 de 79 |
 
 D1 emula el alcance de B1 (solo «Dejar como está» y sin deshacer) mientras carga,
 y devuelve el de O2 para deshacer. En D3 el corte es justo después de que la
 página escribió y antes de que ninguna fila lo cuente: quedaron 50 productos y
 100 proveedores escritos sin contar, y deshacer los reconoció todos. Con «Stock
 inicial», un producto que ya estaba conserva su inventario; por eso hay otro caso
-con conteo (de 5 a 8 unidades), que sí mueve existencias y asiento y los devuelve. De un cliente
-al que solo se le agregó una dirección no se puede saber si lo escribió la página:
-Vendix responde «Pulsa «Continuar» primero» y no toca nada (regla de u6-26).
+con conteo (de 5 a 8 unidades), que sí mueve existencias y asiento y los devuelve. En clientes,
+los 10 que solo recibieron una dirección también se reconocen y se deshacen sin
+pasar por «Continuar» (u6-35).
 
 D2: quedan bloqueados el producto actualizado y el nuevo que se vendieron, el
 cliente nuevo que compró y el proveedor nuevo con orden: siguen exactamente como
@@ -67,35 +66,28 @@ la página, y en D3 y D4 se tumba el proceso de la carga dentro de la página.
 
 ## Corridas
 
-27 de diciembre de 2026, sobre la rama con la integración `181aea8fda` ya unida y
-un entorno nuevo con todas sus migraciones.
+27 de diciembre de 2026, cada una en un entorno nuevo con todas sus migraciones.
+`deshacer` corrió sobre la unión con develop, en `f758923ae5`; `repetidos` y
+`mediciones` son de antes, con la integración `181aea8fda`, y no se repitieron.
 
 | Archivo | Resultado |
 |---|---|
 | `repetidos.e2e-spec.ts` | `Tests: 13 passed, 13 total` |
-| `deshacer.e2e-spec.ts` | `Tests: 29 passed, 29 total`; 5 son `it.failing` de H1 |
+| `deshacer.e2e-spec.ts` | `Tests: 30 passed, 30 total`; ninguno `it.failing` |
 | `mediciones.e2e-spec.ts` | `Tests: 4 passed, 4 total` |
 
-«Pantalla» no se repitió en esta corrida: 74 de 74 es de la anterior, y la unión
-no cambió esa parte.
+«Pantalla» corrió sobre la unión con develop, en `1700c186ab`: 79 de 79.
 
 ## Hallazgos
 
-### H1 · «Crear y actualizar» no devuelve las direcciones · ALTO · u6-35
-- **Qué pasa:** subo proveedores con otra ciudad y «Crear y actualizar», y
-  deshago. El nombre y el teléfono vuelven; la ciudad se queda en la del archivo.
-  Vendix dice «Deshecha», 0 bloqueados. En clientes, la dirección agregada se queda.
-- **Cuándo:** siempre, comprobado con la carga completa y con la cortada.
-  Direcciones que no volvieron: proveedores, 120 de 120 completa, 100 de 100
-  cortada sin continuar y 120 de 120 tras «Continuar»; clientes, 30 de 30 completa
-  y 30 de 30 tras «Continuar». Con «Actualizar» o «Reemplazar» no pasa (D4, T1, T2).
-- **Clientes, además:** la vista previa promete deshacer y no se deshace nada.
-  Completa: ofrece 30, deshace 0 y 30 salen «no aplica». Tras «Continuar»: los 10
-  que la página cortada ya había escrito terminan «sin cambios» y quedan fuera del
-  plan; ofrece 20 y deshace 0.
-- **Casos:** `H1`, marcados `it.failing`. Solo comparan lo que D3 dejó listo: un
-  fallo al preparar sale en rojo en D3, y D3 exige que lo único distinto sean
-  direcciones con la ciudad del archivo. Al unir u6-35 se les quita `.failing`.
+### H1 · «Crear y actualizar» no devolvía las direcciones · CORREGIDO
+- Tras deshacer, la ciudad del proveedor se quedaba en la del archivo y la dirección
+  agregada al cliente no se quitaba. Pasaba con la carga completa y con la cortada.
+- Corregido en u6-35. Direcciones distintas a la foto después de deshacer: 0, en
+  proveedores (120 completa, 100 cortada, 120 tras «Continuar») y en clientes (30,
+  10 y 30).
+- **Casos:** `H1`, ya sin `it.failing`. Solo comparan lo que D3 dejó listo: un fallo
+  al preparar sale en rojo en D3.
 
 ### H2 · Talla nueva que impedía que volviera el precio · CORREGIDO
 - Una talla creada por la misma carga retenía al producto con el motivo «Ya se usa
@@ -115,10 +107,9 @@ no cambió esa parte.
 - **O2 (D5):** al reintentar la segunda dirección, la fila sale «Ya existe» con
   «Dejar como está». Hay que elegir «Actualizar» para que se agregue; si no, no
   carga y nada lo explica.
-- **O3 (D2):** en la lista de lo que no se deshizo, un cliente sale con su
-  documento y no con su nombre (u5-36). Productos y proveedores sí salen con el nombre.
-  En la vista previa, el detalle por ítem (`blocked`) separa el producto de su
-  inventario, cada uno con su motivo; el resumen por registro (`blocked_records`)
+- **O3 (D2):** en la lista de lo que no se deshizo, el cliente ya sale con su nombre
+  (corregido en u5-36), igual que productos y proveedores. En la vista previa, el
+  detalle por ítem (`blocked`) separa el producto de su inventario, cada uno con su motivo; el resumen por registro (`blocked_records`)
   coincide con el archivo.
 - **O4:** los casos de B1 comparten una configuración de Jest que ya no convierte
   `oidc-provider` (llegó con el módulo MCP). Con ella la app no arranca. Aquí se
@@ -154,9 +145,10 @@ medir en el servidor de producción.
   esperó entre 2,5 y 2,7 s, lo que dura la página completa. Sin conteo, una venta
   tardó entre 0,1 y 0,5 s. Ninguna falló ni perdió unidades: quedó lo contado
   menos la vendida. Si la página llega a su plazo, la espera también.
-- **Deshacer 400 productos con existencias** (D6): 59,9 s en esta corrida, con los
-  400 con su inventario. En la anterior, 70,1 s, y 10 de los 400 quedaron sin
-  inventario por falta de tiempo en su página; Vendix lo dijo (tema de u6-33).
+- **Deshacer 400 productos con existencias** (D6): 49,5 s en la última corrida y 59,9 s
+  en la anterior, los 400 con su inventario. En una más vieja, 70,1 s, y 10 de los 400
+  quedaron sin inventario por falta de tiempo en su página; Vendix lo dijo (tema de
+  u6-33).
 
 ## Cobertura que falta
 

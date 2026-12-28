@@ -45,8 +45,8 @@ Cuando algo se usó después, `fotoMixta()` arma lo que debe quedar: lo usado co
 estaba al pedir deshacer y lo demás como antes de importar.
 `asientosDelInventario()` comprueba, ajuste por ajuste, cuál asiento se revirtió.
 
-Un caso `it.failing` es un defecto conocido y pasa mientras siga ahí. Al
-corregirlo se pone en rojo y se le quita `.failing`.
+Hoy no hay casos `it.failing`. Si se agrega uno, es un defecto conocido y pasa
+mientras siga ahí; al corregirlo se pone en rojo y se le quita `.failing`.
 
 ## Pantalla
 
