@@ -304,6 +304,8 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
 
   it('anticipo: usa la referencia del comprobante y la fecha de envío', async () => {
     const { prisma, service } = build();
+    // Trae comprobante: se mira si ya se leyó otro valor, aun con la IA apagada (QUI-1464).
+    prisma.payment_ai_analyses = { findMany: jest.fn().mockResolvedValue([]) };
     prisma.payment_requests.findFirst.mockResolvedValue({
       id: 7,
       amount: '100000',
