@@ -217,7 +217,7 @@ export class ZipExtractor implements TabularExtractor {
       IMPORT_LIMITS.maxBytesByFormat.zip,
       ctx.signal,
     );
-    const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
+    const maxRows = ctx.whole ? Number.POSITIVE_INFINITY : (ctx.maxRows ?? IMPORT_MAX_ROWS);
     const images = productImagesTable(buffer, ctx.onWarning);
     if (images) {
       if (images.rows.length > maxRows) {

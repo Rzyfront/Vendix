@@ -26,6 +26,13 @@ export interface TabularExtractorContext extends ExtractorContext {
   onWarning?: (warning: TabularExtractWarning) => void;
   /** Leaves the hidden sheets out: they were already counted (second reading). */
   skipHidden?: boolean;
+  /**
+   * The file as it came, for its historical archive (§18.2, u6-02): every
+   * sheet, row and column, without the caps of the analysis, and an error of
+   * a formula with its text. The columns after the last one with a value are
+   * not read. The checks against bombs stay.
+   */
+  whole?: boolean;
 }
 
 /**

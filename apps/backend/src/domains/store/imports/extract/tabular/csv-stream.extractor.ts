@@ -94,8 +94,8 @@ export async function* extractDelimitedText(
 ): AsyncGenerator<TabularChunk> {
   const { sample, stream } = await withSample(text);
   const delimiter = options.delimiter ?? detectDelimiter(sample) ?? ',';
-  const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
-  const maxColumns = IMPORT_LIMITS.maxColumnsPerTable;
+  const maxRows = ctx.whole ? Number.POSITIVE_INFINITY : (ctx.maxRows ?? IMPORT_MAX_ROWS);
+  const maxColumns = ctx.whole ? Number.POSITIVE_INFINITY : IMPORT_LIMITS.maxColumnsPerTable;
 
   const parser = csvParseStream({
     delimiter,
