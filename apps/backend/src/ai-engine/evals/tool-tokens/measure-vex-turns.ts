@@ -103,6 +103,8 @@ async function measureTask(
   fixtures: Record<string, ResultFixture>,
   task: BankTask,
   history: string[],
+  /** Collects the serialized tool list of every round. */
+  lists: string[] = [],
 ): Promise<Measure> {
   const session = router.createSession(task.message, 'measure', [], 'vex', {
     history,
@@ -131,8 +133,9 @@ async function measureTask(
   let previous = '';
   const infer = async (): Promise<Set<string>> => {
     const selection = await router.select(session, authorized, true, false);
-    const wire =
-      JSON.stringify(selection.definitions) + JSON.stringify(messages);
+    const tools = JSON.stringify(selection.definitions);
+    lists.push(tools);
+    const wire = tools + JSON.stringify(messages);
     const bytes = Buffer.byteLength(wire, 'utf8');
     if (!out.rounds) {
       out.tools_first = selection.definitions.length;
@@ -269,6 +272,11 @@ async function main(): Promise<void> {
 
   const first: Measure[] = [];
   const followup: Measure[] = [];
+  // Between one message and the next (another topic): how much of the tool list
+  // starts like some call of the previous message. Worst case for the cache:
+  // it assumes the provider puts the tools before the instructions.
+  const between = { list: 0, repeated: 0, whole: 0 };
+  let previousLists: string[] = [];
   for (const [i, task] of tasks.entries()) {
     first.push(
       await measureTask(router, authorized, digest, fixtures, task, []),
@@ -277,11 +285,26 @@ async function main(): Promise<void> {
     const history = [tasks.at(i - 2)!, tasks.at(i - 1)!].flatMap((t) =>
       t.oracle.groups.flat().map((c) => c.tool),
     );
+    const lists: string[] = [];
     followup.push(
-      await measureTask(router, authorized, digest, fixtures, task, [
-        ...new Set(history),
-      ]),
+      await measureTask(
+        router,
+        authorized,
+        digest,
+        fixtures,
+        task,
+        [...new Set(history)],
+        lists,
+      ),
     );
+    if (previousLists.length) {
+      between.list += lists[0].length;
+      between.repeated += Math.max(
+        ...previousLists.map((list) => commonPrefix(list, lists[0])),
+      );
+      if (previousLists.includes(lists[0])) between.whole++;
+    }
+    previousLists = lists;
   }
 
   // Golden conversations: is one of the expected tools in hand at round one?
@@ -329,6 +352,7 @@ async function main(): Promise<void> {
       followup: total(followup),
       all: total([...first, ...followup]),
     },
+    between,
     golden: {
       turns: goldenTurns,
       in_hand: goldenTurns - goldenMisses.length,
@@ -343,7 +367,11 @@ async function main(): Promise<void> {
   const out = arg('--out');
   if (out) writeFileSync(resolve(out), `${JSON.stringify(result, null, 1)}\n`);
   console.log(
-    JSON.stringify({ totals: result.totals, golden: result.golden }, null, 1),
+    JSON.stringify(
+      { totals: result.totals, between, golden: result.golden },
+      null,
+      1,
+    ),
   );
   const before = arg('--compare');
   if (before)
@@ -354,6 +382,7 @@ async function main(): Promise<void> {
 
 type Result = {
   totals: Record<'first' | 'followup' | 'all', Measure>;
+  between: { list: number; repeated: number; whole: number };
   golden: { turns: number; in_hand: number };
 };
 
@@ -397,6 +426,11 @@ function table(a: Result, b: Result): string {
   row('Llamadas al modelo', a.totals.all.rounds, b.totals.all.rounds);
   const fresh = (r: Result) => r.totals.all.resent - r.totals.all.reusable;
   row('Repetido que se vuelve a cobrar completo (bytes)', fresh(a), fresh(b));
+  const fromPrevious = (r: Result) =>
+    `${((r.between.repeated / r.between.list) * 100).toFixed(1).replace('.', ',')} %`;
+  lines.push(
+    `| Lista de herramientas igual desde el comienzo a la del mensaje anterior | ${fromPrevious(a)} | ${fromPrevious(b)} | |`,
+  );
   const hand = (r: Result) =>
     `${r.totals.all.oracle - r.totals.all.misses}/${r.totals.all.oracle}`;
   lines.push(

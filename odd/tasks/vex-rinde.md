@@ -25,9 +25,12 @@
 - [x] Columnas de caché, proveedor y costo de voz
 - [x] Aplicaciones de título y resumen
 - [x] Medición antes/después
-- [ ] Evaluaciones en vivo (necesitan una base clonada y el servidor encendido)
+- [x] Órdenes con pronombre («créame», «ajústalo», «me creas») ya no se toman como preguntas
+- [ ] Evaluaciones en vivo antes y después: esperan que Rafael apruebe un tope de gasto y dónde correrlas (base clonada y servidor encendido)
 
 ## Log
 
 - 28-dic: el proveedor fijo no se enciende sin comparar calidad, velocidad y costo con las mismas preguntas.
 - 28-dic: `prompt_tokens` del registro no incluye lo que salió de la caché; los totales de los paneles suman las columnas.
+- 28-dic: medición repetida tras la corrección 1 y con develop al día: −17,3 % otra vez. Entre un mensaje y el siguiente, la lista de herramientas coincide desde el comienzo en 53,8 % (antes 51,0 %): entre mensajes casi no hay mejora de caché por este lado. Falta medir la caché real del proveedor.
+- 28-dic: la voz con Gemini o MiniMax directos queda en costo cero hasta poner `pricing.speech_per_1k_chars` en su configuración; la conversación de voz en vivo de Vexi no se registra (ya era así).

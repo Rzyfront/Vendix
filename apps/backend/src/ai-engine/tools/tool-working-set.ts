@@ -84,8 +84,27 @@ export const VEX_PREFETCH = {
 
 const ASKS =
   /[¿?]|\b(cuant[oa]s?|cual(es)?|quien(es)?|muestra(me)?|muestrame|lista(me)?|dame|dime|analiza(me)?|compara(me|los|las)?|resumen|revisa(me)?|explica(me)?|explicame|reporte|informe|cruza)\b/;
-const ORDERS =
-  /\b(crea|crear|registr[ao]r?|sub[ei]r?|baj[ae]r?|cambi[ae]r?|ajust[ae]r?|cuadr[ae](r|lo)?|prepar[ae]r?|pon(le|me|er)?|agreg(a|ar|ue)|anad(e|ir)|quita(r|le)?|borra(r|lo)?|elimina(r|lo)?|archiva(r|lo)?|cierra|cerrar|abre|abrir|paga(r|le)?|cobra(r|le)?|manda(r|le|me)?|envia(r|le|me|lo)?|emit(e|ir)|factura(r|me|le)|anula(r|la|lo)?|cancela(r|la|lo)?|devuelve|devolver|reembolsa(r)?|mueve(la|lo)?|mover|asigna(r|le)?|aprueba(la|lo)?|aprobar|rechaza(r|la|lo)?|haz(me|le|lo)?|hacer|hagas?|guarda(r|la|lo)?|actualiza(r|lo)?|corrige|corregir|recuerda(me)?|recuerdame|anota(r|le)?|programa(r)?|activa(r)?|desactiva(r)?|configura(r)?|conecta(r)?|importa(r|me)?|carga(r|me)?|etiqueta(r)?|marca(r|la|lo)?|convierte|convertir|traslada(r)?|despacha(r)?|recib(e|ir)|quiero|necesito|puedes|podrias|ayuda(me)?|vende(r|le)?|agenda(r|me)?|reserva(r|me)?|saca(r)?|arregla(r|lo)?|completa(r|lo)?)\b/;
+/** «créame», «bórralo», «envíaselo», «ponerles»: pronouns glued to the order. */
+const PRONOUNS = '(?:me|te|se|nos)?(?:l[aeo]s?)?';
+/** Orders, without accents; the pronouns are added to every one of them. */
+const ORDER_FORMS = [
+  'crear?|registr[ao]r?|sub[ei]r?|baj[ae]r?|cambi[ae]r?|ajust[ae]r?|cuadr[ae]r?|prepar[ae]r?',
+  'pon(?:er)?|agreg(?:ar?|ue)|anad(?:e|ir)|quitar?|borrar?|eliminar?|archivar?|cierra|cerrar|abre|abrir',
+  'pagar?|cobrar?|mandar?|enviar?|emit(?:e|ir)|facturar?|anular?|cancelar?|devuelve|devolver|reembolsar?',
+  'mueve|mover|asignar?|aprueba|aprobar|rechazar?|haz|hacer|hagas?|guardar?|actualizar?|corrige|corregir',
+  'recuerda|anotar?|programar?|activar?|desactivar?|configurar?|conectar?|importar?|cargar?|etiquetar?',
+  'marcar?|convierte|convertir|trasladar?|despachar?|recib(?:e|ir)|ayuda|vender?|agendar?|reservar?',
+  'sacar?|arreglar?|completar?',
+].join('|');
+/**
+ * «¿me creas…?». Only forms that are not also a noun: «facturas», «reservas»,
+ * «marcas» or «cargas» appear in plain questions.
+ */
+const ORDER_AS_REQUEST =
+  'creas|registras|quitas|agregas|borras|eliminas|cambias|ajustas|envias|mandas|pones|anulas|cancelas|actualizas';
+const ORDERS = new RegExp(
+  `\\b(?:(?:${ORDER_FORMS})${PRONOUNS}|${ORDER_AS_REQUEST}|quiero|necesito|puedes|podrias)\\b`,
+);
 
 /**
  * Whether the message only asks for information. It decides LOADING, never
