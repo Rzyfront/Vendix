@@ -1,7 +1,7 @@
 import { HttpException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
-import { VendixHttpException } from '@common/errors';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
   AdjustmentTransactionResult,
@@ -32,6 +32,7 @@ import {
   type ImportScopedSql,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { isStockWorthRetrying, watchDbFailure } from '../apply/import-apply-db-failure';
 import { IMPORT_COUNT_EXCLUDED, IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import {
@@ -574,17 +575,19 @@ function rows<T>(db: Pick<Db, '$queryRaw'>, query: ImportScopedSql): Promise<T[]
   return importScopedQueryRaw<T[]>(db, query);
 }
 
-/** Business error of a row (the writer's 400/404/409), not a database failure. */
-function rowErrorMessage(error: unknown): string | null {
-  if (error instanceof HttpException) {
-    const response = error.getResponse();
-    if (typeof response === 'string') return response;
-    const message = (response as { message?: unknown })?.message;
-    if (Array.isArray(message)) return message.join('; ');
-    if (typeof message === 'string') return message;
-    return error.message;
-  }
-  return null;
+/** Refusals of the writer whose text is for the person; the rest is for whoever reads the log, often in English. */
+const TOLD_REFUSALS: ReadonlySet<string> = new Set([
+  ErrorCodes.WORKFLOW_APPROVAL_REQUIRED.code,
+  ErrorCodes.WORKFLOW_APPROVAL_USED.code,
+  ErrorCodes.SYS_BUSY_001.code,
+]);
+
+/** Text of the row for a refusal of the writer (its 400/404/409): never the internal one (u5-56). */
+function refusalMessage(error: HttpException): string {
+  // The writer says this one without a code of its own.
+  const told =
+    error instanceof VendixHttpException ? TOLD_REFUSALS.has(error.errorCode) : error.message.startsWith('Carga inicial solo permitida');
+  return told ? error.message : 'No se pudo registrar la existencia';
 }
 
 export const issue = (
@@ -2260,9 +2263,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // savepoint the runner opened around the page.
       savepoints += 1;
       const savepoint = `import_inventory_adjustments_row_${savepoints}`;
+      const watched = watchDbFailure(tx);
       await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
-        const written = await this.writeRow(tx, {
+        const written = await this.writeRow(watched.db, {
           organizationId,
           storeId,
           product: at,
@@ -2286,9 +2290,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         });
       } catch (error) {
         await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        const message = rowErrorMessage(error);
-        if (message === null) throw error;
-        fail('write_failed', message);
+        // Out of time or busy is not a refusal of the row, whoever wrapped it:
+        // the runner tries it again.
+        const failure = watched.failure();
+        if (isStockWorthRetrying(failure)) throw failure;
+        if (!(error instanceof HttpException)) throw error;
+        this.logger.warn(`[ImportStock] run=${ctx.run_public_id} row=${row.id} refused: ${error.message}`);
+        fail('write_failed', refusalMessage(error));
       }
     }
     return results;

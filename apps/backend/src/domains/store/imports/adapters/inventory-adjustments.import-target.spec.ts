@@ -1,6 +1,8 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -809,6 +811,45 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const foreign = await w.load('create' as MovementKind, [{ sku, quantity: 10 }]);
       expect(foreign.results[0].error?.code).toBe('invalid_movement');
       expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(5);
+    });
+  });
+
+  it('a refusal of the writer is write_failed with a text for the person, never the internal one (u5-56)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `REF-${uid()}`;
+      await w.product({ sku });
+      const initial = 'Carga inicial solo permitida con cantidad actual 0 y una entrada positiva; usa diferencia de conteo para modificar existencias.';
+      const needsApproval = 'El stock cambió mientras se aplicaba la carga inicial: necesita aprobación.';
+      const internal = 'No se pudo registrar la existencia';
+      const cases: [Error, string][] = [
+        [new BadRequestException('Failed to create inventory transaction: Unique constraint failed'), internal],
+        [new ConflictException('Insufficient stock available'), internal],
+        [new VendixHttpException(ErrorCodes.INV_FIND_001), internal],
+        [new BadRequestException(initial), initial],
+        [new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_REQUIRED, needsApproval), needsApproval],
+      ];
+      for (const [refusal, message] of cases) {
+        const writer = jest.spyOn(w.adjustments, 'createAdjustmentInTransaction').mockRejectedValue(refusal);
+        const { results } = await w.load('initial_stock', [{ sku, quantity: 5 }]);
+        expect(results.map((r) => [r.status, r.error])).toEqual([['error', { code: 'write_failed', message }]]);
+        writer.mockRestore();
+      }
+    });
+  });
+
+  it('a deadlock the writer wraps in a 400 is not a refusal of the row: the page gets it as it was (u5-56)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `DL-${uid()}`;
+      await w.product({ sku });
+      jest.spyOn(w.adjustments, 'createAdjustmentInTransaction').mockImplementation(async (tx) => {
+        await tx.$executeRawUnsafe(`DO $$ BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END $$`).catch((error: Error) => {
+          throw new BadRequestException(`Failed to create inventory transaction: ${error.message}`);
+        });
+        throw new Error('unreachable');
+      });
+      await expect(w.load('initial_stock', [{ sku, quantity: 5 }])).rejects.toMatchObject({ code: 'P2010' });
     });
   });
 

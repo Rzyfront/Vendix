@@ -51,6 +51,7 @@ import { saveLoadedRows, saveStagedRows } from '../outcomes/import-row-outcomes.
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
 import { recheckLateCounts, type LateCounts } from './import-chosen-rows';
 import { ImportApplyLockService, type ImportStoreLockPlan } from './import-apply-lock.service';
+import { ImportStockTimeOverError, isDeadlock, isLockTimeout } from './import-apply-db-failure';
 import { countInCursor, importLoadModules } from './import-apply-pages';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportProgressCadence } from '../progress/import-progress.cadence';
@@ -238,22 +239,6 @@ export function isTransientApplyError(error: unknown): boolean {
   }
   return TRANSIENT_MESSAGE.test(String((error as { message?: unknown }).message ?? ''));
 }
-
-/**
- * Postgres chose this transaction as the victim: a savepoint recovers it.
- * Prisma reports it as `P2034` from a model query, and as the text of
- * Postgres (code `P2010`) from a raw one.
- */
-const isDeadlock = (error: unknown): boolean => {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return code === 'P2034' || code === '40P01' || /deadlock detected/i.test(String(message ?? ''));
-};
-
-/** Another transaction kept a row locked longer than `lock_timeout`. */
-const isLockTimeout = (error: unknown): boolean => {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return code === '55P03' || /lock timeout|\b55P03\b/i.test(String(message ?? ''));
-};
 
 /**
  * Targets whose key has no unique index: a record created between the check
@@ -2415,7 +2400,7 @@ export class ImportApplyRunner {
     const check = (): void => {
       if (this.clock.now() <= time.until) return;
       time.over = true;
-      throw new Error('no time left in the page for this stock');
+      throw new ImportStockTimeOverError();
     };
     return new Proxy(tx, {
       get: (target, key) => {

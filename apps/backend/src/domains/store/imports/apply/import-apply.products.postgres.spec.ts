@@ -12,6 +12,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { MovementKind } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -965,6 +966,165 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
       const notices = await noticesOf(job);
       expect(Object.entries(notices).map(([n, e]) => [n, e.reason])).toEqual([['30', 'stock_busy']]);
       await checkStock(job, rows, [30]);
+    });
+
+    /**
+     * u5-56 · Como dueño de una tienda, quiero que la cantidad de mis productos
+     * se vuelva a intentar sola cuando el servidor va lento o el producto está
+     * ocupado, sin importar en qué paso se cortó, para no descubrir después
+     * que uno quedó sin inventario.
+     *
+     * The real `InventoryTransactionsService` wraps whatever fails in it in a
+     * 400: `before` runs right before it registers the n-th movement.
+     */
+    describe('the failure happens inside the register of the movement (u5-56)', () => {
+      const ENGLISH = /failed|inventory|transaction|constraint|invocation|not found|error|time left/i;
+
+      function onMovement(clock: WorkClock, before: (n: number, tx: any, productId: number) => unknown): { calls: () => number } {
+        runner = runnerWith(clock);
+        // Several modules provide it: the prototype is the one of all of them.
+        const real = InventoryTransactionsService.prototype.createTransaction;
+        let calls = 0;
+        jest.spyOn(InventoryTransactionsService.prototype, 'createTransaction').mockImplementation(async function (this: InventoryTransactionsService, data, tx) {
+          calls += 1;
+          await before(calls, tx, data.productId);
+          return real.call(this, data, tx);
+        });
+        return { calls: () => calls };
+      }
+
+      /** Reasons the page and its rounds gave for the rows they left out. */
+      function reasonsGiven(onPage: () => void = () => undefined): string[][] {
+        const given: string[][] = [];
+        const add = ImportApplyRepository.prototype.addStockNotices;
+        jest.spyOn(ImportApplyRepository.prototype, 'addStockNotices').mockImplementation(function (this: ImportApplyRepository, ...args) {
+          if (args[3].length > 0) given.push(args[3].map((notice) => notice.reason));
+          onPage();
+          return add.apply(this, args);
+        });
+        return given;
+      }
+
+      /** One movement and one line of the kardex per product, besides what `checkStock` looks at. */
+      async function checkOnce(job: ImportApplyJobData, rows: Data[], without: readonly number[] = []) {
+        await checkStock(job, rows, without);
+        const saved = await productsOf(a, rows);
+        for (const [i, row] of rows.entries()) {
+          const where = { product_id: saved.find((p) => p.sku === row.sku).id };
+          const once = without.includes(i + 1) ? 0 : 1;
+          expect(await db().inventory_movements.count({ where })).toBe(once);
+          expect(await db().inventory_transactions.count({ where })).toBe(once);
+        }
+      }
+
+      it('the time ends there: the row waits as stock_no_time and the next round loads it, once', async () => {
+        const clock = new WorkClock();
+        const given = reasonsGiven();
+        onMovement(clock, (n) => n === 1 && clock.pass(14_000));
+        const rows = products(1);
+        const job = await load(a, rows);
+        expect(given).toEqual([['stock_no_time']]);
+        expect(await noticesOf(job)).toEqual({});
+        await checkOnce(job, rows);
+      });
+
+      // The first part is one product; the other two go together. 7 s end the
+      // time of that part, 14 s the one of the page.
+      it.each([
+        ['of its part', 7_000, []],
+        ['of the page', 14_000, [['stock_no_time', 'stock_no_time']]],
+      ])('the time %s ends in the last row of a part: the ones before it are loaded once', async (_label, ms, reasons) => {
+        const clock = new WorkClock();
+        const given = reasonsGiven();
+        const movements = onMovement(clock, (n) => n === 3 && clock.pass(ms));
+        const rows = products(3);
+        const job = await load(a, rows);
+        expect(movements.calls()).toBe(5);
+        expect(given).toEqual(reasons);
+        expect(await noticesOf(job)).toEqual({});
+        await checkOnce(job, rows);
+      });
+
+      it('it ends there in every round: it says there was no time, in Spanish', async () => {
+        const clock = new WorkClock();
+        const movements = onMovement(clock, () => clock.pass(14_000));
+        const rows = products(1);
+        const job = await load(a, rows);
+        // The page and its four rounds.
+        expect(movements.calls()).toBe(5);
+        const [notice] = Object.values(await noticesOf(job));
+        expect(notice.reason).toBe('stock_no_time');
+        expect(notice.message).not.toMatch(ENGLISH);
+        await checkOnce(job, rows, [1]);
+      });
+
+      /** Another connection keeps anyone from writing movements while `then` runs; `done` is its end. */
+      async function holdMovements(then: (other: any) => Promise<unknown>): Promise<{ done: Promise<unknown> }> {
+        let done: Promise<unknown> = Promise.resolve();
+        await new Promise<void>((locked, failed) => {
+          done = db().$transaction(
+            async (other: any) => {
+              await other.$executeRawUnsafe(`SET LOCAL deadlock_timeout = '20s'`);
+              await other.$executeRawUnsafe('LOCK TABLE "inventory_transactions" IN SHARE MODE');
+              locked();
+              await then(other);
+            },
+            { timeout: 60_000 },
+          );
+          done.catch(failed);
+        });
+        return { done };
+      }
+
+      it('another operation holds it (55P03): the row waits as stock_busy and goes in when it is free', async () => {
+        let free: () => void = () => undefined;
+        const freed = new Promise<void>((resolve) => (free = resolve));
+        let other: { done: Promise<unknown> } | undefined;
+        const given = reasonsGiven(() => free());
+        onMovement(new WorkClock(), async () => {
+          other ??= await holdMovements(() => freed);
+        });
+        const rows = products(1);
+        const job = await createRun(a, rows);
+        try {
+          expect(await execute(a, job)).toBe('completed');
+        } finally {
+          free();
+          await other?.done;
+        }
+        expect(given).toEqual([['stock_busy']]);
+        expect(await noticesOf(job)).toEqual({});
+        await checkOnce(job, rows);
+      });
+
+      it('a deadlock there (40P01): the row is tried again and loaded once', async () => {
+        let other: { done: Promise<unknown> } | undefined;
+        const movements = onMovement(new WorkClock(), async (n, tx, id) => {
+          if (n > 1) return;
+          const touch = (client: any) => client.products.update({ where: { id }, data: { updated_at: new Date() } });
+          await touch(tx);
+          other = await holdMovements((crossed) => touch(crossed));
+        });
+        const rows = products(1);
+        const job = await load(a, rows);
+        await other?.done;
+        expect(movements.calls()).toBeGreaterThan(1);
+        expect(await noticesOf(job)).toEqual({});
+        await checkOnce(job, rows);
+      });
+
+      it('a movement the database refuses for what it says is write_failed: not tried again, told in Spanish', async () => {
+        await db().$executeRawUnsafe('ALTER TABLE "inventory_transactions" ADD CONSTRAINT "u556_refused" CHECK ("quantity_change" <> 777) NOT VALID');
+        restore = () => db().$executeRawUnsafe('ALTER TABLE "inventory_transactions" DROP CONSTRAINT "u556_refused"');
+        const movements = onMovement(new WorkClock(), () => undefined);
+        const rows = products(3, (i) => (i === 1 ? { stock_quantity: 777 } : {}));
+        const job = await load(a, rows);
+        expect(movements.calls()).toBe(3);
+        const notices = await noticesOf(job);
+        expect(Object.entries(notices).map(([n, e]) => [n, e.reason])).toEqual([['2', 'write_failed']]);
+        expect(notices[2].message).toBe('Se guardó el producto, pero no su inventario: No se pudo registrar la existencia');
+        await checkOnce(job, rows, [2]);
+      });
     });
 
     it('a table without «Cantidad» keeps its pages of 100', async () => {
