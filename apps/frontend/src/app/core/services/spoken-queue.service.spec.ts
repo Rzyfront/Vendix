@@ -46,6 +46,15 @@ describe('SpokenQueueService (QUI-1465)', () => {
     expect(queue.owner()).toBeNull();
   });
 
+  it('a payment enters between two phrases of Vex, and Vex goes on', async () => {
+    const vex = (text: string) => queue.turn('vex', async () => void (await speak(text)));
+    const first = vex('vex 1');
+    const payment = queue.say('payments', phrase('pago'));
+    await first;
+    await Promise.all([payment, vex('vex 2')]);
+    expect(log).toEqual(['start vex 1', 'end vex 1', 'start pago', 'end pago', 'start vex 2', 'end vex 2']);
+  });
+
   it('a failed announcement leaves the turn to the next one', async () => {
     const broken = queue.turn('kitchen', () => Promise.reject(new Error('x')));
     const next = queue.say('payments', phrase('pago'));

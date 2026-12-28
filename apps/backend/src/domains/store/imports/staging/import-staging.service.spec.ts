@@ -1917,9 +1917,10 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         ['costo', COST, 'cost', 18_000.5],
       ])('«12.900» en %s no queda en 12,9', async (_name, column, key, before) => {
         const { w, run, tableId } = await dotFile();
-        await expectHttp(edit(w, run, tableId, column, '12.900'), 422, 'IMPORT_ROW_INVALID');
+        // La coma puede ser la decimal de quien escribe: también se pregunta cómo escribirla.
+        for (const typed of ['12.900', '12,900', '2,500']) await expectHttp(edit(w, run, tableId, column, typed), 422, 'IMPORT_ROW_INVALID');
         expect(await second(w, run, tableId, column, key)).toEqual([before, before]);
-        for (const [typed, value] of [['12900', 12_900], ['12,900', 12_900], ['12,9', 12.9], ['1.200.000', 1_200_000]] as const) {
+        for (const [typed, value] of [['12900', 12_900], ['12,9', 12.9], ['1.200.000', 1_200_000]] as const) {
           await edit(w, run, tableId, column, typed);
           expect((await second(w, run, tableId, column, key))[1]).toBe(value);
         }
@@ -2022,6 +2023,18 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         await assign('stock_quantity');
         expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open', impact: 'high' });
         expect(notices()).toContain(IMPORT_CASCADE_NOTICES.doubtfulFormat);
+      });
+
+      it('la que se cerró sola, sin respuesta de nadie, se vuelve a preguntar al llevarla a existencias', async () => {
+        const close = async (chosen_by: string) => {
+          const { w, run, tableId, assign } = await asked();
+          const card = (await cardOf(w, run, tableId, '4'))!;
+          Object.assign(w.db.rows('import_decisions', { id: card.id })[0], { status: 'resolved', chosen_by, chosen: { value: 'comma' } });
+          await assign('stock_quantity');
+          return w.db.rows('import_decisions', { id: card.id })[0];
+        };
+        expect(await close('suggested')).toMatchObject({ status: 'open', impact: 'high', chosen_by: null });
+        expect(await close('user')).toMatchObject({ status: 'resolved', chosen_by: 'user' });
       });
 
       it('si ya no es una cifra se retira con su aviso; la de otro tipo se queda', async () => {

@@ -279,8 +279,13 @@ export function pesos(value: number): string {
 
 /** Se leyó un valor en el comprobante y no es el del aviso: los dos, para mostrarlos. */
 function receiptAmountDiffers(notice: ScorableNotice, ai: ScoreAiSignals | undefined): string | null {
-  if (ai?.receipt_amount == null || isExactAmount(ai.receipt_amount, notice.amount)) return null;
-  return `El comprobante dice ${pesos(ai.receipt_amount)} y el aviso del banco ${pesos(notice.amount)}`;
+  return receiptAmountNote(ai?.receipt_amount, notice.amount);
+}
+
+/** El mismo texto en Pagos y en Vex. `null`: no se leyó un valor o es el del aviso. */
+export function receiptAmountNote(receipt: number | null | undefined, notice: ScorableNotice['amount']): string | null {
+  if (receipt == null || isExactAmount(receipt, notice)) return null;
+  return `El comprobante dice ${pesos(receipt)} y el aviso del banco ${pesos(notice)}`;
 }
 
 /** Este banco nunca envía la referencia: no se muestra como si faltara (QUI-1464). */
