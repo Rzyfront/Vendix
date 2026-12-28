@@ -1,11 +1,17 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { SelectorComponent } from '../selector/selector.component';
 import { By } from '@angular/platform-browser';
+import { CurrencyFormatService } from '../../pipes/currency/currency.pipe';
 import { BankChoice, BankPickerComponent } from './bank-picker.component';
 
 describe('BankPickerComponent (QUI-1461)', () => {
   let fixture: ComponentFixture<BankPickerComponent>;
   let choices: BankChoice[];
+
+  // `app-input` pide el formato de moneda, que aquí no se usa.
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [{ provide: CurrencyFormatService, useValue: {} }] });
+  });
 
   function open(bankName: string, bankCode: string | null = null): void {
     fixture = TestBed.createComponent(BankPickerComponent);
