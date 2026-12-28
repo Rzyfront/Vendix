@@ -40,11 +40,12 @@ describe('SettlementDetailComponent', () => {
         .and.returnValue(response),
     };
     const show = jasmine.createSpy('show');
+    const warning = jasmine.createSpy('warning');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         { provide: PayrollService, useValue: service },
-        { provide: ToastService, useValue: { show } },
+        { provide: ToastService, useValue: { show, warning } },
         {
           provide: CurrencyFormatService,
           useValue: { format: (value: number) => `$${value}` },
@@ -78,6 +79,7 @@ describe('SettlementDetailComponent', () => {
       buttons,
       service,
       show,
+      warning,
       updated,
     };
   };
@@ -128,6 +130,18 @@ describe('SettlementDetailComponent', () => {
     response.next({});
     expect(component.actionLoading()).toBeFalse();
     expect(component.choosingExpense()).toBeFalse();
+    expect(updated).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1419 · aprobar con el mes del retiro cerrado: muestra que el asiento quedó pendiente', async () => {
+    const notice = 'La liquidación quedó aprobada, pero noviembre de 2026 está cerrado en Contabilidad.';
+    const { component, warning, updated } = await setup(
+      'calculated',
+      detail(2),
+      of({ data: { accounting_warnings: [notice] } }),
+    );
+    component.onApprove();
+    expect(warning).toHaveBeenCalledOnceWith(notice, 'Revisa la contabilidad', 12000);
     expect(updated).toHaveBeenCalledTimes(1);
   });
 

@@ -42,10 +42,12 @@ export class UndoAddedItemsService {
     for (const id of orderItemIds) await this.assertUndoable(orderId, id);
     const undone: number[] = [];
     const failed: number[] = [];
+    let repriced = true;
     let firstError: unknown;
     for (const id of orderItemIds) {
       try {
-        await this.undoLine(orderId, id);
+        const wasDelivered = await this.undoLine(orderId, id);
+        repriced &&= wasDelivered;
         undone.push(id);
       } catch (error) {
         firstError ??= error;
@@ -58,12 +60,17 @@ export class UndoAddedItemsService {
     if (undone.length === 0) throw firstError;
 
     // La mesa recotiza sus promociones antes de que la pantalla vuelva a leerla.
-    const event: OrderItemsUndoneEvent = { store_id: storeId, order_id: orderId };
+    const event: OrderItemsUndoneEvent = {
+      store_id: storeId,
+      order_id: orderId,
+      ...(repriced ? { repriced } : {}),
+    };
     await this.eventEmitter.emitAsync(ORDER_ITEMS_UNDONE_EVENT, event);
     return { undone, failed };
   }
 
-  private async undoLine(orderId: number, itemId: number): Promise<void> {
+  /** Devuelve si la línea ya estaba entregada. */
+  private async undoLine(orderId: number, itemId: number): Promise<boolean> {
     if (!(await this.assertUndoable(orderId, itemId))) {
       try {
         // Se vuelve a mirar bajo el candado: la entrega corre en estos mismos
@@ -71,13 +78,14 @@ export class UndoAddedItemsService {
         await this.orderFlow.cancelOrderItem(orderId, itemId, UNDO_REASON, undefined, {
           rejectSentOrDeliveredMessage: 'Este producto ya se entregó o se envió a cocina.',
         });
-        return;
+        return false;
       } catch (error) {
         // La entrega automática ganó la carrera: ya quedó entregado.
         if (!(await this.assertUndoable(orderId, itemId))) throw error;
       }
     }
     await this.orderFlow.cancelDeliveredOrderItem(orderId, itemId, UNDO_REASON, 'restock');
+    return true;
   }
 
   /** Lanza si ya no se puede deshacer; devuelve si la línea ya está entregada. */

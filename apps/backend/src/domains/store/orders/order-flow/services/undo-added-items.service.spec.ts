@@ -50,6 +50,10 @@ describe('UndoAddedItemsService', () => {
     await expect(t.undo()).resolves.toEqual({ undone: [1], failed: [] });
     expect(t.flow.cancelDeliveredOrderItem).toHaveBeenCalledWith(80, 1, expect.any(String), 'restock');
     expect(t.flow.cancelOrderItem).not.toHaveBeenCalled();
+    // Esa cancelación ya recotizó la mesa y conservó su cupón: no se repite sin él (QUI-1440).
+    expect(t.emitter.emitAsync).toHaveBeenCalledWith('order.items_undone', {
+      store_id: 5, order_id: 80, repriced: true,
+    });
   });
 
   it('todavía sin entregar: una cancelación normal, sin mover existencias', async () => {

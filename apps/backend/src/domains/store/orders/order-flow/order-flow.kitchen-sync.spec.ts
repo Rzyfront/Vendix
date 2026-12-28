@@ -27,6 +27,7 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
         ? { id: 900, status: 'delivered', kitchen_ticket_id: TICKET_ID }
         : opts.latestKti;
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'processing' }]),
       kitchen_tickets: {
         findFirst: jest.fn().mockResolvedValue({ status: 'delivered' }),
@@ -51,7 +52,8 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       order_items: {
-        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
+        // Se vuelve a leer con la orden bloqueada (QUI-1440).
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null, quantity: 1 }),
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findMany: jest.fn().mockResolvedValue(

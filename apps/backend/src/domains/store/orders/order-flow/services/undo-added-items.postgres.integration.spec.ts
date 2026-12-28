@@ -315,6 +315,36 @@ describeDestructiveE2E('«Deshacer» y la entrega automática contra Postgres re
     expect(await onHand(order.products[0])).toBe(10);
   });
 
+  it('Contabilidad regresa el costo solo si el cierre de la venta ya lo asentó', async () => {
+    const told: Array<{ order_id: number; total_cost: number }> = [];
+    const listen = (event: { order_id: number; total_cost: number }) => told.push(event);
+    events.on('order_item.accounting.restocked', listen);
+    const reopenAndCancel = async (closed: boolean) => {
+      const order = await openOrder();
+      await deliver(order.id, order.items[0]);
+      if (closed) {
+        await db.order_events.create({
+          data: {
+            store_id: storeId, order_id: order.id, event_type: 'state_changed',
+            to_state: 'delivered', actor_source: 'http',
+          },
+        });
+      }
+      await reopen(order.items[0]);
+      await asWaiter(() => orderFlow.cancelOrderItem(order.id, order.items[0], 'Ya no la quiere'));
+      expect(await onHand(order.products[0])).toBe(10);
+      return order.id;
+    };
+    try {
+      await reopenAndCancel(false);
+      expect(told).toEqual([]);
+      const order_id = await reopenAndCancel(true);
+      expect(told).toEqual([expect.objectContaining({ order_id, total_cost: 600 })]);
+    } finally {
+      events.off('order_item.accounting.restocked', listen);
+    }
+  });
+
   it('cancelar parte de lo deshecho devuelve esa parte y la venta asienta solo lo que queda', async () => {
     const order = await openOrder(3);
     await deliver(order.id, order.items[0]);

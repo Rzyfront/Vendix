@@ -213,6 +213,7 @@
 **/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
 **/expenses/expense-register.spec.ts
+**/expenses/state/effects/expenses.effects.spec.ts
 **/fiscal-activation-wizard/components/rut-scanner-modal.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-default-taxes-step.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts
@@ -322,6 +323,7 @@
 **/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
+**/orders/pages/order-details/order-refund-availability.util.spec.ts
 **/orders/pages/order-details/order-seller.util.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
@@ -381,6 +383,7 @@
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
 **/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
+**/payroll/pages/org-payroll-runs.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
@@ -807,6 +810,7 @@
 **/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
+**/store/orders/components/delivered-item-cancellation/delivered-item-cancellation.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts
 **/store/orders/purchase-orders/components/purchase-order-list.date-range.spec.ts
 **/store/orders/purchase-orders/purchase-order-approve-tax.spec.ts

@@ -615,6 +615,15 @@ describe('order-action-policy — canReverseDeliveredItem', () => {
     ).toEqual({ enabled: true });
   });
 
+  it('QUI-1440: the open account of a hotel guest never offers it; once checked out it is a normal sale', () => {
+    const line = { delivered_at: new Date(), lodging_folio: { id: 40 } };
+    expect(canReverseDeliveredItem(item({ ...line, order_state: 'draft' }))).toEqual({
+      enabled: false,
+      reason: 'ORD_RESERVATION_LOCKED_001',
+    });
+    expect(canReverseDeliveredItem(item({ ...line, order_state: 'processing' }))).toEqual({ enabled: true });
+  });
+
   it('does not offer a second reversal after a delivered item was cancelled', () => {
     expect(canReverseDeliveredItem(item({
       delivered_at: new Date(), cancelled_at: new Date(),

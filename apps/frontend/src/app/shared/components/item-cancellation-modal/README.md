@@ -33,6 +33,10 @@ Un solo modal para los dos carriles: detalle de orden y sesión de mesa.
 - `preview`: `ItemCancellationPreview | null` de
   `previewItemCancellation()` (mismo archivo). `null` = carril sin datos
   por línea: se muestra la nota de total actual en vez del preview.
+- QUI-1440 — un producto ya entregado no usa este modal directamente: usa
+  `app-delivered-item-cancellation` (`orders/components`), que lo envuelve con
+  `[delivered]`, envía la cancelación y pregunta por el sobrante en el contenido
+  proyectado `cancellationExtra`.
 
 ## Preview (espejo D.4)
 

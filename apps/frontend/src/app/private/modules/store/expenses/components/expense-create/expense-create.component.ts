@@ -23,9 +23,11 @@ import {
 import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
+  EXPENSE_NOT_PAID_PENDING_ENTRY,
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
+  warnPendingEntry,
 } from '../../utils/expense-feedback.util';
 import { ExpenseCategoryQuickCreateComponent } from '../expense-category-quick-create.component';
 import { ExpensePaymentSourceComponent } from '../expense-payment-source/expense-payment-source.component';
@@ -474,10 +476,16 @@ export class ExpenseCreateComponent {
 
           // Approve first (required for both 'approved' and 'paid')
           this.expensesService.approveExpense(expenseId, { ownGateNotice: true }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-            next: () => {
-              if (targetState === 'paid' && payment) {
+            next: (approved) => {
+              const entryPending = warnPendingEntry(this.toastService, approved.data);
+              if (targetState === 'paid' && entryPending) {
+                this.finishSubmit('approved', EXPENSE_NOT_PAID_PENDING_ENTRY);
+              } else if (targetState === 'paid' && payment) {
                 this.expensesService.payExpense(expenseId, payment).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-                  next: () => this.finishSubmit('paid'),
+                  next: (paid) => {
+                    warnPendingEntry(this.toastService, paid.data);
+                    this.finishSubmit('paid');
+                  },
                   error: (err) =>
                     this.finishSubmit(
                       'approved',

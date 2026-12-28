@@ -134,7 +134,19 @@
             }
           }
           <span class="hidden sm:block w-28 text-sm font-mono font-bold tabular-nums text-right shrink-0" [class.text-text-primary]="!isCancelled(item)" [class.line-through]="isCancelled(item)" [class.text-text-secondary]="isCancelled(item)">{{ lineTotalWithTax(item) | currency }}</span>
-          @if (editable() && removeBlockedReason(item) !== chargedText) {
+          @if (deliveredCancellable(item)) {
+            @if (mayCancelDelivered()) {
+              <app-button class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" (clicked)="requestCancelDelivered(item)" [ariaLabel]="'Cancelar ' + item.product_name + ', ya entregado'" [attr.data-testid]="'cancel-delivered-' + item.id">
+                <app-icon name="trash-2" [size]="14" class="text-error" slot="icon"></app-icon>
+              </app-button>
+            } @else {
+              <app-tooltip class="shrink-0" [content]="deliveredByManagerText" size="sm" position="top" color="default">
+                <app-button class="[&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" [disabled]="true" [ariaLabel]="deliveredByManagerText" [attr.data-testid]="'cancel-delivered-' + item.id">
+                  <app-icon name="trash-2" [size]="14" class="text-text-secondary" slot="icon"></app-icon>
+                </app-button>
+              </app-tooltip>
+            }
+          } @else if (editable() && removeBlockedReason(item) !== chargedText) {
             @if (removeBlockedReason(item); as reason) {
               <app-tooltip class="shrink-0" [content]="reason" size="sm" position="top" color="default">
                 <app-button class="[&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" [disabled]="true" [ariaLabel]="reason" [attr.data-testid]="'remove-' + item.id">
@@ -151,6 +163,15 @@
       </div>
     }
   </div>
+}
+
+@if (deliveredCancellation(); as delivered) {
+  <app-delivered-item-cancellation
+    [target]="delivered"
+    (changed)="refreshRequested.emit()"
+    (refundRequired)="onDeliveredRefundRequired($event)"
+    (closed)="deliveredCancellation.set(null)"
+  />
 }
 
 <app-kitchen-confirm-modal

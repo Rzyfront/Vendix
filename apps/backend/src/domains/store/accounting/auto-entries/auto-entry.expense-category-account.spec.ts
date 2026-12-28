@@ -56,6 +56,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         ),
       },
       vendor_support_documents: { findFirst: jest.fn().mockResolvedValue(null) },
+      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
       fiscal_transmissions: { findMany: jest.fn().mockResolvedValue([]) },
       accounting_entry_lines: {
         findMany: jest.fn(async () =>
@@ -73,8 +74,8 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((work: any) => work(db)),
       accounting_entries: {
-        findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([{ id: 1 }]),
+        findFirst: jest.fn().mockResolvedValue(null),
       },
     });
     Object.assign(db.accounting_entry_lines, { updateMany: jest.fn() });

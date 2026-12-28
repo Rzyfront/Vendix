@@ -280,6 +280,8 @@
                 [kitchenEnabled]="!!session()?.kitchen_enabled"
                 [serviceActive]="!isClosed() && !accountCancelledFromOrder()"
                 [editable]="!isClosed() && !accountLocked()"
+                [account]="order()"
+                [mayCancelDelivered]="mayCancelDelivered()"
                 [timezone]="timezone()"
                 [autoDeliveringIds]="autoDelivery.waiting()"
                 (sessionChanged)="onItemsSessionChanged($event)"

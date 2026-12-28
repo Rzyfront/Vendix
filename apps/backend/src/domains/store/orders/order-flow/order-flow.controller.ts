@@ -442,10 +442,31 @@ export class OrderFlowController {
       orderItemId,
       dto.reason,
       dto.destination,
+      {
+        quantity: dto.quantity,
+        expectedQuantity: dto.expected_quantity,
+        ...(dto.surplus_method && dto.surplus_amount != null
+          ? { surplus: { method: dto.surplus_method, amount: dto.surplus_amount } }
+          : {}),
+        ...(dto.accept_coupon_loss ? { acceptCouponLoss: true } : {}),
+      },
     );
     return this.responseService.success(
       order,
       'Order item delivery reversed successfully',
+    );
+  }
+
+  // QUI-1440 — cómo quedaría la cuenta (con su cupón) antes de confirmar. No guarda nada.
+  @Post('items/:orderItemId/cancel-delivered/preview')
+  @Permissions('store:orders:order_flow:cancel_delivered')
+  @HttpCode(HttpStatus.OK)
+  async previewDeliveredCancel(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Param('orderItemId', ParseIntPipe) orderItemId: number,
+  ) {
+    return this.responseService.success(
+      await this.orderFlowService.previewDeliveredCancel(orderId, orderItemId),
     );
   }
 

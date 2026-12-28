@@ -1,4 +1,4 @@
-import type { invoice_status_enum, invoice_type_enum } from '@prisma/client';
+import type { Prisma, invoice_status_enum, invoice_type_enum } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { findUncreditedInvoices } from './uncredited-invoices.util';
@@ -15,6 +15,13 @@ const LOCKING_INVOICE_STATUSES = [
   'accepted',
   'rejected',
 ] satisfies invoice_status_enum[];
+
+/** Para contar las que bloquean dentro de la lectura de la orden (`_count`), sin otra consulta. */
+export const LOCKING_INVOICE_WHERE = {
+  invoice_type: { in: TITULAR_INVOICE_TYPES },
+  status: { in: LOCKING_INVOICE_STATUSES },
+  financial_account_id: null,
+} satisfies Prisma.invoicesWhereInput;
 
 type InvoiceRow = {
   invoice_type: string;
@@ -72,12 +79,7 @@ function findOrderInvoiceLock(
   orderId: number,
 ) {
   return prisma.invoices.findFirst({
-    where: {
-      order_id: orderId,
-      invoice_type: { in: TITULAR_INVOICE_TYPES },
-      status: { in: LOCKING_INVOICE_STATUSES },
-      financial_account_id: null,
-    },
+    where: { order_id: orderId, ...LOCKING_INVOICE_WHERE },
     select: { id: true, status: true },
     orderBy: { id: 'desc' },
   });

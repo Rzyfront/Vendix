@@ -40,12 +40,15 @@ describe('AutoDeliveryListener', () => {
       waiting = [],
       onDelivery = false,
       folio = {},
+      settled = true,
     }: {
       restaurant?: object;
       order?: object;
       waiting?: number[];
       onDelivery?: boolean;
       folio?: { charged?: number[]; state?: string };
+      /** «¿La venta quedó pagada?» (`OrderFlowService.isOrderSettled`). */
+      settled?: boolean;
     } = {},
   ) {
     const prisma = {
@@ -122,6 +125,7 @@ describe('AutoDeliveryListener', () => {
       return null;
     });
     const syncOrderDeliveryAfterItemChange = jest.fn().mockResolvedValue(undefined);
+    const isOrderSettled = jest.fn().mockResolvedValue(settled);
     const history = {
       record: jest.fn().mockResolvedValue(null),
       recordMany: jest.fn().mockResolvedValue(undefined),
@@ -131,7 +135,7 @@ describe('AutoDeliveryListener', () => {
     const runner = { runInStoreContext: jest.fn((_id: number, fn: () => Promise<void>) => fn()) };
     const listener = new AutoDeliveryListener(
       prisma as never,
-      { deliverOrderItem, syncOrderDeliveryAfterItemChange } as never,
+      { deliverOrderItem, syncOrderDeliveryAfterItemChange, isOrderSettled } as never,
       history as never,
       sse as never,
       runner as never,
@@ -343,7 +347,7 @@ describe('AutoDeliveryListener', () => {
     ])('cobra %s: la gaseosa que esperaba queda entregada, una sola vez aunque avisen dos', async (_who, state, over) => {
       const t = build([water(1), water(2)], {
         waiting: [1],
-        order: { ...qrTable, state, remaining_balance: 0 },
+        order: { ...qrTable, state },
       });
       const charged = added([], { whole_order: true, ...over });
       await t.listener.handleRequest(charged);
@@ -353,13 +357,13 @@ describe('AutoDeliveryListener', () => {
 
     it('un abono en línea a la mesa no entrega; con la opción apagada, saldarla tampoco', async () => {
       const charged = added([], { whole_order: true, only_if_paid: true });
-      const partial = build([water(1)], { waiting: [1], order: { ...qrTable, remaining_balance: 500 } });
+      const partial = build([water(1)], { waiting: [1], order: qrTable, settled: false });
       await partial.listener.handleRequest(charged);
       expect(partial.deliverOrderItem).not.toHaveBeenCalled();
 
       const off = build([water(1)], {
         waiting: [1],
-        order: { ...qrTable, remaining_balance: 0 },
+        order: qrTable,
         restaurant: { auto_delivery: false },
       });
       await off.listener.handleRequest(charged);
@@ -463,7 +467,7 @@ describe('AutoDeliveryListener', () => {
 
   it('guardada, enviada a cocina y cobrada: la gaseosa queda entregada y el plato espera su «Listo»', async () => {
     const t = build([water(1), dish(2, 'in_preparation')], {
-      order: { table_sessions: [], remaining_balance: 0 },
+      order: { table_sessions: [] },
     });
     await t.listener.handleRequest(added([], { whole_order: true, only_if_paid: true }));
     expect(t.delivered()).toEqual([1]);
@@ -471,11 +475,11 @@ describe('AutoDeliveryListener', () => {
 
   it('un abono no entrega; al completar el pago sí', async () => {
     const charge = added([], { whole_order: true, only_if_paid: true });
-    const partial = build([water(1)], { order: { table_sessions: [], remaining_balance: 500 } });
+    const partial = build([water(1)], { order: { table_sessions: [] }, settled: false });
     await partial.listener.handleRequest(charge);
     expect(partial.deliverOrderItem).not.toHaveBeenCalled();
 
-    const paid = build([water(1)], { order: { table_sessions: [], remaining_balance: 0 } });
+    const paid = build([water(1)], { order: { table_sessions: [] } });
     await paid.listener.handleRequest(charge);
     expect(paid.delivered()).toEqual([1]);
   });

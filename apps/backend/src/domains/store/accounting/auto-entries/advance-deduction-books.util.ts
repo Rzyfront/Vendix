@@ -1,10 +1,8 @@
 import type { Prisma } from '@prisma/client';
 
 import { RequestContextService } from '../../../../common/context/request-context.service';
-import {
-  resolveVoidPlacement,
-  voidEntryWithReversal,
-} from '../journal-entries/journal-entry-flow.service';
+import { voidEntryWithReversal } from '../journal-entries/journal-entry-flow.service';
+import { PAYROLL_REAPPROVED_SOURCE, livePayrollAccrualWhere } from './payroll-accrual.util';
 
 /**
  * QUI-1451 · Traslado entre libros del anticipo que descuenta una nómina. Es un
@@ -16,6 +14,21 @@ const CARRY_SOURCES = [
   `${ADVANCE_DEDUCTION_CARRY}.carried_out`,
   `${ADVANCE_DEDUCTION_CARRY}.carried_in`,
 ];
+
+/**
+ * QUI-1419 — una nómina revertida deja anulado su traslado, que sigue ocupando su lugar
+ * en `accounting_entries_source_entity_uq`. Al aprobarla de nuevo, el traslado lleva este
+ * origen, su `source_id` es el anulado que reemplaza y el descuento va en el documento.
+ */
+export const RECARRIED_SOURCE = {
+  [`${ADVANCE_DEDUCTION_CARRY}.carried_out`]: `${ADVANCE_DEDUCTION_CARRY}.recarried_out`,
+  [`${ADVANCE_DEDUCTION_CARRY}.carried_in`]: `${ADVANCE_DEDUCTION_CARRY}.recarried_in`,
+};
+const DEDUCTION_DOCUMENT = 'employee_advance_payment';
+export const advanceDeductionDocument = (payment_id: number) => ({
+  source_document_type: DEDUCTION_DOCUMENT,
+  source_document_id: payment_id,
+});
 
 const deductionsOf = (scope: {
   organization_id: number;
@@ -40,7 +53,7 @@ export interface BookedAdvanceDeduction {
     employee: { id: number; name: string; tax_id?: string };
   };
   /** Dónde quedó causada la nómina que lo descontó. */
-  accrual: { entity_id: number; store_id: number | null };
+  accrual: { entity_id: number; store_id: number | null; entry_date: Date };
   primary_store_id: number | null;
 }
 
@@ -81,14 +94,28 @@ export async function bookedAdvanceDeductions(
   const accruals = await db.accounting_entries.findMany({
     where: {
       organization_id: scope.organization_id,
-      source_type: 'payroll.approved',
-      source_id: { in: [...new Set(payments.map((row) => row.payroll_item!.payroll_run_id))] },
       status: 'posted',
       accounting_entity_id: { not: null },
+      // También la de una nómina revertida y aprobada de nuevo (QUI-1419).
+      OR: [...new Set(payments.map((row) => row.payroll_item!.payroll_run_id))].map(
+        livePayrollAccrualWhere,
+      ),
     },
-    select: { source_id: true, accounting_entity_id: true, store_id: true },
+    select: {
+      source_type: true,
+      source_id: true,
+      source_document_id: true,
+      accounting_entity_id: true,
+      store_id: true,
+      entry_date: true,
+    },
   });
-  const accrual_of = new Map(accruals.map((entry) => [entry.source_id, entry]));
+  const accrual_of = new Map(
+    accruals.map((entry) => [
+      entry.source_type === PAYROLL_REAPPROVED_SOURCE ? entry.source_document_id : entry.source_id,
+      entry,
+    ]),
+  );
   return payments.flatMap(({ id, amount, payroll_item, advance }) => {
     const accrual = accrual_of.get(payroll_item!.payroll_run_id);
     if (!accrual) return [];
@@ -106,7 +133,11 @@ export async function bookedAdvanceDeductions(
             tax_id: employee.document_number ?? undefined,
           },
         },
-        accrual: { entity_id: accrual.accounting_entity_id!, store_id: accrual.store_id },
+        accrual: {
+          entity_id: accrual.accounting_entity_id!,
+          store_id: accrual.store_id,
+          entry_date: accrual.entry_date,
+        },
         primary_store_id: employee.employee_stores[0]?.store_id ?? null,
       },
     ];
@@ -120,12 +151,20 @@ export async function bookedAdvanceDeductions(
  *
  * `tx` es la transacción con alcance de la reversión, que solo ve el libro
  * vigente: cada asiento se anula con el contexto de SU libro. `db` va sin alcance
- * y solo se usa para encontrarlos.
+ * y solo se usa para encontrarlos. `place` dice en qué mes va cada reversión: la
+ * misma regla de la causación (QUI-1419).
  */
 export async function voidAdvanceDeductionCarries(
   tx: Prisma.TransactionClient,
   db: Pick<Prisma.TransactionClient, 'accounting_entries' | 'employee_advance_payments'>,
   scope: { organization_id: number; payroll_run_id: number; user_id?: number | null },
+  place: (entry: {
+    organization_id: number;
+    accounting_entity_id: number;
+    fiscal_period_id: number;
+    entry_date: Date;
+    fiscal_period: { status: string };
+  }) => Promise<{ fiscal_period_id: number; entry_date: Date }>,
 ): Promise<void> {
   const { organization_id, user_id } = scope;
   const payments = await db.employee_advance_payments.findMany({
@@ -133,13 +172,22 @@ export async function voidAdvanceDeductionCarries(
     select: { id: true },
   });
   if (payments.length === 0) return;
-  const source = {
-    organization_id,
-    source_type: { in: CARRY_SOURCES },
-    source_id: { in: payments.map((row) => row.id) },
-  };
+  const ids = payments.map((row) => row.id);
+  const source = { source_type: { in: CARRY_SOURCES }, source_id: { in: ids } };
   const carries = await db.accounting_entries.findMany({
-    where: { ...source, status: 'posted', accounting_entity_id: { not: null } },
+    where: {
+      organization_id,
+      status: 'posted',
+      accounting_entity_id: { not: null },
+      OR: [
+        source,
+        {
+          source_type: { in: Object.values(RECARRIED_SOURCE) },
+          source_document_type: DEDUCTION_DOCUMENT,
+          source_document_id: { in: ids },
+        },
+      ],
+    },
     orderBy: { id: 'asc' },
     select: {
       id: true,
@@ -154,18 +202,13 @@ export async function voidAdvanceDeductionCarries(
         where: { id: carry.id, status: 'posted' },
         include: {
           accounting_entry_lines: true,
-          fiscal_period: { select: { name: true, status: true } },
+          fiscal_period: { select: { status: true } },
         },
       });
       // Se anuló a mano mientras tanto.
       if (!entry) return;
-      const placement = await resolveVoidPlacement(entry, tx);
-      await voidEntryWithReversal(
-        tx,
-        { ...entry, accounting_entity_id },
-        { organization_id, user_id },
-        placement ?? undefined,
-      );
+      const own = { ...entry, accounting_entity_id };
+      await voidEntryWithReversal(tx, own, { organization_id, user_id }, await place(own));
     };
     const context = RequestContextService.getContext();
     await (context
@@ -180,7 +223,7 @@ export async function voidAdvanceDeductionCarries(
       : revert());
   }
   await tx.accounting_entry_failures.updateMany({
-    where: { ...source, resolved_at: null },
+    where: { organization_id, ...source, resolved_at: null },
     data: { resolved_at: new Date() },
   });
 }

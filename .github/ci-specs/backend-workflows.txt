@@ -102,6 +102,7 @@ src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
+src/domains/organization/payroll/org-payroll.service.spec.ts
 src/domains/organization/settings/fiscal-scope-events.listener.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
@@ -115,13 +116,18 @@ src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.ar-payment.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.credit-initial-payment.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.document-date.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.previous-book-advances.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.refund-restocked.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.service.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
 src/domains/store/accounting/auto-entries/payment-invoice-branch.util.spec.ts
@@ -149,6 +155,7 @@ src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
+src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
@@ -218,6 +225,8 @@ src/domains/store/documents/templates/issued-documents.service.spec.ts
 src/domains/store/documents/templates/template-body.spec.ts
 src/domains/store/documents/templates/template-pdf.spec.ts
 src/domains/store/documents/templates/template-tokens.spec.ts
+src/domains/store/expenses/analytics/expenses-analytics.service.spec.ts
+src/domains/store/expenses/expense-flow/expense-flow.closed-month.spec.ts
 src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
@@ -308,8 +317,10 @@ src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
 src/domains/store/orders/order-flow/listeners/auto-delivery.listener.spec.ts
+src/domains/store/orders/order-flow/jobs/finish-pending-sweep.job.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
 src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
+src/domains/store/orders/order-flow/order-flow.cancel-delivered-deposit.spec.ts
 src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
 src/domains/store/orders/order-flow/order-flow.cod-promise.spec.ts
 src/domains/store/orders/order-flow/order-flow.controller.spec.ts
@@ -329,6 +340,7 @@ src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-dish.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+src/domains/store/orders/order-flow/services/refund-integrity.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-lifecycle.spec.ts
 src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-money.spec.ts

@@ -73,7 +73,7 @@ const BUDGET = {
   'Emitir factura de una venta (× 20)': 351,
   // QUI-1458: +1, relee la línea con la orden bloqueada (pudo entregarse mientras tanto).
   'Cancelar un producto de una orden': 60,
-  'Pagar una orden (× 19)': 514,
+  'Pagar una orden (× 19)': 515,
   // QUI-1458: +1, relee la cocina con la orden bloqueada (pudo deshacerse el «Listo»).
   'Entregar un producto de la orden': 75,
   'Recibir una remisión (× 20)': 154,

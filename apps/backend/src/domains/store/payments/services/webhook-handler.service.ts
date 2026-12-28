@@ -49,6 +49,7 @@ import {
 } from '../../tables/gateway-table-payment.event';
 import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { DIGITAL_PAYMENT_SALE_NOTE } from '../../orders/shared/booked-sale-cost.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
 import {
   getCompletedRefundAmount,
@@ -1513,7 +1514,7 @@ export class WebhookHandlerService {
         blockOnInsufficient: false,
         allowNegativeOnShortfall: allowOversell,
         consumeSerials: true,
-        reason: 'POS Sale (pago digital confirmado)',
+        reason: DIGITAL_PAYMENT_SALE_NOTE,
         onShortfall: (item) => {
           const detail =
             `${item.product_name} (producto ${item.product_id}, variante ${item.product_variant_id ?? 'base'}): ` +

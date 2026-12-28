@@ -50,6 +50,7 @@ import {
 import {
   loadPendingKdsDeliveryLines,
   normalizeKdsDeliveryMode,
+  DELIVERY_REOPENED_ACTION,
 } from './kds-delivery.util';
 import { loadAutoDeliveryStore, requestAutoDelivery } from './auto-delivery.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
@@ -4425,6 +4426,19 @@ export class KitchenFireService {
         orderItemId,
         payload: { automatic: true, ticket_id: ticketId },
       });
+      // QUI-1440 — la misma constancia que deja `revertTicket`: deshacer un plato
+      // no lo vuelve algo que cualquiera pueda cancelar.
+      await tx.audit_logs?.create({
+        data: {
+          user_id: RequestContextService.getUserId() ?? null,
+          organization_id: RequestContextService.getOrganizationId() ?? null,
+          store_id,
+          action: DELIVERY_REOPENED_ACTION,
+          resource: AuditResource.ORDERS,
+          resource_id: orderId,
+          metadata: { ticket_id: ticketId, order_item_ids: [orderItemId] } as Prisma.InputJsonValue,
+        },
+      });
       return ticket.status;
     }, { timeout: 20_000, maxWait: 5_000 });
 
@@ -6260,6 +6274,26 @@ export class KitchenFireService {
             updated_at: new Date(),
           },
         });
+        // QUI-1440 — devolver el ticket no convierte lo entregado en algo que
+        // cualquiera pueda cancelar: `assertMayCancelReopenedDelivery` lo lee.
+        if (orderId != null) {
+          await tx.audit_logs?.create({
+            data: {
+              user_id: RequestContextService.getUserId() ?? null,
+              organization_id: RequestContextService.getOrganizationId() ?? null,
+              store_id,
+              action: DELIVERY_REOPENED_ACTION,
+              resource: AuditResource.ORDERS,
+              resource_id: orderId,
+              metadata: {
+                ticket_id: ticketId,
+                order_item_ids: (ticket.items ?? [])
+                  .filter((item) => item.status !== 'cancelled')
+                  .map((item) => Number(item.order_item_id)),
+              } as Prisma.InputJsonValue,
+            },
+          });
+        }
       }
     }, { timeout: 20_000, maxWait: 5_000 });
 

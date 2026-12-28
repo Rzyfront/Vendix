@@ -371,6 +371,7 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
         findFirst: jest.fn().mockResolvedValue({ payload: automatic ? { automatic: true } : null }),
       };
       t.prisma.order_items = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+      t.prisma.audit_logs = { create: jest.fn().mockResolvedValue({}) };
       return t;
     }
 
@@ -389,6 +390,14 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
         t.prisma,
         expect.objectContaining({ type: 'item_delivery_reverted', orderItemId: 101 }),
       );
+      // Cancelarlo después pide el mismo permiso que si siguiera entregado (QUI-1440).
+      expect(t.prisma.audit_logs.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'kitchen_ticket.delivery_reopened',
+          resource_id: 7,
+          metadata: { ticket_id: 40, order_item_ids: [101] },
+        }),
+      });
     });
 
     it('si el plato ya pasó a la cuenta de una habitación, se deshace en esa cuenta', async () => {
@@ -405,6 +414,9 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       expect(t.prisma.order_items.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 101, order_id: 500 } }),
       );
+      expect(t.prisma.audit_logs.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ resource_id: 500 }),
+      });
     });
 
     it('un ticket vencido no se reabre', async () => {

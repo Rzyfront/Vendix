@@ -11,6 +11,7 @@ describe('OrderFlowService — settlePaidServiceSessionOrder', () => {
   const build = (opts: { state?: string; payments?: any[]; sessionId?: number | null; table?: boolean }) => {
     const state = { value: opts.state ?? 'draft' };
     const prisma: any = {
+      refunds: { findMany: jest.fn(async () => []) },
       table_sessions: { findFirst: jest.fn(async () => (opts.table ? { id: 910 } : null)) },
       orders: {
         updateMany: jest.fn(async () => ({ count: 1 })),

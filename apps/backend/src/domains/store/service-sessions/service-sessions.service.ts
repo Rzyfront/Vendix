@@ -77,8 +77,11 @@ import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-coll
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
+import { readDeliveredCancelGate } from '../orders/order-flow/utils/delivered-cancel-gate.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { LINE_CHARGED_TEXT } from '../tables/utils/table-line-remove-block.util';
+import { ROUTE_WRITE_OFF_WHERE } from '../orders/order-flow/order-action-policy.util';
+import { LOCKING_INVOICE_WHERE } from '../orders/utils/invoice-lock.util';
+import { LINE_CHARGED_TEXT, LINE_INVOICED_TEXT, LINE_PARTLY_PAID_TEXT } from '../tables/utils/table-line-remove-block.util';
 import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
@@ -185,6 +188,8 @@ const ITEM_SESSION_STATUSES = ACTIVE_SERVICE_SESSION_STATUSES;
 const SESSION_ITEM_SERVICE_STATE_INCLUDE = {
   products: { select: { product_type: true } },
   delivered_by_user: { select: { id: true, first_name: true, last_name: true } },
+  // QUI-1440: a line with a per-line add-on is only cancelled whole.
+  order_item_options: { select: { scope: true } },
   kitchen_ticket_items: {
     orderBy: { id: 'desc' },
     select: {
@@ -1670,6 +1675,7 @@ export class ServiceSessionsService {
     const rentalOrderId = (existing as { rental_order_id?: number | null }).rental_order_id ?? null;
     let returnedBookingOrderId: number | null = null;
     let voidedOrderId: number | null = null;
+    let closesSale = false;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // D9 (reviews r7-r8): voiding re-checks «nothing served» under the order lock whatever the order state
@@ -1731,6 +1737,11 @@ export class ServiceSessionsService {
         await tx.service_session_tokens.updateMany({ where: { store_id: storeId, session_id: id, revoked_at: null }, data: { revoked_at: new Date() } });
         if (dto.action === 'close' && existing.order_id) {
           await this.ensureChargeBudget(tx, storeId, id, existing.order_id);
+          // QUI-1440: a product cancelled during the attention may have left the account fully paid without a charge
+          // closing it (the attention was still open to add more): the sale closes with the attention.
+          closesSale = await this.orderFlow.markSaleReadyToCloseInTx(
+            tx, { id: existing.order_id, store_id: storeId }, { from: 'account_close' },
+          );
         }
         // Cancelar o no-show: la cuenta no se cobrará, así que el stock reservado vuelve
         // a estar disponible y la orden en borrador se cancela (una ya cobrada no se toca).
@@ -1775,6 +1786,7 @@ export class ServiceSessionsService {
       await this.writeProgress(tx, storeId, id, eventType, userId ?? null, dto.public_text ?? null);
       return { id, status: nextStatus, closed_at: terminal ? new Date() : null };
     });
+    if (closesSale && existing.order_id) await this.orderFlow.closeMarkedSale(existing.order_id);
     // QUI-1192: production orders not started for the voided account are cancelled with it (same event as
     // `cancelOrder`); the guard above already refused an account whose production finished. Best-effort.
     if (voidedOrderId) {
@@ -2539,6 +2551,13 @@ export class ServiceSessionsService {
               },
               // QUI-1397: only for the charge summary (not projected).
               refunds: BOOKING_ORDER_MONEY.refunds,
+              // QUI-1440: only for `readDeliveredCancelGate` (not projected).
+              _count: {
+                select: {
+                  invoices: { where: LOCKING_INVOICE_WHERE },
+                  order_events: { where: ROUTE_WRITE_OFF_WHERE },
+                },
+              },
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
               },
@@ -2574,13 +2593,19 @@ export class ServiceSessionsService {
     const autoDelivery = order?.order_items.some((line) => line.kitchen_ticket_items?.some((row) => row.is_delivery_only === true))
       ? (await loadAutoDeliveryStore(this.prisma, storeId)) != null
       : false;
+    // QUI-1440: a delivered line is cancelled while the account still has a balance.
+    const deliveredCancel = order ? await readDeliveredCancelGate(this.prisma, order) : null;
+    const partlyPaid = accountCharged && deliveredCancel === 'available';
     const normalizedOrder = order
-      ? (({ users, payments, refunds: _refunds, ...orderData }) => ({
+      ? (({ users, payments, refunds: _refunds, _count: _counted, ...orderData }) => ({
           ...orderData,
+          delivered_cancel: deliveredCancel,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced, accountCharged, autoDelivery), is_main_service: line.id === mainServiceLineId };
+            const invoiced = deliveredCancel === 'invoiced' && !!line.delivered_at && !line.cancelled_at;
+            const blocked = invoiced ? LINE_INVOICED_TEXT : removeBlockedReason(line, produced, accountCharged, autoDelivery);
+            return { ...line, produced, remove_blocked_reason: partlyPaid && blocked === LINE_CHARGED_TEXT ? LINE_PARTLY_PAID_TEXT : blocked, is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({
             id: payment.id,

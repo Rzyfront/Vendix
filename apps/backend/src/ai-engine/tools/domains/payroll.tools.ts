@@ -378,6 +378,7 @@ function projectSettlement(settlement: SettlementRow) {
     id: settlement.id,
     settlement_number: row.settlement_number ?? null,
     status: row.status ?? null,
+    ...(row.accounting_warnings?.length && { nota: row.accounting_warnings.join(' ') as string }),
     employee_id: row.employee_id ?? null,
     employee_name: row.employee ? employeeDisplayName(row.employee) : null,
     termination_date: toDateOnly(row.termination_date),
@@ -951,6 +952,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
+            ...(updated.accounting_warnings?.length && { nota: updated.accounting_warnings.join(' ') }),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1051,6 +1053,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
+            ...(updated.accounting_warnings?.length && { nota: updated.accounting_warnings.join(' ') }),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {

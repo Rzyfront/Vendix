@@ -203,6 +203,14 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
             : [],
         ),
       },
+      // La sacó su propia entrega: la venta, sin cerrar, todavía no asentó su costo.
+      inventory_transactions: {
+        findMany: jest.fn(async () =>
+          o.reopenedCost != null
+            ? [{ id: 1, notes: 'Entrega de item de orden', quantity_change: -quantity, total_cost: o.reopenedCost }]
+            : [],
+        ),
+      },
     };
 
     // Consumo del ticket: 400 g de arroz ($4.000) y 4 presas ($20.000), neto de

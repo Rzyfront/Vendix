@@ -14,7 +14,7 @@ import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
-import { DELIVERED_STOCK_COST_KEY } from '../inventory/shared/services/order-stock-commit.service';
+import { DELIVERED_STOCK_COST_KEY } from '../inventory/shared/helpers/delivered-stock-cost.helper';
 import { loadScheduledLinesDeliveredOnSend } from '../kitchen-fire/auto-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
@@ -166,6 +166,7 @@ import {
   isPreDeliveryRefundState,
   isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
+  ordinaryCharge,
   canReactivateAsRole,
   canFastTrack,
   canCreditPayment,
@@ -184,7 +185,7 @@ import {
   canFinishZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-flow/order-action-policy.util';
-import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
+import { liveDepositAdvanceIds } from './order-flow/utils/deposit-advance-guard.util';
 import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
 import {
   computeOrderPendingBalance,
@@ -2675,7 +2676,7 @@ export class OrdersService {
       ratesByProductId,
       promotionLabels,
       invoiceFacts,
-      hasLiveAdvance,
+      liveAdvanceIds,
       emptiedReads,
       uncredited_invoices,
       sellerIsActive,
@@ -2694,9 +2695,10 @@ export class OrdersService {
       canSeePrices ? this.loadLineTaxRates(order.order_items) : null,
       canSeePrices ? this.loadOrderPromotionLabels(order) : null,
       this.loadOrderInvoiceFacts(order),
-      REFUNDABLE_ORDER_STATES.includes(order.state)
-        ? hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
-        : false,
+      // QUI-1440 — también en la cuenta abierta (`draft`): el anticipo sin consumir no la paga.
+      order.state === 'draft' || REFUNDABLE_ORDER_STATES.includes(order.state)
+        ? liveDepositAdvanceIds(this.prisma, id, order.payments ?? [])
+        : [],
       isEmptiedOrder(order) ? this.loadEmptiedOrderFacts(order) : null,
       // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
       isEmptiedOrder(order)
@@ -2849,6 +2851,9 @@ export class OrdersService {
     // include added above) — no extra queries.
     const refundInvoiceLocked =
       isPreDeliveryRefundState(order.state) && invoiceFacts.invoiceLocked;
+    // Las acciones de la orden solo lo miran en los estados que admiten reembolso.
+    const hasLiveAdvance =
+      REFUNDABLE_ORDER_STATES.includes(order.state) && liveAdvanceIds.length > 0;
     const links = readOrderLinks(order.order_events);
     // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
     // QUI-1341 — una venta reemplazada por otra no se reactiva.
@@ -2865,6 +2870,14 @@ export class OrdersService {
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
+    // La ventana de cobro no pide lo que la ruta condonó.
+    const written_off_amount = (order.order_events ?? [])
+      .filter((event) => event.event_type === 'balance_adjusted')
+      .reduce((sum, event) => sum + Number(event.amount ?? 0), 0);
+    // QUI-1440 — con saldo por pagar, lo entregado se cancela; si no, se reembolsa.
+    const orderChargedInFull =
+      orderHasSettledPayment &&
+      ordinaryCharge(order as any, liveAdvanceIds, written_off_amount > 0).charged_in_full;
     // Same statuses `assertOrderNotInvoiceLocked` rejects on.
     const invoiceLocked = ['validated', 'sent', 'accepted', 'rejected'].includes(
       activeTitularInvoice?.status ?? '',
@@ -2884,6 +2897,7 @@ export class OrdersService {
         cancelled_at: item.cancelled_at,
         latestKitchenStatus: item.kitchen_ticket_items?.[0]?.status,
         orderHasSettledPayment,
+        orderChargedInFull,
         // QUI-1210 S3.3 — with a partial payment the order detail still
         // cancels the line while what was paid fits in what remains.
         cancelLeavesOrderOverpaid:
@@ -2893,6 +2907,7 @@ export class OrdersService {
             Number(item.total_price ?? 0) + resolveOrderLineTaxTotal(item),
           ),
         creditSaleWithAbono: isCreditSaleWithAbono(order as any),
+        lodging_folio: order.lodging_folio,
         kitchen_mode: kitchenMode,
         invoiceLocked,
       }),
@@ -2922,10 +2937,7 @@ export class OrdersService {
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
-      // La ventana de cobro no pide lo que la ruta condonó.
-      written_off_amount: (order.order_events ?? [])
-        .filter((event) => event.event_type === 'balance_adjusted')
-        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
+      written_off_amount,
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.

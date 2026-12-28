@@ -53,7 +53,7 @@ export interface AutoDeliveryRequest {
   whole_order?: boolean;
   /** La venta pasó a una mesa: se miran todas sus líneas, que nadie anotó antes. */
   all_lines?: boolean;
-  /** Solo si la orden ya no debe nada: quien avisa no sabe si fue un abono. */
+  /** Solo si la orden ya no debe nada (`isOrderSettled`): quien avisa no sabe si fue un abono. */
   only_if_paid?: boolean;
   /** El comensal lo pidió por QR: espera a que el pedido se envíe. */
   awaits_confirmation?: boolean;

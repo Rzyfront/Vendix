@@ -28,6 +28,14 @@ import {
   partialCancelPromoNotice,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
+import {
+  DeliveredItemCancellationComponent,
+  type DeliveredCancellationTarget,
+} from '../../../../orders/components/delivered-item-cancellation/delivered-item-cancellation.component';
+import {
+  CANCEL_DELIVERED_BY_MANAGER,
+  canCancelDelivered,
+} from '../../../../orders/components/delivered-item-cancellation/delivered-cancel.util';
 import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
@@ -133,6 +141,7 @@ const HEADER_MENU_ACTIONS: readonly TableAccountActionId[] = [
     ModalComponent,
     PaymentReceiptControlComponent,
     ItemCancellationModalComponent,
+    DeliveredItemCancellationComponent,
     CurrencyPipe,
     TableItemGroupsComponent,
     TableItemLineComponent,
@@ -537,6 +546,8 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   readonly isAccountCharged = computed(() => this.session()?.order?.has_settled_payment ?? this.isPaid());
 
   readonly chargedLineText = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+  readonly partlyPaidLineText = 'La cuenta tiene un pago parcial: cancélalo desde el detalle de la orden';
+  readonly invoicedLineText = 'Esta orden ya tiene factura electrónica: se corrige con una nota crédito';
   readonly firedOrDeliveredLineText = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
   readonly splitLockedCancelReason = 'Cuenta dividida: quita la división para cancelar productos';
 
@@ -550,6 +561,55 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (this.isAccountCharged()) return false;
     if (this.isDelivered(item)) return false;
     return !this.isItemFired(item) || this.isRemovableKdsDelivery(item);
+  }
+
+  // ── QUI-1440: cancelar un producto ya entregado ─────────────────────────
+  readonly deliveredCancellation = signal<DeliveredCancellationTarget | null>(null);
+  readonly mayCancelDelivered = computed(() => canCancelDelivered(this.authFacade));
+
+  /** Queda saldo por pagar: lo entregado se cancela aunque haya un abono (lo decide el servidor). */
+  private deliveredCancellable(item: TableSessionOrderItem): boolean {
+    return (
+      !this.isClosed() &&
+      !this.hasFinancialSplit() &&
+      !item.cancelled_at &&
+      item.delivered_at != null &&
+      this.session()?.order?.delivered_cancel === 'available'
+    );
+  }
+
+  /** Hay un pago pero todavía se debe: ya no es «reembólsalo». */
+  readonly isPartlyPaid = computed(
+    () => this.isAccountCharged() && this.session()?.order?.delivered_cancel === 'available',
+  );
+
+  /** Con factura emitida, lo entregado se corrige con nota crédito. */
+  readonly isInvoiced = computed(() => this.session()?.order?.delivered_cancel === 'invoiced');
+
+  private openDeliveredCancellation(item: TableSessionOrderItem): void {
+    const order = this.session()?.order;
+    if (!order || this.deliveredCancellation() || !this.mayCancelDelivered()) return;
+    this.deliveredCancellation.set({
+      orderId: order.id,
+      itemId: item.id,
+      itemName: item.product_name,
+      quantity: Number(item.quantity) || 1,
+      maxUnits: partialCancelMaxUnits(item, order),
+      partialNotice: partialCancelPromoNotice(item, order),
+      currentTotal: Number(order.grand_total) || 0,
+      serverPreview: Number(order.discount_amount) > 0,
+    });
+  }
+
+  onDeliveredCancellationChanged(): void {
+    const sessionId = this.session()?.id;
+    if (sessionId) this.loadSession(sessionId, { silent: true });
+  }
+
+  onDeliveredRefundRequired(message: string): void {
+    this.deliveredCancellation.set(null);
+    this.toastService.warning(message);
+    this.onDeliveredCancellationChanged();
   }
 
   /**
@@ -576,6 +636,11 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (this.isClosed()) return null;
     if (item.cancelled_at) return null;
     if (this.hasFinancialSplit()) return this.splitLockedCancelReason;
+    if (this.deliveredCancellable(item)) {
+      return this.mayCancelDelivered() ? null : CANCEL_DELIVERED_BY_MANAGER;
+    }
+    if (this.isInvoiced() && this.isDelivered(item)) return this.invoicedLineText;
+    if (this.isPartlyPaid()) return this.partlyPaidLineText;
     if (this.isAccountCharged()) return null;
     if (this.isDelivered(item)) return this.firedOrDeliveredLineText;
     if (this.isItemFired(item) && !this.isRemovableKdsDelivery(item)) return this.firedOrDeliveredLineText;
@@ -791,6 +856,12 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   /** Eliminar: disponible, visible con su motivo, o ausente. */
   lineRemove(item: TableSessionOrderItem): TableItemLineRemove | null {
     if (this.isClosed() || item.cancelled_at) return null;
+    if (this.deliveredCancellable(item) && this.mayCancelDelivered()) {
+      return {
+        ariaLabel: `Cancelar ${item.product_name}, ya entregado`,
+        loading: this.deliveredCancellation()?.itemId === item.id,
+      };
+    }
     if (this.canRemoveItem(item)) {
       return {
         ariaLabel: `Eliminar ${item.product_name} de la cuenta`,
@@ -921,6 +992,10 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (!sessionId || this.isClosed()) return;
     // Un plato a la vez: con una cancelación en vuelo no se abre otro flujo.
     if (this.removingItemId() !== null) return;
+    if (this.deliveredCancellable(item)) {
+      this.openDeliveredCancellation(item);
+      return;
+    }
     if (!this.canRemoveItem(item)) return;
     // QUI-1333 — con más de una unidad, el modal deja elegir cuántas.
     const order = this.session()?.order;

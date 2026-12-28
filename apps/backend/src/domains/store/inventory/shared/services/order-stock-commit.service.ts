@@ -26,13 +26,14 @@ import {
   createBatchAwareExploders,
   expandProduction,
 } from '../../../kitchen-fire/addon-consumption';
-import { stockLineAddonConsumption } from '../../../kitchen-fire/addon-return';
+import { lineAddonsNote, stockLineAddonConsumption } from '../../../kitchen-fire/addon-return';
 import {
   PARTIAL_DISPOSITION_ACTION,
   disposedLeavesFromAudits,
   netConsumedOfPartialDispositions,
 } from '../../../kitchen-fire/partial-disposition.util';
 import { StockValidatorService } from './stock-validator.service';
+import { DELIVERED_STOCK_COST_EVENTS, deliveredStockCostOf } from '../helpers/delivered-stock-cost.helper';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
 import { claimDeliveryRows, retryWhileStockBusy } from '../helpers/stock-lock.helper';
 import { runStockBatch, stockBatchOf } from '../helpers/stock-batch.helper';
@@ -194,24 +195,6 @@ interface CommitLine {
    * movement still points at the combo's `order_item_id`.
    */
   skip_claim?: boolean;
-}
-
-/**
- * QUI-1458 — cost of the units a single-line delivery took out, kept in the
- * payload of its `item_delivered` event until the sale posts it. Internal: the
- * order timeline never returns it.
- */
-export const DELIVERED_STOCK_COST_KEY = 'stock_cost';
-/** La entrega lo guarda; cancelar parte de una línea reabierta lo resta (en negativo). */
-export const DELIVERED_STOCK_COST_EVENTS = ['item_delivered', 'item_cancelled'] as const;
-
-/** Costo que sigue siendo de la venta, según el historial de sus líneas. */
-export function deliveredStockCostOf(events: ReadonlyArray<{ payload: unknown }>): number {
-  return events.reduce(
-    (sum, event) =>
-      sum + Number((event.payload as Record<string, unknown> | null)?.[DELIVERED_STOCK_COST_KEY] ?? 0),
-    0,
-  );
 }
 
 /**
@@ -634,6 +617,8 @@ export class OrderStockCommitService {
    * again costs 0. The entry is keyed by order, so a second full commit never posts it twice.
    * A product without inventory control never commits, but its add-ons do leave the stock
    * (`addons_consumed_at`): the history then holds only the cost of the add-ons.
+   * QUI-1419 — what already came back with its cost was never posted (`saleExit`): it is
+   * taken out here, so the sale posts only what stayed with the customer.
    */
   private async costOfLinesDeliveredBefore(
     tx: Prisma.TransactionClient,
@@ -659,9 +644,56 @@ export class OrderStockCommitService {
     if (ids.length === 0) return 0;
     const events = await tx.order_events.findMany({
       where: { order_id: orderId, event_type: { in: [...DELIVERED_STOCK_COST_EVENTS] }, order_item_id: { in: ids } },
-      select: { payload: true },
+      select: { order_item_id: true, payload: true },
     });
-    return deliveredStockCostOf(events);
+    const pending = lines.filter(
+      (line) =>
+        ids.includes(line.id) &&
+        deliveredStockCostOf(events.filter((event) => event.order_item_id === line.id)) > 0,
+    );
+    if (pending.length === 0) return 0;
+    const pending_ids = pending.map((line) => line.id);
+    const cost = deliveredStockCostOf(
+      events.filter((event) => event.order_item_id != null && pending_ids.includes(event.order_item_id)),
+    );
+    return Math.max(0, cost - (await this.costReturnedBefore(tx, pending)));
+  }
+
+  /** Cost of what refunds and return decisions already put back in stock from these lines. */
+  private async costReturnedBefore(
+    tx: Prisma.TransactionClient,
+    lines: ReadonlyArray<{ id: number; addons_consumed_at?: Date | null }>,
+  ): Promise<number> {
+    const ids = lines.map((line) => line.id);
+    const [refunded, decided] = await Promise.all([
+      tx.inventory_transactions.findMany({
+        where: {
+          quantity_change: { gt: 0 },
+          OR: [
+            { order_item_id: { in: ids } },
+            // Their add-ons carry no line: the note names it.
+            ...lines.flatMap((line) =>
+              line.addons_consumed_at
+                ? [{
+                    organization_id: RequestContextService.getOrganizationId(),
+                    created_at: { gte: line.addons_consumed_at },
+                    notes: { startsWith: lineAddonsNote(line.id, 'reembolso #').slice(0, -1) },
+                  }]
+                : [],
+            ),
+          ],
+        },
+        select: { total_cost: true },
+      }),
+      tx.order_return_decisions.findMany({
+        where: { order_item_id: { in: ids }, inventory_action: 'restock' },
+        select: { returned_cost: true },
+      }),
+    ]);
+    return (
+      refunded.reduce((sum, row) => sum + Math.abs(Number(row.total_cost ?? 0)), 0) +
+      decided.reduce((sum, row) => sum + Number(row.returned_cost), 0)
+    );
   }
 
   /**
@@ -884,7 +916,7 @@ export class OrderStockCommitService {
           location_id,
           quantity_change: -line.quantity,
           movement_type: 'consumption',
-          reason: `Adiciones de la línea ${item.id} (${opts.reason})`,
+          reason: lineAddonsNote(item.id, opts.reason),
           source_module: 'order_stock_commit_addons',
           user_id: userId ?? undefined,
           create_movement: true,

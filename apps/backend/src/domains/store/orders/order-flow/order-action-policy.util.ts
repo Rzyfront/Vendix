@@ -1241,6 +1241,10 @@ export interface OrderItemActionSnapshot {
   /** Whether the order has ANY settled payment — mirrors
    * `cancelOrderItem`'s `TABLE_SESSION_ITEM_NOT_REMOVABLE` guard. */
   orderHasSettledPayment?: boolean;
+  /** QUI-1440 — resolved with `ordinaryCharge`: `false` = the account still has a
+   * balance, so a delivered line is cancelled despite deposits or partial
+   * payments. Unresolved means `true` (any payment blocks). */
+  orderChargedInFull?: boolean;
   /** QUI-1210 — resolved by the caller: cancelling this line would leave the
    * net paid amount above the order total that remains. Only an order-detail
    * cancel tolerates a partial payment, and only while this is `false`.
@@ -1250,6 +1254,9 @@ export interface OrderItemActionSnapshot {
    * sale with an abono is neither cancelled nor has its delivery reversed
    * (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
   creditSaleWithAbono?: boolean;
+  /** QUI-1440 — open account of a hotel guest: its delivered lines are managed
+   * from Hotelería (`assertNotLodgingFolioOrder`). */
+  lodging_folio?: { id: number } | null;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -1357,11 +1364,45 @@ export function orderOverpaidAfterRemoving(
   return netPaid.toNumber() > remaining + 0.01;
 }
 
+/**
+ * QUI-1440 — lo que ya se cobró de los productos. Un anticipo de reserva o de
+ * estación sin aplicar (`liveAdvanceIds`) sigue siendo del cliente: no los paga.
+ * `charged_in_full` = lo que sale se devuelve con Reembolso, no se cancela.
+ * `routeWriteOff`: una ruta quitó del saldo lo que no entregó (`ROUTE_WRITE_OFF_WHERE`).
+ * El total no bajó, así que ya no dice cuánto se debe y recalcular desde las líneas
+ * revive esa deuda: con dinero recibido, lo entregado se reembolsa.
+ */
+export function ordinaryCharge(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'payments' | 'refunds'>,
+  liveAdvanceIds: ReadonlyArray<number> = [],
+  routeWriteOff = false,
+): { paid: number; charged_in_full: boolean } {
+  const live = new Set(liveAdvanceIds);
+  const payments = (order.payments ?? []).filter((p) => p.id == null || !live.has(p.id));
+  const paid = getPaidTowardSale(toSettlementSnapshot({ ...order, payments })).toNumber();
+  return {
+    paid,
+    charged_in_full:
+      order.grand_total == null ||
+      (hasSettledPayment({ payments }) &&
+        (routeWriteOff || paid >= Number(order.grand_total) - 0.01)),
+  };
+}
+
+/** QUI-1440 — lo que una ruta condonó por no entregado, para contarlo dentro de la lectura de la orden. */
+export const ROUTE_WRITE_OFF_WHERE = {
+  event_type: 'balance_adjusted',
+  amount: { gt: 0 },
+} satisfies Prisma.order_eventsWhereInput;
+
 /** `reverse_delivered` (item) — mirrors
  * `OrderFlowService.cancelDeliveredOrderItem`. */
 export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (['cancelled', 'refunded', 'finished'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
+  }
+  if (item.lodging_folio && item.order_state === 'draft') {
+    return { enabled: false, reason: 'ORD_RESERVATION_LOCKED_001' };
   }
   if (item.cancelled_at) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
@@ -1369,7 +1410,7 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
   if (item.creditSaleWithAbono) {
     return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
-  if (item.orderHasSettledPayment) {
+  if (item.orderHasSettledPayment && item.orderChargedInFull !== false) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' };
   }
   if (item.invoiceLocked) {

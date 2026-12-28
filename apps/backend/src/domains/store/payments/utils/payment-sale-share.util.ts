@@ -231,6 +231,11 @@ function recognizedTaxCents(
 }
 
 const RECOGNIZED_SALE_KEY = 'recognized_sale';
+/**
+ * QUI-1440 — devoluciones (`refunds.id`) que la porción guardada ya tiene restadas. Solo la
+ * escribe `correctBookedSale`; sin ella la porción es la del cobro completo.
+ */
+export const RECOGNIZED_AFTER_REFUNDS_KEY = 'recognized_after_refunds';
 /** QUI-1343 — parte del pago que no cabía en la cuenta: no se asienta. */
 const OVERPAID_AMOUNT_KEY = 'overpaid_amount';
 
@@ -659,7 +664,14 @@ export async function resolvePaymentReceivedSaleFields(
   const returned_whole = (row: any) => returned.has(row.id) && kept_amount(row) <= 0;
   const read_prior = (row: any): PriorPayment => {
     const amount = kept_amount(row);
-    if (returned.has(row.id)) return { amount, recognized: recognizedAfterDiscounts(row, order.refunds) };
+    if (returned.has(row.id)) {
+      return {
+        amount,
+        recognized:
+          recognizedAfterReturns(row, order.refunds, amount) ??
+          recognizedAfterDiscounts(row, order.refunds),
+      };
+    }
     return {
       amount,
       recognized: readRecognizedSale(row.gateway_response, amount),
@@ -900,6 +912,38 @@ function recognizedAfterDiscounts(payment: any, refunds: any[]): PaymentSaleShar
   return {
     subtotal_amount: subtotal, discount_amount: 0, tax_amount, tax_breakdown,
     shipping_amount: shipping, tip_amount,
+  };
+}
+
+/**
+ * QUI-1440 — venta que sigue reconociendo un cobro al que se le devolvió dinero, cuando se
+ * guardó después de esas devoluciones; las posteriores se restan con su propio desglose.
+ * `null`: no se guardó así, o ya no suma `amount`.
+ */
+export function recognizedAfterReturns(
+  payment: { id: number; gateway_response?: unknown },
+  refunds: ReadonlyArray<{ id: number; gateway_response?: unknown }> | null | undefined,
+  amount: number,
+): PaymentSaleShare | null {
+  const response = payment.gateway_response as Record<string, unknown> | null | undefined;
+  const counted = response?.[RECOGNIZED_AFTER_REFUNDS_KEY];
+  const saved = response?.[RECOGNIZED_SALE_KEY] as PaymentSaleShare | undefined;
+  if (!Array.isArray(counted) || !saved) return null;
+  let sale = centsOf(saved);
+  for (const refund of refunds ?? []) {
+    const charge = readReturnedCharge(refund.gateway_response);
+    if (charge?.payment_id !== payment.id || counted.includes(refund.id)) continue;
+    sale = minus(sale, centsOfParts(charge));
+  }
+  if (total(sale) !== toCents(amount) || Object.values(sale).some((cents) => cents < 0)) return null;
+  const { subtotal, tax_amount, tax_breakdown, shipping, tip_amount } = partsOf(sale);
+  return {
+    subtotal_amount: fromCents(toCents(subtotal) + toCents(saved.discount_amount)),
+    discount_amount: saved.discount_amount,
+    tax_amount,
+    shipping_amount: shipping,
+    tip_amount,
+    ...(saved.tax_breakdown ? { tax_breakdown } : {}),
   };
 }
 

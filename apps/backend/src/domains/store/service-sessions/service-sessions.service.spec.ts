@@ -73,6 +73,7 @@ const template = {
 };
 
 describe('ServiceSessionsService — intake (Recolección de datos) y carga masiva', () => {
+  let saleClose: { markSaleReadyToCloseInTx: jest.Mock; closeMarkedSale: jest.Mock };
   let service: ServiceSessionsService;
   let templates: { getLinkedTemplateForProduct: jest.Mock; getActiveTemplateById: jest.Mock };
   let prisma: any;
@@ -111,6 +112,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       $transaction: jest.fn(),
     };
     orderHistory = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+    saleClose = { markSaleReadyToCloseInTx: jest.fn().mockResolvedValue(false), closeMarkedSale: jest.fn().mockResolvedValue(undefined) };
     service = new ServiceSessionsService(
       prisma,
       notifications as any,
@@ -125,7 +127,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       allocator as any,
       shippingTax as any,
       { announceReceived: jest.fn() } as any,
-      {} as any,
+      saleClose as any,
       { emit: jest.fn() } as any,
       {} as any,
       { send: jest.fn().mockResolvedValue(null) } as any,
@@ -1109,6 +1111,23 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       expect(emitOpenDeliveryTicketsOfOrder).toHaveBeenCalledWith(149);
     });
 
+    it('QUI-1440: la cuenta que quedó pagada al cancelar un producto se cierra con la atención; pausar no la toca', async () => {
+      tx.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(args?.select?.remaining_balance !== undefined ? { remaining_balance: 0 } : { grand_total: 100, tip_amount: 0, currency: 'COP' }),
+      );
+      saleClose.markSaleReadyToCloseInTx.mockResolvedValue(true);
+      await service.transition(21, { action: 'pause' } as any);
+      expect(saleClose.markSaleReadyToCloseInTx).not.toHaveBeenCalled();
+
+      await service.transition(21, { action: 'close' } as any);
+      expect(saleClose.markSaleReadyToCloseInTx).toHaveBeenCalledWith(tx, { id: 149, store_id: 1 }, { from: 'account_close' });
+      expect(saleClose.closeMarkedSale).toHaveBeenCalledWith(149);
+      // La atención ya quedó cerrada cuando se decide, en la misma transacción.
+      expect(tx.service_sessions.updateMany.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        saleClose.markSaleReadyToCloseInTx.mock.invocationCallOrder[0],
+      );
+    });
+
     it('cierra con cuenta en cero y libera la asignación', async () => {
       tx.orders.findFirst.mockImplementation((args: any) =>
         Promise.resolve(
@@ -1537,6 +1556,7 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       service_allocations: { findMany: jest.fn(), findFirst: jest.fn() },
       service_progress_events: { findMany: jest.fn().mockResolvedValue([]) },
       orders: { findFirst: jest.fn() },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
       // QUI-1192: findOne reads the store industries (kitchen flow gate).
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
@@ -1773,7 +1793,10 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
   let service: ServiceSessionsService;
   let prisma: any;
   let deposits: Record<string, jest.Mock>;
-  let orderFlow: { settlePaidServiceSessionOrder: jest.Mock; invoicePaidBookingRentalOrder: jest.Mock };
+  let orderFlow: {
+    settlePaidServiceSessionOrder: jest.Mock; invoicePaidBookingRentalOrder: jest.Mock;
+    markSaleReadyToCloseInTx: jest.Mock; closeMarkedSale: jest.Mock;
+  };
   let events: { emit: jest.Mock };
   let shippingTax: { taxRowsForCategory: jest.Mock };
   let cashGate: { assertSessionForSales: jest.Mock };
@@ -1800,6 +1823,8 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     orderFlow = {
       settlePaidServiceSessionOrder: jest.fn().mockResolvedValue(undefined),
       invoicePaidBookingRentalOrder: jest.fn().mockResolvedValue(undefined),
+      markSaleReadyToCloseInTx: jest.fn().mockResolvedValue(false),
+      closeMarkedSale: jest.fn().mockResolvedValue(undefined),
     };
     events = { emit: jest.fn() };
     shippingTax = { taxRowsForCategory: jest.fn().mockResolvedValue([]) };
@@ -1809,6 +1834,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       $transaction: jest.fn(),
       service_sessions: { findFirst: jest.fn() },
       orders: { findFirst: jest.fn() },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
       // D9: findOne reads `void_blocked_reason`; nothing served in these accounts.
       order_items: { findFirst: jest.fn().mockResolvedValue(null) },
