@@ -15,7 +15,8 @@ const PAYMENT_CONFIRM =
  * pagos de una orden no: suenan en su caja o en el equipo que anuncia todo.
  */
 const REQUEST_VALIDATE = /\/store\/payment-center\/payments\/payment_request(?::|%3A)(\d+)\/validate(?:\?|$)/i;
-const NOTICE_LINK = /\/store\/payment-center\/notices\/\d+\/link(?:\?|$)/;
+/** También lo que se aplica desde Vex: el pago va en el cuerpo. */
+const NOTICE_LINK = /\/store\/(?:payment-center\/notices\/\d+\/link|payment-checks\/\d+\/apply)(?:\?|$)/;
 const REQUEST_REF = /^payment_request:\d+$/;
 const CHARGES = [ORDER_CHARGE, SALE_CHARGE, PAYMENT_CONFIRM, REQUEST_VALIDATE, NOTICE_LINK];
 

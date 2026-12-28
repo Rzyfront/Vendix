@@ -67,6 +67,8 @@ export interface PaymentCheckAnswer {
   follow_up_until: string | null;
   /** Llegó algo, pero no se pudo comprobar. */
   untrusted_notice: boolean;
+  /** Llegó un aviso que puede ser este y espera que digan de qué tienda es. Sin sus datos: puede ser de otra. */
+  awaiting_store?: boolean;
   /** La foto dice que la transferencia no se ha hecho. */
   receipt_state: null | 'scheduled' | 'rejected';
   /** Venta a la que se aplicó desde esta consulta. */

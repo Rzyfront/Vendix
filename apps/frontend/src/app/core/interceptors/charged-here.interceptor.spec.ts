@@ -33,6 +33,8 @@ describe('chargedKey (QUI-1465)', () => {
     expect(chargedKey(post('/payment-center/notices/3/link', { payment_ref: 'payment_request:8' }), {})).toBe(
       'payment_request:8',
     );
+    // Aplicado desde la tarjeta de Vex.
+    expect(chargedKey(post('/payment-checks/4/apply', { payment_ref: 'payment_request:9' }), {})).toBe('payment_request:9');
   });
 
   it('an order payment validated in Pagos keeps sounding at its register, and a rejection never sounds', () => {

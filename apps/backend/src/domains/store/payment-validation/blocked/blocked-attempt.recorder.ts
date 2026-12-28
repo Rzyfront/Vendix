@@ -68,6 +68,7 @@ export class BlockedAttemptRecorder {
         payment_ref: input.payment_ref ?? null,
         reason: input.reason,
         occurred_at: occurred_at.toISOString(),
+        check_id: input.check_id ?? null,
       };
       this.events.emit(PAYMENT_ATTEMPT_BLOCKED_EVENT, event);
     } catch (e) {

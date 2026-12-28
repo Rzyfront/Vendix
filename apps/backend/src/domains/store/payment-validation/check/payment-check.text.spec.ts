@@ -38,6 +38,18 @@ describe('describeCheck', () => {
     expect(say(answer({ ...pending, untrusted_notice: true }))).toContain('no pude comprobar');
   });
 
+  it('llegó un aviso que espera tienda: nunca dice que no llegó', () => {
+    const held = { status: 'pending' as const, bank_notice: null, sale_options: [], can_apply: false, awaiting_store: true };
+    const waiting = say(answer({ ...held, follow_up_until: '2027-01-05T21:05:00Z' }));
+    expect(waiting).toContain('Llegó un aviso por $45.000, pero falta decir de qué tienda es.');
+    expect(waiting).toContain('Pagos › Bandeja de avisos');
+    expect(waiting).toContain('Sigo revisando');
+    const expired = say(answer(held));
+    expect(expired).toContain('falta decir de qué tienda es');
+    expect(expired).not.toMatch(/No llegó|Sigo revisando/);
+    expect(say(answer({ ...held, untrusted_notice: true }))).toContain('no pude comprobar que sea del banco');
+  });
+
   it('ya se usó: en cuál venta, a qué hora y quién', () => {
     const used_in = { payment_ref: 'order_payment:7', order_label: 'Mesa 3', used_at: '2027-01-04T20:42:00Z', used_by: 'Beto Prueba', same_payment: false };
     const text = say(answer({ status: 'already_used', used_in }));
@@ -52,6 +64,9 @@ describe('describeCheck', () => {
     expect(waiting).toContain('sigo revisando unos minutos');
     expect(waiting).not.toContain('Ese pago ya se usó');
     expect(say(answer(maybe))).toContain('No llegó otro pago igual. Mira tu banco antes de entregar.');
+    const held = say(answer({ ...maybe, awaiting_store: true }));
+    expect(held).toContain('Llegó otro aviso igual, pero falta decir de qué tienda es.');
+    expect(held).not.toContain('No llegó');
   });
 
   it('no coincide: dice qué cambia', () => {

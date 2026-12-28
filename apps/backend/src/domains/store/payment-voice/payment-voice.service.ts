@@ -186,6 +186,9 @@ export class PaymentVoiceService {
     const voice = await this.settings(event.store_id);
     const wanted = event.reason === 'already_used' ? voice.announce_repeated : voice.announce_review;
     if (!voice.enabled || !wanted) return;
+    // La misma foto puede frenarse por dos motivos: se dice una vez.
+    const key = `payvoice:blocked:${event.store_id}:${event.check_id}`;
+    if (event.check_id && (await this.redis.set(key, '1', 'EX', EVENT_TTL_SECONDS, 'NX')) !== 'OK') return;
     const place = event.payment_ref ? await this.place(event.store_id, event.payment_ref, null) : NO_PLACE;
     await this.publish(event, place, { tone: 'review', text: REVIEW_PHRASE });
   }

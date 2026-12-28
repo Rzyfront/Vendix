@@ -373,12 +373,13 @@ export class PaymentNoticeHoldsService {
   // ==================== A la espera ====================
 
   /** Los que tienen a esta tienda entre las posibles, los pueda responder esta persona o no. */
-  private async waitingHere() {
+  private async waitingHere(only: Prisma.payment_notice_holdsWhereInput = {}) {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return [];
     const active = await this.activeStoreIds();
     const rows = await this.prisma.withoutScope().payment_notice_holds.findMany({
       where: {
+        ...only,
         organization_id: RequestContextService.getOrganizationId(),
         status: 'pending',
         OR: [
@@ -400,6 +401,17 @@ export class PaymentNoticeHoldsService {
   async waitingForOwner(): Promise<{ count: number }> {
     const mine = new Set((await manageableStores(this.prisma)).map((store) => store.id));
     return { count: (await this.waitingHere()).filter((row) => !row.choices.every((id) => mine.has(id))).length };
+  }
+
+  /**
+   * Los de ese valor y esas horas que pueden ser de esta tienda. Quien consulta un
+   * pago no elige la tienda: solo sirve para no decirle que el banco no avisó.
+   */
+  async mayBeFromHere(amount: number, from: Date, to: Date): Promise<HeldNotice[]> {
+    const rows = await this.waitingHere({ occurred_at: { gte: from, lte: to } });
+    return rows
+      .map((row) => row.notice as unknown as HeldNotice)
+      .filter((notice) => notice.amount != null && Math.abs(Number(notice.amount) - amount) < 0.01);
   }
 
   /** Avisos que esperan tienda, para quien maneja todas las tiendas en duda. */

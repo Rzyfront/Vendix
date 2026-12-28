@@ -14,4 +14,6 @@ export interface PaymentAttemptBlockedEvent {
   event_id: string;     // blocked:<attempt_id>
   attempt_id: number; store_id: number; payment_ref: string | null;
   reason: BlockedAttemptReason; occurred_at: string;
+  /** Consulta que lo frenó: varios motivos de la misma suenan una sola vez. */
+  check_id?: number | null;
 }

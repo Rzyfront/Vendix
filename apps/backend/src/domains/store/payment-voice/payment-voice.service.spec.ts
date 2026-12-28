@@ -240,6 +240,16 @@ describe('PaymentVoiceService (QUI-1465)', () => {
       text: 'Revisa el último pago',
     });
   });
+
+  it('la misma consulta frenada por dos motivos suena una sola vez', async () => {
+    const blocked = { store_id: STORE, payment_ref: 'order_payment:10', occurred_at: event().occurred_at };
+    const t = build();
+    await t.service.publishBlocked({ ...blocked, event_id: 'blocked:1', attempt_id: 1, check_id: 4, reason: 'already_used' });
+    await t.service.publishBlocked({ ...blocked, event_id: 'blocked:2', attempt_id: 2, check_id: 4, reason: 'edit_signals' });
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+    await t.service.publishBlocked({ ...blocked, event_id: 'blocked:3', attempt_id: 3, check_id: 5, reason: 'edit_signals' });
+    expect(t.sse.push).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => {

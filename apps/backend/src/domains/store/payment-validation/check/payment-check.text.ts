@@ -18,6 +18,7 @@ export interface CheckTextOptions {
 const MAX_NAME = 60;
 export const APPLIED_WARNING = 'El cobro quedó hecho, pero un paso posterior no se completó. Revisa la mesa o la orden.';
 const ASSISTANT = 'Pagos › Asistente de validación';
+const CHOOSE_STORE = 'Quien administra las tiendas lo elige en Pagos › Bandeja de avisos. No entregues todavía.';
 const MISSING_LABEL = { amount: 'el valor', occurred_at: 'la hora', confidence: 'los datos con claridad' } as const;
 
 /** La misma respuesta corta en el chat de Vex y en WhatsApp. */
@@ -75,9 +76,11 @@ function answered(answer: PaymentCheckAnswer, options: CheckTextOptions): string
         return [
           `🔁 Hay un pago igual que ya se usó${where}.`,
           detail && `Entraron ${detail}`,
-          answer.follow_up_until
-            ? 'Si es ese, no lo uses para otra venta. Si es otro, todavía no se refleja: sigo revisando unos minutos y te digo si llega.'
-            : 'No llegó otro pago igual. Mira tu banco antes de entregar.',
+          answer.awaiting_store
+            ? `Llegó otro aviso igual, pero falta decir de qué tienda es. ${CHOOSE_STORE}`
+            : answer.follow_up_until
+              ? 'Si es ese, no lo uses para otra venta. Si es otro, todavía no se refleja: sigo revisando unos minutos y te digo si llega.'
+              : 'No llegó otro pago igual. Mira tu banco antes de entregar.',
         ];
       }
       return [`🔁 Ese pago ya se usó${where}.`, detail && `Entraron ${detail}`, 'No lo uses para otra venta.'];
@@ -106,6 +109,13 @@ function pending(answer: PaymentCheckAnswer): string[] {
   }
   if (answer.receipt_state === 'rejected') {
     return [`⚠️ La foto dice que la transferencia de ${asked} fue rechazada: la plata no salió.`, 'Pide que la repitan.'];
+  }
+  if (answer.awaiting_store) {
+    return [
+      `⏳ Llegó un aviso por ${asked}, pero falta decir de qué tienda es${answer.untrusted_notice ? ' y no pude comprobar que sea del banco' : ''}.`,
+      CHOOSE_STORE,
+      answer.follow_up_until ? 'Sigo revisando unos minutos y te digo si es de esta tienda.' : '',
+    ];
   }
   if (answer.untrusted_notice) {
     return [

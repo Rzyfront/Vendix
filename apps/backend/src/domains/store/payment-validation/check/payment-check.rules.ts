@@ -70,6 +70,12 @@ export function reachesStore(notice: Pick<CheckNotice, 'bank' | 'destination_acc
   return neverSendsAccount(notice.bank) && accounts.some((a) => noticeBankAgrees(notice.bank, a.bank_name, a.bank_code) === true);
 }
 
+/** Un aviso que espera tienda: si no dice la cuenta, basta con que no sea de un banco que la tienda no usa. */
+export function heldReachesStore(notice: Pick<CheckNotice, 'bank' | 'destination_account_last4'>, accounts: CheckAccount[]): boolean {
+  if (notice.destination_account_last4) return reachesStore(notice, accounts);
+  return accounts.some((a) => noticeBankAgrees(notice.bank, a.bank_name, a.bank_code) !== false);
+}
+
 /** Las cuentas a las que dice la foto que se envió, por su número o su llave Bre-B; todas si no lo dice o no es ninguna. */
 export function receiptAccounts(reading: ReceiptHandoffReading | null, accounts: CheckAccount[]): CheckAccount[] {
   const shown = reading?.destination_account_last4;

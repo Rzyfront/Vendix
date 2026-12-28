@@ -31,6 +31,7 @@ import { LoadedPayment, PaymentMatchingService } from '../services/payment-match
 import { normalizeReference } from '../services/payment-scoring';
 import { PaymentReceiptUploadService } from '../services/payment-receipt-upload.service';
 import { CLAIM_STALE_MS, PaymentValidationActionsService } from '../services/payment-validation-actions.service';
+import { PaymentNoticeHoldsService } from '../sources/payment-notice-holds.service';
 import { PaymentCheckFollowUpQueue } from './payment-check-follow-up.queue';
 import {
   CheckAccount,
@@ -38,6 +39,7 @@ import {
   CheckNotice,
   bankLabel,
   decideCheck,
+  heldReachesStore,
   isAuthentic,
   isFree,
   reachesStore,
@@ -73,6 +75,10 @@ interface Used {
   used_by_user_id: number | null;
   /** Lo validó el asistente, no una persona. */
   automatic: boolean;
+}
+/** Un aviso que puede ser el preguntado y espera tienda. `trusted`: auténtico. */
+interface Held {
+  trusted: boolean;
 }
 interface Subject {
   id: number;
@@ -117,6 +123,7 @@ export class PaymentCheckService {
     private readonly blocked: BlockedAttemptRecorder,
     private readonly followUps: PaymentCheckFollowUpQueue,
     private readonly audit: AuditService,
+    private readonly holds: PaymentNoticeHoldsService,
   ) {}
 
   async check(input: PaymentCheckInput): Promise<PaymentCheckResult> {
@@ -475,6 +482,7 @@ export class PaymentCheckService {
     let onlyRef = subject.payment_ref;
     let decision: CheckDecision;
     let used: Used | null = null;
+    let held: Held | null = null;
     if (receiptUse) {
       used = receiptUse;
       const [notice] = receiptUse.notice_id ? await this.loadNotices({ id: receiptUse.notice_id }, settings, accounts) : [];
@@ -491,6 +499,9 @@ export class PaymentCheckService {
           used = { payment_ref: ref, used_at, used_by_user_id, automatic: used_by_user_id == null };
         }
       }
+      held = await this.heldFor(subject, decision, accounts);
+      // El del valor exacto espera tienda: el de otro valor no es el que preguntan.
+      if (held && decision.status === 'mismatch') decision = { status: 'pending', untrusted: false };
     }
     if (decision.status === 'several_matches') {
       const several = noAnswer('several_matches', {
@@ -503,7 +514,7 @@ export class PaymentCheckService {
       return several;
     }
 
-    const answer = await this.toAnswer(subject, decision, used, sale, onlyRef);
+    const answer = await this.toAnswer(subject, decision, used, sale, onlyRef, held);
     await this.save(row, answer, {
       status: answer.status,
       notice_id: answer.bank_notice?.notice_id ?? null,
@@ -542,19 +553,41 @@ export class PaymentCheckService {
     return decideCheck(subject, [...same, ...others], accounts);
   }
 
+  /**
+   * ¿El pago que no aparece llegó por un correo de varias tiendas y espera que digan
+   * de cuál es (QUI-1467)? No confirma nada: solo evita decir que el banco no avisó.
+   */
+  private async heldFor(subject: Subject, decision: CheckDecision, accounts: CheckAccount[]): Promise<Held | null> {
+    const missing = decision.status === 'pending' && !decision.untrusted;
+    const doubtful =
+      (decision.status === 'already_used' && !!decision.maybe_other) || (decision.status === 'mismatch' && !!decision.notice);
+    if ((!missing && !doubtful) || subject.reading?.rejected || subject.reading?.scheduled) return null;
+    const destination = receiptAccounts(subject.reading, accounts);
+    const waiting = (await this.holds.mayBeFromHere(subject.amount, subject.from, subject.to)).filter((notice) =>
+      heldReachesStore(notice, destination),
+    );
+    const trusted = waiting.some(
+      (notice) =>
+        notice.status === 'unassigned' && notice.parse_status === 'template' && notice.signature_verified && notice.forwarder_authorized,
+    );
+    return trusted || (missing && waiting.length) ? { trusted } : null;
+  }
+
   private async toAnswer(
     subject: Subject,
     decision: Exclude<CheckDecision, { status: 'several_matches' }>,
     used: Used | null,
     sale: LoadedPayment | null,
     onlyRef: string | null,
+    held: Held | null,
   ): Promise<PaymentCheckAnswer> {
     const notice = 'notice' in decision ? decision.notice : null;
     const saleDiffers = !used && !!sale && Math.abs(sale.amount - subject.amount) >= 0.01;
     const status = used ? 'already_used' : saleDiffers ? 'mismatch' : decision.status;
     const receipt_state = subject.reading?.rejected ? 'rejected' : subject.reading?.scheduled ? 'scheduled' : null;
-    const untrusted = decision.status === 'pending' && decision.untrusted;
+    const untrusted = decision.status === 'pending' && (decision.untrusted || (!!held && !held.trusted));
     const maybeOther = status === 'already_used' && decision.status === 'already_used' && !!decision.maybe_other;
+    const awaitingStore = !!held && (status === 'pending' || maybeOther);
     const open = maybeOther || (status === 'pending' && !receipt_state && !untrusted);
     const waiting = open && !!subject.follow_up_until && subject.follow_up_until > new Date();
     const options = status === 'confirmed' && this.can(VALIDATE_PERMISSION) ? await this.saleOptions(subject.amount, onlyRef) : [];
@@ -586,6 +619,7 @@ export class PaymentCheckService {
       applied_to: null,
       ...(subject.picked ? { picked_notice_id: subject.picked } : {}),
       ...(maybeOther ? { maybe_other: true } : {}),
+      ...(awaitingStore ? { awaiting_store: true } : {}),
     };
   }
 
@@ -597,8 +631,9 @@ export class PaymentCheckService {
   ): Promise<void> {
     const settled = patch.follow_up_until ? null : (row.settled_at ?? new Date());
     const answered = !!Object.keys(row.answer as object).length;
+    const sameWait = awaitingStoreIn(row.answer) === awaitingStoreIn(answer);
     const same =
-      row.status === patch.status && row.notice_id === patch.notice_id && !!row.settled_at === !!settled && answered;
+      sameWait && row.status === patch.status && row.notice_id === patch.notice_id && !!row.settled_at === !!settled && answered;
     if (same) return;
     const { count } = await this.prisma.payment_checks.updateMany({
       // Si alguien la aplicó o la actualizó mientras tanto, su respuesta no se pisa.
@@ -622,7 +657,8 @@ export class PaymentCheckService {
       receipt_sha256: subject.sha256,
     };
     if (answer.status === 'confirmed') await this.blocked.resolveMissingNotice(base);
-    if (!firstSettle || answer.follow_up_until) return;
+    // Con un aviso que espera tienda no se sabe si falta: no es un intento frenado.
+    if (!firstSettle || answer.follow_up_until || answer.awaiting_store) return;
     // Preguntar dos veces por el mismo pago no es un intento: hace falta OTRA venta.
     if (answer.status === 'already_used' && subject.payment_ref && !answer.used_in?.same_payment) {
       await this.blocked.record({ ...base, reason: 'already_used', conflicting_payment_ref: answer.used_in?.payment_ref });
@@ -965,6 +1001,8 @@ const pickedIn = (row: Row): number | null => (row.answer as { picked_notice_id?
 
 /** Se dijo que hay un pago igual ya usado, sin asegurar que sea el preguntado. */
 const maybeOtherIn = (row: Row): boolean => !!(row.answer as { maybe_other?: boolean } | null)?.maybe_other;
+
+const awaitingStoreIn = (answer: unknown): boolean => !!(answer as { awaiting_store?: boolean } | null)?.awaiting_store;
 
 const answerCode = (result: PaymentCheckResult): string => (result.outcome === 'answered' ? result.status : result.reason);
 

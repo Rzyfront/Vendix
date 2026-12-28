@@ -11,6 +11,7 @@ import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
 import type { PaymentCheckAnswer, PaymentCheckResult } from '../contracts/payment-check.contract';
 import { PaymentMatchingService } from '../services/payment-matching.service';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
+import { PaymentNoticeHoldsService } from '../sources/payment-notice-holds.service';
 import { PaymentCheckService } from './payment-check.service';
 
 /**
@@ -61,7 +62,7 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
       new ReceiptReadService(prisma, matching, { check: async () => ({ allowed: hasBalance }) } as any, vision as any),
       source, new PaymentReceiptReuseService(prisma, source), uploads as any,
       new PaymentValidationActionsService(prisma, orderFlow, {} as any, matching, audit as any, blocked),
-      blocked, queue as any, audit as any,
+      blocked, queue as any, audit as any, new PaymentNoticeHoldsService(prisma, matching, audit as any),
     );
   };
   const as = <T>(user_id: number, fn: () => Promise<T>, permissions = BOTH, store_id = store): Promise<T> =>
@@ -726,5 +727,97 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
 
     await nequi(otherStore, '3000006666');
     expect(await byAmount(ana, amount)).toMatchObject({ status: 'pending', untrusted_notice: true, bank_notice: null, can_apply: false });
+  });
+
+  describe('un correo de varias tiendas y un aviso que espera que digan de cuál es (QUI-1467)', () => {
+    let sourceId: number;
+    beforeAll(async () => {
+      const nequi = await db.bank_accounts.create({
+        data: { organization_id: organizationId, store_id: store, name: 'Nequi dos', bank_name: 'Nequi', account_number: '3000007777' },
+      });
+      const settings = await db.payment_assistant_settings.findFirstOrThrow({ where: { store_id: store } });
+      await db.payment_assistant_destination_accounts.create({
+        data: { store_id: store, settings_id: settings.id, bank_account_id: nequi.id },
+      });
+      const mail = await db.payment_notice_sources.create({
+        data: {
+          organization_id: organizationId, scope: 'organization', name: 'Correo de las dos', email: `dos-${run}@example.com`,
+          status: 'active', mailbox_local_part: `pagos-dos-${run}`, mailbox_domain: 'example.com',
+          stores: { create: [{ store_id: store }, { store_id: otherStore }] },
+        },
+      });
+      sourceId = mail.id;
+    });
+
+    async function hold(amount: number, over: Record<string, unknown> = {}, candidate_store_ids = [store, otherStore]) {
+      sequence += 1;
+      const tag = `espera-${run}-${sequence}`;
+      const now = new Date();
+      return db.payment_notice_holds.create({
+        data: {
+          organization_id: organizationId, source_id: sourceId, status: 'pending', reason: 'several_accounts', candidate_store_ids,
+          occurred_at: now, received_at: now, ses_message_id: tag, content_hash: tag,
+          notice: {
+            status: 'unassigned', bank: 'nequi', amount, currency: 'COP', occurred_at: now.toISOString(), received_at: now.toISOString(),
+            raw_expires_at: null, destination_account_last4: null, payer_name: 'Cliente Reservado', reference: null,
+            parse_status: 'template', signature_method: 'dkim', signature_verified: true, signing_domain: null,
+            forwarder_authorized: true, status_reason: null, ses_message_id: tag, raw_bucket: null, raw_key: null,
+            base_hash: tag, recipient_proven: false, ...over,
+          },
+        },
+      });
+    }
+    /** Pregunta por la venta y deja vencer la espera. */
+    async function askAndExpire(amount: number) {
+      const { ref } = await sale(amount);
+      const first = answered(await as(ana, () => server().check({ channel: 'vex', amount, payment_ref: ref })));
+      await db.payment_checks.update({ where: { id: first.check_id }, data: { follow_up_until: new Date(Date.now() - 1000) } });
+      const { settled, answer } = await as(ana, () => server().followUp(first.check_id));
+      expect(settled).toBe(true);
+      return { first, last: answered(answer as PaymentCheckResult) };
+    }
+
+    it('dice que falta la tienda, sin datos del aviso, y no queda como «Nunca llegó al banco»', async () => {
+      const amount = nextAmount();
+      await hold(amount);
+      const { first, last } = await askAndExpire(amount);
+      expect(first).toMatchObject({
+        status: 'pending', awaiting_store: true, untrusted_notice: false, bank_notice: null, can_apply: false,
+        follow_up_until: expect.any(String),
+      });
+      expect(last).toMatchObject({ status: 'pending', awaiting_store: true, bank_notice: null, follow_up_until: null });
+      expect(JSON.stringify([first, last])).not.toContain('Cliente Reservado');
+      const text = await as(ana, () => server().describe(last));
+      expect(text).toContain('falta decir de qué tienda es');
+      expect(text).not.toContain('No llegó');
+      expect(await attempts({ check_id: first.check_id })).toEqual([]);
+
+      // Cuando dicen que es de esta tienda, la misma consulta queda confirmada.
+      await db.payment_notice_holds.updateMany({ where: { source_id: sourceId }, data: { status: 'assigned' } });
+      await notice(amount);
+      const later = answered(await as(ana, () => server().get(first.check_id)));
+      expect(later).toMatchObject({ status: 'confirmed' });
+      expect(later.awaiting_store).toBeUndefined();
+    });
+
+    it('si el que espera no se pudo comprobar, lo dice', async () => {
+      const amount = nextAmount();
+      await hold(amount, { status: 'untrusted', signature_verified: false });
+      const { ref } = await sale(amount);
+      const result = answered(await as(ana, () => server().check({ channel: 'vex', amount, payment_ref: ref })));
+      expect(result).toMatchObject({ status: 'pending', awaiting_store: true, untrusted_notice: true, follow_up_until: null });
+      expect(await attempts({ check_id: result.check_id })).toEqual([]);
+    });
+
+    it('el que espera no es este pago: sigue diciendo que no llegó', async () => {
+      const amount = nextAmount();
+      await hold(amount + 500);
+      await hold(amount, { bank: 'bancolombia', destination_account_last4: '9999' });
+      await hold(amount, {}, [otherStore]);
+      const { first, last } = await askAndExpire(amount);
+      for (const result of [first, last]) expect(result.awaiting_store).toBeUndefined();
+      expect(await as(ana, () => server().describe(last))).toContain('No llegó');
+      expect(await attempts({ check_id: first.check_id })).toEqual([expect.objectContaining({ reason: 'no_bank_notice' })]);
+    });
   });
 });
