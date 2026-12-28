@@ -1,8 +1,9 @@
 import { Prisma } from '@prisma/client';
 
-import { ledgerOfRows, dropReadRows } from '../archive/import-rows-archive';
-import { importDocumentRowRef, type ImportAiBatch } from '../contracts/imports-contract';
+import { dropReadRows } from '../archive/import-rows-archive';
+import { importDocumentRowRef, type ImportAiBatch, type ImportAiBatchReason } from '../contracts/imports-contract';
 import type { ImportRowLedger } from '../normalize/row-ledger';
+import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../staging/staging.types';
 
 /**
  * What stays in the staging of a page the AI did not finish (u4-04, u6-23).
@@ -73,42 +74,73 @@ export async function dropHalfBatch(db: Db, mine: Mine, source: Source, half: Im
 }
 
 /**
- * Pages answered without finishing them: what their saved parts read goes, and
- * those parts stop being saved, so the kept copy does not count them either.
- * What they spent stays. Returns the batches of the source as they are left.
- *
- * `split`: the page was written by hand. Its parts are replaced, not left out:
- * without that table the page can be read again (`isExcludedPage`).
+ * `decided_by` key of a table whose rows all left with their page. Internal:
+ * it only keeps the count of what was read, and nobody can load it again.
  */
-export async function dropUnfinishedPages(
-  db: Db,
-  mine: Mine,
-  source: Source,
-  pages: readonly number[],
-  opts: { split?: true } = {},
-): Promise<ImportAiBatch[]> {
-  const batches = batchesOf(source.ai_batches);
-  const gone = new Set(pages);
-  const isPart = (b: ImportAiBatch) => b.status === 'saved' && b.pages.some((p) => gone.has(p));
-  if (!batches.some(isPart)) return batches;
-  const key = new RegExp(`^ai-p(?:${[...gone].join('|')})(?:-t\\d+)?$`);
+const EMPTIED_KEY = 'page_emptied';
+
+export const isEmptiedTable = (table: { decided_by: unknown }): boolean =>
+  isRecord(table.decided_by) && table.decided_by[EMPTIED_KEY] === true;
+
+/** `decided_by` for a table that takes the place of an emptied one. */
+export const withoutEmptied = (decidedBy: unknown): unknown => {
+  if (!isRecord(decidedBy)) return decidedBy;
+  const { [EMPTIED_KEY]: _emptied, ...rest } = decidedBy;
+  return rest;
+};
+
+/** Of `pages`, the ones with a part already read and paid. */
+export function halfReadOf(source: Pick<Source, 'ai_batches'>, pages: readonly number[]): number[] {
+  const saved = batchesOf(source.ai_batches).filter((b) => b.status === 'saved');
+  return pages.filter((page) => saved.some((b) => b.pages.includes(page)));
+}
+
+/** `pages_failed_ai` with `pages` too: they have to be solved, whoever had them. */
+export function withUnsolvedPages(failed: unknown, pages: readonly number[]): { page: number; code: ImportAiBatchReason }[] {
+  const now = (Array.isArray(failed) ? failed : []) as { page: number; code: ImportAiBatchReason }[];
+  return [...now, ...pages.filter((page) => !now.some((p) => p?.page === page)).map((page) => ({ page, code: 'skipped' as const }))];
+}
+
+/**
+ * Pages answered without finishing them («Excluir página», «Seguir sin IA»,
+ * «Escribir a mano»): the rows their saved parts read leave the preview, and
+ * nothing the person wrote does. Those parts were read and paid, so they stay
+ * `saved` and their tables keep the count (`row_ledger`): the kept copy has
+ * their rows and the count says they were left out. A table with no row left
+ * is set aside, so nobody is asked about it.
+ *
+ * Whoever calls it takes the pages out of `pages_pending` and says how they
+ * end. Returns the ones of `pages` that were half read.
+ */
+export async function dropUnfinishedPages(db: Db, mine: Mine, source: Source, pages: readonly number[]): Promise<number[]> {
+  const half = halfReadOf(source, pages);
+  if (!half.length) return half;
+  const key = new RegExp(`^ai-p(?:${half.join('|')})(?:-t\\d+)?$`);
   const tables = (
     (await db.import_tables.findMany({
       where: { ...mine, source_id: source.id, is_manual: false },
-      select: { id: true, table_key: true },
-    })) as Pick<HalfTable, 'id' | 'table_key'>[]
-  ).filter((t) => key.test(t.table_key));
-  for (const { id } of tables) {
+      select: { id: true, table_key: true, status: true, decided_by: true },
+    })) as (Pick<HalfTable, 'id' | 'table_key'> & { status: string; decided_by: unknown })[]
+  ).filter((t) => key.test(t.table_key) && !isStagingTableReplaced(t));
+  for (const { id, status, decided_by } of tables) {
+    // `<source>:p<page>:…`: a row added in «Revisar» carries the key of its table instead.
     await db.import_staging_rows.deleteMany({
-      where: { ...mine, table_id: id, OR: [...gone].map((p) => ({ row_ref: { startsWith: `${source.id}:p${p}:` } })) },
+      where: { ...mine, table_id: id, OR: half.map((p) => ({ row_ref: { startsWith: `${source.id}:p${p}:` } })) },
     });
-    // The ones left were added by the person in «Revisar».
     const left = await db.import_staging_rows.count({ where: { ...mine, table_id: id } });
-    if (left === 0) await dropTable(db, mine, id);
-    else await db.import_tables.updateMany({ where: { ...mine, id }, data: { row_count: left, row_ledger: json(ledgerOfRows([])) } });
+    if (left === 0) await db.import_decisions.deleteMany({ where: { ...mine, table_id: id } });
+    await db.import_tables.updateMany({
+      where: { ...mine, id },
+      data: {
+        row_count: left,
+        ...(left === 0 && !STAGING_IGNORED_TABLE_STATUSES.includes(status)
+          ? { status: 'skipped', decided_by: json({ ...(isRecord(decided_by) ? decided_by : {}), [EMPTIED_KEY]: true }) }
+          : {}),
+      },
+    });
   }
-  await dropHeaderOf(db, mine, source.id, pages);
-  return batches.map((b) => (isPart(b) ? { ...b, ...opts, status: 'excluded' as const, reason: 'skipped' as const } : b));
+  await dropHeaderOf(db, mine, source.id, half);
+  return half;
 }
 
 async function dropTable(db: Db, mine: Mine, id: bigint): Promise<void> {

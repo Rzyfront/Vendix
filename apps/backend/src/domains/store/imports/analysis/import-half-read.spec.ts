@@ -1,8 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { ImportAiBatch } from '../contracts/imports-contract';
-import { isExcludedPage } from '../extract/document/reread-pages';
 import { MemoryDb, memoryPrisma } from '../staging/testing/staging-memory.double';
-import { dropHalfBatch, dropUnfinishedPages } from './import-half-read';
+import { dropHalfBatch, dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from './import-half-read';
 
 /**
  * u6-23 (de u5-29) · lo que queda de una página que la IA no terminó de leer.
@@ -131,31 +130,34 @@ describe('una página que se respondió sin terminar de leerla', () => {
     return { w, read, mixed, manual, another, source: { id: SOURCE, ai_batches } };
   };
 
-  it('se va lo que la IA leyó y queda lo que escribió la persona; su parte deja de contar como leída, no como pagada', async () => {
-    const { w, mixed, manual, another, source } = halfPhoto();
-    const left = await dropUnfinishedPages(w.prisma, mine, source, [1]);
+  it('se va de Revisar lo que la IA leyó y queda lo que escribió la persona; lo leído y pagado se sigue contando (u5-34)', async () => {
+    const { w, read, mixed, manual, another, source } = halfPhoto();
+    w.db.insert('import_decisions', { ...mine, table_id: read.id, kind: 'target' });
+    expect(await dropUnfinishedPages(w.prisma, mine, source, [1])).toEqual([1]);
 
-    expect(w.keys()).toEqual(['ai-p1-t2', 'm1', 'ai-p10']);
+    expect(w.numbers(read)).toEqual([]);
+    expect(read).toMatchObject({ status: 'skipped', row_count: 0, row_ledger: ledger(20) });
+    // Nobody is asked about a table without rows.
+    expect(w.db.rows('import_decisions')).toEqual([]);
+    expect(isEmptiedTable(read as any)).toBe(true);
     expect(w.numbers(mixed)).toEqual([3]);
-    expect(mixed).toMatchObject({ row_count: 1, row_ledger: { received: 0 } });
+    expect(mixed).toMatchObject({ row_count: 1, row_ledger: ledger(2) });
+    expect(isEmptiedTable(mixed as any)).toBe(false);
     expect(w.numbers(manual)).toEqual([1, 2, 3, 4]);
     expect(w.numbers(another)).toEqual([1]);
-    expect(left).toEqual([
-      expect.objectContaining({ dedup_id: 'one', status: 'excluded', reason: 'skipped', tokens_in: 60, calls: 1 }),
-      expect.objectContaining({ dedup_id: 'ten', status: 'saved' }),
-    ]);
-  });
-
-  it('escrita a mano no queda como página dejada por fuera: sin esa tabla se puede volver a leer', async () => {
-    const { w, source } = halfPhoto();
-    const ai_batches = await dropUnfinishedPages(w.prisma, mine, source, [1], { split: true });
-    expect(isExcludedPage({ format_class: 'image', ai_batches } as any, 1)).toBe(false);
+    // What was paid is still what was read: the kept copy takes it from here.
+    expect(source.ai_batches.map((b) => b.status)).toEqual(['saved', 'saved']);
   });
 
   it('una página de la que no se leyó nada no toca ninguna tabla', async () => {
     const { w, source } = halfPhoto();
-    const before = w.keys();
-    expect(await dropUnfinishedPages(w.prisma, mine, source, [2])).toEqual(source.ai_batches);
-    expect(w.keys()).toEqual(before);
+    const before = structuredClone(w.db.rows('import_tables'));
+    expect(await dropUnfinishedPages(w.prisma, mine, source, [2])).toEqual([]);
+    expect(w.db.rows('import_tables')).toEqual(before);
+  });
+
+  it('una página por resolver se agrega una sola vez y no cambia el motivo que ya tenía', () => {
+    expect(withUnsolvedPages([{ page: 3, code: 'timeout' }], [3, 4])).toEqual([{ page: 3, code: 'timeout' }, { page: 4, code: 'skipped' }]);
+    expect(withUnsolvedPages(null, [1])).toEqual([{ page: 1, code: 'skipped' }]);
   });
 });

@@ -57,7 +57,7 @@ import {
   usageWithAsked,
   type ImportRereadBatch,
 } from '../../analysis/import-reread-rescue.service';
-import { dropHalfBatch } from '../../analysis/import-half-read';
+import { dropHalfBatch, isEmptiedTable, withoutEmptied } from '../../analysis/import-half-read';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import {
@@ -678,8 +678,12 @@ export function alignHeaders(existing: string[], incoming: string[]): number[] |
   return order;
 }
 
+/** Writes of the rows of a batch to S3 before giving up, and the wait between them. */
+const KEEP_READ_ATTEMPTS = 3;
+const KEEP_READ_RETRY_MS = 500;
+
 /** A ZIP container (DOCX): never sent as text. */
-const isZip = (buffer: Buffer): boolean =>
+export const isZip = (buffer: Buffer): boolean =>
   buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
 
 /** Bytes that are not text (a NUL in the first 8 KB). */
@@ -1848,8 +1852,17 @@ class ReadJob {
   }
 
   /** The rows of a batch, apart from the staging (`archive/import-rows-archive.ts`). */
-  protected keepRead(entry: ImportAiBatch, rows: ImportReadRow[]): Promise<void> {
-    return writeReadBatch(this.d.s3, this.tenant, entry.dedup_id, rows);
+  protected async keepRead(entry: ImportAiBatch, rows: ImportReadRow[]): Promise<void> {
+    // The answer is already paid: a passing failure of S3 does not lose it.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await writeReadBatch(this.d.s3, this.tenant, entry.dedup_id, rows);
+      } catch (error) {
+        if (attempt >= KEEP_READ_ATTEMPTS) throw error;
+        this.d.logger.warn(`batch=${entry.dedup_id} rows not kept (attempt ${attempt}): ${(error as Error)?.message ?? error}`);
+        await this.d.sleep(KEEP_READ_RETRY_MS * attempt);
+      }
+    }
   }
 
   protected async ledgerOf(tableId: bigint, db: ImportDb = this.d.prisma): Promise<ImportRowLedger | null> {
@@ -3161,7 +3174,13 @@ class RereadJob extends ReadJob {
   ): Promise<PageSwap | 'truncated' | 'invalid_output'> {
     const mine = answers.filter((a) => a.item.pages.includes(page));
     const tables = this.tablesOf(page, mine);
-    const old = await stagedTablesOfPages(this.d.prisma, this.runRow.id, source.row.id, new Set([page]));
+    // One that lost its rows with its page was not left out for what it is: the
+    // page is read again to load it.
+    const old = (await stagedTablesOfPages(this.d.prisma, this.runRow.id, source.row.id, new Set([page]))).map((found) =>
+      isEmptiedTable(found.table)
+        ? { ...found, table: { ...found.table, status: 'ready', decided_by: withoutEmptied(found.table.decided_by) } }
+        : found,
+    );
     const hadRows = old.some((t) => t.rows.length > 0);
     const readRows = tables.reduce((sum, t) => sum + t.rows.length, 0);
     if (hadRows && mine.some((a) => a.truncated)) return 'truncated';

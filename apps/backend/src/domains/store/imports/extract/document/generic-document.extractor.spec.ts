@@ -1522,6 +1522,25 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.tables()[0].row_ledger).toMatchObject({ received: 3, last_row: 3 });
     });
 
+    it('S3 falla una vez al guardarlas: se reintenta y la lectura ya pagada no se pide ni se cobra otra vez (u5-34)', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
+      const put = h.s3.putObjectEncrypted.getMockImplementation()!;
+      let failed = false;
+      h.s3.putObjectEncrypted.mockImplementation(async (key: string, body: Buffer) => {
+        if (key.endsWith('.rows.ndjson') && !failed) {
+          failed = true;
+          throw new Error('S3 blinked');
+        }
+        return put(key, body);
+      });
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'read' });
+      expect(failed).toBe(true);
+      expect(h.calls).toHaveLength(1);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved']);
+      expect(h.rows(11)).toHaveLength(2);
+      expect(h.run().ai_usage.entries).toHaveLength(1);
+    });
+
     it('si no se pudieron guardar, el lote no se da por leído', async () => {
       const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
       const put = h.s3.putObjectEncrypted.getMockImplementation()!;
