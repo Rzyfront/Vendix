@@ -184,7 +184,7 @@ export class ImportArchiveWriterService {
     }
     const read = new Set<string>(copy.keys());
     const parts = source.archive_key
-      ? await this.reader.original(source.archive_key, source, run.store_id)
+      ? await this.reader.original(source.archive_key, source, run.store_id, undefined, run.id)
       : null;
     if (parts) {
       const inFile = (t: ArchiveTable) => !read.has(t.table_key);

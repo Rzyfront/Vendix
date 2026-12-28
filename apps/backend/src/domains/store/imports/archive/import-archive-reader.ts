@@ -89,11 +89,11 @@ export class ImportArchiveReader {
   }
 
   /** The original, chunk by chunk; `null` when it has no columns of its own (PDF, photo). */
-  async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal): Promise<ArchiveFileParts | null> {
-    return this.parts(await this.s3.downloadFile(key), file, storeId, signal);
+  async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal, runId?: number): Promise<ArchiveFileParts | null> {
+    return this.parts(await this.s3.downloadFile(key), file, storeId, signal, runId);
   }
 
-  parts(buffer: Buffer, file: ArchiveFile, storeId: number, signal?: AbortSignal): ArchiveFileParts | null {
+  parts(buffer: Buffer, file: ArchiveFile, storeId: number, signal?: AbortSignal, runId?: number): ArchiveFileParts | null {
     const detected = detectImportFile({ buffer, originalName: file.file_name, mimeType: file.mime ?? undefined });
     if (!detected) return null;
     const meta = { source_id: 0, file_name: file.file_name, mime: detected.mime, format: detected.format, size_bytes: buffer.length };
@@ -105,6 +105,7 @@ export class ImportArchiveReader {
       { ...meta, buffer },
       {
         store_id: storeId,
+        run_id: runId,
         locale: NORMALIZER_DEFAULT_LOCALE,
         signal,
         whole: true,

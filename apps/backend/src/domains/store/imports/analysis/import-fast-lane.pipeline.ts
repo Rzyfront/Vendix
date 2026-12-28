@@ -553,7 +553,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     }
     const verification = await verifyImportSource(
       { buffer, file_name: source.file_name, mime: source.mime },
-      { signal },
+      { signal, run_id: run.id },
     );
     const data: Prisma.import_sourcesUncheckedUpdateManyInput = {
       format_class: verification.format,

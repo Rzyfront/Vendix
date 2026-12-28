@@ -12,7 +12,9 @@ export interface TabularExtractWarning {
     | 'columns_truncated'
     | 'zip_entry_skipped'
     /** Only when the file is read `whole`: a Word with tables also has text outside them. */
-    | 'text_outside_tables';
+    | 'text_outside_tables'
+    /** Only when the file is read `whole`: a damaged sheet; otherwise the file is refused. */
+    | 'sheet_unreadable';
   message: string;
   /** Sheet or ZIP entry the warning is about. */
   locator?: string;
@@ -35,6 +37,8 @@ export interface TabularExtractorContext extends ExtractorContext {
    * not read. The checks against bombs stay.
    */
   whole?: boolean;
+  /** Import the file belongs to, only for the log of the platform. */
+  run_id?: number;
 }
 
 /**
