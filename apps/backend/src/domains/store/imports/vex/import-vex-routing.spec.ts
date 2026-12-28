@@ -44,16 +44,16 @@ function world() {
     { find: () => ({ requiredPermissions: [] }) } as any,
   );
   const inTurn = <T>(work: () => T): T => RequestContextService.runIsolated(context as any, work) as T;
-  const newSession = () =>
+  const newSession = (without?: string) =>
     service.createSession({
       scope: { organization_id: 3, store_id: 7, user_id: 11 },
-      authorizedDefinitions: registry.getAgentDefinitions(permissions, {}),
+      authorizedDefinitions: registry.getAgentDefinitions(permissions, {}).filter((d) => d.function.name !== without),
     });
-  /** One section in a turn of its own, as the model asks for it. */
-  const load = (id: string, section?: string) =>
+  /** One section in a turn of its own, as the model asks for it; `without` a tool this turn does not have. */
+  const load = (id: string, section?: string, without?: string) =>
     inTurn(() => {
       const version = documents.find((d) => d.id === id)!.metadata.version;
-      return service.load(newSession(), { id, version, section }) as LoadedPlaybook;
+      return service.load(newSession(without), { id, version, section }) as LoadedPlaybook;
     });
   /** Several sections in the SAME session, like the calls of one turn. */
   const loadInTurn = (id: string, ...sections: (string | undefined)[]) =>
@@ -128,8 +128,10 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
       expect(loaded.mode).toBe('executable');
       expect(loaded.section.steps.map((s) => s.tool)).toEqual(['import_start', 'import_status', 'import_resolve', 'import_confirm']);
       expect(loaded.section.body).toBe(bodyOf('importar-datos', 'steps'));
-      expect(loaded.section.body).toMatch(/requires_importer: muestra .*handoff\.url/);
-      expect(loaded.section.body).toMatch(/Cambió la revision: repite `read`/);
+      expect(loaded.section.body).toMatch(/requires_importer: da handoff\.url/);
+      expect(loaded.section.steps[1].instruction).toBe('Repite si analiza o cambió');
+      // The order is declared, not only implied by the references (u5-45).
+      expect(loaded.section.steps.map((s) => s.depends_on ?? [])).toEqual([[], ['run'], ['read'], ['read']]);
     }
     const recovery = load('importar-datos', 'recovery');
     expect(complete(recovery)).toEqual({ steps: 0, lines: 0 });
@@ -145,11 +147,28 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     const [steps, recovery] = world().loadInTurn('importar-datos', 'steps', 'recovery');
     expect(recovery).toMatchObject({ error_code: 'PLAYBOOK_BUDGET_EXHAUSTED' });
     expect(complete(steps as LoadedPlaybook)).toEqual({ steps: 0, lines: 0 });
-    const body = (steps as LoadedPlaybook).section.body;
-    for (const said of [/requires_importer: .*handoff\.url/, /Cambió la revision/, /Sin permiso, módulo o adjunto: omítelo y dilo/]) {
-      expect(body).toMatch(said);
-    }
+    const { body, steps: listed } = (steps as LoadedPlaybook).section;
+    for (const said of [/requires_importer: .*handoff\.url/, /^Sin permiso o módulo: omite y dilo$/m]) expect(body).toMatch(said);
+    expect(listed.find((s) => s.id === 'read')!.instruction).toMatch(/Repite si .*cambió/);
     expect(bodyOf('importar-datos', 'recovery').split('\n').filter((line) => line.startsWith('- '))).toHaveLength(5);
+  });
+
+  it('importar-datos: un adjunto perdido se pide otra vez, no se omite (u5-45)', () => {
+    const lines = world().load('importar-datos').section.body.split('\n');
+    const about = lines.filter((line) => /adjunto/i.test(line));
+    expect(about).toEqual(['Adjunto perdido: pídelo']);
+    expect(lines.filter((line) => /omite|omítelo/.test(line))).toEqual(['Sin permiso o módulo: omite y dilo']);
+    expect(bodyOf('importar-datos', 'recovery')).toContain('Archivo no disponible: pide adjuntarlo otra vez.');
+  });
+
+  it('importar-datos: sin import_start no quedan pasos sobre una importación que no existe (u5-45)', () => {
+    const loaded = world().load('importar-datos', 'steps', 'import_start');
+    expect(loaded.section.steps).toEqual([]);
+    expect(loaded.mode).toBe('preparation_only');
+    expect(loaded.gaps).toEqual(
+      expect.arrayContaining(['tool_unavailable:run:import_start', ...['read:run', 'resolve:read', 'confirm:read'].map((gap) => `dependency_unavailable:${gap}`)]),
+    );
+    expect(loaded.section.body).toMatch(/Sin pasos \(cerrado o sin permiso\): carga-masiva-\*/);
   });
 
   it('importar-datos: activación y luego pasos en el mismo turno llegan completos', () => {
@@ -158,7 +177,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     expect(steps.section.steps.map((s) => s.tool)).toEqual(['import_start', 'import_status', 'import_resolve', 'import_confirm']);
     expect(steps.section.body).toBe(bodyOf('importar-datos', 'steps'));
     // When to use it, and when not.
-    expect(activation.section.body).toMatch(/^Archivo o lista; no un solo registro$/);
+    expect(activation.section.body).toMatch(/^Archivo o lista, no un dato$/);
   });
 
   it('importar-datos: cada dato sale del campo exacto y nada se puede copiar como respuesta (u5-42)', () => {
@@ -166,13 +185,16 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     const args = Object.fromEntries(steps.map((s) => [s.id, s.arguments ?? {}]));
     for (const id of ['read', 'resolve', 'confirm', 'verify']) expect(args[id].public_id).toBe('${steps.run.public_id}');
     expect(args.confirm.revision).toBe('${steps.read.revision}');
-    // Neither `[]` (a review without answers) nor the whole result of `import_status`: the answers to it.
-    expect(args.resolve.decisions).toBe('respuestas a ${steps.read}');
+    // A list, as the tool takes it, with a gap to fill: neither `[]` (a review without
+    // answers) nor the whole result of `import_status`. Copied as is, the schema refuses it.
+    expect(args.resolve.decisions).toEqual(['<respuesta a ${steps.read}>']);
+    const { decisions } = world().registry.get('import_resolve')!.parameters.properties as Record<string, any>;
+    expect([decisions.type, decisions.items.type]).toEqual(['array', 'object']);
   });
 
   it('importar-datos: lo que se responde lo dice la persona, no se reenvían las preguntas', () => {
     const resolve = documents.find((d) => d.id === 'importar-datos')!.contract.steps.find((s) => s.id === 'resolve')!;
-    expect(resolve.instruction).toMatch(/responda? la persona|respuestas de la persona/);
+    expect(resolve.instruction).toBe('Pregunta');
     expect(JSON.stringify(resolve.arguments ?? {})).not.toContain('steps.read.decisions');
   });
 
@@ -210,7 +232,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
       expect(importer.section.steps[0].tool).toBe('import_start');
       expect(importer.section.steps[0].instruction).toMatch(/pegado tal cual en text/);
       expect(importer.section.steps.map((s) => s.tool)).not.toContain('propose_write_batch');
-      expect(importer.section.body).toMatch(/Existencias: aquí, nunca en lote/);
+      expect(importer.section.body).toMatch(/Existencias: no en lote/);
 
       const count = load('ajustar-inventario-conteo');
       expect(count.section.id).toBe('activation');
@@ -243,7 +265,7 @@ describe('u5-14 · mientras Vex no importe (antes de O5)', () => {
     const loaded = load('importar-datos');
     expect(loaded.mode).toBe('preparation_only');
     expect(loaded.section.steps).toEqual([]);
-    expect(loaded.section.body).toMatch(/Sin pasos: cerrado o sin permiso; usa `carga-masiva-\*`/);
+    expect(loaded.section.body).toMatch(/Sin pasos \(cerrado o sin permiso\): carga-masiva-\*/);
 
     const alternative = load('importar-datos', 'alternative');
     expect(alternative.section.body).toBe(bodyOf('importar-datos', 'alternative'));
