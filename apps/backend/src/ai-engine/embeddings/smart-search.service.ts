@@ -8,6 +8,9 @@ import {
 import { EmbeddingService, type SimilarityResult } from './embedding.service';
 import { SearchIndexEligibilityService } from './search-index-eligibility.service';
 
+/** A person is waiting: after this, the normal search answers. */
+export const SMART_SEARCH_WAIT_MS = 5_000;
+
 export interface SmartSearchAnswer {
   /** `smart`: by meaning. `normal`: by words, over the records themselves. */
   mode: 'smart' | 'normal';
@@ -44,11 +47,8 @@ export class SmartSearchService {
 
     if (!(await this.eligibility.refusalOf(storeId))) {
       try {
-        const results = await this.embeddings.searchByText(
-          storeId,
-          query,
-          entityTypes,
-          limit,
+        const results = await answerInTime(
+          this.embeddings.searchByText(storeId, query, entityTypes, limit),
         );
         if (results.length > 0) return { mode: 'smart', results };
       } catch (error) {
@@ -67,5 +67,20 @@ export class SmartSearchService {
         Math.max(1, Math.min(50, Math.floor(limit))),
       ),
     };
+  }
+}
+
+async function answerInTime<T>(answer: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('SMART_SEARCH_TIMEOUT')),
+      SMART_SEARCH_WAIT_MS,
+    );
+  });
+  try {
+    return await Promise.race([answer, limit]);
+  } finally {
+    clearTimeout(timer);
   }
 }

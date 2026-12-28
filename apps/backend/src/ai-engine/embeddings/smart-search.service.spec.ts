@@ -1,5 +1,8 @@
 import { RequestContextService } from '../../common/context/request-context.service';
-import { SmartSearchService } from './smart-search.service';
+import {
+  SMART_SEARCH_WAIT_MS,
+  SmartSearchService,
+} from './smart-search.service';
 
 /** QUI-1478: when the smart search is not available, the normal one answers. */
 describe('SmartSearchService', () => {
@@ -62,6 +65,21 @@ describe('SmartSearchService', () => {
       ['product'],
       5,
     );
+  });
+
+  it('uses the normal one when the provider hangs', async () => {
+    jest.useFakeTimers();
+    try {
+      searchByText.mockReturnValue(new Promise(() => undefined));
+      const answer = search();
+      await jest.advanceTimersByTimeAsync(SMART_SEARCH_WAIT_MS);
+      await expect(answer).resolves.toEqual({
+        mode: 'normal',
+        results: normal,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('a plan without it goes straight to the normal one', async () => {

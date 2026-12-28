@@ -10,7 +10,9 @@ describe('SearchIndexReconcilerService', () => {
   let redis: Map<string, string>;
   let records: Record<number, Array<{ id: number; content: string }>>;
   let stored: Record<number, Record<number, string>>;
-  let queue: { add: jest.Mock; addBulk: jest.Mock };
+  let queue: { add: jest.Mock; addBulk: jest.Mock; getJob: jest.Mock };
+  /** Orders and expenses of the store, besides its products. */
+  let others: Record<string, Array<{ id: number; content: string }>>;
   let refusalOf: jest.Mock;
   let service: SearchIndexReconcilerService;
 
@@ -25,7 +27,8 @@ describe('SearchIndexReconcilerService', () => {
     redis = new Map();
     records = {};
     stored = {};
-    queue = { add: jest.fn(), addBulk: jest.fn() };
+    others = {};
+    queue = { add: jest.fn(), addBulk: jest.fn(), getJob: jest.fn() };
     refusalOf = jest.fn(async () => null);
     const client = {
       get: async (k: string) => redis.get(k) ?? null,
@@ -75,11 +78,9 @@ describe('SearchIndexReconcilerService', () => {
           type: string,
           page: { before_id?: number; take: number },
         ) =>
-          type === 'product'
-            ? records[store.store_id]
-                .filter((r) => r.id < (page.before_id ?? Infinity))
-                .slice(0, page.take)
-            : [],
+          (type === 'product' ? records[store.store_id] : (others[type] ?? []))
+            .filter((r) => r.id < (page.before_id ?? Infinity))
+            .slice(0, page.take),
       } as any,
       { refusalOf } as any,
     );
@@ -167,6 +168,41 @@ describe('SearchIndexReconcilerService', () => {
       .forEach((k) => redis.delete(k));
     await service.run({ check_only: false });
     expect(queued()[0][0]).toBe(6);
+  });
+
+  it('thousands of orders do not leave suppliers and expenses out', async () => {
+    records[1] = [];
+    others = { order: many(3_000), supplier: many(2), expense: many(3) };
+    const report = await service.run({ check_only: false });
+    const types = queue.addBulk.mock.calls.flatMap(([jobs]) =>
+      jobs.map((job: any) => job.data.entity_type),
+    );
+    const count = (type: string) => types.filter((t) => t === type).length;
+    expect([count('supplier'), count('expense'), count('order')]).toEqual([
+      2,
+      3,
+      RECONCILE_STORE_MAX - 5,
+    ]);
+    expect(report).toMatchObject({ queued: RECONCILE_STORE_MAX, capped: true });
+  });
+
+  it('what failed goes again the same day; what still waits is neither repeated nor counted', async () => {
+    records[1] = many(3);
+    const remove = jest.fn();
+    const known: Record<string, unknown> = {
+      'reindex-1-product-3': { finishedOn: 1, remove },
+      'reindex-1-product-2': { remove },
+    };
+    queue.getJob.mockImplementation(async (id: string) => known[id]);
+    const report = await service.run({ check_only: false });
+    expect(queued()).toEqual([
+      [1, 3],
+      [1, 1],
+    ]);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(report).toMatchObject({ pending: 3, queued: 2 });
+    const spent = [...redis].find(([k]) => k.includes(':queued:'));
+    expect(spent?.[1]).toBe('2');
   });
 
   it('one automatic run per day, even with two processes', async () => {

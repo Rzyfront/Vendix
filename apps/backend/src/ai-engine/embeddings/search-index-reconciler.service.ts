@@ -7,7 +7,6 @@ import { REDIS_CLIENT } from '../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { embedJob } from './embed-job';
 import {
-  EMBEDDABLE_ENTITY_TYPES,
   EmbeddingSourceService,
   contentFingerprint,
   type EmbeddableEntityType,
@@ -20,6 +19,17 @@ const PAGE = 500;
 /** Paid texts queued per UTC day, all stores together, and per store. */
 export const RECONCILE_DAILY_MAX = 5_000;
 export const RECONCILE_STORE_MAX = 1_000;
+/**
+ * The store cap is spent in this order: what grows without limit goes last, so
+ * thousands of orders do not leave suppliers and expenses waiting for weeks.
+ */
+export const RECONCILE_ORDER: readonly EmbeddableEntityType[] = [
+  'product',
+  'supplier',
+  'expense',
+  'customer',
+  'order',
+];
 const SPENT_KEY = 'ai:search-index:queued:';
 const CURSOR_KEY = 'ai:search-index:next-store';
 const REPORT_KEY = 'ai:search-index:last-run';
@@ -154,7 +164,7 @@ export class SearchIndexReconcilerService {
   ): Promise<number> {
     let left = Math.min(budget, RECONCILE_STORE_MAX);
     let queued = 0;
-    for (const type of EMBEDDABLE_ENTITY_TYPES) {
+    for (const type of RECONCILE_ORDER) {
       let beforeId: number | undefined;
       for (;;) {
         if (!checkOnly && left === 0) {
@@ -189,23 +199,27 @@ export class SearchIndexReconcilerService {
         if (!checkOnly && leftover.length > 0) {
           // The job reads the record again and is the one that removes it. It
           // does not call the provider, so it does not count for the caps.
-          await this.queueRecords(store.store_id, type, leftover, day);
-          report.queued += leftover.length;
-        }
-        const batch = checkOnly ? [] : pending.slice(0, left);
-        if (batch.length > 0) {
-          await this.queueRecords(
+          report.queued += await this.queueRecords(
             store.store_id,
             type,
-            batch.map((record) => record.id),
-            day,
+            leftover,
           );
-          left -= batch.length;
-          queued += batch.length;
-          report.queued += batch.length;
+        }
+        const sent = checkOnly
+          ? 0
+          : await this.queueRecords(
+              store.store_id,
+              type,
+              pending.map((record) => record.id),
+              left,
+            );
+        if (sent > 0) {
+          left -= sent;
+          queued += sent;
+          report.queued += sent;
           await this.redis
             .pipeline()
-            .incrby(`${SPENT_KEY}${day}`, batch.length)
+            .incrby(`${SPENT_KEY}${day}`, sent)
             .expire(`${SPENT_KEY}${day}`, 172_800)
             .exec();
         }
@@ -215,23 +229,32 @@ export class SearchIndexReconcilerService {
     return queued;
   }
 
+  /** Queues up to `max` of the records and says how many really went in. */
   private async queueRecords(
     storeId: number,
     type: EmbeddableEntityType,
     ids: number[],
-    day: string,
-  ): Promise<void> {
-    // The day in the id: a record still waiting is not queued twice.
-    const stamp = day.replace(/-/g, '');
-    await this.queue.addBulk(
-      ids.map((id) =>
+    max = ids.length,
+  ): Promise<number> {
+    const jobs: ReturnType<typeof embedJob>[] = [];
+    for (const id of ids) {
+      if (jobs.length === max) break;
+      const jobId = `reindex-${storeId}-${type}-${id}`;
+      const known = await this.queue.getJob(jobId);
+      // Still waiting from an earlier comparison: not queued twice.
+      if (known && !known.finishedOn) continue;
+      // BullMQ ignores an id it remembers, also of a job that ended or failed.
+      if (known) await known.remove();
+      jobs.push(
         embedJob(
           { store_id: storeId, entity_type: type, entity_id: id },
           'cron:embedding-sync',
-          `reindex-${stamp}-${storeId}-${type}-${id}`,
+          jobId,
         ),
-      ),
-    );
+      );
+    }
+    if (jobs.length > 0) await this.queue.addBulk(jobs);
+    return jobs.length;
   }
 
   /** Active stores, starting where the last capped run stopped. */
