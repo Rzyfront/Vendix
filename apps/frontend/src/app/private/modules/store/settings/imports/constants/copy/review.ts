@@ -730,6 +730,15 @@ const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportD
     title: 'Vendix ya contabilizó asientos automáticos en esos periodos',
     name: 'Asientos automáticos',
   },
+  journal_repeated: { title: 'Hay asientos que ya cargaste con otra importación', name: 'Asientos repetidos' },
+  stock_difference: {
+    title: 'Tus asientos no traen completo el inventario inicial que reemplazaron',
+    name: 'Diferencia de inventario',
+  },
+  portfolio_overlap: {
+    title: 'Tu cartera de apertura y tus asientos históricos mueven la misma cuenta: contaría dos veces',
+    name: 'Cartera y asientos históricos',
+  },
   puc_seed: {
     title: 'Tu tienda no tiene plan de cuentas: sembraremos el PUC colombiano y lo completaremos con tu archivo. La siembra no se deshace',
     name: 'Plan de cuentas',
@@ -852,12 +861,28 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
   opening_exists: 'Los saldos iniciales quedarán dos veces',
   opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
+  journal_repeated: 'Esos asientos quedarán contados dos veces',
+  stock_difference: 'El inventario quedará con esa diferencia, que ajusta tu contador, y podrás cerrar el mes',
+  portfolio_overlap: 'Esa cuenta de cartera quedará con los dos valores sumados',
   puc_leaf_with_entries: 'La cuenta tiene movimientos y pasará a agrupar subcuentas',
   puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
 };
 
+/** Answers of `portfolio_overlap` that carry amounts, read like the server does (`accounting/portfolio-overlap.ts`). */
+const PORTFOLIO_INCLUDED = /^included:(-?\d+\.\d{2}):(\d+\.\d{2})$/;
+const PORTFOLIO_POST = /^post:(-?\d+\.\d{2})$/;
+function needsTypedPortfolio(value: string): boolean {
+  if (value.startsWith('load:')) return true;
+  const [, entries, documents] = PORTFOLIO_INCLUDED.exec(value) ?? [];
+  if (entries !== undefined) return entries !== documents;
+  return Number(PORTFOLIO_POST.exec(value)?.[1] ?? 0) > 0;
+}
+
 export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind' | 'details'>, value: string | null = null): string {
   if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
+  if (decision.kind === 'portfolio_overlap' && PORTFOLIO_INCLUDED.test(value ?? '')) {
+    return 'La cartera se carga sin asiento y la cuenta quedará con esa diferencia, que ajusta tu contador';
+  }
   if (decision.kind !== 'auto_entries_overlap') return TYPED_CONSEQUENCE[decision.kind] ?? '';
   const answer = importAutoEntriesAnswer(value);
   return [
@@ -917,7 +942,12 @@ export function importNeedsTyped(
       return value === 'load_anyway' || /^replace:\d+\+/.test(value);
     case 'opening_double_count':
     case 'opening_overlap':
+    case 'journal_repeated':
       return value === 'load_anyway';
+    case 'stock_difference':
+      return true;
+    case 'portfolio_overlap':
+      return needsTypedPortfolio(value);
     case 'result_accounts':
       return value === 'load_december';
     case 'auto_entries_overlap': {
