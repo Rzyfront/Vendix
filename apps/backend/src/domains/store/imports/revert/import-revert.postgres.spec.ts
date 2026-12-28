@@ -494,36 +494,36 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect((await preview(who, job)).preview.so_far).toEqual(records);
   });
 
-  it('products loaded with their quantity and its entries: the preview counts them, and says when a month is closed (u5-06)', async () => {
+  it('products loaded with their quantity and its entries: the preview says the ones the undo then reverses, and when a month is closed (u5-06)', async () => {
     const who = await createStore('ENT');
     const job = await createRun(who, 'products', products(uid()));
     realCosting();
     expect(await load(who, job)).toBe('completed');
-    expect((await preview(who, job)).preview).not.toHaveProperty('entries');
-    // What the engine books after the load: one entry for each adjustment, that the effects of the load do not name.
-    const { organization_id, store_id } = who;
+    const { organization_id } = who;
+    // Booked by the engine after the load: the effects only know the adjustment.
+    const booked = await db().accounting_entries.findMany({
+      where: { organization_id, source_type: 'inventory.adjusted' },
+      select: { id: true, entry_number: true, fiscal_period_id: true },
+      orderBy: { id: 'asc' },
+    });
+    expect(booked).toHaveLength(3);
+    const said = { total: 3, first: booked.map((e: any) => ({ id: e.id, number: e.entry_number })) };
+    expect((await preview(who, job)).preview.entries).toEqual({ ...said, same_date: true });
+
+    const run = (await runOf(job)) as any;
     const adjustments = (await itemsOf(job)).filter((i) => i.entity === 'inventory_adjustments').map((i) => i.entity_id as number);
-    expect(adjustments).toHaveLength(3);
-    const { id: accounting_entity_id } = await db().accounting_entities.findFirstOrThrow({ where: { organization_id } });
-    const period = (name: string, status: string) =>
-      db().fiscal_periods.create({ data: { organization_id, accounting_entity_id, name, start_date: new Date(), end_date: new Date(), status } });
-    const [open, closed] = [await period('Abierto', 'open'), await period('Cerrado', 'closed')];
-    const booked: number[] = [];
-    for (const [n, source_id] of adjustments.entries()) {
-      const entry = await db().accounting_entries.create({
-        data: {
-          organization_id, store_id, accounting_entity_id, fiscal_period_id: open.id, entry_number: `AE-${uid()}`.slice(0, 50),
-          entry_type: 'auto_inventory', entry_date: new Date(), status: 'posted', source_type: 'inventory.adjusted', source_id, description: `Ajuste ${n}`,
-        },
-      });
-      booked.push(entry.id);
-    }
-    const { entries } = (await preview(who, job)).preview;
-    expect([entries?.total, entries?.first.map((e) => e.id), entries?.same_date]).toEqual([3, booked, true]);
-    await db().accounting_entries.update({ where: { id: booked[0] }, data: { fiscal_period_id: closed.id } });
     const sources = { ids: [], adjustments };
-    expect((await store.entries(db(), (await runOf(job)) as any, sources))?.same_date).toBe(false);
-    expect(await store.entries(db(), { ...((await runOf(job)) as any), store_id: b.store_id, organization_id: b.organization_id }, sources)).toBeNull();
+    const month = (status: string) => db().fiscal_periods.update({ where: { id: booked[0].fiscal_period_id }, data: { status } });
+    await month('closed');
+    expect(await store.entries(db(), run, sources)).toEqual({ ...said, same_date: false });
+    await month('open');
+    expect(await store.entries(db(), { ...run, store_id: b.store_id, organization_id: b.organization_id }, sources)).toBeNull();
+
+    expect(await undo(who, job)).toBe('reverted');
+    const reversals = await db().accounting_entries.findMany({ where: { organization_id, source_type: 'reversal' }, select: { reversal_of_entry_id: true } });
+    expect(reversals.map((r: any) => r.reversal_of_entry_id).sort((x: number, y: number) => x - y)).toEqual(booked.map((e: any) => e.id));
+    expect((await store.documents(db(), run, ['entry']))[0].total).toBe(said.total);
+    expect(await store.entries(db(), run, sources)).toBeNull();
   });
 
   it('a record of the cut page changed by hand: «Continuar» first; past that moment the undo leaves it to check', async () => {
