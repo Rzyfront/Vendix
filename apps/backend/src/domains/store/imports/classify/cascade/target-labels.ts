@@ -179,3 +179,6 @@ export const IMPORT_CASCADE_NOTICES = {
 
 /** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
 export const IMPORT_STOCK_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);
+
+/** «¿A qué módulo va esta tabla?»: to none. */
+export const IMPORT_SKIP_CHOICE = { value: 'skip', label: 'No importar' } as const;

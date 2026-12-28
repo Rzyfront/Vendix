@@ -37,6 +37,7 @@ import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
 import { dropHalfBatch } from './import-half-read';
+import { ImportAiTablesService } from './import-ai-tables.service';
 import { ImportRereadRescueService } from './import-reread-rescue.service';
 import { IMPORT_AI_FINAL_SOURCE_FAILURES } from './import-ai-lane-reader';
 import {
@@ -162,6 +163,7 @@ interface PauseRunRow {
   ai_resume_job_id: string | null;
   expires_at: Date | null;
   created_at: Date;
+  updated_at?: Date;
   /** Holds the edit lease of a change in flight (§7.6). */
   context: unknown;
   /** `sources[]`: the ones the reader failed (§7.2). */
@@ -202,10 +204,14 @@ const RUN_SELECT = {
   ai_resume_job_id: true,
   expires_at: true,
   created_at: true,
+  updated_at: true,
   context: true,
   error_detail: true,
   stage_progress: true,
 } as const;
+
+/** Calls to the external classifier this run has made. */
+const classifierCalls = (usage: unknown): number => Number(record(usage).classifier_calls) || 0;
 
 /** Price of a PDF page without any breakdown (u4-02 `IMPORT_AI_TOKENS_PER_IMAGE_PAGE`). */
 const IMPORT_AI_DEFAULT_PAGE_TOKENS = 4_500;
@@ -454,6 +460,8 @@ export class AiPauseService implements ImportAiReadPause {
     @Optional() private readonly progress?: ImportProgressPublisher,
     /** u4-06: a reread nobody finishes goes back to its preview. */
     @Optional() private readonly rereads?: ImportRereadRescueService,
+    /** u4-09: what a reader that died had read keeps its module, or its question. */
+    @Optional() private readonly aiTables?: ImportAiTablesService,
   ) {}
 
   // ─── Pause (the reader's port) ────────────────────────────────────────────
@@ -1046,14 +1054,29 @@ export class AiPauseService implements ImportAiReadPause {
     sources: readonly PauseSourceRow[],
     cutoff: Date | null,
   ): Promise<boolean> {
+    // Before the run is the person's again: «Seguir sin IA» loads what is there.
+    try {
+      await this.aiTables?.settleRead(run.id);
+    } catch (error) {
+      this.logger.error(`[AiPause] run=${run.public_id} back without checking what was read: ${(error as Error)?.message ?? error}`);
+    }
+    // The classifier counts its calls in the run: that count stays, and it is
+    // the only writing that does not break the silence.
+    const now = await this.load(run.id);
+    if (!now) return false;
+    let silence = cutoff;
+    if (cutoff && now.updated_at && now.updated_at >= cutoff) {
+      if (classifierCalls(now.ai_usage) <= classifierCalls(run.ai_usage)) return false;
+      silence = new Date(now.updated_at.getTime() + 1);
+    }
     const pending = this.readableOf(run, sources);
     const left = new Map(pending.map((s) => [s.id, new Set(s.pages_pending ?? [])]));
     const bySource = resumeAcceptedEstimate(consent, pending, sources)
       .by_source.map((s) => ({ ...s, pages: s.pages.filter((p) => left.get(s.source_id)?.has(p.n)) }))
       .filter((s) => s.pages.length > 0);
-    return this.leaveAnalyzing(run, cutoff, { status: 'needs_input', needs_input_reason: 'ai_consent' }, {
+    return this.leaveAnalyzing(run, silence, { status: 'needs_input', needs_input_reason: 'ai_consent' }, {
       ai_consent: json({ estimate: estimateFrom(consent.estimate, bySource) }),
-      ai_usage: json(usageWithOrphans(run.ai_usage, sources)),
+      ai_usage: json(usageWithOrphans(now.ai_usage, sources)),
       ai_resume_job_id: null,
       stage_progress: json(markRunningWaiting(stagesOf(run))),
     }, (tx) => this.dropHalfRead(run, sources, tx));

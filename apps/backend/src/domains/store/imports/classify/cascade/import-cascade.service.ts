@@ -222,7 +222,7 @@ export class ImportCascadeService {
     }
     const result = await this.classify(effective);
     if (this.persistence && result.k.calls > 0) await this.persistence.addKCalls(ref, result.k.calls);
-    const table_ids = this.persistence ? await this.persistence.persist(ref, result) : new Map<string, bigint>();
+    const table_ids = this.persistence ? await this.persistence.persist(ref, result, { only_these: input.only_these }) : new Map<string, bigint>();
     return { ...result, table_ids };
   }
 
@@ -267,8 +267,8 @@ export class ImportCascadeService {
     // The ceiling is per RUN (§3.3): calls of earlier analyses of this run
     // (re-analysis, job retry, another lane) count against it.
     const priorCalls = Math.max(0, Math.floor(input.k_calls_used ?? 0));
-    let badAnswers = 0;
-    let kStopped: CascadeUserReason | undefined = input.ai_disabled ? 'ai_disabled' : undefined;
+    let badAnswers = input.k_previous?.k_bad_answers ?? 0;
+    let kStopped: CascadeUserReason | undefined = input.ai_disabled ? 'ai_disabled' : input.k_previous?.k_stopped;
 
     // ── R ──
     for (const table of input.tables) {
@@ -411,7 +411,7 @@ export class ImportCascadeService {
       results[index] = this.assemble(results[index], w, input, specs);
     }
 
-    return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}) };
+    return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}), ...(badAnswers ? { k_bad_answers: badAnswers } : {}) };
   }
 
   /**

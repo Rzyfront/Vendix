@@ -21,6 +21,7 @@ src/domains/store/imports/adapters/serials-images/product-images-zip.import-targ
 src/domains/store/imports/adapters/serials-images/serial-numbers.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/serials-images.postgres.spec.ts
 src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
+src/domains/store/imports/analysis/import-ai-tables.postgres.spec.ts
 src/domains/store/imports/analysis/import-reread.postgres.spec.ts
 src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.exclude-adjustments.postgres.spec.ts

@@ -24,7 +24,6 @@ import {
   checkImportRunTransition,
   importAiBatchDedupId,
   importDocumentRowRef,
-  importTargetEnabled,
   isImportDeferredKind,
   isImportUnsupportedKind,
   isSplitAiBatch,
@@ -40,8 +39,7 @@ import {
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { IMPORT_DOCUMENT_EXTRACT_APP_KEY } from '../../ai/import-ai.constants';
 import { ValueMasker } from '../../classify/masker';
-import { CascadeTargetCatalog, IMPORT_FORMAT_TARGETS } from '../../classify/cascade/target-catalog';
-import { IMPORT_TARGET_LABELS } from '../../classify/cascade/target-labels';
+import { CascadeTargetCatalog, importTargetChoices } from '../../classify/cascade/target-catalog';
 import {
   IMPORT_AI_FINAL_SOURCE_FAILURES,
   ImportAiLaneReader,
@@ -58,6 +56,7 @@ import {
   type ImportRereadBatch,
 } from '../../analysis/import-reread-rescue.service';
 import { dropHalfBatch, isEmptiedTable, withoutEmptied } from '../../analysis/import-half-read';
+import { ImportAiTablesService } from '../../analysis/import-ai-tables.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import {
@@ -109,7 +108,8 @@ export {
  * §8.2). It reads with AI ONLY what the person accepted (`ai_consent`):
  * `image` pages of a PDF, photos and free text without delimiters, for every
  * target module (D10). It never decides the target: tables go to the staging
- * with `ai-` keys and the cascade classifies them like a sheet (R12).
+ * with `ai-` keys and, when the read closes or stops, the cascade classifies
+ * them like a sheet (R12, `ImportAiTablesService`).
  *
  * Per batch (one in flight per run, 2 pages each):
  *  (1) type cut: the FIRST batch of a source whose `document_kind` is a
@@ -1015,6 +1015,8 @@ export class GenericDocumentExtractor extends ImportAiLaneReader {
     @Optional() private readonly alerts?: PlatformAlertService,
     @Optional() private readonly catalog?: CascadeTargetCatalog,
     @Optional() options?: GenericDocumentExtractorOptions,
+    /** u4-09: the cascade over what was read. */
+    @Optional() private readonly aiTables?: ImportAiTablesService,
   ) {
     super();
     this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -1046,6 +1048,7 @@ export class GenericDocumentExtractor extends ImportAiLaneReader {
       pauser: this.pauser,
       alerts: this.alerts,
       catalog: this.catalog,
+      aiTables: this.aiTables,
       sleep: this.sleep,
       logger: this.logger,
     };
@@ -1150,6 +1153,7 @@ class ReadJob {
       this.alertOnce(IMPORT_AI_PROVIDER_DOWN_ALERT, 'Proveedor de IA caído en lecturas del importador');
     }
 
+    await this.d.aiTables?.classify(this.runRow as unknown as StagingRunRecord, { checkpoint: () => this.checkpoint() });
     // Recount after the read (§12.1): over the cap the run opens `row_limit`.
     const moved = await this.d.staging.closeAiRead(this.runRow as unknown as StagingRunRecord);
     return moved ? { outcome: 'paused' } : { outcome: 'read' };
@@ -2484,6 +2488,7 @@ class ReadJob {
    * observed in this run («Leímos 18 de 40 páginas»).
    */
   private async stopForNewConsent(): Promise<never> {
+    await this.classifyRead();
     await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     const estimate = this.pendingEstimate();
     const work: ImportAiWork[] = this.sources
@@ -2505,6 +2510,13 @@ class ReadJob {
       { lane: 'ai', pending_estimate: estimate, replace_consent: { observed: this.consent } },
     );
     throw new StopReading({ outcome: 'paused' });
+  }
+
+  /** The pages read before a stop get their module, or its question, like at the end. */
+  private async classifyRead(): Promise<void> {
+    if (!this.d.aiTables) return;
+    await this.persistAll();
+    await this.d.aiTables.classifyStopped(this.runRow as unknown as StagingRunRecord);
   }
 
   /** Estimate of every pending page, from the observed average per page. */
@@ -2546,6 +2558,7 @@ class ReadJob {
   private async pause(reason: ImportAiPauseReason, resetsAt: string | null): Promise<never> {
     await this.persistAll();
     // What was read before the pause can be reviewed already.
+    await this.classifyRead();
     await this.d.staging.checkDocuments(this.runRow as unknown as StagingRunRecord);
     await this.d.pauser.pause(
       { id: this.runRow.id, revision: this.runRow.revision },
@@ -3023,13 +3036,7 @@ class RereadJob extends ReadJob {
 
   /** Modules a table can go to, and leaving it out (the options of a `target` card). */
   private targetOptions(): { value: string; label: string }[] {
-    const modules = (this.d.catalog?.list() ?? []).filter(
-      (spec) => importTargetEnabled(spec.key) && !IMPORT_FORMAT_TARGETS.has(spec.key),
-    );
-    return [
-      ...modules.map((spec) => ({ value: spec.key as string, label: IMPORT_TARGET_LABELS[spec.key] })),
-      { value: 'skip', label: 'No importar' },
-    ];
+    return importTargetChoices(this.d.catalog ?? { list: () => [] });
   }
 
   /** The parts of a batch: its pages, a photo, or the chunks of a text. */
