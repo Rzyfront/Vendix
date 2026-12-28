@@ -365,6 +365,17 @@ describe('PlanApprovalService', () => {
     expect(reconfirm.map((s) => s.order)).toEqual([1, 2]);
   });
 
+  it('charging with a bank notice, accepting the notice and automatic validation ask on their own', () => {
+    const steps = [
+      { path: 'store/payment-checks/9/apply', method: 'POST', body: { payment_ref: 'order_payment:5' } },
+      { path: 'store/payment-center/assistant/disclaimer/accept', method: 'POST', body: { version: 1 } },
+      { path: 'store/payment-center/assistant/settings', method: 'PATCH', body: { mode: 'auto' } },
+    ].map((args, i) => ({ order: i + 1, tool: 'write_endpoint', args }));
+    const { covered, reconfirm } = service.classifySteps(steps);
+    expect(covered).toEqual([]);
+    expect(reconfirm).toHaveLength(3);
+  });
+
   it('fails closed on unknown tools', async () => {
     const steps = [{ order: 1, tool: 'invented_tool', args: {} }];
     expect(service.classifySteps(steps).reconfirm).toHaveLength(1);
@@ -381,6 +392,8 @@ describe('PlanApprovalService', () => {
       'cash-register',
       'cash-registers',
       'payments',
+      'payment-checks',
+      'payment-center',
       'refunds',
       'subscriptions',
       'declarations',

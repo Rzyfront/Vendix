@@ -90,11 +90,12 @@ describe('PaymentDisclaimerService (QUI-1464)', () => {
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
-  it('avisa una sola vez que quedó en pausa, y un fallo del aviso no frena el barrido', async () => {
-    notifications.createAndBroadcast.mockRejectedValue(new Error('x'));
+  it('avisa una sola vez que quedó en pausa; un fallo del aviso no frena el barrido y se reintenta', async () => {
+    notifications.createAndBroadcast.mockRejectedValueOnce(new Error('x'));
     await run(() => service.notifyPaused());
     await run(() => service.notifyPaused());
-    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    await run(() => service.notifyPaused());
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(2);
     expect(notifications.createAndBroadcast.mock.calls[0][4]).toEqual({ route: '/admin/payments/assistant', disclaimer_version: version });
 
     // Otro servidor ya lo había avisado.

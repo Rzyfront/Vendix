@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { ApiOperation } from '@nestjs/swagger';
 import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
@@ -21,6 +22,7 @@ export class PaymentDisclaimerController {
   }
 
   @Post('assistant/disclaimer/accept')
+  @ApiOperation({ summary: 'Aceptar el aviso de responsabilidad de la validación automática' })
   @Permissions('store:payments:validate')
   async accept(@Body() dto: AcceptDisclaimerDto) {
     return this.responseService.success(await this.disclaimer.accept(dto.version), 'Aviso de responsabilidad aceptado');

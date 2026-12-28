@@ -11,6 +11,7 @@ import {
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
+import { ApiOperation } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -141,6 +142,7 @@ export class PaymentCenterController {
   }
 
   @Patch('assistant/settings')
+  @ApiOperation({ summary: 'Cambiar el asistente de pagos' })
   @Permissions('store:payments:validate')
   async updateSettings(@Body() dto: UpdateAssistantSettingsDto, @Query() { source_id }: NoticeSourceQueryDto) {
     return this.responseService.success(
