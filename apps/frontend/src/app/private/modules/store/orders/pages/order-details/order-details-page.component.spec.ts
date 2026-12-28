@@ -490,6 +490,16 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
       .toBe('Saldo ajustado por entrega parcial: −$100000');
   });
 
+  it('QUI-1398: dice qué se decidió con los intereses, y cuándo una nota no los tocó', () => {
+    expect(orderEventLabel(baseEvent({ event_type: 'refund_created', amount: 1000, payload: { interest: { forgiven: 60, refunded: 40 } } }), formatAmount))
+      .toBe('Reembolso creado. Intereses: $60 quitados, $40 devueltos');
+    const note = { reason: 'partial_delivery_credit_note', credit_note_number: 'NC-1' };
+    const event = (payload: object) => baseEvent({ event_type: 'balance_adjusted', amount: 100, payload: { ...note, ...payload } });
+    expect(orderEventLabel(event({}), formatAmount)).toBe('La deuda bajó $100 por la nota crédito NC-1');
+    expect(orderEventLabel(event({ interest_unchanged: true }), formatAmount))
+      .toBe('La deuda bajó $100 por la nota crédito NC-1. Los intereses de la venta no cambiaron');
+  });
+
   it('orderEventLabel arma invoice_issued con el número de factura cuando el payload lo trae', () => {
     expect(orderEventLabel(baseEvent({ event_type: 'invoice_issued', payload: { invoice_number: 'FE-001' } }), formatAmount))
       .toBe('Factura emitida — FE-001');

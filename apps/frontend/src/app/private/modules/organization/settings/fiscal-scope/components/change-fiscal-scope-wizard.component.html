@@ -1,165 +1,275 @@
 <app-modal
   [(isOpen)]="isOpen"
-  title="Cambiar modo fiscal"
-  [subtitle]="directionLabel()"
+  [title]="title()"
   size="md"
   [closeOnBackdrop]="false"
   (cancel)="closeWizard()"
 >
-  <div class="mb-4 flex items-center gap-2 text-xs">
-    @for (s of stepDots; track s) {
-      <div class="flex items-center gap-2">
-        <span
-          class="flex h-6 w-6 items-center justify-center rounded-full font-semibold"
-          [class.bg-primary]="step() >= s"
-          [class.text-white]="step() >= s"
-          [class.bg-gray-200]="step() < s"
-          [class.text-gray-500]="step() < s"
-          [style.background-color]="step() >= s ? 'var(--color-primary)' : ''"
-        >
-          {{ s }}
-        </span>
-        @if (s < 4) {
-          <span
-            class="h-0.5 w-8"
-            [style.background-color]="step() > s ? 'var(--color-primary)' : 'var(--color-border)'"
-          ></span>
-        }
-      </div>
-    }
-  </div>
-
   @if (step() === 1) {
     <div class="space-y-4">
-      <p class="text-sm text-[var(--color-text-secondary)]">
-        Vas a cambiar cómo se resuelven las entidades fiscales, configuraciones
-        DIAN, facturas y asientos contables de la organización.
-      </p>
-
-      <div class="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
-        <div class="grid grid-cols-1 gap-4 text-sm md:grid-cols-3">
-          <div>
-            <p class="text-xs uppercase tracking-wider text-gray-400">Actual</p>
-            <p class="mt-1 font-semibold">{{ scopeLabel(currentScope()) }}</p>
-          </div>
-          <div>
-            <p class="text-xs uppercase tracking-wider text-gray-400">Destino</p>
-            <p class="mt-1 font-semibold text-primary">
-              {{ scopeLabel(targetScope()) }}
-            </p>
-          </div>
-          <div>
-            <p class="text-xs uppercase tracking-wider text-gray-400">Operativo</p>
-            <p class="mt-1 font-semibold">
-              {{ operatingLabel(operatingScope()) }}
-            </p>
-          </div>
-        </div>
-      </div>
+      @if (goingUp()) {
+        <p class="text-sm text-text-secondary">
+          Todas tus tiendas facturarán con un solo NIT, el de la empresa. Cada
+          tienda conserva su numeración. Antes de confirmar verás qué cambia,
+          qué se conserva y qué falta.
+        </p>
+      } @else {
+        <p class="text-sm text-text-secondary">
+          Cada tienda facturará con su propio NIT y llevará su propia
+          contabilidad. Antes de confirmar verás si algo lo impide.
+        </p>
+      }
 
       <app-textarea
-        label="Razón del cambio (opcional)"
-        placeholder="Ej: cada tienda facturará con su propio NIT desde el siguiente periodo."
+        label="¿Por qué haces el cambio? (opcional)"
+        placeholder="Ej: todas las tiendas son de la misma empresa."
         [rows]="3"
         (valueChange)="onReasonChange($event)"
       ></app-textarea>
-
-      @if (previewError()) {
-        <app-alert-banner variant="danger" icon="alert-circle">
-          {{ previewError() }}
-        </app-alert-banner>
-      }
     </div>
   }
 
   @if (step() === 2) {
-    @if (previewLoading()) {
-      <div class="flex justify-center py-12">
-        <app-spinner size="lg" text="Validando..."></app-spinner>
-      </div>
-    } @else if (preview(); as p) {
-      <div class="space-y-4">
-        <p class="text-sm text-[var(--color-text-secondary)]">
-          Resultado de la validación fiscal para
-          <span class="font-semibold">{{ directionLabel() }}</span>.
-        </p>
-
-        @if (p.blockers.length > 0) {
-          <div class="space-y-2">
-            <h4 class="text-sm font-semibold text-red-700">
-              Bloqueadores ({{ p.blockers.length }})
+    @if (preview(); as p) {
+      <div
+        class="space-y-5"
+        [class.opacity-60]="previewLoading()"
+        [attr.aria-busy]="previewLoading()"
+      >
+        @if (needsOperatingChange()) {
+          <section
+            class="space-y-3 rounded-2xl border border-primary/25 bg-primary/5 p-4"
+            data-testid="operating-first"
+          >
+            <h4 class="text-sm font-semibold text-text-primary">
+              Primero, que tus tiendas trabajen juntas
             </h4>
-            @for (b of p.blockers; track b.code) {
-              <div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-                <div class="flex items-start gap-2">
-                  <app-icon name="alert-circle" [size]="16" class="mt-0.5"></app-icon>
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <p class="font-semibold">{{ blockerTitle(b) }}</p>
-                      @if (blockerCount(b); as count) {
-                        <span class="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">
-                          {{ count }}
-                        </span>
+            <p class="text-sm text-text-secondary">
+              Hoy cada tienda trabaja por separado. Para facturar como una sola
+              empresa, tus tiendas deben compartir inventario, compras y
+              reportes. Se hacen los dos cambios en orden: este primero y
+              después el de facturación.
+            </p>
+            <p class="text-sm font-semibold text-text-primary" data-testid="operating-now">
+              Este primer cambio se aplica de una vez, aunque dejes el de
+              facturación programado, y no se deshace si lo cancelas.
+            </p>
+            @if (operatingPreview(); as op) {
+              @for (b of op.blockers; track $index) {
+                <div class="text-sm text-error">
+                  <p>{{ b.message }}</p>
+                  @if (blockerRemediationLink(b); as link) {
+                    <a
+                      [routerLink]="link"
+                      (click)="closeWizard()"
+                      class="inline-flex min-h-11 items-center font-semibold underline"
+                      >Ir a resolverlo</a
+                    >
+                  }
+                </div>
+              }
+              @for (w of op.warnings; track $index) {
+                <p class="text-sm text-text-secondary">{{ w }}</p>
+              }
+            } @else if (!operatingError()) {
+              <app-spinner size="sm" text="Revisando..."></app-spinner>
+            }
+            @if (operatingError()) {
+              <p class="text-sm text-error" role="alert">{{ operatingError() }}</p>
+            }
+            <app-button
+              variant="primary"
+              customClasses="min-h-11"
+              [disabled]="!canChangeOperating() || previewLoading()"
+              [loading]="operatingLoading()"
+              (clicked)="changeOperatingScope()"
+            >
+              Hacer este primer cambio
+            </app-button>
+          </section>
+        }
+
+        @if (transfer(); as t) {
+          @if (showNitChoice()) {
+            <fieldset class="space-y-2" data-testid="nit-choice">
+              <legend class="text-sm font-semibold text-text-primary">
+                ¿Cuál es el NIT correcto de la empresa?
+              </legend>
+              <p class="text-sm text-text-secondary">
+                El de la organización y el de tus tiendas no coinciden.
+              </p>
+              @for (option of t.nit_options; track option.nit) {
+                <label
+                  class="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-sm"
+                >
+                  <input
+                    type="radio"
+                    name="fiscal-scope-nit"
+                    class="h-4 w-4 shrink-0 accent-primary"
+                    [checked]="options().nit === option.nit"
+                    [disabled]="previewLoading()"
+                    (change)="chooseNit(option.nit)"
+                  />
+                  <span class="min-w-0">
+                    <span class="block font-semibold">{{ option.nit }}</span>
+                    <span class="block text-text-secondary">{{ option.label }}</span>
+                  </span>
+                </label>
+              }
+            </fieldset>
+          }
+
+          @if (showPrincipalChoice()) {
+            <fieldset class="space-y-2" data-testid="principal-choice">
+              <legend class="text-sm font-semibold text-text-primary">
+                ¿Qué tienda queda como principal?
+              </legend>
+              <p class="text-sm text-text-secondary">
+                La empresa usará su certificado y su habilitación. La numeración
+                de todas las tiendas se conserva.
+              </p>
+              @for (option of t.principal_options; track option.store_id) {
+                <label
+                  class="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-sm"
+                >
+                  <input
+                    type="radio"
+                    name="fiscal-scope-principal"
+                    class="h-4 w-4 shrink-0 accent-primary"
+                    [checked]="options().principal_store_id === option.store_id"
+                    [disabled]="previewLoading()"
+                    (change)="choosePrincipal(option.store_id)"
+                  />
+                  <span class="min-w-0">
+                    <span class="block font-semibold">{{ option.store_name }}</span>
+                    <span class="block text-text-secondary">
+                      Habilitada para {{ option.enabled_documents.join(', ') }}
+                      @if (option.certificate_expiry; as expiry) {
+                        · certificado hasta el {{ formatDate(expiry) }}
                       }
-                    </div>
-                    <p class="mt-0.5">{{ b.message }}</p>
-                    @if (blockerRemediationLink(b); as link) {
-                      <a
-                        [routerLink]="link"
-                        (click)="closeWizard()"
-                        class="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-red-700 underline hover:text-red-900"
-                      >
-                        Resolver
-                        <app-icon name="arrow-right" [size]="12"></app-icon>
-                      </a>
-                    }
-                  </div>
+                    </span>
+                  </span>
+                </label>
+              }
+            </fieldset>
+          }
+        }
+
+        @if (visibleBlockers().length > 0) {
+          <section class="space-y-2" data-testid="blockers">
+            <h4 class="text-sm font-semibold text-text-primary">
+              {{
+                scheduleDate()
+                  ? 'Resuelve esto antes de esa fecha'
+                  : 'Antes de cambiar, resuelve esto'
+              }}
+            </h4>
+            @for (b of visibleBlockers(); track $index) {
+              <div
+                class="flex items-start gap-2 rounded-xl border border-error/25 bg-error/10 p-3 text-sm text-text-primary"
+              >
+                <app-icon
+                  name="alert-circle"
+                  [size]="16"
+                  class="mt-0.5 shrink-0 text-error"
+                ></app-icon>
+                <div class="min-w-0 flex-1">
+                  <p class="font-semibold">{{ blockerTitle(b) }}</p>
+                  <p class="mt-0.5">{{ b.message }}</p>
+                  @if (blockerRemediationLink(b); as link) {
+                    <a
+                      [routerLink]="link"
+                      (click)="closeWizard()"
+                      class="inline-flex min-h-11 items-center gap-1 font-semibold underline"
+                    >
+                      Ir a resolverlo
+                      <app-icon name="arrow-right" [size]="14"></app-icon>
+                    </a>
+                  }
                 </div>
               </div>
             }
-          </div>
+          </section>
+        }
+
+        @if (scheduleDate(); as date) {
+          <app-alert-banner
+            variant="info"
+            icon="calendar"
+            [heading]="'Puedes dejarlo listo para el ' + date"
+            data-testid="schedule-offer"
+          >
+            Este mes ya se facturó y el cambio solo se hace al empezar un mes.
+            Hasta ese día sigues facturando igual. Ese día cierra el mes anterior en
+            contabilidad antes de la primera factura. Te avisamos un día antes y
+            cuando quede hecho, y lo puedes cancelar.
+          </app-alert-banner>
+        }
+
+        @if (transfer(); as t) {
+          <section data-testid="what-changes">
+            <h4 class="text-sm font-semibold text-text-primary">Qué cambia</h4>
+            <ul class="mt-1 list-disc space-y-1 pl-5 text-sm text-text-secondary">
+              @for (item of t.changes; track $index) {
+                <li>{{ item }}</li>
+              }
+            </ul>
+          </section>
+
+          <section data-testid="what-stays">
+            <h4 class="text-sm font-semibold text-text-primary">
+              Qué se conserva
+            </h4>
+            <ul class="mt-1 list-disc space-y-1 pl-5 text-sm text-text-secondary">
+              @for (item of t.conserved; track $index) {
+                <li>{{ item }}</li>
+              }
+            </ul>
+            @if (t.numberings.length > 0) {
+              <ul class="mt-2 divide-y divide-border rounded-xl border border-border">
+                @for (n of t.numberings; track $index) {
+                  <li class="flex flex-wrap justify-between gap-x-3 px-3 py-2 text-sm">
+                    <span>{{ n.store_name }} · {{ n.document }}</span>
+                    <span class="font-semibold">
+                      @if (n.last_number !== null) {
+                        va en {{ n.prefix }}{{ n.last_number }}
+                      } @else {
+                        {{ n.prefix }}, sin usar
+                      }
+                    </span>
+                  </li>
+                }
+              </ul>
+            }
+          </section>
+
+          @if (t.missing.length > 0) {
+            <section data-testid="what-is-missing">
+              <h4 class="text-sm font-semibold text-text-primary">Qué falta</h4>
+              <ul class="mt-1 list-disc space-y-1 pl-5 text-sm text-text-secondary">
+                @for (item of t.missing; track $index) {
+                  <li>{{ item.message }}</li>
+                }
+              </ul>
+            </section>
+          }
         }
 
         @if (p.warnings.length > 0) {
-          <div class="space-y-2">
-            <h4 class="text-sm font-semibold text-yellow-700">
-              Advertencias ({{ p.warnings.length }})
-            </h4>
-            @for (w of p.warnings; track w) {
-              <div class="rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-sm text-yellow-800">
-                <div class="flex items-start gap-2">
-                  <app-icon name="alert-triangle" [size]="16" class="mt-0.5"></app-icon>
-                  <p>{{ w }}</p>
-                </div>
-              </div>
-            }
-          </div>
-        }
-
-        @if (p.blockers.length === 0 && p.warnings.length === 0) {
-          <app-alert-banner variant="success" icon="check-circle">
-            La organización está lista para aplicar el cambio fiscal.
-          </app-alert-banner>
-        }
-
-        @if (hasNonForceableBlocker() && p.direction === 'DOWN') {
-          <app-alert-banner variant="danger" icon="lock">
-            Este cambio no se puede forzar: el modo fiscal solo cambia al inicio
-            de un periodo y sin resoluciones asignadas con numeración usada.
-            Resuelve esos bloqueos para continuar.
-          </app-alert-banner>
+          <section class="space-y-1">
+            <h4 class="text-sm font-semibold text-text-primary">Ten en cuenta</h4>
+            <ul class="list-disc space-y-1 pl-5 text-sm text-text-secondary">
+              @for (w of p.warnings; track $index) {
+                <li>{{ w }}</li>
+              }
+            </ul>
+          </section>
         }
 
         @if (canShowForceOption()) {
           <app-alert-banner variant="warning" icon="alert-triangle">
-            Puedes forzar la separación fiscal si decides asumir los
-            bloqueadores. La acción queda auditada con razón obligatoria.
-          </app-alert-banner>
-        }
-
-        @if (applyError()) {
-          <app-alert-banner variant="danger" icon="alert-circle">
-            {{ applyError() }}
+            Puedes seguir de todos modos si ya revisaste estos pendientes con tu
+            contador. Queda en el historial con el motivo.
           </app-alert-banner>
         }
       </div>
@@ -167,152 +277,179 @@
   }
 
   @if (step() === 3) {
-    @if (preview(); as p) {
-      <div class="space-y-4">
-        <app-alert-banner variant="danger" icon="alert-triangle">
-          Vas a forzar un cambio fiscal con bloqueadores activos. Esta acción
-          queda registrada con el snapshot de bloqueadores.
-        </app-alert-banner>
+    <div class="space-y-4">
+      <app-alert-banner variant="danger" icon="alert-triangle">
+        Vas a cambiar con pendientes sin resolver. Queda en el historial con tu
+        nombre y el motivo.
+      </app-alert-banner>
 
-        @for (b of p.blockers; track b.code) {
-          <div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-            <p class="font-semibold">{{ blockerTitle(b) }}</p>
-            <p class="mt-0.5">{{ b.message }}</p>
-          </div>
+      <ul class="list-disc space-y-1 pl-5 text-sm text-text-primary">
+        @for (b of visibleBlockers(); track $index) {
+          <li>{{ b.message }}</li>
         }
+      </ul>
 
-        <label class="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-sm">
-          <input
-            type="checkbox"
-            class="mt-0.5 h-4 w-4 cursor-pointer accent-[var(--color-primary)]"
-            [checked]="understandsConsequences()"
-            (change)="toggleUnderstandsConsequences($event)"
-          />
-          <span>
-            <span class="font-semibold">Entiendo las consecuencias.</span>
-            <span class="ml-1 text-[var(--color-text-secondary)]">
-              Revisaré facturas, periodos, DIAN e intercompany después del cambio.
-            </span>
-          </span>
-        </label>
+      <label
+        class="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-border bg-surface p-3 text-sm"
+      >
+        <input
+          type="checkbox"
+          class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-primary"
+          [checked]="understandsConsequences()"
+          (change)="toggleUnderstandsConsequences($event)"
+        />
+        <span>Entiendo y revisaré estos pendientes después del cambio.</span>
+      </label>
 
-        <app-textarea
-          label="Razón del force (obligatorio, mínimo 10 caracteres)"
-          placeholder="Ej: cierre fiscal revisado por contabilidad."
-          [rows]="3"
-          [required]="true"
-          (valueChange)="onForceReasonChange($event)"
-        ></app-textarea>
+      <app-textarea
+        label="Motivo (obligatorio, mínimo 10 caracteres)"
+        placeholder="Ej: cierre revisado con el contador."
+        [rows]="3"
+        [required]="true"
+        (valueChange)="onForceReasonChange($event)"
+      ></app-textarea>
 
-        @if (forceReasonRemaining() > 0) {
-          <p class="text-xs text-[var(--color-text-secondary)]">
-            Faltan {{ forceReasonRemaining() }} caracteres.
-          </p>
-        }
-
-        @if (applyError()) {
-          <app-alert-banner variant="danger" icon="alert-circle">
-            {{ applyError() }}
-          </app-alert-banner>
-        }
-      </div>
-    }
+      @if (forceReasonRemaining() > 0) {
+        <p class="text-xs text-text-secondary">
+          Faltan {{ forceReasonRemaining() }} caracteres.
+        </p>
+      }
+    </div>
   }
 
   @if (step() === 4) {
-    @if (applyResult(); as r) {
-      <div class="space-y-4 py-4">
-        <div class="flex flex-col items-center gap-3 text-center">
-          <div
-            class="rounded-full p-3"
-            [class.bg-green-100]="!r.forced"
-            [class.text-green-600]="!r.forced"
-            [class.bg-yellow-100]="r.forced"
-            [class.text-yellow-600]="r.forced"
-          >
-            <app-icon
-              [name]="r.forced ? 'alert-triangle' : 'check-circle'"
-              [size]="32"
-            ></app-icon>
-          </div>
-          <h3 class="text-lg font-semibold text-[var(--color-text-primary)]">
-            Modo fiscal actualizado
-          </h3>
-          <p class="text-sm text-[var(--color-text-secondary)]">
-            La organización ahora usa
-            <span class="font-semibold">{{ scopeLabel(r.new_fiscal_scope) }}</span>.
-          </p>
-        </div>
-
-        <div class="rounded-lg bg-[var(--color-surface)] p-3 text-xs text-[var(--color-text-secondary)]">
-          <p>Anterior: <strong>{{ scopeLabel(r.previous_fiscal_scope) }}</strong></p>
-          <p>Audit log ID: <strong>#{{ r.audit_log_id }}</strong></p>
-          @if (r.forced) {
-            <p class="mt-1 text-yellow-700">
-              <strong>Forzado:</strong> sí
-            </p>
-          }
-        </div>
+    <div class="flex flex-col items-center gap-3 py-4 text-center" role="status">
+      <div class="rounded-full bg-primary/10 p-3 text-primary">
+        <app-icon
+          [name]="scheduleResult() ? 'calendar' : 'check-circle'"
+          [size]="32"
+        ></app-icon>
       </div>
+      @if (scheduleResult(); as change) {
+        <h3 class="text-lg font-semibold text-text-primary">
+          Quedó listo para el {{ scheduledDateLabel(change) }}
+        </h3>
+        <p class="text-sm text-text-secondary">
+          Hasta ese día sigues facturando igual. Te avisamos un día antes y cuando
+          quede hecho. Puedes cancelarlo desde esta página.
+        </p>
+      } @else if (applyResult(); as r) {
+        <h3 class="text-lg font-semibold text-text-primary">Listo</h3>
+        <p class="text-sm text-text-secondary">
+          Ahora facturas así: {{ scopeLabel(r.new_fiscal_scope) }}.
+        </p>
+      }
+    </div>
+    @if (applyResult() && transfer(); as t) {
+      @if (t.missing.length > 0) {
+        <section class="space-y-1" data-testid="next-steps">
+          <h4 class="text-sm font-semibold text-text-primary">Qué sigue</h4>
+          <ul class="space-y-2 text-sm text-text-secondary">
+            @for (item of t.missing; track $index) {
+              <li>
+                {{ item.message }}
+                @if (item.link) {
+                  <a
+                    [routerLink]="item.link"
+                    (click)="closeWizard()"
+                    class="inline-flex min-h-11 items-center font-semibold text-primary underline"
+                    >Ir</a
+                  >
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      }
     }
   }
 
+  @if (previewError() || applyError(); as message) {
+    <app-alert-banner class="mt-4 block" variant="danger" icon="alert-circle">
+      {{ message }}
+    </app-alert-banner>
+  }
+
   <div slot="footer" class="flex flex-wrap justify-end gap-2">
-    @if (step() === 1) {
-      <app-button variant="ghost" (click)="closeWizard()">Cancelar</app-button>
-      <app-button
-        variant="primary"
-        [loading]="previewLoading()"
-        (click)="goToPreview()"
-      >
-        Continuar
-      </app-button>
-    }
-    @if (step() === 2) {
-      <app-button
-        variant="ghost"
-        [disabled]="applyLoading()"
-        (click)="goBackToStep1()"
-      >
-        Atrás
-      </app-button>
-      @if (canShowForceOption()) {
+    @switch (step()) {
+      @case (1) {
+        <app-button variant="ghost" customClasses="min-h-11" (clicked)="closeWizard()">
+          Cancelar
+        </app-button>
         <app-button
-          variant="outline-warning"
-          [disabled]="applyLoading()"
-          (click)="goToForceConfirm()"
+          variant="primary"
+          customClasses="min-h-11"
+          [loading]="previewLoading()"
+          (clicked)="goToPreview()"
         >
-          Forzar cambio
+          Continuar
         </app-button>
       }
-      <app-button
-        variant="primary"
-        [disabled]="!canApply()"
-        [loading]="applyLoading()"
-        (click)="applyChange()"
-      >
-        Aplicar cambio
-      </app-button>
-    }
-    @if (step() === 3) {
-      <app-button
-        variant="ghost"
-        [disabled]="applyLoading()"
-        (click)="goBackToPreview()"
-      >
-        Cancelar
-      </app-button>
-      <app-button
-        variant="danger"
-        [disabled]="!canForceApply()"
-        [loading]="applyLoading()"
-        (click)="forceApplyChange()"
-      >
-        Forzar cambio
-      </app-button>
-    }
-    @if (step() === 4) {
-      <app-button variant="primary" (click)="closeWizard()">Cerrar</app-button>
+      @case (2) {
+        <app-button
+          variant="ghost"
+          customClasses="min-h-11"
+          [disabled]="applyLoading() || operatingLoading()"
+          (clicked)="goBackToStep1()"
+        >
+          Atrás
+        </app-button>
+        @if (canShowForceOption()) {
+          <app-button
+            variant="outline-warning"
+            customClasses="min-h-11"
+            [disabled]="applyLoading()"
+            (clicked)="goToForceConfirm()"
+          >
+            Seguir de todos modos
+          </app-button>
+        }
+        @if (scheduleDate(); as date) {
+          <app-button
+            variant="primary"
+            customClasses="min-h-11"
+            [disabled]="!canSchedule()"
+            [loading]="applyLoading()"
+            (clicked)="scheduleChange()"
+          >
+            Programar para el {{ date }}
+          </app-button>
+        } @else {
+          <app-button
+            variant="primary"
+            customClasses="min-h-11"
+            [disabled]="!canApply()"
+            [loading]="applyLoading()"
+            (clicked)="applyChange()"
+          >
+            Cambiar ahora
+          </app-button>
+        }
+      }
+      @case (3) {
+        <app-button
+          variant="ghost"
+          customClasses="min-h-11"
+          [disabled]="applyLoading()"
+          (clicked)="goBackToPreview()"
+        >
+          Atrás
+        </app-button>
+        <app-button
+          variant="danger"
+          customClasses="min-h-11"
+          [disabled]="!canForceApply()"
+          [loading]="applyLoading()"
+          (clicked)="forceApplyChange()"
+        >
+          Cambiar de todos modos
+        </app-button>
+      }
+      @case (4) {
+        <app-button variant="primary" customClasses="min-h-11" (clicked)="closeWizard()">
+          Cerrar
+        </app-button>
+      }
     }
   </div>
 </app-modal>

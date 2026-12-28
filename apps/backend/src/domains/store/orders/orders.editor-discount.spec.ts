@@ -1,4 +1,6 @@
 import { OrdersService } from './orders.service';
+import { resolveServerLineTax } from './utils/server-line-tax.util';
+import { normalizePaymentLegs } from '../payments/utils/payment-legs.util';
 
 /**
  * Contrato POS en el editor de órdenes ("Modificar orden"): el descuento se
@@ -10,6 +12,7 @@ describe('OrdersService editor discount contract', () => {
   const self = {
     plannedLinePreDiscountTax: proto.plannedLinePreDiscountTax,
     grossOfPlannedLines: proto.grossOfPlannedLines,
+    undiscountedPlannedLines: proto.undiscountedPlannedLines,
   } as any;
   self.plannedLinePreDiscountTax = proto.plannedLinePreDiscountTax.bind(self);
   const apply = (lines: any[], gross: number) =>
@@ -51,6 +54,76 @@ describe('OrdersService editor discount contract', () => {
     const r = apply([line(1000, 171)], 0);
     expect(r.tax).toBe(190);
     expect(r.baseDiscount).toBe(0);
+  });
+
+  /**
+   * QUI-1404 — como cajero, quiero modificar una orden, tocar «Actualizar» y
+   * cobrar en efectivo el valor exacto de la pantalla (precio final × unidades).
+   */
+  describe('QUI-1404 — al actualizar, la orden queda en el total de la pantalla', () => {
+    const cents = (n: number) => Math.round(n * 100);
+    const tax = (rate: number, is_inclusive: boolean, id = 1) => ({
+      id, name: `T${id}`, rate, tax_type: 'iva', is_inclusive,
+    });
+    /** Guarda la orden y devuelve su total; `stale` = filas ya rebajadas antes. */
+    const save = (price: number, units: number, pct: number, rates: any[], stale = false) => {
+      const inclusive = rates.some((r) => r.is_inclusive);
+      const planned: any = resolveServerLineTax(
+        { unit_price: price, final_unit_price: inclusive ? price : undefined, quantity: units },
+        rates,
+      );
+      if (stale) planned.taxes.forEach((t: any) => (t.tax_amount = 1));
+      const screenGross = cents(planned.final_unit_price * units) / 100;
+      const discount = cents((screenGross * pct) / 100) / 100;
+      const r = apply([planned], discount);
+      return {
+        screen: cents(screenGross - discount) / 100,
+        gross: proto.grossOfPlannedLines.call(self, [planned]),
+        order: cents(planned.total_price - r.baseDiscount + r.tax) / 100,
+        rows: r.lines[0].taxes.reduce((sum: number, t: any) => sum + t.tax_amount, 0),
+        ...r,
+      };
+    };
+
+    it.each([
+      [2, 10, 1800], [3, 10, 2700], [4, 10, 3600],
+      [2, 0, 2000], [3, 0, 3000], [4, 0, 4000],
+    ])('%i × $1.000 con IVA incluido y %i %%: $%i y acepta el efectivo exacto', (units, pct, screen) => {
+      for (const stale of [false, true]) {
+        const r = save(1000, units, pct, [tax(0.19, true)], stale);
+        expect(r.screen).toBe(screen);
+        expect(r.order).toBe(screen);
+        expect(r.gross).toBe(units * 1000);
+        expect(cents(r.rows)).toBe(cents(r.tax));
+        if (pct === 0) expect(r.baseDiscount).toBe(0);
+        expect(
+          normalizePaymentLegs(
+            { store_payment_method_id: 1, amount_received: screen } as any,
+            r.order,
+            { 1: { type: 'cash', display_name: 'Efectivo' } as any },
+          ).change,
+        ).toBe(0);
+      }
+    });
+
+    it('cualquier precio, cantidad y tarifa: orden = pantalla', () => {
+      const failures: unknown[] = [];
+      const sets = [
+        [tax(0.19, true)], [tax(0.19, false)], [tax(0.05, true)], [tax(0.08, true)],
+        [tax(0.19, true), tax(0.08, true, 2)],
+      ];
+      sets.forEach((rates, set) => {
+        for (let price = 1000; price <= 60000; price += 500) {
+          for (const units of [1, 2, 3, 4, 6]) {
+            for (const pct of [0, 10, 15]) {
+              const r = save(price, units, pct, rates, true);
+              if (cents(r.order) !== cents(r.screen)) failures.push({ set, price, units, pct });
+            }
+          }
+        }
+      });
+      expect(failures).toEqual([]);
+    });
   });
 
   describe('F1 — promoción de producto con tarifas mezcladas', () => {

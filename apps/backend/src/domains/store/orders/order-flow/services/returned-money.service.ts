@@ -67,7 +67,7 @@ const PAYMENTS_SELECT = {
 
 const REFUNDS_SELECT = {
   id: true, state: true, amount: true, payment_id: true, withholding_reversed: true,
-  refund_method: true,
+  interest_refund: true, refund_method: true,
 } satisfies Prisma.refundsSelect;
 
 type Payment = Prisma.paymentsGetPayload<{ select: typeof PAYMENTS_SELECT }>;
@@ -393,7 +393,8 @@ export class ReturnedMoneyService {
     refunds: readonly Refund[],
   ): number {
     if (!RECEIVED.includes(payment.state) || !belongsToSale(payment)) return 0;
-    const cash = (row: Refund) => toCents(row.amount) - toCents(row.withholding_reversed);
+    const cash = (row: Refund) =>
+      toCents(row.amount) - toCents(row.withholding_reversed) + toCents(row.interest_refund);
     const held = payments
       .filter((row) => RECEIVED.includes(row.state) && belongsToSale(row))
       .reduce((sum, row) => sum + saleMoneyCents(row), 0);

@@ -445,6 +445,28 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
     },
   );
 
+  it('si el modo fiscal cambia entre dos entregas, la última solo contabiliza lo suyo', async () => {
+    const po = await order({ lines: MESAS_Y_ARROZ });
+    await receive(po, [12, 100]);
+    for (const event of events) await book(event);
+    // Lo ya registrado queda en un libro que dejó de ser el vigente.
+    const previous = await db.accounting_entities.create({
+      data: {
+        organization_id: organizationId,
+        scope: 'ORGANIZATION',
+        fiscal_scope: 'ORGANIZATION',
+        name: 'Libro anterior',
+      },
+    });
+    const [first] = received();
+    await db.accounting_entries.updateMany({
+      where: { source_type: 'purchase_order.received', source_id: first.reception_id },
+      data: { accounting_entity_id: previous.id },
+    });
+    await receive(po, [8, 0]);
+    expect(received().map((e) => e.total_amount)).toEqual([606_000, 400_000]);
+  });
+
   describe('impuestos, flete, descuento y redondeo', () => {
     const cases: Array<[string, Purchase, Step[], Array<[string, number]>]> = [
       [

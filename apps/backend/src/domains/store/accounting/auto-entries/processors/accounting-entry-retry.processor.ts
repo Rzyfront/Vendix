@@ -6,8 +6,10 @@ import { RequestContextService } from '../../../../../common/context/request-con
 import {
   AutoEntryService,
   AutoEntryEventData,
+  CREDIT_SALE_INTEREST_SOURCE,
   CREDIT_SALE_LIFECYCLE_SOURCE,
   isIntercompanySource,
+  isTransferLossWithoutCost,
 } from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
@@ -199,9 +201,22 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           if (isIntercompanySource(payload.source_type)) {
             return this.auto_entry_service.retryIntercompanyTransfer(payload);
           }
+          if (isTransferLossWithoutCost(payload)) {
+            return this.auto_entry_service.retryTransferLoss(payload);
+          }
+          // QUI-1451: la venta a crédito y sus intereses quedan en un mismo libro,
+          // aunque uno se reintente después de cambiar de modo fiscal.
+          if (['credit_sale.created', CREDIT_SALE_INTEREST_SOURCE].includes(payload.source_type)) {
+            const book = await this.auto_entry_service.creditSaleBook(payload);
+            if (book != null) payload.accounting_entity_id = book;
+          }
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.
-          if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
+          if (
+            posted &&
+            ['credit_sale.created', CREDIT_SALE_INTEREST_SOURCE].includes(payload.source_type) &&
+            payload.source_id
+          ) {
             await this.auto_entry_service.voidRetriedCreditSale({
               order_id: payload.source_id,
               organization_id: payload.organization_id,
@@ -211,6 +226,8 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           if (posted && payload.expense_kind === 'vendor_support_document') {
             await this.auto_entry_service.settleSupportDocumentEntry(payload);
           }
+          // QUI-1451: el saldo que usó este documento puede estar en otro libro.
+          if (posted) await this.auto_entry_service.carryAfterRetry(payload, posted);
           return posted;
         },
       );

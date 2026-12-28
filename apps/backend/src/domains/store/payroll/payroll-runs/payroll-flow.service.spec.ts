@@ -75,6 +75,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       withoutScope: () => ({
         dian_configurations: dianConfigurations,
         platform_settings: platformSettings,
+        // QUI-1451: esta nómina no descontó anticipos.
+        employee_advance_payments: { findMany: jest.fn().mockResolvedValue([]) },
       }),
       // Flujos P1.1: approve/pay write the state and the event in a transaction.
       $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),

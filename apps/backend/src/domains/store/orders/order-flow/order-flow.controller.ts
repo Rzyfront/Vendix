@@ -30,6 +30,7 @@ import {
   RefundOrderDto,
   CancelPaymentDto,
   CreateRefundDto,
+  PreviewRefundDto,
   FastTrackOrderDto,
   ReactivateOrderDto,
   UpdateOrderItemNotesDto,
@@ -696,7 +697,7 @@ export class OrderFlowController {
   @HttpCode(HttpStatus.OK)
   async previewRefund(
     @Param('orderId', ParseIntPipe) orderId: number,
-    @Body() dto: CreateRefundDto,
+    @Body() dto: PreviewRefundDto,
   ) {
     const preview = await this.refundFlowService.previewRefund(orderId, dto);
     return this.responseService.success(preview, 'Refund preview calculated');

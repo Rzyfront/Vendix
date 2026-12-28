@@ -102,11 +102,13 @@ function toDiscountLine(item: CartItem): DiscountLine {
 }
 
 /**
- * Peso de la línea en el reparto de una promoción: el total con el que la cotiza
- * el servidor.
+ * Total de la línea para las promociones, con impuesto y adiciones: el mismo con
+ * el que la cotiza el servidor. 0 en un ítem libre, que no entra.
  */
-function promotionLineWeight(item: CartItem): number {
-  return Math.max(0, promotionUnitPrice(item) * chargedUnits(item));
+export function promotionLineTotal(item: CartItem): number {
+  return item.itemType === 'custom'
+    ? 0
+    : Math.max(0, promotionUnitPrice(item) * chargedUnits(item));
 }
 
 function itemCategoryIds(item: CartItem): number[] {
@@ -122,12 +124,11 @@ function scopeWeights(
   rules: PromotionRules,
 ): number[] {
   return items.map((item) => {
-    if (item.itemType === 'custom') return 0;
     if (rules.excludeTierPricedLines && Number(item.applied_price_tier_id) > 0) return 0;
     const inScope =
       (!scope.product_ids || scope.product_ids.includes(Number(item.product?.id))) &&
       (!scope.category_ids || itemCategoryIds(item).some((id) => scope.category_ids?.includes(id)));
-    return inScope ? promotionLineWeight(item) : 0;
+    return inScope ? promotionLineTotal(item) : 0;
   });
 }
 
@@ -224,7 +225,7 @@ function stackedPromotionsByLine(
 
   const applied = scoped.map((entry) => entry.shares);
   const scopedTotal = round2(sum(applied.map(sum)));
-  const weights = items.map((item) => (item.itemType === 'custom' ? 0 : promotionLineWeight(item)));
+  const weights = items.map(promotionLineTotal);
   const orderTotal = round2(
     sum(orderWide.map((promotion) => orderAmountOverBalance(promotion, scopedTotal, sum(weights)))),
   );
@@ -327,29 +328,40 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
   const target = Math.round((sum(lines.map((l) => l.gross)) - discountTotal) * 100);
   const actual = Math.round(sum(lines.map((l, i) => bases[i] + taxOf(l, bases[i]))) * 100);
   const residual = target - actual;
-  // El centavo suelto lo absorbe la base de la línea mayor, nunca el impuesto.
-  const largest = lines.reduce((best, l, i) => (l.base > (lines[best]?.base ?? 0) ? i : best), -1);
-  if (residual !== 0 && largest >= 0) {
-    const line = lines[largest];
-    const current = bases[largest];
+  // El centavo suelto lo absorbe la base de la línea mayor; si esa no cierra
+  // (p. ej. quedó gratis), la de la siguiente con descuento. Una sola línea.
+  const candidates = lines
+    .map((line, i) => ({ i, base: line.base }))
+    .filter(({ base }) => base > 0)
+    .sort((a, b) => b.base - a.base)
+    .filter(({ i }, k) => k === 0 || discounts[i] > 0);
+  let best = { i: -1, base: 0, left: Math.abs(residual) };
+  const span = Math.abs(residual) * 2 + 3;
+  for (const { i } of candidates) {
+    const line = lines[i];
+    const current = bases[i];
     const currentTax = taxOf(line, current);
-    let best = { base: current, left: Math.abs(residual) };
-    const span = Math.abs(residual) * 2 + 3;
     for (let step = 1; step <= span && best.left > 0; step++) {
       for (const cents of [step, -step]) {
         const base = round2(current + cents / 100);
         if (base < 0 || base > line.base) continue;
         const delta = Math.round((base + taxOf(line, base) - current - currentTax) * 100);
         const left = Math.abs(residual - delta);
-        if (left < best.left) best = { base, left };
+        if (left < best.left) best = { i, base, left };
         if (left === 0) break;
       }
     }
-    bases[largest] = best.base;
   }
+  if (best.i >= 0) bases[best.i] = best.base;
+  const tax = round2(sum(lines.map((line, i) => taxOf(line, bases[i]))));
+  // Si ninguna base lo cierra, sale del impuesto: 1 ¢ por tarifa como máximo.
+  const left = target - Math.round((sum(bases) + tax) * 100);
+  const taxRows = lines.flatMap((line, i) =>
+    line.rates.filter((rate) => bases[i] > 0 && round2(bases[i] * rate) > 0),
+  ).length;
   return {
     discount: round2(sum(lines.map((line, i) => round2(line.base - bases[i])))),
-    tax: round2(sum(lines.map((line, i) => taxOf(line, bases[i])))),
+    tax: round2(tax + (Math.sign(left) * Math.min(Math.abs(left), taxRows)) / 100),
   };
 }
 

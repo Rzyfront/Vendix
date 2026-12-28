@@ -126,6 +126,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'mandatory account security email (login lockout, QUI-1264): the holder needs it to regain access, so no store can turn it off',
   'domains/organization/settings/fiscal-scope-events.listener.ts#handleFiscalScopeChanged#sendEmail':
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
+  'domains/organization/settings/fiscal-scope-events.listener.ts#handleScheduleNotice#sendEmail':
+    'asks fiscal_scope_changed of every store through emailAllowed before sending (QUI-1451)',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
     '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
   'domains/store/notifications/notification-email.service.ts#sendReady#sendEmail':
@@ -287,7 +289,8 @@ describe('notification flow catalog', () => {
       // QUI-1220: + crm_opportunity_assigned.
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
-      expect(enumTypes.length).toBe(119);
+      // QUI-1452: + stock_transfer_shortage.
+      expect(enumTypes.length).toBe(120);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -502,7 +505,8 @@ describe('notification flow catalog', () => {
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
       // plus the change proposed by an external AI (QUI-1385).
       // plus the depreciation left pending by a closed month (QUI-1401).
-      expect(adminFlows).toHaveLength(129);
+      // plus the shortage of a transfer (QUI-1452).
+      expect(adminFlows).toHaveLength(130);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -728,6 +732,8 @@ describe('notification flow catalog', () => {
       'ai_voice_quota_low',
       // QUI-1401: the skipped depreciation of a closed month is always told.
       'depreciation_pending_closed_month',
+      // QUI-1452: the sending store is always told that units are asked again.
+      'stock_transfer_shortage',
     ];
 
     /**

@@ -210,13 +210,30 @@ describe('AutoEntryService · CxC intercompañía leída del asiento (r2 H5)', (
       expect(await service.retryIntercompanyTransfer(pending())).toEqual({ id: 11 });
       expect(amounts(post.mock.calls[0][0])).toEqual([[600, 0], [0, 600]]);
       expect(post.mock.calls[0][0].entry_date).toEqual(entry_date);
-      expect(link).toHaveBeenCalledWith({ organization_id: 1, transfer_id: 7 });
+      expect(link).toHaveBeenCalledWith({
+        organization_id: 1,
+        transfer_id: 7,
+        source_type: 'intercompany_transfer.received',
+      });
     });
 
     it('usa el valor que ya registró la otra tienda', async () => {
       const { service, post } = setup(550);
       await service.retryIntercompanyTransfer(pending());
       expect(amounts(post.mock.calls[0][0])).toEqual([[550, 0], [0, 550]]);
+    });
+
+    it('QUI-1451: si la otra tienda lo registró en su libro, va al de la suya aunque ya rija el de la organización', async () => {
+      const { service, db, post } = setup(null);
+      db.accounting_entry_lines.findFirst.mockResolvedValue({
+        debit_amount: 550,
+        entry: { accounting_entity: { scope: 'STORE' } },
+      } as any);
+      const findFirst = jest.fn().mockResolvedValue({ id: 44 });
+      (db as any).accounting_entities = { findFirst };
+      await service.retryIntercompanyTransfer(pending());
+      expect(findFirst.mock.calls[0][0].where).toMatchObject({ store_id: 4, scope: 'STORE' });
+      expect(post.mock.calls[0][0].accounting_entity_id).toBe(44);
     });
 
     it('si todavía no hay costo, sigue pendiente y sin asiento', async () => {

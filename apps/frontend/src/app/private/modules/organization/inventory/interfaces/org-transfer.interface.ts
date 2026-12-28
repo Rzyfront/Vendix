@@ -1,3 +1,9 @@
+import type {
+  ShortageDecision,
+  TransferEvent,
+  TransferShortageCounts,
+} from '../../../store/inventory/transfers/advanced/transfer-shortage';
+
 /**
  * Frontend interfaces for the org-level stock transfers domain.
  *
@@ -32,7 +38,7 @@ export interface OrgTransferLocationRef {
   store_id?: number | null;
 }
 
-export interface OrgTransferItem {
+export interface OrgTransferItem extends TransferShortageCounts {
   id: number;
   stock_transfer_id: number;
   product_id: number;
@@ -101,6 +107,8 @@ export interface OrgTransfer {
   dispatch_note?: OrgTransferLinkedNote | null;
   receipt_note?: OrgTransferLinkedNote | null;
   stock_transfer_items: OrgTransferItem[];
+  stock_transfer_events?: TransferEvent[];
+  dispatcher?: { first_name: string; last_name: string } | null;
 }
 
 /** Remisión ligada a la transferencia (`transfer_out` / `transfer_in`). */
@@ -112,15 +120,6 @@ export interface OrgTransferLinkedNote {
   emission_date?: string | null;
   store_id?: number | null;
   store?: { id: number; name: string } | null;
-}
-
-/** Saldo por recibir de una línea: lo que salió menos lo recibido y lo perdido. */
-export function orgTransferItemPending(item: OrgTransferItem): number {
-  const dispatched = item.quantity_dispatched ?? item.quantity;
-  return Math.max(
-    0,
-    dispatched - (item.quantity_received ?? 0) - (item.quantity_lost ?? 0),
-  );
 }
 
 export interface OrgTransferStats {
@@ -168,10 +167,14 @@ export interface CreateOrgTransferRequest {
 export interface CompleteOrgTransferItemRequest {
   stock_transfer_item_id: number;
   quantity_received: number;
+  /** Pendiente que se mostró: si otra persona ya recibió, se rechaza. */
+  expected_pending?: number;
 }
 
 export interface CompleteOrgTransferRequest {
   items: CompleteOrgTransferItemRequest[];
+  /** Qué pasa con lo que no llegó (QUI-1452). */
+  shortages?: ShortageDecision[];
   notes?: string;
 }
 
@@ -179,11 +182,6 @@ export interface DispatchOrgTransferRequest {
   notes?: string;
   /** Conteo de salida por línea y lote (D3/D5). Sin `items` sale lo pedido. */
   items?: Array<{ id: number; quantity_dispatched: number; batch_id?: number }>;
-}
-
-export interface CloseOrgTransferWithLossRequest {
-  reason: string;
-  notes?: string;
 }
 
 export interface CancelOrgTransferRequest {

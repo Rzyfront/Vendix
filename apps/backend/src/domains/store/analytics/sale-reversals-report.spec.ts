@@ -701,6 +701,19 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
       expect(await other({ refund_method: 'bank_transfer', withholding_reversed: '300' })).toBe(11600);
     });
 
+    it('QUI-1398: los intereses devueltos cuentan como dinero que salió, no como venta', async () => {
+      const [refund] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
+      const transfer = { ...refund, refund_method: 'bank_transfer', interest_refund: '400' };
+      await answering('FROM refunds r', [transfer], async () => {
+        const { rows, sales } = await service.forCashSession(window as never);
+        const row = rows.find((r) => r.kind === 'refund')!;
+        expect(row).toMatchObject({ amount: 12300, base: 10000, tax: 1900, refund_other: 12300 });
+        const close = buildCloseReversals({ rows: [row], sales }, [], true)!;
+        expect(close.refunds.total).toBe(12300);
+        expect(close.money.other_out).toBe(12300);
+      });
+    });
+
     it('una venta mixta devuelta por «Pago original» muestra los dos medios, con el efectivo cobrado primero', async () => {
       const [refund] = ANSWERS.find(([p]) => p.source === 'FROM refunds r')![1] as object[];
       const payment = (id: number, method: string, amount: string, is_cash: boolean) => ({

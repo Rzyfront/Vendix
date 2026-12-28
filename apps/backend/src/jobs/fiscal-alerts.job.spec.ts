@@ -27,6 +27,8 @@ const DAY = 24 * 60 * 60 * 1000;
 
 function makeJob(overrides: {
   certConfigs?: any[];
+  /** Enabled configurations of the organization itself. */
+  organizationConfigs?: any[];
   onboardingConfigs?: any[];
   resolutions?: any[];
   stores?: any[];
@@ -42,6 +44,8 @@ function makeJob(overrides: {
       findMany: jest.fn(async ({ where }: any) =>
         where.certificate_expiry
           ? (overrides.certConfigs ?? [])
+          : where.store_id === null
+          ? (overrides.organizationConfigs ?? [])
           : (overrides.onboardingConfigs ?? []),
       ),
     },
@@ -676,6 +680,22 @@ describe('FiscalAlertsJob.runOnce', () => {
 
     await expect(job.runOnce(NOW)).resolves.toBeDefined();
     expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1451: no avisa del certificado de la tienda si ya factura con el de la organización', async () => {
+    const own = cert({
+      configuration_type: 'invoicing',
+      organization: { fiscal_scope: 'ORGANIZATION' },
+    });
+    const stores = [{ id: 10, name: 'Tienda Uno', organization_id: 1 }];
+    const run = async (organizationConfigs: any[]) => {
+      const { job, notifications } = makeJob({ certConfigs: [own], organizationConfigs, stores });
+      await job.runOnce(NOW);
+      return notifications.createAndBroadcast.mock.calls.length;
+    };
+    expect(await run([{ organization_id: 1, configuration_type: 'invoicing' }])).toBe(0);
+    // Sin una propia del mismo tipo, la de la tienda sigue en uso.
+    expect(await run([{ organization_id: 1, configuration_type: 'payroll' }])).toBe(1);
   });
 
   it('skips stores that are no longer active', async () => {

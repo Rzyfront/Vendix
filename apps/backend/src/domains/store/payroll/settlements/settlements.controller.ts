@@ -58,6 +58,15 @@ export class SettlementsController {
     return this.response_service.success(result);
   }
 
+  /** QUI-1454: fechas del gasto que puede elegir quien aprueba. */
+  @Get(':id/expense-date-options')
+  @Permissions('store:payroll:settlements:manage')
+  async expenseDateOptions(@Param('id') id: string) {
+    const result =
+      await this.settlement_flow_service.getExpenseDateOptions(+id);
+    return this.response_service.success(result);
+  }
+
   @Post()
   @Permissions('store:payroll:settlements:create')
   @HttpCode(HttpStatus.CREATED)

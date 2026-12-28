@@ -67,6 +67,16 @@ import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
 import { findCashSessionBlock } from './tool-write-helpers';
 import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
 import { withReadMany } from '../read-many';
+import {
+  INTEREST_OWED_ANSWERS,
+  INTEREST_PAID_ANSWERS,
+} from '../../../domains/store/orders/shared/credit-interest-return.util';
+import {
+  interestAnswersOf,
+  interestChanges,
+  interestQuestion,
+  refundInterestProblem,
+} from './refund-interest.util';
 import type { ReturnDecisionService } from '../../../domains/store/orders/order-flow/services/return-decision.service';
 import {
   createReturnDecisionTool,
@@ -2561,6 +2571,18 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             description:
               'Valor en pesos enteros (> 0 y <= propina pendiente) a devolver cuando tip_mode es "amount".',
           },
+          interest_owed: {
+            type: 'string',
+            enum: INTEREST_OWED_ANSWERS,
+            description:
+              'Solo en una venta a crédito con intereses, si preview_refund dice que aún debe: forgive (quitarlos) o keep (que los siga debiendo). Lo elige la persona; pregúntale.',
+          },
+          interest_paid: {
+            type: 'string',
+            enum: INTEREST_PAID_ANSWERS,
+            description:
+              'Solo en una venta a crédito con intereses, si preview_refund dice que ya pagó: refund (devolverlos) o keep (que la tienda los conserve). Lo elige la persona; pregúntale.',
+          },
         },
         required: ['order_id', 'items'],
       },
@@ -2624,6 +2646,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           items: normalized,
           include_shipping: args.include_shipping === true,
           ...tipFields,
+          ...interestAnswersOf(args),
           refund_method: 'original_payment',
           reason: 'Vista previa de reembolso',
         });
@@ -2671,6 +2694,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 accion_inventario: item.inventory_action,
               })),
             },
+            ...(calcAny.interest && { intereses: interestQuestion(calcAny.interest) }),
             metodos: resolveRefundMethodAvailability(order),
             metodos_nota:
               'La cuenta bancaria destino (si eliges transferencia) se elige al aplicar el reembolso.',
@@ -2780,6 +2804,24 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'number',
             description:
               'El max_refundable (techo_preview) que devolvió preview_refund para estos mismos renglones. Sin haber llamado ese preview, el reembolso no procede.',
+          },
+          interest_owed: {
+            type: 'string',
+            enum: INTEREST_OWED_ANSWERS,
+            description:
+              'Solo en una venta a crédito con intereses, si preview_refund dice que aún debe: forgive (quitarlos) o keep (que los siga debiendo). Lo elige la persona; pregúntale.',
+          },
+          interest_paid: {
+            type: 'string',
+            enum: INTEREST_PAID_ANSWERS,
+            description:
+              'Solo en una venta a crédito con intereses, si preview_refund dice que ya pagó: refund (devolverlos) o keep (que la tienda los conserve). Lo elige la persona; pregúntale.',
+          },
+          interest_seen: {
+            type: 'object',
+            description:
+              'Con intereses, obligatorio: los montos { owed, paid } de intereses.aun_debe e intereses.ya_pago que devolvió preview_refund y vio la persona.',
+            properties: { owed: { type: 'number' }, paid: { type: 'number' } },
           },
         },
         required: [
@@ -2901,6 +2943,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ...(args.confirm_voided_payment === true
             ? { confirm_voided_payment: true }
             : {}),
+          ...interestAnswersOf(args),
           ...(args.notes ? { notes: String(args.notes) } : {}),
         });
         if (!validated.ok) {
@@ -2937,6 +2980,15 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             message:
               `El techo se movió desde tu preview (viste ${ceilingSeen}, ahora es ${freshCeiling}): ` +
               'vuelve a llamar preview_refund con los renglones finales y usa su techo_preview.',
+          };
+        }
+        const interestError = refundInterestProblem(calc.interest, validated.dto);
+        if (interestError) {
+          return {
+            status: 'error',
+            target: `Orden ${order.order_number} de ${customerName(order)}`,
+            changes: [],
+            message: interestError,
           };
         }
         const methodError = methodAvailabilityError(
@@ -2982,6 +3034,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                   },
                 ]
               : []),
+            ...interestChanges(calc.interest),
             {
               field: 'cobertura',
               label: 'Cobertura (techo / ya reembolsado)',
@@ -3117,6 +3170,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           ...(args.confirm_voided_payment === true
             ? { confirm_voided_payment: true }
             : {}),
+          ...interestAnswersOf(args),
           ...(args.notes ? { notes: String(args.notes) } : {}),
         });
         if (!validated.ok) {
@@ -3140,6 +3194,15 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               error_code: 'INVALID_ARGS',
               next_step:
                 'Vuelve a llamar preview_refund con los renglones finales y usa su techo_preview.',
+            });
+          }
+          const interestError = refundInterestProblem((calc as any).interest, validated.dto);
+          if (interestError) {
+            return JSON.stringify({
+              error: interestError,
+              error_code: 'INVALID_ARGS',
+              next_step:
+                'Llama preview_refund, pregúntale a la persona qué hacemos con esos intereses y repite con su respuesta.',
             });
           }
           const methodError = methodAvailabilityError(
@@ -3174,6 +3237,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               return {
                 estado: refund.state,
                 monto: num(refund.amount),
+                // QUI-1398 — lo que aprobó la persona incluye los intereses, que van aparte.
+                ...(num(refund.interest_refund) > 0 && {
+                  intereses_devueltos: num(refund.interest_refund),
+                  total_al_cliente:
+                    Math.round(
+                      (num(refund.amount) -
+                        num(refund.withholding_reversed) +
+                        num(refund.interest_refund)) *
+                        100,
+                    ) / 100,
+                }),
                 metodo: refund.refund_method,
               };
             },

@@ -433,6 +433,16 @@ export class ReportDataAdapterService {
       net_margin: d.bottom_line?.net_margin ?? 0,
     };
 
+    // Estos dos grupos traen filas que ya son total: su encabezado dice lo mismo
+    // que la tarjeta, no la suma de las filas (QUI-1418).
+    const sectionTotals: Record<string, number> = {
+      Ingresos: summaryData['gross_revenue'],
+      Costos: summaryData['cogs'],
+    };
+    for (const row of rows) {
+      if (row.section in sectionTotals) row.section_total = sectionTotals[row.section];
+    }
+
     return { data: rows, meta: undefined, summaryData };
   }
 

@@ -109,6 +109,8 @@ interface EmptiedRefund {
   refund_method?: string | null;
   notes?: string | null;
   withholding_reversed?: Money;
+  /** Intereses devueltos aparte de `amount` (QUI-1398). */
+  interest_refund?: Money;
   subtotal_refund?: Money;
   shipping_refund?: Money;
   tax_refund?: Money;
@@ -193,7 +195,7 @@ export function continuesInNewOrder(
   return hasReceivedMoney(payments) || hasOnlineCharge(payments);
 }
 
-const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
+export const CASH_CANCELLATION_NOTES = 'Cancelación; pagos en efectivo: ';
 
 /**
  * Nota del reembolso en efectivo de una cancelación. Con varios pagos queda sin
@@ -293,7 +295,8 @@ export function remaindersByPayment(
   const returned = refunds.filter(
     (r) => RETURNED_REFUND_STATES.has(r.state ?? '') && !isRefundOfVoidedPayment(r, payments),
   );
-  const refundCash = (r: EmptiedRefund) => dec(r.amount).minus(dec(r.withholding_reversed));
+  const refundCash = (r: EmptiedRefund) =>
+    dec(r.amount).minus(dec(r.withholding_reversed)).plus(dec(r.interest_refund));
 
   // Lo que devolvió una cancelación sale de sus pagos, también lo no asentado.
   let loose = ZERO;
@@ -396,7 +399,10 @@ export function retainedMoney(order: {
   } else if (order.payment_form === '2') {
     received = Prisma.Decimal.max(settled, dec(order.total_paid));
   }
-  const returned = returnedRefunds(order).reduce((sum, r) => sum.plus(dec(r.amount)), ZERO);
+  const returned = returnedRefunds(order).reduce(
+    (sum, r) => sum.plus(dec(r.amount)).plus(dec(r.interest_refund)),
+    ZERO,
+  );
   return Prisma.Decimal.max(received.minus(returned), 0);
 }
 

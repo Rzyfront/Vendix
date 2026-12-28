@@ -595,6 +595,7 @@ export class StorePrismaService extends BasePrismaService {
       'product_images', // Relational
       'stock_transfers', // Org scoped
       'stock_transfer_items', // Relational
+      'stock_transfer_events', // Relational
       'sales_orders', // Org scoped
       'return_orders', // Org scoped
       'sales_order_items', // Relational
@@ -858,6 +859,9 @@ export class StorePrismaService extends BasePrismaService {
       stock_transfer_items: {
         stock_transfers: { organization_id: context.organization_id },
       },
+      stock_transfer_events: {
+        stock_transfers: { organization_id: context.organization_id },
+      },
       payroll_items: {
         payroll_run: { organization_id: context.organization_id },
       },
@@ -1100,12 +1104,16 @@ export class StorePrismaService extends BasePrismaService {
   private async resolveFiscalEntityForContext(context: {
     organization_id?: number | null;
     store_id?: number | null;
+    previous_book_entity_id?: number;
   }): Promise<{
     id: number | null;
     fiscal_scope: 'STORE' | 'ORGANIZATION';
   }> {
     if (!context.organization_id) {
       return { id: null, fiscal_scope: 'STORE' };
+    }
+    if (context.previous_book_entity_id) {
+      return { id: context.previous_book_entity_id, fiscal_scope: 'STORE' };
     }
 
     const fiscal_scope = await this.resolveFiscalScope(context.organization_id);
@@ -1426,6 +1434,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get stock_transfer_items() {
     return this.scoped_client.stock_transfer_items;
+  }
+
+  get stock_transfer_events() {
+    return this.scoped_client.stock_transfer_events;
   }
 
   get sales_orders() {

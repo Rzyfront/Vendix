@@ -485,6 +485,21 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 7000000 });
     });
 
+    it('QUI-1398: the interest a refunded credit sale still owes gets no link', async () => {
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        state: 'refunded',
+        grand_total: '1000000.00',
+        remaining_balance: '60000.00',
+        payment_form: '2',
+        payments: [],
+        refunds: [{ state: 'completed', amount: '1000000.00', interest_kept_owed: '60000.00' }],
+      });
+      await expect(
+        run('vendix.payment_link.create', { name: 'X', order_id: '801' }),
+      ).rejects.toThrow('se pagan en Cartera');
+      expect(paymentLinks.create).not.toHaveBeenCalled();
+    });
+
     it('rejects an amount above the balance, a paid sale and a sale of another store, without Wompi', async () => {
       await expect(
         run('vendix.payment_link.create', { name: 'X', amount: '200000.01', order_id: '801' }),

@@ -118,7 +118,11 @@ function migratedColumns(table: string): Set<string> {
 }
 
 describe('transferencias: contrato schema ↔ migraciones ↔ guard de deploy', () => {
-  it.each(['stock_transfers', 'stock_transfer_items'])(
+  it.each([
+    'stock_transfers',
+    'stock_transfer_items',
+    'stock_transfer_events',
+  ])(
     'toda columna de %s en el schema la crea alguna migración',
     (table) => {
       const created = migratedColumns(table);
