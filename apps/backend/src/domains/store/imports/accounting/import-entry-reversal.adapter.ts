@@ -406,7 +406,7 @@ async function copyReversedLines(
     importScopedSql`INSERT INTO accounting_entry_lines (entry_id, account_id, description, debit_amount, credit_amount,
         third_party_id, third_party_type, third_party_name, third_party_tax_id, third_party_dv, third_party_document_type,
         store_id, cost_center_id, created_at)
-      SELECT r.id, l.account_id, btrim('Reversal: ' || COALESCE(l.description, ''), ${JS_WHITESPACE}::text), l.credit_amount, l.debit_amount,
+      SELECT r.id, l.account_id, left(btrim('Reversal: ' || COALESCE(l.description, ''), ${JS_WHITESPACE}::text), 500), l.credit_amount, l.debit_amount,
         l.third_party_id, l.third_party_type, l.third_party_name, l.third_party_tax_id, l.third_party_dv, l.third_party_document_type,
         COALESCE(l.store_id, e.store_id), l.cost_center_id, (now() AT TIME ZONE 'UTC')
       FROM accounting_entries e
