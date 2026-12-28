@@ -61,7 +61,7 @@ describe('ImportsShell (u5-01, §14.2)', () => {
   });
 
   const el = (): HTMLElement => harness.routeNativeElement!.closest('app-imports-shell') ?? harness.fixture.nativeElement;
-  const header = (): HTMLElement => harness.fixture.nativeElement.querySelector('app-sticky-header');
+  const header = (): HTMLElement => harness.fixture.nativeElement.querySelector('app-imports-header');
   const activeTab = (): string | null =>
     header().querySelector('[aria-selected="true"]')?.getAttribute('data-tab-id') ?? null;
   // QUI-1374: the real button inside `app-button`, the one that emits `clicked`.
@@ -75,11 +75,12 @@ describe('ImportsShell (u5-01, §14.2)', () => {
     harness.detectChanges();
   };
 
-  it('título «Importación inteligente» con icono upload-cloud y pestaña «Nueva importación» en new', async () => {
+  it('un solo encabezado: «Importar datos», el paso 1 de 4 y la pestaña «Nueva importación» en new', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     harness.detectChanges();
-    expect(header().textContent).toContain('Importación inteligente');
-    expect(header().querySelector('app-icon[name="upload-cloud"], app-icon')).not.toBeNull();
+    expect(harness.fixture.nativeElement.querySelectorAll('app-imports-header').length).toBe(1);
+    expect(header().querySelector('[data-testid="header-title"]')!.textContent!.trim()).toBe('Importar datos');
+    expect(header().querySelector('[data-testid="step-now"]')!.textContent!.trim()).toBe('Paso 1 de 4 · Subir');
     expect(activeTab()).toBe('new');
     expect(el()).toBeTruthy();
   });
