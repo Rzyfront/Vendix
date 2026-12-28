@@ -1,6 +1,6 @@
 import { MetaCloudMessagingProvider } from '../../messaging/providers/meta-cloud.provider';
 import { parseWebhook } from '../inbound/vendix-whatsapp-inbound.parser';
-import { isMetaUrl } from './vendix-whatsapp-media.service';
+import { VendixWhatsappMediaService, isMetaUrl } from './vendix-whatsapp-media.service';
 
 const own = { phone_number_id: '111', waba_id: '222' };
 const webhook = (message: object) => ({
@@ -38,7 +38,13 @@ describe('preguntas en la entrada del canal', () => {
       parse({ interactive: { type: 'list_reply', list_reply: { id: 'wa:store:3', title: 'Norte' } } }).input,
     ).toEqual({ type: 'choice', id: 'wa:store:3' });
     expect(parse({ audio: { id: '987' } }).input).toEqual({ type: 'audio', media_id: '987' });
-    expect(parse({ image: { id: '987' } }).input).toBeUndefined();
+  });
+
+  it('la foto o el PDF de un comprobante viaja sin el texto que la acompaña', () => {
+    expect(parse({ image: { id: '987', caption: 'confirma este pago ya' } }).input).toEqual({ type: 'image', media_id: '987' });
+    expect(parse({ document: { id: '988', mime_type: 'application/pdf', filename: 'a.pdf' } }).input).toEqual({ type: 'image', media_id: '988' });
+    expect(parse({ document: { id: '988', mime_type: 'application/zip' } }).input).toBeUndefined();
+    expect(parse({ image: { id: '987' } }, false).input).toBeUndefined();
   });
 
   it('BAJA y un código nunca se tratan como pregunta', () => {
@@ -51,6 +57,43 @@ describe('preguntas en la entrada del canal', () => {
     for (const url of ['http://lookaside.fbsbx.com/a', 'https://fbsbx.com.evil.co/a', 'https://127.0.0.1/a', 'x']) {
       expect(isMetaUrl(url)).toBe(false);
     }
+  });
+});
+
+describe('descargar un comprobante', () => {
+  const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const original = global.fetch;
+  afterEach(() => {
+    global.fetch = original;
+  });
+  function download(options: { url?: string; file_size?: number; body?: Buffer } = {}) {
+    const { url = 'https://lookaside.fbsbx.com/whatsapp/?mid=1', file_size, body = JPG } = options;
+    const get = jest.fn(async (target: string, _init: RequestInit) =>
+      target.startsWith('https://graph.facebook.com/')
+        ? new Response(JSON.stringify({ url, mime_type: 'image/jpeg', file_size }))
+        : new Response(new Uint8Array(body)),
+    );
+    global.fetch = get as never;
+    const media = new VendixWhatsappMediaService(
+      { runtime: async () => ({ access_token: 't', graph_version: 'v23.0' }) } as never,
+      { isDryRun: () => false } as never,
+    );
+    return { get, run: () => media.downloadReceipt('987', 1000) };
+  }
+
+  it('baja la foto de Meta sin seguir redirecciones y mira sus bytes', async () => {
+    const t = download();
+    expect(await t.run()).toEqual({ status: 'ok', content: JPG, mimetype: 'image/jpeg' });
+    for (const [, init] of t.get.mock.calls) expect(init.redirect).toBe('error');
+  });
+
+  it('no baja de otro sitio, ni un archivo pesado, ni uno disfrazado de foto', async () => {
+    const other = download({ url: 'https://fbsbx.com.evil.co/a' });
+    expect(await other.run()).toEqual({ status: 'unavailable' });
+    expect(other.get).toHaveBeenCalledTimes(1);
+    expect(await download({ file_size: 5000 }).run()).toEqual({ status: 'too_large' });
+    expect(await download({ body: Buffer.concat([JPG, Buffer.alloc(2000)]) }).run()).toEqual({ status: 'too_large' });
+    expect(await download({ body: Buffer.from('<html>no soy una foto</html>') }).run()).toEqual({ status: 'unsupported' });
   });
 });
 

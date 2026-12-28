@@ -1,0 +1,79 @@
+jest.mock('../services/payment-matching.service', () => ({
+  lastDigits: (v: string | null) => {
+    const digits = String(v ?? '').replace(/\D/g, '');
+    return digits.length >= 4 ? digits.slice(-4) : null;
+  },
+}));
+
+import { CheckNotice, decideCheck, reachesStore } from './payment-check.rules';
+
+const AT = new Date('2027-01-05T20:40:00Z');
+const ACCOUNTS = [{ account_number: '000004321', bank_name: 'Bancolombia', bank_code: null }];
+const min = (minutes: number) => new Date(AT.getTime() + minutes * 60_000);
+const notice = (over: Partial<CheckNotice> = {}): CheckNotice => ({
+  id: 1, status: 'unassigned', parse_status: 'template', signature_verified: true, forwarder_authorized: true,
+  bank: 'bancolombia', amount: 45000, occurred_at: AT, payer_name: 'Rosa Prueba Díaz', payer_bank: null, reference: null,
+  destination_account_last4: '4321', use: null, ...over,
+});
+const used = (id: number, over: Partial<CheckNotice> = {}) =>
+  notice({ id, status: 'assigned', use: { source_type: 'order_payment', source_id: 7, used_at: AT, used_by_user_id: 2 }, ...over });
+const reading = (over: Record<string, unknown> = {}) =>
+  ({ amount: 45000, occurred_at: null, payer_name: null, reference: null, destination_account_last4: null, ...over }) as never;
+const ask = (over: Record<string, unknown> = {}) => ({ amount: 45000, asked_at: null, reading: null, ...over }) as never;
+
+describe('decideCheck', () => {
+  it('confirma solo con un aviso auténtico y libre', () => {
+    expect(decideCheck(ask(), [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 1 } });
+    for (const over of [{ signature_verified: false }, { forwarder_authorized: false }, { parse_status: 'ai' }]) {
+      expect(decideCheck(ask(), [notice(over)], ACCOUNTS)).toEqual({ status: 'pending', untrusted: true });
+    }
+  });
+
+  it('sin aviso queda pendiente y no dice que hubo otra transferencia parecida', () => {
+    expect(decideCheck(ask(), [], ACCOUNTS)).toEqual({ status: 'pending', untrusted: false });
+    expect(decideCheck(ask({ reading: reading(), asked_at: AT }), [notice({ amount: 40000 })], ACCOUNTS)).toEqual({
+      status: 'pending', untrusted: false,
+    });
+  });
+
+  it('con el mismo pagador a la misma hora y otro valor, no coincide', () => {
+    const question = ask({ asked_at: AT, reading: reading({ payer_name: 'Rosa Prueba Díaz' }) });
+    expect(decideCheck(question, [notice({ amount: 4500 })], ACCOUNTS)).toMatchObject({
+      status: 'mismatch', differences: [{ field: 'amount', asked: '45000', bank: '4500' }],
+    });
+  });
+
+  it('una foto enviada a otra cuenta no coincide', () => {
+    expect(decideCheck(ask({ reading: reading({ destination_account_last4: '9999' }) }), [], ACCOUNTS)).toMatchObject({
+      status: 'mismatch', differences: [{ field: 'destination_account', asked: '9999', bank: null }],
+    });
+  });
+
+  it('un aviso ya usado se dice; con otro libre igual, no se adivina', () => {
+    expect(decideCheck(ask(), [used(1)], ACCOUNTS)).toMatchObject({ status: 'already_used' });
+    const both = [used(1), notice({ id: 2, occurred_at: min(4) })];
+    expect(decideCheck(ask({ asked_at: AT, reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'already_used', notice: { id: 1 } });
+    expect(decideCheck(ask({ asked_at: min(4), reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
+    expect(decideCheck(ask({ asked_at: min(2), reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'several_matches' });
+  });
+
+  it('dos pagos iguales en el mismo instante se pueden elegir por separado', () => {
+    const twins = [notice({ id: 1, payer_name: 'Ana' }), notice({ id: 2, payer_name: 'Luis' })];
+    const decision = decideCheck(ask(), twins, ACCOUNTS);
+    if (decision.status !== 'several_matches') throw new Error(decision.status);
+    expect(new Set(decision.matches.map((m) => m.occurred_at)).size).toBe(2);
+    const picked = decideCheck(ask({ asked_at: new Date(decision.matches[1].occurred_at) }), twins, ACCOUNTS);
+    expect(picked).toMatchObject({ status: 'confirmed', notice: { payer_name: decision.matches[1].payer_name } });
+  });
+
+  it('la referencia ayuda a escoger, pero su falta no frena', () => {
+    const two = [notice({ id: 1 }), notice({ id: 2, reference: 'M12345678' })];
+    expect(decideCheck(ask({ reading: reading({ reference: 'M12345678' }) }), two, ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
+    expect(decideCheck(ask({ reading: reading({ reference: 'X99999999' }) }), [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('un aviso de una cuenta que no es de la tienda no cuenta', () => {
+    expect(reachesStore({ bank: 'bancolombia', destination_account_last4: '4321' }, ACCOUNTS)).toBe(true);
+    expect(reachesStore({ bank: 'bancolombia', destination_account_last4: '1111' }, ACCOUNTS)).toBe(false);
+  });
+});

@@ -29,6 +29,7 @@ src/ai-engine/tools/domains/invoicing.tools.spec.ts
 src/ai-engine/tools/domains/marketing.tools.spec.ts
 src/ai-engine/tools/domains/memberships.tools.spec.ts
 src/ai-engine/tools/domains/orders.tools.spec.ts
+src/ai-engine/tools/domains/payment-check.tools.spec.ts
 src/ai-engine/tools/domains/payments.tools.spec.ts
 src/ai-engine/tools/domains/payroll-vex.tools.spec.ts
 src/ai-engine/tools/domains/payroll.tools.spec.ts
@@ -88,8 +89,6 @@ src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
 src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
-src/domains/store/coupons/coupon-usage.util.spec.ts
-src/domains/store/payments/services/addi-payments.service.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
 src/domains/ecommerce/workflows-public/ecommerce-documents-signing.controller.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
@@ -179,6 +178,7 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
@@ -381,6 +381,7 @@ src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/orders/utils/pos-order-number.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
+src/domains/store/payment-validation/ai/adapters/payment-ai.schemas.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-query.service.spec.ts
@@ -388,6 +389,9 @@ src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
+src/domains/store/payment-validation/check/payment-check-follow-up.processor.spec.ts
+src/domains/store/payment-validation/check/payment-check.rules.spec.ts
+src/domains/store/payment-validation/check/payment-check.text.spec.ts
 src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
@@ -413,6 +417,7 @@ src/domains/store/payments/payments.service.promo-line-discount.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
+src/domains/store/payments/services/addi-payments.service.spec.ts
 src/domains/store/payments/services/bank-accounts.service.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
@@ -511,6 +516,7 @@ src/domains/store/taxes/utils/final-price.util.spec.ts
 src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
+src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts

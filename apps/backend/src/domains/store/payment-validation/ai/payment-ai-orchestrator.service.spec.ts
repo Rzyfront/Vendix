@@ -180,6 +180,9 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   return { service, prisma, analyses, ledgerRows, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor };
 }
 
+/** Las filas del pago; la del archivo (`file:<sha>`) es la lectura compartida. */
+const own = (t: { analyses: { rows: any[] } }) => t.analyses.rows.filter((r) => !r.dedup_key.startsWith('file:'));
+
 beforeEach(() => mockRequestContext({ store_id: STORE, organization_id: 1, user_id: 7 }));
 
 describe('PaymentAiOrchestratorService.analyzePayment', () => {
@@ -346,7 +349,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     t.vision.read.mockResolvedValue(failed('timeout'));
     const out = await t.service.analyzePayment('order_payment:10');
     expect(out).toEqual({ status: 'unread', classification: null, retryable: true });
-    expect(t.analyses.rows).toHaveLength(1);
+    expect(own(t)).toHaveLength(1);
     expect(t.analyses.rows[0]).toMatchObject({ kind: 'receipt_read', status: 'failed', error_code: 'timeout', attempts: 1 });
     expect(t.classifier.classify).not.toHaveBeenCalled();
     expect(t.reuse.record).not.toHaveBeenCalled();
@@ -429,7 +432,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       t.pool.check.mockResolvedValue({ allowed: true });
       const out = await t.service.analyzePayment('order_payment:10');
       expect(out).toEqual({ status: 'done', classification: 'done', retryable: false });
-      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      const reads = own(t).filter((r) => r.kind === 'receipt_read');
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, dedup_key: `read:order_payment:10:${SHA}`, error_code: null });
       expect(t.vision.read).toHaveBeenCalledTimes(1);
@@ -506,7 +509,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       await t.service.analyzePayment('order_payment:10');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
       expect(t.classifier.classify).toHaveBeenCalledTimes(1);
-      expect(t.analyses.rows).toHaveLength(2);
+      expect(own(t)).toHaveLength(2);
       expect(t.ledgerRows).toHaveLength(2);
       expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
     });
@@ -553,7 +556,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       const out = await t.service.analyzePayment('order_payment:10', { manual: true, nonce: 'ab12cd34', requested_by: 7 });
       expect(out.status).toBe('done');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
-      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      const reads = own(t).filter((r) => r.kind === 'receipt_read');
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, receipt_sha256: SHA, manual: true });
     });
@@ -829,7 +832,7 @@ describe('T153: los reintentos no chocan con las llaves únicas', () => {
     await t.service.analyzePayment('order_payment:10');
     const out = await t.service.analyzePayment('order_payment:10');
     expect(out.status).toBe('done');
-    const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+    const reads = own(t).filter((r) => r.kind === 'receipt_read');
     expect(reads).toHaveLength(1);
     expect(reads[0]).toMatchObject({ status: 'done', attempts: 3 });
     // Una creación por la lectura y otra por el análisis: ninguna repetida.
