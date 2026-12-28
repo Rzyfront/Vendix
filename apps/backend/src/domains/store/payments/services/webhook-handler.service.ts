@@ -1673,7 +1673,11 @@ export class WebhookHandlerService {
           return;
         }
 
-        await this.applyWompiTransaction(txn, data);
+        if (!event.storeId) {
+          this.logger.warn(`Wompi notice ${txn.id} without its store: nothing applied`);
+          return;
+        }
+        await this.applyWompiTransaction(txn, event.storeId, data);
         break;
       }
       default:
@@ -1689,6 +1693,9 @@ export class WebhookHandlerService {
    *   2. Frontend-driven force-confirm flow (`CheckoutService.confirmWompiPayment`)
    *      that polls Wompi directly when the user returns from the widget.
    *
+   * `storeId` is the store that received the notice, or the one of the order being
+   * confirmed: only its payments and links are looked up. Without it nothing is applied.
+   *
    * `gatewayResponse` defaults to `{ transaction: txn }` so callers from a
    * polled flow don't need to fabricate an event envelope.
    *
@@ -1698,10 +1705,15 @@ export class WebhookHandlerService {
    */
   async applyWompiTransaction(
     txn: any,
+    storeId: number,
     gatewayResponse?: any,
   ): Promise<string | null> {
     if (!txn?.id) {
       this.logger.warn('applyWompiTransaction called without txn.id');
+      return null;
+    }
+    if (!Number.isInteger(storeId) || storeId <= 0) {
+      this.logger.warn(`Wompi transaction ${txn.id} without its store: nothing applied`);
       return null;
     }
 
@@ -1731,7 +1743,7 @@ export class WebhookHandlerService {
     // Delegating to `updatePaymentStatus` (the unified atomic CAS path) means
     // Wompi shares the exact same atomic state machine + post-commit
     // confirm/cancel orchestration as the other gateways.
-    await this.handleWompiPaymentLookup(txn, mappedStatus, payload);
+    await this.handleWompiPaymentLookup(txn, storeId, mappedStatus, payload);
 
     // Check if this transaction is linked to a payment link.
     const paymentLinkId = txn.payment_link_id;
@@ -1740,6 +1752,7 @@ export class WebhookHandlerService {
         await this.paymentLinksService?.handlePaymentCompleted(
           paymentLinkId,
           txn,
+          storeId,
         );
       } catch (error) {
         this.logger.warn(`Failed to update payment link: ${error.message}`);
@@ -1836,27 +1849,32 @@ export class WebhookHandlerService {
    *   1. PRIMARY: gateway_reference == txn.reference  (the canonical match)
    *   2. FALLBACK: transaction_id == txn.id           (real Wompi id, set on prior webhook)
    *   3. LAST RESORT: transaction_id == txn.reference (legacy rows pre-gateway_reference)
+   * Always among the Wompi payments of the store (same rule as the reconciliation).
    */
-  private async findWompiPayment(txn: any): Promise<any | null> {
+  private async findWompiPayment(txn: any, storeId: number): Promise<any | null> {
     const client = this.prisma.withoutScope();
+    const ofStore = {
+      orders: { store_id: storeId },
+      store_payment_method: { system_payment_method: { type: 'wompi' } },
+    } satisfies Prisma.paymentsWhereInput;
 
     if (txn?.reference) {
       const byRef = await client.payments.findFirst({
-        where: { gateway_reference: String(txn.reference) },
+        where: { ...ofStore, gateway_reference: String(txn.reference) },
       });
       if (byRef) return byRef;
     }
 
     if (txn?.id) {
       const byId = await client.payments.findFirst({
-        where: { transaction_id: String(txn.id) },
+        where: { ...ofStore, transaction_id: String(txn.id) },
       });
       if (byId) return byId;
     }
 
     if (txn?.reference) {
       const legacyByRef = await client.payments.findFirst({
-        where: { transaction_id: String(txn.reference) },
+        where: { ...ofStore, transaction_id: String(txn.reference) },
       });
       if (legacyByRef) return legacyByRef;
     }
@@ -1873,10 +1891,11 @@ export class WebhookHandlerService {
    */
   private async handleWompiPaymentLookup(
     txn: any,
+    storeId: number,
     status: string,
     gatewayResponse: any,
   ): Promise<void> {
-    const payment = await this.findWompiPayment(txn);
+    const payment = await this.findWompiPayment(txn, storeId);
     if (!payment) {
       this.logger.warn(
         `Wompi payment not found. reference=${txn?.reference} id=${txn?.id}`,

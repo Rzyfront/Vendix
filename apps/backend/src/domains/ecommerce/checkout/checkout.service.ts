@@ -5183,7 +5183,7 @@ export class CheckoutService {
     // to the store the customer is browsing.
     const order = await this.store_prisma.orders.findFirst({
       where: { id: orderId },
-      select: { customer_id: true, state: true },
+      select: { customer_id: true, state: true, store_id: true },
     });
 
     if (!order) {
@@ -5317,7 +5317,7 @@ export class CheckoutService {
 
     // Apply the txn through the shared webhook-handler logic so we don't
     // duplicate state mapping, idempotency checks, or order-cancel side effects.
-    const mappedState = await this.webhookHandler.applyWompiTransaction(txn);
+    const mappedState = await this.webhookHandler.applyWompiTransaction(txn, order.store_id);
 
     // Reload payment + order to return the canonical post-apply state.
     const finalPayment = await this.store_prisma.payments.findUnique({

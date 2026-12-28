@@ -170,6 +170,41 @@ describe('WebhookHandlerService', () => {
       expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
     });
 
+    it('looks up the notice among the Wompi payments of the store that received it', async () => {
+      const find = prisma.payments.findFirst as jest.Mock;
+      find.mockResolvedValue(null);
+      await service.handleWebhook(mockWompiEvent);
+      const ofStore = {
+        orders: { store_id: 7 },
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
+      };
+      const { id, reference } = mockWompiEvent.data.transaction;
+      expect(find.mock.calls.map(([args]) => args.where)).toEqual([
+        { ...ofStore, gateway_reference: reference },
+        { ...ofStore, transaction_id: id },
+        { ...ofStore, transaction_id: reference },
+      ]);
+    });
+
+    it('applies nothing without the store of the notice', async () => {
+      await service.handleWebhook({ ...mockWompiEvent, storeId: undefined });
+      const txn = { ...mockWompiEvent.data.transaction, payment_link_id: 'wl_9' };
+      await expect(
+        service.applyWompiTransaction(txn, undefined as unknown as number),
+      ).resolves.toBeNull();
+      expect(prisma.payments.findFirst).not.toHaveBeenCalled();
+      expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('hands the payment link over with the store of the notice', async () => {
+      (prisma.payments.findFirst as jest.Mock).mockResolvedValue(null);
+      const handlePaymentCompleted = jest.fn();
+      (service as any).paymentLinksService = { handlePaymentCompleted };
+      const txn = { ...mockWompiEvent.data.transaction, payment_link_id: 'wl_9' };
+      await service.handleWebhook({ ...mockWompiEvent, data: { transaction: txn } });
+      expect(handlePaymentCompleted).toHaveBeenCalledWith('wl_9', txn, 7);
+    });
+
     it('should handle unknown processor gracefully', async () => {
       const unknownEvent: WebhookEvent = {
         processor: 'unknown',
