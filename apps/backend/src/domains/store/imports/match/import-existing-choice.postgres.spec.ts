@@ -2582,6 +2582,24 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(await citiesOf(old.id)).toEqual(['Cali']);
   });
 
+  it('un documento repetido y una dirección que no se guarda en la misma hoja: ninguna fila pierde su aviso (u5-30)', async () => {
+    const a = await createStore('A');
+    const old = await customer(a, { document_type: 'CC', document_number: nit() });
+    const [who, document] = [['CC', old.document_number, 'Nombre', old.last_name, ''], nit()];
+    const p = await preview(a, 'customers', PLACE, [
+      [...who, 'Calle 1', 'Bogotá'], [...who, 'Calle 2', 'Cali'],
+      ['CC', document, 'Sara', 'Ruiz', '', 'Calle 3', 'Pasto'], ['CC', document, 'Sara', 'Ruiz', '', 'Calle 4', 'Neiva'],
+    ]);
+    await chooseAll(a, p, 'update');
+    const rows = await rowsOf(a, p);
+    // The row left out says both things: it is repeated, and its address is not saved.
+    expect(codes(rows[0])).toEqual(expect.arrayContaining(['duplicate_in_file', REPEATED]));
+    expect(rows.map((row) => messageOf(row, REPEATED))).toEqual([
+      expect.stringContaining('no se guarda'), expect.stringContaining('no se guarda'),
+      expect.stringContaining('trae el mismo documento'), expect.stringContaining('trae el mismo documento'),
+    ]);
+  });
+
   it('la dirección que se queda fuera ya la tiene el cliente, o es la misma, o la fila se deja como está: nada que avisar', async () => {
     const a = await createStore('A');
     const old = await customer(a, { document_type: 'CC', document_number: nit() });

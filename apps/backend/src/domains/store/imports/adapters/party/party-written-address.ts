@@ -137,11 +137,22 @@ export async function suppliersToMove<T extends { supplier_id: number; address: 
 /**
  * Gives the supplier ANOTHER address, as a chosen row does: the previous one
  * is not touched, so its undo gives it back whole, and whoever shares it keeps
- * it. In `ctx.tx`: a page that is cut leaves neither the address nor the link.
+ * it. The phone and the label of the previous one go on in it, because a file
+ * of suppliers does not say them; its coordinates do not: they are of the
+ * other place. In `ctx.tx`: a page that is cut leaves neither the address nor
+ * the link.
  */
 export async function moveSupplier(supplierId: number, address: WrittenAddress, ctx: ApplyCtx): Promise<ImportApplyRowEffect> {
   const { store_id, organization_id } = ctx.snapshot;
-  const { id } = await ctx.tx.addresses.create({ data: { ...address, organization_id, store_id }, select: { id: true } });
+  const supplier = await ctx.tx.suppliers.findFirst({
+    where: suppliersWhere([supplierId], ctx.snapshot),
+    select: { addresses: { select: { phone_number: true, label: true } } },
+  });
+  const { phone_number = null, label = null } = supplier?.addresses ?? {};
+  const { id } = await ctx.tx.addresses.create({
+    data: { ...address, phone_number, label: address.label ?? label, organization_id, store_id },
+    select: { id: true },
+  });
   await ctx.tx.suppliers.updateMany({ where: suppliersWhere([supplierId], ctx.snapshot), data: { address_id: id, updated_at: new Date() } });
   return collateralEffect(ADDRESS_TABLE, id);
 }
@@ -296,8 +307,10 @@ const rowsOf = (normalized: unknown): Data[] =>
 /**
  * An address this run added that is no longer what its row says: somebody
  * changed it, or made it the main one of the customer, so the record is not
- * undone (§9.3, `changed_after_import`). One somebody deleted has nothing left
- * to keep. The link and the data of a customer go together: if its address
+ * undone (§9.3, `changed_after_import`). Its coordinates do not count: the
+ * map of the routes puts them by itself. Nor the phone and the label the load
+ * took from the previous address of the supplier (`moveSupplier`). One
+ * somebody deleted has nothing left to keep. The link and the data of a customer go together: if its address
  * stays, both do.
  *
  * Only of tables that update: a chosen row completes the address the record
@@ -306,20 +319,32 @@ const rowsOf = (normalized: unknown): Data[] =>
 export async function changedAddresses(probe: PosteriorActivityProbe, items: readonly ImportRunItem[], addressOf: AddressOf, ctx: RevertCtx): Promise<LaterActivity[]> {
   const mine = probe.probed(items).filter((item) => item.action !== 'created' && item.entity_id !== null);
   if (mine.length === 0) return [];
-  const { run_id, store_id } = probe.run;
+  const { run_id, store_id, organization_id } = probe.run;
   const [{ entity }] = mine;
-  const found = await importScopedQueryRaw<(StoredAddress & { entity_id: number; normalized_row: unknown; address_id: number; extra: boolean; made_primary: boolean })[]>(
+  const found = await importScopedQueryRaw<
+    (StoredAddress & {
+      entity_id: number;
+      normalized_row: unknown;
+      address_id: number;
+      phone_number: string | null;
+      made_primary: boolean;
+      /** The one the supplier had before the run. */
+      previous_phone: string | null;
+      previous_label: string | null;
+    })[]
+  >(
     ctx.tx as never,
     importScopedSql`
       SELECT i."entity_id"::int AS entity_id, i."normalized_row", d."id"::int AS address_id,
         d."address_line1", d."address_line2", d."city", d."state_province", d."country_code", d."postal_code", d."municipality_code", d."label",
-        (d."phone_number" IS NOT NULL OR d."latitude" IS NOT NULL OR d."longitude" IS NOT NULL) AS extra,
+        d."phone_number", p."phone_number" AS previous_phone, p."label" AS previous_label,
         (d."is_primary" AND d."user_id" IS NOT NULL AND EXISTS (SELECT 1 FROM "addresses" o
           WHERE o."user_id" = d."user_id" AND ${tenantSql({ store_id }, 'o')} AND o."type" = d."type" AND o."id" < d."id")) AS made_primary
       FROM "import_run_items" i
       JOIN "import_tables" t ON t."id" = i."table_id" AND t."movement" IN ('upsert', 'update')
       JOIN "import_run_effects" f ON f."item_id" = i."id" AND f."kind" = ${COLLATERAL_EFFECT_KIND} AND f."ref_table" = ${ADDRESS_TABLE}
       JOIN "addresses" d ON d."id" = f."ref_id" AND ${tenantSql({ store_id }, 'd')}
+      LEFT JOIN "addresses" p ON d."user_id" IS NULL AND (${tenantSql({ organization_id }, 'p')} OR ${tenantSql({ store_id }, 'p')}) AND p."id"::text = i."before" ->> 'address_id'
       WHERE i."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'i')} AND i."entity" = ${entity}
         AND i."action" <> 'created' AND i."entity_id" = ANY(${[...new Set(mine.map((item) => item.entity_id as number))]}::int[])
       ORDER BY d."id"`,
@@ -329,9 +354,11 @@ export async function changedAddresses(probe: PosteriorActivityProbe, items: rea
     const rows = rowsOf(address.normalized_row);
     if (rows.length === 0 || changed.has(address.entity_id)) continue;
     // The writer only makes the first address of a customer the main one.
-    const asWritten = !address.extra && !address.made_primary && rows.some((data) => {
+    const phone = address.phone_number === null || address.phone_number === address.previous_phone;
+    const label = address.label !== null && address.label === address.previous_label ? null : address.label;
+    const asWritten = phone && !address.made_primary && rows.some((data) => {
       const written = addressOf(data);
-      return written !== null && isWritten(address, written);
+      return written !== null && isWritten({ ...address, label }, written);
     });
     if (!asWritten) changed.set(address.entity_id, address.address_id);
   }

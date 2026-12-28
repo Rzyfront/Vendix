@@ -1136,9 +1136,143 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         expect(await endsOf(job)).toEqual({ 'updated:reverted': 105 });
         expect(await photo()).toEqual(before);
       });
+
+      it.each([
+        ['in one go', false],
+        ['cut before its items and continued', true],
+      ])('another city keeps the phone and the label of the previous address, not its place on the map (%s), and goes back (u5-30)', async (_how, continued) => {
+        const record = await supplier({ address: { label: 'Bodega norte', latitude: 6.25, longitude: -75.56 } });
+        const before = await photo();
+        const targets = [supplierRow(record, newSupplierCells)];
+        const job = continued ? await cut('suppliers', 'upsert', targets) : await update('suppliers', 'upsert', targets);
+        if (continued) await goOn(job);
+        const loaded = added(before, await photo());
+        expect(loaded).toHaveLength(1);
+        expect(loaded[0]).toMatchObject({ ...newSupplierCells, phone_number: OLD_ADDRESS.phone_number, label: 'Bodega norte', latitude: null, longitude: null });
+
+        expect(await undo(s, job)).toEqual({ 'suppliers:updated': 'reverted' });
+        expect(await photo()).toEqual(before);
+      });
+
+      it.each([
+        ['its phone', { phone_number: '3009998877' }],
+        ['its label', { label: 'Oficina' }],
+      ])('%s changed by hand in the new address keeps the supplier blocked (u5-30)', async (_what, data) => {
+        const record = await supplier({ address: { label: 'Bodega norte' } });
+        const before = await photo();
+        const job = await update('suppliers', 'upsert', [supplierRow(record, newSupplierCells)]);
+        const [mine] = added(before, await photo());
+        await db().addresses.update({ where: { id: mine.id }, data });
+        const edited = await photo();
+
+        expect(await undo(s, job)).toEqual({ 'suppliers:updated': 'changed_after_import' });
+        expect(await photo()).toEqual(edited);
+      });
+
+      it('one supplier in two pages leaves one item, and the undo gives everything back (u5-30)', async () => {
+        const twice = await supplier({ address: { label: 'Bodega norte' } });
+        const targets = [supplierRow(twice, newSupplierCells)];
+        for (let i = 0; i < 99; i += 1) targets.push(supplierRow(await supplier()));
+        targets.push(supplierRow(twice, { address_line1: 'Calle 99', city: 'Neiva' }));
+        const before = await photo();
+        const job = await update('suppliers', 'upsert', targets);
+        expect((await itemsOf(job)).filter(({ entity_id }) => entity_id === twice.id)).toHaveLength(1);
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await photo()).toEqual(before);
+      });
     });
 
     describe('customers', () => {
+      it('the map puts the coordinates of the added address by itself: the undo goes on; with the street changed too, it stays (u5-30)', async () => {
+        const [routed, edited] = [await customer([s]), await customer([s])];
+        const before = await photo();
+        const job = await update('customers', 'upsert', [customerRow(routed), customerRow(edited)]);
+        const mine = added(before, await photo());
+        await db().addresses.updateMany({ where: { id: { in: mine.map(({ id }) => id) } }, data: { latitude: 3.45, longitude: -76.53 } });
+        await db().addresses.update({ where: { id: mine[1].id }, data: { address_line1: 'Avenida 30 # 4-5' } });
+
+        await undoAll(job);
+        expect(await endsOf(job)).toEqual({ 'updated:reverted': 1, 'updated:blocked:changed_after_import': 1 });
+        expect(added(before, await photo()).map(({ user_id }) => user_id)).toEqual([edited.id]);
+      });
+
+      it('one of a sister store «Revisar» did not recognise, whose permissions fail: no address is left behind (u5-30)', async () => {
+        const away = await customer([sister]);
+        const before = await photo();
+        const spy = jest.spyOn(CustomersService.prototype, 'recordCustomerConsent').mockRejectedValueOnce(new Error('sin conexión'));
+        const { row } = customerRow(away, { ...newCustomerCells, contact_consent: 'No' });
+        const job = await update('customers', 'upsert', [{ id: null, row }]);
+        expect(spy).toHaveBeenCalled();
+        spy.mockRestore();
+        expect(added(before, await photo())).toHaveLength(1);
+        expect(JSON.stringify((await rowsOf(job))[0].errors)).toContain('permisos de contacto de la fila no se pudieron guardar');
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await photo()).toEqual(before);
+      });
+
+      it('one of a sister store with two addresses that buys here: the link and both addresses stay (u5-30)', async () => {
+        const away = await customer([sister]);
+        const before = await photo();
+        const job = await update('customers', 'upsert', [customerRow(away), customerRow(away, { address_line_1: 'Calle 99', city: 'Neiva' })]);
+        await db().orders.create({
+          data: { store_id: s.store_id, customer_id: away.id, order_number: `O-${uid()}`, subtotal_amount: 0, grand_total: 0, currency: 'COP' } as any,
+        });
+        const bought = await photo();
+        expect(added(before, bought)).toHaveLength(2);
+
+        const { shown } = await undoAll(job);
+        expect(await photo()).toEqual(bought);
+        const ends = Object.keys(await endsOf(job));
+        expect(ends.every((end) => end.includes(':blocked:'))).toBe(true);
+        expect(JSON.stringify(shown)).not.toContain('"revertible":2');
+      });
+
+      it('the main address was of the import and a person added others: the newest is the main one, as when it is deleted by hand (u5-30)', async () => {
+        const record = await customer([s], null);
+        const job = await update('customers', 'upsert', [customerRow(record)]);
+        const byHand = [];
+        for (const address_line1 of ['Calle 1', 'Calle 2']) {
+          byHand.push(await db().addresses.create({
+            data: { ...OLD_ADDRESS, address_line1, store_id: s.store_id, user_id: record.id, type: 'shipping', is_primary: false },
+          }));
+        }
+
+        expect(await undo(s, job)).toEqual({ 'customers:updated': 'reverted' });
+        const left = await db().addresses.findMany({ where: { user_id: record.id }, orderBy: { id: 'asc' } });
+        expect(left.map(({ id, is_primary }) => [id, is_primary])).toEqual([[byHand[0].id, false], [byHand[1].id, true]]);
+      });
+
+      it('an address added by hand between the cut and «Continuar» blocks the customer, and none is lost (u5-30)', async () => {
+        const record = await customer([s]);
+        const before = await photo();
+        const job = await cut('customers', 'upsert', [customerRow(record)]);
+        await db().addresses.create({
+          data: { ...OLD_ADDRESS, address_line1: 'Calle 1', store_id: s.store_id, user_id: record.id, type: 'shipping', is_primary: false },
+        });
+        await goOn(job);
+        const now = await photo();
+        expect(added(before, now)).toHaveLength(2);
+
+        await undoAll(job);
+        expect(await endsOf(job)).toEqual({ 'updated:blocked:changed_after_import': 1 });
+        expect(await photo()).toEqual(now);
+      });
+
+      it('one customer in two pages leaves one item, and the undo gives everything back (u5-30)', async () => {
+        const twice = await customer([s]);
+        const targets = [customerRow(twice)];
+        for (let i = 0; i < 10; i += 1) targets.push(customerRow(await customer([s])));
+        targets.push(customerRow(twice, { address_line_1: 'Calle 99', city: 'Neiva' }));
+        const before = await photo();
+        const job = await update('customers', 'upsert', targets);
+        expect((await itemsOf(job)).filter(({ entity_id }) => entity_id === twice.id)).toHaveLength(1);
+
+        expect((await undoAll(job)).outcome).toBe('reverted');
+        expect(await photo()).toEqual(before);
+      });
+
       it('another address and other permissions of an existing customer go back; the ones the customer had stay', async () => {
         const [withOne, withNone] = [await customer([s]), await customer([s], null)];
         const before = await photo();
