@@ -1618,6 +1618,77 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       expect(await db().inventory_adjustments.count({ where: { product_id: id } })).toBe(0);
     });
 
+    /** The row as the person leaves it in Revisar while the import is back in «Lista». */
+    const editing = async (store: SpecStore, p: Preview, change: (revision: number) => Promise<unknown>) => {
+      const { status, revision } = await db().import_runs.findUniqueOrThrow({ where: { id: p.run.id } });
+      expect(status).toBe('ready');
+      await inStore(store, () => change(revision));
+    };
+
+    it('el corte, la persona excluye una fila en Revisar y vuelve a cargar: esa no se cuenta, la otra sí (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [out, stays], p } = await counted(a, 2);
+      await cutAfterPage(a, p);
+      const [first] = await rowsOf(a, p);
+      await editing(a, p, (revision) => staging.setRowExcluded(p.run.public_id, p.table_id, first.row_ref, revision, true));
+      const { outcome, results, counters } = await load(a, p);
+      expect([outcome, await stockOf(out.id), await stockOf(stays.id)]).toEqual(['completed', 10, 12]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: out.id } })).toBe(0);
+      expect(totals(await entriesOf(a, p, 1))).toEqual([800]);
+      expect(results.map((r) => r.outcome)).toEqual(['excluded', 'updated']);
+      expect(counters).toMatchObject({ updated: 1, skipped: 0, errors: 0 });
+    });
+
+    it('el corte, la persona vuelve a elegir «Actualizar» en una fila: las dos se cuentan una vez (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old, p } = await counted(a, 2);
+      await cutAfterPage(a, p);
+      const [first] = await rowsOf(a, p);
+      await editing(a, p, (revision) => staging.setRowExcluded(p.run.public_id, p.table_id, first.row_ref, revision, true));
+      await editing(a, p, (revision) => staging.setRowExcluded(p.run.public_id, p.table_id, first.row_ref, revision, false));
+      // Its notice left with the check: only the other one still has it.
+      expect(await reasons(p)).toEqual([null, 'stock_no_time']);
+      const { outcome, results, counters } = await load(a, p);
+      expect([outcome, await reasons(p)]).toEqual(['completed', [null, null]]);
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([12, 12]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: old.map((r) => r.id) } } })).toBe(2);
+      expect(totals(await entriesOf(a, p, 2))).toEqual([800, 800]);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['updated', null], ['updated', null]]);
+      expect(counters).toMatchObject({ updated: 2, skipped: 0, errors: 0 });
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([10, 10]);
+    });
+
+    it('un archivado con el mismo SKU y movimientos viejos no deja al nuevo sin inventario (u5-32)', async () => {
+      const a = await createStore('A');
+      const gone = await product(a);
+      await db().inventory_transactions.create({ data: { organization_id: a.organization_id, product_id: gone.id, type: 'stock_in', quantity_change: 5 } as any });
+      const sku = `ARCH-${uid()}`;
+      const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'cost_price', 'stock_quantity'], [[sku, 'Nuevo', 1_000, 400, 5]]);
+      await cutAfterPage(a, p);
+      const { id } = await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } });
+      await db().products.update({ where: { id: gone.id }, data: { sku, state: 'archived' } });
+      // The product itself moved before this load: nobody loaded by hand what is missing.
+      await db().inventory_transactions.create({ data: { organization_id: a.organization_id, product_id: id, type: 'stock_in', quantity_change: 0, created_at: new Date(Date.now() - 86_400_000) } as any });
+      await load(a, p);
+      expect([await stockOf(id), await reasons(p)]).toEqual([5, [null]]);
+    });
+
+    it('el servidor se apaga entre rondas: no sigue, y «Continuar» lo completa (u5-32)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1, { 0: 1_500 });
+      const signals = new ManualSignals();
+      let release: () => Promise<void> = async () => undefined;
+      afterClaim(1, async () => {
+        await release();
+        signals.shutdown = true;
+      });
+      const { claimed, outcome } = await loadLate(a, p, { signals, afterPage: async () => void (release = await hold(old.id)) });
+      expect([outcome, claimed, await stockOf(old.id), await reasons(p)]).toEqual(['chained', [[2]], 10, ['stock_busy']]);
+      await load(a, p);
+      expect([await stockOf(old.id), await reasons(p)]).toEqual([12, [null]]);
+    });
+
     it('se pierde la respuesta del commit de la página: su inventario entra una vez en la misma carga (u5-32)', async () => {
       const a = await createStore('A');
       const { old: [old], p } = await counted(a, 1);

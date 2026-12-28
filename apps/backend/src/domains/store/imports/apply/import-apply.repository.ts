@@ -136,6 +136,9 @@ const store = (storeId: number): ImportTenantScope => ({ store_id: storeId });
 /** Reasons of a stock that may still go in: nothing is wrong with the row. */
 export const IMPORT_LATE_STOCK_REASONS = ['stock_busy', 'stock_no_time'] as const;
 
+/** Row a load may still write. */
+const isLoadableRow = Prisma.sql`(s."excluded" = false AND s."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]))`;
+
 /** Row whose notice says its stock is still waiting. */
 const isLateRow = Prisma.sql`s."errors" @> ANY(${IMPORT_LATE_STOCK_REASONS.map((reason) => JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED, reason }]))}::text[]::jsonb[])`;
 
@@ -798,14 +801,17 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Rows of `rowIds` that still say their stock was not loaded, locked until the end of `db` (u5-37). */
+  /**
+   * Rows of `rowIds` that still say their stock was not loaded, locked until
+   * the end of `db` (u5-37). One the person left out after a cut is not loaded.
+   */
   async rowsWithoutStock(db: ImportApplyDb, storeId: number, runId: number, rowIds: readonly number[]): Promise<Set<number>> {
     if (rowIds.length === 0) return new Set();
     const rows = await importScopedQueryRaw<{ id: unknown }[]>(
       db,
       importScopedSql`SELECT s."id" FROM "import_staging_rows" s
         WHERE s."id" = ANY(${rowIds.map((id) => BigInt(id))}::bigint[]) AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}
-          AND s."errors" @> ${JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED }])}::jsonb
+          AND ${isLoadableRow} AND s."errors" @> ${JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED }])}::jsonb
         ORDER BY s."id" FOR UPDATE`,
     );
     return new Set(rows.map((row) => Number(row.id)));
@@ -832,9 +838,27 @@ export class ImportApplyRepository {
     const found = await importScopedQueryRaw<{ table_id: string }[]>(
       db,
       importScopedSql`SELECT DISTINCT s."table_id"::text AS table_id FROM "import_staging_rows" s
-        WHERE s."run_id" = ${runId} AND s."table_id" = ANY(${[...tableIds]}::bigint[]) AND ${tenantSql(store(storeId), 's')} AND ${isLateRow}`,
+        WHERE s."run_id" = ${runId} AND s."table_id" = ANY(${[...tableIds]}::bigint[]) AND ${tenantSql(store(storeId), 's')} AND ${isLoadableRow} AND ${isLateRow}`,
     );
     return new Set(found.map((row) => row.table_id));
+  }
+
+  /**
+   * Rows whose stock waits with what it needs (`late`) and that the cursor has
+   * not passed: they come from a load that went back to «Lista» and nobody
+   * touched them since, so they wait for {@link lateStockRows} and not for a page.
+   */
+  async lateRowsAhead(db: ImportApplyDb, storeId: number, runId: number, tableId: bigint, lastRowId: string | null): Promise<Set<number>> {
+    const found = await importScopedQueryRaw<{ id: unknown }[]>(
+      db,
+      importScopedSql`SELECT r."id" FROM "import_staging_rows" r JOIN "import_staging_rows" s ON s."id" = r."id"
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'r')}
+          AND ${isLoadableRow} AND ${isLateRow}
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(s."errors") AS i(issue)
+            WHERE i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND jsonb_typeof(i.issue -> 'late') = 'object')
+          ${lastRowId ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, tableId, BigInt(lastRowId))}` : Prisma.empty}`,
+    );
+    return new Set(found.map((row) => Number(row.id)));
   }
 
   /**
@@ -856,7 +880,7 @@ export class ImportApplyRepository {
           SELECT i.issue -> 'late' AS late FROM jsonb_array_elements(s."errors") AS i(issue)
           WHERE i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND jsonb_typeof(i.issue -> 'late') = 'object' LIMIT 1) n
         WHERE s."run_id" = ${runId} AND s."table_id" = ${tableId} AND s."id" > ${BigInt(after)} AND ${tenantSql(store(storeId), 's')}
-          AND ${isLateRow} ${own}
+          AND ${isLoadableRow} AND ${isLateRow} ${own}
         ORDER BY s."id" LIMIT ${limit}`,
     );
     if (found.length === 0) return [];
@@ -868,19 +892,36 @@ export class ImportApplyRepository {
     return rows.map((row) => ({ row: toStagingRow(row), late: kept.get(Number(row.id)) as Record<string, unknown> }));
   }
 
-  /** Rows whose product or variant (by the SKU the load gave it) already has inventory movements. */
-  async rowsWithMovements(db: ImportApplyDb, storeId: number, rows: readonly { row_id: number; sku: string }[]): Promise<Set<number>> {
+  /**
+   * Rows whose product or variant (by the SKU the load gave it) had inventory
+   * movements since its page that this run did not make: the other warehouse of
+   * the same SKU may be already in, and a product brought back has its old ones.
+   */
+  async rowsWithMovements(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    rows: readonly { row_id: number; sku: string; since: Date }[],
+  ): Promise<Set<number>> {
     if (rows.length === 0) return new Set();
-    const asked = Prisma.sql`unnest(${rows.map((row) => row.row_id)}::int[], ${rows.map((row) => row.sku)}::text[]) AS a(row_id, sku)`;
     const found = await importScopedQueryRaw<{ row_id: number }[]>(
       db,
-      importScopedSql`SELECT a.row_id FROM ${asked}
-          JOIN "products" p ON p."sku" = a.sku AND ${tenantSql(store(storeId), 'p')}
-          JOIN "inventory_transactions" t ON t."product_id" = p."id" AND t."product_variant_id" IS NULL
-        UNION SELECT a.row_id FROM ${asked}
-          JOIN "product_variants" v ON v."sku" = a.sku
-          JOIN "products" p ON p."id" = v."product_id" AND ${tenantSql(store(storeId), 'p')}
-          JOIN "inventory_transactions" t ON t."product_id" = p."id" AND t."product_variant_id" = v."id"`,
+      importScopedSql`WITH asked AS (
+          SELECT a.row_id, a.sku, (a.since::timestamptz AT TIME ZONE 'UTC') AS since
+          FROM unnest(${rows.map((row) => row.row_id)}::int[], ${rows.map((row) => row.sku)}::text[], ${rows.map((row) => row.since.toISOString())}::text[]) AS a(row_id, sku, since)
+        ), owned AS (
+          SELECT a.row_id, a.since, p."id" AS product_id, NULL::int AS variant_id FROM asked a
+            JOIN "products" p ON p."sku" = a.sku AND p."state" <> 'archived' AND ${tenantSql(store(storeId), 'p')}
+          UNION SELECT a.row_id, a.since, p."id", v."id" FROM asked a
+            JOIN "product_variants" v ON v."sku" = a.sku
+            JOIN "products" p ON p."id" = v."product_id" AND p."state" <> 'archived' AND ${tenantSql(store(storeId), 'p')}
+        )
+        SELECT o.row_id FROM owned o
+        WHERE (SELECT count(*) FROM "inventory_transactions" t
+            WHERE t."product_id" = o.product_id AND t."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND t."created_at" >= o.since)
+          > (SELECT count(*) FROM "import_run_items" i JOIN "inventory_adjustments" j ON j."id" = i."entity_id"
+            WHERE i."run_id" = ${runId} AND ${tenantSql(store(storeId), 'i')} AND i."entity" = 'inventory_adjustments'
+              AND j."product_id" = o.product_id AND j."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND j."created_at" >= o.since)`,
     );
     return new Set(found.map((row) => Number(row.row_id)));
   }
@@ -1174,6 +1215,7 @@ export class ImportApplyRepository {
     if (moved.count === 0) return null;
     if (LOAD_ENDS.includes(to.status)) await settleRowOutcomes(db, run);
     else if (LOAD_DROPS.includes(to.status)) await clearRowOutcomes(db, run);
+    if (to.status === 'ready') await this.rewindLoad(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,
@@ -1181,6 +1223,51 @@ export class ImportApplyRepository {
       to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
       sets_completion: check.sets_completion,
     };
+  }
+
+  /**
+   * A load that goes back to «Lista» wrote nothing, and from there the person
+   * may change any row: the next one starts over. With the old cursor, a row
+   * edited or included again behind it would never load, and nothing would
+   * say so (u5-32). The stock that waits with what it needs keeps its notice:
+   * {@link lateRowsAhead} finds it. A failed table keeps its errors and its state.
+   */
+  private async rewindLoad(db: ImportApplyDb, run: Pick<ImportApplyRunRow, 'id' | 'store_id'>): Promise<void> {
+    const where = tenantWhere(store(run.store_id), { run_id: run.id });
+    const tables = await db.import_tables.findMany({ where, select: { id: true, status: true, apply_cursor: true } });
+    const walked = tables.filter((t) => t.status !== 'failed' && (t.status === 'applied' || readApplyCursor(t.apply_cursor).last_row_id !== null));
+    if (walked.length === 0) return;
+    const ids = walked.map((t) => BigInt(t.id));
+    // The other notices of the load are said again by the page that writes the row.
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = (
+          SELECT COALESCE(jsonb_agg(i.issue ORDER BY i.n), '[]'::jsonb)
+          FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n)
+          WHERE NOT (i.issue ->> 'stage' = 'apply' AND i.issue ->> 'severity' = 'warning')
+            OR jsonb_typeof(i.issue -> 'late') = 'object')
+        WHERE s."run_id" = ${run.id} AND s."table_id" = ANY(${ids}::bigint[]) AND ${tenantSql(store(run.store_id), 's')}
+          AND s."errors" @> '[{"stage":"apply","severity":"warning"}]'::jsonb`,
+    );
+    const failed = await importScopedQueryRaw<{ table_id: string; n: number }[]>(
+      db,
+      importScopedSql`SELECT s."table_id"::text AS table_id, count(*)::int AS n FROM "import_staging_rows" s
+        WHERE s."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 's')} AND s."excluded" = false AND s."status" = 'error'
+          AND s."errors" @> '[{"stage":"apply"}]'::jsonb
+        GROUP BY s."table_id"`,
+    );
+    const errorsOf = new Map(failed.map((row) => [row.table_id, Number(row.n)]));
+    for (const table of walked) {
+      const cursor: ImportApplyCursor = { last_row_id: null, pages_done: 0, pages_seen: 0, written: 0, errors: errorsOf.get(String(table.id)) ?? 0 };
+      await this.saveTable(db, run.store_id, run.id, BigInt(table.id), { ...(table.status === 'applied' ? { status: 'ready' } : {}), cursor });
+    }
+    const counters = { created: 0, updated: 0, skipped: 0, errors: [...errorsOf.values()].reduce((sum, n) => sum + n, 0) };
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_runs" SET "counters" = COALESCE("counters", '{}'::jsonb) || ${jsonb(counters)}
+        WHERE "id" = ${run.id} AND ${tenantSql(store(run.store_id))}`,
+    );
   }
 
   /** Post-move hooks (bell, `import.run.finished`) of a committed move. */
