@@ -1,8 +1,13 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
+import OpenAI from 'openai';
 import {
   classifyProviderFailure,
   failureCauseOf,
   formatFailureCause,
   isPlanRefusal,
+  isTransientFailure,
   providerFailureMetadata,
   withFailureCause,
 } from './provider-failure';
@@ -120,5 +125,94 @@ describe('safe cause of a failure (QUI-1478)', () => {
     expect(isPlanRefusal('AI_POOL_EXHAUSTED')).toBe(true);
     expect(isPlanRefusal('SUBSCRIPTION_INTERNAL_ERROR')).toBe(false);
     expect(isPlanRefusal('credentials_rejected')).toBe(false);
+  });
+});
+
+/** The errors the installed SDKs really throw, not objects shaped like them. */
+describe('connection errors of the real SDKs (QUI-1478)', () => {
+  let closedUrl: string;
+
+  beforeAll(async () => {
+    // A real port where nobody listens any more.
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    closedUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await new Promise((done) => server.close(done));
+  });
+
+  const noDomain = async () => {
+    throw Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('getaddrinfo'), { code: 'ENOTFOUND' }),
+    });
+  };
+  /** Never answers: it only ends when the SDK gives up and aborts. */
+  const silent = (_url: string, init: RequestInit) =>
+    new Promise((_, reject) => {
+      const abort = () =>
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      if (init.signal?.aborted) abort();
+      else init.signal?.addEventListener('abort', abort);
+    });
+  const call: Record<
+    'openai' | 'anthropic',
+    (options: object) => Promise<unknown>
+  > = {
+    openai: (options: object) =>
+      new OpenAI({ apiKey: 'qa', maxRetries: 0, ...options }).embeddings.create(
+        { model: 'qa', input: 'qa' },
+      ),
+    anthropic: (options: object) =>
+      new Anthropic({ apiKey: 'qa', maxRetries: 0, ...options }).messages.create(
+        {
+          model: 'qa',
+          max_tokens: 1,
+          messages: [{ role: 'user', content: 'qa' }],
+        },
+      ),
+  };
+
+  it.each([
+    ['openai', 'refused', 'provider_unreachable'],
+    ['openai', 'no domain', 'provider_unreachable'],
+    ['openai', 'timeout', 'provider_timeout'],
+    ['anthropic', 'refused', 'provider_unreachable'],
+    ['anthropic', 'no domain', 'provider_unreachable'],
+    ['anthropic', 'timeout', 'provider_timeout'],
+  ] as const)('%s, %s → %s, and it passes', async (sdk, problem, code) => {
+    const options = {
+      refused: { baseURL: closedUrl },
+      'no domain': { baseURL: closedUrl, fetch: noDomain },
+      timeout: { baseURL: closedUrl, fetch: silent, timeout: 50 },
+    }[problem];
+    const error = await call[sdk](options).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(classifyProviderFailure(error)).toEqual({ code });
+    expect(isTransientFailure(code)).toBe(true);
+    expect(providerFailureMetadata(error)).toEqual({
+      error_code: 'PROVIDER_TRANSIENT',
+      retryable: true,
+    });
+  });
+
+  it('a timeout wrapped in a connection error is still a timeout', () => {
+    const wrapped = new OpenAI.APIConnectionError({
+      cause: Object.assign(new Error('fetch failed'), {
+        cause: { code: 'UND_ERR_CONNECT_TIMEOUT' },
+      }),
+    });
+    expect(classifyProviderFailure(wrapped)).toEqual({
+      code: 'provider_timeout',
+    });
+  });
+
+  it('a request cancelled by us is not the provider failing', () => {
+    expect(
+      isTransientFailure(
+        classifyProviderFailure(new OpenAI.APIUserAbortError()).code,
+      ),
+    ).toBe(false);
   });
 });

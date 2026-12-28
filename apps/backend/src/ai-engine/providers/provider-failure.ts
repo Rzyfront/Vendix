@@ -22,6 +22,31 @@ function isCreditsExhausted(err: {
   return BILLING_PHRASES.test(err?.message ?? '');
 }
 
+/**
+ * What an error says about the transport: the names and codes along its chain
+ * of causes. The SDKs leave `name` as 'Error', so the class name is what tells
+ * a cut connection apart, and the network code comes one or two causes deeper.
+ */
+function transportFactsOf(error: unknown): Set<string> {
+  const facts = new Set<string>();
+  let current = error;
+  for (let depth = 0; depth < 5; depth++) {
+    if (!current || typeof current !== 'object') break;
+    const { name, code, cause } = current as {
+      name?: unknown;
+      code?: unknown;
+      cause?: unknown;
+    };
+    for (const fact of [name, code, current.constructor?.name])
+      if (typeof fact === 'string') facts.add(fact);
+    current = cause;
+  }
+  return facts;
+}
+
+const hasAny = (facts: Set<string>, wanted: string[]): boolean =>
+  wanted.some((fact) => facts.has(fact));
+
 /** Preserve SDK transport facts, without matching arbitrary provider prose. */
 export function providerFailureMetadata(error: unknown): {
   error_code?: string;
@@ -31,7 +56,6 @@ export function providerFailureMetadata(error: unknown): {
   const err = error as {
     status?: number;
     code?: string;
-    name?: string;
     type?: string;
     message?: string;
   };
@@ -48,17 +72,12 @@ export function providerFailureMetadata(error: unknown): {
     err?.status === 429 ||
     err?.status === 408 ||
     (err?.status ?? 0) >= 500 ||
-    [
-      'ETIMEDOUT',
-      'ECONNRESET',
-      'ECONNREFUSED',
-      'ENOTFOUND',
-      'EAI_AGAIN',
-      'UND_ERR_CONNECT_TIMEOUT',
-    ].includes(err?.code ?? '') ||
-    ['APIConnectionError', 'APIConnectionTimeoutError'].includes(
-      err?.name ?? '',
-    );
+    // With a status the provider did answer: it was not the connection.
+    (err?.status === undefined &&
+      hasAny(transportFactsOf(error), [
+        ...TIMEOUT_FACTS,
+        ...UNREACHABLE_FACTS,
+      ]));
   return {
     error_code: transient ? 'PROVIDER_TRANSIENT' : 'PROVIDER_FAILURE',
     retryable: transient,
@@ -94,19 +113,22 @@ export interface AIFailureCause {
 const FAILURE_CAUSE = Symbol('ai.failure-cause');
 
 const SAFE_CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-const NETWORK_CODES = new Set([
+const UNREACHABLE_FACTS = [
+  'APIConnectionError',
   'ECONNRESET',
   'ECONNREFUSED',
   'ENOTFOUND',
   'EAI_AGAIN',
   'EPIPE',
   'UND_ERR_SOCKET',
-]);
-const TIMEOUT_CODES = new Set([
+];
+const TIMEOUT_FACTS = [
+  'APIConnectionTimeoutError',
+  'TimeoutError',
   'ETIMEDOUT',
   'UND_ERR_CONNECT_TIMEOUT',
   'UND_ERR_HEADERS_TIMEOUT',
-]);
+];
 
 function httpStatusOf(error: unknown): number | undefined {
   const status = (error as { status?: unknown })?.status;
@@ -133,8 +155,6 @@ export function classifyProviderFailure(error: unknown): AIFailureCause {
   const err = (error ?? {}) as {
     status?: number;
     code?: string;
-    name?: string;
-    cause?: { code?: string };
   };
   const status = httpStatusOf(err);
   const withStatus = (code: AIFailureCode): AIFailureCause =>
@@ -150,14 +170,10 @@ export function classifyProviderFailure(error: unknown): AIFailureCause {
   if (status !== undefined && status >= 400)
     return withStatus('request_rejected');
 
-  const network = err.code ?? err.cause?.code ?? '';
-  if (
-    TIMEOUT_CODES.has(network) ||
-    ['APIConnectionTimeoutError', 'TimeoutError'].includes(err.name ?? '')
-  )
-    return { code: 'provider_timeout' };
-  if (NETWORK_CODES.has(network) || err.name === 'APIConnectionError')
-    return { code: 'provider_unreachable' };
+  const facts = transportFactsOf(err);
+  // First the timeout: it may come wrapped in a generic connection error.
+  if (hasAny(facts, TIMEOUT_FACTS)) return { code: 'provider_timeout' };
+  if (hasAny(facts, UNREACHABLE_FACTS)) return { code: 'provider_unreachable' };
   return withStatus('provider_error');
 }
 
