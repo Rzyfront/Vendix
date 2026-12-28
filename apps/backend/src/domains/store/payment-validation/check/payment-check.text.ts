@@ -63,7 +63,7 @@ function answered(answer: PaymentCheckAnswer, options: CheckTextOptions): string
     : '';
   switch (answer.status) {
     case 'confirmed':
-      return [`✅ Confirmado: entraron ${detail}`, applyLine(answer, options), answer.warning ? `⚠️ ${APPLIED_WARNING}` : ''];
+      return [`✅ Confirmado: entraron ${detail}`, ...receiptWarnings(answer), applyLine(answer, options), answer.warning ? `⚠️ ${APPLIED_WARNING}` : ''];
     case 'already_used': {
       const used = answer.used_in;
       if (used?.same_payment) {
@@ -129,6 +129,13 @@ function pending(answer: PaymentCheckAnswer): string[] {
         `⏳ No llegó: el banco no ha avisado de un pago de ${asked}.`,
         'El pago sigue pendiente. Mira tu banco antes de entregar.',
       ];
+}
+
+/** Con varias ventas dice de cuál habla. */
+function receiptWarnings({ sale_options }: PaymentCheckAnswer): string[] {
+  return sale_options.flatMap(({ receipt_warning, order_label }) =>
+    receipt_warning ? [`⚠️ ${sale_options.length > 1 ? `${order_label}: ` : ''}${receipt_warning}.`] : [],
+  );
 }
 
 function applyLine(answer: PaymentCheckAnswer, { can_validate, offer_apply = true }: CheckTextOptions): string {

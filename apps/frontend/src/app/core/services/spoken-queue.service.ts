@@ -2,7 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { BrowserSpeechService, type BrowserSpeakResult } from './browser-speech.service';
 import { NotificationSoundPlayerService } from './notification-sound-player.service';
 
-export type SpokenOwner = 'kitchen' | 'payments';
+export type SpokenOwner = 'kitchen' | 'payments' | 'vex';
 
 export interface SpokenItem {
   text: string;
@@ -24,14 +24,15 @@ export type SpokenOutcome =
 /** Reintentos si otro módulo corta la voz del equipo a mitad de una frase. */
 const MAX_CANCEL_RETRIES = 2;
 const RETRY_DELAY_MS = 300;
-/** Cuánto se espera a que otra lectura (Vex) termine antes de hablar. */
+/** Cuánto se espera a que termine una lectura que no pide turno (probar la voz). */
 const MAX_WAIT_FOR_OTHERS_MS = 15_000;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * QUI-1465 — una sola fila para todo lo que esta pantalla anuncia en voz alta
- * (cocina y pagos): cada anuncio espera su turno y ninguno corta a otro.
+ * QUI-1465 — una sola fila para todo lo que esta pantalla dice en voz alta
+ * (cocina, pagos y Vex): cada uno espera su turno y ninguno corta a otro. Vex
+ * pide turno por frase, así que un anuncio entra entre dos y Vex sigue después.
  */
 @Injectable({ providedIn: 'root' })
 export class SpokenQueueService {

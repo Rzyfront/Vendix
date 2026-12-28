@@ -734,9 +734,16 @@ export class ImportStagingValidationService {
 
     const retired = new Set<bigint>();
     for (const card of cards) {
-      if (card.status !== 'open' || !asksDecimals(card)) continue;
+      if (!asksDecimals(card)) continue;
       const ref = decisionColumn(card.suggested);
       const field = columns.find((c) => c.ref === ref)?.field;
+      // Nobody answered it: it was taken as said when the column was not stock.
+      if (card.status === 'resolved' && card.chosen_by === 'suggested' && field && figures.has(ref!) && impactOf(field) === 'high') {
+        await this.decisions.reopen(run.id, card.id, 'high');
+        card.status = 'open';
+        continue;
+      }
+      if (card.status !== 'open') continue;
       // Nobody asks again about a table read by the AI: its question waits for the field.
       if (!field && isDocumentTable(table)) continue;
       if (!field || !figures.has(ref!)) {

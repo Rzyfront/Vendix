@@ -73,7 +73,7 @@
         />
         <app-setting-toggle
           label="Pagos que hay que revisar"
-          description="Cuando el pago no coincide con la venta: «Revisa el último pago»."
+          description="Cuando el pago no coincide con la venta, el aviso del banco no llega o la foto parece editada: «Revisa el último pago»."
           [disabled]="!canEdit() || saving()"
           [ngModel]="store().announce_review"
           (ngModelChange)="toggle('announce_review', $event)"

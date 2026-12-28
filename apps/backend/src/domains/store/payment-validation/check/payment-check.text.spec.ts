@@ -29,6 +29,13 @@ describe('describeCheck', () => {
     expect(say(answer(), { offer_apply: false })).toContain('Aplícalo a su venta en Vendix');
   });
 
+  it('avisa si el comprobante de la venta dice otro valor, antes de preguntar si lo aplica', () => {
+    const receipt_warning = 'El comprobante dice $40.000 y el aviso del banco $45.000';
+    const warned = { ...MESA, receipt_warning };
+    expect(say(answer({ sale_options: [warned] }))).toContain(`⚠️ ${receipt_warning}.\n¿Lo aplico a la Mesa 12?`);
+    expect(say(answer({ sale_options: [warned, { ...MESA, order_label: 'Mesa 3' }] }))).toContain(`⚠️ Mesa 12: ${receipt_warning}.`);
+  });
+
   it('pendiente: sigue revisando, o ya no llegó', () => {
     const pending = { status: 'pending' as const, bank_notice: null, sale_options: [], can_apply: false };
     expect(say(answer({ ...pending, follow_up_until: '2027-01-05T21:05:00Z' }))).toContain('Todavía no se refleja un pago de $45.000');

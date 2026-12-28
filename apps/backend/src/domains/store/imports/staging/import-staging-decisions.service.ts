@@ -241,6 +241,14 @@ export class ImportStagingDecisionsService {
     });
   }
 
+  /** Asks again what a suggestion had closed; an answer of the person stays. */
+  async reopen(runId: number, decisionId: bigint, impact: 'high' | 'low'): Promise<void> {
+    await this.prisma.import_decisions.updateMany({
+      where: { id: decisionId, run_id: runId, status: 'resolved', chosen_by: 'suggested' },
+      data: { status: 'open', impact, chosen: Prisma.DbNull, chosen_by: null, chosen_at: null },
+    });
+  }
+
   requiresTypedConfirmation(kind: string, value: string | null): boolean {
     return value === null ? !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind] : isTypedConfirmation(kind, value);
   }

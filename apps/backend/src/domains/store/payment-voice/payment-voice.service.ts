@@ -24,6 +24,8 @@ import { confirmedPhrase, resolvePaymentVoice, REVIEW_PHRASE } from './payment-v
 
 /** Cuánto se guarda un anuncio para poder reclamarlo. */
 const EVENT_TTL_SECONDS = 300;
+/** Los motivos de una misma respuesta llegan casi juntos. */
+const SAME_ANSWER_SECONDS = 5;
 /** Un pago más viejo ya no se anuncia. */
 export const MAX_EVENT_AGE_MS = 2 * 60_000;
 
@@ -186,11 +188,16 @@ export class PaymentVoiceService {
     const voice = await this.settings(event.store_id);
     const wanted = event.reason === 'already_used' ? voice.announce_repeated : voice.announce_review;
     if (!voice.enabled || !wanted) return;
-    // La misma foto puede frenarse por dos motivos: se dice una vez.
-    const key = `payvoice:blocked:${event.store_id}:${event.check_id}`;
-    if (event.check_id && (await this.redis.set(key, '1', 'EX', EVENT_TTL_SECONDS, 'NX')) !== 'OK') return;
+    if (event.check_id && !(await this.firstBlock(event))) return;
     const place = event.payment_ref ? await this.place(event.store_id, event.payment_ref, null) : NO_PLACE;
     await this.publish(event, place, { tone: 'review', text: REVIEW_PHRASE });
+  }
+
+  /** Un motivo suena una vez por consulta; otro motivo, después, también. Dos en la misma respuesta son un solo aviso. */
+  private async firstBlock({ store_id, check_id, reason }: PaymentAttemptBlockedEvent): Promise<boolean> {
+    const key = `payvoice:blocked:${store_id}:${check_id}`;
+    if ((await this.redis.set(`${key}:${reason}`, '1', 'EX', EVENT_TTL_SECONDS, 'NX')) !== 'OK') return false;
+    return (await this.redis.set(key, '1', 'EX', SAME_ANSWER_SECONDS, 'NX')) === 'OK';
   }
 
   private async publish(

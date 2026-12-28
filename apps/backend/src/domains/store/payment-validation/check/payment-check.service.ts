@@ -865,12 +865,16 @@ export class PaymentCheckService {
       .filter((p) => Math.abs(p.amount - amount) < 0.01 && (!onlyRef || p.ref === onlyRef))
       .sort((a, b) => b.registered_at.getTime() - a.registered_at.getTime())
       .slice(0, MAX_SALE_OPTIONS);
-    const labels = await this.saleLabels(pending);
+    const [labels, notes] = await Promise.all([
+      this.saleLabels(pending),
+      this.matching.receiptAmountNotes(pending, amount),
+    ]);
     return pending.map((p) => ({
       payment_ref: p.ref,
       order_label: labels.get(p.ref) ?? p.ref,
       amount: p.amount,
       registered_at: p.registered_at.toISOString(),
+      ...(notes.has(p.ref) ? { receipt_warning: notes.get(p.ref) } : {}),
     }));
   }
 
