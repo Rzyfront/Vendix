@@ -1884,6 +1884,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const { source_id, table_key } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
       return db().import_row_outcomes.findMany({ where: { run_id: job.run_id, source_id, table_key }, orderBy: { row_number: 'asc' } });
     };
+    /** What the preview leaves in the rows once the person answered (`revalidateTable`). */
+    async function reviewed(store: SpecStore, job: ImportApplyJobData, target_key: string) {
+      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+      const decisions = await new ImportApplyRepository().tableDecisions(db(), store.store_id, job.run_id, table.id);
+      const checked: any[] = await inStore(store, () => (registry.require(target_key as any) as any).validateRows(rows, { table_id: String(table.id), decisions, pass: new Map() }));
+      for (const { row_id, action, status, issues } of checked) await db().import_staging_rows.update({ where: { id: BigInt(row_id) }, data: { action, status, errors: issues } });
+    }
     /** Cards of the receivables as the preview shows them. */
     async function portfolioCards(store: SpecStore, job: ImportApplyJobData, decisions: Record<string, string> = {}) {
       const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'receivables_opening' } });
@@ -1897,11 +1905,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
 
     it('«Lo importado» trae todas las filas del balance y cada una lleva a su asiento', async () => {
       const store = await createStore();
-      const job = await load(store, [balance([...SQUARE, dc('143505', 0)])]);
+      const job = await createRun(store, [balance([...SQUARE, dc('143505', 0)])]);
+      expect(await respond(store, job, { period: first })).toEqual([]);
+      await reviewed(store, job, 'opening_balances');
+      await execute(store, job);
       const [entry] = await openingsOf(store);
       const [item] = await db().import_run_items.findMany({ where: { run_id: job.run_id } });
       expect(item.normalized_row.map((r: any) => r.data.account_code)).toEqual(['110505', '220505', '310505']);
-      expect((await rowsOf(job, 'opening_balances')).map((r) => [r.outcome, r.entity_id])).toEqual([['created', entry.id], ['created', entry.id], ['created', entry.id], ['excluded', null]]);
+      expect((await rowsOf(job, 'opening_balances')).map((r) => [r.outcome, r.entity_id, r.failure_code])).toEqual([...Array(3).fill(['created', entry.id, null]), ['excluded', null, 'zero_balance']]);
     });
 
     it('balance con un documento de 51 caracteres: no carga y el motivo está en su fila', async () => {
@@ -1924,13 +1935,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         const { table, cards } = await portfolioCards(store, job);
         expect(cards.map((c) => c.kind)).toEqual([DOUBLE]);
         await answer({ id: job.run_id, ...store }, table.id, DOUBLE, value, cards[0].details);
+        await reviewed(store, job, 'receivables_opening');
         await execute(store, job);
         expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
         return job;
       };
       const left = await answered(twice, 'exclude');
       expect((await documents(store, 'accounts_receivable')).map((d) => d.document_number)).toEqual(['FV-1']);
-      expect((await rowsOf(left, 'receivables_opening')).map((r) => r.outcome)).toEqual(['created', 'excluded']);
+      expect((await rowsOf(left, 'receivables_opening')).map((r) => [r.outcome, r.failure_code])).toEqual([['created', null], ['excluded', 'excluded_by_decision']]);
 
       // The one already loaded, and one born from a sale.
       await db().accounts_receivable.create({
