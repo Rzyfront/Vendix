@@ -90,7 +90,7 @@ describe('T2 generated conversation title', () => {
     await expect(
       service.start(5, '¿Cuánto vendí esta semana en la tienda del centro?'),
     ).resolves.toBe('¿Cuánto vendí esta semana en la tienda del centro?');
-    expect(run).toHaveBeenCalledWith('vex_title_generator', expect.anything());
+    expect(run.mock.calls[0][0]).toBe('vex_title_generator');
     expect(update).toHaveBeenCalledTimes(1);
     expect(update.mock.calls[0][0].data.metadata.title_source).toBe('fallback');
   });

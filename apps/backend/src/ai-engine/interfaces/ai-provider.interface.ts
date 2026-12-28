@@ -399,6 +399,8 @@ export interface AIStreamChunk {
     cacheReadTokens?: number;
     /** Input tokens written to the provider prompt cache (Anthropic). */
     cacheCreationTokens?: number;
+    /** See `AIResponse.usage`; the engine removes it before yielding. */
+    cachedPromptTokens?: number;
     /** T5: provider-billed USD cost (internal; stripped for clients). */
     cost?: number;
   };

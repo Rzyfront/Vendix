@@ -114,6 +114,8 @@ describe('costo de la voz', () => {
       { on: jest.fn() } as any,
       logging as any,
       { emit: jest.fn() } as any,
+      {} as any,
+      {} as any,
     );
     const speaker = {
       generateSpeech: jest.fn().mockResolvedValue({
@@ -238,7 +240,7 @@ describe('título y resumen de Vex', () => {
   );
 
   it('no pisa una app existente y usa el modelo que ya tiene Vex', () => {
-    expect(sql.match(/ON CONFLICT \("key"\) DO NOTHING/g)).toHaveLength(2);
+    expect(sql.match(/^ON CONFLICT \("key"\) DO NOTHING;/gm)).toHaveLength(2);
     expect(sql.match(/src\."key" = 'vex_assistant'/g)).toHaveLength(2);
   });
 });
