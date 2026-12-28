@@ -142,6 +142,8 @@ describe('ImportReceivedXmlService · registrar', () => {
     expect(w.state()).toMatchObject({ status: 'registered', document_id: 90 });
     expect(w.mem.tables.import_run_items).toEqual([]);
     expect(w.stored().undo_until ?? null).toBeNull();
+    // Its original was kept: its historical archive is due (u6-02).
+    expect(w.stored().archive_status).toBe('pending');
     expect(w.audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: RECEIVED_XML_AUDIT_ACTION, resourceId: w.run.id, metadata: expect.objectContaining({ received_document_id: 90 }) }),
     );
@@ -457,6 +459,7 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
       const out = await register();
       expect(w.events).toEqual(['import:true']);
       expect(out.run).toMatchObject({ status: 'completed', close_reason: 'handed_off', undo_until: null });
+      expect((await h.tx.import_runs.findFirstOrThrow({ where: { id: w.run.id, store_id: h.a.store_id } })).archive_status).toBe('pending');
       expect(await w.decided()).toMatchObject({ target: 'rule', received_document: { status: 'registered', document_id: 90 } });
       expect([await w.count('import_run_items'), await w.count('import_run_effects')]).toEqual([0, 0]);
       expect(w.emit).toHaveBeenCalledTimes(1);
@@ -488,6 +491,21 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
       const run = await h.tx.import_runs.findFirstOrThrow({ where: { id: w.run.id, store_id: h.a.store_id } });
       const count = await w.as(() => new ImportRowOutcomesService(h.tx as any).count(run as any));
       expect(count.tally!.tables[0]).toMatchObject({ received: 1, notice: 'Quedó registrado en Documentos recibidos.' });
+    }));
+
+  it('registrado después de cargar: su archivo histórico vuelve a leer los resultados, sin mover el reloj de la importación (u6-02)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const where = { id: w.run.id, store_id: h.a.store_id };
+      const { source_id } = await h.tx.import_tables.findFirstOrThrow({ where: { id: BigInt(w.run.table_id), store_id: h.a.store_id } });
+      await h.tx.import_row_outcomes.create({
+        data: { run_id: w.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, source_id, table_key: 'ubl1', row_number: 1, outcome: 'excluded' },
+      });
+      const updated_at = new Date('2026-12-01T10:00:00.000Z');
+      await h.tx.import_runs.updateMany({ where, data: { status: 'completed', completed_at: updated_at, archive_status: 'complete', updated_at } });
+      await w.as(() => w.service.register(w.run.public_id, String(w.run.table_id)));
+      const run = await h.tx.import_runs.findFirstOrThrow({ where });
+      expect([run.archive_status, run.updated_at]).toEqual(['pending', updated_at]);
     }));
 
   it('con una hoja de 50.000 filas por fuera y la base lenta, responde bien, cierra y cuenta todas (u5-34)', () =>
