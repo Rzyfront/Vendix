@@ -678,6 +678,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       printed = unclear;
       const run = await imported(a, { 'factura.pdf': scanned(4) });
       const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      expect(await cards(run)).toHaveLength(1);
       for (const n of [1, 3]) {
         const { revision } = await runOf(run);
         await inStore(a, () =>
