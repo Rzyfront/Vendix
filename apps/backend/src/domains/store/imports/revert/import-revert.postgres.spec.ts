@@ -29,6 +29,10 @@ import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import type { ImportApplyHandler, ImportApplyJobData } from '../apply/import-apply.types';
+import { ImportArchiveRepository } from '../archive/import-archive.repository';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
+import { versionedS3 } from '../archive/import-archive.world-spec';
+import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, type ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -618,6 +622,37 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await db().product_variants.count({ where: { id: { in: [kept.id, added.id] } } })).toBe(2);
     const stock = await db().stock_levels.aggregate({ where: { product_variant_id: kept.id }, _sum: { quantity_on_hand: true } });
     expect(Number(stock._sum.quantity_on_hand)).toBe(7);
+  });
+
+  it('its historical archive says «Carga deshecha» of what the undo took and keeps the rest as loaded (u6-02)', async () => {
+    const rows = products(uid());
+    const job = await createRun(a, 'products', rows);
+    const tenant = { store_id: a.store_id, organization_id: a.organization_id };
+    const { s3, bucket } = versionedS3();
+    const source = await db().import_sources.findFirstOrThrow({ where: { run_id: job.run_id } });
+    const archive_key = importSourceArchiveKey({ ...tenant, public_id: job.public_id }, source.id);
+    bucket.seed(archive_key, Buffer.from(rows.map((r) => `${r.sku};${r.base_price}`).join('\n')), 'text/csv');
+    await db().import_sources.update({ where: { id: source.id }, data: { archive_key, file_name: 'carga.csv', mime: 'text/csv' } });
+    const archives = new ImportArchiveWriterService(new ImportArchiveRepository(prisma), s3);
+    const states = async (): Promise<string[]> => {
+      expect(await archives.execute({ id: job.run_id, store_id: a.store_id })).toBe('complete');
+      const entries = await db().import_archive_entries.findMany({ where: { archive: { run_id: job.run_id } }, orderBy: { row_number: 'asc' } });
+      return entries.map((e: any) => e.state);
+    };
+    expect(await load(a, job)).toBe('completed');
+    expect(await states()).toEqual(['loaded', 'loaded', 'loaded', 'loaded']);
+    // The size is a size: under `products` its id is another product.
+    const results = await db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } });
+    expect(results.map((r: any) => r.entity)).toEqual(['products', 'products', 'product_variants', 'products']);
+
+    const where = { store_id: a.store_id, sku: rows[0].sku as string };
+    await db().products.updateMany({ where, data: { name: 'Nombre cambiado a mano' } });
+    expect(await undo(a, job)).toBe('partially_reverted');
+    expect(await states()).toEqual(['loaded', 'reverted', 'reverted', 'reverted']);
+
+    await db().products.updateMany({ where, data: { name: rows[0].name as string } });
+    expect(await undo(a, job, { scope: 'all', retry: 'blocked' })).toBe('reverted');
+    expect(await states()).toEqual(['reverted', 'reverted', 'reverted', 'reverted']);
   });
 
   it('what kept a product is solved: ONE retry takes it with its category and its brand', async () => {

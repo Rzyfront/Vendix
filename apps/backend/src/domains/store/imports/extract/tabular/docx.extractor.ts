@@ -13,7 +13,7 @@ import type {
   TabularExtractorContext,
   TabularExtractorDeps,
 } from './tabular-extract.types';
-import { TabularWorkerOutcome, runTabularWorker } from './tabular-worker';
+import { TabularWorkerOutcome, runTabularWorker, wholeFileOptions } from './tabular-worker';
 import { freeTextChunks } from './text.extractor';
 import { assertZipDeclaredFits, readZipDirectory } from './zip-guard';
 
@@ -68,11 +68,18 @@ export class DocxExtractor implements TabularExtractor {
         signal: ctx.signal,
         onWarning: ctx.onWarning,
         semaphore: this.options.semaphore,
-        options: { emit: true, maxRows: ctx.maxRows ?? IMPORT_MAX_ROWS },
+        options: { emit: true, maxRows: ctx.maxRows ?? IMPORT_MAX_ROWS, ...wholeFileOptions(ctx) },
       },
       (o) => (outcome = o),
     );
     const payload = (outcome as TabularWorkerOutcome | null)?.payload;
+    if (payload?.outside_text) {
+      ctx.onWarning?.({
+        code: 'text_outside_tables',
+        locator: input.file_name,
+        message: 'El Word trae texto fuera de sus tablas.',
+      });
+    }
     if (typeof payload?.text === 'string' && payload.text.trim()) {
       const chars = Number(payload.text_chars ?? 0);
       if (chars > IMPORT_LIMITS.freeTextMaxChars) throw freeTextTooLongError(chars);

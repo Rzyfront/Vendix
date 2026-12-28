@@ -6,7 +6,6 @@ import { formatStoreDate, resolveStoreTimezoneOrDefault } from '@common/utils/st
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import {
-  importCancelKey,
   type ImportNotificationType,
   type ImportRunStatus,
   type NeedsInputReason,
@@ -25,7 +24,9 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
+import { clearImportCancel } from '../common/import-cancel-signal';
 import { renewImportDraftLife } from './import-run-draft-life';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from '../apply/import-archive-job';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
@@ -162,6 +163,9 @@ interface RunFacts {
   ai_pause_seq?: number | null;
   context: unknown;
   tally: unknown;
+  organization_id: number;
+  /** u6-02: `pending` = its historical archive is due. */
+  archive_status: string | null;
 }
 
 const isSaveOnly = (context: unknown): boolean =>
@@ -187,14 +191,18 @@ const counter = (counters: unknown, key: string): number => {
  *   unique, so the call is made once per exit.
  * - The first end of the run (`importRunMoveFinishes`): `import.run.finished`
  *   with the Vex reservation taken and cleared in the same statement.
- * - Leaving the load: the cooperative cancel key `import:cancel:{public_id}`
- *   is deleted, so a later «Continuar» does not stop on a stale request.
+ * - Leaving the load: what was asked in `import:cancel:{public_id}` for this
+ *   launch is deleted. If Redis fails there, a later «Continuar» does not
+ *   stop on it either: it is another launch (u6-02).
  * - A load that ends `cancelled` (nothing was ever applied) loses its
  *   staging at once (§13.3 «borra el staging»), whoever moved it: the
  *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
  * - An `ai_quota` pause that ends `cancelled` or `expired` loses its scheduled
  *   resume (§13.3, u4-05). One that cannot be removed reads nothing: its
  *   barrier no longer finds the pause (§8.5.1).
+ *
+ * - A move that leaves `archive_status = 'pending'` (a load or an undo that
+ *   ended, a partial that was closed) queues its historical archive (u6-02).
  *
  * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
  * the run. Never throws.
@@ -210,6 +218,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     /** u4-05: the scheduled resume of an `ai_quota` pause goes with its run. */
     @Optional() private readonly aiLane?: ImportAiLaneDispatcher,
+    /** u6-02: the historical archive starts when its load, or its undo, ends. */
+    @Optional() private readonly archives?: ImportArchiveQueue,
   ) {
     super();
   }
@@ -229,7 +239,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval';
     // Each effect is independent: one that fails (a slow staging delete)
     // never takes away the bell nor `import.run.finished` of the move.
-    if (fromLoad) await this.step(move, 'cancel-key', () => this.clearCancelKey(facts.public_id));
+    if (fromLoad) await this.step(move, 'cancel-key', () => clearImportCancel(this.redis, facts.public_id, move.job_id ?? facts.apply_job_id));
     if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
       await this.step(move, 'staging', () => this.discardStaging(facts));
     }
@@ -261,6 +271,14 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     }
     if (move.from.status === 'applying' && IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)) {
       await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
+    }
+    if (facts.archive_status === 'pending') {
+      // If the queue does not answer, the reconciler asks again.
+      await this.step(move, 'archive', async () => {
+        // Other results, another count: what failed before does not make this one wait.
+        await this.redis.del(importArchiveGuardKey(facts.public_id), importArchiveTriesKey(facts.public_id)).catch(() => 0);
+        await this.archives?.enqueue(facts);
+      });
     }
     if (importRunMoveFinishes(move)) {
       await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));
@@ -299,6 +317,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         ai_pause_seq: true,
         context: true,
         tally: true,
+        organization_id: true,
+        archive_status: true,
       },
     })) as RunFacts | null;
   }
@@ -428,7 +448,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         context: true,
         status: true,
       },
-    })) as (Omit<RunFacts, 'tally'> & { status: ImportRunStatus }) | null;
+    })) as (Omit<RunFacts, 'tally' | 'organization_id' | 'archive_status'> & { status: ImportRunStatus }) | null;
     if (!run) return false;
     return this.emitFinished(run, run.status, { onlyWithReservation: true });
   }
@@ -438,7 +458,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
    * second mover could only find `NULL` (the adjustment happens once).
    */
   private async emitFinished(
-    run: Omit<RunFacts, 'tally'>,
+    run: Omit<RunFacts, 'tally' | 'organization_id' | 'archive_status'>,
     status: ImportRunStatus,
     options: { onlyWithReservation?: boolean } = {},
   ): Promise<boolean> {
@@ -481,9 +501,5 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       );
       if (deleted < IMPORT_STAGING_DELETE_CHUNK) return;
     }
-  }
-
-  private async clearCancelKey(publicId: string): Promise<void> {
-    await this.redis.del(importCancelKey(publicId)).catch(() => 0);
   }
 }

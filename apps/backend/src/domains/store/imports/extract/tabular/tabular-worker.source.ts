@@ -21,7 +21,8 @@ import { XLSX_STREAM_SOURCE } from './xlsx-stream.source';
  *                 hidden sheets come marked, out of the row cap and whole:
  *                 the ones longer than the read cap come last. An xlsx is
  *                 read by parts (xlsx-stream.source.ts); xls, ods and an xlsx
- *                 written in an unusual way, whole
+ *                 written in an unusual way, whole.
+ *                 With `whole` every sheet is read like that, without caps
  *   xlsx_count    cheap count per sheet + C4 fingerprint when rows ≤ cap
  *   fingerprint   only the C4 fingerprint (CSV ≤ 10.000 rows)
  *   docx          tables → chunks, paragraphs → text (count-only with emit=false)
@@ -222,6 +223,14 @@ function rangeOf(XLSX, ws, locator) {
     range.s.c = Math.min(range.s.c, row.findIndex(Boolean));
     range.e.c = Math.max(range.e.c, row.length - 1);
   });
+  // Without a cap, columns only formatted would make every row endless.
+  if (opts.whole && ws['!data']) {
+    let last = range.s.c;
+    for (const row of ws['!data']) {
+      if (row) for (let c = row.length - 1; c > last; c--) if (cellHasValue(row[c])) last = c;
+    }
+    range.e.c = last;
+  }
   return capColumns(range, locator);
 }
 
@@ -278,7 +287,7 @@ function countValueRows(XLSX, ws, range) {
     if (data && !data[r]) continue;
     for (let c = range.s.c; c <= range.e.c; c++) {
       const cell = data ? data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
-      if (cellHasValue(cell) && cell.t !== 'e') { n++; break; }
+      if (cellHasValue(cell) && (opts.whole || cell.t !== 'e')) { n++; break; }
     }
   }
   return n;
@@ -404,6 +413,11 @@ function showWholeNumbers(XLSX, ws, range, from, to) {
       const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
       const text = wholeNumberText(cell);
       if (text !== null) cell.w = text;
+      // «#N/A» is what the sheet says there: SheetJS hands errors over empty.
+      if (opts.whole && cell && cell.t === 'e') {
+        cell.v = cell.w = String(cell.w || '#ERROR!');
+        cell.t = 's';
+      }
     }
   }
 }
@@ -467,7 +481,7 @@ function longSheet(XLSX, index) {
   return wb.Sheets[wb.SheetNames[index]];
 }
 
-/** Every row of a hidden sheet longer than the read window; false when it goes on past what a sheet can have. */
+/** Every row of a sheet longer than the read window; false when it goes on past what a sheet can have. */
 async function emitLongSheet(XLSX, s) {
   const ws = longSheet(XLSX, s.index);
   const range = rangeOf(XLSX, ws, s.name);
@@ -492,7 +506,7 @@ async function xlsxExtract() {
   let wb = readWorkbook(XLSX, opts.sheetRows);
   if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
   sampleHeap();
-  const counted = countWorkbook(XLSX, wb);
+  const counted = opts.whole ? { tables: [], total: 0, beyond: [] } : countWorkbook(XLSX, wb);
   if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total, counted.truncated);
   if (counted.beyond.length) {
     // One of the two at a time in memory.
@@ -507,8 +521,8 @@ async function xlsxExtract() {
     if (s.hidden && opts.skipHidden) continue;
     const range = rangeOf(XLSX, s.ws, s.name);
     const seen = range ? countSheet(XLSX, s.ws, range) : { n: 0, last: -1 };
-    if (s.hidden && opts.sheetRows && s.ws && (s.ws['!fullref'] || seen.last >= opts.sheetRows - 1)) {
-      long.push({ name: s.name, table_key: s.table_key, index: s.index, hidden: true });
+    if ((s.hidden || opts.whole) && opts.sheetRows && s.ws && (s.ws['!fullref'] || seen.last >= opts.sheetRows - 1)) {
+      long.push({ name: s.name, table_key: s.table_key, index: s.index, hidden: s.hidden });
       continue;
     }
     if (seen.n === 0) continue;
@@ -678,7 +692,7 @@ async function docxMode() {
   if (opts.emit && total > opts.maxRows) return rowLimit(total);
   let text = '';
   let textChars = 0;
-  if (tables.length === 0) {
+  if (tables.length === 0 || opts.whole) {
     const ps = doc.getElementsByTagName('w:p');
     for (let i = 0; i < ps.length; i++) {
       if (insideTable(ps[i])) continue;
@@ -696,6 +710,7 @@ async function docxMode() {
     tables: tables.map((t) => ({ table_key: t.table_key, locator: t.locator, rows: t.rows })),
     rows: total,
     text: tables.length === 0 ? text : null,
+    outside_text: tables.length > 0 && text.trim() !== '',
     text_chars: textChars,
   });
 }

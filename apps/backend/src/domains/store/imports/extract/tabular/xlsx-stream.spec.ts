@@ -3,7 +3,7 @@ import * as AdmZip from 'adm-zip';
 import * as XLSX from 'xlsx';
 import { ImportParseSemaphore } from './parse-semaphore';
 import type { TabularChunk, TabularExtractWarning } from './tabular-extract.types';
-import { TabularWorkerJob, TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd, sharedBytes, threadBytes } from './tabular-worker';
+import { TabularWorkerJob, TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd, sharedBytes, threadBytes, wholeFileOptions } from './tabular-worker';
 
 const WHOLE = { windowBytes: 0 };
 /** A window per block of rows: every formula, string and size crosses windows. */
@@ -213,6 +213,57 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     expect(threadBytes(shared).buffer).toBe(shared.buffer);
     expect(await read(shared, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason });
     expect(shared.equals(bytes)).toBe(true);
+  });
+
+  describe('the whole file, for the historical archive (u6-02)', () => {
+    const all = { sheetRows: 50, maxRows: 45, ...wholeFileOptions({ whole: true }) };
+
+    it.each(cases.map(([name, build, reason]) => [name, build, reason ?? null] as const))('%s: the same as the workbook read whole', async (_name, build, reason) => {
+      const bytes = build();
+      const whole = await read(bytes, { ...SMALL, ...all, ...WHOLE });
+      expect(whole.chunks.length).toBeGreaterThan(0);
+      expect(await read(bytes, { ...SMALL, ...all })).toEqual({ ...whole, read_whole: reason });
+    });
+
+    it('a long visible sheet, 210 columns, 25 sheets and error cells: every row and column, by parts', async () => {
+      const long: unknown[][] = catalog(119);
+      // Only past the read window does the sheet reach its column 210.
+      long[100][209] = 'última';
+      const wide = [Array.from({ length: 210 }, (_, c) => `c${c}`), Array.from({ length: 210 }, (_, c) => `v${c}`)];
+      const wb = bookOf(long, wide, catalog(60), ...Array.from({ length: 22 }, (_, i) => [['Código'], [`H-${i}`]]));
+      // Its size goes to the last column of a spreadsheet, as with formatted empty cells.
+      wb.Sheets.H1['!ref'] = 'A1:XFD120';
+      wb.Sheets.H2['!ref'] = 'A1:XFD9';
+      wb.Sheets.H1.A111 = { t: 'e', v: 42, w: '#N/A' };
+      wb.Sheets.H1.B111 = undefined as never;
+      wb.Sheets.H1.C111 = undefined as never;
+      wb.Sheets.H4.A3 = { t: 'e', v: 7, w: '#DIV/0!' };
+      wb.Sheets.H4['!ref'] = 'A1:A3';
+      wb.Workbook = { Sheets: wb.SheetNames.map((_, i) => ({ Hidden: i === 2 ? 1 : 0 })) };
+      const bytes = edited(wb, (x) => x);
+
+      const parts = await read(bytes, { ...SMALL, ...all });
+      expect(parts).toEqual({ ...(await read(bytes, { ...SMALL, ...all, ...WHOLE })), read_whole: null });
+      expect(parts.warnings).toEqual([]);
+      const of = (sheet: string) => parts.chunks.filter((c) => c.locator === sheet);
+      const rowsOf = (sheet: string) => of(sheet).flatMap((c) => c.rows);
+      expect(new Set(parts.chunks.map((c) => c.locator)).size).toBe(25);
+      expect(rowsOf('H1')).toHaveLength(120);
+      expect(rowsOf('H1')[100]).toHaveLength(210);
+      expect(rowsOf('H1')[100][209]).toBe('última');
+      expect(rowsOf('H1')[110][0]).toBe('#N/A');
+      expect(of('H1').at(-1)).toMatchObject({ done: true, value_rows: 120 });
+      expect(rowsOf('H2')[1]).toEqual(wide[1]);
+      expect(rowsOf('H3')).toHaveLength(61);
+      expect(rowsOf('H4')[2]).toEqual(['#DIV/0!']);
+      expect(of('H4').at(-1)).toMatchObject({ done: true, value_rows: 3 });
+      for (const chunk of parts.chunks) expect(!!chunk.hidden).toBe(chunk.locator === 'H3');
+    });
+
+    it('the analysis of the same book keeps its caps', async () => {
+      const outcome = read(edited(bookOf(catalog(119)), (x) => x), { ...SMALL, sheetRows: 50, maxRows: 45 });
+      await expect(outcome).rejects.toMatchObject({ row_limit: expect.anything() });
+    });
   });
 
   it('a hidden sheet that says no size keeps its last row, past the read cap and after a gap', async () => {

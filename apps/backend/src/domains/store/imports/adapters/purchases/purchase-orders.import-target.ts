@@ -1196,7 +1196,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
 
   async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ApplyRowResult[]> {
     const tenant = this.loadTenant(ctx);
-    const outcomes = new Map<string, { entity_id?: number; head?: number; error?: { code: string; message: string; field?: string } }>();
+    const outcomes = new Map<string, { entity_id?: number; head?: number; left_out?: ReadonlySet<number>; error?: { code: string; message: string; field?: string } }>();
     const results: ApplyRowResult[] = [];
     for (const row of stagingRows) {
       const rowId = BigInt(row.id);
@@ -1222,7 +1222,11 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       if (outcome.error) results.push({ row_id: rowId, status: 'error', error: outcome.error });
       else if (outcome.entity_id !== undefined && outcome.head === row.id) {
         results.push({ row_id: rowId, status: 'created', entity_id: outcome.entity_id });
-      } else results.push({ row_id: rowId, status: 'skipped' });
+      } else {
+        // Its order was written with another line of the invoice; one the order does not have is of no order.
+        const folded = outcome.entity_id !== undefined && !outcome.left_out?.has(row.id);
+        results.push({ row_id: rowId, status: 'skipped', ...(folded ? { entity_id: outcome.entity_id } : {}) });
+      }
     }
     return results;
   }
@@ -1237,7 +1241,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     pageRowIds: readonly number[],
     ctx: ApplyCtx,
     tenant: Tenant,
-  ): Promise<{ entity_id?: number; head?: number; error?: { code: string; message: string; field?: string } }> {
+  ): Promise<{ entity_id?: number; head?: number; left_out?: ReadonlySet<number>; error?: { code: string; message: string; field?: string } }> {
     const { tx, snapshot } = ctx;
     const fail = (code: string, message: string, field?: string) => ({ error: { code, message, ...(field ? { field } : {}) } });
     const document = await this.documentOf(tx, tableId, tenant, snapshot.run_id);
@@ -1249,9 +1253,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         entity: this.key,
         table_id: { in: document.tables.map((t) => BigInt(t.id)) },
       },
-      select: { id: true },
+      select: { entity_id: true },
     });
-    if (written) return {};
+    if (written) return written.entity_id === null ? {} : { entity_id: written.entity_id };
     if (document.rows.some((row) => row.status === 'error')) {
       return fail('document_lines_invalid', 'La factura tiene líneas con errores; corrígelas o exclúyelas en Revisar');
     }
@@ -1274,7 +1278,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const created = await this.write(dto, tx);
     if ('message' in created) return fail('writer_rejected', created.message);
     const live = document.rows.filter((row) => row.action !== 'skip' && pageRowIds.includes(row.id));
-    return { entity_id: created.id, head: live[0]?.id };
+    return { entity_id: created.id, head: live[0]?.id, left_out: assessment.left_out };
   }
 
   /** The writer under its own savepoint: a refusal leaves the page usable. */

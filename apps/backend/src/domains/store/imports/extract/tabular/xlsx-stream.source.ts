@@ -387,12 +387,14 @@ function widen(range, r, c) {
  * What the first reading learns of some rows. Which columns are read is known
  * only at the end, so rows are counted by the first column with a value.
  */
-function newStats() { return { size: NO_SIZE(), filled: [], values: [], native: new Set(), typed: new Set() }; }
+function newStats() { return { size: NO_SIZE(), last_col: -1, filled: [], values: [], native: new Set(), typed: new Set() }; }
 function addToStats(stats, ws, keep) {
   ws['!data'].forEach((row, r) => {
     if (!row.length || !keep(r)) return;
     widen(stats.size, r, row.findIndex(Boolean));
     widen(stats.size, r, row.length - 1);
+    // Without a column cap, the ones only formatted would make every row endless.
+    if (opts.whole) for (let c = row.length - 1; c > stats.last_col; c--) if (cellHasValue(row[c])) stats.last_col = c;
     let filled = false;
     let value = false;
     for (let c = 0; c < row.length; c++) {
@@ -405,7 +407,7 @@ function addToStats(stats, ws, keep) {
           seen.n++;
           seen.last = Math.max(seen.last, r);
         }
-        if (!value && cell.t !== 'e') {
+        if (!value && (opts.whole || cell.t !== 'e')) {
           value = true;
           stats.values[c] = (stats.values[c] || 0) + 1;
         }
@@ -474,13 +476,15 @@ function rangeRead(XLSX, s) {
   const cells = (r, c) => widen(range, r, c);
   if (s.inside.size.e.r >= 0) { cells(s.inside.size.s.r, s.inside.size.s.c); cells(s.inside.size.e.r, s.inside.size.e.c); }
   notedCells(s, cells);
-  return range.e.r < range.s.r || range.e.c < range.s.c ? null : capColumns(range, s.name);
+  if (range.e.r < range.s.r || range.e.c < range.s.c) return null;
+  if (opts.whole) range.e.c = Math.max(range.s.c, s.inside.last_col);
+  return capColumns(range, s.name);
 }
 
 /** First reading of the sheets of the book that «wanted» picks, each one with its range and its count. */
 async function surveyBook(XLSX, book, wanted, whole) {
   book.sheets = book.sheets.filter(wanted);
-  for (const s of book.sheets) await surveySheet(XLSX, book, s, whole && s.hidden);
+  for (const s of book.sheets) await surveySheet(XLSX, book, s, whole && (s.hidden || opts.whole));
   // Once nothing can send the workbook to be read whole: a range may warn.
   for (const s of book.sheets) {
     s.range = rangeRead(XLSX, s);
@@ -521,10 +525,12 @@ async function emitStreamed(XLSX, book, s, range, cap, value_rows, first) {
 
 /** xlsx_extract of a streamed workbook, already surveyed. */
 async function extractStreamed(XLSX, book) {
-  const counted = countSurveyed(book);
+  // The whole file (opts.whole) has no row cap: nothing to count first.
+  const counted = opts.whole ? { tables: [], total: 0 } : countSurveyed(book);
   if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total, counted.truncated);
-  // A hidden sheet has no row cap: one that goes on past the read window comes last, whole.
-  const isLong = (s) => s.hidden && (s.goes_on || s.truncated || s.past);
+  // A sheet without row cap (hidden, or any of a file read whole) that goes on
+  // past the read window comes last, whole.
+  const isLong = (s) => (s.hidden || opts.whole) && (s.goes_on || s.truncated || s.past);
   for (const s of book.sheets) {
     if (isLong(s) || s.count.n === 0) continue;
     const merges = mergesOf(s.frame || s.ws, s.range);
@@ -539,7 +545,8 @@ async function extractStreamed(XLSX, book) {
     if (last >= SHEET_MAX_ROWS) return rowLimit(SHEET_MAX_ROWS, true);
     if (last < 0) continue;
     const range = { s: { r: 0, c: 0 }, e: { r: last, c: Math.max(s.inside.size.e.c, s.beyond.size.e.c) } };
-    notedCells(s, (_r, c) => { range.e.c = Math.max(range.e.c, c); });
+    if (opts.whole) range.e.c = Math.max(0, s.inside.last_col, s.beyond.last_col);
+    else notedCells(s, (_r, c) => { range.e.c = Math.max(range.e.c, c); });
     range.e.c = Math.min(range.e.c, lastCol);
     if (s.beyond.size.e.c >= opts.maxColumns) capColumns({ s: { r: 0, c: 0 }, e: { ...s.beyond.size.e } }, s.name);
     const merges = mergesOf(s.frame || s.ws, { s: { r: 0, c: 0 }, e: { r: SHEET_MAX_ROWS - 1, c: lastCol } });

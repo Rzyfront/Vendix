@@ -9,7 +9,7 @@ import {
   ImportExtractReason,
   ImportRowLimitError,
 } from './tabular-limits';
-import type { TabularChunk, TabularExtractWarning } from './tabular-extract.types';
+import type { TabularChunk, TabularExtractorContext, TabularExtractWarning } from './tabular-extract.types';
 import { TABULAR_WORKER_SOURCE } from './tabular-worker.source';
 
 export type TabularWorkerMode =
@@ -58,6 +58,17 @@ type WorkerMessage =
       payload: Record<string, unknown>;
       peak_heap_bytes: number;
     };
+
+/** What the thread leaves out of its caps to read a file whole (u6-02). */
+export const wholeFileOptions = (ctx: Pick<TabularExtractorContext, 'whole'>): Record<string, unknown> =>
+  ctx.whole
+    ? {
+        whole: true,
+        maxRows: Number.POSITIVE_INFINITY,
+        maxColumns: Number.POSITIVE_INFINITY,
+        maxSheets: 0,
+      }
+    : {};
 
 /**
  * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
