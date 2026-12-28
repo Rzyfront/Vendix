@@ -153,6 +153,6 @@ describe('Plata protegida (QUI-1463)', () => {
     expect(placeLabel({ ...repeated, register: null, online: true })).toBe('Tienda en línea');
     expect(whenLabel('2026-12-10T18:42:00.000Z', TZ, new Date('2026-12-10T20:00:00.000Z'))).toMatch(/^Hoy, 1:42/);
     expect(whenLabel('2026-12-10T01:31:00.000Z', TZ, new Date('2026-12-10T20:00:00.000Z'))).toMatch(/^Ayer, 8:31/);
-    expect(growthLabel({ amount: 1, count: 1, growth_pct: null, compared_to: 'previous_day' })).toBe('');
+    expect(growthLabel({ amount: 1, count: 1, refunded_count: 0, growth_pct: null, compared_to: 'previous_day' })).toBe('');
   });
 });
