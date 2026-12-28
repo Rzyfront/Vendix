@@ -287,7 +287,8 @@ describe('notification flow catalog', () => {
       // QUI-1220: + crm_opportunity_assigned.
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
-      expect(enumTypes.length).toBe(119);
+      // QUI-1452: + stock_transfer_shortage.
+      expect(enumTypes.length).toBe(120);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -502,7 +503,8 @@ describe('notification flow catalog', () => {
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
       // plus the change proposed by an external AI (QUI-1385).
       // plus the depreciation left pending by a closed month (QUI-1401).
-      expect(adminFlows).toHaveLength(129);
+      // plus the shortage of a transfer (QUI-1452).
+      expect(adminFlows).toHaveLength(130);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -728,6 +730,8 @@ describe('notification flow catalog', () => {
       'ai_voice_quota_low',
       // QUI-1401: the skipped depreciation of a closed month is always told.
       'depreciation_pending_closed_month',
+      // QUI-1452: the sending store is always told that units are asked again.
+      'stock_transfer_shortage',
     ];
 
     /**

@@ -2579,6 +2579,29 @@ export class AccountingEventsListener {
 
   // ===== STOCK TRANSFERS =====
 
+  /**
+   * QUI-1452 — una recepción puede dar por perdidos muchos productos a la vez y
+   * cada uno tiene su asiento. Escritos al tiempo se quitan el número unos a
+   * otros y varios fallan: los de traslados de una organización van en fila, en
+   * el orden en que se avisaron (las pérdidas, y luego el traslado).
+   */
+  private readonly transfer_turns = new Map<number, Promise<void>>();
+
+  /** `work` maneja sus propios errores: uno fallido no detiene la fila. */
+  private inTransferTurn(
+    organization_id: number,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.transfer_turns.get(organization_id);
+    const turn: Promise<void> = (previous ?? Promise.resolve()).then(work).finally(() => {
+      if (this.transfer_turns.get(organization_id) === turn) {
+        this.transfer_turns.delete(organization_id);
+      }
+    });
+    this.transfer_turns.set(organization_id, turn);
+    return turn;
+  }
+
   /** `ended_partially`: closed with loss or cancelled after receiving a part. */
   @OnEvent('stock_transfer.completed')
   @OnEvent('stock_transfer.ended_partially')
@@ -2593,7 +2616,17 @@ export class AccountingEventsListener {
     to_location_id: number;
     total_cost: number;
     user_id?: number;
-  }) {
+  }): Promise<void> {
+    return this.inTransferTurn(event.organization_id, () =>
+      this.bookStockTransfer(event),
+    );
+  }
+
+  private async bookStockTransfer(
+    event: Parameters<
+      AccountingEventsListener['handleStockTransferCompleted']
+    >[0],
+  ): Promise<void> {
     try {
       // QUI-1400: between two stores with separate books the event has no single
       // store; the service asks each store's switch instead of this one, which
@@ -2634,6 +2667,23 @@ export class AccountingEventsListener {
         error.stack,
       );
     }
+  }
+
+  /** QUI-1452 — gasto de lo perdido en un traslado, o su corrección. */
+  @OnEvent('stock_transfer.loss_booked')
+  async handleStockTransferLossBooked(
+    event: Parameters<AutoEntryService['onStockTransferLossBooked']>[0],
+  ): Promise<void> {
+    return this.inTransferTurn(event.organization_id, async () => {
+      try {
+        await this.auto_entry_service.onStockTransferLossBooked(event);
+      } catch (error) {
+        this.logger.error(
+          `Failed to create auto-entry for stock_transfer.loss_booked #${event.event_id}: ${error.message}`,
+          error.stack,
+        );
+      }
+    });
   }
 
   // ===== DISPATCH NOTES (remisiones bidireccionales — Fase 4) =====
