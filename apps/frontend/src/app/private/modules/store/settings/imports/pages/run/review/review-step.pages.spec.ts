@@ -14,7 +14,7 @@ import { IMPORT_DEFERRED_KINDS, type ImportDecisionView, type ImportSplitView } 
 import { ChartAccountLookupService } from '../../../../../../../../shared/services/chart-account-lookup.service';
 import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
-import type { ImportReviewColumns, ImportReviewRow, ImportReviewTable, ImportReviewView, ImportRowErrorGroup } from '../../../services/review.api';
+import { ImportReviewApi, type ImportReviewColumns, type ImportReviewRow, type ImportReviewTable, type ImportReviewView, type ImportRowErrorGroup } from '../../../services/review.api';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importConsentFixture, importSourceFixture, openImportAiScope, pagesTo } from '../../../state/import-run.testing';
 import { ReviewStepComponent } from './review-step.component';
@@ -1217,6 +1217,25 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(text('[data-testid="saved"]')).toContain('Ya ves cómo quedaría');
     });
 
+    it('otras cargas que no se pueden revertir: dice el motivo de la tarjeta, no «Ya ves cómo quedaría»', async () => {
+      const load = (key: string, selected: boolean) => ({
+        key, label: `Carga ${key}`, store: 'Centro', from: '2026-01-05', to: '2026-01-05', count: 1, amount: '500.00', selected, blocked: [],
+      });
+      const overlap = importDecisionFixture({
+        kind: 'auto_entries_overlap', impact: 'high', requires_typed_confirmation: true,
+        options: [{ value: 'revert=r1s1~a1b2c3d4e5f6', label: 'Revertir la carga inicial' }, { value: 'keep', label: 'Cargar todo' }],
+        details: { groups: [load('r1s1', true), load('d2s1', false)], message: 'Tu archivo mueve inventario' },
+      });
+      await open({ can_confirm: false, status: 'needs_input', tables: [opening({ target: 'journal_entries', movement: 'journal_entry' })], decisions: [overlap] });
+      const card = strip('decision:90')!;
+      card.querySelectorAll<HTMLInputElement>('[data-load] input').forEach((box) => box.click());
+      await press(byText('Ver cómo quedaría', card));
+      const why = 'Revertir la carga inicial dejaría el inventario en −300 al 05/01/2026';
+      await accept('PATCH', '/decisions/90', { decisions: [{ ...overlap, details: { ...overlap.details, message: why, picked: ['d2s1'] } }] });
+      expect(text('[data-testid="saved"]')).toContain(why);
+      expect(text('[data-testid="saved"]')).not.toContain('Ya ves cómo quedaría');
+    });
+
     it('partir una columna y unir otras dos seguido: quedan los dos ajustes', async () => {
       await open();
       const split = { op: 'split' as const, col: 0, separator: ';' as const };
@@ -1285,7 +1304,17 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       };
       await after(2);
       expect(pill()!.getAttribute('aria-pressed')).toBe('true');
+      fixture.componentInstance.decidedOpen.set(true);
+      fixture.detectChanges();
+      const card = (): string => {
+        byText('Cambiar', el().querySelector('[data-change="90"]')!)!.click();
+        fixture.detectChanges();
+        return flat(strip('decision:90')!.querySelector('h3'));
+      };
+      expect(card()).toBe('1 registro se repite en el archivo');
+      fixture.componentInstance.reopened.set(null);
       await after(0);
+      expect(card()).toBe('Ya no quedan registros repetidos en el archivo');
       expect(pill()).toBeNull();
       expect(queries.at(-1)).not.toContain('repeated=true');
     });
@@ -1322,6 +1351,71 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         expect(notice()).toBeFalse();
       });
     }
+
+    describe('el aviso de columna vacía sigue a las filas (u5-44)', () => {
+      const none = { update: 0, replace: 0, create_separate: 0, keep: 0 };
+      const mobile = { column: '3', header: 'Celular', samples: [] as string[], field: null, decided_by: 'rule' };
+      const empty = { ...mobile, empty_of: { field: 'phone', label: 'Teléfono' } };
+      const withMobile = (column: object): ImportReviewColumns =>
+        importColumnsFixture({ columns: [...importColumnsFixture().columns, column as ImportReviewColumns['columns'][number]] });
+      const customers = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable =>
+        importTableFixture({
+          target: 'customers',
+          counts: importCountsFixture({ total: 2, update: 2 }),
+          existing: { existing: 2, possible: 0, other_store: 0, choices: { existing: { ...none, replace: 2 }, possible: none, other_store: none } },
+          ...patch,
+        });
+      const row = (n: number, value: string): ImportReviewRow =>
+        importRowFixture(n, { cells: [...importRowFixture(n).cells, { column: '3', value }] });
+      const notice = (): boolean => Array.from(el().querySelectorAll('[data-testid="notice"]')).some((line) => flat(line).includes('«Celular»'));
+      const review = () => fixture.componentInstance.review;
+      let asked: jasmine.Spy;
+      const start = async (column: object, tables = [customers()]): Promise<void> => {
+        server.columns['10'] = withMobile(column);
+        await open({ tables });
+        asked = spyOn(TestBed.inject(ImportReviewApi), 'columns').and.callThrough();
+      };
+
+      it('escribir un celular lo quita; editar otra columna no vuelve a pedir las columnas', async () => {
+        await start(empty, [customers(), customers({ table_id: '11', locator: 'Otra' })]);
+        expect(notice()).toBeTrue();
+        void review().editRow('10', row(2, ''), { '0': 'Otro nombre' });
+        await accept('PATCH', '/tables/10/rows/Productos!2');
+        void review().editRow('10', row(2, ''), { '3': '  ' });
+        await accept('PATCH', '/tables/10/rows/Productos!2');
+        expect(asked).not.toHaveBeenCalled();
+        expect(notice()).toBeTrue();
+
+        server.columns['10'] = withMobile({ ...mobile, samples: ['3001112233'] });
+        void review().editRow('10', row(2, ''), { '3': '3001112233' });
+        await accept('PATCH', '/tables/10/rows/Productos!2');
+        expect(notice()).toBeFalse();
+        // Solo las de esa tabla.
+        expect(asked.calls.allArgs().map(([, table]) => table)).toEqual(['10']);
+      });
+
+      it('volver a incluir la fila que trae el celular también lo quita', async () => {
+        await start(empty);
+        server.columns['10'] = withMobile({ ...mobile, samples: ['3001112233'] });
+        void review().setExcluded('10', row(2, '3001112233'), false);
+        await accept('POST', '/tables/10/rows/Productos!2/include');
+        expect(notice()).toBeFalse();
+      });
+
+      for (const [what, leave, method, url] of [
+        ['excluirla', () => review().setExcluded('10', row(2, '3001112233'), true), 'POST', '/tables/10/rows/Productos!2/exclude'],
+        ['borrar su valor', () => review().editRow('10', row(2, '3001112233'), { '3': '' }), 'PATCH', '/tables/10/rows/Productos!2'],
+      ] as const) {
+        it(`la única fila con celular deja de contar (${what}): el aviso aparece`, async () => {
+          await start({ ...mobile, samples: ['3001112233'] });
+          expect(notice()).toBeFalse();
+          server.columns['10'] = withMobile(empty);
+          void leave();
+          await accept(method, url);
+          expect(notice()).toBeTrue();
+        });
+      }
+    });
   });
 
   it('todos los iconos existen en el registro', () => {
