@@ -1,0 +1,167 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ToastService } from '../../../shared/components/toast/toast.service';
+import { BrowserSpeechService } from '../browser-speech.service';
+import { SpokenQueueService } from '../spoken-queue.service';
+import { ChargedHereService } from './charged-here.service';
+import { PaymentToneService } from './payment-tone.service';
+import { PaymentVoicePreferencesService } from './payment-voice-preferences.service';
+import { OPEN_REGISTER_DELAY_MS, PaymentVoiceService } from './payment-voice.service';
+import { PAYMENT_VOICE_EVENT, type PaymentVoiceSignal } from './payment-voice.types';
+
+const TEXT = 'Pago confirmado: cuarenta y cinco mil pesos';
+
+const paid = (id: string, order_id: number | null = 900): PaymentVoiceSignal => ({
+  type: PAYMENT_VOICE_EVENT,
+  event_id: id,
+  order_id,
+  cash_session_id: 5,
+  created_by_user_id: 3,
+});
+
+const settle = async () => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
+
+describe('PaymentVoiceService (QUI-1465)', () => {
+  let http: HttpTestingController;
+  let service: PaymentVoiceService;
+  let say: jasmine.Spy;
+  let toast: jasmine.SpyObj<ToastService>;
+  let needsTouch: boolean;
+  const preferences = signal({ enabled: true, announceAll: false, voiceURI: null, rate: 1, volume: 80 });
+
+  beforeEach(() => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-27T15:00:00Z'));
+    needsTouch = false;
+    preferences.set({ enabled: true, announceAll: false, voiceURI: null, rate: 1, volume: 80 });
+    say = jasmine.createSpy('say').and.resolveTo('spoken');
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'warning']);
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: BrowserSpeechService,
+          useValue: { needsUserGesture: () => needsTouch, unlock: () => (needsTouch = false) },
+        },
+        { provide: SpokenQueueService, useValue: { say } },
+        { provide: PaymentToneService, useValue: { unlock: () => undefined, play: () => Promise.resolve() } },
+        {
+          provide: ChargedHereService,
+          useValue: { deviceId: () => 'equipo-1', wasChargedHere: (id: number | null) => id === 900 },
+        },
+        { provide: PaymentVoicePreferencesService, useValue: { current: preferences.asReadonly() } },
+        { provide: ToastService, useValue: toast },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    service = TestBed.inject(PaymentVoiceService);
+  });
+
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    http.verify();
+  });
+
+  const claim = async (as: string, data: object) => {
+    await settle();
+    const request = http.expectOne((r) => r.url.endsWith('/store/payment-voice/claim'));
+    expect(request.request.body).toEqual(jasmine.objectContaining({ device_id: 'equipo-1', as }));
+    request.flush({ data });
+    await settle();
+  };
+  const win = { play: true, text: TEXT, tone: 'confirmed' };
+  const lose = { play: false, text: null, tone: null };
+
+  it('the device that charged claims right away and says it once', async () => {
+    service.receive(paid('a'));
+    await claim('origin', win);
+    expect(say).toHaveBeenCalledOnceWith('payments', jasmine.objectContaining({ text: TEXT, volume: 80 }));
+  });
+
+  it('the tab that lost the claim stays quiet', async () => {
+    service.receive(paid('a'));
+    await claim('origin', lose);
+    expect(say).not.toHaveBeenCalled();
+  });
+
+  it('another register waits for the one that charged', async () => {
+    service.receive(paid('a', 901));
+    await settle();
+    http.expectNone(() => true);
+    jasmine.clock().tick(OPEN_REGISTER_DELAY_MS);
+    await claim('open_register', win);
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
+  it('the device that announces everything also says online payments', async () => {
+    preferences.update((p) => ({ ...p, announceAll: true }));
+    service.receive(paid('a', null));
+    await claim('announce_all', win);
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
+  it('a silenced device does not even ask', async () => {
+    preferences.update((p) => ({ ...p, enabled: false }));
+    service.receive(paid('a'));
+    await settle();
+    http.expectNone(() => true);
+  });
+
+  it('payments in a row are claimed in order', async () => {
+    service.receive(paid('a'));
+    service.receive(paid('b'));
+    await claim('origin', { ...win, text: 'uno' });
+    await claim('origin', { ...win, text: 'dos' });
+    expect(say.calls.allArgs().map(([, item]) => item.text)).toEqual(['uno', 'dos']);
+  });
+
+  it('with sound blocked it asks for one touch, once, and then says it', async () => {
+    needsTouch = true;
+    service.receive(paid('a'));
+    service.receive(paid('b'));
+    await settle();
+    http.expectNone(() => true);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    document.body.click();
+    await claim('origin', win);
+    await claim('origin', win);
+    expect(say).toHaveBeenCalledTimes(2);
+  });
+
+  it('after a late touch it does not say old payments', async () => {
+    needsTouch = true;
+    service.receive(paid('a'));
+    jasmine.clock().tick(121_000);
+    document.body.click();
+    await settle();
+    http.expectNone(() => true);
+    expect(say).not.toHaveBeenCalled();
+  });
+
+  it('without a Spanish voice the text stays on the screen', async () => {
+    say.and.resolveTo('no_spanish_voice');
+    service.receive(paid('a'));
+    await claim('origin', win);
+    expect(toast.info).toHaveBeenCalledWith(TEXT, undefined, jasmine.any(Number));
+  });
+
+  it('a repeated payment shows a warning and never the details', async () => {
+    service.receive(paid('a'));
+    await claim('origin', { play: true, text: 'Revisa el último pago', tone: 'review' });
+    expect(toast.warning).toHaveBeenCalledWith('Revisa el último pago', undefined, jasmine.any(Number));
+  });
+
+  it('a failed claim stays quiet and does not stop the next payment', async () => {
+    service.receive(paid('a'));
+    service.receive(paid('b'));
+    await settle();
+    http.expectOne(() => true).flush(null, { status: 500, statusText: 'x' });
+    await claim('origin', win);
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+});

@@ -4,6 +4,7 @@ import { firstValueFrom, timeout, type Subscription } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
 import { NotificationSoundPlayerService } from '../../../../../../core/services/notification-sound-player.service';
+import { SpokenQueueService } from '../../../../../../core/services/spoken-queue.service';
 import {
   NO_SPANISH_VOICE_MESSAGE,
   UNSUPPORTED_BROWSER_SPEECH_MESSAGE,
@@ -108,6 +109,8 @@ export class KdsVoiceService {
   private readonly player = inject(KdsVoicePlayerService);
   private readonly browserSpeech = inject(BrowserSpeechService);
   private readonly sounds = inject(NotificationSoundPlayerService);
+  /** La fila compartida con los demás anuncios de esta pantalla (pagos). */
+  private readonly spoken = inject(SpokenQueueService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly preferences = inject(KdsVoicePreferencesService);
 
@@ -391,12 +394,16 @@ export class KdsVoiceService {
       this._notice.set(null);
       // Los sonidos de notificación callan solo mientras la voz suena: si la
       // frase tarda o falla, la pantalla conserva su campana.
-      this.sounds.holdForVoice(true);
-      try {
-        await this.player.play(audio, this.preferences.volume());
-      } finally {
-        this.sounds.holdForVoice(false);
-      }
+      await this.spoken.turn('kitchen', async () => {
+        // Pudo envejecer mientras esperaba que otro anuncio terminara.
+        if (!isCurrent()) return;
+        this.sounds.holdForVoice(true);
+        try {
+          await this.player.play(audio, this.preferences.volume());
+        } finally {
+          this.sounds.holdForVoice(false);
+        }
+      });
       return 'done';
     } catch (error) {
       if (!isCurrent()) return 'done';
@@ -452,7 +459,16 @@ export class KdsVoiceService {
     return outcome;
   }
 
-  private async sayWithDevice(
+  /** Espera su turno en la fila compartida: nunca corta otro anuncio. */
+  private sayWithDevice(
+    phrase: string,
+    isCurrent: () => boolean,
+    clearNoticeOnSuccess: boolean,
+  ): Promise<DeviceOutcome> {
+    return this.spoken.turn('kitchen', () => this.speakOnDevice(phrase, isCurrent, clearNoticeOnSuccess));
+  }
+
+  private async speakOnDevice(
     phrase: string,
     isCurrent: () => boolean,
     clearNoticeOnSuccess: boolean,
@@ -615,7 +631,8 @@ export class KdsVoiceService {
 
   private stopPlayback(): void {
     this.player.stop();
-    this.browserSpeech.stop();
+    // El anuncio de un pago no es de la cocina: termina de sonar.
+    if (this.spoken.owner() !== 'payments') this.browserSpeech.stop();
   }
 
   private silence(): void {

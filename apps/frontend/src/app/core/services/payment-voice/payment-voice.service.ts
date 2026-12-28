@@ -1,0 +1,175 @@
+import { HttpClient } from '@angular/common/http';
+import { Injectable, inject, signal } from '@angular/core';
+import { firstValueFrom, timeout } from 'rxjs';
+import { environment } from '../../../../environments/environment';
+import { ToastService } from '../../../shared/components/toast/toast.service';
+import { BrowserSpeechService } from '../browser-speech.service';
+import { SpokenQueueService, type SpokenOutcome } from '../spoken-queue.service';
+import { ChargedHereService } from './charged-here.service';
+import { PaymentToneService } from './payment-tone.service';
+import { PaymentVoicePreferencesService } from './payment-voice-preferences.service';
+import type {
+  PaymentVoiceClaimResult,
+  PaymentVoiceClaimRole,
+  PaymentVoiceSignal,
+  PaymentVoiceTone,
+} from './payment-voice.types';
+
+/** El equipo que cobró pide el anuncio primero; las demás cajas esperan esto. */
+export const OPEN_REGISTER_DELAY_MS = 3_000;
+/** Un pago más viejo ya no se dice. Mismo tope del servidor. */
+const MAX_AGE_MS = 2 * 60_000;
+/** Con el sonido bloqueado se guardan los últimos, no todo lo perdido. */
+const MAX_HELD = 3;
+const CLAIM_TIMEOUT_MS = 10_000;
+
+interface Received {
+  signal: PaymentVoiceSignal;
+  at: number;
+}
+
+/**
+ * QUI-1465 — dice en voz alta los pagos que le tocan a este equipo: los que se
+ * cobraron aquí, los de su caja abierta o, si se activó, los de toda la tienda.
+ * El servidor decide quién habla, así dos pestañas o dos equipos no lo repiten.
+ * Solo usa la voz del equipo: no gasta IA.
+ */
+@Injectable({ providedIn: 'root' })
+export class PaymentVoiceService {
+  private readonly http = inject(HttpClient);
+  private readonly speech = inject(BrowserSpeechService);
+  private readonly spoken = inject(SpokenQueueService);
+  private readonly tones = inject(PaymentToneService);
+  private readonly here = inject(ChargedHereService);
+  private readonly preferences = inject(PaymentVoicePreferencesService);
+  private readonly toast = inject(ToastService);
+
+  private held: Received[] = [];
+  private askedForTouch = false;
+  private waitingForTouch = false;
+  /** Se reclaman de a uno: los pagos seguidos se dicen en orden. */
+  private claims: Promise<void> = Promise.resolve();
+
+  private readonly _testing = signal(false);
+  readonly testing = this._testing.asReadonly();
+
+  constructor() {
+    this.waitForTouch();
+  }
+
+  receive(signal: PaymentVoiceSignal): void {
+    if (!this.preferences.current().enabled) return;
+    const received = { signal, at: Date.now() };
+    if (!this.speech.needsUserGesture()) {
+      this.attend(received);
+      return;
+    }
+    // Sin un toque el navegador no deja sonar. No se reclama: otra pestaña o la
+    // caja abierta todavía pueden decirlo.
+    this.held = [...this.held, received].slice(-MAX_HELD);
+    this.waitForTouch();
+    if (!this.askedForTouch && (this.chargedHere(signal) || this.preferences.current().announceAll)) {
+      this.askedForTouch = true;
+      this.toast.info('Toca la pantalla para oír los pagos en este equipo.', undefined, 8_000);
+    }
+  }
+
+  /** «Probar»: llamar desde el toque del botón. */
+  async test(text: string): Promise<SpokenOutcome> {
+    this.speech.unlock();
+    this.tones.unlock();
+    this._testing.set(true);
+    try {
+      return await this.say(text, 'confirmed');
+    } finally {
+      this._testing.set(false);
+    }
+  }
+
+  private attend(received: Received): void {
+    if (this.chargedHere(received.signal)) {
+      this.enqueue(received, ['origin', ...this.everything()]);
+    } else if (this.preferences.current().announceAll) {
+      this.enqueue(received, ['announce_all']);
+    } else {
+      setTimeout(() => this.enqueue(received, ['open_register']), OPEN_REGISTER_DELAY_MS);
+    }
+  }
+
+  private everything(): PaymentVoiceClaimRole[] {
+    return this.preferences.current().announceAll ? ['announce_all'] : [];
+  }
+
+  private chargedHere(signal: PaymentVoiceSignal): boolean {
+    return this.here.wasChargedHere(signal.order_id);
+  }
+
+  private enqueue(received: Received, roles: PaymentVoiceClaimRole[]): void {
+    this.claims = this.claims.then(async () => {
+      for (const role of roles) {
+        if (!this.preferences.current().enabled || isOld(received)) return;
+        const won = await this.claim(received.signal.event_id, role);
+        if (!won?.play || !won.text) continue;
+        void this.announce(won.text, won.tone ?? 'confirmed', received);
+        return;
+      }
+    });
+  }
+
+  private async claim(eventId: string, as: PaymentVoiceClaimRole): Promise<PaymentVoiceClaimResult | null> {
+    try {
+      const response = await firstValueFrom(
+        this.http
+          .post<{ data: PaymentVoiceClaimResult }>(`${environment.apiUrl}/store/payment-voice/claim`, {
+            event_id: eventId,
+            device_id: this.here.deviceId(),
+            as,
+          })
+          .pipe(timeout(CLAIM_TIMEOUT_MS)),
+      );
+      return response?.data ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async announce(text: string, tone: PaymentVoiceTone, received: Received): Promise<void> {
+    if (tone === 'review') this.toast.warning(text, undefined, 6_000);
+    const outcome = await this.say(text, tone, () => isOld(received));
+    // Sin voz en español (o bloqueada) quedan el tono y el texto.
+    if (outcome !== 'spoken' && tone !== 'review') this.toast.info(text, undefined, 6_000);
+  }
+
+  private say(text: string, tone: PaymentVoiceTone, expired?: () => boolean): Promise<SpokenOutcome> {
+    const { voiceURI, rate, volume } = this.preferences.current();
+    return this.spoken.say('payments', {
+      text,
+      voiceURI,
+      rate,
+      volume,
+      expired,
+      before: () => this.tones.play(tone, volume),
+    });
+  }
+
+  /** El primer toque en la página activa el sonido; no se vuelve a pedir. */
+  private waitForTouch(): void {
+    if (this.waitingForTouch) return;
+    this.waitingForTouch = true;
+    document.addEventListener(
+      'click',
+      () => {
+        this.waitingForTouch = false;
+        if (!this.preferences.current().enabled) return;
+        this.speech.unlock();
+        this.tones.unlock();
+        const held = this.held;
+        this.held = [];
+        held.forEach((received) => this.attend(received));
+      },
+      { capture: true, once: true },
+    );
+  }
+}
+
+const isOld = ({ at }: Received): boolean => Date.now() - at > MAX_AGE_MS;

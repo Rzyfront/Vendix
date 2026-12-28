@@ -80,6 +80,8 @@ export interface StoreSettings {
   crm?: CrmSettings;
   /** Conciliación bancaria nueva (QUI-1330). */
   bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
+  /** QUI-1465 — anuncio de pagos en voz alta. Ausente = apagado. */
+  payment_voice?: PaymentVoiceSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
   /**
@@ -1198,4 +1200,15 @@ export interface ApiResponse<T> {
   success: boolean;
   data: T;
   message?: string;
+}
+
+/** Espejo de `PaymentVoiceSettings` del backend (QUI-1465). */
+export interface PaymentVoiceSettings {
+  enabled?: boolean;
+  /** Qué dice; cada opción suma a la anterior. Ausente = solo el valor. */
+  detail?: 'amount' | 'bank' | 'table' | 'customer';
+  /** Ausentes = encendidos. */
+  announce_confirmed?: boolean;
+  announce_repeated?: boolean;
+  announce_review?: boolean;
 }
