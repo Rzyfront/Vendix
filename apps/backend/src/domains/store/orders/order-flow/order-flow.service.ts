@@ -4774,7 +4774,7 @@ export class OrderFlowService {
       }
       return { from, closed, marker: claimed, total_paid: sale?.total_paid ?? 0 };
     }, { timeout: 20_000, maxWait: 5_000 });
-    if (typeof claim === 'string') return claim;
+    if (typeof claim === 'string') return claim as 'resolved' | 'skipped' | 'waiting';
 
     const reservations: DraftReservationKey[] = [];
     try {
