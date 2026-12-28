@@ -155,6 +155,18 @@ describe('Trabajo del archivo histórico (u6-02)', () => {
     expect(job.updateData).toHaveBeenCalledWith(expect.objectContaining({ deaths: 0 }));
   });
 
+  it('el que solo esperó su turno conserva la cuenta de las que murieron', async () => {
+    const { processor, job } = worker('complete');
+    let end!: (outcome: string) => void;
+    (processor as any).archives.execute.mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+    const first = processor.process(job as any, 't');
+    const dead = { ...job, data: { ...job.data, deaths: 2 }, updateData: jest.fn(async (_data: any) => undefined) };
+    await expect(processor.process(dead as any, 't')).rejects.toBeInstanceOf(DelayedError);
+    expect(dead.updateData.mock.calls[0][0]).toMatchObject({ kind: 'chain', deaths: 2 });
+    end('complete');
+    await first;
+  });
+
   it('las esperas crecen hasta 6 horas', () => {
     expect([0, 1, 2, 3, 20].map(importArchiveBackoffSeconds)).toEqual([120, 360, 1080, 3240, 21_600]);
   });

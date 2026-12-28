@@ -69,6 +69,8 @@ export class ImportApplyProcessor extends WorkerHost {
     const data = job.data;
     const revert = job.name === IMPORT_REVERT_JOB_NAME ? this.revertRunner : null;
     if (revert === undefined) throw new Error('import-apply: no runner for the undo jobs');
+    // A second archive of this worker: it did not run, so it says nothing of why the last one died.
+    const waits = job.name === IMPORT_ARCHIVE_JOB_NAME && this.archiving;
     const outcome = await RequestContextService.runIsolated(
       {
         is_super_admin: data.roles?.includes('super_admin') ?? false,
@@ -104,7 +106,7 @@ export class ImportApplyProcessor extends WorkerHost {
         ...data,
         kind: 'chain',
         // It ended with its word: what follows is not after a death.
-        ...(job.name === IMPORT_ARCHIVE_JOB_NAME ? { deaths: 0 } : {}),
+        ...(job.name === IMPORT_ARCHIVE_JOB_NAME && !waits ? { deaths: 0 } : {}),
         queued_attempts: 0,
         enqueued_at: new Date().toISOString(),
         deadline_at: importApplyDeadline(at, IMPORT_APPLY_CHAIN_DEADLINE_MS),

@@ -250,6 +250,10 @@ export class ImportRunControlService {
       if (current.status === 'completed' || current.status === 'partial') {
         throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
       }
+      // Loaded again meanwhile and waiting its turn: nobody asked to stop that one.
+      if (current.status === 'queued' && current.apply_job_id !== run.apply_job_id) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      }
       return this.cancel(run.public_id, true);
     }
     if (current.apply_job_id !== run.apply_job_id) {
@@ -259,7 +263,7 @@ export class ImportRunControlService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
     }
     // When the person asked (audit of §13.3; the first request wins).
-    await this.tx.base().import_runs.updateMany({
+    const asked = await this.tx.base().import_runs.updateMany({
       where: tenantWhere(
         { store_id: run.store_id },
         { id: run.id, status: 'applying', apply_job_id: run.apply_job_id, cancel_requested_at: null },
@@ -268,7 +272,11 @@ export class ImportRunControlService {
     });
     // Again, once the row says it: a late request of an earlier launch that
     // wrote its own meanwhile finds this one in the row and puts it back.
-    await askImportCancel(this.redis, run.public_id, run.apply_job_id);
+    // Not when that load already ended: its signal would only be in the way.
+    const still = asked.count > 0 ? run : await this.load(run.store_id, run.public_id);
+    if (still?.status === 'applying' && still.apply_job_id === run.apply_job_id) {
+      await askImportCancel(this.redis, run.public_id, run.apply_job_id);
+    }
     await this.audit.log({
       userId,
       storeId: run.store_id,

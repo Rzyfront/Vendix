@@ -81,6 +81,8 @@ async function stagingRows(h: TwoStoreHarness, runId: number): Promise<number> {
 }
 
 describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
+  // Three pages loaded two or three times: near the 5 s of jest on a busy machine.
+  jest.setTimeout(30_000);
   afterAll(() => closeTwoStoreHarness());
 
   // ─── Cancel ─────────────────────────────────────────────────────────────
@@ -629,6 +631,52 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       relaunchedBeforeSet(true);
       await expect(late()).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_CANCELLABLE' });
       expect(await env.redis.get(key)).toBe(`${JOB}-3`);
+    });
+  });
+
+  it('u6-02 · «Cancelar» de la carga anterior llega tarde, con «Continuar» ya en la fila: esa carga sigue en espera', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('RQ', 2), { status: 'applying', heartbeat_at: new Date(), ...continuation });
+      const set = env.redis.set.bind(env.redis);
+      jest.spyOn(env.redis, 'set').mockImplementationOnce(async (...args: any[]) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'queued', apply_job_id = $2 WHERE id = $1`, run.id, `${JOB}-2`);
+        return (set as any)(...args);
+      });
+      await expect(asAuthor(h.a, () => env.control.cancel(run.public_id))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_CANCELLABLE' });
+      expect(await runRow(h, run.id)).toMatchObject({ status: 'queued', apply_job_id: `${JOB}-2` });
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+    });
+  });
+
+  it('u6-02 · la carga termina justo antes de anotar la cancelación: su señal no se vuelve a escribir', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('RF', 2), { status: 'applying', heartbeat_at: new Date(), ...continuation });
+      const key = importCancelKey(run.public_id);
+      const base = env.control['tx'].base.bind(env.control['tx']);
+      const ends = jest.spyOn(env.control['tx'], 'base').mockImplementation(() => {
+        const client: any = base();
+        return new Proxy(client, {
+          get: (target, prop) =>
+            prop !== 'import_runs'
+              ? target[prop]
+              : new Proxy(target.import_runs, {
+                  get: (runs, method) =>
+                    method !== 'updateMany'
+                      ? runs[method]
+                      : async (args: any) => {
+                          // The load ends here and takes its signal away.
+                          await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'completed' WHERE id = $1`, run.id);
+                          await env.redis.del(key);
+                          return runs.updateMany(args);
+                        },
+                }),
+        });
+      });
+      await asAuthor(h.a, () => env.control.cancel(run.public_id));
+      ends.mockRestore();
+      expect(await env.redis.get(key)).toBeNull();
     });
   });
 
