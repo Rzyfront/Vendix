@@ -835,8 +835,8 @@ describe('T153: los reintentos no chocan con las llaves únicas', () => {
     const reads = own(t).filter((r) => r.kind === 'receipt_read');
     expect(reads).toHaveLength(1);
     expect(reads[0]).toMatchObject({ status: 'done', attempts: 3 });
-    // Una creación por la lectura y otra por el análisis: ninguna repetida.
-    expect(t.analyses.create).toHaveBeenCalledTimes(2);
+    // Una creación por el archivo, otra por la lectura del pago y otra por el análisis: ninguna repetida.
+    expect(t.analyses.create).toHaveBeenCalledTimes(3);
     expect(t.prisma.payment_assistant_ai_usage.create).toHaveBeenCalledTimes(2);
   });
 

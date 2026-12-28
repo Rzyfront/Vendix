@@ -545,7 +545,7 @@ export class PaymentCheckService {
     const complete = rows.flatMap((row) =>
       row.amount == null || !row.occurred_at ? [] : [{ ...row, amount: Number(row.amount), occurred_at: row.occurred_at }],
     );
-    return (await this.matching.withProvenAccount(complete, settings)).filter((notice) => reachesStore(notice, accounts));
+    return (await this.matching.withProvenAccount<CheckNotice>(complete, settings)).filter((notice) => reachesStore(notice, accounts));
   }
 
   private async accounts(settings: ResolvedAssistantSettings): Promise<CheckAccount[]> {
