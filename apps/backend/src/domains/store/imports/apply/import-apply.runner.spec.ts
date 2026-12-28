@@ -1072,6 +1072,50 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('«Continuar»: el registro que creó la página cortada queda «created» aunque otra fila de la página lo cambie; el que ya existía, «updated» (u5-32)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => {
+        const widgets: any = widgetHandler(e, 'products', { undo: 'best_effort' });
+        // What a target answers for the record its cut page had already saved.
+        widgets.adoptCreated = async ({ unmatched }: any, ctx: ApplyCtx) => {
+          const out = new Map();
+          for (const row of unmatched) {
+            const [found] = await ctx.tx.$queryRawUnsafe<{ id: number }[]>('SELECT id FROM spec_widgets WHERE sku = $1 AND store_id = $2', row.data.sku, ctx.snapshot.store_id);
+            if (found) out.set(row.id, { row_id: BigInt(row.id), status: 'created', entity_id: found.id });
+          }
+          return out;
+        };
+        return [widgets];
+      });
+      const saved = await h.tx.$queryRawUnsafe<{ id: number }[]>(
+        `INSERT INTO spec_widgets (store_id, sku, name, price) VALUES ($1, 'CUT-1', 'CUT-1', 100), ($1, 'OLD-1', 'OLD-1', 50) RETURNING id`, h.a.store_id,
+      );
+      const [cut, old] = saved.map((w) => w.id);
+      const { run, tables, job } = await setupRun(h, h.a, [
+        {
+          target: 'products',
+          rows: [
+            { sku: 'CUT-1', price: '100' },
+            { sku: 'CUT-1', price: '77', action: 'update', existing_id: cut },
+            { sku: 'OLD-1', price: '60', action: 'update', existing_id: old },
+          ],
+        },
+      ]);
+      const [first] = await h.tx.import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+      await h.tx.import_tables.update({
+        where: { id: BigInt(tables[0]) },
+        data: { page_mark: { last_row_id: null, at: [new Date().toISOString()], missing: [Number(first.id)], keyless: [] } },
+      });
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const all = await items(h, run.id);
+      expect(all.map((i) => [i.entity_id, i.action, i.normalized_row.length]).sort()).toEqual([[cut, 'created', 2], [old, 'updated', 1]].sort());
+      const created = all.find((i) => i.entity_id === cut);
+      expect([created.before, created.after.price]).toEqual([null, '77']);
+      expect(all.find((i) => i.entity_id === old).before.price).toBe('50');
+      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 1, updated: 2, errors: 0 });
+    });
+  });
+
   it('run de organización: sin «Cargar» en la tienda C afectada → 403 para la tabla y nada escrito', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, (e) => [

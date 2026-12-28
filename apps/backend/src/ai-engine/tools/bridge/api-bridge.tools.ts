@@ -12,6 +12,7 @@ import {
   type CatalogField,
   holdsRoutePermission,
   IMPORTER_ROUTE,
+  leavesItsRoute,
 } from './api-catalog.service';
 import { IRREVERSIBLE_DOMAINS } from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
@@ -92,6 +93,15 @@ function requestPath(rawPath: unknown): string {
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
 }
+
+/** Said before looking the route up: nothing is matched nor requested with it. */
+const PATH_REFUSAL = {
+  error:
+    'Esa ruta no es válida: lleva «..» u otros caracteres que la desvían a otro lugar.',
+  error_code: 'API_BRIDGE_PATH_INVALID',
+  next_step:
+    'Usa la ruta tal como la devuelve list_endpoints y cambia cada :id por su valor; no reintentes esta.',
+};
 
 const ARCHIVE_CONSEQUENCE =
   'Dejará de aparecer en listados. Esta acción no se puede deshacer. La información histórica se conserva.';
@@ -777,6 +787,9 @@ export function createApiBridgeTools({
           });
         }
 
+        if (leavesItsRoute(String(args.path ?? '')))
+          return JSON.stringify(PATH_REFUSAL);
+
         const entry = catalog.find(String(args.path), 'GET');
         if (
           !entry &&
@@ -928,6 +941,13 @@ export function createApiBridgeTools({
           return {
             status: 'error' as const,
             message: `"${args.method}" no es una operación de escritura válida. Usa POST, PATCH, PUT o DELETE.`,
+          };
+        }
+
+        if (leavesItsRoute(path)) {
+          return {
+            status: 'error' as const,
+            message: `${PATH_REFUSAL.error} ${PATH_REFUSAL.next_step}`,
           };
         }
 
@@ -1100,6 +1120,9 @@ export function createApiBridgeTools({
             next_step: 'Usa POST, PATCH, PUT o DELETE.',
           });
         }
+
+        if (leavesItsRoute(String(args.path ?? '')))
+          return JSON.stringify({ applied: false, ...PATH_REFUSAL });
 
         const entry = catalog.find(String(args.path), method);
         if (!entry) {

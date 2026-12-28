@@ -74,6 +74,14 @@ const APPROVAL_OPERATION = 'inventory_adjustment.create';
 
 const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`;
 
+/**
+ * The same wait for the initial stock an import took out and cannot put back
+ * yet (its period is closed, it is in a reconciliation): only a person
+ * changes that, and asking every minute takes the time of the other stores.
+ */
+export const IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS = 15 * 60;
+const settleGuardKey = (publicId: string): string => `import:settle:${publicId}`;
+
 /** Statuses whose `emit_pending` effects belong to a job still at work. */
 const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'reverting'];
 
@@ -579,12 +587,7 @@ export class ImportApplyReconciler {
 
   /** Emits again the `emit_pending` accounting events of a run no job owns. */
   private async reemitPending(run: CandidateRun): Promise<boolean> {
-    // Bounded cost: one attempt per run every REEMIT_BACKOFF. An unreachable
-    // Redis does not stop the emission (it is idempotent).
-    const first = await this.redis
-      .set(reemitGuardKey(run.public_id), '1', 'EX', IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS, 'NX')
-      .catch(() => 'OK');
-    if (first !== 'OK') return false;
+    if (!(await this.firstIn(reemitGuardKey(run.public_id), IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS))) return false;
     const snapshot = { store_id: run.store_id, organization_id: run.organization_id, user_id: run.user_id };
     let any = false;
     for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
@@ -601,7 +604,16 @@ export class ImportApplyReconciler {
     return any;
   }
 
+  /**
+   * Bounded cost: one attempt per run every `seconds`, the first one at once.
+   * An unreachable Redis does not stop it (what follows is idempotent).
+   */
+  private async firstIn(key: string, seconds: number): Promise<boolean> {
+    return (await this.redis.set(key, '1', 'EX', seconds, 'NX').catch(() => 'OK')) === 'OK';
+  }
+
   private async settle(run: CandidateRun): Promise<boolean> {
+    if (!(await this.firstIn(settleGuardKey(run.public_id), IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS))) return false;
     let restored = 0;
     for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
       if (!handler.settle) continue;

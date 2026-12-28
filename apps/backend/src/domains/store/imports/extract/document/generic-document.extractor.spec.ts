@@ -1325,6 +1325,28 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(previewOf(h).actions([11])).toContain('manual_entry');
       expect(salvageTruncatedJson('{"tables":')).toBeNull();
     });
+
+    describe('con PDF encendido', () => {
+      useImportScope({ formats: ['csv', 'xlsx', 'pdf'] });
+
+      it.each([
+        ['nada', ''],
+        ['una tabla sin filas', '{"document_kind":"list","tables":[{"page":1,"headers":["Producto","Precio"],"rows":[["Arr'],
+      ])('primera lectura cortada de la que se rescata %s: es una página sin leer, no una leída con 0 filas (u5-31)', async (_what, content) => {
+        const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content });
+        cut.usage = usage(900, 1);
+        const h = setup([{ id: 11, format: 'pdf', pending: [1] }], [async () => { throw cut; }]);
+        await h.reader.read(h.ctx());
+        expect(h.rows(11)).toEqual([]);
+        expect(h.batches(11)).toEqual([expect.objectContaining({ status: 'failed', reason: 'truncated' })]);
+        expect(h.source(11).pages_pending).toEqual([]);
+        expect(previewOf(h).source(11)).toMatchObject({ pages_unread: [], pages_failed_ai: [{ page: 1, code: 'truncated' }] });
+        expect(previewOf(h).actions([11])).toEqual(expect.arrayContaining(['exclude_pages', 'manual_entry', 'retry_pages']));
+        // What it cost is counted, once.
+        expect(h.run().ai_usage.llm_tokens).toBe(900);
+        expect(h.calls).toHaveLength(1);
+      });
+    });
   });
 
   describe('tope de gasto (§7.2 regla 2)', () => {

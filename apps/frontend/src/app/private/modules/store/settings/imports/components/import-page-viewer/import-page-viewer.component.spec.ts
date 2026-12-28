@@ -40,6 +40,14 @@ describe('ImportPageViewer (u5-03, §14.4 «Origen» · §11.2)', () => {
     expect(fixture.nativeElement.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
+  it('«Mejorar con IA» no sale en una página escrita a mano o excluida (u5-31)', () => {
+    show({ canImprove: true, page: 2, source: importSourceFixture({ format: 'pdf', pages_total: 3, pages_not_rereadable: [2] }) });
+    expect(button('Mejorar con IA')).toBeUndefined();
+    button('Página siguiente')!.click();
+    fixture.detectChanges();
+    expect(button('Mejorar con IA')).toBeDefined();
+  });
+
   it('pasa de página sin salirse y cada una se vuelve a pedir', () => {
     const el = show();
     expect(el.textContent).toContain('pág. 1 de 3');

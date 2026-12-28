@@ -22,6 +22,7 @@ import { JournalEntriesService, openingLockKey } from '../../../accounting/journ
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AccountsPayableService } from '../../../accounts-payable/accounts-payable.service';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
+import { refreshInstallmentDueDate } from '../../../accounts-payable/utils/ap-due-date.util';
 import { ApSchedulingService } from '../../../accounts-payable/services/ap-scheduling.service';
 import { PaymentAgreementService } from '../../../accounts-receivable/services/payment-agreement.service';
 import { MovementsService } from '../../../cash-registers/movements/movements.service';
@@ -210,7 +211,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         data: {
           ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: sheet.target,
           movement: { chart_of_accounts: 'chart_upsert', inventory_adjustments: 'initial_stock', products: 'create' }[sheet.target as string] ?? 'opening_balance',
-          status: 'ready',
+          status: 'ready', row_ledger: { first_row: 1, last_row: sheet.rows.length },
           ...(sheet.target === 'products' ? { column_map: [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] } : {}),
           ...(sheet.date ? { document_header: [{ key: 'date', value: sheet.date }] } : {}),
         },
@@ -1039,19 +1040,26 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       ];
       for (const [i, data] of odd) await db().accounting_entry_lines.update({ where: { id: lines[i].id }, data });
 
+      // Every column the table has today travels in some line: a new one fails
+      // here until a line brings it, and below until `copyReversedLines` copies it.
+      const columns: string[] = (await db().$queryRawUnsafe("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'accounting_entry_lines'")).map((c: any) => c.name);
+      const stored: any[] = await db().$queryRawUnsafe('SELECT to_jsonb(l) AS line FROM accounting_entry_lines l WHERE l.entry_id = $1::int', original.id);
+      expect(columns).toContain('third_party_document_type');
+      expect(columns.filter((name) => !stored.some(({ line }) => line[name] !== null && line[name] !== 0 && line[name] !== false))).toEqual([]);
+
       class Undo extends Error {}
       const reversed = async (write: (tx: any) => Promise<number>): Promise<any[]> => {
         let found: any[] = [];
         await db().$transaction(async (tx: any) => {
           const entry_id = await write(tx);
-          found = await tx.accounting_entry_lines.findMany({ where: { entry_id }, orderBy: { id: 'asc' } });
+          // Whole rows of the table, also a column nobody told this test about.
+          found = (await tx.$queryRawUnsafe('SELECT to_jsonb(l) AS line FROM accounting_entry_lines l WHERE l.entry_id = $1::int ORDER BY l.id', entry_id)).map((r: any) => r.line);
           throw new Undo();
         }, { timeout: 60_000 }).catch((error: unknown) => {
           if (!(error instanceof Undo)) throw error;
         });
         return found.map(({ id: _id, entry_id: _entry, created_at, ...rest }) => ({
-          ...rest, debit_amount: rest.debit_amount.toFixed(2), credit_amount: rest.credit_amount.toFixed(2),
-          recent: Math.abs(Date.now() - created_at.getTime()) < 120_000,
+          ...rest, recent: Math.abs(Date.now() - new Date(`${created_at}Z`).getTime()) < 120_000,
         }));
       };
       const by_hand = await reversed(async (tx) => {
@@ -1071,6 +1079,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       // The lines never travel to the worker and back.
       expect(create).not.toHaveBeenCalled();
       expect(by_import).toHaveLength(LINES);
+      expect(Object.keys(by_import[0]).sort()).toEqual([...columns.filter((name) => !['id', 'entry_id', 'created_at'].includes(name)), 'recent'].sort());
       expect(by_import).toEqual(by_hand);
     });
 
@@ -1868,5 +1877,357 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await expect(inStore(one, () => reverts.start(loaded[i].public_id, { scope: 'all' }))).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
     }
     expect([(await documents(one, 'accounts_receivable'))[0].status, await accounts()]).toEqual(['open', before + 1]);
+  });
+
+  describe('Lo que quedó pendiente (u5-32)', () => {
+    const rowsOf = async (job: { run_id: number }, target_key: string): Promise<any[]> => {
+      const { source_id, table_key } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+      return db().import_row_outcomes.findMany({ where: { run_id: job.run_id, source_id, table_key }, orderBy: { row_number: 'asc' } });
+    };
+    /** What the preview leaves in the rows once the person answered (`revalidateTable`). */
+    async function reviewed(store: SpecStore, job: ImportApplyJobData, target_key: string) {
+      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+      const decisions = await new ImportApplyRepository().tableDecisions(db(), store.store_id, job.run_id, table.id);
+      const checked: any[] = await inStore(store, () => (registry.require(target_key as any) as any).validateRows(rows, { table_id: String(table.id), decisions, pass: new Map() }));
+      for (const { row_id, action, status, issues } of checked) await db().import_staging_rows.update({ where: { id: BigInt(row_id) }, data: { action, status, errors: issues } });
+    }
+    /** Cards of the receivables as the preview shows them. */
+    async function portfolioCards(store: SpecStore, job: ImportApplyJobData, decisions: Record<string, string> = {}) {
+      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'receivables_opening' } });
+      const scope = { table_id: String(table.id), decisions, pass: new Map() } as any;
+      const own = registry.require('receivables_opening') as any;
+      const cards: any[] = await inStore(store, () => own.decisionCards(scope));
+      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+      const checked: any[] = await inStore(store, () => own.validateRows(rows, scope));
+      return { table, cards, issues: checked.map((r) => r.issues.map((i: any) => i.code)) };
+    }
+
+    it('«Lo importado» trae todas las filas del balance y cada una lleva a su asiento', async () => {
+      const store = await createStore();
+      const job = await createRun(store, [balance([...SQUARE, dc('143505', 0)])]);
+      expect(await respond(store, job, { period: first })).toEqual([]);
+      await reviewed(store, job, 'opening_balances');
+      await execute(store, job);
+      const [entry] = await openingsOf(store);
+      const [item] = await db().import_run_items.findMany({ where: { run_id: job.run_id } });
+      expect(item.normalized_row.map((r: any) => r.data.account_code)).toEqual(['110505', '220505', '310505']);
+      expect((await rowsOf(job, 'opening_balances')).map((r) => [r.outcome, r.entity_id, r.failure_code])).toEqual([...Array(3).fill(['created', entry.id, null]), ['excluded', null, 'zero_balance']]);
+    });
+
+    it('balance con un documento de 51 caracteres: no carga y el motivo está en su fila', async () => {
+      const store = await createStore();
+      const job = await load(store, [balance([dc('110505', 100, null, { third_party_tax_id: '9'.repeat(51) }), dc('310505', null, 100)])]);
+      expect(await entriesOf(store)).toEqual([]);
+      const [first_] = await db().import_staging_rows.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } });
+      expect(first_.errors).toContainEqual(expect.objectContaining({ field: 'third_party_tax_id', message: expect.stringContaining('más de 50 caracteres') }));
+    });
+
+    it('factura repetida: igual en el archivo, importada antes o nacida de una venta, pide confirmación y sin ella no carga; cancelada no cuenta', async () => {
+      const { store, customer } = await ready();
+      const twice = [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100)])];
+      const refused = await run(store, twice);
+      expect((await errorsOf(refused))[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('deja la deuda dos veces') });
+      expect([await documents(store, 'accounts_receivable'), await entriesOf(store)]).toEqual([[], []]);
+
+      const answered = async (sheets: Sheet[], value: string) => {
+        const job = await createRun(store, sheets);
+        const { table, cards } = await portfolioCards(store, job);
+        expect(cards.map((c) => c.kind)).toEqual([DOUBLE]);
+        await answer({ id: job.run_id, ...store }, table.id, DOUBLE, value, cards[0].details);
+        await reviewed(store, job, 'receivables_opening');
+        await execute(store, job);
+        expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
+        return job;
+      };
+      const left = await answered(twice, 'exclude');
+      expect((await documents(store, 'accounts_receivable')).map((d) => d.document_number)).toEqual(['FV-1']);
+      expect((await rowsOf(left, 'receivables_opening')).map((r) => [r.outcome, r.failure_code])).toEqual([['created', null], ['excluded', 'excluded_by_decision']]);
+
+      // The one already loaded, and one born from a sale.
+      await db().accounts_receivable.create({
+        data: { store_id: store.store_id, organization_id: store.organization_id, customer_id: customer.id, source_type: 'credit_sale', source_id: 1, document_number: 'FV-2', original_amount: 80, balance: 80, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      const again = [receivables([doc('FV-1', customer.document_number, 100), doc('fv-2', customer.document_number, 80)])];
+      expect((await errorsOf(await run(store, again)))[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('2 documentos ya están en Cartera') });
+      await answered(again, 'load_anyway');
+      expect(await documents(store, 'accounts_receivable')).toHaveLength(4);
+
+      await db().accounts_receivable.updateMany({ where: { store_id: store.store_id }, data: { status: 'cancelled' } });
+      expect(await portfolioCards(store, await createRun(store, again))).toMatchObject({ cards: [], issues: [[], []] });
+    });
+
+    it('proveedores: la factura que ya entró por una compra también pide confirmación', async () => {
+      const { store, supplier } = await ready();
+      await db().accounts_payable.create({
+        data: { organization_id: store.organization_id, supplier_id: supplier.id, source_type: 'purchase_order', source_id: 1, document_number: 'FC-1', original_amount: 40, balance: 40, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      const job = await run(store, [payables([doc('FC-1', supplier.tax_id, 40)])]);
+      expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+      expect(await documents(store, 'accounts_payable')).toHaveLength(1);
+    });
+
+    it.each([
+      ['receivables_opening', 'la abonan', { balance: 60 }],
+      ['receivables_opening', 'la cancelan', { status: 'cancelled' }],
+      ['payables_opening', 'le cambian el vencimiento', { due_date: new Date('2027-03-30') }],
+    ] as const)('«No cargar los repetidos» vale aunque la otra ya no sea idéntica al cargar: %s, %s', async (target, _what, change) => {
+      const { store, customer, supplier } = await ready();
+      const theirs = target === 'receivables_opening';
+      const kind = theirs ? 'accounts_receivable' : 'accounts_payable';
+      const party = theirs ? { customer_id: customer.id } : { supplier_id: supplier.id };
+      await db()[kind].create({
+        data: { ...party, store_id: store.store_id, organization_id: store.organization_id, source_type: theirs ? 'credit_sale' : 'purchase_order', source_id: 1, document_number: 'FV-1', original_amount: 100, balance: 100, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      const tax_id = theirs ? customer.document_number : supplier.tax_id;
+      const sheet = [doc('FV-1', tax_id, 100), doc('FV-2', tax_id, 30)];
+      const job = await createRun(store, [theirs ? receivables(sheet) : payables(sheet)]);
+      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+      const cards: any[] = await inStore(store, () => (registry.require(target) as any).decisionCards({ table_id: String(table.id), decisions: {}, pass: new Map() }));
+      expect(cards.map((c) => c.kind)).toEqual([DOUBLE]);
+      await answer({ id: job.run_id, ...store }, table.id, DOUBLE, 'exclude', cards[0].details);
+      await reviewed(store, job, target);
+      await db()[kind].updateMany({ where: { store_id: store.store_id }, data: change });
+      await execute(store, job);
+      expect(await statusOf(job)).toBe('completed');
+      expect((await documents(store, kind)).map((d) => d.document_number)).toEqual(['FV-1', 'FV-2']);
+      expect(await entriesOf(store)).toHaveLength(1);
+      expect((await rowsOf(job, target)).map((r) => [r.outcome, r.failure_code])).toEqual([['excluded', 'excluded_by_decision'], ['created', null]]);
+    });
+
+    it('un repetido que llegó después de responder vuelve a preguntar', async () => {
+      const { store, customer } = await ready();
+      const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100), doc('FV-2', customer.document_number, 80)])]);
+      const { table, cards } = await portfolioCards(store, job);
+      await answer({ id: job.run_id, ...store }, table.id, DOUBLE, 'load_anyway', cards[0].details);
+      await db().accounts_receivable.create({
+        data: { store_id: store.store_id, organization_id: store.organization_id, customer_id: customer.id, source_type: 'credit_sale', source_id: 1, document_number: 'FV-2', original_amount: 80, balance: 80, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      await execute(store, job);
+      expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+      expect(await documents(store, 'accounts_receivable')).toHaveLength(1);
+    });
+
+    it.each([['exclude', 1], ['load_anyway', 2]])('el cliente llega en la misma importación y su factura viene repetida: «%s» vale al cargar', async (value, loaded) => {
+      const { store } = await ready();
+      const n = ++sequence;
+      const document_number = `91${String(n).padStart(6, '0')}`;
+      const job = await createRun(store, [
+        { target: 'customers' as any, rows: [{ email: `n-${tag}-${n}@harness.test`, first_name: 'Nora', last_name: 'Paz', document_type: 'CC', document_number }] },
+        receivables([doc('FV-1', document_number, 100), doc('FV-1', document_number, 100)]),
+      ]);
+      const { table, cards } = await portfolioCards(store, job);
+      expect(cards.map((c) => c.kind)).toEqual([DOUBLE]);
+      await answer({ id: job.run_id, ...store }, table.id, DOUBLE, value, cards[0].details);
+      await reviewed(store, job, 'receivables_opening');
+      // The sheet of customers goes first and leaves the person in the store; its target is not in this harness.
+      const role = await db().roles.findFirstOrThrow({ where: { name: 'customer', organization_id: null } });
+      const nora = await db().users.create({
+        data: { organization_id: store.organization_id, username: `n-${tag}-${n}`, email: `n-${tag}-${n}@harness.test`, first_name: 'Nora', last_name: 'Paz', password: 'not-a-real-hash', document_number, user_roles: { create: { role_id: role.id } } },
+      });
+      await db().store_users.create({ data: { store_id: store.store_id, user_id: nora.id } });
+      await db().import_tables.updateMany({ where: { run_id: job.run_id, target_key: 'customers' }, data: { status: 'applied' } });
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      expect(await documents(store, 'accounts_receivable')).toHaveLength(loaded);
+      expect(await entriesOf(store)).toHaveLength(loaded);
+    });
+
+    it('abonada en Vendix y con otro saldo en el archivo: solo aviso, y entra', async () => {
+      const { store, customer } = await ready();
+      await db().accounts_receivable.create({
+        data: { store_id: store.store_id, organization_id: store.organization_id, customer_id: customer.id, source_type: 'credit_sale', source_id: 1, document_number: 'FV-3', original_amount: 100, balance: 40, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      const sheet = [receivables([doc('FV-3', customer.document_number, 100)])];
+      expect(await portfolioCards(store, await createRun(store, sheet))).toMatchObject({ cards: [], issues: [['document_repeated']] });
+      expect((await portfolioCards(store, await createRun(store, [receivables([doc('FV-3', customer.document_number, 40)])]))).cards.map((c) => c.kind)).toEqual([DOUBLE]);
+    });
+
+    it('con el repetido sin responder no queda un periodo abierto y vacío; al responder, se crea', async () => {
+      const store = await createStore();
+      const { customer } = await people(store);
+      const periods = () => db().fiscal_periods.count({ where: { organization_id: store.organization_id } });
+      const before = await periods();
+      const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100)])]);
+      const { table, cards } = await portfolioCards(store, job);
+      const period = cards.find((c) => c.kind === 'period')!;
+      expect(cards.map((c) => c.kind)).toContain(DOUBLE);
+      await answer({ id: job.run_id, ...store }, table.id, 'period', first(period), period.details);
+      await execute(store, job);
+      expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+      expect([await periods(), await documents(store, 'accounts_receivable')]).toEqual([before, []]);
+      const other = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100)])]);
+      const again = await portfolioCards(store, other);
+      await answer({ id: other.run_id, ...store }, again.table.id, 'period', first(period), period.details);
+      await answer({ id: other.run_id, ...store }, again.table.id, DOUBLE, 'exclude', again.cards.find((c) => c.kind === DOUBLE)!.details);
+      await execute(store, other);
+      expect((await errorsOf(other)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      expect([await periods(), (await documents(store, 'accounts_receivable')).length]).toEqual([before + 1, 1]);
+    });
+
+    it('saldos iniciales: con otra tarjeta sin responder no queda un periodo abierto y vacío, y el motivo es esa tarjeta', async () => {
+      const store = await createStore();
+      const periods = () => db().fiscal_periods.count({ where: { organization_id: store.organization_id } });
+      const before = await periods();
+      const job = await createRun(store, [balance([dc('110505', 100), dc('310505', null, 70)])]);
+      expect(await respond(store, job, { period: first })).toEqual(['opening_plug']);
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('no cuadra') });
+      expect([await periods(), await entriesOf(store)]).toEqual([before, []]);
+      const other = await createRun(store, [balance([dc('110505', 100), dc('310505', null, 70)])]);
+      expect(await respond(store, other, { period: first, opening_plug: first })).toEqual([]);
+      await execute(store, other);
+      expect([await periods(), (await openingsOf(store)).length]).toEqual([before + 1, 1]);
+    });
+
+    it('tres cuotas del mismo número: solo aviso, y entran las tres', async () => {
+      const { store, customer } = await ready();
+      const sheet = receivables(['2027-01-30', '2027-02-28', '2027-03-30'].map((due_date) => doc('FV-1', customer.document_number, 100, { due_date })));
+      expect(await portfolioCards(store, await createRun(store, [sheet]))).toMatchObject({ cards: [], issues: Array(3).fill(['document_repeated']) });
+      expect(await errorsOf(await run(store, [sheet]))).toEqual([]);
+      expect([(await documents(store, 'accounts_receivable')).length, (await entriesOf(store)).length]).toEqual([3, 3]);
+    });
+
+    it('emitida después del corte: con asiento entra con aviso y a la fecha de corte; con D17 = «Sí» no entra y dice por qué', async () => {
+      const { store, customer } = await ready();
+      const later = doc('FV-9', customer.document_number, 70, { issue_date: '2027-01-05' });
+      const sheet = receivables([later]);
+      expect((await portfolioCards(store, await createRun(store, [sheet]))).issues).toEqual([['issued_after_cutoff']]);
+      expect(await errorsOf(await run(store, [sheet]))).toEqual([]);
+      const [entry] = await entriesOf(store);
+      expect([entry.entry_date.toISOString().slice(0, 10), linesOf(entry)]).toEqual(['2026-12-31', [['130505', 70, 0], ['370505', 0, 70]]]);
+
+      const yes = await ready();
+      const mine = receivables([doc('FV-1', yes.customer.document_number, 100), doc('FV-9', yes.customer.document_number, 70, { issue_date: '2027-01-05' })]);
+      const both = await createRun(yes.store, [balance([dc('130505', 100), dc('370505', null, 100)]), mine]);
+      await answer({ id: both.run_id, ...yes.store }, null, 'opening_includes_subledgers', 'yes');
+      await reviewed(yes.store, both, 'receivables_opening');
+      await execute(yes.store, both);
+      expect((await documents(yes.store, 'accounts_receivable')).map((d) => d.document_number)).toEqual(['FV-1']);
+      expect((await rowsOf(both, 'receivables_opening')).map((r) => [r.outcome, r.failure_code])).toEqual([['created', null], ['excluded', 'issued_after_cutoff']]);
+      const check = await createRun(yes.store, [receivables(mine.rows.slice(1))]);
+      const { table } = await portfolioCards(yes.store, check);
+      const scope = { table_id: String(table.id), decisions: { opening_includes_subledgers: 'yes' }, pass: new Map() } as any;
+      await inStore(yes.store, () => (registry.require('receivables_opening') as any).decisionCards(scope));
+      expect([...scope.pass.get('receivables_opening').plan.rows.values()].map((r: any) => [r.action, r.issues[0].message])).toEqual([['skip', expect.stringContaining('registra el documento como venta')]]);
+    });
+
+    it('una fila mala y una buena: 0 documentos y 0 asientos', async () => {
+      const { store, customer } = await ready();
+      const job = await run(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-2', customer.document_number, -5)])]);
+      expect((await errorsOf(job)).map((e) => e.message)).toContain('El saldo debe ser mayor que cero.');
+      expect([await documents(store, 'accounts_receivable'), await entriesOf(store)]).toEqual([[], []]);
+    });
+
+    it('D17 «Sí» y un balance que ya estaba todo registrado: lo dice, no que falta un balance', async () => {
+      const { store, customer } = await ready();
+      await run(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+      const job = await createRun(store, [balance([dc('130505', 100), dc('370505', null, 100)]), receivables([doc('FV-2', customer.document_number, 40)])]);
+      expect(await respond(store, job, discount)).toEqual([]);
+      await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', 'yes');
+      await execute(store, job);
+      const said = (await errorsOf(job)).map((e) => e.message).join('\n');
+      expect(said).toContain('tu balance no publicó ningún asiento: todo lo que traía ya estaba registrado');
+      expect(said).not.toContain('no hay ningún balance publicado');
+      expect(await documents(store, 'accounts_receivable')).toHaveLength(1);
+    });
+
+    it('deshacer una importación con su propio balance no avisa que otro descontó su stock', async () => {
+      const { store, customer } = await ready();
+      await run(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+      const { sku, created } = await stockable(store);
+      const job = await createRun(store, [stock([{ sku, quantity: 6, unit_cost: 10 }]), balance([dc('110505', 50), dc('130505', 100), dc('370505', null, 150)])]);
+      await created(job);
+      expect(await respond(store, job, discount)).toEqual([]);
+      await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', 'no');
+      postStockEntries();
+      await execute(store, job);
+      expect(await errorsOf(job)).toEqual([]);
+      const notices = async (of: ImportApplyJobData) => JSON.stringify(await inStore(store, () => reverts.preview(of.public_id, { scope: 'all' }), { is_super_admin: true }));
+      const [stocked, opening] = [(await entriesOf(store, { source_type: 'inventory.adjusted' }))[0], (await openingsOf(store))[0]];
+      expect(stocked.id).toBeLessThan(opening.id);
+      expect(await notices(job)).not.toContain('descontando este inventario');
+    });
+
+    it('el mismo NIT en sus formas: un solo tercero en el auxiliar entre balance y cartera, y el descuento cae en su fila', async () => {
+      const { store } = await ready();
+      const supplier = await db().suppliers.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Andina', code: `A-${tag}-${++sequence}`, tax_id: '900123456-8' } });
+      await run(store, [payables([doc('FC-1', '900.123.456', 100)])]);
+      const party = { third_party_tax_id: '9001234568', third_party_name: 'Andina' };
+      const job = await load(store, [balance([dc('110505', 150), dc('220505', null, 130, party), dc('370505', null, 20)])], discount);
+      expect(await errorsOf(job)).toEqual([]);
+      const own = (await entriesOf(store)).flatMap((e) => e.accounting_entry_lines).filter((l: any) => l.account.code === '220505');
+      expect(own.map((l: any) => [l.third_party_tax_id, l.third_party_dv, l.third_party_id, Number(l.credit_amount)])).toEqual([['900123456', '8', supplier.id, 100], ['900123456', '8', supplier.id, 30]]);
+      expect(await booked(store, '2205')).toBe(-130);
+    });
+
+    it('un cliente sin documento que también viene en la hoja de clientes no sale «ambiguo»; dos personas distintas sí', async () => {
+      const { store } = await ready();
+      const role = await db().roles.findFirstOrThrow({ where: { name: 'customer', organization_id: null } });
+      const n = ++sequence;
+      const luz = await db().users.create({
+        data: { organization_id: store.organization_id, username: `l-${tag}-${n}`, email: `l-${tag}-${n}@harness.test`, first_name: 'Luz', last_name: 'Mora', password: 'not-a-real-hash', user_roles: { create: { role_id: role.id } } },
+      });
+      await db().store_users.create({ data: { store_id: store.store_id, user_id: luz.id } });
+      const sheets = (extra: Row): Sheet[] => [
+        { target: 'customers' as any, rows: [{ first_name: 'luz', last_name: ' MORA', ...extra }] },
+        receivables([{ document_number: 'FV-1', party_name: 'Luz Mora', due_date: '2027-01-30', balance: 10 }]),
+      ];
+      expect((await portfolioCards(store, await createRun(store, sheets({})))).issues).toEqual([[]]);
+      expect((await portfolioCards(store, await createRun(store, sheets({ document_number: '77' })))).issues).toEqual([['party_ambiguous']]);
+    });
+
+    it('un cliente nuevo sin documento en dos filas que su hoja carga como uno (dos direcciones) no sale «ambiguo»; dos clientes con el mismo nombre sí', async () => {
+      const { store } = await ready();
+      const issues = async (emails: string[]) => {
+        const job = await createRun(store, [
+          { target: 'customers' as any, rows: emails.map((email) => ({ first_name: 'Luz', last_name: 'Mora', email })) },
+          receivables([{ document_number: 'FV-1', party_name: 'Luz Mora', due_date: '2027-01-30', balance: 10 }]),
+        ]);
+        const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'customers' } });
+        // The review of that sheet leaves in the row what makes two of them the same person.
+        for (const [i, match_key] of emails.entries()) await db().import_staging_rows.updateMany({ where: { table_id: table.id, row_number: i + 1 }, data: { match_key } });
+        return (await portfolioCards(store, job)).issues;
+      };
+      expect(await issues(['luz@harness.test', 'luz@harness.test'])).toEqual([[]]);
+      expect(await issues(['luz@harness.test', 'otra@harness.test'])).toEqual([['party_ambiguous']]);
+    });
+
+    it.each([['por defecto', null, '130505'], ['remapeada', '130510', '130510']])('el castigo de una CxC de apertura usa la misma cuenta de la apertura: %s', async (_name, code, expected) => {
+      const { store, customer } = await ready();
+      await period(store, 'Todo 2027', '2027-01-01', '2027-12-31');
+      if (code) {
+        const { id: account_id } = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, code } });
+        await db().accounting_account_mappings.create({ data: { organization_id: store.organization_id, store_id: store.store_id, mapping_key: 'payment.received.accounts_receivable', account_id, origin: 'user', is_active: true } });
+      }
+      await run(store, [receivables([doc('FV-1', customer.document_number, 1_000)])]);
+      expect(await booked(store, expected)).toBe(1_000);
+      const [ar] = await documents(store, 'accounts_receivable');
+      await inStore(store, () => module.get(AccountsReceivableService).writeOff(ar.id, store.user_id));
+      const sent = (events.emit.mock.calls as unknown as [string, any][]).filter(([n]) => n === 'ar.written_off').at(-1)![1];
+      const engine = new AutoEntryService(prisma, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never, { recordSkip: jest.fn(), recordFailure: jest.fn(), resolveFor: jest.fn() } as never);
+      await inStore(store, () => engine.onArWrittenOff(sent));
+      expect(await booked(store, expected)).toBe(0);
+    });
+
+    it('una CxP de apertura con el número de una compra a cuotas ajena no toca nada; la de la compra se actualiza', async () => {
+      const { store, supplier } = await ready();
+      const job = await run(store, [payables([doc('FC-1', supplier.tax_id, 400, { due_date: '2027-12-30' })])]);
+      const location = await db().inventory_locations.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Bodega', code: `Q-${tag}-${++sequence}`, type: 'store' } });
+      // The purchase has the number of the import.
+      await db().purchase_orders.create({ data: { id: job.run_id, organization_id: store.organization_id, supplier_id: supplier.id, location_id: location.id, order_number: `OC-${tag}-${++sequence}` } });
+      const quota = { purchase_order_id: job.run_id, scheduled_date: new Date('2027-02-01'), amount: 400, status: 'materialized' };
+      await db().purchase_order_payment_schedules.create({ data: quota });
+      const [opening] = await documents(store, 'accounts_payable');
+      const bought = await db().accounts_payable.create({
+        data: { organization_id: store.organization_id, store_id: store.store_id, supplier_id: supplier.id, source_type: 'purchase_order', source_id: job.run_id, document_number: 'OC', original_amount: 400, balance: 400, issue_date: new Date('2026-11-15'), due_date: new Date('2027-12-30') },
+      });
+      for (const { id } of [opening, bought]) await db().ap_payment_schedules.create({ data: { accounts_payable_id: id, scheduled_date: quota.scheduled_date, amount: 400 } });
+      const refresh = (id: number) => refreshInstallmentDueDate(db(), id, { payment_due_date: null, payment_due_rule: 'next_installment' }, new Date('2027-03-01T15:00:00Z'));
+      expect(await refresh(opening.id)).toBeNull();
+      expect((await documents(store, 'accounts_payable'))[0]).toEqual(opening);
+      expect(await db().purchase_order_payment_schedules.count({ where: { purchase_order_id: job.run_id, ap_payment_schedule_id: { not: null } } })).toBe(0);
+      expect(await refresh(bought.id)).toMatchObject({ status: 'overdue', due_date: quota.scheduled_date });
+    });
   });
 });

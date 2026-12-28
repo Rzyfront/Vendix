@@ -23,7 +23,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { importApprovalCheckKey } from '../runs/import-run-control.service';
 import { ImportCleanupService } from '../cleanup/import-cleanup.service';
 import { ImportApplyProcessor } from './import-apply.processor';
-import { IMPORT_APPROVAL_BUSY_MS, IMPORT_APPROVAL_IDLE_MS, IMPORT_RUN_INTERRUPTED, IMPORT_RUN_JOB_LOST } from './import-apply.reconciler';
+import { IMPORT_APPROVAL_BUSY_MS, IMPORT_APPROVAL_IDLE_MS, IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS, IMPORT_RUN_INTERRUPTED, IMPORT_RUN_JOB_LOST } from './import-apply.reconciler';
 import { IMPORT_APPLY_JOB_DEADLINE_CODE } from './import-apply.types';
 
 /**
@@ -913,6 +913,7 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       expect(settle).toHaveBeenCalledWith({ id: run.id, store_id: h.a.store_id });
 
       settle.mockClear();
+      env.redis.advance(IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS * 1_000);
       await h.tx.import_run_items.create({ data: { ...tenant, table_id, entity: 'journal_entries', entity_id: 7, action: 'posted' } });
       expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 0 });
       expect(settle).not.toHaveBeenCalled();
@@ -922,6 +923,17 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       await h.tx.import_run_items.create({ data: { ...tenant, table_id, entity: 'journal_entries', entity_id: 8, action: 'posted', revert_status: 'reverted' } });
       expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 0 });
       expect(settle).toHaveBeenCalledTimes(1);
+
+      // It still does not fit (its period is closed): not asked again before the wait, and then yes (u5-32).
+      for (let minute = 1; minute < 15; minute += 1) {
+        env.redis.advance(MINUTE);
+        await env.reconciler.reconcile(new Date(env.clock.now()));
+      }
+      expect(settle).toHaveBeenCalledTimes(1);
+      env.redis.advance(MINUTE);
+      settle.mockResolvedValue({ restored: 1, waiting: 0 });
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 1 });
+      expect(settle).toHaveBeenCalledTimes(2);
     });
   });
 

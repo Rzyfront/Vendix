@@ -33,19 +33,21 @@ describe('ImportVexBannerComponent (u5-13)', () => {
 
   it('con el enlace de Vex y su conversación: el aviso y «Volver a Vex» la abre', () => {
     const fixture = paint({ from: 'vex', conversation: '77', origin: 'vex' });
-    expect(text(fixture)).toContain('Viene de tu conversación con Vex');
-    expect(text(fixture)).not.toContain('Volver a Vex');
+    // Nothing is claimed until the server answers.
+    expect(text(fixture).trim()).toBe('');
     http.expectOne(CONVERSATION).flush({ success: true, data: { id: 77 } });
     fixture.detectChanges();
+    expect(text(fixture)).toContain('Viene de tu conversación con Vex');
     (fixture.nativeElement as HTMLElement).querySelector('button')!.click();
     expect(navigate).toHaveBeenCalledOnceWith(['/admin/vex/c', '77']);
   });
 
-  it('una conversación que no es suya: el aviso, sin «Volver a Vex»', () => {
+  it('una conversación que no es suya: texto neutro, sin «Volver a Vex» (u5-42)', () => {
     const fixture = paint({ from: 'vex', conversation: '77' });
     http.expectOne(CONVERSATION).flush({ message: 'x' }, { status: 404, statusText: 'Not Found' });
     fixture.detectChanges();
-    expect(text(fixture)).toContain('Viene de tu conversación con Vex');
+    expect(text(fixture)).toContain('Viene de una conversación del chat');
+    expect(text(fixture)).not.toContain('tu conversación');
     expect(text(fixture)).not.toContain('Volver a Vex');
   });
 
@@ -55,8 +57,10 @@ describe('ImportVexBannerComponent (u5-13)', () => {
     }
   });
 
-  it('abierta desde el historial una que empezó en Vex: el aviso, sin adónde volver', () => {
-    expect(text(paint({ origin: 'vex' }))).toContain('Viene de tu conversación con Vex');
+  it('abierta desde el historial: no se sabe si fue Vexi ni de quién, y el texto no lo afirma (u5-42)', () => {
+    const said = text(paint({ origin: 'vex' }));
+    expect(said).toContain('Viene de una conversación del chat');
+    expect(said).not.toMatch(/tu conversación|Vex/);
   });
 
   it('hecha en pantalla o traída por Vexi: nada', () => {

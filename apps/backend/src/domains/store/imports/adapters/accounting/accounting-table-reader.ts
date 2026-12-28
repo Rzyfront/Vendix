@@ -2,13 +2,14 @@ import { HttpException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors/vendix-http.exception';
+import { computeNitDv } from '../../../../../common/utils/nit.util';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { presentedDeclarationLabel, PRESENTED_DECLARATION_STATUSES } from '../../../accounting/journal-entries/journal-entry-flow.service';
 import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
 import { mayInBooks } from '../../accounting/shared-books';
 import { PrismaImportApplyPermissions } from '../../apply/import-apply.providers';
 import { ImportTableError } from '../../apply/import-apply.types';
-import { importScopedQueryRaw, importScopedSql, tenantSql, type ImportScopedSql } from '../../common/import-tenant-sql';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, type ImportScopedSql } from '../../common/import-tenant-sql';
 import type { ImportJobSnapshot } from '../../contracts/import-target-handler.types';
 import type { ImportStagingRow, ImportTargetKey } from '../../contracts/imports-contract';
 import { decisionColumn } from '../../staging/import-staging-decisions.service';
@@ -45,6 +46,26 @@ export const storedDigitsWanted = (column: Prisma.Sql): Prisma.Sql => {
   const digits = Prisma.sql`regexp_replace(COALESCE(${column}, ''), '\\D', '', 'g')`;
   return Prisma.sql`(${digits} IN (SELECT w.digits FROM wanted w) OR left(${digits}, -1) IN (SELECT w.digits FROM wanted w))`;
 };
+
+/** What `third_party_tax_id` holds in the lines and in the documents. */
+export const PARTY_TAX_ID_MAX = 50;
+
+/**
+ * Number and check digit of a document, however the file writes it: the same
+ * company is one third party in the opening balance, in the historical entries
+ * and in the portfolio («900123456-8», «900.123.456», «9001234568»). A check
+ * digit stuck to the number is told only for a company NIT whose digit is
+ * right: an id card of 10 digits is left as it is.
+ */
+export function partyTaxId(tax_id: string | null | undefined): { digits: string; dv: string | null } {
+  const { digits, dv } = splitStoredTaxId(tax_id);
+  const number = digits.slice(0, 9);
+  return dv === null && /^[89]\d{9}$/.test(digits) && computeNitDv(number) === digits[9] ? { digits: number, dv: digits[9] } : { digits, dv };
+}
+
+/** The document a line would keep does not fit in its column: it would throw the whole sheet away. */
+export const partyTaxIdTooLong = (tax_id: string | null): boolean => (partyTaxId(tax_id).digits || (tax_id ?? '')).length > PARTY_TAX_ID_MAX;
+export const PARTY_TAX_ID_TOO_LONG = `el documento del tercero tiene más de ${PARTY_TAX_ID_MAX} caracteres`;
 
 /** Message of a refusal of a writer, as the person reads it. */
 export function refusal(error: unknown): ImportTableError | null {
@@ -94,6 +115,24 @@ export type AccountingCalendar = Pick<OpeningCutoffInput, 'periods' | 'locked_ye
 export interface PartyLine {
   third_party_tax_id: string | null;
   third_party_name: string | null;
+}
+
+/**
+ * Every row an entry took, in its item: «Lo importado» and its download show
+ * the whole entry, with its counterpart, and not only its first line. In one
+ * statement: one row at a time would read the growing list again each time.
+ */
+export async function recordItemRows(db: Db, store_id: number, rows: readonly { item_id: bigint; row_id: number }[]): Promise<void> {
+  if (rows.length === 0) return;
+  await importScopedExecuteRaw(
+    db,
+    importScopedSql`UPDATE "import_run_items" i SET "normalized_row" = v.lines
+      FROM (SELECT m.item_id, jsonb_agg(jsonb_build_object('row_ref', s."row_ref", 'data', s."data") ORDER BY s."row_number", s."id") AS lines
+        FROM unnest(${rows.map((r) => r.item_id)}::bigint[], ${rows.map((r) => BigInt(r.row_id))}::bigint[]) AS m(item_id, row_id)
+        JOIN "import_staging_rows" s ON s."id" = m.row_id AND ${tenantSql({ store_id }, 's')}
+        GROUP BY m.item_id) v
+      WHERE i."id" = v.item_id AND ${tenantSql({ store_id }, 'i')}`,
+  );
 }
 
 export class AccountingTableReader {
@@ -285,7 +324,7 @@ export class AccountingTableReader {
   async partiesOf(tx: Db, tenant: Tenant, lines: readonly Pick<PartyLine, 'third_party_tax_id'>[]) {
     const wanted = new Set<string>();
     for (const line of lines) {
-      const { digits } = splitStoredTaxId(line.third_party_tax_id);
+      const { digits } = partyTaxId(line.third_party_tax_id);
       if (digits) wanted.add(digits);
     }
     const out = new Map<string, { id: number; type: 'customer' | 'supplier' } | null>();
@@ -306,14 +345,14 @@ export class AccountingTableReader {
             AND ${storedDigitsWanted(Prisma.sql`s."tax_id"`)}`,
     );
     for (const { id, type, tax_id } of found) {
-      const { digits } = splitStoredTaxId(tax_id);
+      const { digits } = partyTaxId(tax_id);
       if (wanted.has(digits)) out.set(digits, out.has(digits) ? null : { id: Number(id), type });
     }
     return out;
   }
 
   partyOf(line: PartyLine, parties: ReadonlyMap<string, { id: number; type: 'customer' | 'supplier' } | null>) {
-    const { digits, dv } = splitStoredTaxId(line.third_party_tax_id);
+    const { digits, dv } = partyTaxId(line.third_party_tax_id);
     const party = digits ? parties.get(digits) : null;
     return {
       third_party_tax_id: digits || line.third_party_tax_id,

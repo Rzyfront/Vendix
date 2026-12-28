@@ -24,6 +24,7 @@ function build(
   account: Record<string, unknown> = {},
 ) {
   const row = {
+    source_type: 'purchase_order',
     source_id: 7,
     issue_date: day('2027-01-05'),
     due_date: day('2027-02-04'),
@@ -126,6 +127,7 @@ describe('refreshInstallmentDueDate', () => {
     ['la compra no guarda regla', TRES, {}, null, {}],
     ['hay una fecha escogida a mano', TRES, {}, 'next_installment', { payment_due_date: day('2027-06-01') }],
     ['la compra no tiene cuotas', [], {}, 'days', { payment_due_days: 45 }],
+    ['la cuenta es de cartera de apertura, con el número de otra compra', TRES, { source_type: 'import_opening_payable' }, 'next_installment', {}],
     ['la cuenta ya está pagada', TRES, { status: 'paid' }, 'next_installment', {}],
     ['la cuenta se castigó', TRES, { status: 'written_off' }, 'next_installment', {}],
     ['se cancelaron todas las cuotas', TRES.map((s) => ({ ...s, status: 'cancelled' })), {}, 'next_installment', {}],

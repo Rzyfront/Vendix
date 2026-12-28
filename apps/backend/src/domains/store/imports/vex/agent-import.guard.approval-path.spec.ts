@@ -418,6 +418,25 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
           w.repeated.clear();
         }
       });
+
+      it('si no se puede volver a leer la importación, lo dice y no carga (u5-42)', async () => {
+        const { run } = await w.ready(customers(3));
+        const args = confirmArgs(run);
+        await propose(args);
+        const down = jest.spyOn(w.access, 'authored').mockRejectedValueOnce(new Error('base ocupada'));
+        try {
+          const blind = await approve(args);
+          expect(down).toHaveBeenCalledTimes(1);
+          expect(blind).toMatchObject({ applied: false, error: expect.stringContaining('No pudimos comprobar si este archivo ya se había cargado') });
+          expect(w.launcher.launch).not.toHaveBeenCalled();
+        } finally {
+          down.mockRestore();
+        }
+        expect((await approve(args)).summary).toMatch(/en cola/);
+        // What the import itself refuses is still said by its own route.
+        const old = { ...args, body: { revision: run.revision + 5 } };
+        expect(JSON.stringify(await approve(old))).not.toContain('No pudimos comprobar');
+      });
     });
 
     it('call_endpoint no lee filas, columnas ni decisiones de una importación; el historial sí', async () => {
@@ -426,6 +445,13 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
         expect(await read(`store/imports/${path}`)).toMatchObject({ error: expect.any(String), note: expect.stringContaining('import_status') });
       }
       expect(await read('store/imports/history')).not.toHaveProperty('error');
+      // u5-42: `reverts/..` matched the counts of an undo and asked for the whole import.
+      const asked = jest.spyOn(global, 'fetch');
+      for (const last of ['..', '%2e%2e', '%2E%2E', '%252e%252e', '%\t2e%\t2e', '%2\ne%2\ne']) {
+        expect(await read(`store/imports/run-1/reverts/${last}`)).toMatchObject({ error_code: 'API_BRIDGE_PATH_INVALID' });
+      }
+      expect(asked).not.toHaveBeenCalled();
+      asked.mockRestore();
     });
 
     it('confirmar por la ruta muestra la misma regla que import_confirm: 501 filas van por enlace', async () => {

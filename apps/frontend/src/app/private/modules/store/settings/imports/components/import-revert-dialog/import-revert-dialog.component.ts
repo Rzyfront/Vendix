@@ -44,6 +44,7 @@ import {
   type ImportRevertSoft,
   importRevertAccountsHeld,
   importRevertBoxes,
+  importRevertDropsIncluded,
   importRevertErrorText,
   importRevertModules,
   importRevertNotices,
@@ -124,7 +125,9 @@ const PENDING_AT: Readonly<Record<Pending, string>> = {
         <div class="flex flex-col gap-3 empty:hidden" aria-live="polite" data-testid="soft">
           @for (soft of softs(); track soft.direction) {
             <div class="flex items-start gap-2" [attr.data-soft]="soft.direction">
-              <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+              @if (soft.notice) {
+                <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+              }
               <div class="flex min-w-0 flex-col gap-1">
                 @if (soft.notice) {
                   <p>{{ soft.notice }}</p>
@@ -456,12 +459,23 @@ export class ImportRevertDialogComponent {
   }
 
   toggle(key: string): void {
-    const chosen = new Set(this.chosen());
+    const before = this.chosen();
+    const chosen = new Set(before);
     if (!chosen.delete(key)) chosen.add(key);
     this.chosen.set(chosen);
     // The box of the balance is the one of the list from here on.
     this.alsoBalance.set(null);
-    if (!importRevertReaches(this.modules(), chosen, 'opening_balances')) this.alsoStock.set(false);
+    this.forgetAlsoStock(before, chosen);
+  }
+
+  /** «Deshacer también» does not add again, unasked, what the person has just taken out. */
+  private forgetAlsoStock(before: ReadonlySet<string>, chosen: ReadonlySet<string>): void {
+    if (
+      !importRevertReaches(this.modules(), chosen, 'opening_balances') ||
+      importRevertDropsIncluded(this.modules(), before, chosen)
+    ) {
+      this.alsoStock.set(false);
+    }
   }
 
   /** «Deshacer también»: the other side of D17. */
@@ -470,7 +484,8 @@ export class ImportRevertDialogComponent {
       this.alsoStock.set(!soft.checked);
       return;
     }
-    const chosen = new Set(this.chosen());
+    const before = this.chosen();
+    const chosen = new Set(before);
     if (soft.checked) chosen.delete('opening_balances');
     else chosen.add('opening_balances');
     const dependencies = this.preview()?.soft_dependencies ?? [];
@@ -479,6 +494,7 @@ export class ImportRevertDialogComponent {
       dependencies.reduce((sum, d) => sum + (d.direction === 'subledger_only' ? d.count : 0), 0);
     this.alsoBalance.set({ entries, ticked: !soft.checked });
     this.chosen.set(chosen);
+    this.forgetAlsoStock(before, chosen);
   }
 
   /** Undoes, or takes the person to what is missing for it. */

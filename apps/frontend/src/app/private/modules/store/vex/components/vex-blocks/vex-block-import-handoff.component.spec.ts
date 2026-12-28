@@ -2,9 +2,10 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { Subject } from 'rxjs';
+import { type Observable, Subject } from 'rxjs';
 
 import { environment } from '../../../../../../../environments/environment';
+import { NotificationsApiService } from '../../../../../../core/services/notifications.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import type { ImportRunView, ImportTableView } from '../../../../../../shared/constants/imports-contract';
 import { ImportProgressSse } from '../../../settings/imports/services/import-progress.sse';
@@ -36,17 +37,20 @@ describe('VexBlockImportHandoffComponent (u5-13)', () => {
   let navigated: unknown[];
   let signals: Subject<{ kind: string }>;
   let allowed: boolean;
+  let watch: (id: string) => Observable<{ kind: string }>;
 
   beforeEach(() => {
     navigated = [];
     signals = new Subject();
     allowed = true;
+    watch = () => signals;
     TestBed.configureTestingModule({
       imports: [VexBlockImportHandoffComponent],
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: ImportProgressSse, useValue: { watch: () => signals } },
+        { provide: ImportProgressSse, useValue: { watch: (id: string) => watch(id) } },
+        { provide: NotificationsApiService, useValue: { getSseUrl: async () => '/stream?t=1' } },
         { provide: AuthFacade, useValue: { isOwner: () => false, hasPermission: (p: string) => allowed && p === 'store:imports:use' } },
         {
           provide: Router,
@@ -105,7 +109,9 @@ describe('VexBlockImportHandoffComponent (u5-13)', () => {
     consent.estimate = { ...consent.estimate, tokens_with_margin: 12_400, plan_month_percent: 2 };
     await block.answer({ status: 'needs_input', needs_input_reason: 'ai_consent', ai_consent: consent });
     expect(block.text()).toContain('Leer 3 páginas usa ≈ 4 % de tu saldo de IA');
-    expect(block.text()).toContain('Hasta 12.400 tokens · ≈ 2 % del saldo mensual de tu plan');
+    expect(block.text()).toContain('Hasta 12.400 unidades de tu saldo de IA · ≈ 2 % de lo que trae tu plan al mes');
+    // §14.9: words the person is not shown.
+    expect(block.text()).not.toMatch(/token|cupo|pool|saldo mensual/i);
     expect(block.buttons().length).toBe(1);
     block.button('Abrir el Importador para leer con IA')!.click();
     expect(navigated).toEqual([URL]);
@@ -114,7 +120,7 @@ describe('VexBlockImportHandoffComponent (u5-13)', () => {
   it('con un plan sin IA no muestra ninguna cifra', async () => {
     const block = paint();
     await block.answer({ status: 'needs_input', needs_input_reason: 'ai_consent', ai_plan_enabled: false, ai_consent: importConsentFixture({ 1: [1] }) });
-    expect(block.text()).not.toMatch(/token|saldo de IA usa|%/);
+    expect(block.text()).not.toMatch(/token|unidades|saldo de IA usa|%/);
   });
 
   it('se mueve solo: la persona confirma en otra pestaña y el bloque pasa a cargando', async () => {
@@ -148,6 +154,46 @@ describe('VexBlockImportHandoffComponent (u5-13)', () => {
       // `http.verify()` after each test: no tool, no API of the importer.
     });
   }
+
+  it('si lo que falló fue la carga, no dice que falló el análisis (u5-42)', async () => {
+    const block = paint();
+    await block.answer({ status: 'failed', failure_code: 'apply_nothing_applied' });
+    expect(block.text()).toContain('La carga se detuvo y no se escribió nada. Tu archivo quedó guardado');
+    expect(block.text()).not.toContain('Este análisis falló');
+    expect(block.button('Subir de nuevo')).toBeDefined();
+  });
+
+  for (const failure_code of ['analysis_infra', 'file_unreadable', 'upload_unverified'] as const) {
+    it(`${failure_code}: falló el análisis y se ofrece «Subir de nuevo» (u5-42)`, async () => {
+      const block = paint();
+      await block.answer({ status: 'failed', failure_code });
+      expect(block.text()).toContain('Este análisis falló');
+      block.button('Subir de nuevo')!.click();
+      expect(navigated.length).toBe(1);
+    });
+  }
+
+  it('dos tarjetas de la misma importación en espera: una conexión, y ninguna al cerrarlas (u5-42)', async () => {
+    const sources: { closed: boolean; close: () => void }[] = [];
+    const sse = TestBed.runInInjectionContext(() => new ImportProgressSse());
+    sse.useFactory(() => {
+      const source = { closed: false, close: () => { source.closed = true; } };
+      sources.push(source);
+      return source as unknown as EventSource;
+    });
+    watch = (id) => sse.watch(id);
+    const first = paint();
+    await first.answer({ status: 'ready' });
+    const second = paint();
+    await second.answer({ status: 'ready' });
+    await settle();
+    expect(sources.length).toBe(1);
+    first.fixture.destroy();
+    expect(sources[0].closed).toBeFalse();
+    second.fixture.destroy();
+    expect(sources[0].closed).toBeTrue();
+    expect(sources.length).toBe(1);
+  });
 
   it('sin archivo del chat no ofrece que Vex lo analice de nuevo', async () => {
     const block = paint({ from_attachment: false });

@@ -13,12 +13,10 @@ import {
   type ImportedJournalLine,
   type JournalEntriesService,
 } from '../../../accounting/journal-entries/journal-entries.service';
-import { computeNitDv } from '../../../../../common/utils/nit.util';
-import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
 import { lockArPayments, type AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
-import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult } from '../../apply/import-apply.types';
+import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
   ApplyCtx,
@@ -53,8 +51,12 @@ import {
   isoDay,
   mayCreatePeriod,
   numberConflict,
+  PARTY_TAX_ID_TOO_LONG,
+  partyTaxId,
+  partyTaxIdTooLong,
   provisionalPrefix,
   query,
+  record,
   refusal,
   storedDigitsWanted,
   type ComingChartReader,
@@ -68,7 +70,9 @@ import { CHART_DECISION_VALUES } from './chart-of-accounts.import-target';
 import {
   OPENING_EQUITY_KEY,
   RECEIVABLES_KEY,
+  asksSomethingElse,
   balanceOfRun,
+  lacksOnlyPeriod,
   lockOpenings,
   mappedAccount,
   missingToPost,
@@ -77,7 +81,7 @@ import {
   type SubledgersCard,
 } from './opening-balances.import-target';
 import { discountedByOpening } from './opening-discount';
-import { OPENING_VALUES, formatAmount, formatDay, isIsoDay, mappingError, monthPeriodOf, type OpeningCutoff } from './opening-balances.plan';
+import { OPENING_VALUES, formatAmount, formatDay, isIsoDay, mappingError, markOf, monthPeriodOf, type OpeningCutoff } from './opening-balances.plan';
 
 /**
  * Opening receivables and payables of the universal importer
@@ -167,6 +171,19 @@ export interface PortfolioParty {
   names: string[];
 }
 
+/** A document of the portfolio of the store that is not cancelled, whatever it was born from. */
+export interface PortfolioExisting {
+  party_id: number;
+  document_number: string;
+  due_date: string;
+  /** Still owed. */
+  balance: Prisma.Decimal;
+  /** What it was for. */
+  original_amount: Prisma.Decimal;
+  /** Brought by an import of opening portfolio. */
+  imported: boolean;
+}
+
 export interface PortfolioDocument {
   document_number: string | null;
   issue_date: string;
@@ -187,6 +204,8 @@ export interface PortfolioPlan {
   rows: Map<number, PortfolioOutcome>;
   cards: ImportTargetCard[];
   pending: ImportTargetCard | null;
+  /** Kinds of every card without a valid answer; `pending` is the first one. */
+  unanswered: ImportTargetCard['kind'][];
   table_errors: string[];
   total: Prisma.Decimal;
 }
@@ -196,6 +215,8 @@ export interface PortfolioTexts {
   party: { the: string; one: string; many: string; where: string };
   /** Name of the mapping key, as Mapeos shows it. */
   account: string;
+  /** Where a document that is not opening portfolio is registered. */
+  movement: string;
 }
 
 export interface PortfolioPlanInput {
@@ -209,10 +230,23 @@ export interface PortfolioPlanInput {
   not_ready: readonly { code: string; message: string }[];
   /** Codes the keys are set to when they do not reach a postable account. */
   broken_accounts: readonly { label: string; configured_code: string | null }[];
+  /** Live documents with the number of one of the rows. */
+  existing?: readonly PortfolioExisting[];
+  /** Load only: rows the preview left out. They stay out although the reason is gone. */
+  kept_out?: ReadonlySet<number>;
+  /** Load only: the repeated documents the card listed when the person answered it. */
+  answered_repeats?: AnsweredRepeats;
   texts: PortfolioTexts;
 }
 
-export const PORTFOLIO_DECISION_KINDS = ['fiscal_not_ready', 'period', 'relation'] as const satisfies readonly ImportDecisionKind[];
+/** `keys` is cut at a maximum; `mark` stands for the whole list. */
+export interface AnsweredRepeats {
+  keys: readonly string[];
+  count: number;
+  mark: string | null;
+}
+
+export const PORTFOLIO_DECISION_KINDS = ['fiscal_not_ready', 'period', 'relation', 'opening_double_count'] as const satisfies readonly ImportDecisionKind[];
 
 const text = (value: unknown): string | null => {
   const out = value === null || value === undefined ? '' : String(value).trim();
@@ -228,13 +262,6 @@ const issue = (field: string | undefined, code: string, message: string, severit
 const chosenIn = (card: ImportTargetCard, value: string | undefined): boolean => value !== undefined && card.options.some((o) => o.value === value);
 const list = (names: readonly string[], max = 5): string => `${names.slice(0, max).join(', ')}${names.length > max ? ` y ${names.length - max} más` : ''}`;
 
-/** Number and check digit, also when it comes stuck to it («9001234568»): only for a company NIT whose digit is right. */
-export function partyTaxId(tax_id: string | null): { digits: string; dv: string | null } {
-  const { digits, dv } = splitStoredTaxId(tax_id);
-  const number = digits.slice(0, 9);
-  return dv === null && /^[89]\d{9}$/.test(digits) && computeNitDv(number) === digits[9] ? { digits: number, dv: digits[9] } : { digits, dv };
-}
-
 /** The party a row names: by its tax id, else by its exact name when nobody else has it. */
 function matchParty(tax_id: string | null, name: string | null, byDigits: ReadonlyMap<string, PortfolioParty[]>, byName: ReadonlyMap<string, PortfolioParty[]>): PortfolioParty[] {
   const { digits } = partyTaxId(tax_id);
@@ -245,21 +272,84 @@ function matchParty(tax_id: string | null, name: string | null, byDigits: Readon
   return digits ? named.filter((p) => !partyTaxId(p.tax_id).digits) : named;
 }
 
+/** Repeated documents the card lists by name. */
+const MAX_LISTED_REPEATS = 500;
+export const documentNumberKey = partyNameKey;
+
+/**
+ * The same document again (Q5): two equal ones are two debts and two entries,
+ * so only a typed answer loads them; with another due date or another balance
+ * they may be instalments, and it is only said. Against the file and against
+ * the portfolio of the store, whatever the document was born from. Nothing is
+ * left out by itself.
+ */
+function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: PortfolioPlanInput, partyOf: ReadonlyMap<number, string>) {
+  interface Coming { id: number; outcome: PortfolioOutcome; document: PortfolioDocument }
+  const refOf = new Map(input.rows.map((row) => [row.id, row.row_ref]));
+  const groups = new Map<string, Coming[]>();
+  for (const [id, outcome] of rows) {
+    const { document } = outcome;
+    if (outcome.action !== 'create' || !document?.document_number) continue;
+    const key = `${partyOf.get(id)}|${documentNumberKey(document.document_number)}`;
+    groups.set(key, [...(groups.get(key) ?? []), { id, outcome, document }]);
+  }
+  const known = new Map<string, PortfolioExisting[]>();
+  for (const e of input.existing ?? []) {
+    const key = `#${e.party_id}|${documentNumberKey(e.document_number)}`;
+    known.set(key, [...(known.get(key) ?? []), e]);
+  }
+  /** Rows that say again what another one, or the portfolio, already says. */
+  const equal: { id: number; key: string; label: string; stored: boolean }[] = [];
+  for (const [key, group] of groups) {
+    const stored = known.get(key) ?? [];
+    const seen = new Set<string>();
+    const told = new Set<number>();
+    for (const { id, document } of group) {
+      const own = `${document.due_date}|${document.balance.toFixed(2)}`;
+      const twin = stored.some((e) => e.due_date === document.due_date && e.balance.eq(document.balance));
+      if (twin || seen.has(own)) {
+        // By its row: a third party this same import creates has an id at the load and none in the preview.
+        equal.push({ id, key: markOf([refOf.get(id) ?? '', documentNumberKey(document.document_number as string), own]), label: `${document.document_number} · ${document.party_name}`, stored: twin });
+        told.add(id);
+      }
+      seen.add(own);
+    }
+    for (const { id, outcome, document } of group) {
+      if (told.has(id)) continue;
+      if (stored.length > 0) {
+        // The one it looks like the most: a payment since then leaves another balance.
+        const first = stored.find((e) => e.due_date === document.due_date && e.original_amount.eq(document.balance)) ?? stored[0];
+        const paid = first.balance.eq(first.original_amount) ? '' : ` de $${formatAmount(first.original_amount)}`;
+        outcome.issues.push(issue('document_number', 'document_repeated',
+          `Ya tienes ${document.document_number} de «${document.party_name}» en Cartera, con vencimiento ${formatDay(first.due_date)} y saldo $${formatAmount(first.balance)}${paid}${first.imported ? '' : ', registrado en Vendix'}. Si es otra cuota, está bien; si es el mismo documento, déjalo por fuera.`, 'warning'));
+      } else if (seen.size > 1) {
+        outcome.issues.push(issue('document_number', 'document_repeated',
+          `${document.document_number} de «${document.party_name}» viene en ${group.length} filas con otro vencimiento u otro saldo: si son cuotas, está bien.`, 'warning'));
+      }
+    }
+  }
+  return equal;
+}
+
 export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
   const { decisions, cutoff, texts } = input;
   const cards: ImportTargetCard[] = [];
   const table_errors: string[] = [];
   const rows = new Map<number, PortfolioOutcome>();
+  /** The answer covers documents the person did not see when they gave it. */
+  let unseen: ImportTargetCard | null = null;
   const finish = (): PortfolioPlan => {
     const head = [...rows.values()].find((r) => r.action !== 'skip');
     if (head && table_errors.length > 0) {
       head.issues.push(...table_errors.map((m) => issue(undefined, 'opening_table', m)));
       head.action = 'error';
     }
+    const open = cards.filter((c) => c === unseen || !chosenIn(c, decisions[c.kind]));
     return {
       rows,
       cards,
-      pending: cards.find((c) => !chosenIn(c, decisions[c.kind])) ?? null,
+      pending: open[0] ?? null,
+      unanswered: open.map((c) => c.kind),
       table_errors,
       total: [...rows.values()].reduce((sum, r) => (r.action === 'create' && r.document ? sum.plus(r.document.balance) : sum), D(0)),
     };
@@ -298,7 +388,13 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
   }
 
   const missing = new Map<string, { label: string; rows: number[] }>();
+  const partyKeys = new Map<number, string>();
   for (const row of input.rows) {
+    // «No cargar el repetido» still holds when the other one was paid, or cancelled, after the review.
+    if (input.kept_out?.has(row.id)) {
+      rows.set(row.id, { action: 'skip', issues: [issue(undefined, 'excluded_by_decision', 'No se carga: quedó por fuera al revisar la importación.', 'warning')], document: null });
+      continue;
+    }
     const data = row.data ?? {};
     const issues: ImportRowIssue[] = [];
     const day = (field: string, label: string): string | null => {
@@ -325,22 +421,42 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     const due_date = day('due_date', 'Fecha de vencimiento');
     if (!due_date && !text(data.due_date)) issues.push(issue('due_date', 'required', 'Falta la fecha de vencimiento.'));
     // Without its own, the document is of the cut-off, or older when it was already due.
-    const issue_date = day('issue_date', 'Fecha de emisión') ?? (due_date && due_date < cutoff.date ? due_date : cutoff.date);
+    const written_issue = day('issue_date', 'Fecha de emisión');
+    const issue_date = written_issue ?? (due_date && due_date < cutoff.date ? due_date : cutoff.date);
     if (due_date && due_date < issue_date) {
       issues.push(issue('due_date', 'due_before_issue', `El vencimiento (${formatDay(due_date)}) es anterior a la emisión (${formatDay(issue_date)}).`));
     }
 
+    // After the cut-off the balance cannot bring it: without its entry it would be in no books, and its payments would leave them wrong (Q6).
+    if (written_issue && written_issue > cutoff.date) {
+      const later = `se emitió el ${formatDay(written_issue)}, después del corte (${formatDay(cutoff.date)})`;
+      if (!input.posts) {
+        rows.set(row.id, {
+          action: 'skip',
+          issues: [issue('issue_date', 'issued_after_cutoff', `No se carga: ${later}, y tu balance no puede incluirlo. Corrige la fecha de corte o registra el documento como ${texts.movement}.`, 'warning')],
+          document: null,
+        });
+        continue;
+      }
+      issues.push(issue('issue_date', 'issued_after_cutoff', `Este documento ${later}: su asiento queda con la fecha de corte. Revisa las dos fechas.`, 'warning'));
+    }
+
     const tax_id = text(data.party_tax_id);
     const name = text(data.party_name);
+    if (partyTaxIdTooLong(tax_id)) issues.push(issue('party_tax_id', 'invalid_document', `${PARTY_TAX_ID_TOO_LONG[0].toUpperCase()}${PARTY_TAX_ID_TOO_LONG.slice(1)}: corrígelo o deja la celda vacía.`));
     const found = matchParty(tax_id, name, byDigits, byName);
     if (!tax_id && !name) issues.push(issue('party_tax_id', 'required', `Falta ${texts.party.the}: escribe su NIT o su nombre.`));
-    else if (found.length > 1) issues.push(issue('party_name', 'party_ambiguous', `Hay ${found.length} ${texts.party.many} con ese dato: escribe el NIT o el documento.`));
+    else if (found.length > 1) issues.push(issue('party_name', 'party_ambiguous', tax_id
+      ? `Hay ${found.length} ${texts.party.many} con ese dato: revisa en ${texts.party.where} cuál es y corrige el documento del otro.`
+      : `Hay ${found.length} ${texts.party.many} con ese dato: escribe el NIT o el documento.`));
     else if (found.length === 0) {
       const key = partyTaxId(tax_id).digits || partyNameKey(name ?? '');
       const known = missing.get(key) ?? { label: name ?? (tax_id as string), rows: [] };
       known.rows.push(row.id);
       missing.set(key, known);
     }
+    const [party] = found;
+    partyKeys.set(row.id, typeof party?.id === 'number' ? `#${party.id}` : partyTaxId(party?.tax_id ?? tax_id).digits || partyNameKey(party?.names[0] ?? name ?? ''));
     rows.set(row.id, {
       action: issues.some((i) => i.severity === 'error') ? 'error' : 'create',
       issues,
@@ -383,6 +499,36 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
           outcome.issues.push(issue('party_tax_id', 'party_missing', `${texts.party.the[0].toUpperCase()}${texts.party.the.slice(1)} «${label}» no existe en Vendix.`));
         }
       }
+    }
+  }
+
+  const repeated = repeatedDocuments(rows, input, partyKeys);
+  if (repeated.length > 0) {
+    const keys = [...new Set(repeated.map((r) => r.key))].sort();
+    const one = repeated.length === 1;
+    const stored = repeated.filter((r) => r.stored).length;
+    const where = stored === repeated.length ? 'en Cartera' : stored === 0 ? 'en otra fila del archivo' : 'en Cartera o en otra fila del archivo';
+    const card: ImportTargetCard = {
+      kind: 'opening_double_count',
+      impact: 'high',
+      message: `${one ? '1 documento ya está' : `${repeated.length} documentos ya están`} ${where}, con el mismo tercero, número, vencimiento y saldo: ${list([...new Set(repeated.map((r) => r.label))])}. Cargarlo${one ? '' : 's'} deja la deuda dos veces`,
+      options: [
+        { value: OPENING_VALUES.exclude, label: one ? 'No cargar el repetido' : 'No cargar los repetidos', description: `Recomendada. Lo que ya está queda como está; el resto de la tabla se carga.` },
+        { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: `Entiendo que ${one ? 'ese documento quedará' : 'esos documentos quedarán'} dos veces.` },
+      ],
+      // `accounts` is what `answeredRepeats` compares; here, the mark of each repeated document.
+      details: { accounts: keys.slice(0, MAX_LISTED_REPEATS), count: keys.length, documents: repeated.length },
+      subject: markOf(keys),
+    };
+    cards.push(card);
+    const seen = input.answered_repeats;
+    if (seen && seen.mark !== card.subject && (keys.some((k) => !seen.keys.includes(k)) || seen.count > seen.keys.length)) unseen = card;
+    const chosen = unseen ? undefined : decisions.opening_double_count;
+    for (const { id, label, stored: twin } of repeated) {
+      const place = twin ? 'ya está en Cartera' : 'viene en otra fila del archivo';
+      if (chosen === OPENING_VALUES.exclude) {
+        rows.set(id, { action: 'skip', issues: [issue(undefined, 'excluded_by_decision', `No se carga: ${label} ${place} y elegiste no cargar los repetidos.`, 'warning')], document: null });
+      } else rows.get(id)!.issues.push(issue('document_number', 'document_repeated', `${label} ${place} con el mismo vencimiento y saldo.`, 'warning'));
     }
   }
   return finish();
@@ -437,6 +583,9 @@ export interface PortfolioDeps {
 const SUBLEDGERS = 'opening_includes_subledgers';
 const BALANCE_NOT_POSTED =
   'Dijiste que tus saldos contables ya incluyen esta cartera, pero no hay ningún balance publicado: carga primero el balance y vuelve a cargar esta tabla';
+/** The balance of this same import loaded without an entry: everything it brought was in the books. */
+const BALANCE_ALREADY_RECORDED =
+  'Dijiste que tus saldos contables ya incluyen esta cartera, pero tu balance no publicó ningún asiento: todo lo que traía ya estaba registrado. Esta cartera no se cargó porque, sin asiento, no quedaría en ningún libro. Si estos documentos ya están en Cartera, no los subas otra vez; si son nuevos, responde «No: generar sus asientos» y vuelve a cargar esta tabla';
 const DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando esta cartera: si la deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 
@@ -585,23 +734,82 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     if (digits.size + names.size === 0) return [];
     const stored = await this.storedParties(db, tenant, [...digits], [...names]);
     if (loading) return stored;
-    const coming = await query<{ data: Record<string, unknown> | null }>(
+    const coming = await query<{ data: Record<string, unknown> | null; match_key: string | null }>(
       db,
-      importScopedSql`SELECT r."data" FROM "import_staging_rows" r
+      importScopedSql`SELECT r."data", r."match_key" FROM "import_staging_rows" r
         JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
         WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND t."target_key" = ${this.kind.party_target}
           AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
           AND r."excluded" = false AND r."status" NOT IN ('excluded', 'error') AND r."action" NOT IN ('skip', 'error')
         ORDER BY r."id"`,
     );
-    const known = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
-    return [
-      ...stored,
-      ...coming
-        .map(({ data }): PortfolioParty => ({ id: null, ...this.comingParty(data ?? {}) }))
-        // A record of the store that this import updates is one person.
-        .filter((p) => !known.has(partyTaxId(p.tax_id).digits)),
-    ];
+    const documents = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
+    // Neither has a document: the name is all there is to tell them apart.
+    const unnumbered = new Set(stored.filter((p) => !partyTaxId(p.tax_id).digits).flatMap((p) => p.names.filter((n) => n.trim()).map(partyNameKey)));
+    const byKey = new Map<string, PortfolioParty>();
+    const out = [...stored];
+    for (const { data, match_key } of coming) {
+      const party: PortfolioParty = { id: null, ...this.comingParty(data ?? {}) };
+      const own = partyTaxId(party.tax_id).digits;
+      // A record of the store that this import updates is one person.
+      if (own ? documents.has(own) : party.names.some((n) => unnumbered.has(partyNameKey(n)))) continue;
+      // And so are two rows that its own sheet loads as one (two addresses, the same email).
+      const same = !own && match_key ? byKey.get(match_key) : undefined;
+      if (same) {
+        same.names.push(...party.names);
+        continue;
+      }
+      if (own) documents.add(own);
+      else if (match_key) byKey.set(match_key, party);
+      out.push(party);
+    }
+    return out;
+  }
+
+  /** Documents of the store with the number of one of the rows, imported or born from a sale or a purchase. A cancelled one does not count. */
+  private async existingOf(db: Db, tenant: Tenant, rows: readonly ImportStagingRow[], parties: readonly PortfolioParty[]): Promise<PortfolioExisting[]> {
+    const numbers = new Set(rows.flatMap(({ data }) => { const n = text(data?.document_number)?.slice(0, 100); return n ? [documentNumberKey(n)] : []; }));
+    const ids = parties.flatMap((p) => (p.id === null ? [] : [p.id]));
+    if (numbers.size === 0 || ids.length === 0) return [];
+    const party = this.kind.documents === 'accounts_receivable' ? Prisma.sql`d."customer_id"` : Prisma.sql`d."supplier_id"`;
+    // A payable of the organization has no store.
+    const mine = this.kind.documents === 'accounts_receivable' ? tenantSql({ store_id: tenant.store_id }, 'd') : tenantSql({ organization_id: tenant.organization_id }, 'd');
+    const here = this.kind.documents === 'accounts_receivable' ? Prisma.empty : Prisma.sql`AND (d."store_id" = ${tenant.store_id} OR d."store_id" IS NULL)`;
+    const found = await query<{ party_id: number; document_number: string; due_date: Date; balance: unknown; original_amount: unknown; source_type: string }>(
+      db,
+      importScopedSql`SELECT ${party} AS party_id, d."document_number", d."due_date", d."balance", d."original_amount", d."source_type"
+        FROM ${this.table()} d
+        WHERE ${mine} ${here} AND ${party} = ANY(${ids}::int[]) AND d."status" <> 'cancelled'
+          AND lower(regexp_replace(btrim(COALESCE(d."document_number", '')), '\\s+', ' ', 'g')) = ANY(${[...numbers]}::text[])
+        ORDER BY d."id"`,
+    );
+    return found.map((d) => ({
+      party_id: Number(d.party_id),
+      document_number: d.document_number,
+      due_date: isoDay(new Date(d.due_date)),
+      balance: D(d.balance as string),
+      original_amount: D(d.original_amount as string),
+      imported: d.source_type === this.kind.source_type,
+    }));
+  }
+
+  /** Repeated documents the person said yes or no to. */
+  private async answeredRepeats(db: Db, store_id: number, run_id: number, table_id: string): Promise<AnsweredRepeats | undefined> {
+    const [card] = await query<{ suggested: unknown }>(
+      db,
+      importScopedSql`SELECT d."suggested" FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')}
+          AND d."kind" = 'opening_double_count' AND d."status" = 'resolved'
+        ORDER BY d."id" DESC LIMIT 1`,
+    );
+    if (!card) return undefined;
+    const suggested = record(card.suggested);
+    const { accounts, count } = record(suggested.details);
+    return {
+      keys: Array.isArray(accounts) ? accounts.map(String) : [],
+      count: Number(count ?? 0),
+      mark: typeof suggested.subject === 'string' ? suggested.subject : null,
+    };
   }
 
   private async evaluate(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, rows: ImportStagingRow[], decisions: Partial<Record<string, string>>, person: Person, loading: boolean): Promise<Evaluation> {
@@ -613,9 +821,13 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const posts = decisions[SUBLEDGERS] !== 'yes';
     const own = await mappedAccount(this.deps.mappings, tenant, entity_id, this.kind.mapping_key, accounts);
     const equity = await mappedAccount(this.deps.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts);
-    const plan = planPortfolio({
+    const parties = await this.partiesOf(db, tenant, info.run_id, rows, loading);
+    const input: PortfolioPlanInput = {
       rows,
-      parties: await this.partiesOf(db, tenant, info.run_id, rows, loading),
+      parties,
+      existing: await this.existingOf(db, tenant, rows, parties),
+      kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
+      answered_repeats: loading ? await this.answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
       decisions,
       cutoff,
       accounting_excluded: info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude,
@@ -626,7 +838,12 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
         ...(equity.account ? [] : [{ label: 'Apertura: patrimonio', configured_code: equity.configured_code }]),
       ],
       texts: this.kind.texts,
-    });
+    };
+    let plan = planPortfolio(input);
+    // The period it lacks is one nobody created because another card asks again: that card is the reason.
+    if (loading && asksSomethingElse(plan) && lacksOnlyPeriod(input.not_ready)) {
+      plan = planPortfolio({ ...input, not_ready: [] });
+    }
     const idOf = (account: { code: string } | null) => (account ? accounts.get(account.code)?.id ?? null : null);
     return { plan, cutoff, posts, shared, info, accounts: { portfolio: idOf(own.account), equity: idOf(equity.account) } };
   }
@@ -689,17 +906,35 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Partial<Record<string, string>>,
     granted: Granted = [],
+    control?: ImportPrepareControl,
   ): Promise<void> {
     const date = decisions.period;
     if (!isIsoDay(date) || decisions[SUBLEDGERS] === 'yes') return;
     if (await this.deps.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`))) return;
-    if (!mayCreatePeriod(granted, await storesSharingBooks(this.base(), this.deps.fiscalScope, snapshot.organization_id))) return;
+    const db = this.base();
+    if (!mayCreatePeriod(granted, await storesSharingBooks(db, this.deps.fiscalScope, snapshot.organization_id))) return;
+    // With another card unanswered the table does not load: its period would stay open and empty.
+    if (control && (await this.asksMore(db, snapshot, control.table_id.toString(), decisions, granted))) return;
     try {
       await this.deps.periods.create(monthPeriodOf(date));
     } catch (error) {
       if (!(error instanceof ConflictException) && !refusal(error)) throw error;
       this.logger.warn(`${this.key} import ${snapshot.public_id}: period not created: ${(error as Error).message}`);
     }
+  }
+
+  private async asksMore(
+    db: Db,
+    { store_id, organization_id, user_id }: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
+    table_id: string,
+    decisions: Partial<Record<string, string>>,
+    granted: Granted,
+  ): Promise<boolean> {
+    const tenant = { store_id, organization_id };
+    const entity_id = await this.deps.fiscalScope.findFiscalAccountingEntityId(tenant);
+    const rows = await this.reader.tableRows(db, store_id, table_id);
+    const { plan } = await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, { user_id, granted }, true);
+    return asksSomethingElse(plan);
   }
 
   /** All the rows of the table in one call: one writer call, one number block. */
@@ -743,7 +978,10 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // «Sí» counts on a balance that has them: without it they would be in no books at all.
     if (loads && !posts) {
       const openings = await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
-      if (!openings.some((o) => o.status === 'posted')) throw new ImportTableError('IMPORT_ROW_INVALID', BALANCE_NOT_POSTED);
+      if (!openings.some((o) => o.status === 'posted')) {
+        const balance = await balanceOfRun(tx, this.reader, tenant.store_id, info.run_id);
+        throw new ImportTableError('IMPORT_ROW_INVALID', balance?.status === 'applied' ? BALANCE_ALREADY_RECORDED : BALANCE_NOT_POSTED);
+      }
     }
     if (loads && posts && cutoff.period_id === null && !waiting) {
       throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre el ${formatDay(cutoff.date)}: créalo en Contabilidad → Periodos y vuelve a cargar`);
@@ -1005,7 +1243,7 @@ export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget
         side: 'debit',
         entry_label: 'Cartera de apertura',
         fields: RECEIVABLES_OPENING_FIELDS,
-        texts: { party: { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' }, account: 'Cuentas por cobrar' },
+        texts: { party: { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' }, account: 'Cuentas por cobrar', movement: 'venta' },
       },
       deps,
     );
