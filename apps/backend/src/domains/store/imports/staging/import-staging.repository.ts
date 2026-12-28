@@ -39,6 +39,16 @@ export interface StagingInsertRow {
   extraction_confidence?: number | null;
 }
 
+/** One reason of the rows with an error of a table. */
+export interface StagingErrorReason {
+  code: string;
+  field: string | null;
+  message: string;
+  count: number;
+  /** Its first row. */
+  row_id: bigint;
+}
+
 export interface StagingDuplicateGroup {
   match_key: string;
   count: number;
@@ -380,6 +390,47 @@ export class ImportStagingRepository {
       first_row: Number(r.first_row),
       last_row: Number(r.last_row),
     }));
+  }
+
+  /**
+   * Why the rows of a table do not load, in the whole table: each reason with
+   * its data and how many rows it has. A reason of `apart` is told by its
+   * message too. The message and the row are the ones of its first row.
+   */
+  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<StagingErrorReason[]> {
+    const rows = await importScopedQueryRaw<{ code: string; field: string | null; message: string | null; n: number; row_id: bigint | number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT code, field, count(DISTINCT id)::int AS n, (array_agg(message ORDER BY row_number))[1] AS message, (array_agg(id ORDER BY row_number))[1] AS row_id
+      FROM (
+        SELECT s.id, s.row_number, e ->> 'code' AS code, nullif(e ->> 'field', '') AS field, e ->> 'message' AS message
+        FROM import_staging_rows s
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.errors) = 'array' THEN s.errors ELSE '[]'::jsonb END) e
+        WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId}
+          AND s.excluded = false AND s.action = 'error' AND e ->> 'severity' = 'error'
+      ) reasons
+      GROUP BY code, field, CASE WHEN code = ANY(${[...apart]}::text[]) THEN message END
+      ORDER BY n DESC, min(row_number)
+      LIMIT ${limit}`,
+    );
+    return rows.map((r) => ({ code: r.code, field: r.field, message: r.message ?? '', count: Number(r.n), row_id: BigInt(r.row_id) }));
+  }
+
+  /** The rows {@link errorReasons} counts for one reason; `field: null` is a reason of the whole row. */
+  async rowsWithReason(tenant: StagingTenant, runId: number, tableId: bigint, reason: { code: string; field: string | null; message?: string }): Promise<bigint[]> {
+    const message = reason.message === undefined ? Prisma.empty : Prisma.sql`AND e ->> 'message' = ${reason.message}`;
+    const rows = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId}
+        AND s.excluded = false AND s.action = 'error'
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.errors) = 'array' THEN s.errors ELSE '[]'::jsonb END) e
+          WHERE e ->> 'severity' = 'error' AND e ->> 'code' = ${reason.code}
+            AND nullif(e ->> 'field', '') IS NOT DISTINCT FROM ${reason.field}::text ${message})
+      ORDER BY s.id`,
+    );
+    return rows.map((row) => BigInt(row.id));
   }
 
   /** Rows of those tables whose issues carry one of `codes`. */

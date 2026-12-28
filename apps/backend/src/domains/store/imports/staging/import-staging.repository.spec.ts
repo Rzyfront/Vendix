@@ -104,6 +104,44 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
     });
   });
 
+  it('errorReasons cuenta cada motivo en toda la tabla y rowsWithReason encuentra justo esas filas (u5-31)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      const base = await repo.maxRowNumber(tenantOf(h.a), run.id, t);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(base + 1, base + 6), ['analyzing']);
+      const say = (n: number, issues: object[], more = '') =>
+        h.tx.$executeRawUnsafe(
+          `UPDATE import_staging_rows SET action = 'error', status = 'error', errors = $3::jsonb ${more} WHERE table_id = $1 AND row_number = $2`,
+          t, base + n, JSON.stringify(issues),
+        );
+      const issue = (code: string, message: string, field?: string, severity = 'error') => ({ code, message, severity, ...(field ? { field } : {}) });
+      await say(1, [issue('invalid', 'Fila incompleta'), issue('invalid', 'Precio inválido', 'price')]);
+      await say(2, [issue('invalid', 'Precio inválido', 'price'), issue('invalid', 'Precio inválido', 'price')]);
+      await say(3, [issue('account_missing', '1 no está', 'code')]);
+      await say(4, [issue('account_missing', '2 no está', 'code')]);
+      await say(5, [issue('invalid', 'Fila incompleta')], ', excluded = true');
+      await say(6, [issue('invalid', 'Solo un aviso', undefined, 'warning')]);
+      const ids = await h.tx.$queryRawUnsafe<{ id: bigint; row_number: number }[]>('SELECT id, row_number FROM import_staging_rows WHERE table_id = $1', t);
+      const id = (n: number) => BigInt(ids.find((r) => Number(r.row_number) === base + n)!.id);
+
+      expect(await repo.errorReasons(tenantOf(h.a), run.id, t, ['account_missing'], 50)).toEqual([
+        { code: 'invalid', field: 'price', message: 'Precio inválido', count: 2, row_id: id(1) },
+        { code: 'invalid', field: null, message: 'Fila incompleta', count: 1, row_id: id(1) },
+        { code: 'account_missing', field: 'code', message: '1 no está', count: 1, row_id: id(3) },
+        { code: 'account_missing', field: 'code', message: '2 no está', count: 1, row_id: id(4) },
+      ]);
+      const found = (field: string | null, code = 'invalid', message?: string) => repo.rowsWithReason(tenantOf(h.a), run.id, t, { code, field, message });
+      expect(await found(null)).toEqual([id(1)]);
+      expect(await found('price')).toEqual([id(1), id(2)]);
+      expect(await found('code', 'account_missing', '2 no está')).toEqual([id(4)]);
+      // The tenant of another store sees nothing.
+      expect(await repo.errorReasons(tenantOf(h.b), run.id, t, [], 50)).toEqual([]);
+      expect(await repo.rowsWithReason(tenantOf(h.b), run.id, t, { code: 'invalid', field: null })).toEqual([]);
+    });
+  });
+
   it('el resolvedor por lotes solo encuentra el SKU en la tienda del run', async () => {
     await withTwoStores(async (h) => {
       const repo = new ImportStagingRepository(h.tx as any);

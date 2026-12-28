@@ -2960,6 +2960,139 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
 });
 
 /**
+ * Como persona de la tienda, en Revisar, quiero ver los motivos de toda la
+ * tabla, los repetidos juntos y cuánto coincide una relación antes de
+ * guardarla, sin que un botón toque más filas de las que dice.
+ */
+describe('Pendientes de Revisar (u5-31)', () => {
+  useImportScope();
+  const error = (code: string, message: string, on?: string) => ({ code, message, severity: 'error', ...(on ? { field: on } : {}) });
+  const mark = (w: World, tableId: bigint, at: Record<number, ReturnType<typeof error>[]>) =>
+    rowsOf(w, tableId).forEach((row) => at[row.row_number] && Object.assign(row, { action: 'error', status: 'error', errors: at[row.row_number] }));
+
+  it('los motivos son los de toda la tabla: el que solo está en la fila 60 también sale, con su número', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, Array.from({ length: 60 }, (_, i) => productRow(i + 1)));
+    const at = Object.fromEntries(Array.from({ length: 59 }, (_, i) => [i + 1, [error('required', 'Falta Precio', 'price')]]));
+    mark(w, tableId, { ...at, 60: [error('bad_date', 'Fecha inválida')] });
+    const page = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { action: 'error', page_size: 50 }));
+    expect(page.rows).toHaveLength(50);
+    expect(page.error_groups).toEqual([
+      { code: 'required', field: 'price', message: 'Falta Precio', count: 59 },
+      { code: 'bad_date', field: null, message: 'Fecha inválida', count: 1 },
+    ]);
+    // Only with the rows with an error: nothing else needs them.
+    expect((await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, {}))).error_groups).toBeUndefined();
+  });
+
+  it('cada cuenta que falta es un motivo, con las celdas de su primera fila', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
+    const missing = (code: string) => [error('account_missing', `${code} no está en tu plan de cuentas.`, 'sku')];
+    mark(w, tableId, { 1: missing('X-1'), 2: missing('X-2'), 3: missing('X-1') });
+    const { error_groups } = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { action: 'error', page_size: 1 }));
+    expect(error_groups?.map((g) => [g.message, g.count, g.cells?.find((c) => c.column === '0')?.value])).toEqual([
+      ['X-1 no está en tu plan de cuentas.', 2, 'SKU-1'],
+      ['X-2 no está en tu plan de cuentas.', 1, 'SKU-2'],
+    ]);
+  });
+
+  it.each([
+    ['de toda la fila', null, [1, 2]],
+    ['de un dato sin columna', 'barcode', [3]],
+  ])('excluir un motivo sin columna (%s) toca solo sus filas, no las del mismo código en otro dato', async (_what, on, gone) => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4].map((i) => productRow(i)));
+    mark(w, tableId, {
+      1: [error('invalid', 'Fila incompleta')],
+      2: [error('invalid', 'Fila incompleta')],
+      3: [error('invalid', 'Código inválido', 'barcode')],
+      4: [error('invalid', 'Precio inválido', 'price')],
+    });
+    const res = await asUser(AUTHOR, () =>
+      w.staging.bulk(run.public_id, tableId, { revision: run.revision, filter: { error_code: 'invalid', field: on }, exclude: true }),
+    );
+    expect(res.updated).toBe(gone.length);
+    expect(rowsOf(w, tableId).filter((r) => r.excluded).map((r) => r.row_number)).toEqual(gone);
+  });
+
+  it('los repetidos del archivo se ven solos y juntos', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3), productRow(4, { sku: 'SKU-1' }), productRow(5, { sku: 'SKU-2' })]);
+    const page = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { repeated: true }));
+    expect([page.total, page.rows.map((r) => r.row_number)]).toEqual([4, [1, 4, 2, 5]]);
+  });
+
+  it('una columna vacía en todas las filas dice qué dato es; con un valor o con su campo asignado, no', async () => {
+    const w = build();
+    const map = PRODUCT_MAP.map((c) => (c.field === 'category' ? { ...c, field: null } : c));
+    const blank = Array.from({ length: 3 }, (_, i) => productRow(i + 1, { category: '', price: '' }));
+    const { run, tableId } = await analyzed(w, AUTHOR, blank, { column_map: map });
+    const emptyOf = async () =>
+      (await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId))).columns.filter((c) => c.empty_of).map((c) => [c.header, c.empty_of]);
+    // «Precio» is empty too, but it has its field: «Reemplazar» clears it.
+    expect(await emptyOf()).toEqual([['Categoría', { field: 'category', label: 'Categoría' }]]);
+    await asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '3', { revision: run.revision, field: 'category' }));
+    expect(await emptyOf()).toEqual([]);
+
+    const other = build();
+    const far = await analyzed(other, AUTHOR, Array.from({ length: 80 }, (_, i) => productRow(i + 1, i === 79 ? {} : { category: '' })), { column_map: map });
+    const columns = await asUser(AUTHOR, () => other.view.columns(far.run as any, far.tableId));
+    expect(columns.columns.some((c) => c.empty_of)).toBe(false);
+  });
+
+  it('la relación declarada por el módulo dice su columna, y el conteo de otra se ve sin guardar nada', async () => {
+    const w = build();
+    const map = [...PRODUCT_MAP.slice(0, 2), { column_index: 2, header: 'Proveedor', field: 'supplier', decided_by: 'rule' }, { column_index: 3, header: 'Marca', field: null, decided_by: 'ai' }];
+    const { run, tableId } = await analyzed(w, AUTHOR, [['A', 'Uno', 'ABC', 'Norte'], ['B', 'Dos', 'XYZ', 'abc '], ['C', 'Tres', 'abc', '']], { column_map: map });
+    const s = w.db.insert('import_tables', { run_id: run.id, store_id: 1, organization_id: ORG, source_id: 1, table_key: 's2', target_key: 'suppliers', movement: 'create', status: 'ready', column_map: SUPPLIER_MAP });
+    w.db.insert('import_staging_rows', { run_id: run.id, store_id: 1, organization_id: ORG, table_id: s.id, row_ref: 'x', row_number: 1, data: { name: 'ABC' } });
+
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.relations.find((r) => r.to_target === 'suppliers')).toMatchObject({ from_column: '2', matched_count: 1, new_count: 1 });
+
+    const before = structuredClone(w.db.rows('import_tables', { id: tableId })[0]);
+    const count = (column: string, to_field = 'name') =>
+      asUser(AUTHOR, () => w.view.relationPreview(run as any, tableId, { column, to_target: 'suppliers', to_field }));
+    expect(await count('2')).toEqual({ matched_count: 1, new_count: 1 });
+    // A column without a field is counted by what the file says.
+    expect(await count('3')).toEqual({ matched_count: 1, new_count: 1 });
+    expect(w.db.rows('import_tables', { id: tableId })[0]).toEqual(before);
+    expect(fresh(w, run).revision).toBe(run.revision);
+    await expectHttp(count('9'), 422, 'IMPORT_ROW_INVALID');
+    await expectHttp(count('2', 'no_existe'), 422, 'IMPORT_ROW_INVALID');
+  });
+
+  it('al volver de Contabilidad, guardar el mismo «Qué hacer» valida otra vez y cierra la tarjeta sin leer ninguna página', async () => {
+    const cards = jest.fn(async (): Promise<unknown[]> => [
+      { kind: 'fiscal_not_ready', impact: 'high', message: 'Antes de cargar contabilidad: Carga el plan de cuentas.', options: [], details: { missing: ['Carga el plan de cuentas.'] } },
+    ]);
+    const entries = {
+      ...fakeHandler({ key: 'journal_entries', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['journal_entry'] }),
+      decisionCards: cards,
+      decisionKinds: ['fiscal_not_ready'],
+    };
+    const w = build({ handlers: [entries as any] });
+    const read = { format_class: 'image', pages_total: 1, pages_done: 1, pages_pending: [], ai_batches: [{ pages: [1], mode: 'image', status: 'saved' }] };
+    const { run, source, tableId } = await analyzed(w, AUTHOR, [['110505']], {
+      target_key: 'journal_entries',
+      movement: 'journal_entry',
+      column_map: [{ column_index: 0, header: 'Cuenta', field: 'account_code', decided_by: 'rule' }],
+      source: read,
+    });
+    expect(fresh(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    const again = () => asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision: fresh(w, run).revision, movement: 'journal_entry' }));
+    await again();
+    expect(fresh(w, run).status).toBe('needs_input');
+    cards.mockResolvedValue([]);
+    await again();
+    expect(fresh(w, run).status).toBe('ready');
+    expect(w.db.rows('import_sources', { id: source.id })[0]).toMatchObject(read);
+    expect(w.queue.add).not.toHaveBeenCalled();
+  });
+});
+
+/**
  * u6-00 · alcance de B1 (§16.1, §18.2, §18.4). Como dueño que sube su libro,
  * quiero que cargue lo que ya se puede y que el resto quede guardado con su
  * aviso, sin que me pida permisos ni decisiones por lo que no va a cargar.

@@ -288,13 +288,15 @@ export class ImportStagingService {
    * rows of the table with `error_code` (on `column`, when given) get the
    * same cell value and are revalidated, or are excluded. With `message`, only
    * the ones with that very reason: each missing account is solved on its own.
+   * A reason without a column says its `field` (`null`: it is about the whole
+   * row), so the rows with the same code in another data are not touched.
    */
   async bulk(
     publicId: string,
     tableId: bigint,
     body: {
       revision: number;
-      filter: { error_code: string; column?: string; message?: string };
+      filter: { error_code: string; column?: string; message?: string; field?: string | null };
       set?: { column: string; value: string };
       exclude?: boolean;
     },
@@ -312,15 +314,27 @@ export class ImportStagingService {
       run_id: run.id,
       table_id: tableId,
       excluded: false,
-      errors: {
-        array_contains: [
-          {
-            code: body.filter.error_code,
-            ...(filterColumn?.field ? { field: filterColumn.field } : {}),
-            ...(body.filter.message ? { message: body.filter.message } : {}),
-          },
-        ],
-      },
+      ...(!filterColumn && body.filter.field !== undefined
+        ? {
+            id: {
+              in: await this.repo.rowsWithReason(this.access.tenantOf(run), run.id, tableId, {
+                code: body.filter.error_code,
+                field: body.filter.field,
+                message: body.filter.message,
+              }),
+            },
+          }
+        : {
+            errors: {
+              array_contains: [
+                {
+                  code: body.filter.error_code,
+                  ...(filterColumn?.field ? { field: filterColumn.field } : {}),
+                  ...(body.filter.message ? { message: body.filter.message } : {}),
+                },
+              ],
+            },
+          }),
     };
     // Validated once at the end, when every row has its value: validating a
     // page before would take out of the filter the rows of the next ones.
@@ -340,7 +354,7 @@ export class ImportStagingService {
           // Keyset cursor by id: a row whose error survives the value is not
           // read twice, and no query carries the ids already touched.
           const rows = (await this.prisma.import_staging_rows.findMany({
-            where: { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
+            where: cursor === null ? where : { AND: [where, { id: { gt: cursor } }] },
             orderBy: { id: 'asc' },
             take: PAGE,
           })) as StagingRowRecord[];

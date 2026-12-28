@@ -104,6 +104,7 @@ import { ImportStagingDecisionsService, type StagingDecisionRecord } from './imp
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
 import { importProgressSummary, importRunAiTokens, importStagesOf } from '../progress/import-progress.event';
 import {
+  autoMapColumns,
   applyStructural,
   cellForField,
   compileLayout,
@@ -243,7 +244,23 @@ export interface StagingRowsQuery {
   match?: ImportMatchFilter;
   /** «Solo filas con dudas»: what the reading of the document is not sure of (u4-03). */
   doubtful?: boolean;
+  /** The rows the `duplicate` card asks about, each one beside the ones it repeats. */
+  repeated?: boolean;
 }
+
+/** One reason of the rows that do not load, counted in the whole table. */
+export interface StagingErrorGroupView {
+  code: string;
+  field: string | null;
+  message: string;
+  count: number;
+  /** Each missing account is solved on its own: the cells of its first row. */
+  cells?: StagingRowCell[];
+}
+
+/** Reasons told apart by their message, and how many of all are listed. */
+const REASONS_APART = ['account_missing'];
+const MAX_ERROR_GROUPS = 50;
 
 export interface StagingRowCell {
   column: string;
@@ -289,6 +306,8 @@ export interface StagingRowsPageView {
   page_size: number;
   total: number;
   rows: StagingRowView[];
+  /** With `action: 'error'`: the reasons of the whole table, not only of this page. */
+  error_groups?: StagingErrorGroupView[];
 }
 
 export interface StagingColumnView {
@@ -300,6 +319,11 @@ export interface StagingColumnView {
   required_missing: boolean;
   movement?: string;
   relation?: { to_target: string; to_field: string };
+  /**
+   * The header names this field, but no row brings a value: the analysis
+   * leaves it without a field, so «Reemplazar» does not clear that data.
+   */
+  empty_of?: { field: string; label: string };
 }
 
 export interface StagingColumnsView {
@@ -772,12 +796,16 @@ export class ImportRunViewService {
       where.excluded = false;
     }
     if (query.doubtful) Object.assign(where, { extraction_confidence: { not: null, lt: 1 }, excluded: false });
+    if (query.repeated) {
+      const groups = await this.repo.duplicateGroups(this.access.tenantOf(run), run.id, tableId);
+      Object.assign(where, { match_key: { in: groups.map((g) => g.match_key) }, excluded: false });
+    }
 
     const [total, rows] = await Promise.all([
       this.prisma.import_staging_rows.count({ where }),
       this.prisma.import_staging_rows.findMany({
         where,
-        orderBy: { row_number: 'asc' },
+        orderBy: query.repeated ? [{ match_key: 'asc' }, { row_number: 'asc' }] : { row_number: 'asc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
       }) as Promise<StagingRowRecord[]>,
@@ -791,7 +819,22 @@ export class ImportRunViewService {
       page_size: pageSize,
       total,
       rows: rows.map((row) => this.rowView(row, table, columns, matches)),
+      ...(query.action === 'error' ? { error_groups: await this.errorGroups(run, table, columns) } : {}),
     };
+  }
+
+  private async errorGroups(run: StagingRunRecord, table: StagingTableRecord, columns: StagingColumn[]): Promise<StagingErrorGroupView[]> {
+    const reasons = await this.repo.errorReasons(this.access.tenantOf(run), run.id, table.id, REASONS_APART, MAX_ERROR_GROUPS);
+    const first = reasons.filter((reason) => REASONS_APART.includes(reason.code)).map((reason) => reason.row_id);
+    const rows = first.length
+      ? ((await this.prisma.import_staging_rows.findMany({ where: { run_id: run.id, table_id: table.id, id: { in: first } } })) as StagingRowRecord[])
+      : [];
+    const none: StagingRowMatches = { labels: new Map(), before: new Map(), existing: new Map() };
+    const cells = new Map(rows.map((row) => [row.id.toString(), this.rowView(row, table, columns, none).cells]));
+    return reasons.map(({ row_id, ...reason }) => {
+      const own = cells.get(row_id.toString());
+      return { ...taxIssueForReader(reason), ...(own ? { cells: own } : {}) };
+    });
   }
 
   /** Whether any row that would load has a value in `field` (§10.3, effective movements). */
@@ -828,6 +871,7 @@ export class ImportRunViewService {
     const mapped = new Set(columns.map((c) => c.field).filter(Boolean));
     const covered = this.headerCovered(table);
     const required_missing = fields.filter((f) => f.required && !mapped.has(f.key) && !covered.has(f.key)).map((f) => f.key);
+    const empty = await this.emptyColumns(run, table, columns, samples);
     return {
       table_id: tableId.toString(),
       revision: run.revision,
@@ -841,6 +885,7 @@ export class ImportRunViewService {
         required_missing: false,
         ...(c.movement ? { movement: c.movement } : {}),
         ...(c.relation ? { relation: c.relation } : {}),
+        ...(empty.has(c.ref) ? { empty_of: empty.get(c.ref) } : {}),
       })),
       derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
@@ -855,6 +900,42 @@ export class ImportRunViewService {
       layout_ops: readLayoutOps(table.layout_ops),
       structural: await this.isStructural(run.id, table),
     };
+  }
+
+  /** Columns nobody decided about, with a known header and without a value in any row that loads. */
+  private async emptyColumns(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    columns: StagingColumn[],
+    samples: ReadonlyMap<string, readonly string[]>,
+  ): Promise<Map<string, { field: string; label: string }>> {
+    const fields = this.fieldsOf(table);
+    const known = new Map(autoMapColumns(columns, fields).map((c) => [c.ref, c.field]));
+    const left = new Set(
+      columns.filter((c) => !c.field && c.decided_by !== 'user' && known.get(c.ref) && !samples.get(c.ref)?.length).map((c) => c.ref),
+    );
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    let after: bigint | null = null;
+    while (left.size > 0) {
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, table_id: table.id, excluded: false, ...(after !== null ? { id: { gt: after } } : {}) },
+        orderBy: { id: 'asc' },
+        take: IMPORT_LIMITS.validatePageSize,
+        select: { id: true, row_ref: true, raw: true },
+      })) as Pick<StagingRowRecord, 'id' | 'row_ref' | 'raw'>[];
+      for (const row of rows) {
+        const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+        if (values) for (const ref of [...left]) if (String(values[ref] ?? '').trim()) left.delete(ref);
+      }
+      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+      after = rows[rows.length - 1].id;
+    }
+    return new Map(
+      [...left].map((ref) => {
+        const field = known.get(ref) as string;
+        return [ref, { field, label: fields.find((f) => f.key === field)?.label ?? field }];
+      }),
+    );
   }
 
   /** Tables without a grid of their own: `raw` ones and pasted text, never what the AI read (§7.6). */
@@ -1633,8 +1714,15 @@ export class ImportRunViewService {
       const declared = (this.registry.get(table.target_key as ImportTargetKey)?.relations ?? []) as readonly RelationSpec[];
       const pairs = new Map<string, { field: string; to_target: string; to_field: string; column?: string }>();
       for (const spec of declared) {
-        if (map.some((c) => c.field === spec.field)) {
-          pairs.set(spec.field, { field: spec.field, to_target: spec.target, to_field: spec.target_field });
+        const mapped = map.find((c) => c.field === spec.field);
+        if (mapped) {
+          pairs.set(spec.field, {
+            field: spec.field,
+            to_target: spec.target,
+            to_field: spec.target_field,
+            // Its column, so the person can change it from its line (§14.5).
+            column: entryRef(mapped) ?? undefined,
+          });
         }
       }
       for (const entry of map) {
@@ -1643,22 +1731,13 @@ export class ImportRunViewService {
             field: entry.field,
             to_target: entry.relation.to_target,
             to_field: entry.relation.to_field,
-            column: typeof entry.column_index === 'number' ? String(entry.column_index) : undefined,
+            column: entryRef(entry) ?? undefined,
           });
         }
       }
       for (const pair of pairs.values()) {
         const values = await this.repo.distinctValues(tenant, run.id, table.id, pair.field, RELATION_SAMPLE_LIMIT);
-        const peers = tables.filter((t) => t.id !== table.id && t.target_key === pair.to_target && this.isIncluded(t)).map((t) => t.id);
-        const matched = await this.repo.valuesInTables(tenant, run.id, peers, pair.to_field, values);
-        const base = IMPORT_LOOKUPS[pair.to_target];
-        const lookup = base ? importLookupBy(base, pair.to_field) : null;
-        if (lookup) {
-          const rest = values.filter((v) => !matched.has(v));
-          const hits = await this.repo.lookup(lookup, tenant, rest);
-          for (const [key, hit] of hits) if (!hit.inactive || lookup.reactivate) matched.add(key);
-        }
-        const fresh = values.filter((v) => !matched.has(v));
+        const fresh = await this.unmatched(run, tenant, tables, table, pair, values);
         if (!isImportTargetKey(pair.to_target)) continue;
         // Warehouses are only looked up until their module is on (u6-01b).
         if (pair.to_target === 'locations' && !importTargetEnabled(pair.to_target)) continue;
@@ -1679,6 +1758,72 @@ export class ImportRunViewService {
       }
     }
     return out;
+  }
+
+  /** Which of `values` are neither in another table of the run nor in a record of the store. */
+  private async unmatched(
+    run: StagingRunRecord,
+    tenant: StagingTenant,
+    tables: StagingTableRecord[],
+    table: StagingTableRecord,
+    pair: { to_target: string; to_field: string },
+    values: string[],
+  ): Promise<string[]> {
+    const peers = tables.filter((t) => t.id !== table.id && t.target_key === pair.to_target && this.isIncluded(t)).map((t) => t.id);
+    const matched = await this.repo.valuesInTables(tenant, run.id, peers, pair.to_field, values);
+    const base = IMPORT_LOOKUPS[pair.to_target];
+    const lookup = base ? importLookupBy(base, pair.to_field) : null;
+    if (lookup) {
+      const rest = values.filter((v) => !matched.has(v));
+      const hits = await this.repo.lookup(lookup, tenant, rest);
+      for (const [key, hit] of hits) if (!hit.inactive || lookup.reactivate) matched.add(key);
+    }
+    return values.filter((v) => !matched.has(v));
+  }
+
+  /**
+   * «18 coinciden · 6 nuevas» of a relation the person is choosing (§14.5),
+   * before saving it. Same count as {@link relations}; it writes nothing.
+   */
+  async relationPreview(
+    run: StagingRunRecord,
+    tableId: bigint,
+    query: { column: string; to_target: string; to_field: string },
+  ): Promise<{ matched_count: number; new_count: number }> {
+    const table = await this.table(run.id, tableId);
+    const column = (await this.columnsOf(run, table)).find((c) => c.ref === query.column);
+    const target = isImportTargetKey(query.to_target) ? this.registry.get(query.to_target) : undefined;
+    if (!column || !target?.fields.some((f) => f.key === query.to_field)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_ROW_INVALID, 'Elige una columna de esta tabla y un campo del otro módulo.');
+    }
+    const tenant = this.access.tenantOf(run);
+    const values = column.field
+      ? await this.repo.distinctValues(tenant, run.id, table.id, column.field, RELATION_SAMPLE_LIMIT)
+      : await this.columnValues(run, table, column.ref);
+    const fresh = await this.unmatched(run, tenant, await this.tables(run.id), table, query, values);
+    return { matched_count: values.length - fresh.length, new_count: fresh.length };
+  }
+
+  /** Different values of a column without a field, compared as {@link ImportStagingRepository.distinctValues} does. */
+  private async columnValues(run: StagingRunRecord, table: StagingTableRecord, ref: string): Promise<string[]> {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const out = new Set<string>();
+    let after: bigint | null = null;
+    for (;;) {
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, table_id: table.id, excluded: false, ...(after !== null ? { id: { gt: after } } : {}) },
+        orderBy: { id: 'asc' },
+        take: IMPORT_LIMITS.validatePageSize,
+        select: { id: true, row_ref: true, raw: true },
+      })) as Pick<StagingRowRecord, 'id' | 'row_ref' | 'raw'>[];
+      for (const row of rows) {
+        const value = String(layoutRow(row.row_ref, readRaw(row.raw), layout)?.[ref] ?? '').trim().toLowerCase();
+        if (value) out.add(value);
+        if (out.size >= RELATION_SAMPLE_LIMIT) return [...out];
+      }
+      if (rows.length < IMPORT_LIMITS.validatePageSize) return [...out];
+      after = rows[rows.length - 1].id;
+    }
   }
 
   private async matchesOf(

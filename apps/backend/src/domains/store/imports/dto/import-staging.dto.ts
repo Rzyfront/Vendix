@@ -98,6 +98,12 @@ export class ImportRowsQueryDto {
   @Transform(({ obj }) => obj.doubtful === true || obj.doubtful === 'true')
   @IsBoolean()
   doubtful?: boolean;
+
+  @ApiPropertyOptional({ description: 'Solo las filas que se repiten dentro del archivo, juntas' })
+  @IsOptional()
+  @Transform(({ obj }) => obj.repeated === true || obj.repeated === 'true')
+  @IsBoolean()
+  repeated?: boolean;
 }
 
 export class EditRowDto extends RevisionDto {
@@ -146,6 +152,12 @@ export class RowFilterDto {
   @IsString()
   @MaxLength(500)
   message?: string;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Dato del motivo cuando no tiene columna; `null`: el motivo es de toda la fila' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  field?: string | null;
 }
 
 export class ExcludeRowsByErrorDto extends RevisionDto {
@@ -245,6 +257,27 @@ export class SetRelationDto extends RevisionDto {
   @IsString()
   @MaxLength(64)
   to_field?: string | null;
+}
+
+/** «18 coinciden · 6 nuevas» before saving the relation. */
+export class RelationPreviewQueryDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(16)
+  column: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  to_target: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  to_field: string;
 }
 
 export class SetLayoutDto extends RevisionDto {

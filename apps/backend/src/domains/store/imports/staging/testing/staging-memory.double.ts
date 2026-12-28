@@ -2,7 +2,7 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
-import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
+import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingErrorReason, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
 import { IMPORT_NEW_REFERENCE, STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
 import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
 
@@ -378,6 +378,34 @@ export class MemoryStagingRepository {
     return [...groups.entries()]
       .filter(([, n]) => n.length > 1)
       .map(([match_key, n]) => ({ match_key, count: n.length, first_row: Math.min(...n), last_row: Math.max(...n) }));
+  }
+
+  private reasonsOf(tenant: StagingTenant, runId: number, tableId: bigint) {
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false, action: 'error' })
+      .sort((a, b) => a.row_number - b.row_number)
+      .flatMap((row) => ((row.errors ?? []) as Row[]).filter((e) => e.severity === 'error').map((e) => ({ row, code: e.code as string, field: (e.field || null) as string | null, message: e.message as string })));
+  }
+
+  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<StagingErrorReason[]> {
+    const out = new Map<string, StagingErrorReason & { rows: Set<string> }>();
+    for (const { row, code, field, message } of this.reasonsOf(tenant, runId, tableId)) {
+      const key = JSON.stringify([code, field, apart.includes(code) ? message : null]);
+      const known = out.get(key) ?? { code, field, message, count: 0, row_id: row.id, rows: new Set<string>() };
+      known.rows.add(String(row.id));
+      out.set(key, known);
+    }
+    return [...out.values()]
+      .map(({ rows, ...reason }) => ({ ...reason, count: rows.size }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, limit);
+  }
+
+  async rowsWithReason(tenant: StagingTenant, runId: number, tableId: bigint, reason: { code: string; field: string | null; message?: string }): Promise<bigint[]> {
+    const found = this.reasonsOf(tenant, runId, tableId).filter(
+      (r) => r.code === reason.code && r.field === reason.field && (reason.message === undefined || r.message === reason.message),
+    );
+    return [...new Set(found.map((r) => r.row.id as bigint))];
   }
 
   async liveStagingRuns(tenant: StagingTenant, excludeRunId: number): Promise<StagingLiveRun[]> {
