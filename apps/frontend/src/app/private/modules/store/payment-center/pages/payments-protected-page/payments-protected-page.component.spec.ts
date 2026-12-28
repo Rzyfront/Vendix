@@ -22,7 +22,7 @@ const panel = (): PaymentInsights => ({
   timezone: TZ,
   stores: [{ id: 1, name: 'Centro' }, { id: 2, name: 'Norte' }],
   selected_store_ids: [1, 2],
-  confirmed: { amount: 48320000, count: 612, growth_pct: 18.2, compared_to: 'previous_month' },
+  confirmed: { amount: 48320000, count: 612, refunded_count: 0, growth_pct: 18.2, compared_to: 'previous_month' },
   blocked: { amount: 109000, count: 1 },
   confirm_time: { average_seconds: 6, count: 600 },
   pending: { amount: 312000, count: 4, oldest_at: new Date(Date.now() - 2 * 3600_000).toISOString() },
@@ -86,6 +86,40 @@ describe('Plata protegida (QUI-1463)', () => {
       state: { from: '/admin/payments/protected' },
     });
     expect(page.listOpen()).toBeFalse();
+  });
+
+  it('muestra todos los cajeros al pedirlo', () => {
+    const { api, create } = setup();
+    const cashiers = Array.from({ length: 8 }, (_, i) => ({
+      user_id: i + 1, name: `Cajero ${i + 1}`, confirmed: { amount: 100 - i, count: 1 }, blocked: { amount: 0, count: 0 },
+    }));
+    api.overview.and.returnValue(of({ ...panel(), cashiers }));
+    const { fixture, el } = create();
+    expect(text(el)).not.toContain('Cajero 8');
+    const all = el.querySelector('[data-testid="all-cashiers"]') as HTMLButtonElement;
+    expect(text(all)).toBe('Ver todos (8)');
+    all.click();
+    fixture.detectChanges();
+    expect(text(el)).toContain('Cajero 8');
+    expect(el.querySelector('[data-testid="all-cashiers"]')).toBeNull();
+  });
+
+  it('avisa que un pago puede tener varios motivos y que hubo devoluciones', () => {
+    const { api, create } = setup();
+    const base = panel();
+    expect(create().el.querySelector('[data-testid="reasons-overlap"]')).toBeNull();
+    api.overview.and.returnValue(of({
+      ...base,
+      confirmed: { ...base.confirmed, refunded_count: 2 },
+      reasons: base.reasons.map((row) => (row.reason === 'edit_signals' ? { ...row, amount: 109000, count: 1 } : row)),
+    }));
+    api.items.and.returnValue(of({ data: [{ ...repeated, also: ['edit_signals'] }], total: 1 }));
+    const { fixture, el } = create();
+    expect(el.querySelector('[data-testid="reasons-overlap"]')).not.toBeNull();
+    expect(text(el.querySelector('[data-testid="confirmed-refunded"]'))).toBe('Incluye 2 pagos con devolución');
+    (el.querySelector('[data-testid="card-blocked"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(text(el.querySelector('[data-testid="also-reasons"]'))).toBe('También: Señales de edición');
   });
 
   it('elegir una sede pide solo esa y «Todas» vuelve a sumar', () => {

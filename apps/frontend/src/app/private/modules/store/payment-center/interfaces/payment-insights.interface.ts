@@ -30,6 +30,8 @@ export interface InsightItem {
   bank?: string | null;
   /** Solo en frenados. */
   reason?: BlockedReason;
+  /** Otros motivos del mismo comprobante. */
+  also?: BlockedReason[];
   notice_amount?: number | null;
   register?: string | null;
   online?: boolean;
@@ -41,6 +43,7 @@ export interface PaymentInsights {
   stores: { id: number; name: string }[];
   selected_store_ids: number[];
   confirmed: AmountCount & {
+    refunded_count: number;
     growth_pct: number | null;
     compared_to: 'previous_day' | 'previous_month' | 'previous_period';
   };

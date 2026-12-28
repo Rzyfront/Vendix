@@ -2,6 +2,7 @@ import { createPaymentInsightsTools } from '../../../../ai-engine/tools/domains/
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { BlockedAttemptsNoticeListener, attemptsAreRising } from './blocked-attempts-notice.listener';
 import { BlockedAttemptsReader } from './blocked-attempts.reader';
+import { groupReceipts } from './blocked-receipts.util';
 import { previousDays, resolveInsightsRange } from './insights-range.util';
 import { PaymentInsightsScopeService } from './payment-insights-scope.service';
 import { bankOf } from './payment-insights.service';
@@ -114,14 +115,14 @@ describe('Plata protegida · intentos frenados', () => {
     expect(attemptsAreRising(today, week)).toBe(rising);
   });
 
-  const listener = (admins: number[], claimed: 'OK' | null, today = 3) => {
+  const listener = (admins: number[], claimed: 'OK' | null, today = 3, same: Record<string, unknown> = {}) => {
     const notifications = { sendToUsers: jest.fn().mockResolvedValue([]) };
     const redis = { set: jest.fn().mockResolvedValue(claimed), del: jest.fn() };
     const db = {
       store_settings: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null) },
       stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Centro' }), findFirst: jest.fn().mockResolvedValue(null) },
     };
-    const rows = Array.from({ length: today }, () => ({ amount: 10_000, occurred_at: new Date() }));
+    const rows = Array.from({ length: today }, (_, i) => ({ id: i + 1, store_id: 1, reason: 'no_bank_notice', amount: 10_000, occurred_at: new Date(), ...same }));
     const service = new BlockedAttemptsNoticeListener(
       { withoutScope: () => db } as never,
       { list: jest.fn().mockResolvedValue(rows) } as never,
@@ -141,6 +142,33 @@ describe('Plata protegida · intentos frenados', () => {
     expect(`${title} ${body}`).toContain('frenaron');
     expect(`${title} ${body}`).not.toMatch(/fraude|robo|sospech/i);
     expect(data).toMatchObject({ flow_variant: 'attempts_rising', route: '/admin/payments/protected' });
+  });
+
+  it('tres motivos del mismo comprobante no son una subida', async () => {
+    const { service, notifications } = listener([7], 'OK', 3, { receipt_sha256: 'a' });
+    await service.onAttemptBlocked({ store_id: 1 });
+    expect(notifications.sendToUsers).not.toHaveBeenCalled();
+  });
+
+  it('un comprobante con varios motivos cuenta una vez, por huella, consulta o pago', () => {
+    const row = (id: number, reason: string, extra: Record<string, unknown> = {}) => ({
+      id, store_id: 1, reason, amount: 100_000, payment_ref: null, check_id: null, receipt_sha256: null,
+      occurred_at: new Date(id * 1000), ...extra,
+    });
+    const groups = groupReceipts([
+      row(1, 'edit_signals', { check_id: 5, receipt_sha256: 'a' }),
+      row(2, 'no_bank_notice', { check_id: 5, receipt_sha256: 'a', payment_ref: 'order_payment:9' }),
+      // El mismo pago, preguntado otra vez con otra foto.
+      row(3, 'edit_signals', { check_id: 6, receipt_sha256: 'b', payment_ref: 'order_payment:9' }),
+      // Otra sede con la misma huella, y uno sin nada en común.
+      row(4, 'edit_signals', { store_id: 2, receipt_sha256: 'a' }),
+      row(5, 'amount_mismatch', { check_id: 7, amount: 20_000 }),
+    ] as never[]) as Array<{ id: number; amount: number; also: string[] }>;
+    expect(groups.map(({ id, amount, also }) => [id, amount, also])).toEqual([
+      [2, 100_000, ['edit_signals']],
+      [4, 100_000, []],
+      [5, 20_000, []],
+    ]);
   });
 
   it('una sola vez al día, y nunca sin administradores', async () => {
@@ -166,7 +194,7 @@ describe('Plata protegida · Vex', () => {
     timezone: TZ,
     stores: [{ id: 1, name: 'Centro' }, { id: 2, name: 'Norte' }],
     selected_store_ids: [1],
-    confirmed: { amount: 90_000, count: 3, growth_pct: null, compared_to: 'previous_day' },
+    confirmed: { amount: 90_000, count: 3, refunded_count: 0, growth_pct: null, compared_to: 'previous_day' },
     blocked: { amount: 20_000, count: 1 },
     confirm_time: { average_seconds: 6, count: 3 },
     pending: { amount: 0, count: 0, oldest_at: null },
@@ -174,7 +202,7 @@ describe('Plata protegida · Vex', () => {
     banks: [{ ...bankOf('nequi'), amount: 50_000, count: 2 }],
   };
   const attempt = {
-    kind: 'blocked', at: '2026-12-11T01:30:00.000Z', amount: 20_000, reason: 'already_used', store_name: 'Centro',
+    kind: 'blocked', at: '2026-12-11T01:30:00.000Z', amount: 20_000, reason: 'already_used', also: ['edit_signals'], store_name: 'Centro',
     register: 'Caja 2', notice_amount: null, sale: { label: 'Mesa 7' }, used_in: { label: 'Mesa 4' },
   };
   const insights = {
@@ -182,20 +210,21 @@ describe('Plata protegida · Vex', () => {
     items: jest.fn().mockResolvedValue({ data: [attempt] }),
   };
   const [tool] = createPaymentInsightsTools({ insights } as never);
-  const ask = async (args: Record<string, unknown>) => JSON.parse((await tool.handler(args, { store_id: 1 } as never)) as string);
+  const ask = async (args: Record<string, unknown>) => JSON.parse((await tool.handler!(args, { store_id: 1 } as never)) as string);
 
   beforeEach(() => jest.clearAllMocks());
 
   it('«¿cuánto entró hoy por Nequi?»', async () => {
     const answer = await ask({ date_from: '2026-12-10', date_to: '2026-12-10', bank: 'nequi' });
     expect(answer.banco_pedido).toMatchObject({ valor: 50_000, pagos: 2 });
+    expect(answer.alcance).toContain('No incluyen las cobradas en caja');
     expect(insights.overview).toHaveBeenCalledWith({ date_from: '2026-12-10', date_to: '2026-12-10', store_ids: [1] });
   });
 
   it('«¿qué pagos se frenaron?» trae las dos ventas, en la hora de la tienda', async () => {
     const answer = await ask({});
     expect(answer.pagos_frenados).toEqual([
-      expect.objectContaining({ venta: 'Mesa 7', ya_usado_en: 'Mesa 4', cuando: '2026-12-10 20:30' }),
+      expect.objectContaining({ motivo: 'el comprobante ya se había usado; la imagen tiene señales de edición', venta: 'Mesa 7', ya_usado_en: 'Mesa 4', cuando: '2026-12-10 20:30' }),
     ]);
     expect(JSON.stringify(answer)).not.toMatch(/fraude/i);
   });

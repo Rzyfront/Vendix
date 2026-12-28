@@ -7,6 +7,7 @@ import { localDateString, resolveLocalDateRange, resolveStoreTimezone } from '..
 import { NotificationRecipientsService } from '../../notifications/notification-recipients.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { BlockedAttemptsReader } from './blocked-attempts.reader';
+import { groupReceipts } from './blocked-receipts.util';
 
 /** Evento de la consulta de pagos (QUI-1462). */
 export const PAYMENT_ATTEMPT_BLOCKED_EVENT = 'payment_validation.attempt_blocked';
@@ -57,8 +58,10 @@ export class BlockedAttemptsNoticeListener {
     const day = localDateString(new Date(), tz);
     const { startDate, endDate } = resolveLocalDateRange({ date_from: day, date_to: day }, tz);
     const rows = await this.attempts.list(storeId, new Date(startDate.getTime() - BASELINE_DAYS * DAY_MS), endDate);
-    const today = rows.filter((row) => row.occurred_at >= startDate);
-    if (!attemptsAreRising(today.length, rows.length - today.length)) return;
+    // Tres motivos del mismo comprobante no son tres pagos frenados.
+    const today = groupReceipts(rows.filter((row) => row.occurred_at >= startDate));
+    const week = groupReceipts(rows.filter((row) => row.occurred_at < startDate));
+    if (!attemptsAreRising(today.length, week.length)) return;
 
     // Solo quien administra la sede: un cajero no ve este panel.
     const admins = await this.recipients.adminUserIds(storeId);

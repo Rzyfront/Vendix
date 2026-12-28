@@ -98,7 +98,17 @@ export class PaymentsProtectedPageComponent implements OnInit {
   readonly reasons = computed(() => withWidth(this.data()?.reasons ?? []));
   readonly banks = computed(() => withWidth(this.data()?.banks ?? []));
   readonly stores = computed(() => this.data()?.by_store ?? []);
-  readonly cashiers = computed(() => (this.data()?.cashiers ?? []).slice(0, TOP_CASHIERS));
+  readonly allCashiers = signal(false);
+  readonly cashiers = computed(() => {
+    const all = this.data()?.cashiers ?? [];
+    return this.allCashiers() ? all : all.slice(0, TOP_CASHIERS);
+  });
+  readonly hiddenCashiers = computed(() => (this.data()?.cashiers.length ?? 0) - this.cashiers().length);
+  /** Un comprobante con dos motivos sale en los dos: las filas suman más que el total. */
+  readonly reasonsOverlap = computed(() => {
+    const panel = this.data();
+    return !!panel && panel.reasons.reduce((sum, row) => sum + row.count, 0) > panel.blocked.count;
+  });
   readonly hours = computed(() => {
     const hours = this.data()?.hours ?? [];
     const max = Math.max(1, ...hours.map((hour) => hour.count));
@@ -125,6 +135,7 @@ export class PaymentsProtectedPageComponent implements OnInit {
   readonly count = countLabel;
   readonly money = (value: number): string => this.currency.format(value);
   readonly when = (iso: string): string => whenLabel(iso, this.timezone());
+  readonly alsoLabel = (item: InsightItem): string => (item.also ?? []).map((reason) => REASON_LABELS[reason]).join(' · ');
   readonly pill = (item: InsightItem) => reasonPill(item, this.money);
 
   ngOnInit(): void {

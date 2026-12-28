@@ -14,6 +14,8 @@ interface RawAttempt {
   notice_amount: unknown;
   payment_ref: string | null;
   conflicting_payment_ref: string | null;
+  check_id: number | null;
+  receipt_sha256: string | null;
   user_id: number | null;
   cash_session_id: number | null;
   occurred_at: Date | string;
@@ -53,6 +55,7 @@ export class BlockedAttemptsReader {
     const rows = await this.db.$queryRaw<RawAttempt[]>(Prisma.sql`
       SELECT a.id, a.reason::text AS reason, a.channel::text AS channel, a.amount, a.notice_amount,
              a.payment_ref::text AS payment_ref, a.conflicting_payment_ref::text AS conflicting_payment_ref,
+             a.check_id, a.receipt_sha256::text AS receipt_sha256,
              a.user_id, a.cash_session_id, a.occurred_at
         FROM payment_blocked_attempts a
        WHERE a.store_id = ${storeId}
@@ -70,6 +73,8 @@ export class BlockedAttemptsReader {
       notice_amount: row.notice_amount == null ? null : Number(row.notice_amount),
       payment_ref: row.payment_ref ?? null,
       conflicting_payment_ref: row.conflicting_payment_ref ?? null,
+      check_id: row.check_id ?? null,
+      receipt_sha256: row.receipt_sha256 ?? null,
       user_id: row.user_id ?? null,
       cash_session_id: row.cash_session_id ?? null,
       occurred_at: row.occurred_at instanceof Date ? row.occurred_at : new Date(row.occurred_at),

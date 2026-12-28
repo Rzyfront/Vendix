@@ -2,7 +2,10 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { readSessionTransfers } from '../../cash-registers/sessions/session-transfers.util';
+import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { PaymentCenterQueryService } from '../services/payment-center-query.service';
+import { PaymentMatchingService } from '../services/payment-matching.service';
+import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { BlockedAttemptsReader } from './blocked-attempts.reader';
 import { PaymentInsightsScopeService } from './payment-insights-scope.service';
 import { PaymentInsightsService } from './payment-insights.service';
@@ -23,6 +26,23 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
     new BlockedAttemptsReader(prisma),
   );
   const list = new PaymentCenterQueryService(prisma, {} as never, {} as never, {} as never);
+  const audit = { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) };
+  /** El confirmador real: el cierre se prueba con lo que de verdad deja al validar. */
+  const orderFlow = new OrderFlowService(
+    prisma,
+    { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any,
+    { getSettings: async () => ({}) } as any,
+    { assertSessionForSales: async () => undefined } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    audit as any,
+  );
+  Object.assign(orderFlow, { resolveTableSessions: () => undefined });
+  const actions = new PaymentValidationActionsService(
+    prisma, orderFlow, {} as any, new PaymentMatchingService(prisma), audit as any,
+  );
   let organizationId: number;
   let ownerId: number;
   let managerId: number;
@@ -30,6 +50,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
   let centro: number;
   let norte: number;
   let sessionId: number;
+  let counterSessionId: number;
   let createdTable = false;
   let sequence = 0;
   const methods = new Map<number, number>();
@@ -41,20 +62,21 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
       fn,
     );
 
-  /** Una venta por transferencia; con `bank`, validada con el aviso de ese banco. */
+  /** Una venta por transferencia; con `bank`, validada desde Pagos y con el aviso de ese banco. */
   async function transfer(store: number, amount: number, bank: string | null, options: { session?: number } = {}) {
     sequence += 1;
     const tag = `PP-${run}-${sequence}`;
     const receipt = new Date(Date.now() - 60_000);
     const order = await db.orders.create({
       data: {
-        store_id: store, order_number: tag, state: bank ? 'processing' : 'pending_payment', channel: 'pos',
-        subtotal_amount: amount, grand_total: amount, remaining_balance: bank ? 0 : amount,
+        store_id: store, order_number: tag, state: 'pending_payment', channel: 'pos',
+        subtotal_amount: amount, grand_total: amount, remaining_balance: amount,
         created_by_user_id: cashierId, origin_cash_session_id: options.session ?? null,
+        order_items: { create: [{ product_name: 'Camisa', quantity: 1, unit_price: amount, total_price: amount }] },
         payments: {
           create: [{
-            amount, state: bank ? 'succeeded' : 'pending', store_payment_method_id: methods.get(store)!,
-            receipt_uploaded_at: receipt, paid_at: bank ? new Date() : null,
+            amount, state: 'pending', store_payment_method_id: methods.get(store)!,
+            receipt_uploaded_at: receipt,
           }],
         },
       },
@@ -70,32 +92,48 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
             ses_message_id: `${tag}-${way}`, content_hash: `${tag}-${way}`, received_at: new Date(),
           },
         })));
-      await db.payment_validation_records.create({
-        data: {
-          store_id: store, source_type: 'order_payment', source_id: payment.id, status: 'validated',
-          validation_source: 'manual', notice_id: notices[0].id, validated_at: new Date(receipt.getTime() + 6_000),
-        },
+      await as(ownerId, store, () => actions.validate(`order_payment:${payment.id}`));
+      const { count } = await db.payment_validation_records.updateMany({
+        where: { store_id: store, source_type: 'order_payment', source_id: payment.id, status: 'validated' },
+        data: { notice_id: notices[0].id, validated_at: new Date(receipt.getTime() + 6_000) },
       });
-      if (options.session) {
-        await db.cash_register_movements.create({
-          data: {
-            session_id: options.session, store_id: store, user_id: cashierId, type: 'sale', amount,
-            payment_method: 'bank_transfer', order_id: order.id, payment_id: payment.id,
-          },
-        });
-      }
+      expect(count).toBe(1);
     }
     return `order_payment:${payment.id}`;
   }
 
-  async function attempt(store: number, amount: number, reason: string, extra: { ref?: string; used?: string; status?: string } = {}) {
+  /** Venta de mostrador por transferencia: nace cobrada, con su movimiento y sin validación. */
+  async function counterSale(amount: number) {
+    sequence += 1;
+    const order = await db.orders.create({
+      data: {
+        store_id: centro, order_number: `PP-${run}-${sequence}`, state: 'finished', channel: 'pos',
+        subtotal_amount: amount, grand_total: amount, total_paid: amount, remaining_balance: 0,
+        created_by_user_id: cashierId, origin_cash_session_id: counterSessionId,
+        payments: { create: [{ amount, state: 'succeeded', store_payment_method_id: methods.get(centro)!, paid_at: new Date() }] },
+      },
+      include: { payments: true },
+    });
+    return movement(counterSessionId, amount, order.id, order.payments[0].id);
+  }
+
+  const movement = (session: number, amount: number, order_id: number, payment_id: number) =>
+    db.cash_register_movements.create({
+      data: {
+        session_id: session, store_id: centro, user_id: cashierId, type: 'sale', amount,
+        payment_method: 'bank_transfer', order_id, payment_id,
+      },
+    });
+
+  async function attempt(store: number, amount: number, reason: string, extra: { ref?: string; used?: string; status?: string; check?: number; sha?: string } = {}) {
     sequence += 1;
     const text = (value: string | undefined) => (value ? `'${value}'` : 'NULL');
     await db.$executeRawUnsafe(`
       INSERT INTO payment_blocked_attempts
-        (store_id, reason, status, channel, amount, payment_ref, conflicting_payment_ref, user_id, cash_session_id, occurred_at, dedup_key)
+        (store_id, reason, status, channel, amount, payment_ref, conflicting_payment_ref, check_id, receipt_sha256,
+         user_id, cash_session_id, occurred_at, dedup_key)
       VALUES (${store}, '${reason}', '${extra.status ?? 'open'}', 'screen', ${amount}, ${text(extra.ref)}, ${text(extra.used)},
-        ${cashierId}, ${store === centro ? sessionId : 'NULL'}, now(), 'pp-${run}-${sequence}')`);
+        ${extra.check ?? 'NULL'}, ${text(extra.sha)}, ${cashierId}, ${store === centro ? sessionId : 'NULL'}, now(), 'pp-${run}-${sequence}')`);
   }
 
   beforeAll(async () => {
@@ -152,6 +190,13 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
       })
     ).id;
 
+    const counter = await db.cash_registers.create({ data: { store_id: centro, name: 'Caja 3', code: `C3-${run}` } });
+    counterSessionId = (
+      await db.cash_register_sessions.create({
+        data: { store_id: centro, cash_register_id: counter.id, opened_by: cashierId, opening_amount: 0, status: 'open' },
+      })
+    ).id;
+
     refs.first = await transfer(centro, 100_000, 'nequi', { session: sessionId });
     refs.second = await transfer(centro, 50_000, 'bancolombia', { session: sessionId });
     refs.waiting = await transfer(centro, 30_000, null, { session: sessionId });
@@ -180,6 +225,23 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
       confirmed: { count: 2, total: 150_000 },
       missing: { count: 1, total: 30_000 },
     });
+  });
+
+  it('una venta de mostrador por transferencia no sale como faltante', async () => {
+    await counterSale(80_000);
+    const counter = { id: counterSessionId, store_id: centro };
+    expect(await readSessionTransfers(prisma, counter)).toBeNull();
+
+    // Un pago validado que sí tiene movimiento cuenta una vez, en el turno de su movimiento.
+    const id = Number(refs.second.split(':')[1]);
+    const { order_id } = await db.payments.findUniqueOrThrow({ where: { id } });
+    const moved = await movement(counterSessionId, 50_000, order_id!, id);
+    expect(await readSessionTransfers(prisma, counter)).toEqual({
+      confirmed: { count: 1, total: 50_000 },
+      missing: { count: 0, total: 0 },
+    });
+    expect((await readSessionTransfers(prisma, { id: sessionId, store_id: centro }))?.confirmed).toEqual({ count: 1, total: 100_000 });
+    await db.cash_register_movements.delete({ where: { id: moved.id } });
   });
 
   it('el dueño suma sus sedes; el gerente de una no ve la otra', async () => {
@@ -241,6 +303,27 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
     ]);
     const other = await as(ownerId, centro, () => service.items({ kind: 'blocked', store_ids: [norte] }));
     expect(other.data as BlockedItem[]).toEqual([expect.objectContaining({ sale: null, can_open: false })]);
+  });
+
+  it('un comprobante con dos motivos cuenta una vez en los totales y en la lista', async () => {
+    const before = await as(ownerId, centro, () => service.overview({ store_ids: [centro] }));
+    await attempt(centro, 40_000, 'edit_signals', { check: 91, sha: 'f'.repeat(64) });
+    await attempt(centro, 40_000, 'no_bank_notice', { check: 91, sha: 'f'.repeat(64) });
+
+    const panel = await as(ownerId, centro, () => service.overview({ store_ids: [centro] }));
+    expect(panel.blocked).toEqual({ amount: before.blocked.amount + 40_000, count: before.blocked.count + 1 });
+    expect(panel.reasons.map((row) => row.count)).toEqual([1, 1, 0, 1]);
+    const list = await as(ownerId, centro, () => service.items({ kind: 'blocked', store_ids: [centro] }));
+    expect([list.total, list.amount]).toEqual([panel.blocked.count, panel.blocked.amount]);
+    expect(list.data[0]).toMatchObject({ reason: 'no_bank_notice', also: ['edit_signals'] });
+  });
+
+  it('lo confirmado dice cuántos pagos tuvieron devolución', async () => {
+    const id = Number(refs.second.split(':')[1]);
+    await db.payments.update({ where: { id }, data: { state: 'refunded' } });
+    const panel = await as(ownerId, centro, () => service.overview({ store_ids: [centro] }));
+    expect(panel.confirmed).toMatchObject({ amount: 150_000, count: 2, refunded_count: 1 });
+    await db.payments.update({ where: { id }, data: { state: 'succeeded' } });
   });
 
   it('el archivo trae los mismos pagos', async () => {

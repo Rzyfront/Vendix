@@ -19,10 +19,14 @@ const REASONS: Record<BlockedReason, string> = {
   edit_signals: 'la imagen tiene señales de edición',
 };
 
+/** Una venta de mostrador por transferencia nace cobrada, sin pasar por Pagos. */
+const CONFIRMED_ONLY =
+  'Estas cifras solo cuentan las transferencias confirmadas con el banco o a mano en Pagos. No incluyen las cobradas en caja sin confirmar: dilo siempre al responder cuánto entró, sobre todo si da cero.';
+
 const describe = (item: BlockedItem, tz: string) => ({
   cuando: `${localDateString(new Date(item.at), tz)} ${localTimeString(new Date(item.at), tz).slice(0, 5)}`,
   valor: item.amount,
-  motivo: REASONS[item.reason],
+  motivo: [item.reason, ...item.also].map((reason) => REASONS[reason]).join('; '),
   venta: item.sale?.label ?? null,
   ya_usado_en: item.used_in?.label ?? null,
   valor_segun_banco: item.notice_amount,
@@ -41,7 +45,7 @@ export function createPaymentInsightsTools(deps: {
       domain: 'payments',
       readOnly: true,
       description:
-        'Cuenta las transferencias confirmadas y los pagos frenados de un periodo. Úsala para «¿cuánto entró hoy por Nequi?» o «¿qué pagos se frenaron esta semana?». No la uses para un pago puntual (get_payment_status) ni para las ventas totales (get_sales_report). No tiene requisitos. Devuelve total y cantidad confirmada, por banco, frenados con su motivo y por revisar. Di «frenado», nunca «fraude».',
+        'Cuenta las transferencias confirmadas y los pagos frenados de un periodo. Úsala para «¿cuánto entró hoy por Nequi?» o «¿qué pagos se frenaron esta semana?». No la uses para un pago puntual (get_payment_status) ni para las ventas totales (get_sales_report). No tiene requisitos. Solo cuenta lo confirmado con el banco o a mano, no lo cobrado en caja sin confirmar. Devuelve total y cantidad confirmada, por banco, frenados con su motivo y por revisar. Di «frenado», nunca «fraude».',
       parameters: {
         type: 'object',
         properties: {
@@ -79,7 +83,12 @@ export function createPaymentInsightsTools(deps: {
             sedes: summary.stores
               .filter((store) => summary.selected_store_ids.includes(store.id))
               .map((store) => store.name),
-            confirmado: { valor: summary.confirmed.amount, pagos: summary.confirmed.count },
+            confirmado: {
+              valor: summary.confirmed.amount,
+              pagos: summary.confirmed.count,
+              pagos_con_devolucion: summary.confirmed.refunded_count,
+            },
+            alcance: CONFIRMED_ONLY,
             ...(bankKey
               ? { banco_pedido: { banco: bank?.name ?? bankText, valor: bank?.amount ?? 0, pagos: bank?.count ?? 0 } }
               : {}),
@@ -87,6 +96,7 @@ export function createPaymentInsightsTools(deps: {
             frenado: {
               valor: summary.blocked.amount,
               intentos: summary.blocked.count,
+              nota: 'Un mismo pago puede tener más de un motivo: los motivos no se suman.',
               por_motivo: summary.reasons
                 .filter((row) => row.count)
                 .map((row) => ({ motivo: REASONS[row.reason], valor: row.amount, intentos: row.count })),

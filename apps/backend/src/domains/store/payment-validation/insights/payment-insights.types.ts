@@ -33,15 +33,19 @@ export interface InsightsOverview {
   stores: InsightStore[];
   selected_store_ids: number[];
   confirmed: AmountCount & {
+    /** Pagos confirmados que después tuvieron devolución, total o parcial. */
+    refunded_count: number;
     /** `null` = el periodo anterior no tuvo pagos confirmados. */
     growth_pct: number | null;
     compared_to: ComparedTo;
   };
+  /** Comprobantes frenados: cada uno cuenta una vez aunque tenga varios motivos. */
   blocked: AmountCount;
   /** Desde que se subió el comprobante; `null` = ninguno tenía comprobante. */
   confirm_time: { average_seconds: number | null; count: number };
   /** Lo que hoy espera revisión: igual que «Por validar», sin importar el periodo. */
   pending: AmountCount & { oldest_at: string | null };
+  /** Por motivo: un mismo comprobante puede tener más de uno, así que pueden sumar más que `blocked`. */
   reasons: Array<AmountCount & { reason: BlockedReason }>;
   banks: Array<AmountCount & { key: string; name: string }>;
   by_store: Array<{ store_id: number; name: string; confirmed: AmountCount; blocked: AmountCount }>;
@@ -82,6 +86,8 @@ export interface PaymentItem extends ItemBase {
 export interface BlockedItem extends ItemBase {
   kind: 'blocked';
   reason: BlockedReason;
+  /** Otros motivos por los que se frenó el mismo comprobante. */
+  also: BlockedReason[];
   /** Valor que dice el banco, si el intento traía otro. */
   notice_amount: number | null;
   register: string | null;
@@ -104,6 +110,8 @@ export interface BlockedAttemptRow {
   notice_amount: number | null;
   payment_ref: string | null;
   conflicting_payment_ref: string | null;
+  check_id: number | null;
+  receipt_sha256: string | null;
   user_id: number | null;
   cash_session_id: number | null;
   occurred_at: Date;

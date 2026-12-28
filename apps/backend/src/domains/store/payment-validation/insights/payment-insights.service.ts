@@ -10,6 +10,7 @@ import { CASH_INCOME_PAYMENT_STATES, computeGrowth, round2 } from '../../analyti
 import { PaymentCenterQueryService } from '../services/payment-center-query.service';
 import { VALIDATABLE_SOURCES } from '../payment-validation.types';
 import { BlockedAttemptsReader } from './blocked-attempts.reader';
+import { BlockedReceipt, groupReceipts } from './blocked-receipts.util';
 import { InsightsRange, resolveInsightsRange } from './insights-range.util';
 import { PaymentInsightsItemsDto, PaymentInsightsQueryDto } from './payment-insights-query.dto';
 import { PaymentInsightsScopeService } from './payment-insights-scope.service';
@@ -53,6 +54,7 @@ interface FactRow {
   amount: unknown;
   confirm_seconds: unknown;
   confirm_count: number | bigint;
+  refunded_count: number | bigint;
   oldest_at: Date | null;
 }
 
@@ -149,6 +151,7 @@ export class PaymentInsightsService {
     const byStore: InsightsOverview['by_store'] = [];
     let seconds = 0;
     let timed = 0;
+    let refunded = 0;
     const cashier = (id: number) => upsert(cashiers, id, () => ({ confirmed: zero(), blocked: zero() }));
 
     for (const { store, tz, facts, blocked: attempts } of data) {
@@ -170,12 +173,14 @@ export class PaymentInsightsService {
           add(cashier(Number(fact.cashier_id)).confirmed, amount, count);
           seconds += Number(fact.confirm_seconds ?? 0);
           timed += Number(fact.confirm_count);
+          refunded += Number(fact.refunded_count);
         }
       }
-      for (const attempt of attempts) {
+      for (const attempt of attempts) add(reasons.get(attempt.reason)!, attempt.amount);
+      // El resto cuenta comprobantes: uno con dos motivos es una sola plata.
+      for (const attempt of groupReceipts(attempts)) {
         add(blocked, attempt.amount);
         add(row.blocked, attempt.amount);
-        add(reasons.get(attempt.reason)!, attempt.amount);
         add(cashier(attempt.user_id ?? NO_CASHIER).blocked, attempt.amount);
         add(upsert(hours, localCivil(attempt.occurred_at, tz).hour, zero), attempt.amount);
       }
@@ -184,13 +189,14 @@ export class PaymentInsightsService {
 
     const names = await this.userNames([...cashiers.keys()]);
     const growth = computeGrowth(confirmed.amount, previous.amount);
-    const recent = this.newestAttempts(data).slice(0, RECENT_BLOCKED);
+    const recent = this.newestReceipts(data.map((store) => groupReceipts(store.blocked))).slice(0, RECENT_BLOCKED);
     return {
       timezone: data[0]?.tz ?? DEFAULT_STORE_TIMEZONE,
       stores,
       selected_store_ids: selected.map((store) => store.id),
       confirmed: {
         ...confirmed,
+        refunded_count: refunded,
         growth_pct: growth === null ? null : round2(growth),
         compared_to: data[0]?.range.compared_to ?? 'previous_period',
       },
@@ -235,7 +241,7 @@ export class PaymentInsightsService {
     };
     return Prisma.sql`${PaymentCenterQueryService.unionSql(storeId)},
       f AS (
-        SELECT u.source_type, u.source_id, u.order_id, u.origin_number, u.customer_name, u.amount,
+        SELECT u.source_type, u.source_id, u.order_id, u.origin_number, u.customer_name, u.amount, u.state,
                u.effective_at, u.registered_at, u.receipt_uploaded_at, u.validated_at, u.bank_account_id,
                CASE
                  WHEN u.validation_state = 'pending' THEN 'pending'
@@ -268,6 +274,7 @@ export class PaymentInsightsService {
              SUM(EXTRACT(EPOCH FROM g.validated_at - g.receipt_uploaded_at))
                FILTER (WHERE g.validated_at >= g.receipt_uploaded_at) AS confirm_seconds,
              COUNT(*) FILTER (WHERE g.validated_at >= g.receipt_uploaded_at) AS confirm_count,
+             COUNT(*) FILTER (WHERE g.state IN ('refunded', 'partially_refunded')) AS refunded_count,
              MIN(g.registered_at) AS oldest_at
         FROM g
        GROUP BY g.kind, g.bank, g.cashier_id`);
@@ -288,9 +295,9 @@ export class PaymentInsightsService {
     return { ...result, page, limit };
   }
 
-  private newestAttempts(data: Array<{ blocked: BlockedAttemptRow[] }>): BlockedAttemptRow[] {
-    return data
-      .flatMap((store) => store.blocked)
+  private newestReceipts(stores: BlockedReceipt[][]): BlockedReceipt[] {
+    return stores
+      .flat()
       .sort((a, b) => b.occurred_at.getTime() - a.occurred_at.getTime() || b.id - a.id);
   }
 
@@ -305,16 +312,18 @@ export class PaymentInsightsService {
       const tz = await this.timezone(store.id);
       const range = resolveInsightsRange(query, tz);
       const rows = await this.attempts.list(store.id, range.start, range.end);
-      return {
-        blocked: rows.filter(
-          (row) =>
-            (query.reason === undefined || row.reason === query.reason) &&
-            (query.cashier_id === undefined || (row.user_id ?? NO_CASHIER) === query.cashier_id) &&
-            (query.hour === undefined || localCivil(row.occurred_at, tz).hour === query.hour),
-        ),
-      };
+      // Un motivo abre todos sus intentos; lo demás, cada comprobante una vez, como en los totales.
+      const receipts: BlockedReceipt[] =
+        query.reason === undefined
+          ? groupReceipts(rows)
+          : rows.filter((row) => row.reason === query.reason).map((row) => ({ ...row, also: [] }));
+      return receipts.filter(
+        (row) =>
+          (query.cashier_id === undefined || (row.user_id ?? NO_CASHIER) === query.cashier_id) &&
+          (query.hour === undefined || localCivil(row.occurred_at, tz).hour === query.hour),
+      );
     });
-    const rows = this.newestAttempts(data);
+    const rows = this.newestReceipts(data);
     return {
       data: await this.describeAttempts(rows.slice(offset, offset + limit), stores, current),
       total: rows.length,
@@ -420,7 +429,7 @@ export class PaymentInsightsService {
 
   /** Agrega sede, caja, persona y las dos ventas de cada intento. */
   private async describeAttempts(
-    rows: BlockedAttemptRow[],
+    rows: BlockedReceipt[],
     stores: InsightStore[],
     current: number,
   ): Promise<BlockedItem[]> {
@@ -437,7 +446,8 @@ export class PaymentInsightsService {
           })
         : [],
     ]);
-    const registers = new Map(sessions.map((session) => [`${session.store_id}:${session.id}`, session.register?.name]));
+    const registers = new Map<string, string | null>();
+    for (const session of sessions) registers.set(`${session.store_id}:${session.id}`, session.register?.name ?? null);
     return rows.map((row) => {
       const sale = row.payment_ref ? sales.get(`${row.store_id}:${row.payment_ref}`) : undefined;
       const usedIn = row.conflicting_payment_ref
@@ -453,6 +463,7 @@ export class PaymentInsightsService {
         cashier: names.get(row.user_id ?? NO_CASHIER) ?? null,
         can_open: row.store_id === current,
         reason: row.reason,
+        also: row.also,
         notice_amount: row.notice_amount,
         register: registers.get(`${row.store_id}:${row.cash_session_id}`) ?? null,
         online: sale?.online ?? false,
@@ -615,7 +626,7 @@ export class PaymentInsightsService {
           rows: blocked.data.map((item) => ({
             ...shared(item),
             register: item.register ?? '',
-            reason: REASON_LABELS[item.reason],
+            reason: [item.reason, ...item.also].map((reason) => REASON_LABELS[reason]).join(' · '),
             used_in: item.used_in?.label ?? '',
             notice: item.notice_amount,
           })),

@@ -52,6 +52,11 @@
           <span class="mt-1 block text-sm opacity-90">
             {{ count(panel.confirmed.count, 'pago', 'pagos') }}@if (growth()) { · {{ growth() }}}
           </span>
+          @if (panel.confirmed.refunded_count) {
+            <span class="mt-1 block text-sm opacity-90" data-testid="confirmed-refunded">
+              Incluye {{ count(panel.confirmed.refunded_count, 'pago con devolución', 'pagos con devolución') }}
+            </span>
+          }
         </button>
         <button
           type="button"
@@ -86,6 +91,9 @@
         <div class="flex min-w-0 flex-col gap-6 rounded-2xl bg-surface p-4 shadow-sm md:p-5">
           <section>
             <h2 class="mb-2 text-lg font-bold text-text-primary">Por qué se frenó</h2>
+            @if (reasonsOverlap()) {
+              <p class="mb-1 text-xs text-text-secondary" data-testid="reasons-overlap">Un pago puede tener más de un motivo.</p>
+            }
             @for (row of reasons(); track row.reason) {
               <button
                 type="button"
@@ -171,6 +179,14 @@
                     >{{ count(row.blocked.count, 'frenado', 'frenados') }}</button>
                   </span>
                 </div>
+              }
+              @if (hiddenCashiers() > 0) {
+                <button
+                  type="button"
+                  class="min-h-10 text-sm font-semibold text-primary"
+                  data-testid="all-cashiers"
+                  (click)="allCashiers.set(true)"
+                >Ver todos ({{ panel.cashiers.length }})</button>
               }
             </section>
           }
@@ -260,6 +276,9 @@
         </div>
         @if (item.kind === 'blocked') {
           <span class="mt-2 inline-block rounded-full px-3 py-1 text-xs font-bold" [class]="pill(item).classes">{{ pill(item).text }}</span>
+          @if (alsoLabel(item); as also) {
+            <p class="mt-1 text-xs text-text-secondary" data-testid="also-reasons">También: {{ also }}</p>
+          }
           <div class="mt-2 grid gap-2 sm:grid-cols-2">
             @if (item.sale; as sale) {
               <div class="rounded-xl bg-background p-3" data-testid="sale-tried">
