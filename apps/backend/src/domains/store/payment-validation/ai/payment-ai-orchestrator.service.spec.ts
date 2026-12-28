@@ -25,6 +25,7 @@ jest.mock('./payment-receipt-reuse.service', () => ({ PaymentReceiptReuseService
 jest.mock('./payment-receipt-source.service', () => ({ PaymentReceiptSourceService: class {} }));
 
 import { PaymentAiOrchestratorService } from './payment-ai-orchestrator.service';
+import { ReceiptReadService } from './receipt-read.service';
 
 const STORE = 100;
 const SHA = 'c'.repeat(64);
@@ -173,7 +174,8 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const classifier: any = { classify: jest.fn().mockResolvedValue(clsOk()) };
   const extractor: any = { extract: jest.fn() };
   const service = new PaymentAiOrchestratorService(
-    prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor,
+    prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices,
+    new ReceiptReadService(prisma, matching, pool, vision), classifier, extractor,
   );
   return { service, prisma, analyses, ledgerRows, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor };
 }
@@ -228,7 +230,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     });
     expect(read.result).toMatchObject({ amount: 100000, reference: SECRET_REFERENCE, reuse: { reused: false } });
     expect(t.vision.read).toHaveBeenCalledWith(
-      expect.objectContaining({ store_id: STORE, dedup_id: `payval:${STORE}:read:order_payment:10:${SHA}`, file: expect.objectContaining({ mimetype: 'image/jpeg' }) }),
+      expect.objectContaining({ store_id: STORE, dedup_id: `payval:${STORE}:file:${SHA}`, file: expect.objectContaining({ mimetype: 'image/jpeg' }) }),
     );
     expect(t.reuse.record).toHaveBeenCalledWith({ type: 'order_payment', id: 10 }, SHA, expect.objectContaining({ amount: 100000 }));
 
@@ -248,7 +250,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(JSON.stringify(t.classifier.classify.mock.calls[0][0])).not.toContain('bytes-del-comprobante');
 
     expect(t.ledgerRows).toEqual([
-      expect.objectContaining({ store_id: STORE, kind: 'receipt_read', tokens: 1200, dedup_id: `read:order_payment:10:${SHA}` }),
+      expect.objectContaining({ store_id: STORE, kind: 'receipt_read', tokens: 1200, dedup_id: `file:${SHA}` }),
       expect.objectContaining({ store_id: STORE, kind: 'analysis', tokens: 300, dedup_id: `cls:order_payment:10:${SHA}:none` }),
     ]);
   });
@@ -562,7 +564,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       t.analyses.rows[0].updated_at = new Date(Date.now() - 11 * 60_000);
       await t.service.analyzePayment('order_payment:10');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
-      expect(t.vision.read.mock.calls[0][0].dedup_id).toBe(`payval:${STORE}:read:order_payment:10:${SHA}`);
+      expect(t.vision.read.mock.calls[0][0].dedup_id).toBe(`payval:${STORE}:file:${SHA}`);
     });
 
     it('un reclamo reciente de otro trabajador no se pisa: no llama a la IA', async () => {

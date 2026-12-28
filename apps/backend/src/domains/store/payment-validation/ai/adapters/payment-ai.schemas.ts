@@ -7,8 +7,8 @@ import {
   AiVerdict,
   ClassificationResult,
   NoticeExtraction,
-  ReceiptReading,
 } from '../../payment-validation.types';
+import { ReceiptHandoffReading } from '../../contracts/receipt-handoff.contract';
 
 /**
  * Esquemas de extracción y normalizadores puros de la IA de pagos (QUI-1197
@@ -47,6 +47,7 @@ export const PAYMENT_RECEIPT_VISION_SCHEMA: ExtractionSchema = {
       reference: STR,
       destination_account_last4: STR,
       scheduled: { type: 'boolean' },
+      rejected: { type: 'boolean' },
       edit_signals: { type: 'array', items: STR },
       confidence: NUM,
     },
@@ -147,7 +148,7 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export function normalizeReceiptReading(raw: unknown): ReceiptReading {
+export function normalizeReceiptReading(raw: unknown): ReceiptHandoffReading {
   const r = asRecord(raw);
   return {
     amount: cleanAmount(r.amount),
@@ -158,6 +159,8 @@ export function normalizeReceiptReading(raw: unknown): ReceiptReading {
     reference: cleanText(r.reference),
     destination_account_last4: cleanLast4(r.destination_account_last4),
     scheduled: r.scheduled === true,
+    // Solo cuando lo dice: las lecturas de siempre no cambian de forma.
+    ...(r.rejected === true ? { rejected: true } : {}),
     edit_signals: cleanEditSignals(r.edit_signals),
     confidence: cleanConfidence100(r.confidence),
   };
