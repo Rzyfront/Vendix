@@ -1552,7 +1552,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
 
   it.each(['Descuento global', 'Descuento general', 'Descuento comercial'])('«%s» es un descuento: dice cuánto es y no frena', async (label) => {
     const w = await invoice((tax) => [{ header: { NIT: tax, Factura: 'T-9', Fecha: '2026-12-01', [label]: '10.000', Total: '90.000' }, lines: [CAM('100.000')] }]);
-    expect(await w.cards()).toEqual([]);
+    expect((await w.cards()).map((c) => c.kind)).toEqual([]);
     expect((await w.codes())[0]).toEqual(['warning', 'create', 'document_discount']);
     expect(await said(w)).toContain('descuento general de 10.000');
   });
@@ -1574,7 +1574,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
   ])('un descuento de «50» en 10 × 1.000, %s: carga 5.000', async (_label, title, total, codes) => {
     const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['discount_percentage', title], ['tax_rate', 'IVA']] as const;
     const w = await invoice((tax) => [{ columns, header: { NIT: tax, Factura: 'T-11', Fecha: '2026-12-01', ...(total ? { Total: total } : {}) }, lines: [['CAM-1', 10, '1.000', 50, 0]] }]);
-    expect(await w.cards()).toEqual([]);
+    expect((await w.cards()).map((c) => c.kind)).toEqual([]);
     expect((await w.codes())[0].slice(2)).toEqual(codes);
     if (codes.length > 0) expect(await said(w)).toContain('Revisa que no sean 50 pesos');
     await w.load();
@@ -1587,7 +1587,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
       { key: 'ai-p1-t2', columns: [[tax_field, 'Impuesto'], [rate_field, '%'], ['amount', 'Valor']], lines: [['IVA', 19, '19.000'], ['Excluido', 0, 0]] },
     ]);
     expect(await w.codes()).toEqual([['valid', 'create'], ...Array(2).fill(['warning', 'skip', 'tax_table_aside'])]);
-    expect(await w.cards()).toEqual([]);
+    expect((await w.cards()).map((c) => c.kind)).toEqual([]);
   });
 
   it('una línea sin producto en una tabla de mercancía sigue frenando, aunque nombre el impuesto', async () => {
