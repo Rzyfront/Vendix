@@ -1,0 +1,175 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '../../../../../common/errors';
+import { isRetryableFailure } from './campaign-retry';
+import { CRM_CAMPAIGN_RETRY_EVENT, CrmCampaignHistoryService } from './crm-campaign-history.service';
+
+const STORE = 1;
+const failure = (id: number, overrides: Record<string, unknown> = {}) => ({
+  id,
+  status: 'failed',
+  error_code: 'RATE_LIMITED',
+  error_message: null,
+  status_reason_code: null,
+  conversation: { customer_id: id, contact_address: `+5730012345${String(id).padStart(2, '0')}` },
+  ...overrides,
+});
+const send = (overrides: Record<string, unknown> = {}) => ({
+  id: 30,
+  name: 'Octubre',
+  channel: 'sms',
+  status: 'sent',
+  is_prepared: false,
+  body: 'Hola',
+  segment_id: 4,
+  segment_ids: [4],
+  created_by_user_id: 9,
+  started_at: new Date('2026-12-01T10:00:00Z'),
+  scheduled_at: null,
+  created_at: new Date('2026-12-01T09:00:00Z'),
+  recipients_total: 3,
+  estimated_cost: 0.02,
+  charged_cost: null,
+  ...overrides,
+});
+
+function setup(failed = [failure(1), failure(2, { error_code: 'TIMEOUT' }), failure(3)], campaign = send()) {
+  const prisma = {
+    crm_campaigns: {
+      findMany: jest.fn().mockResolvedValue([]),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    crm_messages: {
+      findMany: jest.fn().mockResolvedValue(failed),
+      count: jest.fn().mockResolvedValue(3),
+      updateMany: jest.fn(async ({ where }: { where: { id: { in: number[] } } }) => ({ count: where.id.in.length })),
+    },
+    store_users: {
+      findMany: jest.fn(async ({ where }: { where: { user_id: { in: number[] } } }) =>
+        where.user_id.in.map((user_id) => ({
+          user_id,
+          whatsapp_consent: 'opted_in',
+          // Customer 3 unsubscribed after the first try.
+          sms_consent: user_id === 3 ? 'opted_out' : 'opted_in',
+          email_consent: 'opted_in',
+          user: { first_name: `C${user_id}`, last_name: 'L', email: null, phone: `30012345${String(user_id).padStart(2, '0')}` },
+        })),
+      ),
+    },
+    audit_logs: { findMany: jest.fn().mockResolvedValue([]) },
+    withoutScope: () => ({
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) },
+      users: { findMany: jest.fn().mockResolvedValue([{ id: 9, first_name: 'Laura', last_name: 'Mesa' }]) },
+    }),
+    $transaction: jest.fn((work: (tx: unknown) => Promise<unknown>): Promise<unknown> => work(prisma)),
+  };
+  const refuse = () => new VendixHttpException({ code: 'CRM_CAMPAIGN_003', httpStatus: 409, devMessage: 'x' });
+  const campaigns = {
+    findOrFail: jest.fn().mockResolvedValue(campaign),
+    get: jest.fn().mockResolvedValue({ ...campaign, segments: [], metrics: {} }),
+    assertTemplateSendable: jest.fn().mockResolvedValue(undefined),
+    assertChannelConnected: jest.fn().mockResolvedValue(undefined),
+    assertConfirmed: jest.fn((estimate: { estimated_cost: number }, cost: number) => {
+      if (estimate.estimated_cost !== cost) throw refuse();
+    }),
+    costOf: jest.fn(async (_s: number, _c: unknown, audience: { eligible: unknown[] }) => ({
+      estimated_cost: audience.eligible.length * 0.01,
+      currency: 'USD',
+      spend_remaining: null,
+      exceeds_spend_limit: false,
+    })),
+    maxRecipients: jest.fn().mockReturnValue(5000),
+    withSegments: jest.fn(async (rows: unknown[]) => rows),
+    withResults: jest.fn(async (rows: unknown[]) => rows),
+    emailTemplatesOf: jest.fn().mockResolvedValue(() => ({})),
+    failureReasons: jest.fn().mockResolvedValue(new Map()),
+  };
+  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const events = { emit: jest.fn() };
+  const service = new CrmCampaignHistoryService(
+    prisma as never, campaigns as never, { get: () => undefined } as never, audit as never, events as never,
+  );
+  return { service, prisma, campaigns, audit, events };
+}
+
+const inStore = <T>(work: () => Promise<T>, context: Record<string, unknown> = {}) =>
+  RequestContextService.runIsolated(
+    { store_id: STORE, user_id: 9, is_super_admin: false, is_owner: true, permissions: [], ...context } as never,
+    work,
+  );
+
+describe('CrmCampaignHistoryService (QUI-1482)', () => {
+  describe('reintentar fallidos', () => {
+    it('cuenta solo a quienes se les puede enviar otra vez y dice por qué los demás no', async () => {
+      const { service } = setup();
+      const estimate = await inStore(() => service.estimateRetry(30));
+      // 1 goes; 2 may have arrived (no answer from the provider); 3 unsubscribed since then.
+      expect(estimate).toMatchObject({
+        segment_total: 3, recipients: 1, excluded_not_retryable: 1, excluded_opted_out: 1, estimated_cost: 0.01,
+      });
+    });
+
+    it('vuelve a poner en cola solo esos mensajes, en el mismo envío, y deja constancia', async () => {
+      const { service, prisma, audit, events } = setup();
+      await inStore(() => service.retry(30, 0.01));
+      expect(prisma.crm_messages.updateMany.mock.calls[0][0]).toMatchObject({
+        where: { id: { in: [1] }, store_id: STORE, campaign_id: 30, status: 'failed' },
+        data: { status: 'queued', provider_message_id: null },
+      });
+      expect(events.emit).toHaveBeenCalledWith(
+        CRM_CAMPAIGN_RETRY_EVENT,
+        expect.objectContaining({ campaign_id: 30, message_ids: [1] }),
+      );
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_retry', recipients: 1 }) }),
+      );
+    });
+
+    it('con otro costo, o si alguien ya lo reintentó, no sale nada', async () => {
+      const first = setup();
+      await expect(inStore(() => first.service.retry(30, 0.5))).rejects.toBeInstanceOf(VendixHttpException);
+      expect(first.prisma.$transaction).not.toHaveBeenCalled();
+      const second = setup();
+      second.prisma.crm_campaigns.updateMany.mockResolvedValue({ count: 0 });
+      await expect(inStore(() => second.service.retry(30, 0.01))).rejects.toBeInstanceOf(VendixHttpException);
+      expect(second.events.emit).not.toHaveBeenCalled();
+    });
+
+    it('no repite lo que pudo haber llegado ni lo que Meta o el correo rechazan siempre', () => {
+      const row = { status: 'failed', error_code: 'PROVIDER_ERROR', error_message: null, status_reason_code: null };
+      expect(isRetryableFailure(row)).toBe(true);
+      expect(isRetryableFailure({ ...row, error_code: 'UNKNOWN' })).toBe(false);
+      expect(isRetryableFailure({ ...row, error_message: '[131026] x' })).toBe(false);
+      expect(isRetryableFailure({ ...row, status_reason_code: 'invalid_address' })).toBe(false);
+      expect(isRetryableFailure({ ...row, status: 'bounced' })).toBe(false);
+    });
+  });
+
+  it('el historial ordena por la fecha del envío y dice quién lo hizo y cuánto costó', async () => {
+    const { service, prisma } = setup();
+    const rows = [
+      send({ id: 1 }),
+      send({ id: 2, status: 'scheduled', started_at: null, scheduled_at: new Date('2026-12-30T10:00:00Z') }),
+      send({ id: 3, started_at: new Date('2026-12-05T10:00:00Z'), charged_cost: 0.03 }),
+    ];
+    prisma.crm_campaigns.findMany.mockResolvedValue(rows);
+    const { data, total } = await inStore(() => service.list({ limit: 2 }));
+    expect(total).toBe(3);
+    expect(data.map((row) => row.id)).toEqual([2, 3]);
+    expect(data[0]).toMatchObject({ cost: 0.02, cost_is_estimated: true, sent_by: { name: 'Laura Mesa', via: null } });
+    expect(data[1]).toMatchObject({ cost: 0.03, cost_is_estimated: false });
+  });
+
+  it('en la ficha del cliente, sin permiso de chats no va la conversación', async () => {
+    const { service, prisma } = setup();
+    prisma.crm_messages.findMany.mockResolvedValue([
+      { id: 1, status: 'read', channel: 'sms', error_code: null, error_message: null, status_reason_code: null,
+        conversation: { id: 7, assigned_user_id: 9 }, campaign: { id: 30, name: 'Octubre' } },
+    ] as never);
+    const owner = await inStore(() => service.forCustomer(4, {}));
+    expect(owner.data[0].conversation_id).toBe(7);
+    const other = await inStore(() => service.forCustomer(4, {}), {
+      is_owner: false, permissions: ['store:crm_campaigns:send'],
+    });
+    expect(other.data[0].conversation_id).toBeNull();
+  });
+});

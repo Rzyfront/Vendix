@@ -81,13 +81,13 @@ const LIVE_MS = 15_000;
           [value]="segmentId() ?? ''"
           (valueChange)="setSegment($event)"
         ></app-selector>
-        <app-date-range-filter
+        <vendix-date-range-filter
           [calendar]="true"
           [emptyWhenUnset]="true"
           presetRange="fullPeriod"
           [value]="range()"
           (valueChange)="setRange($event)"
-        ></app-date-range-filter>
+        ></vendix-date-range-filter>
       </div>
       @if (filtered()) {
         <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--color-text-secondary)]">

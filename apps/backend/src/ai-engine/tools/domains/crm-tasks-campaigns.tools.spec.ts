@@ -75,6 +75,9 @@ describe('crm-tasks-campaigns.tools', () => {
           .mockResolvedValue({ data: [DRAFT], total: 1, page: 1, limit: 25 }),
         get: jest.fn().mockResolvedValue(DRAFT),
         create: jest.fn().mockResolvedValue({ ...DRAFT, estimate: ESTIMATE }),
+        estimateLaunch: jest.fn(),
+        launch: jest.fn(),
+        createPrepared: jest.fn(),
         send: jest.fn().mockResolvedValue({
           ...DRAFT,
           status: 'sending',
