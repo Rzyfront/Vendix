@@ -29,6 +29,7 @@ src/ai-engine/tools/domains/invoicing.tools.spec.ts
 src/ai-engine/tools/domains/marketing.tools.spec.ts
 src/ai-engine/tools/domains/memberships.tools.spec.ts
 src/ai-engine/tools/domains/orders.tools.spec.ts
+src/ai-engine/tools/domains/payment-check.tools.spec.ts
 src/ai-engine/tools/domains/payments.tools.spec.ts
 src/ai-engine/tools/domains/payroll-vex.tools.spec.ts
 src/ai-engine/tools/domains/payroll.tools.spec.ts
@@ -393,13 +394,19 @@ src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/orders/utils/pos-order-number.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
+src/domains/store/payment-validation/ai/adapters/payment-ai.schemas.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
+src/domains/store/payment-validation/ai/adapters/receipt-vision.adapter.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-query.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
+src/domains/store/payment-validation/ai/payment-receipt-reuse.service.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
+src/domains/store/payment-validation/check/payment-check-follow-up.processor.spec.ts
+src/domains/store/payment-validation/check/payment-check.rules.spec.ts
+src/domains/store/payment-validation/check/payment-check.text.spec.ts
 src/domains/store/payment-validation/controllers/payment-notice-sources.controller.spec.ts
 src/domains/store/payment-validation/disclaimer/payment-disclaimer.service.spec.ts
 src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
@@ -534,6 +541,7 @@ src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
 src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
+src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts

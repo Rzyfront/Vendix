@@ -88,6 +88,7 @@ const DATA_SUBJECTS: Record<string, string> = {
   get_sales_report: 'el informe de ventas',
   get_top_products: 'tus productos más vendidos',
   get_cash_session_status: 'la caja',
+  check_payment: 'si el pago entró al banco',
   get_business_snapshot: 'el pulso del negocio',
   get_store_profile: 'la ficha de la tienda',
   get_operating_scope: 'la forma de operar del negocio',

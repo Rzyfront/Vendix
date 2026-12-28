@@ -1613,6 +1613,8 @@ model stores {
   payment_assistant_ai_usage             payment_assistant_ai_usage[]
   payment_ai_analyses                    payment_ai_analyses[]
   payment_receipt_fingerprints           payment_receipt_fingerprints[]
+  payment_checks                         payment_checks[]
+  payment_blocked_attempts               payment_blocked_attempts[]
   invoice_number_recycles invoice_number_recycles[]
   invoice_number_reservations invoice_number_reservations[]
 }
@@ -22272,6 +22274,75 @@ model payment_receipt_fingerprints {
   @@index([store_id, receipt_sha256])
   @@index([store_id, reference_norm, amount])
   @@map("payment_receipt_fingerprints")
+}
+
+/// QUI-1462 — «¿entró este pago?»: quién preguntó, por dónde y qué se le
+/// respondió. Nunca guarda la imagen ni otros movimientos del banco.
+model payment_checks {
+  id                  Int       @id @default(autoincrement())
+  store_id            Int
+  user_id             Int
+  /// `vex` | `whatsapp` | `screen`
+  channel             String    @db.VarChar(20)
+  attachment_id       String?   @db.VarChar(100)
+  receipt_sha256      String?   @db.VarChar(64)
+  /// Fila de `payment_ai_analyses` con lo leído de la foto.
+  analysis_id         Int?
+  /// Venta indicada al preguntar (`order_payment:<id>`).
+  payment_ref         String?   @db.VarChar(60)
+  /// NULL si no se supo el valor.
+  amount              Decimal?  @db.Decimal(14, 2)
+  /// Hora leída o preguntada.
+  asked_at            DateTime? @db.Timestamptz(6)
+  window_from         DateTime? @db.Timestamptz(6)
+  window_to           DateTime? @db.Timestamptz(6)
+  /// `confirmed` | `pending` | `already_used` | `mismatch`, o por qué no hubo respuesta.
+  status              String    @db.VarChar(20)
+  answer              Json
+  notice_id           Int?
+  follow_up_until     DateTime? @db.Timestamptz(6)
+  settled_at          DateTime? @db.Timestamptz(6)
+  applied_payment_ref String?   @db.VarChar(60)
+  applied_at          DateTime? @db.Timestamptz(6)
+  created_at          DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, created_at])
+  @@index([store_id, receipt_sha256])
+  @@map("payment_checks")
+}
+
+/// QUI-1462 — intento frenado: se quiso usar un pago que no correspondía.
+model payment_blocked_attempts {
+  id                      Int       @id @default(autoincrement())
+  store_id                Int
+  /// `already_used` | `no_bank_notice` | `amount_mismatch` | `edit_signals`
+  reason                  String    @db.VarChar(30)
+  /// `open` | `resolved` (el aviso llegó después)
+  status                  String    @default("open") @db.VarChar(20)
+  /// `vex` | `whatsapp` | `screen`
+  channel                 String    @db.VarChar(20)
+  amount                  Decimal?  @db.Decimal(14, 2)
+  notice_amount           Decimal?  @db.Decimal(14, 2)
+  payment_ref             String?   @db.VarChar(60)
+  conflicting_payment_ref String?   @db.VarChar(60)
+  notice_id               Int?
+  check_id                Int?
+  receipt_sha256          String?   @db.VarChar(64)
+  user_id                 Int?
+  cash_session_id         Int?
+  occurred_at             DateTime  @default(now()) @db.Timestamptz(6)
+  resolved_at             DateTime? @db.Timestamptz(6)
+  /// `<reason>:<payment_ref | sha256 | check_id>`
+  dedup_key               String    @db.VarChar(120)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, dedup_key])
+  @@index([store_id, status, occurred_at])
+  @@map("payment_blocked_attempts")
 }
 
 /// Copias públicas (varios anchos en WebP) de imágenes de la tienda. Solo hay

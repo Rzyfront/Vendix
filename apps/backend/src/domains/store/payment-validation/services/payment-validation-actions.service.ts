@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
@@ -27,6 +27,8 @@ import {
   PaymentMatchingService,
 } from './payment-matching.service';
 import { scoreCandidate } from './payment-scoring';
+import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
+import type { PaymentCheckChannel } from '../contracts/payment-check.contract';
 
 export interface ValidatePaymentInput {
   notice_id?: number;
@@ -34,12 +36,14 @@ export interface ValidatePaymentInput {
   acknowledge_untrusted?: boolean;
   /** Aviso fuera de la ventana o a una cuenta no configurada, verificado en el banco. */
   acknowledge_warnings?: boolean;
+  /** QUI-1462: consulta desde la que se aplica. Solo para el registro de intentos frenados. */
+  check?: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null };
 }
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
 /** Reserva huérfana (el confirmador falló y no se pudo releer el pago). */
-const CLAIM_STALE_MS = 10 * 60_000;
+export const CLAIM_STALE_MS = 10 * 60_000;
 const REREAD_ATTEMPTS = 3;
 /** Errores del confirmador ANTES de su commit: otro actor llegó primero. */
 const LOST_RACE_CODES = new Set(['PAYVAL_PAYMENT_NOT_PENDING', 'PAYMENT_REQUEST_INVALID_STATE']);
@@ -116,6 +120,7 @@ export class PaymentValidationActionsService {
     private readonly paymentRequestsService: PaymentRequestsService,
     private readonly matching: PaymentMatchingService,
     private readonly audit: AuditService,
+    @Optional() private readonly blocked?: BlockedAttemptRecorder,
   ) {}
 
   async validate(ref: string, input: ValidatePaymentInput = {}) {
@@ -136,6 +141,9 @@ export class PaymentValidationActionsService {
         payment,
         acknowledgeUntrusted: input.acknowledge_untrusted === true,
         acknowledgeWarnings: input.acknowledge_warnings === true,
+      }).catch(async (error: unknown) => {
+        await this.recordAlreadyUsed(error, ref, payment, input);
+        throw error;
       });
     }
     if (!input.notice_id) await this.releaseOrphanUseOfPayment(ctx.storeId, parsed);
@@ -176,6 +184,7 @@ export class PaymentValidationActionsService {
     }
 
     const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
+    if (claim) await this.blocked?.resolveMissingNotice({ payment_ref: ref });
 
     return {
       payment_ref: ref,
@@ -399,6 +408,23 @@ export class PaymentValidationActionsService {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /** QUI-1462: el aviso ya validó OTRA venta. Se anota aquí, fuera de la transacción que falló. */
+  private async recordAlreadyUsed(error: unknown, ref: string, payment: LoadedPayment, input: ValidatePaymentInput): Promise<void> {
+    if (!(error instanceof VendixHttpException) || error.errorCode !== ErrorCodes.PAYVAL_NOTICE_ALREADY_USED.code) return;
+    const { details } = error.getResponse() as { details?: { payment_ref?: string } };
+    if (!details?.payment_ref || details.payment_ref === ref) return;
+    await this.blocked?.record({
+      reason: 'already_used',
+      channel: input.check?.channel ?? 'screen',
+      amount: payment.amount,
+      payment_ref: ref,
+      conflicting_payment_ref: details.payment_ref,
+      notice_id: input.notice_id ?? null,
+      check_id: input.check?.check_id ?? null,
+      receipt_sha256: input.check?.receipt_sha256 ?? null,
+    });
+  }
 
   private context() {
     const storeId = RequestContextService.getStoreId();

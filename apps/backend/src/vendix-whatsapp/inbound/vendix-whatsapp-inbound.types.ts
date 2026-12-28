@@ -14,11 +14,12 @@ export type InboundIntent =
   | { kind: 'not_me' }
   | { kind: 'other' };
 
-/** Una pregunta: texto, opción que tocó en un botón o lista, o audio. */
+/** Una pregunta: texto, opción que tocó en un botón o lista, audio, o la foto (o el PDF) de un comprobante. */
 export type AssistantInput =
   | { type: 'text'; text: string }
   | { type: 'choice'; id: string }
-  | { type: 'audio'; media_id: string };
+  | { type: 'audio'; media_id: string }
+  | { type: 'image'; media_id: string };
 
 export type VendixWhatsappInboundJob =
   | {

@@ -880,6 +880,7 @@
 **/store/vex/components/vex-followup-chip/vex-followup-chip.spec.ts
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
+**/store/vex/components/vex-payment-check-card/vex-payment-check-card.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts

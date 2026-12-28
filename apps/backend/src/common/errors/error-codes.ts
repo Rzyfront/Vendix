@@ -9339,6 +9339,16 @@ export const ErrorCodes = {
   PAYVAL_SOURCE_NAME_REQUIRED: { code: 'PAYVAL_SOURCE_NAME_REQUIRED', httpStatus: 400, devMessage: 'Escribe un nombre fácil para el correo.' },
   PAYVAL_HOLD_NOT_FOUND: { code: 'PAYVAL_HOLD_NOT_FOUND', httpStatus: 404, devMessage: 'Ese aviso ya no está pendiente de ubicar.' },
   PAYVAL_HOLD_ASSISTANT_OFF: { code: 'PAYVAL_HOLD_ASSISTANT_OFF', httpStatus: 409, devMessage: 'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.' },
+  // QUI-1462 — «¿entró este pago?» desde Vex y WhatsApp.
+  PAYVAL_CHECK_NOT_FOUND: { code: 'PAYVAL_CHECK_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos esta consulta de pago.' },
+  PAYVAL_CHECK_FORBIDDEN: { code: 'PAYVAL_CHECK_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.' },
+  PAYVAL_CHECK_APPLY_FORBIDDEN: { code: 'PAYVAL_CHECK_APPLY_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite validar pagos. Pídeselo al dueño.' },
+  PAYVAL_CHECK_INPUT: { code: 'PAYVAL_CHECK_INPUT', httpStatus: 400, devMessage: 'Envía la foto del comprobante o el valor del pago, no ambos.' },
+  PAYVAL_CHECK_NOT_CONFIRMED: { code: 'PAYVAL_CHECK_NOT_CONFIRMED', httpStatus: 409, devMessage: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.' },
+  PAYVAL_CHECK_SALE_MISMATCH: { code: 'PAYVAL_CHECK_SALE_MISMATCH', httpStatus: 409, devMessage: 'El valor de esta venta no es igual al que llegó al banco.' },
+  PAYVAL_CHECK_IN_PROGRESS: { code: 'PAYVAL_CHECK_IN_PROGRESS', httpStatus: 409, devMessage: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.' },
+  PAYVAL_CHECK_RECEIPT_USED: { code: 'PAYVAL_CHECK_RECEIPT_USED', httpStatus: 409, devMessage: 'Este comprobante ya se usó en otra venta. No lo uses para esta.' },
+  PAYVAL_CHECK_NEEDS_REVIEW: { code: 'PAYVAL_CHECK_NEEDS_REVIEW', httpStatus: 409, devMessage: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

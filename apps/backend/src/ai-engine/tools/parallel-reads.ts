@@ -379,6 +379,10 @@ export const SERIAL_READS: ReadonlyArray<{
     ],
   },
   {
+    reason: 'Lee una foto con cargo a la IA y guarda la consulta que hizo la persona.',
+    tools: ['check_payment'],
+  },
+  {
     reason: 'Sin auditar o sin ganancia: sigue de a una.',
     tools: [
       'list_attachments',
