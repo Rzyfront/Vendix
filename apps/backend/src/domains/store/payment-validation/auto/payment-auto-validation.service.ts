@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { DUPLICATE_SOURCE_REASON } from '../contracts/notice-source.contract';
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
 import { isPendingByRecord, lastDigits, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { amountRangeForNotice } from '../services/payment-scoring';
@@ -246,6 +247,9 @@ export class PaymentAutoValidationService {
         id: { not: noticeId },
         // Descartado a mano: su copia tampoco es dinero nuevo.
         status: { in: ['assigned', 'discarded'] },
+        // La copia que llegó por otro correo no es otro aviso (QUI-1467). Con
+        // `not` a secas se perderían los que no tienen motivo.
+        OR: [{ status_reason: null }, { status_reason: { not: DUPLICATE_SOURCE_REASON } }],
         amount: row.amount,
         occurred_at: row.occurred_at,
         destination_account_last4: row.destination_account_last4,

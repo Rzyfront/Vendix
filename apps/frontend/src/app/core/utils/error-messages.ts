@@ -1749,6 +1749,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_SOURCE_NOT_FOUND:
+    'Ese correo ya no está en tu lista.',
+  PAYVAL_SOURCE_EMAIL_TAKEN:
+    'Ese correo ya está en tu lista. Agrega sus cuentas ahí.',
+  PAYVAL_SOURCE_STORES_FORBIDDEN:
+    'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.',
+  PAYVAL_SOURCE_STORES_INVALID:
+    'Elige al menos una tienda activa de tu organización.',
+  PAYVAL_SOURCE_NAME_REQUIRED:
+    'Escribe un nombre fácil para el correo.',
+  PAYVAL_HOLD_NOT_FOUND:
+    'Ese aviso ya no está pendiente de ubicar.',
+  PAYVAL_HOLD_ASSISTANT_OFF:
+    'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

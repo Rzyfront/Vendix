@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
-import { NOTICE_RAW_MAX_BYTES, PaymentNoticeReceiverService, normalizeForwarder } from './payment-notice-receiver.service';
+import { normalizeForwarder } from './email-headers.util';
+import { NOTICE_RAW_MAX_BYTES, PaymentNoticeReceiverService } from './payment-notice-receiver.service';
 import type { PaymentNoticeDelivery } from './payment-notice.types';
 import { EmailSignatureVerifierService } from './email-signature-verifier.service';
 import { readFixture } from './__tests__/fixtures';

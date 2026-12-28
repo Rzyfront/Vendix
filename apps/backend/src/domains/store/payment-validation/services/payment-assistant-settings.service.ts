@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomBytes } from 'node:crypto';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { normalizeGmailForwardingLink } from '../../../received-documents/services/gmail-forwarding-code.util';
 import { EncryptionService } from '../../../../common/services/encryption.service';
@@ -12,13 +11,28 @@ import { emailReceptionLink } from '../../../../common/utils/email-reception-lin
 import {
   ASSISTANT_LIMITS,
   DEFAULT_ASSISTANT_SETTINGS,
-  PAYMENT_MAILBOX_PREFIX,
   ResolvedAssistantSettings,
   SUPPORTED_BANKS,
   signerPending,
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { lastDigits } from './payment-matching.service';
+import { assertCanEditSource, visibleAccountIds } from '../sources/notice-source.access';
+import {
+  asSettingsFields,
+  createPrimarySource,
+  defaultSource,
+  isListed,
+  lockAssistant,
+  mergedDestinationIds,
+  newMailboxLocalPart,
+  pickSource,
+  saveDestinationIds,
+  saveSourceAccounts,
+  splitMailFields,
+  storeSources,
+  StoreSource,
+} from '../sources/notice-source.store';
 
 const STALE_AFTER_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -36,6 +50,11 @@ const toIso = (v: unknown): string | null =>
  * Configuración del asistente de validación (S5, S9, S10, S11). Todo apagado
  * por defecto (D12). El modo automático está en pruebas: activarlo exige aceptar
  * el riesgo y guarda quién y cuándo (QUI-1449); la IA es opcional (F4).
+ *
+ * QUI-1467: la configuración es una sola por tienda; la dirección, el correo,
+ * el código de Gmail y sus cuentas son de cada correo (`payment_notice_sources`).
+ * Con `sourceId` se lee o cambia ese correo; sin él, el primero de la tienda,
+ * que se copia también en las columnas de antes.
  */
 @Injectable()
 export class PaymentAssistantSettingsService {
@@ -68,6 +87,23 @@ export class PaymentAssistantSettingsService {
     });
   }
 
+  /**
+   * La configuración como si `source` fuera el único correo. `onlyItsAccounts`
+   * deja solo sus cuentas; sin eso van todas las que cruza la tienda.
+   */
+  private withSource(row: any | null, source: StoreSource | null, onlyItsAccounts: boolean): any | null {
+    if (!source) return row;
+    const accounts = row?.destination_accounts ?? [];
+    return {
+      ...(row ?? DEFAULT_ASSISTANT_SETTINGS),
+      ...asSettingsFields(source),
+      last_notice_at: onlyItsAccounts ? source.last_notice_at : (row?.last_notice_at ?? source.last_notice_at),
+      destination_accounts: onlyItsAccounts
+        ? accounts.filter((account: any) => source.account_ids.includes(account.bank_account_id))
+        : accounts,
+    };
+  }
+
   private resolve(row: any | null): ResolvedAssistantSettings {
     if (!row) return { ...DEFAULT_ASSISTANT_SETTINGS, destination_bank_account_ids: [] };
     return {
@@ -92,9 +128,11 @@ export class PaymentAssistantSettingsService {
     };
   }
 
-  async get() {
+  async get(sourceId?: number) {
     const storeId = this.getStoreId();
-    const row = await this.loadRow(storeId);
+    const sources = await storeSources(this.prisma, storeId);
+    const source = pickSource(sources, sourceId);
+    const row = this.withSource(await this.loadRow(storeId), source, sourceId != null);
     const s = this.resolve(row);
     const usable = await this.usableAccountIds(storeId, s.destination_bank_account_ids);
     return {
@@ -128,6 +166,11 @@ export class PaymentAssistantSettingsService {
             ? `${s.mailbox_local_part}@${s.mailbox_domain}`
             : null,
         rotated_at: toIso(row?.mailbox_rotated_at),
+      },
+      source: source ? { id: source.id, name: source.name, status: source.status } : null,
+      sources: {
+        total: sources.filter(isListed).length,
+        connected: sources.filter((s) => s.status === 'active').length,
       },
       supported_banks: SUPPORTED_BANKS.map((b) => ({
         key: b.key,
@@ -217,24 +260,8 @@ export class PaymentAssistantSettingsService {
   }
 
   /** De esas cuentas, las activas y visibles para la tienda: propias, de la organización o asignadas. */
-  private async usableAccountIds(storeId: number, ids: number[]): Promise<Set<number>> {
-    if (!ids.length) return new Set();
-    const organizationId = RequestContextService.getOrganizationId();
-    const visible: Array<{ id: number }> = await this.prisma.bank_accounts.findMany({
-      where: {
-        id: { in: ids },
-        status: 'active',
-        OR: [
-          { store_id: storeId },
-          ...(organizationId
-            ? [{ organization_id: organizationId, store_id: null, available_in_all_stores: true }]
-            : []),
-          { store_assignments: { some: { store_id: storeId } } },
-        ],
-      },
-      select: { id: true },
-    });
-    return new Set(visible.map((account) => account.id));
+  private usableAccountIds(storeId: number, ids: number[]): Promise<Set<number>> {
+    return visibleAccountIds(this.prisma, storeId, RequestContextService.getOrganizationId(), ids);
   }
 
   private async assertBankAccounts(storeId: number, ids: number[]): Promise<void> {
@@ -257,10 +284,6 @@ export class PaymentAssistantSettingsService {
       forwarding_for: null,
       changed_at: at.toISOString(),
     };
-  }
-
-  private newLocalPart(): string {
-    return `${PAYMENT_MAILBOX_PREFIX}${randomBytes(16).toString('hex')}`;
   }
 
   /** Valores auditables: nunca el código de Gmail ni la llave cifrada. */
@@ -324,7 +347,7 @@ export class PaymentAssistantSettingsService {
         : null;
     if (domain && !before.mailbox_local_part) {
       data.mailbox_domain = domain;
-      data.mailbox_local_part = this.newLocalPart();
+      data.mailbox_local_part = newMailboxLocalPart();
       data.mailbox_rotated_at = new Date();
       mailboxGenerated = true;
     }
@@ -332,41 +355,49 @@ export class PaymentAssistantSettingsService {
     return { data, mailboxGenerated };
   }
 
-  async update(dto: UpdateAssistantSettingsDto) {
+  async update(dto: UpdateAssistantSettingsDto, sourceId?: number) {
     const storeId = this.getStoreId();
     this.validate(dto);
     const ids = dto.destination_bank_account_ids
       ? [...new Set(dto.destination_bank_account_ids)]
       : undefined;
     if (ids) await this.assertBankAccounts(storeId, ids);
+    const name = dto.source_name?.trim();
 
     const { current, before, saved, mailboxGenerated } = await this.prisma.$transaction(async (tx: any) => {
       // Dos cambios a la vez van en fila: el modo se decide con lo que ya quedó
       // guardado. Bloqueo por tienda, porque la fila puede no existir todavía.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payment_assistant_settings:${storeId}`}))`;
-      const current = await this.loadRow(storeId, tx);
+      await lockAssistant(tx, storeId);
+      const sources = await storeSources(tx, storeId);
+      const source = pickSource(sources, sourceId);
+      const stored = await this.loadRow(storeId, tx);
+      const current = this.withSource(stored, source, sourceId != null);
       const before = this.resolve(current);
       const { data, mailboxGenerated } = this.changes(dto, before, current);
+      const { mail, general } = splitMailFields(data);
+      if (source && (ids || name || Object.keys(mail).length)) await assertCanEditSource(this.prisma, source);
+      if (mail.email && mail.email !== before.authorized_forwarder_email) this.assertEmailFree(sources, source, String(mail.email));
+      // Las columnas de antes guardan el primer correo de la tienda, por si hay que volver a la versión anterior.
+      const mirrored = !source || (source.scope === 'store' && source.id === defaultSource(sources)?.id);
       const row = await tx.payment_assistant_settings.upsert({
         where: { store_id: storeId },
-        create: { store_id: storeId, ...data },
-        update: data,
+        create: { store_id: storeId, ...(mirrored ? data : general) },
+        update: mirrored ? data : general,
       });
-      if (ids) {
-        await tx.payment_assistant_destination_accounts.deleteMany({
-          where: { store_id: storeId, settings_id: row.id },
-        });
-        if (ids.length) {
-          await tx.payment_assistant_destination_accounts.createMany({
-            data: ids.map((bank_account_id) => ({
-              store_id: storeId,
-              settings_id: row.id,
-              bank_account_id,
-            })),
+      const storedIds: number[] = (stored?.destination_accounts ?? []).map((d: any) => d.bank_account_id);
+      if (source) {
+        await this.updateSource(tx, source, mail, name);
+        if (ids) await this.updateAccounts(tx, { storeId, settingsId: row.id, source, sources, storedIds, ids, all: sourceId == null });
+      } else {
+        if (ids) await saveDestinationIds(tx, storeId, row.id, ids);
+        const organizationId = RequestContextService.getOrganizationId();
+        if (row.mailbox_local_part && organizationId) {
+          await createPrimarySource(tx, {
+            storeId, organizationId, settings: row, accountIds: ids ?? storedIds, isFirst: !sources.length,
           });
         }
       }
-      return { current, before, saved: row, mailboxGenerated };
+      return { current, before, saved: { ...row, ...data }, mailboxGenerated };
     });
 
     const after = this.resolve({
@@ -385,43 +416,93 @@ export class PaymentAssistantSettingsService {
       resourceId: saved.id,
       oldValues: this.auditSnapshot(before),
       newValues: this.auditSnapshot(after),
-      metadata: { mailbox_generated: mailboxGenerated },
+      metadata: { mailbox_generated: mailboxGenerated, ...(sourceId != null ? { source_id: sourceId } : {}) },
     });
-    return this.get();
+    return this.get(sourceId);
+  }
+
+  /** Un correo está una sola vez en la lista: con dos direcciones, todo le llegaría repetido. */
+  private assertEmailFree(sources: StoreSource[], source: StoreSource | null, email: string): void {
+    if (sources.some((other) => isListed(other) && other.id !== source?.id && other.email?.toLowerCase() === email)) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN);
+    }
+  }
+
+  private async updateSource(tx: any, source: StoreSource, mail: Record<string, unknown>, name?: string): Promise<void> {
+    const emailChanged = 'email' in mail && (mail.email || null) !== (source.email?.toLowerCase() ?? null);
+    if (!Object.keys(mail).length && !name) return;
+    await tx.payment_notice_sources.update({
+      where: { id: source.id },
+      data: {
+        ...mail,
+        ...(name ? { name } : {}),
+        // El correo nuevo se confirma con su primer aviso.
+        ...(emailChanged ? { confirmed_at: null, ...(source.status === 'active' ? { status: 'pending' } : {}) } : {}),
+        updated_by_user_id: RequestContextService.getUserId() ?? null,
+      },
+    });
+  }
+
+  private async updateAccounts(
+    tx: any,
+    args: {
+      storeId: number; settingsId: number; source: StoreSource; sources: StoreSource[];
+      storedIds: number[]; ids: number[]; all: boolean;
+    },
+  ): Promise<void> {
+    const { storeId, settingsId, source, sources, storedIds, ids } = args;
+    const others = sources.filter((other) => other.id !== source.id);
+    // Sin decir el correo, `ids` son todas las cuentas de la tienda: las de los demás siguen siendo de ellos.
+    const own = args.all
+      ? ids.filter((id) => source.account_ids.includes(id) || !others.some((o) => isListed(o) && o.account_ids.includes(id)))
+      : ids;
+    // Un correo de la organización puede tener cuentas de otra tienda, que aquí no se ven: no se tocan.
+    const usable = await this.usableAccountIds(storeId, source.account_ids);
+    const hidden = source.scope === 'organization'
+      ? source.account_ids.filter((id) => !usable.has(id) && !storedIds.includes(id))
+      : [];
+    await saveSourceAccounts(tx, source.id, [...own, ...hidden]);
+    await saveDestinationIds(tx, storeId, settingsId, mergedDestinationIds(storedIds, source.account_ids, own, others));
   }
 
   // ==================== MAILBOX ====================
 
-  async rotateMailbox() {
+  async rotateMailbox(sourceId?: number) {
     const storeId = this.getStoreId();
-    const current = await this.loadRow(storeId);
+    const sources = await storeSources(this.prisma, storeId);
+    const source = pickSource(sources, sourceId);
+    if (source) await assertCanEditSource(this.prisma, source);
+    const current = this.withSource(await this.loadRow(storeId), source, true);
     if (!current?.mailbox_local_part) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
     }
     const domain = this.mailboxDomain();
     const rotatedAt = new Date();
-    const localPart = this.newLocalPart();
-    await this.prisma.payment_assistant_settings.update({
-      where: { store_id: storeId },
-      data: {
-        mailbox_local_part: localPart,
-        mailbox_domain: domain,
-        mailbox_rotated_at: rotatedAt,
-        // La dirección vieja deja de recibir: su código de Gmail ya no aplica.
-        gmail_code_encrypted: null,
-        gmail_code_received_at: null,
-        gmail_code_expires_at: null,
-        connection_guide: this.correctedGuide(current.connection_guide, rotatedAt),
-        updated_by_user_id: RequestContextService.getUserId() ?? null,
-      },
-    });
+    const localPart = newMailboxLocalPart();
+    const data = {
+      mailbox_local_part: localPart,
+      mailbox_domain: domain,
+      mailbox_rotated_at: rotatedAt,
+      // La dirección vieja deja de recibir: su código de Gmail ya no aplica.
+      gmail_code_encrypted: null,
+      gmail_code_received_at: null,
+      gmail_code_expires_at: null,
+      connection_guide: this.correctedGuide(current.connection_guide, rotatedAt),
+      updated_by_user_id: RequestContextService.getUserId() ?? null,
+    };
+    if (source) {
+      await this.prisma.$transaction((tx: any) => this.updateSource(tx, source, splitMailFields(data).mail));
+    }
+    if (!source || (source.scope === 'store' && source.id === defaultSource(sources)?.id)) {
+      await this.prisma.payment_assistant_settings.update({ where: { store_id: storeId }, data });
+    }
     await this.audit.log({
       userId: RequestContextService.getUserId(),
       storeId,
       organizationId: RequestContextService.getOrganizationId(),
       action: 'payment_assistant.mailbox_rotated',
-      resource: 'payment_assistant_settings',
-      resourceId: current.id,
+      resource: source ? 'payment_notice_sources' : 'payment_assistant_settings',
+      resourceId: source?.id ?? current.id,
       oldValues: { mailbox: `${current.mailbox_local_part}@${current.mailbox_domain}` },
       newValues: { mailbox: `${localPart}@${domain}` },
     });
@@ -432,13 +513,14 @@ export class PaymentAssistantSettingsService {
    * Confirmación de reenvío de Gmail, solo mientras no venza: el código o, si el
    * correo no lo traía, el enlace de Google. El enlace se valida otra vez al leerlo.
    */
-  async gmailCode(): Promise<{ available: boolean; code: string | null; link: string | null; expires_at: string | null }> {
+  async gmailCode(sourceId?: number): Promise<{ available: boolean; code: string | null; link: string | null; expires_at: string | null }> {
     const empty = { available: false, code: null, link: null, expires_at: null };
     const storeId = this.getStoreId();
-    const row = await this.prisma.payment_assistant_settings.findFirst({
+    const source = pickSource(await storeSources(this.prisma, storeId), sourceId);
+    const row = source ?? (await this.prisma.payment_assistant_settings.findFirst({
       where: { store_id: storeId },
       select: { id: true, gmail_code_encrypted: true, gmail_code_expires_at: true },
-    });
+    }));
     if (!row?.gmail_code_encrypted || !row.gmail_code_expires_at) return empty;
     const expires = new Date(row.gmail_code_expires_at);
     if (expires.getTime() <= Date.now()) return empty;
@@ -453,7 +535,7 @@ export class PaymentAssistantSettingsService {
         storeId,
         organizationId: RequestContextService.getOrganizationId(),
         action: 'payment_assistant.gmail_code_revealed',
-        resource: 'payment_assistant_settings',
+        resource: source ? 'payment_notice_sources' : 'payment_assistant_settings',
         resourceId: row.id,
         metadata: { expires_at: expires.toISOString() },
       });
