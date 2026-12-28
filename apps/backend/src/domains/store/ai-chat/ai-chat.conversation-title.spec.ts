@@ -48,8 +48,9 @@ describe('T2 generated conversation title', () => {
       'vex_title_generator',
       { first_message: 'dame las ventas por canal de octubre' },
       undefined,
-      { thinking: false },
+      { signal: expect.any(AbortSignal), thinking: false },
     );
+    expect(run.mock.calls[0][3].signal.aborted).toBe(false);
     expect(update.mock.calls[0][0]).toEqual({
       where: { id: 5 },
       data: {
@@ -103,11 +104,12 @@ describe('T2 generated conversation title', () => {
     expect(update.mock.calls[0][0].data.metadata.title_source).toBe('fallback');
   });
 
-  it('falls back on timeout without throwing', async () => {
+  it('falls back on timeout without throwing and cancels the paid call', async () => {
     const run = jest.fn().mockReturnValue(new Promise(() => undefined));
     const { service, update } = buildTitles({ run });
     const title = await service.start(5, 'Resumen de caja de hoy', 20);
     expect(title).toBe('Resumen de caja de hoy');
+    expect(run.mock.calls[0][3].signal.aborted).toBe(true);
     expect(update.mock.calls[0][0].data.metadata.title_source).toBe('fallback');
   });
 

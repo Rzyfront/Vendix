@@ -30,6 +30,9 @@
 - [x] Listas largas en la medición
 - [x] Con un modelo de Anthropic, llamar una herramienta no cargada ya no corta la respuesta
 - [x] Precio de la voz en la configuración de Super Admin
+- [x] La voz entregada sin precio cuenta como «Sin precio» en el reporte de costos
+- [x] Un título que pasa de 4 segundos se cancela y no gasta de la bolsa
+- [x] Órdenes que dependen del contexto («¿los apruebas?», «dame un cupón», «si hay menos de 10 pide 20 más»)
 - [ ] Evaluaciones en vivo antes y después: esperan que Rafael apruebe un tope de gasto y dónde correrlas (base clonada y servidor encendido)
 
 ## Log

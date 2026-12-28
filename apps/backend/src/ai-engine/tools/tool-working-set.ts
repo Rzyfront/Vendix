@@ -115,6 +115,30 @@ const TELLS =
 const REQUEST = new RegExp(
   `\\b(?:me|te|nos|les?|l[ao])(?: l[aeo]s?)? (?!(?:${TELLS}|dice|da|ayuda|recomienda|sugiere|aconseja|debe)s\\b|(?:demas|antes|despues|menos|ademas|entonces)\\b)[a-z]{3,}[ae]s\\b`,
 );
+/** What is given to a customer: «dame un informe» asks, «dame un cupón» orders. */
+const GIVEN =
+  'cupon|descuento|rebaja|bono|promocion|cita|turno|reserva|enlace|link';
+/**
+ * Orders the shapes above miss. Each one is tied to its context because the
+ * bare word is also a question: «¿quién compra más?», «dale, ¿cuánto vendí?»,
+ * «¿cuánto podemos gastar?», «¿los clientes?».
+ */
+const ORDERS_IN_CONTEXT = new RegExp(
+  [
+    // «¿podemos aplicar un descuento?», not «¿podemos ver…?».
+    `(?<!\\b(?:cuant[oa]s?|que|como|cuando|donde) )\\bpodemos (?!(?:${TELLS}|mostra|ve|sabe)r\\b)[a-z]+r(?:l[aeo]s?)?\\b`,
+    // «¿y si le subimos 5 %?»
+    '\\b(?:y|que tal) si (?:se )?l[aeo]s? [a-z]{2,}[aei]mos\\b',
+    // «¿los apruebas?»: verbs that are not also a plural noun.
+    '\\bl[ao]s (?:apruebas|publicas|subes|cierras|rechazas|archivas|mueves|pagas|cobras|pasas|asignas|despachas|duplicas|imprimes)\\b',
+    // «dame un cupón», «dale descuento a Ana», «dale 10 % a Ana».
+    `\\bda(?:me|nos|les?)(?: un[oa]?)? (?:(?:${GIVEN})\\b|\\d+(?:[.,]\\d+)? ?%)`,
+    // «pídele 20 al proveedor», «cómpralas».
+    '\\b(?:pide|compra)(?:me|nos|se)?l[aeo]s?\\b|\\b(?:pide|compra)(?:me|nos)\\b',
+    // «si hay menos de 10 pide 20 más», «si no, compra más».
+    '\\bsi (?:no|hay|quedan?|faltan?)\\b[^.;?!]{0,40}\\b(?:pide|compra) (?:mas|\\d+|otr[oa]s?)\\b',
+  ].join('|'),
+);
 /** First words that end like an imperative and are not one. */
 const NOT_IMPERATIVE =
   'para|hasta|sobre|entre|desde|durante|ante|contra|ayer|ahora|donde|fuera|cerca|sale|sabe|existe|hace|tiene|queda|falta|esta|este|cada|que|caja|mesa|sede|bodega|venta|compra|nomina';
@@ -143,7 +167,9 @@ export function onlyAsks(message: string): boolean {
     .replace(/[\u0300-\u036f]/g, '');
   return (
     ASKS.test(text) &&
-    ![ORDERS, REQUEST, STARTS_ORDERING].some((order) => order.test(text))
+    ![ORDERS, REQUEST, ORDERS_IN_CONTEXT, STARTS_ORDERING].some((order) =>
+      order.test(text),
+    )
   );
 }
 
