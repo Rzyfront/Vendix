@@ -14,7 +14,7 @@ describe('AutoEntryService · pago de folio hotelero (H3.4)', () => {
       ),
     };
     const service = new AutoEntryService(
-      {} as any,
+      { withoutScope: () => ({ payments: { findUnique: async () => null } }) } as any,
       mapping as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {

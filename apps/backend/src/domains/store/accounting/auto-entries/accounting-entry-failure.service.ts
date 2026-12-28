@@ -206,6 +206,10 @@ export class AccountingEntryFailureService {
               organization_id: event_data.organization_id,
               source_type: event_data.source_type,
               source_id: event_data.source_id,
+              // QUI-1451 — un asiento por tienda del mismo documento.
+              ...(event_data.one_per_store && {
+                store_id: event_data.store_id ?? null,
+              }),
               resolved_at: null,
             },
             select: { id: true, event_payload: true },
@@ -387,6 +391,8 @@ export class AccountingEntryFailureService {
                 organization_id: skip.organization_id,
                 source_type: skip.source_type,
                 source_id: skip.source_id,
+                ...((skip.event_payload as { one_per_store?: true } | null)
+                  ?.one_per_store && { store_id: skip.store_id ?? null }),
                 resolved_at: null,
               },
               select: { id: true },

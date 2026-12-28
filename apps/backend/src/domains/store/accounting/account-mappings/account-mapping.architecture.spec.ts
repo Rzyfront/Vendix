@@ -215,6 +215,8 @@ describe('single account-mapping resolver (S3)', () => {
     const ALLOWED = [
       '/domains/store/accounting/account-mappings/account-mapping.service.ts',
       '/common/services/fiscal-status.service.ts',
+      // QUI-1451 — copies the main store's rows as they are; resolves nothing.
+      '/common/services/fiscal-scope-transfer.ts',
     ];
     const access =
       /accounting_account_mappings\s*\??\.\s*(findFirst|findMany|findUnique|findFirstOrThrow|findUniqueOrThrow|upsert|update|updateMany|create|createMany|delete|deleteMany|count|groupBy|aggregate)\b/;

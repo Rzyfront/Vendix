@@ -61,6 +61,7 @@ describe('AutoEntryService.onRefundCompleted — reversa de retención sufrida (
           findMany: jest.fn().mockResolvedValue(lane ? [{ id: 9 }] : []),
           findFirst: jest.fn().mockResolvedValue(null),
         },
+        payments: { findMany: jest.fn().mockResolvedValue([]) },
         refunds: { findMany: jest.fn().mockResolvedValue(lane?.refundRows ?? []) },
         return_orders: { findMany: jest.fn().mockResolvedValue([]) },
       }),
