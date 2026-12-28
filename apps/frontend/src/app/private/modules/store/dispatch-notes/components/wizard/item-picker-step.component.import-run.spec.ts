@@ -366,6 +366,25 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
         expect(toast.warning).toHaveBeenCalledTimes(1);
       });
 
+      it('la consulta de una importación que se dejó no frena la de la siguiente', () => {
+        const slow = new Subject<{ products: unknown[] }>();
+        products.searchProducts.and.returnValue(slow);
+        api.lines.and.returnValue(of({ lines: [line(1, 'S-1', null)], unmatched: [] }));
+        create();
+        wizard.reset();
+        wizard.setDirection('inbound');
+        wizard.setSubtype('purchase_receipt');
+        products.searchProducts.calls.reset();
+        products.searchProducts.and.callFake(answers);
+        api.lines.and.returnValue(of({ lines: [line(2, 'S-2', null)], unmatched: [] }));
+        queryParams = { import_run: PUBLIC_ID, table: '43' };
+        create();
+        expect(searched()).toEqual(['S-2']);
+        expect(wizard.items().map((i) => i.requires_serial_numbers)).toEqual([true]);
+        slow.next({ products: [{ id: 1, requires_serial_numbers: true }] });
+        expect(wizard.items().map((i) => i.product_id)).toEqual([2]);
+      });
+
       it('volver al paso mientras se consultan no las pide dos veces', () => {
         const search = new Subject<{ products: unknown[] }>();
         products.searchProducts.and.returnValue(search);

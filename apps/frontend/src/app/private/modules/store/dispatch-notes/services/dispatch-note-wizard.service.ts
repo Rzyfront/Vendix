@@ -139,8 +139,11 @@ export class DispatchNoteWizardService {
    * seriales ni su imagen: al volver al paso se piden solo estos.
    */
   readonly pendingImportMarks = signal<ReadonlyMap<number, string>>(new Map());
-  /** Consulta de esas marcas en curso: volver al paso no abre otra. */
-  readonly importMarksLoading = signal(false);
+  /**
+   * Importación cuyas marcas se están consultando: volver al paso no abre otra
+   * consulta, y la de una importación que ya se dejó no frena la de la siguiente.
+   */
+  readonly importMarksLoading = signal<string | null>(null);
 
   // ── Verificación humana de los ítems precargados por IA (paso 2) ──────────
   // El bloque de verificación vive en el item-picker-step, pero el botón

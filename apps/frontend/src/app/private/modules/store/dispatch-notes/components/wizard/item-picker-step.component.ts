@@ -1271,7 +1271,7 @@ export class ItemPickerStepComponent {
    * ones the search of their value did not find a moment ago.
    */
   private markImportedItems(importKey: string, justAsked: ReadonlySet<number> = new Set()): void {
-    if (this.wizardService.importMarksLoading()) return;
+    if (this.wizardService.importMarksLoading() === importKey) return;
     const inNote = () => this.wizardService.placedImport() === importKey;
     const warn = () => {
       if (inNote()) this.warnUnmarkedItems();
@@ -1281,7 +1281,7 @@ export class ItemPickerStepComponent {
       .filter(([id, search]) => !!search && kept.has(id) && !justAsked.has(id))
       .slice(0, IMPORT_MARK_LOOKUPS);
     if (asked.length === 0) return warn();
-    this.wizardService.importMarksLoading.set(true);
+    this.wizardService.importMarksLoading.set(importKey);
     from(asked)
       .pipe(
         mergeMap(
@@ -1292,7 +1292,7 @@ export class ItemPickerStepComponent {
           IMPORT_PRICE_LOOKUPS,
         ),
         takeWhile(inNote),
-        finalize(() => this.wizardService.importMarksLoading.set(false)),
+        finalize(() => this.wizardService.importMarksLoading.update((key) => (key === importKey ? null : key))),
         takeUntilDestroyed(this.wizardService.destroyRef),
       )
       .subscribe({
