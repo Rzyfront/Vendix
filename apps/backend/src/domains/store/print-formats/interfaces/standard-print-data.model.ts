@@ -1,3 +1,4 @@
+import type { RouteSheet } from '../../dispatch-routes/utils/route-sheet.util';
 import type { KitchenSheetInfo, KitchenSheetItemInfo } from '../lib/kitchen-sheet';
 
 export interface StandardPrintParty {
@@ -319,6 +320,8 @@ export interface StandardPrintDataModel {
   custom_variables?: Record<string, any>;
   /** QUI-1443 — solo la comanda: lo que su diseño dice además del modelo común. */
   kitchen?: KitchenSheetInfo;
+  /** QUI-1455 — solo la guía de ruta: paradas, cobros y artículos, los mismos de su PDF. */
+  route_sheet?: RouteSheet;
 }
 
 /**

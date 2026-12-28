@@ -28,8 +28,8 @@ const VAGUE_ERROR: &str = "Windows reporta un error";
 const STUCK: Duration = Duration::from_secs(8);
 /// Una hoja que no termina en este tiempo, aunque Windows no diga por qué.
 pub const TOO_LONG: Duration = Duration::from_secs(90);
-/// Un documento de varias hojas sale página por página. Vendix espera diez minutos.
-pub const PAGES_TOO_LONG: Duration = Duration::from_secs(8 * 60);
+/// Lo mínimo que se mira la cola cuando entregar un documento se llevó casi todo su tiempo.
+pub const LAST_LOOK: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct WinPrinter {

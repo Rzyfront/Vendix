@@ -192,7 +192,7 @@ export class PrintAgentCardComponent {
         detail: [
           printer.connection === 'network' ? 'Impresora de red' : 'Instalada en Windows',
           printer.printer_key !== printer.name && printer.printer_key,
-          isSheet && 'Usa el tamaño, los márgenes y la orientación de cada plantilla',
+          isSheet && 'Usa el tamaño, los márgenes y la orientación de cada documento',
           printer.status_message,
         ]
           .filter(Boolean)

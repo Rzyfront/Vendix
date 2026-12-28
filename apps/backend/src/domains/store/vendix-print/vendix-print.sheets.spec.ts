@@ -135,6 +135,16 @@ describe('Vendix Print — hojas carta y media carta', () => {
     const paper = (printer: any, paper_width_mm: number) =>
       store(() => t.agents.updatePrinter(printer.id, { paper_width_mm }));
 
+    it('la regla de un área borrada, que nadie ve, no lo impide; la de una que existe, sí', async () => {
+      t.route(STORE, 'kitchen_ticket', roll, { kds_id: 77 });
+      await paper(roll, 216);
+      expect(roll.paper_width_mm).toBe(216);
+      roll.paper_width_mm = 80;
+      t.db.add('kds', { id: 77, store_id: STORE, name: 'Parrilla', is_active: true });
+      await expect(paper(roll, 216)).rejects.toBeDefined();
+      expect(roll.paper_width_mm).toBe(80);
+    });
+
     it('pide que esté en Windows y que su equipo tenga la versión que las imprime', async () => {
       const unsupported = ErrorCodes.VENDIX_PRINT_SHEETS_UNSUPPORTED_001.code;
       agent.app_version = '1.0.0';

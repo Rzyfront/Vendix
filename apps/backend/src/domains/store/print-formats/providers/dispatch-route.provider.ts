@@ -4,10 +4,76 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
 import { withLiveRouteTotals } from '../../dispatch-routes/utils/release-note-stops';
+import {
+  ROUTE_PDF_INCLUDE,
+  RouteSheetInput,
+  buildRouteSheet,
+  noteDeliveryAddress,
+  withDerivedStops,
+} from '../../dispatch-routes/utils/route-sheet.util';
 import { IDocumentDataProvider } from '../interfaces/document-data-provider.interface';
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+
+const { select: PDF_NOTE_SELECT } = ROUTE_PDF_INCLUDE.stops.include.dispatch_note;
+
+/** Lo mismo que lee el PDF de la ruta, más el transportista y el teléfono del cliente. */
+const ROUTE_SHEET_INCLUDE = {
+  ...ROUTE_PDF_INCLUDE,
+  external_carrier: { select: { name: true, code: true, contact_person: true } },
+  stops: {
+    ...ROUTE_PDF_INCLUDE.stops,
+    include: {
+      dispatch_note: {
+        select: {
+          ...PDF_NOTE_SELECT,
+          order: {
+            select: {
+              ...PDF_NOTE_SELECT.order.select,
+              // `orders.users` (plural) es la relación real hacia el cliente.
+              users: {
+                select: { first_name: true, last_name: true, legal_name: true, phone: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+/** Ruta de muestra de la vista previa: una por cobrar, una pagada y una con datáfono. */
+const SAMPLE_ROUTE: RouteSheetInput = {
+  status: 'dispatched',
+  vehicle: { plate: 'WXB-987', brand: 'Chevrolet', model_name: 'NPR' },
+  driver_user: { first_name: 'Carlos', last_name: 'Pérez', document_number: '79123456' },
+  origin_location: { name: 'Bodega Central Calle 80', code: 'BOD-01' },
+  total_to_collect: 180000,
+  total_prepaid: 215000,
+  stops: [
+    { value: 180000, is_prepaid: false, card_due_amount: 0, address: 'Calle 100 # 15-20' },
+    { value: 95000, is_prepaid: true, card_due_amount: 0, address: 'Cra 15 # 93-50' },
+    { value: 120000, is_prepaid: true, card_due_amount: 120000, address: 'Av 19 # 120-30' },
+  ].map(({ value, address, ...stop }, i) => ({
+    ...stop,
+    stop_sequence: i + 1,
+    status: 'pending',
+    dispatch_note: {
+      dispatch_number: `REM-2026-0045${i + 2}`,
+      customer_name: `Cliente Demo ${i + 1}`,
+      customer_address: { address_line1: address, city: 'Bogotá D.C.' },
+      grand_total: value,
+      dispatch_note_items: [
+        {
+          product_id: i + 1,
+          dispatched_quantity: i + 2,
+          product: { name: `Producto Demo ${i + 1}`, sku: `DEMO-${i + 1}`, stock_unit: 'UND' },
+        },
+      ],
+    },
+  })),
+};
 
 /**
  * [print-editor-dsk P8] — Planilla de ruta DSD (`dispatch_route`).
@@ -47,61 +113,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
 
     const route = await this.prisma.dispatch_routes.findFirst({
       where: { id, store_id: storeId },
-      include: {
-        // C.3 (fix 2026-09-14): la relacion real es `vehicle` (singular) —
-        // `vehicles` (el nombre de la tabla) no existe como campo de include
-        // en `dispatch_routes` y tumbaba CADA render de planilla con
-        // PrismaClientValidationError (500).
-        vehicle: { select: { plate: true, type: true, brand: true, model_name: true } },
-        driver_user: {
-          select: { first_name: true, last_name: true, document_number: true },
-        },
-        // `external_carrier` apunta a `suppliers` (sin modelo `carriers`).
-        external_carrier: { select: { name: true, code: true, contact_person: true } },
-        origin_location: { select: { name: true, code: true } },
-        stops: {
-          orderBy: { stop_sequence: 'asc' },
-          include: {
-            // dispatch_note → order → user (cliente). Mismo camino que
-            // dispatch-note.provider.ts pero con un nivel menos de include.
-            dispatch_note: {
-              select: {
-                id: true,
-                dispatch_number: true,
-                customer_name: true,
-                // Fallback de nombre en vivo para remisiones viejas con
-                // snapshot vacío (clientes JURIDICA, solo razón social).
-                customer: {
-                  select: { legal_name: true, first_name: true, last_name: true },
-                },
-                // `dispatch_notes` no tiene columna `customer_phone` (rompía
-                // con PrismaClientValidationError). El telefono ya tenia
-                // fallback a `note.order.users.phone` (linea ~232) — se
-                // retira el select invalido en vez de anadir un relation
-                // `customer: { select: { phone } }` nuevo para mantener el
-                // fix acotado al crash.
-                customer_address: true,
-                order: {
-                  select: {
-                    // `orders.users` (plural) es la relacion real hacia
-                    // `users` (`customer_id`) — mismo defecto que `vehicles`
-                    // arriba, habria tumbado esta rama en cuanto Prisma
-                    // llegara a validarla.
-                    users: {
-                      select: {
-                        first_name: true,
-                        last_name: true,
-                        legal_name: true,
-                        phone: true,
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      include: ROUTE_SHEET_INCLUDE,
     });
 
     if (!route) {
@@ -112,7 +124,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
     }
 
     const [live] = await withLiveRouteTotals(this.prisma, [route]);
-    return this.mapRouteToPrintData(live);
+    return this.mapRouteToPrintData(withDerivedStops(live));
   }
 
   async getSampleData(_storeId?: number): Promise<StandardPrintDataModel> {
@@ -133,7 +145,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         time: new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }),
         state: 'dispatched',
         state_label: 'Despachada',
-        notes: 'Ruta demo con 4 paradas y 1 anulada.',
+        notes: 'Ruta demo con 3 paradas.',
       },
       // F-213 (C.3, minor — revisión 2026-09-14): este formato SIEMPRE tiene
       // `tax_total === 0` e `items: []` (no es un documento de línea a línea,
@@ -160,8 +172,8 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         shipping_total_formatted: '$0',
         tax_total: 0,
         tax_total_formatted: '$0',
-        grand_total: 0,
-        grand_total_formatted: '$0',
+        grand_total: 180000,
+        grand_total_formatted: '$180.000',
       },
       custom_variables: {
         vehicle_plate: 'WXB-987',
@@ -170,9 +182,9 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         carrier_name: '',
         origin_location: 'Bodega Central Calle 80',
         planned_date: new Date().toISOString(),
-        total_to_collect: 0,
+        total_to_collect: 180000,
         total_collected: 0,
-        total_prepaid: 0,
+        total_prepaid: 215000,
         total_changes: 0,
         total_withholdings: 0,
         total_credit: 0,
@@ -182,6 +194,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
           { sequence: 3, dispatch_number: 'REM-2026-00454', customer: 'Cliente Demo 3', address: 'Av 19 # 120-30', city: 'Bogotá D.C.', status: 'pending' },
         ],
       },
+      route_sheet: buildRouteSheet(SAMPLE_ROUTE),
     };
   }
 
@@ -263,7 +276,7 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         customerDisplayName(note.customer) ||
         customerDisplayName(user, 'Cliente');
       const phone = user.phone || '';
-      const address = this.formatAddress(note.customer_address);
+      const address = noteDeliveryAddress(note);
 
       return {
         sequence: Number(s.stop_sequence || 0),
@@ -331,21 +344,19 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
         total_credit: Number(route.total_credit || 0),
         stops,
       },
+      route_sheet: this.routeSheet(route, stops.map((stop: { customer: string }) => stop.customer)),
     };
   }
 
-  private formatAddress(addr: any): string {
-    if (!addr) return '';
-    if (typeof addr === 'string') return addr;
-    if (typeof addr === 'object') {
-      const parts = [
-        addr.address_line1,
-        addr.address_line2,
-        addr.city,
-        addr.state_province,
-      ].filter(Boolean);
-      return parts.join(', ');
-    }
-    return '';
+  /** La hoja lee el mismo nombre de cliente que `custom_variables.stops`. */
+  private routeSheet(route: any, customers: string[]) {
+    return buildRouteSheet({
+      ...route,
+      stops: (route.stops || []).map((stop: any, i: number) =>
+        stop.dispatch_note
+          ? { ...stop, dispatch_note: { ...stop.dispatch_note, customer_name: customers[i] } }
+          : stop,
+      ),
+    });
   }
 }

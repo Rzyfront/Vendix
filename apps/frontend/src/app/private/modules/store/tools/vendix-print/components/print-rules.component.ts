@@ -183,7 +183,7 @@ export class PrintRulesComponent {
       this.list(
         'Documentos',
         'file-text',
-        'Salen en una impresora de hojas, con el tamaño, los márgenes y la orientación de su plantilla. Para usar la tuya, elige el papel «Hojas» en «Equipos e impresoras».',
+        'Salen en una impresora de hojas, con el tamaño, los márgenes y la orientación de su plantilla. Los certificados de retención traen su propio tamaño, que no se cambia en Plantillas. Para usar la tuya, elige el papel «Hojas» en «Equipos e impresoras».',
         [
           ['Cotizaciones', ['quotation']],
           ['Órdenes de compra', ['purchase_order']],

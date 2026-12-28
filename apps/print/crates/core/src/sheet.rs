@@ -4,6 +4,7 @@
 
 use crate::layout::DriverPage;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Un papel de esta medida o menos es de rollo.
 pub const MAX_ROLL_MM: u32 = 120;
@@ -19,6 +20,15 @@ const STANDARD: [(f64, f64); 5] = [
     (148.0, 210.0),
     (210.0, 297.0),
 ];
+
+/// Lo que puede tardar un documento con todas sus copias desde que Vendix da permiso.
+/// Vendix espera diez minutos: pasados, preguntaría por algo que todavía está saliendo.
+const TOTAL: Duration = Duration::from_secs(9 * 60);
+
+/// Lo que le queda a un documento que empezó hace `elapsed`. `None`: ya no alcanza.
+pub fn time_left(elapsed: Duration) -> Option<Duration> {
+    TOTAL.checked_sub(elapsed).filter(|left| !left.is_zero())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Margins {
@@ -255,6 +265,16 @@ mod tests {
             .unwrap()
             .first;
         assert!(close(room(p), (180.0, 249.4)) && p.margins.bottom == 15.0, "{p:?}");
+    }
+
+    #[test]
+    fn all_the_copies_share_one_limit_below_the_server_wait() {
+        let secs = Duration::from_secs;
+        assert_eq!(time_left(secs(0)), Some(secs(540)));
+        // Dos copias de dos minutos: a la cola de Windows le quedan cinco, no ocho.
+        assert_eq!(time_left(secs(240)), Some(secs(300)));
+        assert_eq!(time_left(secs(540)), None);
+        assert_eq!(time_left(secs(900)), None);
     }
 
     #[test]

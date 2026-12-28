@@ -9,6 +9,7 @@ import { PrintTemplateCompilerService } from './print-template-compiler.service'
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
 import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
 import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
+import { routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
 import { RollTableColumn, fitRollTableColumns } from '../lib/roll-table-columns';
 import {
   PRINT_LOGO_DEFAULT_SIZE_MM,
@@ -37,6 +38,11 @@ import {
 } from '../../cash-registers/sessions/blind-close-email.template';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  formatStoreDate,
+  formatStoreTime,
+} from '../../../../common/utils/store-timezone.util';
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 9b — espejo estructural de
@@ -384,6 +390,11 @@ export class PrintLayoutComposerService {
     }
 
     const renderedSections: string[] = rendered.map((r) => r.html);
+    if (mode !== 'tokenized' && data.route_sheet) {
+      renderedSections.push(
+        routeArticlesBlock(data.route_sheet, (value) => this.compiler.escapeHtml(value)),
+      );
+    }
     // QUI-1200 (S3, D5, D6) — la contramarca va detrás de todo, como primera
     // hija del contenedor; sin ella el marcado es el de siempre (D13).
     const watermarkLayer = this.renderWatermarkLayer(definition, data, images);
@@ -501,6 +512,18 @@ export class PrintLayoutComposerService {
       return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, this.withCashTenderNote(data), mode, tz).compiled}</div>`;
     }
 
+    // QUI-1455 — la guía de ruta dibuja sus paradas y cobros, no `items`.
+    if (mode !== 'tokenized' && data.route_sheet) {
+      const zone = tz ?? DEFAULT_STORE_TIMEZONE;
+      const block = routeSheetBlock(
+        section.type,
+        data.route_sheet,
+        (value) => this.compiler.escapeHtml(value),
+        (date) => `${formatStoreDate(date, zone)} ${formatStoreTime(date, zone)}`,
+      );
+      if (block !== null) return block;
+    }
+
     switch (section.type) {
       case 'header':
         return this.renderHeaderSection(section, definition, data, mode);
@@ -552,7 +575,9 @@ export class PrintLayoutComposerService {
         return this.renderNotesSection(section, data, mode);
       case 'validity_banner':
         return this.renderValiditySection(section, data, mode);
-      // Los siguientes 3 tipos no tienen un layout propio en ninguna
+      case 'shipping_info':
+        return this.renderShippingSection(section, definition, data, mode);
+      // Los siguientes 2 tipos no tienen un layout propio en ninguna
       // plantilla sembrada hoy — se listan explícitamente (en vez de dejarlos
       // caer al `default`) para que el switch documente el universo cerrado
       // de `section.type` (ver `PrintSectionTypeEnum` en
@@ -560,7 +585,6 @@ export class PrintLayoutComposerService {
       // silencio es pérdida de datos, no tolerancia.
       case 'document_reference':
       case 'locations_info':
-      case 'shipping_info':
         return this.renderGenericFieldsSection(section, data, mode);
       // QUI-1200 (S3) — bloque «Imagen» de la galería de la tienda o el logo.
       case 'image':
@@ -3203,6 +3227,57 @@ export class PrintLayoutComposerService {
 
     if (rows.length === 0) return '';
     return `<div class="print-section section-validity" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${rows.join('')}</div>`;
+  }
+
+  /**
+   * `shipping_info` — qué remisión es, de quién y para dónde va (QUI-1455).
+   *
+   * La plantilla de fábrica trae la sección SIN `fields` y salía vacía: el
+   * cliente firmaba un papel sin su nombre ni el número. Como en el bloque del
+   * cliente, estos datos salen siempre salvo que la tienda apague alguno, y lo
+   * que ya imprime otra sección de la plantilla no se repite.
+   */
+  private renderShippingSection(
+    section: any,
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized' = 'dummy',
+  ): string {
+    const printed = new Set(
+      (definition.sections || []).filter((s) => s.enabled).map((s) => s.type as string),
+    );
+    const inParties = printed.has('parties_info');
+    const fixed = [
+      ...(inParties || printed.has('document_info')
+        ? []
+        : [
+            ['f_num', 'document.number', 'Remisión'],
+            ['f_date', 'document.date_formatted', 'Fecha'],
+          ]),
+      ...(inParties || printed.has('customer_info')
+        ? []
+        : [
+            ['f_cname', 'customer.name', 'Cliente'],
+            ['f_cnit', 'customer.tax_id', 'NIT / CC'],
+            ['f_cphone', 'customer.phone', 'Teléfono'],
+            ['f_caddr', 'customer.address', 'Dirección'],
+          ]),
+      ['f_carrier', 'document.shipping_carrier', 'Transportadora'],
+      ['f_tracking', 'document.shipping_tracking_number', 'Guía'],
+      ...(printed.has('custom_notes') ? [] : [['f_notes', 'document.notes', 'Notas']]),
+    ];
+    const configured: any[] = section.fields || [];
+    const isConfigured = (id: string, key: string) =>
+      configured.some((f) => f.id === id || f.key === key);
+    const fields = [
+      ...fixed
+        .filter(([id, key]) => !isConfigured(id, key))
+        .map(([id, key, label]) => ({ id, key, label, enabled: true })),
+      ...configured,
+    ];
+    const rows = this.renderExtraSectionFields({ fields }, data, mode);
+    if (!rows) return '';
+    return `<div class="print-section section-generic" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${rows}</div>`;
   }
 
   private renderGenericFieldsSection(section: any, data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {

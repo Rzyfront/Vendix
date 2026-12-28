@@ -57,13 +57,14 @@ export class PrintRoutesService {
 
   /** ¿La impresora tiene asignado algo que no sale en ese papel? */
   async hasOtherPaper(printerId: number, kind: PaperKind): Promise<boolean> {
-    const routes = await this.prisma.print_routes.findMany({
-      where: { printer_id: printerId },
-      select: { format_type: true },
-    });
-    const formats = new Set<DirectPrintFormat>(
-      routes.map((r: { format_type: string }) => r.format_type as DirectPrintFormat),
-    );
+    const saved: Array<PrintRouteScope & { format_type: string }> =
+      await this.prisma.print_routes.findMany({
+        where: { printer_id: printerId },
+        select: { format_type: true, kds_id: true, cash_register_id: true },
+      });
+    // La regla de un área o caja borrada no se aplica ni se ve: tampoco estorba.
+    const routes = saved.length ? await this.withScopeNames(saved) : [];
+    const formats = new Set(routes.map((r) => r.format_type as DirectPrintFormat));
     const papers = await Promise.all([...formats].map((format) => this.paperOf(format)));
     return papers.some((paper) => paper !== kind);
   }

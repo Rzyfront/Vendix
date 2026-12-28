@@ -293,9 +293,10 @@ impl Engine {
 
     /// Una copia de una hoja ya cargada con los bordes de `plan.first`. `Some`: el
     /// controlador rechazó la medida, no salió nada y hay que cargarla para ese papel.
-    pub fn print_sheet(&self, printer: &str, plan: &Plan) -> Result<Option<Placed>, Fault> {
+    /// `left` es lo que le queda a todo el documento.
+    pub fn print_sheet(&self, printer: &str, plan: &Plan, left: Duration) -> Result<Option<Placed>, Fault> {
         let first = plan.first;
-        let result = self.print_once(printer, first.into(), !first.own_paper, PAGES)?;
+        let result = self.print_once(printer, first.into(), !first.own_paper, PAGES.min(left))?;
         if matches!(&result, Err(e) if e.code() == E_INVALIDARG) && plan.fallback.is_some() {
             return Ok(plan.fallback);
         }

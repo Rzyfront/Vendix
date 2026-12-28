@@ -37,6 +37,13 @@ pub struct SheetOrder {
     pub allowed_at: SystemTime,
 }
 
+impl SheetOrder {
+    /// Un reloj que retrocede no cuenta como espera.
+    fn time_left(&self) -> Option<Duration> {
+        sheet::time_left(self.allowed_at.elapsed().unwrap_or_default())
+    }
+}
+
 pub enum Order {
     Test(Job),
     Sheet(SheetOrder),
@@ -141,7 +148,7 @@ impl Worker {
                     reply(Reply::Sent(claim.clone()));
                     let (name, reply) = (name.clone(), reply.clone());
                     let limit = if o.sheet.page.is_some() {
-                        spooler::PAGES_TOO_LONG
+                        o.time_left().unwrap_or_default().max(spooler::LAST_LOOK)
                     } else {
                         spooler::TOO_LONG
                     };
@@ -233,7 +240,13 @@ impl Worker {
         let copies = copies(s);
         let mut done = 0;
         while done < copies {
-            match engine.print_sheet(name, &plan).map_err(|f| partial(f, done, copies))? {
+            let left = o
+                .time_left()
+                .ok_or_else(|| partial("La impresora tardó demasiado.".into(), done, copies))?;
+            match engine
+                .print_sheet(name, &plan, left)
+                .map_err(|f| partial(f, done, copies))?
+            {
                 // Rechazó la medida sin imprimir: sale en el papel que tiene.
                 Some(own) => {
                     plan = sheet::Plan {
