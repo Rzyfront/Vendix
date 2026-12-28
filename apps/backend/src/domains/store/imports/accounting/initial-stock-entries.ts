@@ -7,7 +7,9 @@ import type { RevertBlockReason } from '../contracts/imports-contract';
 import { readEntryChains, type EntryChainState } from './entry-reversal-chain';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT, liveHistoricalEntries, type LiveHistoricalEntry } from './initial-stock-period';
 import {
+  EntryReversalRollbackError,
   ImportEntryReversalAdapter,
+  entryReconciliationSql,
   withEntryReversalRetry,
   type EntryReversalAttempt,
   type ImportEntryReversalResult,
@@ -142,7 +144,7 @@ export class InitialStockEntries {
         db,
         importScopedSql`SELECT e."id", e."entry_number", e."entry_date", p."id" AS period_id, p."name" AS period_name,
             (p."status"::text = 'open') AS period_open,
-            EXISTS (SELECT 1 FROM "bank_reconciliation_matches" m WHERE m."accounting_entry_id" = e."id") AS reconciled,
+            (${entryReconciliationSql(Prisma.sql`e."id"`)} IS NOT NULL) AS reconciled,
             EXISTS (SELECT 1 FROM "tax_declaration_drafts" d
               WHERE d."organization_id" = e."organization_id" AND d."accounting_entity_id" = e."accounting_entity_id"
                 AND d."status"::text = ANY(${[...PRESENTED_DECLARATION_STATUSES]}::text[])
@@ -469,7 +471,10 @@ export class InitialStockEntries {
     const write = (proof: EntryReversalAttempt) =>
       way === 'revert' ? this.reversal.revert(input, { ...ctx, attempt: proof }) : this.reversal.restore(input, { ...ctx, attempt: proof });
     // Without a proof, whoever opened the transaction runs it again on a conflict.
-    return attempt ? write(attempt) : withEntryReversalRetry(write, { delays_ms: [] });
+    return (attempt ? write(attempt) : withEntryReversalRetry(write, { delays_ms: [] })).catch((error: unknown) => {
+      if (!(error instanceof EntryReversalRollbackError)) throw error;
+      throw new InitialStockBlockedError(error.reason, entry_id, 'su asiento quedó en una conciliación bancaria');
+    });
   }
 
   private assertDone(done: ImportEntryReversalResult, entry_id: number): asserts done is Extract<ImportEntryReversalResult, { status: 'reverted' }> {

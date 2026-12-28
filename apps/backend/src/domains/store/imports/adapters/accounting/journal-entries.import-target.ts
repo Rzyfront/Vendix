@@ -81,6 +81,7 @@ import {
   type TableInfo,
   type Tenant,
 } from './accounting-table-reader';
+import { subledgersStoresOf } from '../import-subledgers-answer';
 import { CHART_DECISION_VALUES, normalizeChartCode } from './chart-of-accounts.import-target';
 import {
   JOURNAL_DECISION_KINDS,
@@ -284,18 +285,27 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
             AND (t."decided_by" -> 'replaced_by') IS NULL
             AND ((t."target_key" IN ('inventory_adjustments', ${ORG_STOCK}) AND t."movement" = 'initial_stock')
               OR t."column_map" @> '[{"movement": "initial_stock"}]'::jsonb)
-        AND NOT EXISTS (SELECT 1 FROM "import_decisions" d
-          WHERE d."run_id" = ${run_id} AND ${tenantSql(store, 'd')} AND d."kind" = 'opening_includes_subledgers' AND d."status" = 'resolved'
-            AND COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}') = 'yes')
         ORDER BY t."id"`,
     );
+    if (sheets.length === 0) return [];
+    const [silenced] = await query<{ suggested: unknown }>(
+      db,
+      importScopedSql`SELECT d."suggested" FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND ${tenantSql(store, 'd')} AND d."kind" = 'opening_includes_subledgers' AND d."status" = 'resolved'
+          AND COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}') = 'yes' LIMIT 1`,
+    );
+    // «Sí» leaves without an entry only the stock of the stores the card named.
+    const without = silenced ? subledgersStoresOf(silenced.suggested) : null;
+    if (silenced && !without) return [];
     const out = new Set<number>();
     for (const { id, target_key } of sheets) {
       if (target_key !== ORG_STOCK) out.add(tenant.store_id);
       else for (const store_id of await this.orgStockStores(db, tenant, id)) out.add(store_id);
     }
     // With books per store, the entries of the other stores go to their own.
-    return [...out].filter((id) => shared !== null || id === tenant.store_id).sort((a, b) => a - b);
+    return [...out]
+      .filter((id) => (shared !== null || id === tenant.store_id) && !without?.has(id === CENTRAL ? null : id))
+      .sort((a, b) => a - b);
   }
 
   private async orgStockStores(db: Db, tenant: Tenant, table_id: string): Promise<number[]> {

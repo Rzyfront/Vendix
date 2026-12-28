@@ -671,6 +671,10 @@ export class ApplyResultComponent {
     const created = entry.created ?? 0;
     const inProcess = entry.in_process ?? 0;
     const missing = entry.missing ?? 0;
+    const ofStores = (text: string, key: 'missing' | 'unclassified'): string => {
+      const stores = (entry.by_store ?? []).flatMap((store) => (store[key] ? [this.copy.entriesOfStore(store.store_name, store[key])] : []));
+      return stores.length > 0 ? `${text}. ${stores.join(' · ')}` : text;
+    };
     const lines: { icon: string; css: string; text: string }[] = [];
     if (inProcess > 0) {
       lines.push({
@@ -681,12 +685,12 @@ export class ApplyResultComponent {
     } else if (created > 0) {
       lines.push({ icon: 'check-circle', css: 'text-success', text: this.copy.entries(created) });
     }
-    if (missing > 0) lines.push({ icon: 'alert-triangle', css: 'text-warning', text: this.copy.entriesMissing(missing) });
+    if (missing > 0) lines.push({ icon: 'alert-triangle', css: 'text-warning', text: ofStores(this.copy.entriesMissing(missing), 'missing') });
     if ((entry.unclassified ?? 0) > 0) {
       lines.push({
         icon: 'alert-triangle',
         css: 'text-warning',
-        text: this.copy.entriesUnclassified(entry.unclassified!),
+        text: ofStores(this.copy.entriesUnclassified(entry.unclassified!), 'unclassified'),
       });
     }
     if (entry.without_cost > 0) {

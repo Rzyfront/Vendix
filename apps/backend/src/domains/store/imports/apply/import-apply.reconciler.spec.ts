@@ -937,6 +937,46 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
     });
   });
 
+  it('un fallo pasajero al reponer el inventario inicial se reintenta en la siguiente vuelta, sin esperar 15 min (u5-32)', async () => {
+    await withTwoStores(async (h) => {
+      const settle = jest.fn(async (): Promise<{ restored: number; waiting: number }> => ({ restored: 0, waiting: 1 }));
+      settle.mockRejectedValueOnce(new Error('could not serialize access'));
+      const env = await makeEnv(h, [{ ...widgetHandler('products'), settle } as any]);
+      const { run } = await setupRun(h, h.a, skus('IP', 1));
+      const tenant = { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+      const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id } });
+      const register = await h.tx.import_run_items.create({
+        data: { ...tenant, table_id, entity: 'initial_stock_entries', action: 'linked', group_key: '1435', revert_status: 'not_applicable' },
+      });
+      await h.tx.import_run_effects.create({
+        data: { ...tenant, item_id: register.id, kind: 'relation_link', ref_table: 'accounting_entries', ref_id: 1, ref_status: 'posted' },
+      });
+      await h.tx.import_runs.update({ where: { id: run.id }, data: { status: 'partial', completed_at: new Date(env.clock.now()) } });
+      const pass = () => env.reconciler.reconcile(new Date(env.clock.now()));
+      expect(await pass()).toMatchObject({ settled: 0 });
+      // The very next pass tries again; once per pass.
+      env.redis.advance(MINUTE);
+      await pass();
+      expect(settle).toHaveBeenCalledTimes(2);
+      // That one finished and something does not fit yet: it does wait.
+      env.redis.advance(MINUTE);
+      await pass();
+      expect(settle).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('«Aprobadas n de m»: un rechazo en una página donde otras esperan no se cuenta como pendiente (u5-25, u5-36)', async () => {
+    await withTwoStores(async (h) => {
+      const requestApprovals = jest.fn(async () => {
+        throw Object.assign(approvalError(3, 1), { rejected: 1 });
+      });
+      const env = await makeEnv(h, [{ ...widgetHandler('products'), requestApprovals } as any]);
+      const { approval } = await waitingRun(h, env, 3);
+      await env.reconciler.reconcile(new Date(env.clock.now()));
+      expect(await approval()).toMatchObject({ required: 3, approved: 1, pending: 1 });
+    });
+  });
+
   it('el latido de 2 min es el umbral del contrato', () => {
     expect(IMPORT_LIMITS.heartbeatStaleMs).toBe(2 * MINUTE);
   });

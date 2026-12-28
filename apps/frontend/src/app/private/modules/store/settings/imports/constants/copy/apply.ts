@@ -103,6 +103,17 @@ export const IMPORT_CONFIRM_COPY = {
   get stockEntriesStay(): string {
     return IMPORT_ENABLED_SCOPE.undo ? 'Si deshaces la carga, también se anulan' : 'Esta versión todavía no los anula en bloque';
   },
+  /** «Tienda Norte: se registrarán 3 asientos…» */
+  stockOfStore: (store: string, text: string): string => `${store}: ${text}`,
+  /** Stock of several stores: the sum of what each line above says. */
+  stockAllStores: (n: number, total: string): string =>
+    `En total ${n === 1 ? 'se registrará 1 asiento' : `se registrarán ${importThousands(n)} asientos`} por ${total}, en la contabilidad de cada tienda`,
+  stockWithoutBooks: 'No registra asientos de inventario: solo cambia la existencia',
+  /** D17 = «Sí» for this store: its line says why it has no entries. */
+  stockInBalance: 'Entra sin asiento, porque dijiste que sus saldos ya incluyen este inventario',
+  /** The same, of a store whose other rows do make entries (counts). */
+  stockPartInBalance: (n: number): string =>
+    `El inventario inicial de ${plural(n, 'producto o variante entra', 'productos o variantes entra')} sin asiento, porque dijiste que sus saldos ya lo incluyen`,
   stockWithoutLocation: (n: number): string =>
     `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
   /** `until`: «15 dic.» */
@@ -265,6 +276,8 @@ export const IMPORT_APPLY_COPY = {
     `Registrando asientos: ${importThousands(done)} de ${importThousands(total)}`,
   entriesMissing: (n: number): string =>
     n === 1 ? 'Falta 1 asiento por registrar' : `Faltan ${importThousands(n)} asientos por registrar`,
+  /** Stock of several stores: in whose accounting to look. */
+  entriesOfStore: (store: string, n: number): string => `${store}: ${importThousands(n)}`,
   entriesMissingMore: (n: number): string => `y ${importThousands(n)} más`,
   inventoryReconciliation: (inventory: string, account: string, balance: string): string =>
     `Inventario valorizado ${inventory} · Saldo ${account} en contabilidad ${balance}`,

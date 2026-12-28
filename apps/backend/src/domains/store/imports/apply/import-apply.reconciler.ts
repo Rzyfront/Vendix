@@ -23,6 +23,7 @@ import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './import-apply.repository';
 import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
+import { importTablesToWithdraw } from '../adapters/import-approval-marks';
 import type { ImportApplyHandler } from './import-apply.types';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
@@ -81,6 +82,11 @@ const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`
  */
 export const IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS = 15 * 60;
 const settleGuardKey = (publicId: string): string => `import:settle:${publicId}`;
+
+/** How often the requests a load left open are tried again, and for how long after the import last moved. */
+export const IMPORT_RECONCILER_WITHDRAW_BACKOFF_SECONDS = 5 * 60;
+const WITHDRAW_LOOKBACK_MS = 24 * HOUR_MS;
+const withdrawGuardKey = (publicId: string): string => `import:withdraw:${publicId}`;
 
 /** Statuses whose `emit_pending` effects belong to a job still at work. */
 const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'reverting'];
@@ -147,6 +153,8 @@ export interface ImportReconcileSummary {
   finished_reclaimed: number;
   /** Runs whose initial stock counts again after a cut (§6.5.1). */
   settled: number;
+  /** Runs whose left-out adjustments had a request still open, closed now. */
+  withdrawn: number;
 }
 
 /** A run that waits for approvals, as «Revisar aprobaciones» needs it. */
@@ -227,6 +235,9 @@ const record = (value: unknown): Record<string, unknown> | null =>
  * 6. **Initial stock taken out** by a load that never published its entries,
  *    or by one already undone (§6.5.1, u3-11): its target makes it count again.
  *
+ * 7. **Requests left open** by adjustments the person excluded (u5-36): closed
+ *    again, a bounded number of times per request.
+ *
  * `reverting` runs belong to the undo engine (u3-13).
  */
 @Injectable()
@@ -239,7 +250,7 @@ export class ImportApplyReconciler {
     private readonly repo: ImportApplyRepository,
     private readonly locks: ImportApplyLockService,
     private readonly jobs: ImportApplyJobProbe,
-    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'set'>,
+    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'set' | 'del'>,
     private readonly registry: ImportTargetRegistry,
     private readonly launcher: ImportApplyLauncher,
   ) {}
@@ -269,6 +280,7 @@ export class ImportApplyReconciler {
       reemitted: 0,
       finished_reclaimed: 0,
       settled: 0,
+      withdrawn: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -366,12 +378,22 @@ export class ImportApplyReconciler {
         if (await this.settle(run)) summary.settled += 1;
       });
     }
+    const withdrawDue = {
+      status: { notIn: [...EMIT_OWNED_STATUSES] },
+      updated_at: { gte: new Date(now.getTime() - WITHDRAW_LOOKBACK_MS) },
+      decisions: { some: { kind: 'approval', status: 'resolved', chosen: { path: ['value'], equals: 'exclude' } } },
+    };
+    for await (const run of this.candidates(withdrawDue)) {
+      await this.isolated(run, async () => {
+        if (await this.withdrawLeftOpen(run)) summary.withdrawn += 1;
+      });
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
           `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
           `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
-          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled}`,
+          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled} withdrawn=${summary.withdrawn}`,
       );
     }
     return summary;
@@ -555,9 +577,54 @@ export class ImportApplyReconciler {
     table: ImportApplyTableRow,
     handler: ImportApplyHandler | undefined,
   ): Promise<void> {
+    // The import already moved: whoever asked is told that, not this failure.
+    // What stays open is closed by `withdrawLeftOpen`.
+    try {
+      await this.withdraw(db, run, table, handler);
+    } catch (error) {
+      this.logger.warn(`[ImportReconciler] run=${run.public_id} table=${table.id} approval requests not closed: ${(error as Error)?.message ?? error}`);
+    }
+  }
+
+  private async withdraw(
+    db: ReturnType<ImportApplyTransactions['base']>,
+    run: Pick<ImportApprovalRun, 'id' | 'store_id'>,
+    table: ImportApplyTableRow,
+    handler: ImportApplyHandler | undefined,
+  ): Promise<{ closed: number; failed: number }> {
+    const out = { closed: 0, failed: 0 };
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
     const withdraw = importApprovalWithdrawal(this.registry, handler, table, decisions);
-    for (let after: number | null = 0; withdraw && after !== null; ) after = (await withdraw(after)).next;
+    for (let after: number | null = 0; withdraw && after !== null; ) {
+      const part = await withdraw(after);
+      out.closed += part.closed;
+      out.failed += part.failed;
+      after = part.next;
+    }
+    return out;
+  }
+
+  /**
+   * Requests of adjustments the person left out that nobody closed: the load
+   * could not, or the import was cancelled before its job. Only the ones this
+   * import marked and no other one may use, `IMPORT_WITHDRAW_RETRIES` times.
+   */
+  private async withdrawLeftOpen(run: CandidateRun): Promise<boolean> {
+    if (!(await this.firstIn(withdrawGuardKey(run.public_id), IMPORT_RECONCILER_WITHDRAW_BACKOFF_SECONDS))) return false;
+    const db = this.tx.base();
+    const open = new Set(await importTablesToWithdraw(db, run));
+    if (open.size === 0) return false;
+    let closed = 0;
+    let failed = 0;
+    for (const table of await this.repo.loadTables(db, run.store_id, run.id)) {
+      if (!table.target_key || !open.has(String(table.id))) continue;
+      const handler = this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined;
+      const done = await this.withdraw(db, run, table, handler);
+      closed += done.closed;
+      failed += done.failed;
+    }
+    if (failed > 0) this.logger.warn(`[ImportReconciler] run=${run.public_id}: ${failed} approval request(s) stay open`);
+    return closed > 0;
   }
 
   private async stillWaits(db: ReturnType<ImportApplyTransactions['base']>, run: ImportApprovalRun, tableId: string): Promise<boolean> {
@@ -615,9 +682,16 @@ export class ImportApplyReconciler {
   private async settle(run: CandidateRun): Promise<boolean> {
     if (!(await this.firstIn(settleGuardKey(run.public_id), IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS))) return false;
     let restored = 0;
-    for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
-      if (!handler.settle) continue;
-      restored += (await handler.settle({ id: run.id, store_id: run.store_id })).restored;
+    try {
+      for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
+        if (!handler.settle) continue;
+        restored += (await handler.settle({ id: run.id, store_id: run.store_id })).restored;
+      }
+    } catch (error) {
+      // It did not finish (a conflict, a cut connection): nobody has to do
+      // anything, so the next pass tries again instead of waiting.
+      await this.redis.del(settleGuardKey(run.public_id)).catch(() => 0);
+      throw error;
     }
     return restored > 0;
   }

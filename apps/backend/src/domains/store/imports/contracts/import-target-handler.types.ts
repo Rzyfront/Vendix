@@ -78,6 +78,12 @@ export interface RevertCtx {
   tx: Prisma.TransactionClient;
   revert_public_id: string;
   now: Date;
+  /**
+   * Stores whose locks the undo holds. An organization target does not write
+   * in another one: its warehouse changed of store meanwhile. Absent = the
+   * caller owns the transaction and its locks.
+   */
+  store_ids?: readonly number[];
 }
 
 /** One side effect reported by `applyPage`; the runner persists it. */

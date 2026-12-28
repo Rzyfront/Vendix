@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { GATE_RETRY_BY_REQUESTER } from '../../workflows/gates/approval-gate';
 import {
   importScopedExecuteRaw,
@@ -51,6 +52,19 @@ export async function markImportRequests(
   );
 }
 
+/** An import that did not leave its adjustments out may still use the request `g`; `own` = tables that do not count. */
+const neededBySomebody = (scope: ImportTenantScope, own: Prisma.Sql): Prisma.Sql => Prisma.sql`EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(g."request" -> 'import_tables') AS other(id)
+        JOIN "import_tables" t ON t."id" = other.id::bigint AND ${tenantSql(scope, 't')}
+        JOIN "import_runs" r ON r."id" = t."run_id" AND ${tenantSql(scope, 'r')}
+        WHERE NOT (${own}) AND r."status"::text = ANY(${[...WAITING_STATUSES]}::text[])
+          AND t."status"::text <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'applied', 'failed']}::text[])
+          AND NOT EXISTS (
+            SELECT 1 FROM "import_decisions" d
+            WHERE d."table_id" = t."id" AND ${tenantSql(scope, 'd')} AND d."kind" = 'approval' AND d."status" = 'resolved'
+              AND d."chosen" ->> 'value' = 'exclude'))`;
+
 /**
  * Open requests of the person that the table asked for, in order. `needed`:
  * another import that did not leave its adjustments out may still use it.
@@ -60,25 +74,54 @@ export async function importRequestsToWithdraw(
   scope: ImportTenantScope,
   { user_id, table_id, after }: { user_id: number; table_id: string; after: number },
 ): Promise<{ id: number; store_id: number; needed: boolean }[]> {
-  const ended = [...STAGING_IGNORED_TABLE_STATUSES, 'applied', 'failed'];
   return importScopedQueryRaw<{ id: number; store_id: number; needed: boolean }[]>(
     db,
     importScopedSql`
-      SELECT g."id", g."store_id", EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements_text(g."request" -> 'import_tables') AS other(id)
-        JOIN "import_tables" t ON t."id" = other.id::bigint AND ${tenantSql(scope, 't')}
-        JOIN "import_runs" r ON r."id" = t."run_id" AND ${tenantSql(scope, 'r')}
-        WHERE other.id <> ${table_id} AND r."status"::text = ANY(${[...WAITING_STATUSES]}::text[]) AND t."status"::text <> ALL(${ended}::text[])
-          AND NOT EXISTS (
-            SELECT 1 FROM "import_decisions" d
-            WHERE d."table_id" = t."id" AND ${tenantSql(scope, 'd')} AND d."kind" = 'approval' AND d."status" = 'resolved'
-              AND d."chosen" ->> 'value' = 'exclude')
-      ) AS needed
+      SELECT g."id", g."store_id", ${neededBySomebody(scope, Prisma.sql`other.id = ${table_id}`)} AS needed
       FROM "workflow_approval_gates" g
       WHERE ${tenantSql(scope, 'g')} AND g."status" = 'pending' AND g."requested_by_user_id" = ${user_id}
         AND g."request" ->> 'method' = ${GATE_RETRY_BY_REQUESTER} AND g."id" > ${after}
         AND g."request" -> 'import_tables' @> ${JSON.stringify([table_id])}::jsonb
       ORDER BY g."id" LIMIT ${IMPORT_WITHDRAW_BATCH}`,
   );
+}
+
+/** How many times the reconciler tries to close one request the load could not close. */
+export const IMPORT_WITHDRAW_RETRIES = 5;
+
+/**
+ * Tables of an import whose adjustments the person left out and that still
+ * have an open request nobody else may use: the load could not close it, or
+ * the import was cancelled before its job. Counts one more try on each of
+ * those requests (`request.withdraw_tries`, out of its hash), so one that
+ * never closes is not tried for ever.
+ */
+export async function importTablesToWithdraw(
+  db: Client,
+  run: { id: number; store_id: number; organization_id: number; user_id: number },
+): Promise<string[]> {
+  const scope = { organization_id: run.organization_id };
+  const store = { store_id: run.store_id };
+  const left = await importScopedQueryRaw<{ id: string }[]>(
+    db,
+    importScopedSql`SELECT DISTINCT t."id"::text AS id FROM "import_tables" t
+      JOIN "import_decisions" d ON d."table_id" = t."id" AND ${tenantSql(store, 'd')}
+      WHERE ${tenantSql(store, 't')} AND t."run_id" = ${run.id}
+        AND d."kind" = 'approval' AND d."status" = 'resolved' AND d."chosen" ->> 'value' = 'exclude'`,
+  );
+  if (left.length === 0) return [];
+  const own = left.map(({ id }) => id);
+  const tries = Prisma.sql`COALESCE((g."request" ->> 'withdraw_tries')::int, 0)`;
+  const found = await importScopedQueryRaw<{ import_tables: unknown }[]>(
+    db,
+    importScopedSql`UPDATE "workflow_approval_gates" AS g
+      SET "request" = jsonb_set(g."request", '{withdraw_tries}', to_jsonb(${tries} + 1))
+      WHERE ${tenantSql(scope, 'g')} AND g."status" = 'pending' AND g."requested_by_user_id" = ${run.user_id}
+        AND g."request" ->> 'method' = ${GATE_RETRY_BY_REQUESTER} AND ${tries} < ${IMPORT_WITHDRAW_RETRIES}
+        AND g."request" -> 'import_tables' ?| ${own}::text[]
+        AND NOT ${neededBySomebody(scope, Prisma.sql`other.id = ANY(${own}::text[])`)}
+      RETURNING g."request" -> 'import_tables' AS import_tables`,
+  );
+  const marked = new Set(found.flatMap(({ import_tables }) => tablesOf({ import_tables })));
+  return own.filter((id) => marked.has(id));
 }

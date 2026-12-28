@@ -203,6 +203,7 @@ export function importRevertDropsIncluded(
 type SoftDependency = ImportRevertPreview['soft_dependencies'][number];
 
 const PORTFOLIO: ReadonlySet<ImportRevertNode> = new Set(['receivables_opening', 'payables_opening']);
+const STOCK: ReadonlySet<ImportRevertNode> = new Set(['inventory_adjustments', 'org_inventory_adjustments']);
 
 /** One warning of D17 with its «Deshacer también» box: it never stops the undo. */
 export interface ImportRevertSoft {
@@ -254,7 +255,7 @@ export function importRevertSoft(
     const portfolio = nodes.some((node) => PORTFOLIO.has(node));
     out.push({
       direction: 'subledger_only',
-      notice: ticked ? '' : copy.softSubledger(nodes.includes('inventory_adjustments') || !portfolio, portfolio),
+      notice: ticked ? '' : copy.softSubledger(nodes.some((node) => STOCK.has(node)) || !portfolio, portfolio),
       full: outside[0]?.notice ?? '',
       label: copy.softAlso(copy.softBalance(entries)),
       targets: ['opening_balances'],

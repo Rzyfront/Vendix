@@ -368,6 +368,8 @@ export interface ImportApprovalRequired {
   required: number;
   approved: number;
   gate_id: number | null;
+  /** Of `required`, already answered with a «no»: nobody waits for them. */
+  rejected?: number;
 }
 
 export function isImportApprovalRequiredError(

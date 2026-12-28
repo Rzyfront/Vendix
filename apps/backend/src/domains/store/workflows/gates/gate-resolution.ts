@@ -126,18 +126,24 @@ export async function withdrawGate(
       select: { status: true, instance_id: true },
     });
     if (now?.status !== 'pending') return false;
+    // Not left by this call: whoever cancels it, now or later, the requester is told.
+    const unmark = () => db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = "request" - 'withdrawn'
+      WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id}`;
     await db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = "request" || '{"withdrawn":true}'::jsonb
       WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id} AND "status" = 'pending'`;
-    if (now.instance_id === null) {
-      // Lost only against the worker that is starting its request: read again.
-      if (await db.$transaction((tx) => cancelUnstartedGate(tx, gate, reason))) return true;
-      if (attempt >= GATE_WITHDRAW_ATTEMPTS) return false;
-      continue;
-    }
     try {
+      if (now.instance_id === null) {
+        // Lost only against the worker that is starting its request: read again.
+        if (await db.$transaction((tx) => cancelUnstartedGate(tx, gate, reason))) return true;
+        await unmark();
+        if (attempt >= GATE_WITHDRAW_ATTEMPTS) return false;
+        continue;
+      }
       await engine.cancel({ instanceId: now.instance_id, reason });
       return true;
     } catch (error) {
+      // What stopped the cancellation is what the caller has to know, also if the mark stays.
+      await unmark().catch(() => undefined);
       const moved = error instanceof VendixHttpException && GATE_MOVED_CODES.has(error.errorCode);
       if (!moved || attempt >= GATE_WITHDRAW_ATTEMPTS) throw error;
     }

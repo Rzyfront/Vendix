@@ -2038,7 +2038,7 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       });
     });
 
-    it('bank reconciliation match → entry_reconciled', async () => {
+    it('bank reconciliation, abierta: directa, agrupada o ajuste aprobado → entry_reconciled', async () => {
       await withTwoStores(async (h) => {
         const { ctx, entry, item } = await posted(
           h,
@@ -2065,19 +2065,35 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           amount: 1,
           type: 'credit',
         })) as number;
+        const held = [
+          {
+            item_id: item.id,
+            reason: 'entry_reconciled',
+            ref: { ref_table: 'bank_reconciliations', ref_id: reconciliation },
+            effect_kind: 'accounting_entry',
+          },
+        ];
+        const now = async () => (await ctx.probe()).postedEntries([item]);
+        // Crossed with a movement, in a reconciliation that is still open.
         const match = (await h.insert('bank_reconciliation_matches', {
           reconciliation_id: reconciliation,
           bank_transaction_id: transaction,
           accounting_entry_id: entry,
         })) as number;
-        expect(await (await ctx.probe()).postedEntries([item])).toEqual([
-          {
-            item_id: item.id,
-            reason: 'entry_reconciled',
-            ref: { ref_table: 'bank_reconciliation_matches', ref_id: match },
-            effect_kind: 'accounting_entry',
-          },
-        ]);
+        expect(await now()).toEqual(held);
+        // One of the entries grouped under a single movement.
+        await h.tx.$executeRaw(Prisma.sql`UPDATE bank_reconciliation_matches SET accounting_entry_id = NULL WHERE id = ${match}`);
+        expect(await now()).toEqual([]);
+        const grouped = (await h.insert('bank_reconciliation_match_items', { match_id: match, accounting_entry_id: entry, amount: 1 })) as number;
+        expect(await now()).toEqual(held);
+        // An adjustment of the reconciliation: only the approved one.
+        await h.tx.$executeRaw(Prisma.sql`DELETE FROM bank_reconciliation_match_items WHERE id = ${grouped}`);
+        const adjustment = (await h.insert('bank_reconciliation_adjustments', {
+          reconciliation_id: reconciliation, accounting_entry_id: entry, status: 'discarded', concept: 'comision', amount: 1,
+        })) as number;
+        expect(await now()).toEqual([]);
+        await h.tx.$executeRaw(Prisma.sql`UPDATE bank_reconciliation_adjustments SET status = 'approved' WHERE id = ${adjustment}`);
+        expect(await now()).toEqual(held);
       });
     });
 

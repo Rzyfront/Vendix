@@ -303,9 +303,12 @@ export interface VoidPlacementEntry {
   entry_number: string;
   entry_date: Date;
   accounting_entity_id: number | null;
-  /** QUI-1330: an adjustment of an open month keeps its own period. */
-  fiscal_period_id?: number;
-  source_type?: string | null;
+  /**
+   * QUI-1330: an adjustment of an open month keeps its own period. Required
+   * so no caller loses that rule by leaving them out; `null` says there is none.
+   */
+  fiscal_period_id: number | null;
+  source_type: string | null;
   total_debit: unknown;
   fiscal_period: { name: string; status: string };
 }

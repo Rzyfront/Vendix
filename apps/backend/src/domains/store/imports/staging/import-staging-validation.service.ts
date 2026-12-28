@@ -45,6 +45,7 @@ import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
+import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
@@ -210,11 +211,16 @@ const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 /** The opening balance target says whether the run has to ask D17 (§6.4). */
 type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
 
+/** The organization stock target says to which stores its initial stock goes (u5-25). */
+type PlacesStock = Pick<OrgInventoryAdjustmentsImportTarget, 'initialStockStores'>;
+
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
 
 const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
   table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
+const isOrgStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
+  table.target_key === ORG_STOCK_TARGET && table.movement === INITIAL_STOCK;
 
 /** What the homonyms of a file need of its rows. */
 const HOMONYM_COLUMNS = { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, existing_choice: true } as const;
@@ -465,6 +471,8 @@ export class ImportStagingValidationService {
     if (this.comparesWholeTable(ctx.table)) {
       await this.validateTable(run, tableId);
       if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+      // Another warehouse may be of a store whose balance has to be asked about.
+      if (isOrgStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
       return;
     }
     // What the rows said before the edit also decided the ones with their name.
@@ -579,22 +587,23 @@ export class ImportStagingValidationService {
     // With another answer, no sheet keeps what it said before.
     const from = asked ? null : table;
     const sheets = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, target_key: STOCK_TARGET, movement: INITIAL_STOCK },
+      where: { run_id: run.id, target_key: { in: [STOCK_TARGET, ORG_STOCK_TARGET] }, movement: INITIAL_STOCK },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
       if (from && !stock) break;
+      // It creates nothing: only the answer of D17 changes what its rows say.
+      if (isOrgStockSheet(sheet) && !asked) continue;
       if (from && (sheet.id === from.id || (isInitialStockSheet(from) && sheet.id < from.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }
     if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
     await this.revalidateSheets(run, checkpoint, (sheet) => {
-      if (sheet.target_key === ORG_STOCK_TARGET) return asked && sheet.movement === INITIAL_STOCK;
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
-    }, [ORG_STOCK_TARGET, ...PORTFOLIO_TARGETS]);
+    }, PORTFOLIO_TARGETS);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
     if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
     else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
@@ -628,7 +637,10 @@ export class ImportStagingValidationService {
     if (!target?.subledgersCard) return false;
     const before = await this.decisions.find(run.id, null, IMPORT_SUBLEDGERS_KIND);
     const answer = before ? this.decisions.toView(before).chosen : null;
-    const card = await target.subledgersCard({ store_id: run.store_id, organization_id: run.organization_id }, run.id);
+    const stock = this.registry.get(ORG_STOCK_TARGET) as unknown as Partial<PlacesStock> | undefined;
+    const stores = await stock?.initialStockStores?.(run);
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    const card = await target.subledgersCard(tenant, run.id, stores);
     if (!card) {
       if (before) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND);
       return !!answer;
