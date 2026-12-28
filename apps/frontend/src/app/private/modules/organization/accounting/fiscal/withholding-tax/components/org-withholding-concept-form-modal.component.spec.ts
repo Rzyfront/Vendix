@@ -5,6 +5,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
 import { TenantFacade } from '../../../../../../../core/store/tenant/tenant.facade';
+import { SelectorComponent } from '../../../../../../../shared/components/index';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { invalidateAccountMappingCache } from '../../../../../../../shared/utils/account-mapping-cache';
@@ -25,7 +26,7 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
     name: 'Honorarios',
     rate: 0.1,
     min_uvt_threshold: 0,
-    applies_to: 'services',
+    applies_to: 'service',
     supplier_type_filter: 'any',
     withholding_type: 'retefuente',
     account_code: '236515',
@@ -79,9 +80,31 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
 
   it('al crear sin cuenta no la envía', () => {
     const { component, emitted } = setup(null);
-    component.form.patchValue({ code: 'RF-02', name: 'Compras', rate_pct: 2.5 });
+    component.form.patchValue({ code: 'RF-02', name: 'Compras', rate_pct: 2.5, applies_to: 'purchase' });
     component.onSubmit();
     expect('account_code' in (emitted[0] as object)).toBeFalse();
+  });
+
+  it('QUI-1417: «Aplica a» es una lista en español, se debe elegir y envía el valor que acepta el servidor', () => {
+    const { component, emitted, fixture } = setup(null);
+    const labels = fixture.debugElement
+      .queryAll(By.directive(SelectorComponent))
+      .map((s) => (s.componentInstance as SelectorComponent).label());
+    expect(labels).toEqual(['Tipo de Retención *', 'Tipo de tercero al que aplica', 'Aplica a *']);
+    expect(component.appliesToOptions.map((o) => o.label)).toEqual([
+      'Compras', 'Servicios', 'Arrendamientos', 'Honorarios', 'Otros',
+    ]);
+
+    component.form.patchValue({ code: 'SAL', name: 'Salarios y pagos laborales', rate_pct: 0 });
+    component.onSubmit();
+    expect(emitted).toEqual([]);
+
+    const otros = component.appliesToOptions.find((o) => o.label === 'Otros')!;
+    component.form.controls['applies_to'].setValue(String(otros.value));
+    component.onSubmit();
+    expect(emitted[0]).toEqual(
+      jasmine.objectContaining({ applies_to: 'other', withholding_type: 'retefuente' }),
+    );
   });
 
   it('el selector solo ofrece la rama del tipo y cambiar el tipo quita una cuenta ajena', () => {

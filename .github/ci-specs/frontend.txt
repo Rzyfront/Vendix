@@ -348,6 +348,7 @@
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
+**/organization/accounting/fiscal/withholding-tax/components/org-withholding-concept-form-modal.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
 **/organization/accounting/pages/payables/payables.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
@@ -820,6 +821,7 @@
 **/store/orders/utils/order-date-range.util.spec.ts
 **/store/payment-center/pages/payment-center-pages.spec.ts
 **/store/payment-requests/interfaces/payment-request.interface.spec.ts
+**/store/payroll/pages/payroll-runs-page.component.spec.ts
 **/store/platform-crm/*.spec.ts
 **/store/pos/components/pos-session-detail-modal.component.spec.ts
 **/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts

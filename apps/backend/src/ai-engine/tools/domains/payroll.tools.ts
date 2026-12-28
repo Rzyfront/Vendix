@@ -7,7 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
-import { readBack } from './read-back';
+import { cautionSummary, readBack } from './read-back';
 import {
   ADVANCE_STATUS_LABELS,
   NOVELTY_STATUS_LABELS,
@@ -429,6 +429,45 @@ function projectFiscalProfile(profile: Record<string, any>) {
   };
 }
 
+/** One line that fits the card (200 characters): what to do and where. */
+const WITHHOLDING_PENDING_SUMMARY =
+  'Antes de pagar, revisa el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y declaraciones → Tipos de retención: falta registrar la retención.';
+/** After DIAN accepts it, paying may or may not retry: the full notice says it. */
+const WITHHOLDING_ON_DIAN_SUMMARY =
+  'La retención de esta nómina no llegó a la declaración: el aviso completo dice qué hacer y si se vuelve a intentar al pagar.';
+const WITHHOLDING_PAID_SUMMARY =
+  'Pide a tu contador que revise la retención de esta nómina antes de presentar la declaración: no quedó confirmada.';
+/** QUI-1419: how `PayrollFlowService` says that the entry waits for a closed month. */
+const CLOSED_MONTH_NOTICE = 'está cerrado en Contabilidad';
+const CLOSED_MONTH_SUMMARY =
+  'El asiento de esta nómina quedó pendiente porque su mes está cerrado en Contabilidad: el aviso completo dice qué hacer.';
+const CLOSED_MONTH_AND_WITHHOLDING_SUMMARY =
+  'Quedaron pendientes la retención de esta nómina y su asiento, porque su mes está cerrado en Contabilidad: el aviso completo dice qué hacer con cada uno.';
+
+/**
+ * QUI-1417: what the operation left undone (the withholding), for the person.
+ * The full notice goes in `accounting_warnings`; once paid nothing retries it.
+ */
+function accountingWarnings(
+  source: { accounting_warnings?: string[] },
+  summary: string,
+) {
+  const warnings = source.accounting_warnings ?? [];
+  if (warnings.length === 0) return {};
+  // QUI-1419: the closed month is another notice; it says nothing about the withholding.
+  const closed = warnings.filter((w) => w.includes(CLOSED_MONTH_NOTICE)).length;
+  return {
+    accounting_warnings: warnings,
+    ...cautionSummary(
+      closed === 0
+        ? summary
+        : closed === warnings.length
+          ? CLOSED_MONTH_SUMMARY
+          : CLOSED_MONTH_AND_WITHHOLDING_SUMMARY,
+    ),
+  };
+}
+
 export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
   const {
     payrollRunsService,
@@ -477,6 +516,20 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       };
     }
     return { ok: true, run };
+  };
+
+  /** QUI-1417: what to warn before paying (same flag the run detail shows). */
+  const withholdingsCaution = async (
+    run: PayrollRunDetail,
+  ): Promise<string | null> => {
+    try {
+      const detail = await payrollFlowService.withTransmission(run);
+      return detail.withholdings_pending === true
+        ? 'La retención de esta nómina no está en la declaración y al pagar se intenta registrar por última vez, en la declaración de este mes. Si aún no corriges el concepto «Salarios y pagos laborales», hazlo antes en Contabilidad → Retenciones y declaraciones → Tipos de retención; después tendría que sumarla tu contador.'
+        : null;
+    } catch {
+      return 'No pude comprobar si la retención de esta nómina ya está registrada: míralo en el detalle de la nómina antes de pagar.';
+    }
   };
 
   /** Lo que quedó guardado de la nómina, leído de nuevo. */
@@ -699,6 +752,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ...dian,
               status_code: (raw_response as any)?.status_code,
             },
+            ...accountingWarnings(status, WITHHOLDING_ON_DIAN_SUMMARY),
             ...(args.detail === true &&
               raw_response !== undefined && {
                 respuesta_completa: JSON.stringify(raw_response).slice(0, 4000),
@@ -952,7 +1006,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
-            ...(updated.accounting_warnings?.length && { nota: updated.accounting_warnings.join(' ') }),
+            ...accountingWarnings(updated, WITHHOLDING_PENDING_SUMMARY),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1005,8 +1059,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             message: `${gate.message} ${gate.next_step}`,
           };
         }
+        const caution = await withholdingsCaution(gate.run);
         return {
-          status: 'ok',
+          status: caution ? 'warning' : 'ok',
           target: `Pagar ${runSubject(gate.run)}`,
           changes: [
             {
@@ -1028,8 +1083,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               to: gate.run.payroll_items.length,
             },
           ],
-          message:
-            'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
+          message: caution
+            ? `${caution} El pago genera el asiento contable del desembolso.`
+            : 'La nómina está aprobada o enviada. El pago genera el asiento contable del desembolso.',
           domain: 'payroll',
         };
       },
@@ -1053,7 +1109,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
-            ...(updated.accounting_warnings?.length && { nota: updated.accounting_warnings.join(' ') }),
+            ...accountingWarnings(updated, WITHHOLDING_PAID_SUMMARY),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1179,6 +1235,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: boolean;
               message?: string;
             };
+            accounting_warnings?: string[];
           };
           return JSON.stringify({
             id: result.payroll_run.id,
@@ -1192,6 +1249,12 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
+            ...accountingWarnings(
+              result,
+              result.payroll_run.status === 'paid'
+                ? WITHHOLDING_PAID_SUMMARY
+                : WITHHOLDING_ON_DIAN_SUMMARY,
+            ),
             ...(await readSavedRun(runId)),
             next_step:
               'Verifica el estado con get_payroll_dian_status.',

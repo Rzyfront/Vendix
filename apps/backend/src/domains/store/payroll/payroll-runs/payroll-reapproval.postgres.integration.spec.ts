@@ -63,7 +63,7 @@ describeDestructiveE2E('Nómina revertida y aprobada de nuevo (QUI-1419)', () =>
   events.on('payroll.approved', (event) => autoEntry.onPayrollApproved(event).catch(() => undefined));
   events.on('payroll.paid', (event) => autoEntry.onPayrollPaid(event));
   const payroll = new PayrollFlowService(
-    prisma, {} as any, {} as any, events, {} as any, {} as any,
+    prisma, { revertAdvanceDeductions: async () => undefined } as any, {} as any, events, {} as any, {} as any,
   );
 
   const as = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -251,5 +251,42 @@ describeDestructiveE2E('Nómina revertida y aprobada de nuevo (QUI-1419)', () =>
       ['payroll.reapproved', 'posted'],
       ['payroll.paid', 'posted'],
     ]);
+  });
+
+  // QUI-1417: el gasto falla, la nómina se cancela o se revierte y después se reintenta.
+  it.each([
+    ['cancelada', '2026-06', '2026-06-30', 'cancelled', (id: number) => payroll.cancel(id)],
+    ['revertida', '2026-07', '2026-07-31', 'calculated', (id: number) => payroll.revertApproval(id)],
+  ] as const)('%s con su gasto en la bandeja: reintentarlo no lo mete en los libros', async (_case, month, last_day, status, undo) => {
+    const id = await calculated(month, last_day);
+    await as(() => payroll.approve(id));
+    await as(() => payroll.revertApproval(id));
+    const [{ id: first }] = await books(id);
+    const { fiscal_period_id } = await db.accounting_entries.findUniqueOrThrow({ where: { id: first } });
+    const setMonth = (value: 'open' | 'closed') =>
+      db.fiscal_periods.update({ where: { id: fiscal_period_id }, data: { status: value } });
+
+    await setMonth('closed');
+    await as(() => payroll.approve(id));
+    const [failure, ...others] = await waiting(id);
+    expect(failure.source_type).toBe('payroll.approved');
+    expect(others).toEqual([]);
+
+    await as<unknown>(() => undo(id));
+    expect(await db.payroll_runs.findUniqueOrThrow({ where: { id } })).toMatchObject({ status });
+    expect(await waiting(id)).toEqual([]);
+
+    await setMonth('open');
+    jobs.push(failure.id);
+    await drain();
+    expect((await books(id)).map((entry) => entry.status)).toEqual(['voided']);
+
+    // El fallo se anotó después de cancelar o revertir: la fila sigue abierta y tampoco entra.
+    await db.accounting_entry_failures.update({ where: { id: failure.id }, data: { resolved_at: null } });
+    jobs.push(failure.id);
+    await drain();
+    expect((await books(id)).map((entry) => entry.status)).toEqual(['voided']);
+    expect(await waiting(id)).toEqual([]);
+    expect(Object.values(await balances(id)).every((value) => value === 0)).toBe(true);
   });
 });

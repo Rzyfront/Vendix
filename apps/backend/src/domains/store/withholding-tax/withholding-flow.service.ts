@@ -11,6 +11,7 @@ import { startRead } from '@common/utils/start-read.util';
 import { civilDateForYear } from '@common/services/official-fiscal-resolver';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
+import { isLaborWithholdingConcept } from './labor-withholding-concept.util';
 import {
   deriveCounterpartyType,
   isSimpleRegime,
@@ -718,6 +719,7 @@ export class WithholdingFlowService {
       },
       select: {
         id: true,
+        code: true,
         name: true,
         applies_to: true,
         supplier_type_filter: true,
@@ -726,8 +728,9 @@ export class WithholdingFlowService {
     });
     return concepts.filter(
       (c) =>
-        c.supplier_type_filter === 'any' ||
-        c.supplier_type_filter === counterparty_type,
+        !isLaborWithholdingConcept(c) &&
+        (c.supplier_type_filter === 'any' ||
+          c.supplier_type_filter === counterparty_type),
     );
   }
 

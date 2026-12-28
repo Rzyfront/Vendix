@@ -517,6 +517,7 @@ src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/withholding-tax/withholding-flow.service.spec.ts
+src/domains/store/withholding-tax/withholding-resolver.service.spec.ts
 src/domains/store/withholding-tax/withholding-tax.controller.spec.ts
 src/domains/store/withholding-tax/withholding-tax.purchase-notice.spec.ts
 src/domains/store/workflows/access/workflow-access.service.spec.ts

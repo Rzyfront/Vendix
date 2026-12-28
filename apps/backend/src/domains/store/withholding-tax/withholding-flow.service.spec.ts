@@ -394,6 +394,43 @@ describe('WithholdingFlowService.resolvePracticed por operación (QUI-1208)', ()
     ).resolves.toEqual([[code, base, amount]]);
   });
 
+  describe('QUI-1417: el concepto de salarios no les retiene a los proveedores', () => {
+    const labor = (code: string, name: string) =>
+      concept(9, code, 'other', 0.01, { name, min_uvt_threshold: 0 });
+    const MANUAL = labor('365', 'Salarios y pagos laborales');
+    const SEEDED = labor('RTE_SALARIOS', 'Otro nombre');
+    const handwritten = { product_type: null, base: 1_000_000 };
+
+    it.each([
+      ['servicio', service(1_000_000)],
+      ['línea escrita a mano', handwritten],
+      ['mercancía', goods(1_000_000)],
+    ])('%s: con solo ese concepto no retiene', async (_case, item) => {
+      for (const salaries of [MANUAL, SEEDED]) {
+        await expect(
+          practiced([salaries], { base: 1_000_000, items: [item] }),
+        ).resolves.toEqual([]);
+      }
+    });
+
+    it('con otro concepto en «Otros», rige el otro', async () => {
+      for (const item of [service(1_000_000), handwritten]) {
+        await expect(
+          practiced([MANUAL, OTROS], { base: 1_000_000, items: [item] }),
+        ).resolves.toEqual([['OTROS_INGRESOS', 1_000_000, 25_000]]);
+      }
+    });
+
+    it('no cuenta para avisar que falta el concepto de Compras', async () => {
+      const result = await resolve([MANUAL], {
+        base: 1_000_000,
+        items: [goods(1_000_000)],
+        with_review: true,
+      });
+      expect(result.missing_purchase_concept).toBe(false);
+    });
+  });
+
   describe('aviso de honorarios y arriendos que no se aplicaron', () => {
     const named = [SERVICIOS, HONORARIOS_PN, ARRIENDO].map((c) => ({ ...c, name: c.code }));
     const [servicios, honorarios, arriendo] = named;

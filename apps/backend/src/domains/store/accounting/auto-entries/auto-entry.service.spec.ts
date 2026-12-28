@@ -1418,6 +1418,7 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
         accounting_entry_id: initial_accounting_entry_id as number | null,
         accounting_entity_id: 77,
         payroll_number: 'NOM-2026-0001',
+        status: 'approved',
       },
       entries: [] as Array<{ id: number; source_type: string; source_id: number; status?: string }>,
     };
@@ -1530,6 +1531,21 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
     expect(post).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
+
+  it.each(['calculated', 'cancelled'])(
+    'QUI-1417: reverted or cancelled («%s») before the accrual took the lock → books nothing; approved again, once',
+    async (status) => {
+      const { service, db, count, failures } = build();
+      db.run.status = status;
+      await expect(service.onPayrollApproved(event)).resolves.toBeNull();
+      expect(count('payroll.approved')).toBe(0);
+      expect(failures.recordFailure).not.toHaveBeenCalled();
+
+      db.run.status = 'approved';
+      await service.onPayrollApproved(event);
+      expect(count('payroll.approved')).toBe(1);
+    },
+  );
 
   it('serializes the accrual per run with an advisory lock', async () => {
     const { service, lockCalls } = build();
