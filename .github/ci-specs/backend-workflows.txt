@@ -94,6 +94,7 @@ src/domains/organization/accounts-payable/org-accounts-payable.purchase-notice.s
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
+src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
@@ -103,7 +104,9 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
+src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
@@ -240,6 +243,7 @@ src/domains/store/invoicing/dian-config/dian-test.service.inheritable.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.issuer-nit-guard.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.requirements.spec.ts
 src/domains/store/invoicing/dian-config/same-organization-nit.util.spec.ts
+src/domains/store/invoicing/establishments/fiscal-establishments.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
@@ -258,6 +262,7 @@ src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.t
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
+src/domains/store/invoicing/utils/establishment-address.util.spec.ts
 src/domains/store/invoicing/utils/invoice-number-generator.spec.ts
 src/domains/store/invoicing/utils/note-prefix-cross-account.spec.ts
 src/domains/store/invoicing/utils/resolution-selection.util.spec.ts
@@ -272,6 +277,7 @@ src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
 src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
+src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
@@ -369,6 +375,7 @@ src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
+src/domains/store/payments/services/organization-payment-policies.service.spec.ts
 src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
 src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
@@ -383,6 +390,7 @@ src/domains/store/payments/utils/payment-sale-share.util.spec.ts
 src/domains/store/payments/utils/pos-order-lines.util.spec.ts
 src/domains/store/payments/utils/pos-sale-total-guard.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
+src/domains/store/payroll/advances/advances.service.spec.ts
 src/domains/store/payroll/calculation/novelty-valuation.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
 src/domains/store/payroll/calculation/payroll-legal-year.spec.ts

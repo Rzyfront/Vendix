@@ -76,6 +76,11 @@ export interface InvoiceProviderAdapter {
 
 export interface ProviderInvoiceData {
   invoice_number: string;
+  /**
+   * QUI-1451 · Tienda que vende. Solo se usa cuando la organización factura con
+   * un NIT único: el documento declara la dirección de esa tienda.
+   */
+  issuing_store_id?: number;
   invoice_type: string;
   issue_date: string;
   issue_time?: string;

@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   inject,
+  input,
   output,
   signal,
   viewChild,
@@ -39,14 +40,18 @@ import { provideOrgDianApi } from '../../services/org-dian-context.factory';
     <app-button
       size="sm"
       variant="outline"
-      [iconOnlyMobile]="true"
-      customClasses="min-h-11 !w-11 !px-0 md:!w-auto md:!px-3"
-      ariaLabel="Documento soporte"
+      [iconOnlyMobile]="iconOnlyMobile()"
+      [customClasses]="
+        iconOnlyMobile()
+          ? 'min-h-11 !w-11 !px-0 md:!w-auto md:!px-3'
+          : 'min-h-11'
+      "
+      [ariaLabel]="label() === 'Documento soporte' ? label() : label() + ' documento soporte'"
       [loading]="opening()"
       (clicked)="open()"
     >
       <app-icon slot="icon" name="file-check" [size]="16" />
-      Documento soporte
+      {{ label() }}
     </app-button>
 
     <app-modal
@@ -72,6 +77,8 @@ import { provideOrgDianApi } from '../../services/org-dian-context.factory';
   `,
 })
 export class OrgSupportDocumentSetupComponent {
+  readonly label = input('Documento soporte');
+  readonly iconOnlyMobile = input(true);
   /** Se cerró el asistente: la lista de configuraciones pudo cambiar. */
   readonly closed = output<void>();
 

@@ -95,7 +95,7 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
         service: new ExpenseFlowService(
           prisma as never,
           emitter as never,
-          {} as never,
+          { isCashRegisterEnabled: jest.fn().mockResolvedValue(false) } as never,
         ),
       };
     };

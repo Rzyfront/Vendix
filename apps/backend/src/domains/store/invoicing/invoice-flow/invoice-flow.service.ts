@@ -5552,6 +5552,7 @@ export class InvoiceFlowService {
     // Build provider data from invoice
     const provider_data: DianProviderInvoiceData = {
       invoice_number: invoice.invoice_number,
+      issuing_store_id: invoice.store_id ?? undefined,
       invoice_type: invoice.invoice_type,
       issue_date: this.formatIssueDate(invoice.issue_date, timezone),
       issue_time: this.formatIssueTime(

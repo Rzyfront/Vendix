@@ -367,7 +367,8 @@ export class DianConfigController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: ApplyNumberingRangesDto,
   ) {
-    const result = await this.dian_numbering_range_service.applyRanges(id, dto);
+    const result =
+      await this.dian_numbering_range_service.applyRangesFromStore(id, dto);
     return this.response_service.updated(result);
   }
 

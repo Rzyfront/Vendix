@@ -239,6 +239,16 @@
                   <span class="footer-value">{{ getFooterValue(item) }}</span>
                 </div>
               }
+              @if (cardConfig().footerSecondary; as secondary) {
+                <div class="footer-content footer-content--secondary">
+                  <span class="footer-label">{{ secondary.label }}</span>
+                  <span
+                    class="footer-secondary-value"
+                    [ngStyle]="secondary.valueStyle ? secondary.valueStyle(item) : null"
+                    >{{ getDetailValue(item, secondary) }}</span
+                  >
+                </div>
+              }
               @if (!cardConfig().footerKey) {
                 <div class="footer-content-spacer"></div>
               }

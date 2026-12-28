@@ -4,6 +4,7 @@ import { Observable, throwError } from 'rxjs';
 import { map, catchError } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { BulkUploadFileInfo } from '../../bulk-uploads/bulk-upload-log.interface';
+import type { ExpensePaymentSources } from '../../expenses/interfaces/expense.interface';
 import {
   Employee,
   PayrollRun,
@@ -355,6 +356,11 @@ export class PayrollService {
     return this.http.get<ApiResponse<AdvanceStats>>(this.getApiUrl('advances/stats'));
   }
 
+  /** Cajas abiertas y cuentas bancarias de las que puede salir un anticipo. */
+  getAdvancePaymentSources(): Observable<ApiResponse<ExpensePaymentSources>> {
+    return this.http.get<ApiResponse<ExpensePaymentSources>>(this.getApiUrl('advances/payment-sources'));
+  }
+
   createAdvance(dto: CreateAdvanceDto): Observable<ApiResponse<EmployeeAdvance>> {
     return this.http.post<ApiResponse<EmployeeAdvance>>(this.getApiUrl('advances'), dto);
   }
@@ -367,8 +373,12 @@ export class PayrollService {
     return this.http.patch<ApiResponse<EmployeeAdvance>>(this.getApiUrl(`advances/${id}/reject`), {});
   }
 
-  cancelAdvance(id: number): Observable<ApiResponse<EmployeeAdvance>> {
-    return this.http.patch<ApiResponse<EmployeeAdvance>>(this.getApiUrl(`advances/${id}/cancel`), {});
+  /** `cash_session_id`: la caja a la que vuelve el dinero, si hubo que elegirla. */
+  cancelAdvance(id: number, cash_session_id?: number): Observable<ApiResponse<EmployeeAdvance>> {
+    return this.http.patch<ApiResponse<EmployeeAdvance>>(
+      this.getApiUrl(`advances/${id}/cancel`),
+      cash_session_id ? { cash_session_id } : {},
+    );
   }
 
   registerAdvancePayment(id: number, dto: AdvanceManualPaymentDto): Observable<ApiResponse<EmployeeAdvance>> {

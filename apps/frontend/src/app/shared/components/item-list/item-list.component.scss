@@ -459,6 +459,18 @@
   gap: 2px;
 }
 
+.footer-content--secondary {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+}
+
+// `valueStyle` puede cambiar el color de cada valor.
+.footer-secondary-value {
+  color: var(--color-text-primary);
+  font-size: var(--fs-sm);
+}
+
 .footer-label {
   font-size: 10px;
   font-weight: var(--fw-medium);

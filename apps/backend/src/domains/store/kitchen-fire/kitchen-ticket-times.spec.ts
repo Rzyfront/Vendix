@@ -110,6 +110,33 @@ describe('QUI-1329 — foto del tablero con memoria acotada', () => {
     expect(snap.closed?.[0]).not.toHaveProperty('items');
   });
 
+  it('QUI-1457: la foto dice si la tienda pide confirmar; sin ajuste, sí', async () => {
+    const { service } = build();
+    expect((await service.getActiveTicketsSnapshot(120)).confirm_status_change).toBe(true);
+    (service as any).prisma.store_settings.findUnique = async () => ({
+      settings: { restaurant: { kds_confirm_status_change: false } },
+    });
+    expect((await service.getActiveTicketsSnapshot(120)).confirm_status_change).toBe(false);
+  });
+
+  it('QUI-1457: al guardar los ajustes avisa solo a los tableros de esa tienda', async () => {
+    const { service } = build();
+    const findUnique = jest.fn(async () => ({
+      settings: { restaurant: { kds_confirm_status_change: false } },
+    }));
+    (service as any).prisma.withoutScope = () => ({ store_settings: { findUnique } });
+    const push = jest.spyOn(service as any, 'pushKitchenEvent').mockImplementation(() => undefined);
+
+    await service.onStoreSettingsUpdated({ store_id: 9, lazy: true });
+    expect(push).not.toHaveBeenCalled();
+    await service.onStoreSettingsUpdated({ store_id: 9 });
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 9 } }));
+    expect(push).toHaveBeenCalledWith(
+      9,
+      expect.objectContaining({ type: 'settings.updated', confirm_status_change: false }),
+    );
+  });
+
   it('«Ver más» solo lee tickets de la tienda en contexto', async () => {
     const { service, findMany } = build();
     await service.findTicketsByIds([20, 21]);

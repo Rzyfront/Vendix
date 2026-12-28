@@ -301,8 +301,8 @@ export class ExpensesEffects {
   refundExpense$ = createEffect(() =>
     this.actions$.pipe(
       ofType(ExpensesActions.refundExpense),
-      switchMap(({ id, reason }) =>
-        this.expensesService.refundExpense(id, reason).pipe(
+      switchMap(({ id, reason, cash_session_id }) =>
+        this.expensesService.refundExpense(id, reason, cash_session_id).pipe(
           map((response) =>
             ExpensesActions.refundExpenseSuccess({ expense: response.data }),
           ),

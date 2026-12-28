@@ -318,6 +318,7 @@ export class ExpensesController {
     const result = await this.expense_flow_service.refund(
       +id,
       refund_dto.reason,
+      refund_dto.cash_session_id,
     );
     return this.response_service.success(
       result,

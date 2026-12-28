@@ -62,6 +62,16 @@ export class ApplyNumberingRangeItemDto {
   @IsNotEmpty()
   @MaxLength(10)
   prefix: string;
+
+  /**
+   * QUI-1451 · Tienda que recibe ESTE rango. Permite repartir en un solo paso
+   * las numeraciones entre varias tiendas; gana sobre el `store_id` del lote.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  store_id?: number;
 }
 
 /**

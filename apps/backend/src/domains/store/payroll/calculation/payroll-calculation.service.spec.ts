@@ -687,6 +687,32 @@ describe('PayrollCalculationService — commercial month days and advances on re
     );
   });
 
+  it('QUI-1399: si un anticipo cambió mientras se calculaba, la corrida vuelve a borrador', async () => {
+    const advances = {
+      ...idleAdvances(),
+      calculateDeductionForPayroll: jest.fn().mockResolvedValue(200_000),
+      applyPayrollDeduction: jest.fn().mockResolvedValue(50_000),
+    };
+    const { service, prisma } = build(advances);
+    prisma.payroll_runs.updateMany = jest.fn();
+
+    await expect(
+      service.calculateForRun(
+        55,
+        new Date('2026-06-01'),
+        new Date('2026-06-30'),
+        null,
+        rules,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PAYROLL_ADVANCE_CHANGED_001' });
+    // Una vez al empezar y otra para devolver lo que alcanzó a descontar.
+    expect(advances.revertDeductionsForRun).toHaveBeenCalledTimes(2);
+    expect(prisma.payroll_runs.updateMany).toHaveBeenCalledWith({
+      where: { id: 55, status: 'calculated' },
+      data: { status: 'draft' },
+    });
+  });
+
   it('revertAdvanceDeductions (used by cancel) delegates to the advances service', async () => {
     const advances = idleAdvances();
     const { service } = build(advances);

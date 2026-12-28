@@ -22,6 +22,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       settleSupportDocumentEntry: jest.fn(),
       retryIntercompanyTransfer: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
+      retryEmployeeAdvance: jest.fn(),
       replayArPaymentRegistered: jest.fn(),
     };
     const failure_service = {
@@ -182,6 +183,25 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
 
     await processor.process({ data: { failure_id: FAILURE_ID } } as any);
     expect(auto_entry_service.retryCreditSaleLifecycle).toHaveBeenCalledWith({ order_id: 70, organization_id: 3, user_id: 7 });
+    expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+    expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1399: el paso de un anticipo que falló sin asiento se repite entero y solo se cierra si quedó completo', async () => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event = { advance_id: 3, organization_id: 3, store_id: 10, amount: 300000 };
+    failure_service.findOne.mockResolvedValue({
+      id: FAILURE_ID, handler_key: 'employee_advance.delivered', resolved_at: null,
+      event_payload: {
+        source_type: 'employee_advance.delivered', source_id: 3, organization_id: 3, store_id: 10, lines: [],
+        employee_advance: { step: 'delivered', event },
+      },
+    });
+    auto_entry_service.retryEmployeeAdvance.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(failure_service.markResolved).not.toHaveBeenCalled();
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(auto_entry_service.retryEmployeeAdvance).toHaveBeenCalledWith('delivered', event);
     expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
     expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
   });
