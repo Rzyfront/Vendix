@@ -1,29 +1,35 @@
 import { HttpRequest } from '@angular/common/http';
-import { chargedOrderId } from './charged-here.interceptor';
+import { chargedKey } from './charged-here.interceptor';
 
 const API = 'https://api.test/api/store';
 const post = (path: string, body: unknown = {}) => new HttpRequest<unknown>('POST', `${API}${path}`, body);
 
-describe('chargedOrderId (QUI-1465)', () => {
+describe('chargedKey (QUI-1465)', () => {
   it('recognizes the charge of the POS and of a table', () => {
     const body = { data: { order: { id: 900 }, payment: { id: 1 } } };
-    expect(chargedOrderId(post('/payments/pos'), body)).toBe(900);
-    expect(chargedOrderId(post('/payments/pos'), { data: { order: { id: 900 }, payments: [{}] } })).toBe(900);
+    expect(chargedKey(post('/payments/pos'), body)).toBe(900);
+    expect(chargedKey(post('/payments/pos'), { data: { order: { id: 900 }, payments: [{}] } })).toBe(900);
   });
 
   it('a saved draft is not a charge', () => {
-    expect(chargedOrderId(post('/payments/pos'), { data: { order: { id: 900 }, payment: null } })).toBeNull();
+    expect(chargedKey(post('/payments/pos'), { data: { order: { id: 900 }, payment: null } })).toBeNull();
   });
 
   it('recognizes the charge of an order that already exists', () => {
-    expect(chargedOrderId(post('/payments', { orderId: 901 }), { data: { success: true } })).toBe(901);
-    expect(chargedOrderId(post('/orders/902/flow/pay'), {})).toBe(902);
-    expect(chargedOrderId(post('/orders/903/split/accounts/4/pay'), {})).toBe(903);
+    expect(chargedKey(post('/payments', { orderId: 901 }), { data: { success: true } })).toBe(901);
+    expect(chargedKey(post('/orders/902/flow/pay'), {})).toBe(902);
+    expect(chargedKey(post('/orders/903/split/accounts/4/pay'), {})).toBe(903);
+  });
+
+  it('recognizes a payment confirmed at the table, in a split check or in a payment request', () => {
+    expect(chargedKey(post('/table-sessions/4/payments/10/confirm'), {})).toBe('order_payment:10');
+    expect(chargedKey(post('/orders/903/split/accounts/4/payments/11/confirm'), {})).toBe('order_payment:11');
+    expect(chargedKey(post('/payment-requests/7/confirm'), {})).toBe('payment_request:7');
   });
 
   it('ignores everything else', () => {
-    expect(chargedOrderId(post('/payments/bank-accounts', { orderId: 1 }), {})).toBeNull();
-    expect(chargedOrderId(post('/orders/902/flow/ship'), {})).toBeNull();
-    expect(chargedOrderId(new HttpRequest<unknown>('GET', `${API}/payments`), {})).toBeNull();
+    expect(chargedKey(post('/payments/bank-accounts', { orderId: 1 }), {})).toBeNull();
+    expect(chargedKey(post('/orders/902/flow/ship'), {})).toBeNull();
+    expect(chargedKey(new HttpRequest<unknown>('GET', `${API}/payments`), {})).toBeNull();
   });
 });

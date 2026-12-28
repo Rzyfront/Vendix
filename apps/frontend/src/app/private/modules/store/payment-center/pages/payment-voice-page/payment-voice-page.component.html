@@ -13,8 +13,11 @@
       <div class="min-w-0 flex-1">
         <h2 class="text-base font-semibold text-text-primary">Anunciar los pagos en voz alta</h2>
         <p class="mt-1 text-sm text-text-secondary">
-          Cuando se confirma una transferencia, el equipo donde se cobró lo dice una vez. Usa la voz del equipo y no gasta tu
-          saldo de IA.
+          Cuando entra un pago por transferencia o en línea, el equipo donde se cobró lo dice una vez. El efectivo y el
+          datáfono no suenan. Usa la voz del equipo y no gasta tu saldo de IA.
+        </p>
+        <p class="mt-1 text-sm text-text-secondary">
+          Cada persona ajusta o calla su equipo en Mi perfil → Apariencia.
         </p>
       </div>
     </div>
@@ -49,115 +52,31 @@
       <h3 class="mt-4 text-sm font-semibold text-text-primary">Qué anuncia</h3>
       <app-setting-toggle
         label="Pagos confirmados"
-        description="Validados por una persona o por el asistente."
+        description="Transferencias cobradas o confirmadas, y pagos en línea aprobados."
         [disabled]="!canEdit() || saving()"
         [ngModel]="store().announce_confirmed"
         (ngModelChange)="toggle('announce_confirmed', $event)"
       />
-      <app-setting-toggle
-        label="Pagos repetidos"
-        description="Con otro tono y sin dar detalles: «Revisa el último pago»."
-        [disabled]="!canEdit() || saving()"
-        [ngModel]="store().announce_repeated"
-        (ngModelChange)="toggle('announce_repeated', $event)"
-      />
-      <app-setting-toggle
-        label="Pagos que hay que revisar"
-        description="Cuando el pago no coincide con la venta: «Revisa el último pago»."
-        [disabled]="!canEdit() || saving()"
-        [ngModel]="store().announce_review"
-        (ngModelChange)="toggle('announce_review', $event)"
-      />
+      @if (reviewReady) {
+        <app-setting-toggle
+          label="Pagos repetidos"
+          description="Con otro tono y sin dar detalles: «Revisa el último pago»."
+          [disabled]="!canEdit() || saving()"
+          [ngModel]="store().announce_repeated"
+          (ngModelChange)="toggle('announce_repeated', $event)"
+        />
+        <app-setting-toggle
+          label="Pagos que hay que revisar"
+          description="Cuando el pago no coincide con la venta: «Revisa el último pago»."
+          [disabled]="!canEdit() || saving()"
+          [ngModel]="store().announce_review"
+          (ngModelChange)="toggle('announce_review', $event)"
+        />
+      }
     }
   </app-card>
 
   <app-card [responsive]="true">
-    <h2 class="text-base font-semibold text-text-primary">En este equipo</h2>
-    <p class="mt-1 text-sm text-text-secondary">
-      Se guarda en este navegador. Respeta el horario sin molestar de cada persona.
-    </p>
-
-    <app-setting-toggle
-      label="Sonar en este equipo"
-      [description]="
-        store().enabled
-          ? 'Dice los pagos que se cobran aquí o en la caja que tengas abierta.'
-          : 'Empieza a sonar cuando la tienda encienda el anuncio.'
-      "
-      [ngModel]="preferences.current().enabled"
-      (ngModelChange)="preferences.update({ enabled: $event })"
-    />
-
-    @if (preferences.current().enabled) {
-      <app-setting-toggle
-        label="Este equipo anuncia todo"
-        description="Dice los pagos de toda la tienda, también los de la tienda en línea. Útil para un televisor o una tableta en la barra."
-        [ngModel]="preferences.current().announceAll"
-        (ngModelChange)="preferences.update({ announceAll: $event })"
-      />
-
-      <div class="mt-4 space-y-4">
-        @if (noVoice()) {
-          <app-alert-banner variant="warning" icon="alert-triangle">
-            Este equipo no tiene una voz en español. Sonará el tono y verás el anuncio en la pantalla.
-          </app-alert-banner>
-        } @else {
-          <div>
-            <label for="payment-voice-name" class="block text-sm font-medium text-text-primary">Voz</label>
-            <select
-              id="payment-voice-name"
-              class="mt-1 min-h-11 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary"
-              (change)="onVoice($event)"
-            >
-              @for (option of speech.voices(); track option.voiceURI) {
-                <option [value]="option.voiceURI" [selected]="option.voiceURI === voiceURI()">
-                  {{ option.name }} ({{ option.lang }}){{ option.localService ? '' : ' · Requiere internet' }}
-                </option>
-              }
-            </select>
-          </div>
-          <div>
-            <label for="payment-voice-rate" class="block text-sm font-medium text-text-primary">
-              Velocidad ({{ preferences.current().rate.toFixed(1) }}x)
-            </label>
-            <input
-              id="payment-voice-rate"
-              type="range"
-              class="mt-1 h-11 w-full accent-primary sm:max-w-sm"
-              step="0.1"
-              [min]="minRate"
-              [max]="maxRate"
-              [value]="preferences.current().rate"
-              (input)="onRange('rate', $event)"
-            />
-          </div>
-        }
-        <div>
-          <label for="payment-voice-volume" class="block text-sm font-medium text-text-primary">
-            Volumen ({{ preferences.current().volume }} %)
-          </label>
-          <input
-            id="payment-voice-volume"
-            type="range"
-            class="mt-1 h-11 w-full accent-primary sm:max-w-sm"
-            min="0"
-            max="100"
-            step="5"
-            [value]="preferences.current().volume"
-            (input)="onRange('volume', $event)"
-          />
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <app-button variant="outline" size="sm" [loading]="testing()" (clicked)="test()">
-            <app-icon slot="icon" name="volume-2" [size]="14" />
-            Probar
-          </app-button>
-          @if (testNotice(); as text) {
-            <p class="text-sm text-text-secondary" role="status">«{{ text }}»</p>
-          }
-        </div>
-      </div>
-    }
+    <app-payment-voice-device />
   </app-card>
 </div>

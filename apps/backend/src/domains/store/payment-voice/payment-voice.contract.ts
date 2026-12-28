@@ -8,6 +8,8 @@ export type PaymentVoiceClaimRole = (typeof PAYMENT_VOICE_CLAIM_ROLES)[number];
 export interface PaymentVoiceSignal {
   type: typeof PAYMENT_VOICE_EVENT;
   event_id: string;
+  /** `order_payment:<id>` o `payment_request:<id>`. */
+  payment_ref: string | null;
   order_id: number | null;
   cash_session_id: number | null;
   created_by_user_id: number | null;

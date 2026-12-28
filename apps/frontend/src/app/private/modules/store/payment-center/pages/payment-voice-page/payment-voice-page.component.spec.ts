@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { of, throwError } from 'rxjs';
 import type { PaymentVoiceSettings } from '../../../../../../core/models/store-settings.interface';
 import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
@@ -7,6 +8,7 @@ import { PaymentVoicePreferencesService } from '../../../../../../core/services/
 import { PaymentVoiceService } from '../../../../../../core/services/payment-voice/payment-voice.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { PaymentVoiceDeviceComponent } from '../../../../../../shared/components/payment-voice-device/payment-voice-device.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { StoreSettingsService } from '../../../settings/general/services/store-settings.service';
 import { PaymentVoicePageComponent } from './payment-voice-page.component';
@@ -76,6 +78,14 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it('does not offer announcements that nothing sends yet', () => {
+    saved.set({ payment_voice: { enabled: true } });
+    const { root } = render();
+    expect(root.textContent).toContain('Pagos confirmados');
+    expect(root.textContent).not.toContain('Pagos repetidos');
+    expect(root.textContent).not.toContain('Pagos que hay que revisar');
+  });
+
   it('a failed save goes back to what the store has', async () => {
     save.and.returnValue(throwError(() => new Error('x')));
     const { page, fixture } = render();
@@ -104,9 +114,11 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
   it('without a Spanish voice it explains it, and «Probar» leaves the text', async () => {
     spanish.set(false);
     test.and.resolveTo('no_spanish_voice');
-    const { page, root } = render();
+    const { fixture, root } = render();
     expect(root.textContent).toContain('no tiene una voz en español');
-    await page.test();
-    expect(page.testNotice()).toBe('Pago confirmado: cuarenta y cinco mil pesos');
+    const device = fixture.debugElement.query(By.directive(PaymentVoiceDeviceComponent))
+      .componentInstance as PaymentVoiceDeviceComponent;
+    await device.test();
+    expect(device.testNotice()).toBe('Pago confirmado: cuarenta y cinco mil pesos');
   });
 });

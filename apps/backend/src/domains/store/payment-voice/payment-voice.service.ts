@@ -26,6 +26,15 @@ const EVENT_TTL_SECONDS = 300;
 /** Un pago más viejo ya no se anuncia. */
 export const MAX_EVENT_AGE_MS = 2 * 60_000;
 
+/**
+ * Algunos cobros avisan antes de terminar de guardarse: se vuelve a leer hasta
+ * verlo recibido. Si nunca queda, no se anuncia.
+ */
+export const RECHECK_DELAYS_MS = [300, 700, 1_500, 3_000] as const;
+const RECEIVED_STATES = ['succeeded', 'captured'];
+/** El dinero que llega a una cuenta. El efectivo y el datáfono los ve quien cobra. */
+const ANNOUNCED_METHODS = ['bank_transfer', 'wompi', 'addi'];
+
 const SILENT: PaymentVoiceClaimResult = { play: false, text: null, tone: null };
 
 /** El anuncio guardado: el texto ya respeta lo que la tienda eligió decir. */
@@ -46,6 +55,26 @@ interface PaymentPlace {
   bank: string | null;
   table: string | null;
   customer: string | null;
+  /** El pago como quedó guardado; `null` si no se encontró. */
+  saved: SavedPayment | null;
+}
+
+interface SavedPayment {
+  received: boolean;
+  /** `false`: efectivo, datáfono, o el cobro de una solicitud que ya se anunció. */
+  announced: boolean;
+  amount: number;
+  currency: string;
+  paid_at: Date | null;
+}
+
+/** Lo que cada forma de cobrar deja escrito en el pago. */
+interface ChargeDetails {
+  payment_type?: string;
+  /** Cuenta dividida. */
+  financial_request?: object;
+  metadata?: { is_pos_payment?: boolean };
+  service_rental?: { payment_request_id?: number };
 }
 
 const NO_PLACE: PaymentPlace = {
@@ -56,6 +85,7 @@ const NO_PLACE: PaymentPlace = {
   bank: null,
   table: null,
   customer: null,
+  saved: null,
 };
 
 /**
@@ -83,10 +113,50 @@ export class PaymentVoiceService {
     const voice = await this.settings(event.store_id);
     if (!voice.enabled || !voice.announce_confirmed) return;
     const place = await this.place(event.store_id, event.payment_ref, event.notice_id);
+    if (!(await this.firstNotice(event.store_id, event.payment_ref, place))) return;
     await this.publish(event, place, {
       tone: 'confirmed',
       text: confirmedPhrase({ ...place, amount: event.amount, currency: event.currency }, voice.detail),
     });
+  }
+
+  /** Un cobro que no pasó por Pagos. Lo que se dice sale del pago guardado, no del aviso. */
+  async publishReceived(storeId: number, ref: string): Promise<void> {
+    const voice = await this.settings(storeId);
+    if (!voice.enabled || !voice.announce_confirmed) return;
+    let place = await this.place(storeId, ref, null);
+    for (const delay of RECHECK_DELAYS_MS) {
+      if (place.saved && (place.saved.received || !place.saved.announced)) break;
+      await this.pause(delay);
+      place = await this.place(storeId, ref, null);
+    }
+    const { saved } = place;
+    if (!saved?.received || !saved.announced || !(saved.amount > 0)) return;
+    if (!(await this.firstNotice(storeId, ref, place))) return;
+    await this.publish(
+      {
+        event_id: `confirmed:${ref}:received`,
+        store_id: storeId,
+        payment_ref: ref,
+        // Un aviso reenviado mucho después no suena: cuenta desde que entró el pago.
+        occurred_at: (saved.paid_at ?? new Date()).toISOString(),
+      },
+      place,
+      { tone: 'confirmed', text: confirmedPhrase({ ...place, ...saved }, voice.detail) },
+    );
+  }
+
+  protected pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Validar en Pagos también avisa como cobro recibido: el primero de los dos lo
+   * anuncia. Con la fecha del pago: revertido y vuelto a validar, suena otra vez.
+   */
+  private async firstNotice(storeId: number, ref: string, place: PaymentPlace): Promise<boolean> {
+    const key = `payvoice:published:${storeId}:${ref}:${place.saved?.paid_at?.getTime() ?? 0}`;
+    return (await this.redis.set(key, '1', 'EX', EVENT_TTL_SECONDS, 'NX')) === 'OK';
   }
 
   async publishBlocked(event: PaymentAttemptBlockedEvent): Promise<void> {
@@ -98,7 +168,7 @@ export class PaymentVoiceService {
   }
 
   private async publish(
-    event: { event_id: string; store_id: number; occurred_at: string },
+    event: { event_id: string; store_id: number; payment_ref: string | null; occurred_at: string },
     place: PaymentPlace,
     announcement: Pick<StoredAnnouncement, 'text' | 'tone'>,
   ): Promise<void> {
@@ -117,6 +187,7 @@ export class PaymentVoiceService {
     const signal: PaymentVoiceSignal = {
       type: PAYMENT_VOICE_EVENT,
       event_id: event.event_id,
+      payment_ref: event.payment_ref,
       order_id: place.order_id,
       cash_session_id: place.cash_session_id,
       created_by_user_id: place.created_by_user_id,
@@ -205,9 +276,16 @@ export class PaymentVoiceService {
   /** Dónde se cobró y qué se puede decir de ese pago. */
   private async place(storeId: number, ref: string, noticeId: number | null): Promise<PaymentPlace> {
     const { source_type, source_id } = parseValidatableRef(ref);
-    const notice = noticeId
+    // El aviso del banco queda unido al pago antes de confirmarlo.
+    const use = noticeId
+      ? { notice_id: noticeId }
+      : await this.prisma.bank_payment_notice_uses.findFirst({
+          where: { store_id: storeId, source_type, source_id },
+          select: { notice_id: true },
+        });
+    const notice = use
       ? await this.prisma.bank_payment_notices.findFirst({
-          where: { id: noticeId, store_id: storeId },
+          where: { id: use.notice_id, store_id: storeId },
           select: { bank: true },
         })
       : null;
@@ -216,17 +294,35 @@ export class PaymentVoiceService {
     if (source_type !== 'order_payment') {
       const request = await this.prisma.payment_requests.findFirst({
         where: { id: source_id, store_id: storeId },
-        select: { created_by_user_id: true },
+        select: { created_by_user_id: true, status: true, amount: true, currency: true, paid_at: true },
       });
-      return { ...NO_PLACE, created_by_user_id: request?.created_by_user_id ?? null, bank: noticeBank };
+      if (!request) return NO_PLACE;
+      return {
+        ...NO_PLACE,
+        created_by_user_id: request.created_by_user_id,
+        bank: noticeBank,
+        saved: {
+          received: request.status === 'paid',
+          announced: true,
+          amount: Number(request.amount),
+          currency: request.currency,
+          paid_at: request.paid_at,
+        },
+      };
     }
 
     const payment = await this.prisma.payments.findFirst({
       where: { id: source_id, orders: { store_id: storeId } },
       select: {
+        state: true,
+        amount: true,
+        currency: true,
+        paid_at: true,
+        collected_by_user_id: true,
+        gateway_response: true,
         bank_account: { select: { bank_name: true } },
         store_payment_method: {
-          select: { display_name: true, system_payment_method: { select: { display_name: true } } },
+          select: { display_name: true, system_payment_method: { select: { display_name: true, type: true } } },
         },
         orders: {
           select: {
@@ -247,9 +343,16 @@ export class PaymentVoiceService {
     });
     if (!payment) return NO_PLACE;
     const { orders: order, store_payment_method: method } = payment;
+    const details = (payment.gateway_response ?? {}) as ChargeDetails;
     return {
       order_id: order.id,
-      cash_session_id: order.origin_cash_session_id,
+      cash_session_id: await this.registerOf(
+        storeId,
+        payment.collected_by_user_id,
+        order.origin_cash_session_id,
+        details,
+        order.table_sessions.length > 0,
+      ),
       created_by_user_id: order.created_by_user_id,
       in_store: order.channel === 'pos',
       bank:
@@ -261,6 +364,41 @@ export class PaymentVoiceService {
       table: order.table_sessions[0]?.table?.name ?? null,
       customer:
         order.customer_alias ?? [order.users?.first_name, order.users?.last_name].filter(Boolean).join(' '),
+      saved: {
+        received: RECEIVED_STATES.includes(payment.state),
+        // El cobro que nace de una solicitud pagada ya se anunció con ella.
+        announced:
+          ANNOUNCED_METHODS.includes(method?.system_payment_method?.type ?? '') &&
+          !details.service_rental?.payment_request_id,
+        amount: Number(payment.amount),
+        currency: payment.currency ?? 'COP',
+        paid_at: payment.paid_at,
+      },
     };
+  }
+
+  /**
+   * Un cobro hecho en la tienda suena en la caja de quien cobró, aunque la orden
+   * naciera en otra; también el que pidió un comensal y no nació en ninguna caja.
+   * Uno validado después, en la caja donde nació la orden.
+   */
+  private async registerOf(
+    storeId: number,
+    collectorId: number | null,
+    originId: number | null,
+    details: ChargeDetails,
+    atTable: boolean,
+  ): Promise<number | null> {
+    const chargedInStore =
+      details.payment_type === 'direct' ||
+      details.metadata?.is_pos_payment === true ||
+      details.financial_request !== undefined ||
+      (atTable && originId === null);
+    if (!collectorId || !chargedInStore) return originId;
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { store_id: storeId, status: 'open', opened_by: collectorId },
+      select: { id: true },
+    });
+    return session?.id ?? originId;
   }
 }

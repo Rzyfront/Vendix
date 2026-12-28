@@ -7,6 +7,8 @@ import {
   type PaymentAttemptBlockedEvent,
   type PaymentConfirmedEvent,
 } from '../payment-validation/contracts/payment-events.contract';
+import type { PaymentReceivedEvent } from '../notifications/interfaces/notification-events.interface';
+import type { PaymentRequestPaidEvent } from '../payment-requests/payment-requests.service';
 import { PaymentVoiceService } from './payment-voice.service';
 
 /**
@@ -22,6 +24,30 @@ export class PaymentVoiceListener {
   @OnEvent(PAYMENT_CONFIRMED_EVENT, { async: true })
   onConfirmed(event: PaymentConfirmedEvent): Promise<void> {
     return this.safely(event, () => this.voice.publishConfirmed(event));
+  }
+
+  /**
+   * Cobros que no pasan por el módulo Pagos: caja, mesa, cuenta dividida,
+   * «Registrar pago» y pasarela. El servicio descarta el efectivo y los demás
+   * medios. No devuelve la promesa: quien cobra con `emitAsync` no espera a la voz.
+   */
+  @OnEvent('payment.received')
+  onReceived(event: PaymentReceivedEvent): void {
+    const { payment_id, store_id, replayed } = event;
+    if (!payment_id || replayed) return;
+    this.received(store_id, `order_payment:${payment_id}`);
+  }
+
+  /** Solicitudes de pago y anticipos, por transferencia confirmada o en línea. */
+  @OnEvent('payment_request.paid')
+  onRequestPaid(event: PaymentRequestPaidEvent): void {
+    this.received(event.store_id, `payment_request:${event.payment_request_id}`);
+  }
+
+  private received(store_id: number, payment_ref: string): void {
+    void this.safely({ event_id: payment_ref, store_id }, () =>
+      this.voice.publishReceived(store_id, payment_ref),
+    );
   }
 
   @OnEvent(PAYMENT_ATTEMPT_BLOCKED_EVENT, { async: true })

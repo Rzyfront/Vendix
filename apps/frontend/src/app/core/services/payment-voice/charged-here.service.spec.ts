@@ -23,6 +23,18 @@ describe('ChargedHereService (QUI-1465)', () => {
     expect(here.wasChargedHere(900, 25 * HOUR)).toBeFalse();
   });
 
+  it('waits for the charge in progress, and for nothing when there is none', async () => {
+    const here = new ChargedHereService();
+    expect(here.settled()).toBeNull();
+    const done = here.begin();
+    const settled = here.settled();
+    here.remember('order_payment:10');
+    done();
+    await settled;
+    expect(here.wasChargedHere('order_payment:10')).toBeTrue();
+    expect(here.settled()).toBeNull();
+  });
+
   it('survives damaged storage', () => {
     localStorage.setItem('vendix:charged-here/v1', '{no');
     expect(new ChargedHereService().wasChargedHere(900)).toBeFalse();

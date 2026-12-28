@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { AuthFacade } from '../../store/auth/auth.facade';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { BrowserSpeechService } from '../browser-speech.service';
 import { SpokenQueueService } from '../spoken-queue.service';
@@ -16,6 +17,7 @@ const TEXT = 'Pago confirmado: cuarenta y cinco mil pesos';
 const paid = (id: string, order_id: number | null = 900): PaymentVoiceSignal => ({
   type: PAYMENT_VOICE_EVENT,
   event_id: id,
+  payment_ref: `order_payment:${id}`,
   order_id,
   cash_session_id: 5,
   created_by_user_id: 3,
@@ -31,12 +33,16 @@ describe('PaymentVoiceService (QUI-1465)', () => {
   let say: jasmine.Spy;
   let toast: jasmine.SpyObj<ToastService>;
   let needsTouch: boolean;
+  let charging: Promise<void> | null;
+  let chargedHere: Array<number | string>;
   const preferences = signal({ enabled: true, announceAll: false, voiceURI: null, rate: 1, volume: 80 });
 
   beforeEach(() => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-27T15:00:00Z'));
     needsTouch = false;
+    charging = null;
+    chargedHere = [900];
     preferences.set({ enabled: true, announceAll: false, voiceURI: null, rate: 1, volume: 80 });
     say = jasmine.createSpy('say').and.resolveTo('spoken');
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'warning']);
@@ -52,8 +58,13 @@ describe('PaymentVoiceService (QUI-1465)', () => {
         { provide: PaymentToneService, useValue: { unlock: () => undefined, play: () => Promise.resolve() } },
         {
           provide: ChargedHereService,
-          useValue: { deviceId: () => 'equipo-1', wasChargedHere: (id: number | null) => id === 900 },
+          useValue: {
+            deviceId: () => 'equipo-1',
+            settled: () => charging,
+            wasChargedHere: (key: number | string | null) => key !== null && chargedHere.includes(key),
+          },
         },
+        { provide: AuthFacade, useValue: { userId: () => 3 } },
         { provide: PaymentVoicePreferencesService, useValue: { current: preferences.asReadonly() } },
         { provide: ToastService, useValue: toast },
       ],
@@ -87,6 +98,32 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     service.receive(paid('a'));
     await claim('origin', lose);
     expect(say).not.toHaveBeenCalled();
+  });
+
+  it('the notice may arrive before the charge answers: it waits and claims as the one that charged', async () => {
+    let answer!: () => void;
+    charging = new Promise((resolve) => (answer = resolve));
+    service.receive(paid('a', 950));
+    await settle();
+    http.expectNone(() => true);
+    chargedHere.push(950);
+    answer();
+    await claim('origin', win);
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
+  it('says here what was confirmed at the table, and the payment requests this person made', async () => {
+    chargedHere.push('order_payment:a');
+    service.receive(paid('a', 950));
+    await claim('origin', win);
+    service.receive({ ...paid('b', null), payment_ref: 'payment_request:7' });
+    await claim('origin', win);
+    // Un pago de orden creada por esta persona no basta: pudo cobrarse en otro equipo.
+    service.receive(paid('c', 951));
+    await settle();
+    http.expectNone(() => true);
+    jasmine.clock().tick(OPEN_REGISTER_DELAY_MS);
+    await claim('open_register', lose);
   });
 
   it('another register waits for the one that charged', async () => {

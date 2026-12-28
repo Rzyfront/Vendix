@@ -1,5 +1,7 @@
 import { RequestContextService } from '../../../common/context/request-context.service';
 import type { PaymentConfirmedEvent } from '../payment-validation/contracts/payment-events.contract';
+import type { PaymentReceivedEvent } from '../notifications/interfaces/notification-events.interface';
+import type { PaymentRequestPaidEvent } from '../payment-requests/payment-requests.service';
 import { PaymentVoiceListener } from './payment-voice.listener';
 import { PaymentVoiceService } from './payment-voice.service';
 
@@ -18,7 +20,11 @@ const event = (over: Partial<PaymentConfirmedEvent> = {}): PaymentConfirmedEvent
   ...over,
 });
 
-function build(opts: { voice?: object; channel?: string; cashSession?: number | null } = {}) {
+const transfer = { display_name: 'Transferencia', system_payment_method: { display_name: 'Transferencia', type: 'bank_transfer' } };
+
+function build(
+  opts: { voice?: object; channel?: string; cashSession?: number | null; payment?: object; request?: object } = {},
+) {
   const store = new Map<string, string>();
   const redis = {
     get: jest.fn(async (key: string) => store.get(key) ?? null),
@@ -37,11 +43,27 @@ function build(opts: { voice?: object; channel?: string; cashSession?: number | 
       })),
     },
     bank_payment_notices: { findFirst: jest.fn(async () => ({ bank: 'nequi' })) },
-    payment_requests: { findFirst: jest.fn(async () => ({ created_by_user_id: 3 })) },
-    payments: {
+    bank_payment_notice_uses: { findFirst: jest.fn(async (): Promise<{ notice_id: number } | null> => null) },
+    payment_requests: {
       findFirst: jest.fn(async () => ({
+        created_by_user_id: 3,
+        status: 'paid',
+        amount: 80_000,
+        currency: 'COP',
+        paid_at: new Date(NOW),
+        ...opts.request,
+      })),
+    },
+    payments: {
+      findFirst: jest.fn(async (): Promise<any> => ({
+        state: 'succeeded',
+        amount: 45_000,
+        currency: 'COP',
+        paid_at: new Date(NOW),
+        collected_by_user_id: 8,
+        gateway_response: null,
         bank_account: null,
-        store_payment_method: { display_name: 'Transferencia', system_payment_method: null },
+        store_payment_method: transfer,
         orders: {
           id: 900,
           channel: opts.channel ?? 'pos',
@@ -51,9 +73,11 @@ function build(opts: { voice?: object; channel?: string; cashSession?: number | 
           users: null,
           table_sessions: [{ table: { name: 'Mesa 12' } }],
         },
+        ...opts.payment,
       })),
     },
     cash_register_sessions: {
+      findFirst: jest.fn(async ({ where }: any) => open.find((s) => s.opened_by === where.opened_by) ?? null),
       findMany: jest.fn(async ({ where }: any) =>
         open.filter((s) => where.OR.some((o: any) => o.opened_by === s.opened_by || o.id === s.id)),
       ),
@@ -63,6 +87,7 @@ function build(opts: { voice?: object; channel?: string; cashSession?: number | 
   const silent = new Map<number, Date>();
   const silence = { silentPeople: jest.fn(async () => silent) };
   const service = new PaymentVoiceService(prisma as any, sse as any, silence as any, redis as any);
+  const pause = jest.spyOn(service as any, 'pause').mockResolvedValue(undefined);
   const claim = (
     as: 'origin' | 'open_register' | 'announce_all',
     who: { user?: number; device?: string; store?: number; at?: number; event_id?: string } = {},
@@ -75,7 +100,7 @@ function build(opts: { voice?: object; channel?: string; cashSession?: number | 
           who.at ?? NOW + 1000,
         ),
     );
-  return { service, prisma, sse, silent, redis, store, open, claim };
+  return { service, prisma, sse, silent, redis, store, open, claim, pause };
 }
 
 const SILENT = { play: false, text: null, tone: null };
@@ -87,6 +112,7 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     expect(t.sse.push).toHaveBeenCalledWith(STORE, {
       type: 'order.payment_voice',
       event_id: 'confirmed:order_payment:10:manual',
+      payment_ref: 'order_payment:10',
       order_id: 900,
       cash_session_id: 5,
       created_by_user_id: 3,
@@ -152,6 +178,8 @@ describe('PaymentVoiceService (QUI-1465)', () => {
 
   it('un pago de la tienda en línea solo suena en el equipo que anuncia todo', async () => {
     const t = build({ channel: 'ecommerce', cashSession: null });
+    const online = await t.prisma.payments.findFirst();
+    t.prisma.payments.findFirst.mockResolvedValue({ ...online, orders: { ...online.orders, table_sessions: [] } });
     t.open.push({ id: 6, opened_by: 8 });
     await t.service.publishConfirmed(event());
     expect(await t.claim('open_register', { user: 8 })).toEqual(SILENT);
@@ -184,6 +212,8 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     const t = build();
     await t.service.publishConfirmed(event());
     expect((await t.claim('origin')).play).toBe(true);
+    const again = await t.prisma.payments.findFirst();
+    t.prisma.payments.findFirst.mockResolvedValue({ ...again, paid_at: new Date(NOW + 30_000) });
     await t.service.publishConfirmed(event({ occurred_at: new Date(NOW + 30_000).toISOString() }));
     expect((await t.claim('origin', { at: NOW + 31_000 })).play).toBe(true);
   });
@@ -211,7 +241,94 @@ describe('PaymentVoiceService (QUI-1465)', () => {
   });
 });
 
+describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => {
+  const REF = 'order_payment:10';
+  const EVENT = `confirmed:${REF}:received`;
+  const pos = { gateway_response: { metadata: { is_pos_payment: true } } };
+
+  it('una transferencia cobrada en la caja se anuncia', async () => {
+    const t = build({ payment: pos });
+    await t.service.publishReceived(STORE, REF);
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+    expect(await t.claim('origin', { event_id: EVENT })).toMatchObject({
+      play: true,
+      text: 'Pago confirmado: cuarenta y cinco mil pesos, por Transferencia. Mesa 12. De Andrea',
+    });
+  });
+
+  it.each(['cash', 'card', 'voucher', 'wallet', 'cash_on_delivery'])('con %s no suena', async (type) => {
+    const t = build({ payment: { store_payment_method: { display_name: 'x', system_payment_method: { type } } } });
+    await t.service.publishReceived(STORE, REF);
+    expect(t.sse.push).not.toHaveBeenCalled();
+    expect(t.pause).not.toHaveBeenCalled();
+  });
+
+  it('validar en Pagos avisa por los dos lados y suena una vez, con el banco del aviso', async () => {
+    const t = build();
+    t.prisma.bank_payment_notice_uses.findFirst.mockResolvedValue({ notice_id: 4 });
+    await t.service.publishReceived(STORE, REF);
+    await t.service.publishConfirmed(event({ notice_id: 4 }));
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+    expect((await t.claim('origin', { event_id: EVENT })).text).toContain('por Nequi');
+  });
+
+  it('si avisa antes de guardarse, espera; si nunca queda recibido, no lo anuncia', async () => {
+    const t = build();
+    const saved = await t.prisma.payments.findFirst();
+    t.prisma.payments.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...saved, state: 'pending' });
+    await t.service.publishReceived(STORE, REF);
+    expect(t.pause).toHaveBeenCalledTimes(2);
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+
+    const undone = build({ payment: { state: 'pending' } });
+    await undone.service.publishReceived(STORE, REF);
+    expect(undone.sse.push).not.toHaveBeenCalled();
+  });
+
+  it('suena en la caja de quien cobró aunque la orden naciera en otra', async () => {
+    const t = build({ payment: pos });
+    t.open.push({ id: 5, opened_by: 3 }, { id: 6, opened_by: 8 });
+    await t.service.publishReceived(STORE, REF);
+    expect(await t.claim('open_register', { user: 3, event_id: EVENT })).toEqual(SILENT);
+    expect((await t.claim('open_register', { user: 8, event_id: EVENT })).play).toBe(true);
+  });
+
+  it('lo que pidió un comensal suena en la caja de quien lo confirmó en la mesa', async () => {
+    const t = build({ channel: 'ecommerce', cashSession: null });
+    t.open.push({ id: 6, opened_by: 8 }, { id: 9, opened_by: 9 });
+    await t.service.publishReceived(STORE, REF);
+    expect(await t.claim('open_register', { user: 9, event_id: EVENT })).toEqual(SILENT);
+    expect((await t.claim('open_register', { user: 8, event_id: EVENT })).play).toBe(true);
+  });
+
+  it('una solicitud pagada se anuncia una vez, sin repetir el cobro que crea en la orden', async () => {
+    const t = build({ payment: { gateway_response: { service_rental: { payment_request_id: 7 } } } });
+    await t.service.publishReceived(STORE, 'payment_request:7');
+    await t.service.publishReceived(STORE, REF);
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+    expect(t.sse.push).toHaveBeenCalledWith(
+      STORE,
+      expect.objectContaining({ payment_ref: 'payment_request:7', order_id: null, created_by_user_id: 3 }),
+    );
+  });
+});
+
 describe('PaymentVoiceListener (QUI-1465)', () => {
+  it('quien cobra no espera a la voz, y un aviso reenviado no suena', async () => {
+    const publishReceived = jest.fn(() => new Promise<void>(() => undefined));
+    const listener = new PaymentVoiceListener({ publishReceived } as unknown as PaymentVoiceService);
+    const paid = { store_id: STORE, payment_id: 10 } as PaymentReceivedEvent;
+    expect(listener.onReceived(paid)).toBeUndefined();
+    listener.onReceived({ ...paid, replayed: true });
+    listener.onReceived({ ...paid, payment_id: null });
+    listener.onRequestPaid({ store_id: STORE, payment_request_id: 7 } as PaymentRequestPaidEvent);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(publishReceived.mock.calls).toEqual([
+      [STORE, 'order_payment:10'],
+      [STORE, 'payment_request:7'],
+    ]);
+  });
+
   it('un fallo de la voz nunca sale del oyente', async () => {
     const t = build();
     t.redis.set.mockRejectedValue(new Error('down'));

@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { firstValueFrom, timeout } from 'rxjs';
 import { environment } from '../../../../environments/environment';
+import { AuthFacade } from '../../store/auth/auth.facade';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { BrowserSpeechService } from '../browser-speech.service';
 import { SpokenQueueService, type SpokenOutcome } from '../spoken-queue.service';
@@ -43,6 +44,7 @@ export class PaymentVoiceService {
   private readonly here = inject(ChargedHereService);
   private readonly preferences = inject(PaymentVoicePreferencesService);
   private readonly toast = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
 
   private held: Received[] = [];
   private askedForTouch = false;
@@ -61,7 +63,7 @@ export class PaymentVoiceService {
     if (!this.preferences.current().enabled) return;
     const received = { signal, at: Date.now() };
     if (!this.speech.needsUserGesture()) {
-      this.attend(received);
+      this.attendWhenKnown(received);
       return;
     }
     // Sin un toque el navegador no deja sonar. No se reclama: otra pestaña o la
@@ -86,6 +88,13 @@ export class PaymentVoiceService {
     }
   }
 
+  /** Con un cobro en curso en este equipo, primero se sabe si el pago es ese. */
+  private attendWhenKnown(received: Received): void {
+    const settled = this.chargedHere(received.signal) ? null : this.here.settled();
+    if (settled) void settled.then(() => this.attend(received));
+    else this.attend(received);
+  }
+
   private attend(received: Received): void {
     if (this.chargedHere(received.signal)) {
       this.enqueue(received, ['origin', ...this.everything()]);
@@ -100,8 +109,14 @@ export class PaymentVoiceService {
     return this.preferences.current().announceAll ? ['announce_all'] : [];
   }
 
-  private chargedHere(signal: PaymentVoiceSignal): boolean {
-    return this.here.wasChargedHere(signal.order_id);
+  /** Lo cobró o lo confirmó este equipo, o es una solicitud de pago que creó esta persona. */
+  private chargedHere({ order_id, payment_ref, created_by_user_id }: PaymentVoiceSignal): boolean {
+    if (this.here.wasChargedHere(order_id) || this.here.wasChargedHere(payment_ref)) return true;
+    return (
+      !!payment_ref?.startsWith('payment_request:') &&
+      created_by_user_id !== null &&
+      created_by_user_id === this.auth.userId()
+    );
   }
 
   private enqueue(received: Received, roles: PaymentVoiceClaimRole[]): void {
@@ -165,7 +180,7 @@ export class PaymentVoiceService {
         this.tones.unlock();
         const held = this.held;
         this.held = [];
-        held.forEach((received) => this.attend(received));
+        held.forEach((received) => this.attendWhenKnown(received));
       },
       { capture: true, once: true },
     );
