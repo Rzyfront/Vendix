@@ -1,0 +1,40 @@
+# Temporal: corre los specs de backend que cambió #2332 (37, más que el tope de 25 del CI). No se une.
+name: Specs de entrega-auto
+on:
+  push:
+    branches: ['prueba/entrega-auto-specs']
+permissions:
+  contents: read
+jobs:
+  specs:
+    name: Specs cambiados (${{ matrix.parte }} de 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3]
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - working-directory: apps/backend
+        run: npx prisma generate
+      - name: Jest
+        working-directory: apps/backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only --diff-filter=ACMRT 0337c3edfb34d0893ae8655af9af7d9a37334eb8...HEAD -- ':(top,glob)apps/backend/src/**/*.spec.ts' | sort > /tmp/todos
+          echo "Specs cambiados: $(wc -l < /tmp/todos)"
+          test "$(wc -l < /tmp/todos)" -eq 37
+          mapfile -t specs < <(awk -v p=${{ matrix.parte }} 'NR%3==p-1' /tmp/todos | sed 's#^apps/backend/##')
+          printf '%s\n' "${specs[@]}"
+          npx jest --ci --config jest.isolated.config.js --maxWorkers=2 --runTestsByPath "${specs[@]}"
