@@ -61,8 +61,10 @@ export class PrintRoutesService {
       where: { printer_id: printerId },
       select: { format_type: true },
     });
-    const formats = [...new Set(routes.map((r) => r.format_type as DirectPrintFormat))];
-    const papers = await Promise.all(formats.map((format) => this.paperOf(format)));
+    const formats = new Set<DirectPrintFormat>(
+      routes.map((r: { format_type: string }) => r.format_type as DirectPrintFormat),
+    );
+    const papers = await Promise.all([...formats].map((format) => this.paperOf(format)));
     return papers.some((paper) => paper !== kind);
   }
 

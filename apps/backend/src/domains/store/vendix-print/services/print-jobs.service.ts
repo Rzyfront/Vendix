@@ -209,9 +209,9 @@ export class PrintJobsService {
         false,
         paperWidthMm,
       );
-    const page = isSheetPaper(paperWidthMm) && !is_roll ? sheetPageOf(html) : null;
     // Una hoja vacía nunca entra en la cola: sin documento, imprime el navegador.
     if (!html) throw new VendixHttpException(ErrorCodes.PRINT_GATEWAY_RENDER_FAILED_001);
+    const page = isSheetPaper(paperWidthMm) && !is_roll ? sheetPageOf(html) : null;
     return {
       template_copies: copies,
       content_html: finishSheet(page ? keepRowsWhole(html) : html, notices),
