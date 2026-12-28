@@ -1,5 +1,6 @@
 import { SubscriptionAccessController } from './subscription-access.controller';
 import { RequestContextService } from '@common/context/request-context.service';
+import { AI_POOL_DEFAULT_RATES } from '../types/ai-pool-rates';
 
 /**
  * T14 (N7) — `GET store/subscriptions/usage` agrega el consumo por agente
@@ -27,7 +28,7 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
 
   function fixture(
     agentQuota?: { getAgentUsage: jest.Mock },
-    aiPool?: { check: jest.Mock },
+    aiPool?: { check: jest.Mock; rates?: jest.Mock },
   ) {
     const resolver = {
       resolveSubscription: jest.fn().mockResolvedValue({
@@ -151,6 +152,13 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
       );
       expect(body).not.toHaveProperty('ai_pool');
     });
+  });
+
+  it('ai-rates (QUI-1477): the equivalences alone, without reading the month', async () => {
+    const pool = { check: jest.fn(), rates: jest.fn().mockResolvedValue({ ...AI_POOL_DEFAULT_RATES }) };
+    const rates = (await fixture(undefined, pool).getAiRates()) as unknown;
+    expect(rates).toContainEqual({ kind: 'voice', unit: 'minute', tokens: 320_000, approx_messages: 1.6 });
+    expect(pool.check).not.toHaveBeenCalled();
   });
 
   describe('ai-detail (QUI-1477)', () => {

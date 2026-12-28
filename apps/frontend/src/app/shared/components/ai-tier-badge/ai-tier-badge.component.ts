@@ -3,6 +3,9 @@ import {
   AiPlanBadgeComponent,
   aiPlanBadgeLevel,
 } from '../ai-plan-badge/ai-plan-badge.component';
+import { AI_TOKENS_PER_MESSAGE, approxAiMessagesText } from '../../../core/utils/ai-messages';
+
+export { AI_TOKENS_PER_MESSAGE, approxAiMessagesText };
 
 /** AI level of a plan (cuotas-ia-planes). `null` = plan without AI (API plan). */
 export type AiTier = 'esencial' | 'potenciada' | 'turbo';
@@ -27,19 +30,6 @@ export function formatAiTokens(tokens: number): string {
     return `${Math.floor(tokens / 1_000).toLocaleString('es-CO')} mil`;
   }
   return Math.floor(tokens).toLocaleString('es-CO');
-}
-
-/** Presentation only: tokens one message is worth (R26: 50 M ≈ 250). */
-export const AI_TOKENS_PER_MESSAGE = 200_000;
-
-/** 350000 → «unos 2 mensajes», 320000 → «1 mensaje y medio» (same text as the API). */
-export function approxAiMessagesText(tokens: number): string {
-  const halves = Math.round((Math.max(0, tokens) / AI_TOKENS_PER_MESSAGE) * 2);
-  if (halves < 1) return 'menos de medio mensaje';
-  if (halves === 1) return 'medio mensaje';
-  const whole = Math.floor(halves / 2);
-  const half = halves % 2 === 1 ? ' y medio' : '';
-  return whole === 1 ? `1 mensaje${half}` : `unos ${whole} mensajes${half}`;
 }
 
 export function approxAiMessages(tokens: number): number {

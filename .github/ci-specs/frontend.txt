@@ -74,6 +74,7 @@
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
+**/core/services/voice-usage.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts

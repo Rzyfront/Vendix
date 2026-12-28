@@ -11,6 +11,7 @@ import {
 import { AiPoolDetailService } from '../services/ai-pool-detail.service';
 import { UserRole } from '../../../auth/enums/user-role.enum';
 import type { AiPoolStatus } from '../types/ai-pool';
+import { aiPoolRatesView } from '../types/ai-pool-rates';
 import {
   AgentQuotaService,
   type AgentUsage,
@@ -251,6 +252,16 @@ export class SubscriptionAccessController {
         ...(ai_pool && { ai_pool }),
       },
       'Usage retrieved',
+    );
+  }
+
+  /** QUI-1477 — what an image, a minute of voice… take from the AI balance. */
+  @Get('usage/ai-rates')
+  async getAiRates() {
+    if (!this.aiPool) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return this.responseService.success(
+      aiPoolRatesView(await this.aiPool.rates()),
+      'AI rates retrieved',
     );
   }
 

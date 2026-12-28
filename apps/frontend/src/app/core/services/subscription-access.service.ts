@@ -1028,18 +1028,18 @@ export class SubscriptionAccessService {
   }
 
   /**
-   * QUI-1477 — equivalencias vigentes del saldo de IA (`rates` de `GET
-   * /store/subscriptions/usage/ai-detail`). Nunca lanza: sin respuesta, `[]`.
+   * QUI-1477 — equivalencias vigentes del saldo de IA (`GET
+   * /store/subscriptions/usage/ai-rates`). Nunca lanza: sin respuesta, `[]`.
    */
   async getAiPoolRates(): Promise<AiPoolRateView[]> {
     if (!this.http) return [];
     try {
       const res = await firstValueFrom(
-        this.http.get<{ data?: { rates?: AiPoolRateView[] } }>(
-          `${environment.apiUrl}/store/subscriptions/usage/ai-detail`,
+        this.http.get<{ data?: AiPoolRateView[] }>(
+          `${environment.apiUrl}/store/subscriptions/usage/ai-rates`,
         ),
       );
-      return res?.data?.rates ?? [];
+      return res?.data ?? [];
     } catch {
       return [];
     }
