@@ -907,6 +907,8 @@
 **/stores/utils/store-update-payload.util.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts
 **/super-admin/ai-engine/ai-engine.component.spec.ts
+**/super-admin/ai-engine/components/ai-engine-config-modal.component.spec.ts
+**/super-admin/ai-engine/components/api-keys/ai-api-keys-panel.component.spec.ts
 **/super-admin/dashboard/dashboard.stats-layout.spec.ts
 **/super-admin/fiscal/invoicing/pages/invoices/platform-invoice-create.component.spec.ts
 **/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts

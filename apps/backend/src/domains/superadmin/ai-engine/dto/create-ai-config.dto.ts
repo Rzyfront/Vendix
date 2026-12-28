@@ -4,9 +4,11 @@ import {
   IsBoolean,
   IsNotEmpty,
   IsIn,
+  IsInt,
   IsUrl,
   IsObject,
   MaxLength,
+  Min,
   registerDecorator,
   ValidationArguments,
   ValidationOptions,
@@ -253,6 +255,12 @@ export class CreateAIConfigDto {
   @IsString()
   @MaxLength(500)
   api_key_ref?: string;
+
+  /** Saved key (`ai_api_keys`) the model uses; `null` = its own key. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  api_key_id?: number | null;
 
   @IsOptional()
   @IsBoolean()

@@ -106,6 +106,8 @@ export interface AIEngineConfig {
   model_type: AIModelType;
   base_url?: string | null;
   api_key_ref?: string;
+  /** Clave guardada que usa el modelo (QUI-1479). */
+  api_key_id?: number | null;
   is_default: boolean;
   is_active: boolean;
   settings?: {
@@ -151,6 +153,7 @@ export interface CreateAIConfigDto {
   model_type?: AIModelType;
   base_url?: string | null;
   api_key_ref?: string;
+  api_key_id?: number | null;
   is_default?: boolean;
   is_active?: boolean;
   settings?: Record<string, any>;
@@ -164,6 +167,7 @@ export interface UpdateAIConfigDto {
   model_type?: AIModelType;
   base_url?: string | null;
   api_key_ref?: string;
+  api_key_id?: number | null;
   is_default?: boolean;
   is_active?: boolean;
   settings?: Record<string, any>;

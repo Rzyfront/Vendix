@@ -4,6 +4,7 @@ describe('AIEngineConfigService', () => {
   let service: AIEngineConfigService;
   let prisma: {
     ai_engine_applications?: { findFirst: jest.Mock };
+    ai_api_keys: { findFirst: jest.Mock };
     ai_engine_configs: {
       findUnique: jest.Mock;
       update: jest.Mock;
@@ -21,6 +22,7 @@ describe('AIEngineConfigService', () => {
     prisma = {
       // u4-02: the D14 lock looks for apps linked to the edited config.
       ai_engine_applications: { findFirst: jest.fn().mockResolvedValue(null) },
+      ai_api_keys: { findFirst: jest.fn().mockResolvedValue(null) },
       ai_engine_configs: {
         findUnique: jest.fn(),
         update: jest.fn(),
