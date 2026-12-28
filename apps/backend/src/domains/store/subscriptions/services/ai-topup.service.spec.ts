@@ -1071,6 +1071,11 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     expect(blind).toMatchObject({ awaiting_payment: true, payment_unverified: true });
     expect(blind.checkout).toBeUndefined();
     expect((await service.listForStore(1, later)).topups[0].payment_unverified).toBe(true);
+    // Every lookup has a limit: a hung gateway must not hang the window or the cron.
+    expect(client.getTransactionsByReference).toHaveBeenLastCalledWith(
+      expect.any(String),
+      10_000,
+    );
 
     client.getTransactionsByReference.mockResolvedValue({ data: [] } as any);
     expect(await service.confirm(1, id, {}, later)).toMatchObject({

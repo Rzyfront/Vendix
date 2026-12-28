@@ -60,3 +60,6 @@ export const AI_TOPUP_REVERSAL_REASONS = [
   'chargeback',
 ] as const;
 export type AiTopupReversalReason = (typeof AI_TOPUP_REVERSAL_REASONS)[number];
+
+/** A lookup at Wompi slower than this counts as «could not be asked» (QUI-1475). */
+export const AI_TOPUP_LOOKUP_TIMEOUT_MS = 10_000;

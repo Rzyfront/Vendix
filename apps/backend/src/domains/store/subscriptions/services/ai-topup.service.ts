@@ -25,6 +25,7 @@ import {
   AI_TOPUP_ALLOWED_SUBSCRIPTION_STATES,
   AI_TOPUP_LATE_APPROVAL_BATCH,
   AI_TOPUP_LATE_APPROVAL_MS,
+  AI_TOPUP_LOOKUP_TIMEOUT_MS,
   AI_TOPUP_PENDING_ORPHAN_MS,
   AI_TOPUP_RECONCILE_BATCH,
   AI_TOPUP_RECONCILE_MIN_AGE_MS,
@@ -1295,7 +1296,10 @@ export class AiTopupService {
         'platform-ai-topup',
         this.toWompiConfig(creds),
       );
-      const response = await client.getTransactionsByReference(reference);
+      const response = await client.getTransactionsByReference(
+        reference,
+        AI_TOPUP_LOOKUP_TIMEOUT_MS,
+      );
       return response?.data ?? [];
     } catch (err) {
       this.logger.warn(

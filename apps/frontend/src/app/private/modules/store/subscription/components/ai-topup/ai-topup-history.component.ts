@@ -111,7 +111,8 @@ export class AiTopupHistoryComponent {
 
   leftLabel(topup: AiTopup): string {
     if (topup.state === 'pending') {
-      return topup.awaiting_payment ? 'Pago sin terminar' : 'Pago en confirmación';
+      // The history does not ask the bank: the person may have just paid.
+      return topup.awaiting_payment ? 'Pago sin confirmar' : 'Pago en confirmación';
     }
     if (topup.state === 'reversed') return 'Pago devuelto: lo que quedaba ya no cuenta';
     if (topup.expired) return 'Vencida';

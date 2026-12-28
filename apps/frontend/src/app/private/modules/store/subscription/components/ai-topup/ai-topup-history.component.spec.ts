@@ -70,5 +70,11 @@ describe('AiTopupHistoryComponent (QUI-1475)', () => {
     expect(text()).toContain('Tarjeta guardada');
     expect(text()).toContain('Pago devuelto');
     expect(fixture.componentInstance.hasMore()).toBeFalse();
+
+    // The history never asked the bank, so it cannot say the payment was left unfinished.
+    const label = (awaiting_payment: boolean) =>
+      fixture.componentInstance.leftLabel(row(4, { state: 'pending', awaiting_payment }));
+    expect(label(true)).toBe('Pago sin confirmar');
+    expect(label(false)).toBe('Pago en confirmación');
   });
 });
