@@ -8187,6 +8187,7 @@ export class AutoEntryService {
       paypal: 'payment.received.bank', // 1110
       payment_vouchers: 'payment.received.bank', // 1110
       wompi: 'payment.received.wompi', // 1110 (key propia para override)
+      addi: 'payment.received.bank', // 1110 — Addi le consigna a la tienda
       wallet: 'wallet.debit.customer_advance', // 2805 — drena el anticipo, no es caja
     };
 
@@ -8212,6 +8213,7 @@ export class AutoEntryService {
   > = [
     [/contra\s*entrega|contraentrega|cash[\s_-]*on[\s_-]*delivery|\bcod\b/, 'cash_on_delivery'],
     [/wompi|nequi|\bpse\b|bancolombia/, 'wompi'],
+    [/\baddi\b/, 'addi'],
     [/wallet|monedero|prepago|saldo\s*a\s*favor/, 'wallet'],
     [/\befectivo\b|\bcash\b/, 'cash'],
     [/transferencia|^transfer$|bank[\s_-]*transfer|consignaci/, 'bank_transfer'],

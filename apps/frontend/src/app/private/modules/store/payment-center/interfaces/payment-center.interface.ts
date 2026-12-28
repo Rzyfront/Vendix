@@ -331,6 +331,7 @@ export const METHOD_TYPE_LABELS: Record<string, string> = {
   bank_transfer: 'Transferencia',
   voucher: 'Voucher',
   wompi: 'Wompi',
+  addi: 'Addi',
   wallet: 'Billetera',
   cash_on_delivery: 'Contra entrega',
   paypal: 'PayPal',

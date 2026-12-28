@@ -847,6 +847,72 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
   },
+  // QUI-1406 — pagos con Addi.
+  PAY_ADDI_UNAVAILABLE_001: {
+    code: 'PAY_ADDI_UNAVAILABLE_001',
+    httpStatus: 409,
+    devMessage: 'Addi no está disponible en esta tienda. Elige otro medio de pago.',
+  },
+  PAY_ADDI_REFUSED_001: {
+    code: 'PAY_ADDI_REFUSED_001',
+    httpStatus: 409,
+    devMessage: 'Addi no pudo recibir la solicitud. Elige otro medio de pago.',
+  },
+  PAY_ADDI_UNREACHABLE_001: {
+    code: 'PAY_ADDI_UNREACHABLE_001',
+    httpStatus: 503,
+    devMessage: 'No pudimos comunicarnos con Addi. Intenta de nuevo en un momento: no se hará un segundo cobro.',
+  },
+  PAY_ADDI_STARTING_001: {
+    code: 'PAY_ADDI_STARTING_001',
+    httpStatus: 409,
+    devMessage: 'Ya estamos abriendo tu solicitud en Addi. Espera un momento.',
+  },
+  PAY_ADDI_EXPIRED_001: {
+    code: 'PAY_ADDI_EXPIRED_001',
+    httpStatus: 409,
+    devMessage: 'Esta solicitud de Addi venció. Vuelve al carrito para pagar de nuevo.',
+  },
+  PAY_ADDI_CLOSED_001: {
+    code: 'PAY_ADDI_CLOSED_001',
+    httpStatus: 409,
+    devMessage: 'Este pago con Addi ya se cerró. Actualiza la página para ver cómo quedó.',
+  },
+  PAY_ADDI_ONLINE_ONLY_001: {
+    code: 'PAY_ADDI_ONLINE_ONLY_001',
+    httpStatus: 409,
+    devMessage: 'Addi solo recibe pagos en la tienda en línea y en los enlaces de pago. Elige otro medio.',
+  },
+  PAY_ADDI_APPROVED_001: {
+    code: 'PAY_ADDI_APPROVED_001',
+    httpStatus: 409,
+    devMessage: 'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
+  },
+  PAY_ADDI_REVIEW_001: {
+    code: 'PAY_ADDI_REVIEW_001',
+    httpStatus: 409,
+    devMessage: 'Addi aprobó un valor distinto al de la compra y la tienda lo está revisando. No pagues de nuevo.',
+  },
+  PAY_ADDI_RETURNING_001: {
+    code: 'PAY_ADDI_RETURNING_001',
+    httpStatus: 409,
+    devMessage: 'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
+  },
+  PAY_ADDI_LATE_RESOLVED_001: {
+    code: 'PAY_ADDI_LATE_RESOLVED_001',
+    httpStatus: 409,
+    devMessage: 'Esta compra de Addi ya se resolvió. Actualiza la página para ver cómo quedó.',
+  },
+  PAY_ADDI_LATE_CHARGE_001: {
+    code: 'PAY_ADDI_LATE_CHARGE_001',
+    httpStatus: 409,
+    devMessage: 'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo antes de registrar el pago de Addi.',
+  },
+  PAY_ADDI_WAITING_001: {
+    code: 'PAY_ADDI_WAITING_001',
+    httpStatus: 409,
+    devMessage: 'Hay una solicitud con Addi en curso. Termínala o elige «Pagar de otra forma».',
+  },
   PAY_PROCESSOR_001: {
     code: 'PAY_PROCESSOR_001',
     httpStatus: 502,
@@ -3343,6 +3409,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_ADDI_ONCE_001: {
+    code: 'REFUND_ADDI_ONCE_001',
+    httpStatus: 409,
+    devMessage:
+      'Este pago ya tuvo una devolución y Addi solo recibe una por compra. La siguiente se gestiona directamente con Addi (soporte_aliados@addi.com), o elige efectivo, transferencia o billetera del cliente.',
   },
   REFUND_GATEWAY_CARD_ONLY_001: {
     code: 'REFUND_GATEWAY_CARD_ONLY_001',

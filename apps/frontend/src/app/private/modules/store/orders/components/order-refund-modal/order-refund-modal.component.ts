@@ -752,7 +752,7 @@ interface ReturnSummaryRow {
               <div class="p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary space-y-2" role="alert" data-testid="refund-voided-payment">
                 <div class="flex items-start gap-2">
                   <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
-                  <span class="min-w-0 break-words tabular-nums">Pago ya devuelto por Wompi: {{ warning.amount | currency }}. {{ warning.message }}</span>
+                  <span class="min-w-0 break-words tabular-nums">Pago ya devuelto por {{ paidWithAddi() ? 'Addi' : 'Wompi' }}: {{ warning.amount | currency }}. {{ warning.message }}</span>
                 </div>
                 <label class="flex items-center gap-2 min-h-11 text-sm font-semibold cursor-pointer">
                   <input
@@ -1385,6 +1385,12 @@ export class OrderRefundModalComponent {
           : null),
     };
   });
+
+  readonly paidWithAddi = computed(() =>
+    (this.order()?.payments ?? []).some(
+      (payment) => payment.store_payment_method?.system_payment_method?.type === 'addi',
+    ),
+  );
 
   /** Un solo pago con tarjeta y sin devoluciones previas: Wompi solo lo devuelve completo. */
   readonly isCardRefund = computed(() => {

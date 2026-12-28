@@ -21,6 +21,7 @@ import {
   toCents,
 } from '../../../payments/utils/credit-payment-legs.util';
 import {
+  usedAddiRefund,
   voidedPaymentsStillHeld,
 } from '../../../payments/utils/gateway-refund-claim.util';
 import { lockOrderLifecycle } from '../order-lifecycle-lock.util';
@@ -407,10 +408,14 @@ export class ReturnedMoneyService {
     if (type === null) reason = 'Este anticipo no tiene un medio de pago para devolverlo.';
     else if (viaGateway && paidWithoutCardOnWompi(payment)) {
       reason = 'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera.';
+    } else if (type === 'addi' && usedAddiRefund(payment.id, refunds)) {
+      reason = ErrorCodes.REFUND_ADDI_ONCE_001.devMessage;
     } else if (
       viaGateway &&
       ((type === 'wompi' && touched) ||
-        !['succeeded', 'captured'].includes(payment.state) ||
+        // Lo devuelto antes por otro medio no gasta la única devolución de Addi.
+        !(['succeeded', 'captured'].includes(payment.state) ||
+          (type === 'addi' && payment.state === 'partially_refunded')) ||
         readSurplusResolutions(payment).length > 0 ||
         !payment.transaction_id)
     ) {

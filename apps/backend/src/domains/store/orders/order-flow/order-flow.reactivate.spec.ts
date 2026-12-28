@@ -120,6 +120,54 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(prisma.orders.findUnique).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('QUI-1406: si al cancelar se liberó el cupón (%s), reactivar lo vuelve a gastar', async (released) => {
+    const { service, tx } = build();
+    const order = await tx.orders.findFirst();
+    tx.orders.findFirst.mockResolvedValue({
+      ...order,
+      customer_id: 9,
+      internal_notes: JSON.stringify({
+        _flow_metadata: { previous_state: 'pending_payment', ...(released ? { coupon_use_released: true } : {}) },
+      }),
+    });
+    tx.coupon_uses = { findMany: jest.fn().mockResolvedValue([{ coupon_id: 5 }]), updateMany: jest.fn() };
+    tx.coupons = { updateMany: jest.fn() };
+
+    await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
+
+    expect(tx.coupons.updateMany).toHaveBeenCalledTimes(released ? 1 : 0);
+    if (!released) return;
+    expect(tx.coupon_uses.updateMany).toHaveBeenCalledWith({ where: { order_id: ORDER_ID }, data: { customer_id: 9 } });
+    const { data } = tx.orders.update.mock.calls[0][0];
+    expect(JSON.parse(data.internal_notes)._flow_metadata.coupon_use_released).toBe(false);
+  });
+
+  it('QUI-1406: mientras se le pide a Addi cancelar la compra, no se reactiva ni aparta stock', async () => {
+    const { service, tx, stock } = build();
+    const order = await tx.orders.findFirst();
+    tx.orders.findFirst.mockResolvedValue({
+      ...order, payments: [{ gateway_response: { late_return: { status: 'asking' } } }],
+    });
+
+    await expect(service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)).rejects.toMatchObject({
+      errorCode: 'PAY_ADDI_RETURNING_001',
+    });
+    expect(stock.reserveStock).not.toHaveBeenCalled();
+    expect(tx.orders.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['returned', 'rejected', 'unconfirmed'])('QUI-1406: cuando Addi ya respondió (%s), sí se reactiva', async (status) => {
+    const { service, tx } = build();
+    const order = await tx.orders.findFirst();
+    tx.orders.findFirst.mockResolvedValue({
+      ...order, payments: [{ gateway_response: { late_return: { status } } }],
+    });
+
+    await expect(service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)).resolves.toMatchObject({
+      state: 'processing',
+    });
+  });
+
   it('QUI-1311) una línea ya cancelada no vuelve a apartar stock', async () => {
     const { service, tx, stock } = build();
     const order = await tx.orders.findFirst();

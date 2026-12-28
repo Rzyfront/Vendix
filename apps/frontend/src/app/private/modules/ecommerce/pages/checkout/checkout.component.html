@@ -1187,6 +1187,11 @@
                   }
                   <div class="payment-info">
                     <span class="payment-name">{{ method.name }}</span>
+                    @if (method.type === 'addi') {
+                      <span class="payment-subtitle" data-testid="checkout-addi-notice">{{
+                        addiNotice() ?? 'Compra ahora y paga después en cuotas. Terminas en la página de Addi.'
+                      }}</span>
+                    }
                     @if (method.type === 'cash') {
                       <span class="payment-subtitle">Pagas al retirar en el local</span>
                     }
@@ -1222,6 +1227,15 @@
                 </div>
               }
             </div>
+
+            @if (isAddiPayment()) {
+              <div class="wompi-info-panel" data-guide="addi">
+                <app-addi-customer-form
+                  [(draft)]="addiCustomer"
+                  [showErrors]="addiCustomerErrorsVisible()"
+                />
+              </div>
+            }
 
             <!-- Wompi Info Panel -->
             @if (isWompiPayment()) {

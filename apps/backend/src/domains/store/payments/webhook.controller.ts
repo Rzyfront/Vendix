@@ -4,12 +4,16 @@ import {
   Body,
   Headers,
   BadRequestException,
+  HttpCode,
   Logger,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { Public } from '@common/decorators/public.decorator';
 import { WebhookHandlerService } from './services/webhook-handler.service';
 import { WompiWebhookValidatorService } from './services/wompi-webhook-validator.service';
+import { AddiPaymentsService } from './services/addi-payments.service';
+import type { AddiNotice } from './processors/addi/addi.types';
 import { WebhookEvent } from './interfaces';
 
 @Public()
@@ -21,6 +25,7 @@ export class WebhookController {
   constructor(
     private readonly webhookHandler: WebhookHandlerService,
     private readonly wompiWebhookValidator: WompiWebhookValidatorService,
+    private readonly addiPayments: AddiPaymentsService,
   ) {}
 
   @Post('stripe')
@@ -126,5 +131,23 @@ export class WebhookController {
       // Always return 200 to Wompi to prevent infinite retries
       return { received: true };
     }
+  }
+
+  /**
+   * QUI-1406 · Addi takes its notice as delivered only if it gets 200 with the very
+   * same body back; otherwise it repeats it every 30 minutes for a day. So a failure
+   * here is left as an error on purpose.
+   */
+  @Post('addi')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Handle Addi notices' })
+  @ApiResponse({ status: 200, description: 'Same body that was received' })
+  async handleAddiNotice(
+    @Body() body: Record<string, unknown>,
+    @Headers('authorization') authorization: string | undefined,
+  ) {
+    const result = await this.addiPayments.applyNotice(body as AddiNotice, authorization);
+    if (result === 'unauthorized') throw new UnauthorizedException();
+    return body;
   }
 }

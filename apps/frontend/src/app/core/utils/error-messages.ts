@@ -120,6 +120,27 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_GATEWAY_KEYS_001: 'Revisa las llaves de la pasarela.',
   PAY_GATEWAY_CHARGE_IN_PROGRESS_001:
     'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+  PAY_ADDI_UNAVAILABLE_001: 'Addi no está disponible en esta tienda. Elige otro medio de pago.',
+  PAY_ADDI_REFUSED_001: 'Addi no pudo recibir la solicitud. Elige otro medio de pago.',
+  PAY_ADDI_UNREACHABLE_001:
+    'No pudimos comunicarnos con Addi. Intenta de nuevo en un momento: no se hará un segundo cobro.',
+  PAY_ADDI_STARTING_001: 'Ya estamos abriendo tu solicitud en Addi. Espera un momento.',
+  PAY_ADDI_EXPIRED_001: 'Esta solicitud de Addi venció. Vuelve al carrito para pagar de nuevo.',
+  PAY_ADDI_CLOSED_001: 'Este pago con Addi ya se cerró. Actualiza la página para ver cómo quedó.',
+  PAY_ADDI_ONLINE_ONLY_001:
+    'Addi solo recibe pagos en la tienda en línea y en los enlaces de pago. Elige otro medio.',
+  PAY_ADDI_APPROVED_001:
+    'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
+  PAY_ADDI_REVIEW_001:
+    'Addi aprobó un valor distinto al de la compra y la tienda lo está revisando. No pagues de nuevo.',
+  PAY_ADDI_RETURNING_001:
+    'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
+  PAY_ADDI_LATE_RESOLVED_001:
+    'Esta compra de Addi ya se resolvió. Actualiza la página para ver cómo quedó.',
+  PAY_ADDI_LATE_CHARGE_001:
+    'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo antes de registrar el pago de Addi.',
+  PAY_ADDI_WAITING_001:
+    'Hay una solicitud con Addi en curso. Termínala o elige «Pagar de otra forma».',
   PAY_GATEWAY_UNREACHABLE_001:
     'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
   PAY_PROCESSOR_001: 'Error en el procesador de pago. Intente más tarde.',
@@ -494,6 +515,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_FULL_ONLY_001:
     'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  REFUND_ADDI_ONCE_001:
+    'Este pago ya tuvo una devolución y Addi solo recibe una por compra. La siguiente se gestiona directamente con Addi (soporte_aliados@addi.com), o elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_CARD_ONLY_001:
     'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_GATEWAY_NOT_FOUND_001:

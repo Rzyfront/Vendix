@@ -179,7 +179,7 @@ function hasOnlineCharge(
     const method = p.store_payment_method?.system_payment_method;
     if (method?.type === 'bank_transfer') return p.state === 'pending';
     return (
-      method?.processing_mode === 'ONLINE' || method?.type === 'wompi' || method?.type === 'wallet'
+      method?.processing_mode === 'ONLINE' || ['wompi', 'wallet', 'addi'].includes(method?.type ?? '')
     );
   });
 }

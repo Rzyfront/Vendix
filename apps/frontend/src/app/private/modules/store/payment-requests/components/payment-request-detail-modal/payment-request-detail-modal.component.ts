@@ -24,7 +24,7 @@ import {
 } from '../../interfaces/payment-request.interface';
 import { PaymentRequestsService } from '../../services/payment-requests.service';
 
-type PendingAction = 'reject' | 'cancel' | null;
+type PendingAction = 'reject' | 'cancel' | 'addi-returned' | 'addi-paid' | null;
 
 const IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -82,6 +82,9 @@ export class PaymentRequestDetailModalComponent {
     const status = this.status();
     return this.canManage() && (status === 'pending' || status === 'awaiting_confirmation' || status === 'expired');
   });
+  /** QUI-1406 — Addi approved a purchase late and did not say it cancelled it. */
+  readonly addiLate = computed(() => this.detail()?.addi_late ?? null);
+  readonly canAnswerAddi = computed(() => this.canManage() && this.addiLate()?.needs_answer === true);
   readonly badgeVariant = computed<'success' | 'warning' | 'info' | 'error' | 'neutral'>(() => {
     switch (this.status()) {
       case 'paid':
@@ -142,6 +145,18 @@ export class PaymentRequestDetailModalComponent {
     const row = this.view();
     if (!row) return;
     this.run(this.api.cancel(row.id), 'Solicitud cancelada.', 'No fue posible cancelar la solicitud.');
+  }
+
+  answerAddi(answer: 'returned' | 'paid'): void {
+    const row = this.view();
+    if (!row || !this.canAnswerAddi() || this.working()) return;
+    this.run(
+      this.api.answerAddi(row.id, answer),
+      answer === 'paid'
+        ? 'Quedó como pagada por Addi. Devuélvele ese dinero al cliente.'
+        : 'Quedó como cancelada por Addi. No hay nada que devolver.',
+      'No fue posible guardar la respuesta.',
+    );
   }
 
   private open(row: PaymentRequest): void {

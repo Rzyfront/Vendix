@@ -7065,6 +7065,7 @@ enum payment_methods_type_enum {
   wompi
   wallet
   cash_on_delivery
+  addi
 }
 
 enum fee_type_enum {

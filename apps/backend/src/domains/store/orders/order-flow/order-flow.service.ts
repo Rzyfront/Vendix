@@ -274,6 +274,7 @@ import {
   buildTaxBreakdown,
   scaleBreakdownToTotal,
 } from '../../../../common/interfaces/tax-breakdown.interface';
+import { isAddiReturnAsking } from '../../payments/utils/addi-attempt.util';
 import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
@@ -346,6 +347,7 @@ import {
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
+import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '../../coupons/coupon-usage.util';
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 
 type OrderState = order_state_enum;
@@ -646,7 +648,17 @@ export function isManualConfirmationPending(
   if (!payment || payment.state !== 'pending') return false;
   const system = payment.store_payment_method?.system_payment_method;
   if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-  return !['wallet', 'wompi'].includes(system.type ?? '');
+  return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
+}
+
+/**
+ * QUI-1406 — Vendix le está pidiendo a Addi que cancele una compra de este pedido: hasta
+ * que responda, ese dinero no paga nada y el pedido no se vuelve a abrir.
+ */
+function assertNotReturningAddi(order: { payments?: ReadonlyArray<{ gateway_response?: unknown }> }): void {
+  if (isAddiReturnAsking(order.payments)) {
+    throw new VendixHttpException(ErrorCodes.PAY_ADDI_RETURNING_001);
+  }
 }
 
 /** QUI-1351 — pago manual pendiente que pidió el comensal desde su mesa. */
@@ -2996,7 +3008,7 @@ export class OrderFlowService {
     const activeDigitalReservation = preClaimState === 'pending_payment'
       ? (order.payments ?? []).find((payment) =>
           payment.state === 'pending' &&
-          ['wallet', 'wompi'].includes(
+          ['wallet', 'wompi', 'addi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
           ),
         )
@@ -3187,6 +3199,11 @@ export class OrderFlowService {
       throw this.wrapPaymentFailure('payment_method_not_found', {
         store_payment_method_id: dto.store_payment_method_id,
       });
+    }
+
+    // QUI-1406: only Addi's notice says that a payment with Addi was made.
+    if (paymentMethod.system_payment_method?.type === 'addi') {
+      throw new VendixHttpException(ErrorCodes.PAY_ADDI_ONLINE_ONLY_001);
     }
 
     const isCodSettlement = (order.payments ?? []).some((payment) =>
@@ -4871,6 +4888,13 @@ export class OrderFlowService {
         throw new BadRequestException(
           'Este cobro digital está pendiente de confirmación del monedero o la pasarela.',
         );
+      }
+      // QUI-1406: same for Addi, which leaves no `payment_type`.
+      if (opts?.source !== 'webhook') assertNotReturningAddi(order);
+      if (opts?.source !== 'webhook' && order.payments.some((payment) =>
+        payment.state === 'pending' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi')) {
+        throw new BadRequestException('Este pago está esperando la respuesta de Addi.');
       }
       // Fase 2 paso 6 — un pago `pending` de confirmación manual no se
       // confirma con un clic: el personal lo REGISTRA por `flow/pay` (monto +
@@ -11107,6 +11131,10 @@ export class OrderFlowService {
    * pasarela). Las reservas que libera quedan anotadas en el historial
    * (`bookings_auto_released`) para que un pago tardío las recupere; las que
    * cancela una persona nunca vuelven solas.
+   *
+   * `options.assertStillCancelable` (llamadores internos automáticos, nunca
+   * HTTP): recibe la orden ya bloqueada, antes de cambiar nada. Si lanza, no se
+   * cancela.
    */
   /**
    * Paquete estaciones (P2-1): the consumable deposit of a booking or an attention is a payment of its order
@@ -11126,6 +11154,9 @@ export class OrderFlowService {
     options: {
       keepGatewayFunds?: boolean;
       autoReleaseReason?: string;
+      assertStillCancelable?: (
+        order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+      ) => void;
       /** Runs inside the cancellation transaction, after the claim and the
        * cancel metadata (`forceOrderState` writes its trace and
        * `state_forced` here). If it throws, the cancellation rolls back. */
@@ -11317,6 +11348,7 @@ export class OrderFlowService {
       await lockOrderLifecycle(tx, orderId, order.store_id);
       const freshOrder = await this.getOrder(orderId, tx);
       await this.assertNoOpenTableForDraft(freshOrder, tx);
+      options.assertStillCancelable?.(freshOrder);
       // ADR-12: la reversa pendiente ya no bloquea cancelOrder — cada pierna
       // recibida (`succeeded`/`captured`) no-efectivo deriva abajo a un
       // reembolso `requested` y el pago original queda como hecho histórico.
@@ -11352,9 +11384,13 @@ export class OrderFlowService {
           existingMetadata = { original_notes: freshOrder.internal_notes };
         }
       }
+      // QUI-1406 — Addi no se pagó: el cliente conserva el carrito y su cupón.
+      const releasesCoupon = isUnpaidAddiOrder(freshOrder.payments);
       const internal_notes = JSON.stringify({
         _flow_metadata: {
           ...existingMetadata,
+          // Lo lee `reactivateOrder` para volver a gastar el cupón.
+          coupon_use_released: releasesCoupon || undefined,
           cancelled_at: new Date(),
           cancellation_reason: dto.reason,
           // Persist the previous state so reactivateOrder() can restore it.
@@ -11451,6 +11487,7 @@ export class OrderFlowService {
       // La venta no ocurrió: devuelve el uso de sus promociones para que no
       // agote el `usage_limit` (el historial en order_promotions se conserva).
       await releaseOrderPromotionUsage(tx, orderId);
+      if (releasesCoupon) await releaseOrderCouponUse(tx, freshOrder);
 
       // QUI-1089 (P1-1): la orden cancelada no deja reservas ocupando la
       // estación o al profesional. Una reserva con anticipo se conserva: su
@@ -13440,6 +13477,7 @@ export class OrderFlowService {
         where: { id: orderId },
         include: {
           stores: { select: { industries: true } },
+          payments: { select: { gateway_response: true } },
           order_items: {
             include: {
               products: {
@@ -13490,6 +13528,8 @@ export class OrderFlowService {
         );
       }
 
+      assertNotReturningAddi(order);
+
       // QUI-1341 — otra venta la reemplazó: reactivarla reviviría la deuda anulada.
       if (order.payment_form === '2' && (await findOrderLinks(tx, orderId)).continues_in) {
         throw new VendixHttpException(ErrorCodes.ORD_REACTIVATE_REPLACED_001);
@@ -13497,9 +13537,11 @@ export class OrderFlowService {
 
       // 3. Resolve target state from previous_state metadata.
       let targetState: OrderState = 'pending_payment';
+      let couponReleased = false;
       if (order.internal_notes) {
         try {
           const parsed = JSON.parse(order.internal_notes);
+          couponReleased = parsed?._flow_metadata?.coupon_use_released === true;
           const previous = parsed?._flow_metadata?.previous_state;
           if (
             typeof previous === 'string' &&
@@ -13516,6 +13558,9 @@ export class OrderFlowService {
       // and invoiced `GR-<id>` order. Reactivating while it is alive would charge
       // the customer the reservation fee AND the order: void it first.
       await this.assertNoLiveRetentionFeeOrder(tx, order.internal_notes);
+
+      // QUI-1406 — el pedido vuelve con su descuento: gasta otra vez el cupón.
+      if (couponReleased) await retakeOrderCouponUse(tx, order);
 
       // QUI-1361 — the debt comes back with the sale, once: a second click waits
       // for the lock taken above and finds the order already reactivated.
@@ -13688,6 +13733,7 @@ export class OrderFlowService {
         {
           reactivated_at: new Date(),
           reactivation_reason: dto.reason,
+          ...(couponReleased ? { coupon_use_released: false } : {}),
         },
         { inTx: { tx, afterCommit }, creditReactivation: true },
       );
@@ -14880,6 +14926,43 @@ export class OrderFlowService {
     };
   }
 
+  /**
+   * QUI-1406 — dinero que se supo recibido con el pedido ya cancelado: deja su devolución
+   * pendiente, igual que la de un pago al cancelar, para que la cierre una persona. Nunca se
+   * asentó, así que su salida tampoco.
+   */
+  async recordLateMoneyRefund(
+    tx: Prisma.TransactionClient,
+    input: { order_id: number; payment_id: number; amount: Prisma.Decimal; method_type: string },
+  ): Promise<void> {
+    if (!this.refundFlowService) {
+      throw new InternalServerErrorException('RefundFlowService no disponible para registrar la devolución pendiente');
+    }
+    const order = await tx.orders.findUniqueOrThrow({
+      where: { id: input.order_id },
+      select: {
+        id: true, store_id: true, currency: true, grand_total: true, tax_amount: true,
+        shipping_cost: true, shipping_tax_amount: true, shipping_tax_type: true, tip_amount: true,
+        stores: { select: { organization_id: true } },
+        payments: { select: { id: true, state: true } },
+      },
+    });
+    await this.refundFlowService.recordCancellationPendingRefunds(
+      tx,
+      // Su techo es ese pago: la venta puede haber devuelto otro aparte.
+      { ...order, retained_remainder: input.amount },
+      [{
+        payment_id: input.payment_id,
+        amount: input.amount,
+        unbooked_amount: input.amount,
+        method_label: `pago #${input.payment_id} (${input.method_type})`,
+        method_type: input.method_type,
+        manual_payout: true,
+      }],
+      'Pago aprobado después de cancelar el pedido',
+    );
+  }
+
   /** QUI-1359 — aviso de la pasarela de que devolvió un pago (`RefundFlowService`). */
   async recordGatewayVoid(
     input: Parameters<RefundFlowService['recordGatewayVoid']>[0],
@@ -15568,6 +15651,7 @@ export class OrderFlowService {
     // QUI-1361 — sacar un crédito de «Cancelada» por aquí dejaría la orden
     // cobrando una deuda que Cartera, las cuotas y los libros ya no tienen.
     assertNotCancelledCreditSale(order);
+    if (from === 'cancelled') assertNotReturningAddi(order);
 
     const kitchenReversal = from === 'delivered' && target === 'processing';
     const reason = opts.reason?.trim();

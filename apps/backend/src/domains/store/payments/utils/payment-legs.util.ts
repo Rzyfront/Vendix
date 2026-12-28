@@ -102,7 +102,7 @@ export interface NormalizedPaymentLegs {
 }
 
 /** Métodos que liquidan por pasarela, después del commit (ver `resolvePosPaymentRoute`). */
-const GATEWAY_METHOD_TYPES = ['wompi'];
+const GATEWAY_METHOD_TYPES = ['wompi', 'addi'];
 
 const toCents = (value: number | null | undefined) =>
   Math.round(Number(value || 0) * 100);

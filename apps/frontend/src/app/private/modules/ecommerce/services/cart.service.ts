@@ -294,6 +294,9 @@ interface LocalCartItem {
   sale_unit_price?: number;
 }
 
+/** QUI-1406: the guest's cart that is being paid with Addi. */
+const ADDI_CART_KEY = 'vendix_addi_cart';
+
 interface StoredLocalCart {
   items: LocalCartItem[];
   updated_at: string;
@@ -1731,6 +1734,66 @@ export class CartService {
       return this.clearCart();
     }
     this.clearLocalCart();
+  }
+
+  // QUI-1406: the checkout keeps the cart until Addi approves the purchase. The server
+  // empties the one of a customer with an account; a guest's lives in this browser.
+
+  /** Remembers which cart is being paid with Addi. */
+  keepCartForAddi(order: string): void {
+    if (this.is_authenticated) return;
+    localStorage.setItem(ADDI_CART_KEY, JSON.stringify({ order, cart: this.localCartLines() }));
+  }
+
+  /** The guest's order that went to Addi, and whether the cart is still the same one. */
+  guestOrderAtAddi(): { order: string; sameCart: boolean } | null {
+    if (this.is_authenticated) return null;
+    try {
+      const kept = JSON.parse(localStorage.getItem(ADDI_CART_KEY) ?? 'null') as {
+        order?: string;
+        cart?: string;
+      } | null;
+      return kept?.order
+        ? { order: kept.order, sameCart: kept.cart === this.localCartLines() }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  forgetGuestOrderAtAddi(): void {
+    localStorage.removeItem(ADDI_CART_KEY);
+  }
+
+  /** Addi approved `order`: empties its cart, unless the customer changed it since. */
+  clearCartPaidWithAddi(order: string): void {
+    if (this.is_authenticated) {
+      this.getCart().subscribe({ error: () => undefined });
+      return;
+    }
+    try {
+      const kept = JSON.parse(localStorage.getItem(ADDI_CART_KEY) ?? 'null') as {
+        order?: string;
+        cart?: string;
+      } | null;
+      if (kept?.order !== order) return;
+      localStorage.removeItem(ADDI_CART_KEY);
+      if (kept.cart === this.localCartLines()) this.clearLocalCart();
+    } catch {
+      localStorage.removeItem(ADDI_CART_KEY);
+    }
+  }
+
+  private localCartLines(): string {
+    return JSON.stringify(
+      this.getLocalCart().map((line) => [
+        line.product_id,
+        line.product_variant_id ?? null,
+        line.price_tier_id ?? null,
+        line.options?.option_ids ?? [],
+        line.quantity,
+      ]),
+    );
   }
 
   // ========== CART TYPE HELPERS ==========

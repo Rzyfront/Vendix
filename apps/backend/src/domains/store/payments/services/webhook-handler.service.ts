@@ -1,6 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
+import { addiPaymentState, isLeftUnpaidByAddi, newAddiLateReturn, readAddiAttempt } from '../utils/addi-attempt.util';
 import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg, wasCreditOnlineApproved } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
@@ -330,6 +331,8 @@ export class WebhookHandlerService {
       extraUpdate?: Record<string, any>;
       /** What the gateway says it really charged. */
       chargedAmount?: number;
+      /** QUI-1406 — Addi: a late approval is given back (`returnLateApprovals`), never sold. */
+      addi?: boolean;
     },
   ): Promise<WebhookPaymentTransition> {
     const client = this.prisma.withoutScope();
@@ -365,6 +368,12 @@ export class WebhookHandlerService {
         if (!payment) return noChange;
         const base = { ...noChange, paymentId: payment.id, orderId: payment.order_id };
         const prior = payment.gateway_response;
+        // QUI-1406 — Addi approved another amount after this closing read the payment:
+        // it stays open until the store looks at it.
+        if (options?.addi && !approved && readAddiAttempt(prior)?.review &&
+            !readAddiAttempt(gatewayResponse)?.review) {
+          return base;
+        }
         const reservedWompi = payment.gateway_reference ===
           `vendix_${order.store_id}_${order.id}_${payment.id}`;
         const reservedWallet = payment.gateway_reference ===
@@ -380,7 +389,11 @@ export class WebhookHandlerService {
         }
         const lateApproval = approved && (payment.state === 'cancelled' ||
           ['cancelled', 'refunded'].includes(locked.state) ||
-          (posReservedPayment && payment.state === 'failed'));
+          // QUI-1406 — Addi may approve what was closed as failed, with the order open again.
+          ((posReservedPayment || options?.addi) && payment.state === 'failed'));
+        // QUI-1406 — Addi repeats its notices for a day: money that already came in once
+        // (and was given back with the cancelled order) does not come in again.
+        if (options?.addi && lateApproval && payment.paid_at) return base;
         const priorMarker = prior && typeof prior === 'object' && !Array.isArray(prior)
           ? prior as Record<string, unknown> : {};
         // A second approval of a payment whose late reopen was already claimed
@@ -413,10 +426,21 @@ export class WebhookHandlerService {
           if (debit) return base;
         }
         // Claimed under the order lock: only one approval may reopen the order.
+        // With Addi never: the customer keeps the cart and may have paid another order.
         const reopenClaimed = lateApproval && locked.state === 'cancelled' && !posReservedPayment &&
+          !options?.addi &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
           await this.isReopenableBookingOrder(tx, order.store_id, order.id, payment.id);
-        const response = lateApproval ? {
+        // QUI-1406 — nobody knows yet whether Addi pays it or cancels it: it is not money
+        // of the order until `AddiPaymentsService` settles it.
+        const addiLate = options?.addi && lateApproval ? newAddiLateReturn() : null;
+        const response = addiLate ? {
+          ...priorMarker,
+          gateway_event: gatewayResponse,
+          late_return: addiLate,
+          previous_payment_state: payment.state,
+          order_state: locked.state,
+        } : lateApproval ? {
           ...priorMarker,
           gateway_event: gatewayResponse,
           reconciliation_required: true,
@@ -451,7 +475,7 @@ export class WebhookHandlerService {
         const orderClosed = ['cancelled', 'refunded'].includes(locked.state);
         // QUI-1343 — money that enters now, after its charge was voided. A
         // replayed approval of money already received announces nothing.
-        const lateTableMoney = tableSession != null && lateApproval &&
+        const lateTableMoney = tableSession != null && lateApproval && !addiLate &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state);
         const exceededBalance = tableSession != null &&
           (!lateApproval || (lateTableMoney && !orderClosed))
@@ -469,7 +493,8 @@ export class WebhookHandlerService {
         const cas = await tx.payments.updateMany({
           where: { id: payment.id, order_id: order.id,
             state: lateApproval ? payment.state : { notIn: [...PAYMENT_TERMINAL_STATES] } },
-          data: { state: status, gateway_response: finalResponse, updated_at: new Date(),
+          data: { state: addiLate ? addiPaymentState(addiLate, !orderClosed) : status,
+            gateway_response: finalResponse, updated_at: new Date(),
             ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}),
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
@@ -574,7 +599,7 @@ export class WebhookHandlerService {
         (reopened && await this.isOrderFullyPaid(this.prisma.withoutScope() as unknown as Prisma.TransactionClient, result.orderId)))) {
       await this.confirmOrderPaid(result.orderId);
     } else if (result.transitioned && result.orderId && !result.posReservedPayment && ['failed', 'cancelled'].includes(status)) {
-      await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse);
+      await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse, options?.addi);
     }
     // Only the transition that won the CAS announces the failure, so a replayed
     // webhook never repeats it. Fire-and-forget: it must not alter the payment flow.
@@ -584,7 +609,9 @@ export class WebhookHandlerService {
     // Released bookings of a paid order come back (or the admin is alerted).
     // Only the approval that won the payment CAS gets here: a repeated
     // webhook never duplicates bookings, seats or alerts.
-    if (result.transitioned && approved && result.orderId && result.paymentId) {
+    // A late approval of Addi has its own notice, which says what Addi did with the money.
+    const toldByAddi = options?.addi === true && result.reconciliationRequired;
+    if (result.transitioned && approved && result.orderId && result.paymentId && !toldByAddi) {
       await this.announceLatePaymentBookings(result.orderId, result.paymentId, moneyEntersSale);
     } else if (result.staleReopenClaim && result.orderId && result.paymentId) {
       this.logger.warn(`Late payment ${result.paymentId}: reopen of order ${result.orderId} was claimed but never completed`);
@@ -985,12 +1012,14 @@ export class WebhookHandlerService {
     orderId: number,
     paymentStatus: string,
     gatewayResponse: any,
+    addi = false,
   ): Promise<void> {
     try {
       const client = this.prisma.withoutScope();
       const order = await client.orders.findUnique({
         where: { id: orderId },
         include: {
+          payments: { select: { state: true, gateway_response: true } },
           order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         },
       });
@@ -1001,6 +1030,10 @@ export class WebhookHandlerService {
       if (!(ORDER_OPEN_STATES as readonly string[]).includes(order.state)) {
         return;
       }
+
+      // QUI-1406 — un abono u otro cobro pendiente: la orden sigue viva y la decide
+      // la tienda. Con la orden bloqueada se mira otra vez.
+      if (addi && !isLeftUnpaidByAddi(order)) return;
 
       // Otro pago ya la cubre: cancelarla le devolvería al cliente un cobro bueno.
       if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId,
@@ -1015,6 +1048,13 @@ export class WebhookHandlerService {
         async () => {
           await this.orderFlowService.cancelOrder(orderId, { reason }, false, {
             autoReleaseReason: `payment_${paymentStatus}`,
+            ...(addi
+              ? {
+                  assertStillCancelable: (fresh: Parameters<typeof isLeftUnpaidByAddi>[0]) => {
+                    if (!isLeftUnpaidByAddi(fresh)) throw new Error('it has another payment now');
+                  },
+                }
+              : {}),
           });
         },
       );
@@ -1773,6 +1813,50 @@ export class WebhookHandlerService {
     }
 
     return mappedStatus;
+  }
+
+  /**
+   * QUI-1406: what Addi decided about a payment (`AddiPaymentsService` already
+   * checked who says it and how much). Same atomic path as the other gateways: a
+   * repeated notice changes nothing.
+   */
+  async applyAddiPayment(
+    paymentId: number,
+    status: 'succeeded' | 'failed' | 'cancelled',
+    gatewayResponse: Record<string, unknown>,
+    transactionId?: string,
+  ): Promise<void> {
+    const payment = await this.prisma
+      .withoutScope()
+      .payments.findUnique({ where: { id: paymentId } });
+    if (!payment) return;
+    await this.updatePaymentStatus(`addi-${paymentId}`, status, gatewayResponse, {
+      matchedPayment: payment,
+      addi: true,
+      ...(transactionId ? { extraUpdate: { transaction_id: transactionId } } : {}),
+    });
+  }
+
+  /** QUI-1406: a late approval that ended up paying its order is income like any other. */
+  async bookKeptAddiPayment(paymentId: number): Promise<void> {
+    await this.emitPaymentReceivedAccounting(paymentId);
+  }
+
+  /** QUI-1406: Addi paid a purchase whose order is cancelled; its refund is left pending. */
+  async recordLateAddiRefund(
+    tx: Prisma.TransactionClient,
+    input: { order_id: number; payment_id: number; amount: Prisma.Decimal },
+  ): Promise<void> {
+    await this.orderFlowService.recordLateMoneyRefund(tx, { ...input, method_type: 'addi' });
+  }
+
+  /** QUI-1406: again, the cancellation that failed after closing its Addi payment. */
+  async cancelUnpaidAddiOrder(
+    orderId: number,
+    status: 'failed' | 'cancelled',
+    gatewayResponse: unknown,
+  ): Promise<void> {
+    await this.cancelOrderIfOpen(orderId, status, gatewayResponse, true);
   }
 
   /**

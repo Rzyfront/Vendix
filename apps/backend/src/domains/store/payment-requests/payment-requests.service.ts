@@ -10,6 +10,13 @@ import { S3Service } from '@common/services/s3.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { PaymentLinksService } from '../payment-links/payment-links.service';
+import { addiLateLinksOf, needsLateAnswer, readAddiLateReturn } from '../payments/utils/addi-attempt.util';
+import {
+  ADDI_LINK_PREFIX,
+  ONLINE_MONEY_ATTENTION_EVENT,
+  type OnlineMoneyAttentionEvent,
+  isAddiLink,
+} from '../payments/utils/addi-attempt.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { PaymentRequestQueryDto } from './dto/payment-request.dto';
 import {
@@ -24,7 +31,12 @@ import {
 type Tx = Prisma.TransactionClient;
 
 /** How the money arrived. */
-export type PaymentRequestPayMethod = 'wompi' | 'transfer' | 'manual';
+export type PaymentRequestPayMethod = 'wompi' | 'addi' | 'transfer' | 'manual';
+
+/** Gateway of the link a request was paid with (QUI-1406: Addi has its own). */
+export function gatewayOfLink(link: { wompi_link_id?: string | null } | null | undefined): 'wompi' | 'addi' {
+  return isAddiLink(link) ? 'addi' : 'wompi';
+}
 
 /** Payload of the `payment_request.paid` event (emitted once, after commit). */
 export interface PaymentRequestPaidEvent {
@@ -36,7 +48,7 @@ export interface PaymentRequestPaidEvent {
   paid_at: Date;
   /** Staff user who confirmed it (admin transfer confirmation); absent for Wompi and customer pages. */
   confirmed_by_user_id?: number | null;
-  /** Wompi only: the page's payment link and Wompi's transaction id (reconciliation, refunds). */
+  /** Wompi and Addi: the page's payment link and the gateway's transaction id (reconciliation, refunds). */
   payment_link_id?: number | null;
   transaction_id?: string | null;
 }
@@ -176,7 +188,8 @@ export class PaymentRequestsService {
       },
     });
     if (!row) return null;
-    const wompi = options.method === 'wompi' && row.payment_link_id != null;
+    const online =
+      (options.method === 'wompi' || options.method === 'addi') && row.payment_link_id != null;
     return {
       store_id: row.store_id,
       payment_request_id: row.id,
@@ -185,7 +198,7 @@ export class PaymentRequestsService {
       method: options.method,
       paid_at: row.paid_at ?? paid_at,
       ...(options.confirmed_by_user_id ? { confirmed_by_user_id: options.confirmed_by_user_id } : {}),
-      ...(wompi
+      ...(online
         ? { payment_link_id: row.payment_link_id, transaction_id: row.payment_link?.transaction_id ?? null }
         : {}),
     };
@@ -208,21 +221,24 @@ export class PaymentRequestsService {
     return event;
   }
 
-  /** Wompi confirmed a payment link: settle the request it belongs to. */
+  /** Wompi or Addi confirmed a payment link: settle the request it belongs to. */
   @OnEvent('payment_link.paid')
   async onPaymentLinkPaid(event: { payment_link_id: number; store_id: number }) {
     try {
       const own = await (this.prisma.withoutScope() as any).payment_requests.findFirst({
         where: { payment_link_id: event.payment_link_id },
-        select: { id: true, store_id: true },
+        select: { id: true, store_id: true, payment_link: { select: { wompi_link_id: true } } },
       });
-      // Links of other consumers (hotel deposits, bookings...) are not ours.
-      if (!own || own.store_id !== event.store_id) return;
+      if (!own) return await this.onReplacedLinkPaid(event);
+      if (own.store_id !== event.store_id) return;
       await this.storeContextRunner.runInStoreContext(own.store_id, async () => {
-        const paid = await this.markPaid(own.id, { method: 'wompi', allow_late: true });
+        const paid = await this.markPaid(own.id, {
+          method: gatewayOfLink(own.payment_link),
+          allow_late: true,
+        });
         if (!paid) {
           this.logger.warn(
-            `Payment request ${own.id} was not open when Wompi link ${event.payment_link_id} was paid (repeated event or cancelled): nothing settled`,
+            `Payment request ${own.id} was not open when link ${event.payment_link_id} was paid (repeated event or cancelled): nothing settled`,
           );
         }
       });
@@ -231,6 +247,72 @@ export class PaymentRequestsService {
         `Payment request for link ${event.payment_link_id} failed: ${err instanceof Error ? err.message : err}`,
       );
     }
+  }
+
+  /**
+   * QUI-1406: Wompi's page of a request that went on with Addi, opened before
+   * (`replaces_link_id`) or after it (`displaced_link_id`), stays open in Wompi. If it is
+   * paid anyway it settles the request or, when that was already paid, the store is told
+   * that the customer paid twice.
+   */
+  private async onReplacedLinkPaid(event: { payment_link_id: number; store_id: number }): Promise<void> {
+    const db = this.prisma.withoutScope();
+    const addi = await db.payment_links.findFirst({
+      where: {
+        store_id: event.store_id,
+        wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
+        OR: [
+          { wompi_response: { path: ['replaces_link_id'], equals: event.payment_link_id } },
+          { wompi_response: { path: ['displaced_link_id'], equals: event.payment_link_id } },
+        ],
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true, wompi_response: true },
+    });
+    // Links of other consumers (hotel deposits, bookings...) are not ours.
+    if (!addi) return;
+    const saved = addi.wompi_response as Prisma.JsonObject;
+    const requestId = Number(saved.payment_request_id);
+    const { count } = await db.payment_requests.updateMany({
+      where: {
+        id: requestId,
+        store_id: event.store_id,
+        status: { in: [...OPEN_STATUSES, 'expired'] },
+        // Addi's approval may be saved and its request still about to be settled.
+        OR: [{ payment_link_id: null }, { payment_link: { status: { not: 'paid' } } }],
+      },
+      data: { payment_link_id: event.payment_link_id, updated_at: new Date() },
+    });
+    if (count === 1) {
+      await this.storeContextRunner.runInStoreContext(event.store_id, () =>
+        this.markPaid(requestId, { method: 'wompi', allow_late: true }),
+      );
+      return;
+    }
+    // Wompi repeats its notices: the store is told once of each page.
+    const told = Array.isArray(saved.second_payment_told) ? saved.second_payment_told : [];
+    if (told.includes(event.payment_link_id)) return;
+    const request = await db.payment_requests.findFirst({
+      where: { id: requestId, store_id: event.store_id },
+      select: { amount: true, description: true },
+    });
+    if (!request) return;
+    await db.payment_links.updateMany({
+      where: { id: addi.id },
+      data: {
+        wompi_response: { ...saved, second_payment_told: [...told, event.payment_link_id] },
+        updated_at: new Date(),
+      },
+    });
+    const notice: OnlineMoneyAttentionEvent = {
+      store_id: event.store_id,
+      title: 'Posible pago doble',
+      body: `Wompi recibió un pago de «${request.description}», que ya se había pagado o cancelado. Revísalo en Wompi y devuelve lo que sobre.`,
+      amount: Number(request.amount),
+      reason: 'payment_request_paid_twice',
+      payment_request_id: requestId,
+    };
+    this.eventEmitter.emit(ONLINE_MONEY_ATTENTION_EVENT, notice);
   }
 
   /**
@@ -281,7 +363,29 @@ export class PaymentRequestsService {
     const receipt_url = row.transfer_receipt_s3_key
       ? await this.signReceipt(row.transfer_receipt_s3_key)
       : null;
-    return this.response.success({ ...this.toAdminView(row), receipt_url });
+    const addi_late = await this.lateAddiPurchase(row);
+    return this.response.success({ ...this.toAdminView(row), receipt_url, addi_late });
+  }
+
+  /** QUI-1406 — a purchase Addi approved when this request no longer needed it. */
+  private async lateAddiPurchase(row: { id: number; store_id: number }) {
+    const links = await this.prisma.withoutScope().payment_links.findMany({
+      where: addiLateLinksOf(row.store_id, row.id),
+      orderBy: { id: 'desc' },
+      select: { amount_in_cents: true, wompi_response: true },
+    });
+    const all = links.flatMap(({ amount_in_cents, wompi_response }) => {
+      const late = readAddiLateReturn(wompi_response);
+      return late
+        ? [{
+            status: late.status,
+            message: late.message,
+            amount: Number(amount_in_cents) / 100,
+            needs_answer: needsLateAnswer(late),
+          }]
+        : [];
+    });
+    return all.find(({ needs_answer }) => needs_answer) ?? all[0] ?? null;
   }
 
   /** Admin confirms the transfer receipt: the request is paid. */

@@ -15,6 +15,7 @@ export const CASH_METHOD_LABELS: Record<string, string | undefined> = {
   bank_transfer: 'Transferencia',
   voucher: 'Datáfono',
   wompi: 'Wompi',
+  addi: 'Addi',
   wallet: 'Wallet',
   paypal: 'PayPal',
   // Canales de reembolso (`refunds.refund_method`).

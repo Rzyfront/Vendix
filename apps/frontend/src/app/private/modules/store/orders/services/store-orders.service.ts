@@ -28,6 +28,7 @@ import {
   PayOrderDto,
   PayOrderResponse,
   OnlineAbonoStatus,
+  AddiLateAnswer,
   ShipOrderDto,
   DeliverOrderDto,
   CancelOrderDto,
@@ -594,6 +595,19 @@ export class StoreOrdersService {
   /** QUI-1287 — descarta el pago en línea pendiente de un abono y libera su monto. */
   discardOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
     return this.postOnlineAbono('discard-wompi-payment', paymentId);
+  }
+
+  /** QUI-1406 — cómo quedó una compra que Addi aprobó tarde y no confirmó haber cancelado. */
+  answerAddiLatePayment(
+    paymentId: number,
+    answer: AddiLateAnswer,
+  ): Observable<{ status: string; message: string }> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/payments/addi/late-payment/${paymentId}`, { answer })
+      .pipe(
+        map((response: any) => response.data || response),
+        catchError((error) => throwError(() => this.buildApiError(error))),
+      );
   }
 
   private postOnlineAbono(action: string, paymentId: number): Observable<OnlineAbonoStatus> {

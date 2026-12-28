@@ -2003,19 +2003,23 @@ export class OrdersService {
         // the list contract. Project only the aggregate read model.
         const { payments: _policyPayments, refunds: _completedRefunds, ...listOrder } = order;
         const facts = emptiedFacts.get(order.id);
-        const wompiMoney = (order.payments ?? [])
-          .filter(
-            (p) =>
-              (p.state === 'succeeded' || p.state === 'captured') &&
-              p.store_payment_method?.system_payment_method?.type === 'wompi',
-          )
-          .reduce((sum, p) => sum.plus(p.amount ?? 0), new Prisma.Decimal(0));
+        const moneyIn = (gateway: string) =>
+          (order.payments ?? [])
+            .filter(
+              (p) =>
+                (p.state === 'succeeded' || p.state === 'captured') &&
+                p.store_payment_method?.system_payment_method?.type === gateway,
+            )
+            .reduce((sum, p) => sum.plus(p.amount ?? 0), new Prisma.Decimal(0));
+        const wompiMoney = moneyIn('wompi');
+        const addiMoney = moneyIn('addi');
         return {
           ...listOrder,
           cancellation_policy,
           can_send: this.canSendOrder(order),
-          // Lo que «Cancelar» le pedirá devolver a Wompi.
+          // Lo que «Cancelar» le pedirá devolver a Wompi o a Addi.
           ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
+          ...(addiMoney.gt(0) ? { addi_money: addiMoney.toNumber() } : {}),
           // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
           ...(facts
             ? { retained_money: retainedMoney({ ...order, ...facts }).toNumber() }

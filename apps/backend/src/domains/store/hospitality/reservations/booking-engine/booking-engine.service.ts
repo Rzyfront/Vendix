@@ -1,4 +1,5 @@
-import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { CustomerFlowSenderService } from '../../../template-flows/customer-flow-sender.service';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
@@ -13,6 +14,7 @@ import {
   PaymentRequestPaidEvent,
   PaymentRequestPayMethod,
   PaymentRequestsService,
+  gatewayOfLink,
 } from '../../../payment-requests/payment-requests.service';
 import type {
   PaymentRequestCancelledEvent,
@@ -21,10 +23,12 @@ import type {
 import {
   canCollectOnPage,
   listOnlinePageMethods,
+  onlyAddiCollects,
 } from '../../../../ecommerce/checkout/utils/online-payment-methods.util';
 import { mergeStoreSettingsWithDefaults } from '../../../settings/defaults/default-store-settings';
 import { LODGING_AMENITIES } from '../../unit-types/lodging-media';
 import { asPolicySnapshot } from '../../rates/lodging-cancellation-penalty';
+import { AddiPaymentsService } from '../../../payments/services/addi-payments.service';
 import { LodgingReservationsService } from '../reservations.service';
 import { stayNights } from '../stay-dates';
 import { storeRnt } from '../../compliance/rnt';
@@ -74,6 +78,7 @@ export const PAYMENT_PAGE_METHOD = 'payment_request';
 /** Reservation payment `method` of each way the payment page settles. */
 const PAID_METHOD: Record<PaymentRequestPayMethod, string> = {
   wompi: 'wompi_link',
+  addi: 'addi',
   transfer: 'bank_transfer',
   manual: 'manual',
 };
@@ -181,6 +186,8 @@ export class LodgingBookingEngineService {
     private readonly eventEmitter: EventEmitter2,
     private readonly storeContextRunner: StoreContextRunner,
     private readonly customerFlows: CustomerFlowSenderService,
+    // Lazy: payments must not be imported here (DI cycles).
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   // ------------------------------------------------------------------ hotel
@@ -847,7 +854,7 @@ export class LodgingBookingEngineService {
       confirmReason: (paid) =>
         method === PAID_METHOD.transfer
           ? `Transferencia confirmada ${paid}`
-          : `Pago en línea recibido ${paid}${method === PAID_METHOD.wompi ? ' (Wompi)' : ''}`,
+          : `Pago en línea recibido ${paid}${method === PAID_METHOD.wompi ? ' (Wompi)' : method === PAID_METHOD.addi ? ' (Addi)' : ''}`,
     });
     return true;
   }
@@ -978,14 +985,14 @@ export class LodgingBookingEngineService {
         payment_link_id: true,
         transfer_submitted_at: true,
         confirmed_by_user_id: true,
-        payment_link: { select: { status: true, transaction_id: true } },
+        payment_link: { select: { status: true, transaction_id: true, wompi_link_id: true } },
       },
       orderBy: { id: 'desc' },
     });
     if (!request) return false;
-    const wompi = request.payment_link?.status === 'paid';
-    const method: PaymentRequestPayMethod = wompi
-      ? 'wompi'
+    const online = request.payment_link?.status === 'paid';
+    const method: PaymentRequestPayMethod = online
+      ? gatewayOfLink(request.payment_link)
       : request.transfer_submitted_at
         ? 'transfer'
         : 'manual';
@@ -998,7 +1005,7 @@ export class LodgingBookingEngineService {
         method,
         paid_at: request.paid_at ?? new Date(),
         confirmed_by_user_id: request.confirmed_by_user_id,
-        ...(wompi
+        ...(online
           ? { payment_link_id: request.payment_link_id, transaction_id: request.payment_link?.transaction_id ?? null }
           : {}),
       });
@@ -1054,7 +1061,12 @@ export class LodgingBookingEngineService {
   /** QUI-1063 — the store's payment page must be able to collect `amount` (Wompi or transfer). */
   private async assertPayableOnline(amount: number): Promise<void> {
     const methods = await listOnlinePageMethods(this.prisma, amount);
-    if (!canCollectOnPage(methods)) {
+    // QUI-1406: with nothing else to pay with, Addi has to take this amount.
+    const addiRefuses = async () => {
+      const addi = this.moduleRef?.get(AddiPaymentsService, { strict: false });
+      return !(await addi?.availability(this.requireStoreId(), amount))?.available;
+    };
+    if (!canCollectOnPage(methods) || (onlyAddiCollects(methods) && (await addiRefuses()))) {
       throw new VendixHttpException(ErrorCodes.LODGING_BOOKING_001, ONLINE_PAYMENT_UNAVAILABLE);
     }
   }

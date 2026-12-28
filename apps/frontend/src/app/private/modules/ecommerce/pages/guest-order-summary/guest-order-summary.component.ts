@@ -54,6 +54,7 @@ import {
 } from '../../models/order-review.model';
 import { OrderExperienceReviewModalComponent } from '../../components/order-experience-review-modal/order-experience-review-modal.component';
 import { OrderProductReviewModalComponent } from '../../components/order-product-review-modal/order-product-review-modal.component';
+import { AddiOrderStatusComponent } from '../../components/addi-order-status/addi-order-status.component';
 import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 import { IMAGE_DISPLAY, ImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
@@ -224,6 +225,7 @@ export interface GuestOrderSummary {
   selector: 'app-guest-order-summary',
   standalone: true,
   imports: [
+    AddiOrderStatusComponent,
     AppImageDirective,
     CommonModule,
     RouterModule,
@@ -306,6 +308,15 @@ export interface GuestOrderSummary {
                 >¡Gracias por tu compra! Registramos tu pedido con éxito.</span
               >
             </div>
+          }
+
+          @if (paidWithAddi() && (orderId() || reviewToken())) {
+            <app-addi-order-status
+              class="no-print"
+              [orderId]="orderId()"
+              [publicOrderToken]="reviewToken() || null"
+              (resolved)="addiResolved.emit()"
+            />
           }
 
           <!-- TOOLBAR: acciones a la izquierda, estado del stream a la derecha -->
@@ -2084,9 +2095,14 @@ export class GuestOrderSummaryComponent implements OnInit {
    * standalone se actualiza in-place sin refetch).
    */
   readonly receiptUploaded = output<number>();
+  readonly addiResolved = output<void>();
   private readonly fetchedSummary = signal<GuestOrderSummary | null>(null);
   readonly summary = computed(
     () => this.summaryInput() ?? this.fetchedSummary(),
+  );
+  /** QUI-1406: the order waits for Addi's notice, or shows why it was not paid. */
+  readonly paidWithAddi = computed(() =>
+    (this.summary()?.order.payments ?? []).some((payment) => payment.method_type === 'addi'),
   );
   private readonly routePurchaseConfirmed = signal(false);
   readonly justPurchased = computed(() => this.embedded()

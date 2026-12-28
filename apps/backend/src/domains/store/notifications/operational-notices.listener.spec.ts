@@ -51,6 +51,16 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ order_id: 12, payment_id: 77, route: '/admin/orders/sales/12' }));
   });
 
+  it('dinero en línea por revisar -> aviso de pago tardío con su orden (QUI-1406)', async () => {
+    const n = make();
+    await n.listener.handleOnlineMoneyAttention({
+      store_id: 3, title: 'Addi canceló una compra tardía', body: 'x', amount: 200000, reason: 'addi_late_returned', order_id: 12,
+    });
+    const [store, type, , , data] = call(n);
+    expect([store, type]).toEqual([3, 'payment_received']);
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'late_payment', route: '/admin/orders/sales/12' }));
+  });
+
   it('payment.failed de un pago en línea vencido no dice que la pasarela lo rechazó', async () => {
     const n = make();
     await n.listener.handlePaymentFailed({

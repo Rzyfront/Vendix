@@ -4,6 +4,8 @@ import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createEcommerceSupportTools } from '../../../ai-engine/tools/domains/ecommerce-support.tools';
 import { CheckoutController } from './checkout.controller';
 import { CheckoutService } from './checkout.service';
+import { AddiCheckoutController } from './addi-checkout.controller';
+import { AddiCheckoutService } from './addi-checkout.service';
 import { CheckoutIdempotencyService } from './checkout-idempotency.service';
 import { StoreAvailabilityGuard } from './guards/store-availability.guard';
 import { PrismaModule } from '../../../prisma/prisma.module';
@@ -72,9 +74,10 @@ import { ProductOptionsModule } from '../../store/product-options/product-option
     // (before the buffer is even allocated).
     MulterModule.register({ limits: { fileSize: 5 * 1024 * 1024 } }),
   ],
-  controllers: [CheckoutController],
+  controllers: [CheckoutController, AddiCheckoutController],
   providers: [
     CheckoutService,
+    AddiCheckoutService,
     CheckoutIdempotencyService,
     PaymentEncryptionService,
     StoreAvailabilityGuard,

@@ -5,6 +5,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from '../services/payment-encryption.service';
+import { ADDI_LINK_PREFIX } from '../utils/addi-attempt.util';
 import { OPEN_GATEWAY_REFUND_STATES } from '../utils/gateway-refund-claim.util';
 import {
   DISCONNECTED_AT_KEY,
@@ -145,7 +146,7 @@ export class PaymentConnectorsService {
         },
       });
       // Counted once the new keys are saved, so a payment started meanwhile is not missed.
-      if (previous.length && !(await this.hasMoneyOnItsWay(current.id))) {
+      if (previous.length && !(await this.hasMoneyOnItsWay(gateway, current.id))) {
         await this.deletePreviousKeys(current.id, custom_config, []);
       }
     } else {
@@ -219,15 +220,7 @@ export class PaymentConnectorsService {
         _sum: { amount: true },
       }),
       this.prisma.refunds.count({ where: this.openRefundsOf(row.id) }),
-      // Payment links are always of Wompi.
-      gateway.type === 'wompi'
-        ? this.prisma.payment_links.count({
-            where: {
-              status: 'active',
-              OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
-            },
-          })
-        : 0,
+      this.activeLinks(gateway),
     ]);
     return {
       method_enabled: row.state === 'enabled',
@@ -257,7 +250,7 @@ export class PaymentConnectorsService {
       data: { state: 'requires_configuration', custom_config, updated_at: new Date() },
     });
     // Counted once it is off, so a payment started meanwhile is not missed.
-    if (!(await this.hasMoneyOnItsWay(row.id))) await this.deleteKeys(row.id, custom_config);
+    if (!(await this.hasMoneyOnItsWay(gateway, row.id))) await this.deleteKeys(row.id, custom_config);
     return this.view(gateway, await this.findRow(gateway));
   }
 
@@ -389,8 +382,32 @@ export class PaymentConnectorsService {
     };
   }
 
+  /** Links that can still be paid; the Addi requests of the payment pages are kept there too. */
+  private async activeLinks(gateway: PaymentGateway): Promise<number> {
+    const ofAddi = { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } };
+    return this.prisma.payment_links.count({
+      where: {
+        ...(gateway.type === 'addi' ? ofAddi : { NOT: ofAddi }),
+        status: 'active',
+        OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
+      },
+    });
+  }
+
   /** Any unpaid payment: one closed here can still be approved by the customer's bank. */
-  private async hasMoneyOnItsWay(methodId: number): Promise<boolean> {
+  private async hasMoneyOnItsWay(gateway: PaymentGateway, methodId: number): Promise<boolean> {
+    // What is asked to Addi from a payment page has no payment until it is approved.
+    // One closed here can still be approved: its notice needs these keys.
+    if (gateway.type === 'addi') {
+      const recent = { gt: new Date(Date.now() - IN_FLIGHT_MS) };
+      const attempts = await this.prisma.payment_links.count({
+        where: {
+          wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
+          OR: [{ created_at: recent }, { updated_at: recent }],
+        },
+      });
+      if (attempts > 0) return true;
+    }
     const [payments, refunds] = await Promise.all([
       this.prisma.payments.count({
         where: { ...this.recentAttemptsOf(methodId), paid_at: null },

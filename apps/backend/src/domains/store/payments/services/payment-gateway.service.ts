@@ -779,6 +779,9 @@ export class PaymentGatewayService {
     const reversible =
       payment.state === 'succeeded' ||
       payment.state === 'captured' ||
+      // Addi takes one refund: what went back another way does not use it.
+      (payment.state === 'partially_refunded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi') ||
       (options.cancelledSale === true &&
         (payment.state === 'cancelled' || payment.state === 'refunded'));
     if (!reversible) {
@@ -1340,7 +1343,23 @@ export class PaymentGatewayService {
         select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
       });
       const fresh = payments.find((row) => row.id === payment.id);
-      if (!fresh || (fresh.state !== 'succeeded' && fresh.state !== 'captured')) {
+      const methodType = payment.store_payment_method?.system_payment_method?.type;
+      if (methodType === 'addi' && fresh) {
+        // Addi takes one refund per purchase: the next one is handled with it.
+        const earlier = await tx.refunds.count({
+          where: {
+            payment_id: payment.id,
+            refund_method: 'original_payment',
+            state: refunds_state_enum.completed,
+          },
+        });
+        if (earlier > 0) throw new VendixHttpException(ErrorCodes.REFUND_ADDI_ONCE_001);
+      }
+      const refundable =
+        fresh?.state === 'succeeded' ||
+        fresh?.state === 'captured' ||
+        (methodType === 'addi' && fresh?.state === 'partially_refunded');
+      if (!fresh || !refundable) {
         throw new PaymentError(PaymentErrorCodes.VALIDATION_FAILED, 'Payment cannot be refunded');
       }
       // QUI-1360 — its surplus already left (returned or applied to a sale): the
@@ -1370,7 +1389,7 @@ export class PaymentGatewayService {
       const paid_cents = toCents(fresh.amount);
       const cash_cents = amount == null ? paid_cents : toCents(amount);
       const whole = cash_cents === paid_cents;
-      if (payment.store_payment_method?.system_payment_method?.type === 'wompi' && !whole) {
+      if (methodType === 'wompi' && !whole) {
         throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
       }
       const withheld_cents = whole ? toCents(fresh.withheld_amount) : 0;

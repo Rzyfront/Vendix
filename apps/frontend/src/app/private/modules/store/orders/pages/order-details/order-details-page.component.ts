@@ -190,6 +190,7 @@ import {
   PayOrderDto,
   PayOrderResponse,
   OnlineAbonoStatus,
+  AddiLateAnswer,
   CreditSurplusResolution,
   RefundRecord,
   MoneyRefundOptions,
@@ -721,7 +722,7 @@ export function isManualPaymentPending(
     if (!payment || payment.state !== 'pending') return false;
     const system = payment.store_payment_method?.system_payment_method;
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-    return !['wallet', 'wompi'].includes(system.type ?? '');
+    return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
   });
 }
 
@@ -1325,13 +1326,13 @@ export function orderStateLabel(status: string | null | undefined): string {
   return labels[status] || status;
 }
 
-/** Pagos por Wompi vigentes: cancelar la orden le pide a Wompi devolverlos completos. */
+/** Pagos por Wompi o Addi vigentes: cancelar la orden les pide devolverlos completos. */
 export function wompiMoneyToReturn(order: Pick<Order, 'payments'> | null | undefined): number {
   return (order?.payments ?? [])
     .filter(
       (p) =>
         (p.state === 'succeeded' || p.state === 'captured') &&
-        p.store_payment_method?.system_payment_method?.type === 'wompi',
+        ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? ''),
     )
     .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
 }
@@ -2644,7 +2645,7 @@ export class OrderDetailsPageComponent {
           | null
           | undefined;
         if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-        return !['wallet', 'wompi'].includes(system.type ?? '');
+        return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
       });
       if (!pending) return null;
       const rawMethodId =
@@ -4654,6 +4655,7 @@ export class OrderDetailsPageComponent {
   private abonoAttempt: { content: string; key: string } | null = null;
   readonly verifyingPaymentId = signal<number | null>(null);
   readonly discardingPaymentId = signal<number | null>(null);
+  readonly answeringAddi = signal<{ paymentId: number; answer: AddiLateAnswer } | null>(null);
   protected readonly isPendingOnlineAbono = isPendingOnlineAbono;
   protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
   protected readonly pendingOnlineSurplus = pendingOnlineSurplus;
@@ -4775,6 +4777,44 @@ export class OrderDetailsPageComponent {
               ? 'Wompi no responde y no se sabe si el cliente ya pagó, así que no se descartó. Intenta de nuevo en unos minutos.'
               : 'No se pudo descartar el pago. Actualiza la orden e intenta de nuevo.',
           );
+        },
+      });
+  }
+
+  /** QUI-1406 — «Addi ya la canceló» o «Addi me la pagó», con confirmación previa. */
+  async answerAddi(payment: Payment, answer: AddiLateAnswer): Promise<void> {
+    if (this.answeringAddi() !== null) return;
+    const paid = answer === 'paid';
+    const amount = this.currencyService.format(Number(payment.amount));
+    const closed = ['cancelled', 'refunded'].includes(this.order()?.state ?? '');
+    const confirmed = await this.dialogService.confirm({
+      title: paid ? '¿Addi te pagó esta compra?' : '¿Addi ya canceló esta compra?',
+      message: !paid
+        ? `Los ${amount} no cuentan como pago de este pedido y no hay nada que devolver. Confírmalo solo si la ves cancelada en el portal de aliados de Addi: después no se puede cambiar.`
+        : closed
+          ? `Este pedido está cancelado: los ${amount} quedan como una devolución pendiente. Si vas a entregarlo, primero reactívalo y luego responde. Después no se puede cambiar.`
+          : `Los ${amount} cuentan como pago de este pedido hasta donde alcance lo que debe; lo que sobre queda para devolver. Confírmalo solo si Addi ya te la pagó: después no se puede cambiar.`,
+      confirmText: paid ? 'Sí, me la pagó' : 'Sí, la canceló',
+      cancelText: 'Volver',
+      confirmVariant: 'primary',
+    });
+    // Dos toques seguidos abren dos preguntas: solo se envía una respuesta.
+    if (!confirmed || this.answeringAddi() !== null) return;
+    const paymentId = Number(payment.id);
+    this.answeringAddi.set({ paymentId, answer });
+    this.ordersService
+      .answerAddiLatePayment(paymentId, answer)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ message }) => {
+          this.answeringAddi.set(null);
+          this.toastService.success(message);
+          this.loadData();
+        },
+        error: (err: unknown) => {
+          this.answeringAddi.set(null);
+          this.toastService.error(extractApiErrorMessage(err));
+          this.loadData();
         },
       });
   }
@@ -5949,7 +5989,18 @@ export class OrderDetailsPageComponent {
       : null,
   );
 
-  /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
+  /** A quién se le pide devolver el dinero al cancelar. */
+  readonly cancelGatewayName = computed(() =>
+    this.order()?.payments?.some(
+      (payment) =>
+        payment.state === 'succeeded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi',
+    )
+      ? 'Addi'
+      : 'Wompi',
+  );
+
+  /** Lo cobrado por Wompi o Addi que al cancelar se le pide que devuelva completo. */
   readonly cancelWompiMoney = computed(() =>
     this.isEmptied() ? 0 : wompiMoneyToReturn(this.order()),
   );
@@ -7468,14 +7519,31 @@ export class OrderDetailsPageComponent {
     return labels[state] || state;
   }
 
-  /**
-   * Plan 1060 (paso 4) — motivo humanizado de un pago `cancelled`, leído de
-   * `gateway_response.cancellation_reason` (lo escribe el backend al
-   * compensar: `finish_blocked_insufficient_stock` en
-   * `order-flow.service.ts` finish, `kitchen_items_pending` en el guard
-   * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
-   * devuelve `null` y el template deja el badge actual intacto.
-   */
+  /** QUI-1406 — lo que hay que saber de un pago con Addi: aprobó otro valor o llegó tarde. */
+  addiPaymentNote(payment: Payment): string | null {
+    const saved = payment.gateway_response;
+    const late = saved?.late_return;
+    // «Confírmalo o cancélalo» ya no aplica cuando ese pago se canceló o se devolvió.
+    if (late?.message && (late.status !== 'kept' || payment.state === 'succeeded')) return late.message;
+    return ['pending', 'cancelled', 'failed'].includes(payment.state) && saved?.addi?.review
+      ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
+      : null;
+  }
+
+  /** QUI-1406 — Addi lo aprobó tarde y todavía no se sabe si lo paga: no es dinero recibido. */
+  isAddiUnderReview(payment: Payment): boolean {
+    const status = payment.gateway_response?.late_return?.status;
+    return !!status && !['kept', 'returned'].includes(status);
+  }
+
+  /** QUI-1406 — Addi no confirmó que lo canceló: la tienda dice cómo quedó. */
+  canAnswerAddi(payment: Payment): boolean {
+    return (
+      ['rejected', 'unconfirmed'].includes(payment.gateway_response?.late_return?.status ?? '') &&
+      this.hasNamedPermission('store:orders:order_flow:create')
+    );
+  }
+
   /** QUI-1359 — Wompi anuló este pago y Vendix todavía lo cuenta como recibido. */
   isVoidedByGateway(payment: Payment): boolean {
     return (
@@ -7484,6 +7552,14 @@ export class OrderDetailsPageComponent {
     );
   }
 
+  /**
+   * Plan 1060 (paso 4) — motivo humanizado de un pago `cancelled`, leído de
+   * `gateway_response.cancellation_reason` (lo escribe el backend al
+   * compensar: `finish_blocked_insufficient_stock` en
+   * `order-flow.service.ts` finish, `kitchen_items_pending` en el guard
+   * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
+   * devuelve `null` y el template deja el badge actual intacto.
+   */
   paymentCancellationLabel(payment: Payment): string | null {
     if (payment?.state !== 'cancelled') return null;
     const code = (

@@ -72,6 +72,7 @@ export const DEPOSIT_METHOD_LABELS: Record<string, string> = {
   card: 'Tarjeta',
   bank_transfer: 'Transferencia',
   wompi_link: 'Link Wompi',
+  addi: 'Addi',
   // QUI-1063 — the store's payment page, while the web hold waits for its payment.
   payment_request: 'Página de pago',
 };

@@ -17,6 +17,10 @@ import {
   type GatewayVoidNoticedEvent,
 } from '../payments/utils/gateway-refund-claim.util';
 import {
+  ONLINE_MONEY_ATTENTION_EVENT,
+  type OnlineMoneyAttentionEvent,
+} from '../payments/utils/addi-attempt.util';
+import {
   formatStoreDate,
   formatStoreTime,
   resolveTimezoneCascade,
@@ -199,6 +203,26 @@ export class OperationalNoticesListener {
           route: `/admin/orders/sales/${event.order_id}`,
         },
       );
+    });
+  }
+
+  /** QUI-1406: dinero en línea que no quedó aplicado a ninguna venta, o que hay que revisar. */
+  @OnEvent(ONLINE_MONEY_ATTENTION_EVENT)
+  async handleOnlineMoneyAttention(event: OnlineMoneyAttentionEvent): Promise<void> {
+    await this.safely(ONLINE_MONEY_ATTENTION_EVENT, async () => {
+      await this.notify(event.store_id, 'payment_received', event.title, event.body, {
+        order_id: event.order_id ?? null,
+        payment_id: event.payment_id ?? null,
+        payment_request_id: event.payment_request_id ?? null,
+        amount: event.amount,
+        reason: event.reason,
+        flow_variant: 'late_payment',
+        ...(event.order_id
+          ? { route: `/admin/orders/sales/${event.order_id}` }
+          : event.payment_request_id
+            ? { route: '/admin/reservations/payment-requests' }
+            : {}),
+      });
     });
   }
 

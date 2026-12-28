@@ -28,6 +28,7 @@ import {
   of,
   timeout,
   type Observable,
+  type Subscription,
 } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
@@ -73,6 +74,7 @@ import {
   GuestCheckoutCustomer,
   BookingSelection,
   WompiWidgetConfig,
+  AddiAvailability,
   BankAccountOption,
   DeliveryOption,
   AddressScope,
@@ -87,6 +89,8 @@ import {
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { WompiService } from '../../../../../shared/services/wompi.service';
 import { AccountService, Address } from '../../services/account.service';
+import { AddiCustomerFormComponent } from '../../../../../shared/components/addi-customer-form/addi-customer-form.component';
+import { AddiCustomerDraft, readyAddiCustomer } from '../../../../../shared/utils/addi-customer.util';
 import { CustomerAddressPickerComponent } from '../../../../../shared/components/customer-address-picker/customer-address-picker.component';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
@@ -211,6 +215,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     ToggleComponent,
     PaymentInstructionsModalComponent,
     CustomerAddressPickerComponent,
+    AddiCustomerFormComponent,
     CartPromotionsComponent,
     StoreBottomBarComponent,
     LocationPermissionModalComponent,
@@ -662,7 +667,7 @@ export class CheckoutComponent implements OnInit {
     const methods = this.payment_methods();
     return (
       methods.some((m) => this.isWompiMethod(m)) &&
-      methods.some((m) => !this.isWompiMethod(m))
+      methods.some((m) => !this.isWompiMethod(m) && m.type !== 'addi')
     );
   });
 
@@ -670,7 +675,10 @@ export class CheckoutComponent implements OnInit {
   readonly wompiOnlyInWhatsapp = computed<boolean>(() => {
     if (!this.is_whatsapp_channel()) return false;
     const methods = this.payment_methods();
-    return methods.length > 0 && methods.every((m) => this.isWompiMethod(m));
+    return (
+      methods.some((m) => this.isWompiMethod(m)) &&
+      methods.every((m) => this.isWompiMethod(m) || m.type === 'addi')
+    );
   });
 
   readonly wompiWhatsappNotice =
@@ -683,8 +691,34 @@ export class CheckoutComponent implements OnInit {
     return method?.type === 'wompi' || method?.provider === 'wompi';
   }
 
-  /** Tarjeta de pago no elegible (hoy: Wompi en canal WhatsApp). */
+  // QUI-1406 · Addi: its page opens after creating the order, which waits for its notice.
+  readonly isAddiPayment = computed(
+    () => this.selectedPaymentMethodObj()?.type === 'addi',
+  );
+  /** What Addi says of the current total; null while it is being asked. */
+  readonly addiAvailability = signal<AddiAvailability | null>(null);
+  readonly addiCustomer = signal<AddiCustomerDraft>({});
+  readonly addiCustomerErrorsVisible = signal(false);
+  /** Order already created whose Addi page could not be opened: retrying never makes another. */
+  private addiOrder: {
+    orderId: number | null;
+    token: string | null;
+    request: string;
+    /** Of another purchase: it never stops this one. */
+    earlier?: boolean;
+  } | null = null;
+
+  /** Why Addi cannot be chosen now, to say it in its card. */
+  addiNotice(): string | null {
+    if (this.is_whatsapp_channel()) return this.wompiWhatsappNotice;
+    const availability = this.addiAvailability();
+    if (!availability) return 'Consultando con Addi…';
+    return availability.available ? null : availability.message;
+  }
+
+  /** Tarjeta de pago no elegible: Wompi en canal WhatsApp, o Addi con su motivo. */
   isPaymentMethodDisabled(method: PaymentMethod): boolean {
+    if (method.type === 'addi') return this.addiNotice() !== null;
     return this.wompiBlockedByWhatsapp() && this.isWompiMethod(method);
   }
 
@@ -1041,6 +1075,51 @@ export class CheckoutComponent implements OnInit {
           this.isWompiPayment.set(false);
         });
       }
+    });
+
+    // QUI-1406: cada total nuevo se consulta con Addi (mínimo y máximo).
+    effect((onCleanup) => {
+      if (!this.payment_methods().some((m) => m.type === 'addi')) return;
+      const total = this.checkoutTotal();
+      untracked(() => this.addiAvailability.set(null));
+      if (!(total > 0)) return;
+      let request: Subscription | undefined;
+      let timer: ReturnType<typeof setTimeout>;
+      const ask = (retries: number) => {
+        // Without limits Addi did not answer: it is asked again a few times.
+        const show = (answer: AddiAvailability) => {
+          this.addiAvailability.set(answer);
+          if (!answer.available && answer.max_amount === null && retries > 0) {
+            timer = setTimeout(() => ask(retries - 1), 15_000);
+          }
+        };
+        request = this.checkout_service.addiAvailability(total).subscribe({
+          next: ({ data }) => show(data),
+          error: () =>
+            show({
+              available: false,
+              message: 'Addi no está disponible en este momento. Elige otro medio de pago.',
+              min_amount: null,
+              max_amount: null,
+            }),
+        });
+      };
+      timer = setTimeout(() => ask(4), 400);
+      onCleanup(() => {
+        clearTimeout(timer);
+        request?.unsubscribe();
+      });
+    });
+    // Addi elegido (o preseleccionado) que no se puede usar: se elige otro método.
+    effect(() => {
+      const unusable =
+        this.is_whatsapp_channel() || this.addiAvailability()?.available === false;
+      if (unusable && this.isAddiPayment()) {
+        untracked(() => this.selected_payment_method_id.set(null));
+      }
+    });
+    effect(() => {
+      if (this.isAddiPayment()) untracked(() => this.prefillAddiCustomer());
     });
 
     // El teléfono de la dirección solo se valida con sesión (sin ella no se ve).
@@ -3875,6 +3954,7 @@ export class CheckoutComponent implements OnInit {
 
     const busy = this.is_submitting() || this.wompiWidgetLoading();
     const wompi = this.isWompiPayment();
+    const addi = this.isAddiPayment();
     const confirmLabel =
       this.cartHasOnlyServices && this.cartHasBookableServices
         ? 'Confirmar Reserva'
@@ -3886,11 +3966,13 @@ export class CheckoutComponent implements OnInit {
         ? 'Procesando...'
         : wompi
           ? 'Pagar con Wompi'
+          : addi
+          ? 'Continuar con Addi'
           : whatsapp
             ? 'Confirmar por WhatsApp'
             : confirmLabel,
-      shortLabel: busy ? null : wompi ? 'Pagar' : 'Confirmar',
-      icon: wompi ? 'shield-check' : 'check',
+      shortLabel: busy ? null : wompi || addi ? 'Pagar' : 'Confirmar',
+      icon: wompi || addi ? 'shield-check' : 'check',
       whatsappLogo: whatsapp,
       loading: busy,
       disabled: busy || !this.canConfirmOrder(),
@@ -4348,6 +4430,7 @@ export class CheckoutComponent implements OnInit {
         this.guideTo('Elige el método de pago para continuar.', '[data-guide="payment"]');
         return;
       }
+      if (this.isAddiPayment() && !this.canPayWithAddi()) return;
 
       // bank_transfer requires the customer to see the
       // payment-instructions modal at least once before advancing. Catches
@@ -5155,6 +5238,24 @@ export class CheckoutComponent implements OnInit {
       request.shipping_address_id = shippingAddress.shipping_address_id;
     }
 
+    // QUI-1406: la orden que quedó esperando a Addi se reintenta igual, o se cierra
+    // antes de crear otra: nunca quedan dos cobros de la misma compra.
+    const requestKey = JSON.stringify(request);
+    // Al recargar o en otra pestaña se pierde esa orden. La de un cliente con cuenta la
+    // cierra el servidor; la de un invitado se cierra con lo que guardó este navegador.
+    const kept = this.addiOrder ? null : this.cart_service.guestOrderAtAddi();
+    if (kept) {
+      this.addiOrder = { orderId: null, token: kept.order, request: '', earlier: !kept.sameCart };
+    }
+    if (this.addiOrder && !(this.isAddiPayment() && this.addiOrder.request === requestKey)) {
+      this.closeAddiOrderAndRetry();
+      return;
+    }
+    if (this.isAddiPayment()) {
+      void this.payWithAddi(request, requestKey);
+      return;
+    }
+
     const idempotencyKey = this.newIdempotencyKey();
 
     const receiptFile = this.requiresPaymentInstructions()
@@ -5651,6 +5752,148 @@ export class CheckoutComponent implements OnInit {
       legal_name: data.legal_name,
       person_type: data.person_type,
     };
+  }
+
+  /** Known data of the buyer; what they already typed is kept. */
+  private prefillAddiCustomer(): void {
+    const guest = this.guest_checkout_data;
+    const user = this.is_authenticated() ? this.auth_facade.user() : null;
+    const { value } = this.use_new_address()
+      ? this.resolveGeoNames(this.address_form.getRawValue())
+      : { value: undefined };
+    const contact = this.resolveFallbackContact(
+      this.cartHasOnlyServices ? undefined : value,
+    );
+    const known: AddiCustomerDraft = {
+      document_number: guest?.document_number ?? user?.document_number,
+      first_name: guest?.first_name ?? user?.first_name,
+      last_name: guest?.last_name ?? user?.last_name,
+      email: guest?.email ?? user?.email,
+      phone: guest?.phone ?? contact.phone ?? user?.phone,
+      address: contact.address?.line1,
+      city: contact.address?.city,
+    };
+    this.addiCustomer.update((typed) => ({
+      ...known,
+      ...Object.fromEntries(Object.entries(typed).filter(([, text]) => !!text)),
+    }));
+  }
+
+  /** Dice qué falta para pagar con Addi: su respuesta, o los datos del comprador. */
+  private canPayWithAddi(): boolean {
+    const notice = this.addiNotice();
+    if (notice) {
+      this.guideTo(notice, '[data-guide="payment"]');
+      return false;
+    }
+    if (readyAddiCustomer(this.addiCustomer())) return true;
+    this.addiCustomerErrorsVisible.set(true);
+    if (this.step() !== this.paymentStep) this.step.set(this.paymentStep);
+    this.guideTo('Completa tus datos para Addi.', '[data-guide="addi"]');
+    return false;
+  }
+
+  /**
+   * QUI-1406: crea la orden y sale hacia la página de Addi. El carrito se conserva
+   * hasta que Addi apruebe. La página del pedido queda detrás en el historial: volver
+   * atrás desde Addi muestra «Esperando a Addi» y no un pago nuevo.
+   */
+  private async payWithAddi(request: CheckoutRequest, requestKey: string): Promise<void> {
+    const customer = readyAddiCustomer(this.addiCustomer());
+    if (!customer || !this.canPayWithAddi()) {
+      this.is_submitting.set(false);
+      if (!customer) this.canPayWithAddi();
+      return;
+    }
+    try {
+      if (!this.addiOrder) {
+        const { data } = await firstValueFrom(
+          this.checkout_service.checkout(request, null, this.newIdempotencyKey()),
+        );
+        this.orderPlaced = true;
+        this.rememberGuestAfterOrder();
+        this.addiOrder = {
+          orderId: data.order_id,
+          token: (!this.is_authenticated() && data.public_order_token) || null,
+          request: requestKey,
+        };
+      }
+    } catch (err) {
+      const changed = this.isShippingChange(err);
+      if (changed) await this.requoteChangedShipping(err);
+      this.is_submitting.set(false);
+      if (!changed) this.showPaymentError(err, 'Error al procesar el pedido');
+      return;
+    }
+
+    const order = this.addiOrder;
+    const page = order.token ? ['/pedido', order.token] : ['/account/orders', order.orderId];
+    try {
+      // Before asking Addi: if it does not answer and the guest reloads, buying again
+      // closes this order instead of leaving its inventory apart.
+      this.cart_service.keepCartForAddi(order.token ?? String(order.orderId));
+      const { data } = await firstValueFrom(
+        this.checkout_service.startAddi(
+          { orderId: order.orderId, publicOrderToken: order.token },
+          customer,
+          `${window.location.origin}${page.join('/')}`,
+        ),
+      );
+      await this.router.navigate(page);
+      window.location.assign(data.checkout_url);
+    } catch (err) {
+      const code = parseApiError(err).errorCode;
+      if (['PAY_ADDI_REFUSED_001', 'PAY_ADDI_CLOSED_001', 'PAY_ADDI_EXPIRED_001'].includes(code ?? '')) {
+        // That order cannot be paid anymore; the cart is still here.
+        this.forgetAddiOrder();
+        this.step.set(this.paymentStep);
+      }
+      this.is_submitting.set(false);
+      this.showPaymentError(err, 'No se pudo abrir Addi');
+    }
+  }
+
+  /** Closes the order that waited for Addi and goes on with what the buyer chose now. */
+  private closeAddiOrderAndRetry(): void {
+    const order = this.addiOrder!;
+    this.checkout_service
+      .abandonAddi({ orderId: order.orderId, publicOrderToken: order.token })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          this.is_submitting.set(false);
+          if (!data || data.status === 'closed' || order.earlier) {
+            this.forgetAddiOrder();
+            this.placeOrder();
+            return;
+          }
+          // Addi approved it meanwhile: there is nothing else to pay.
+          void this.router.navigate(
+            order.token ? ['/pedido', order.token] : ['/account/orders', order.orderId],
+          );
+        },
+        error: (err) => {
+          this.is_submitting.set(false);
+          const code = parseApiError(err).errorCode;
+          if (code === 'PAY_FIND_001' || (order.earlier && code === 'PAY_ADDI_REVIEW_001')) {
+            this.forgetAddiOrder();
+            this.placeOrder();
+            return;
+          }
+          this.showPaymentError(err, 'Error al procesar el pedido');
+        },
+      });
+  }
+
+  private forgetAddiOrder(): void {
+    this.addiOrder = null;
+    this.cart_service.forgetGuestOrderAtAddi();
+  }
+
+  private showPaymentError(err: unknown, title: string): void {
+    const message = extractApiErrorMessage(err);
+    this.error_message.set(message);
+    this.toast.error(message, title);
   }
 
   async openWompiWidget(

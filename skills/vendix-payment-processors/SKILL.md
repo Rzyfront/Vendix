@@ -34,7 +34,7 @@ metadata:
 
 `system_payment_methods` is the global catalog. `store_payment_methods` activates/configures methods per store. `PaymentsModule.onModuleInit()` registers processor instances in `PaymentGatewayService`, keyed by `system_payment_methods.type`.
 
-Currently registered processor types (`onModuleInit`): `cash`, `cash_on_delivery`, `card` (Stripe), `paypal`, `bank_transfer`, `wompi`, `wallet`.
+Currently registered processor types (`onModuleInit`): `cash`, `cash_on_delivery`, `card` (Stripe), `paypal`, `bank_transfer`, `wompi`, `wallet`, `addi`.
 
 `system_payment_methods.processing_mode` (`DIRECT` | `ONLINE` | `ON_DELIVERY`) drives which methods each channel shows (ecommerce filter: `vendix-ecommerce-checkout`).
 
@@ -67,6 +67,7 @@ Store credentials live in `store_payment_methods.custom_config`.
 Sensitive field map currently includes:
 
 - `wompi`: `private_key`, `events_secret`, `integrity_secret`
+- `addi`: `client_secret`, `callback_password`
 - `stripe`: `secret_key`, `webhook_secret`
 - `paypal`: `client_secret`
 
@@ -86,6 +87,16 @@ Wompi specifics:
 - Handler deduplicates through `webhook_event_dedup`.
 - Lookup priority is `payments.gateway_reference`, then `payments.transaction_id`, then legacy transaction reference.
 - Payment updates use compare-and-swap protections against terminal states.
+
+## Addi (QUI-1406)
+
+- Charges only in its own page: `AddiPaymentsService` (orders of the online store and payment pages). `AddiProcessor` only refunds; the counter always gets `PAY_ADDI_ONLINE_ONLY_001`.
+- `POST /store/webhooks/addi` is the only thing that marks a payment as paid. It is checked with the Basic Auth credentials of the account the payment was asked to, and answers 401/5xx on failure so Addi repeats it.
+- One request per order for its whole life (`payments.gateway_reference = addi_{store}_{order}_{hex}`); a payment page keeps its attempts in `payment_links` (`wompi_link_id` starts with `addi_`), so any query of the store's links must exclude them.
+- Addi has no status query: a cron expires what nobody finished and releases the inventory.
+- Addi takes ONE refund per purchase, whole or partial (`REFUND_ADDI_ONCE_001`).
+- A late approval that Addi gave back ends as `cancelled` with `late_return`, never `refunded`: `refunded` counts as money received whose way out is in `refunds`.
+- Its `system_payment_methods` row is born `is_active = false`: no store sees it until the platform turns it on.
 
 ## Wompi Recurrent Charges
 

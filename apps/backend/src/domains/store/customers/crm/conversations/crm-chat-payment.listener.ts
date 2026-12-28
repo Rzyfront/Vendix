@@ -9,6 +9,7 @@ import { conversationIdFromPurpose } from './crm-chat-actions.service';
 
 const METHOD_LABEL: Record<PaymentRequestPaidEvent['method'], string> = {
   wompi: 'pago en línea',
+  addi: 'pago con Addi',
   transfer: 'transferencia confirmada',
   manual: 'confirmado manualmente',
 };
