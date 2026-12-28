@@ -225,6 +225,22 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
     module: 'Compras',
     action: 'escanear con IA el comprobante de pago de la orden de compra',
   },
+  'payment-ai-analysis': {
+    module: 'Pagos',
+    action: 'revisar con IA el comprobante de un pago',
+  },
+  'payment-check-follow-up': {
+    module: 'Pagos',
+    action: 'revisar si ya llegó el aviso del banco de un comprobante',
+  },
+  'vendix-whatsapp-inbound': {
+    module: 'WhatsApp de Vendix',
+    action: 'procesar un mensaje entrante',
+  },
+  'vendix-whatsapp-assistant': {
+    module: 'WhatsApp de Vendix',
+    action: 'responder un mensaje con el asistente',
+  },
   'purchase-order-receive': {
     module: 'Compras',
     action: 'recibir la mercancía de la orden de compra',

@@ -1,6 +1,7 @@
 import { ApiCatalogService } from './api-catalog.service';
 import { createApiBridgeTools } from './api-bridge.tools';
 import { changeRiskWarning } from './capability-registry.service';
+import { PAYMENT_DISCLAIMER_TEXT } from '../../../domains/store/payment-validation/disclaimer/payment-disclaimer';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
 /** The card of a proposed change warns of the same risk as its screen. */
@@ -43,7 +44,23 @@ describe('automatic validation risk on the approval card', () => {
     expect(warn({ ai_enabled: false }, null)).toContain('Puede equivocarse');
   });
 
-  it('write_endpoint shows it on the card', async () => {
+  it('activating it, or accepting the notice, shows the approved text; another change does not', () => {
+    expect(warn({ mode: 'auto' }, { ...auto, mode: 'indicator' })).toContain(PAYMENT_DISCLAIMER_TEXT);
+    expect(
+      changeRiskWarning('POST', 'store/payment-center/assistant/disclaimer/accept', { version: 1 }, null),
+    ).toContain(PAYMENT_DISCLAIMER_TEXT);
+    expect(warn({ auto_max_amount: 5_000_000 })).not.toContain(PAYMENT_DISCLAIMER_TEXT);
+  });
+
+  it('converting the stock unit of many products says what is converted', () => {
+    const bulk = (changes: Record<string, unknown>) =>
+      changeRiskWarning('POST', 'store/products/bulk-edit', { ids: [1], changes }, null);
+    expect(bulk({ stock_uom_id: 2, stock_uom_conversion: 'convert' })).toContain('existencias, costos, lotes y recetas');
+    expect(bulk({ base_price: 1000 })).toBeUndefined();
+  });
+
+  /** The bridge over one route, for who may validate payments. */
+  function writeOver(entry: { path: string; method: string; bodySchema: unknown[] }) {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       permissions: ['store:payments:validate'],
       access_token: 'synthetic-test-only',
@@ -52,30 +69,47 @@ describe('automatic validation risk on the approval card', () => {
       is_owner: false,
       is_super_admin: false,
     } as any);
-    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('offline'));
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('offline'));
     const catalog = new ApiCatalogService({} as any, {} as any, {} as any);
     (catalog as any).entries = [
       {
-        path: PATH,
-        method: 'PATCH',
+        ...entry,
         area: 'store',
         domain: 'payment-center',
         controller: 'C',
         handler: 'h',
         requiredPermissions: ['store:payments:validate'],
-        bodySchema: [
-          { name: 'mode', type: 'string', required: false },
-          { name: 'acknowledge_auto_risk', type: 'boolean', required: false },
-        ],
       },
     ];
     const write = createApiBridgeTools({ catalog, attachments: {} } as any).find(
       (tool) => tool.name === 'write_endpoint',
     )!;
+    return { write, fetchSpy };
+  }
+
+  it('write_endpoint shows it on the card', async () => {
+    const { write } = writeOver({
+      path: PATH,
+      method: 'PATCH',
+      bodySchema: [
+        { name: 'mode', type: 'string', required: false },
+        { name: 'acknowledge_auto_risk', type: 'boolean', required: false },
+      ],
+    });
     const card: any = await write.preview!(
       { path: PATH, method: 'PATCH', body: { mode: 'auto', acknowledge_auto_risk: true } },
       {} as never,
     );
     expect(card.message).toContain('Puede equivocarse');
+  });
+
+  it('charging a sale goes through its own card: the generic route neither proposes nor writes it', async () => {
+    const { write, fetchSpy } = writeOver({ path: 'store/payment-checks/:id/apply', method: 'POST', bodySchema: [] });
+    const args = { path: 'store/payment-checks/9/apply', method: 'POST', body: { payment_ref: 'order_payment:5' } };
+    const card: any = await write.preview!(args, {} as never);
+    expect(card).toMatchObject({ status: 'error', message: expect.stringContaining('apply_payment_check') });
+    const out = JSON.parse(await write.handler!(args, {} as never));
+    expect(out).toMatchObject({ applied: false, error: expect.stringContaining('apply_payment_check') });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ApiCatalogService, CatalogEntry } from './api-catalog.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { PAYMENT_DISCLAIMER_TEXT } from '../../../domains/store/payment-validation/disclaimer/payment-disclaimer';
 
 /**
  * A single thing the user can do, in their own vocabulary.
@@ -78,6 +79,10 @@ export const IRREVERSIBLE_DOMAINS: Record<string, string> = {
     'Cerrar una caja es un acto de control con responsable: el arqueo queda registrado y no se reabre.',
   payments:
     'Un pago aplicado mueve dinero real y genera asientos contables; revertirlo exige un reembolso, no un borrado.',
+  'payment-checks':
+    'Aplicar un pago deja la venta cobrada; deshacerlo se hace en Pagos, con su motivo.',
+  'payment-center':
+    'Este cambio afecta qué pagos se dan por recibidos o cómo se comprueban. Un pago validado deja la venta cobrada; deshacerlo se hace en Pagos, con su motivo.',
   refunds:
     'Un reembolso mueve dinero real y queda en la contabilidad del comercio.',
   subscriptions:
@@ -128,7 +133,27 @@ const RISKY_CHANGES: Record<
   ) => string | undefined
 > = {
   'PATCH store/payment-center/assistant/settings': autoValidationRisk,
+  'POST store/payment-center/assistant/disclaimer/accept': () =>
+    `${PAYMENT_DISCLAIMER_TEXT} Al aprobar aceptas este aviso y la validación automática vuelve a trabajar.`,
+  'POST store/products/bulk-edit': ({ changes }) =>
+    (changes as Record<string, unknown> | undefined)?.stock_uom_conversion === 'convert'
+      ? 'Cambiar la unidad convierte existencias, costos, lotes y recetas de cada producto. Revisa después las cajas o bultos y los mínimos: están escritos en la unidad de antes.'
+      : undefined,
 };
+
+/**
+ * Writes that charge a sale and already have a tool whose card shows the sale
+ * and the amount: the generic route cannot show either, so it sends there.
+ */
+const TYPED_TOOL_ROUTES: Record<string, string> = {
+  'POST store/payment-checks/:id/apply':
+    'Cobrar una venta con un pago del banco se hace con apply_payment_check (check_id y payment_ref): su tarjeta muestra la venta y el valor antes de aprobar.',
+};
+
+/** Why this route is not written through the bridge, when a tool owns it. */
+export function typedToolRefusal(method: string, path: string): string | undefined {
+  return TYPED_TOOL_ROUTES[`${method} ${path}`];
+}
 
 /** Same risk as the payment assistant screen (`autoRiskText`). */
 function autoValidationRisk(
@@ -174,6 +199,8 @@ function autoValidationRisk(
     'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura.',
     ...(without_ai ? ['Con la IA apagada no se revisa el comprobante.'] : []),
     'Al aprobar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
+    // Turning it on also accepts the liability notice: its approved text, as on the screen.
+    ...(activates ? [PAYMENT_DISCLAIMER_TEXT] : []),
   ].join(' ');
 }
 

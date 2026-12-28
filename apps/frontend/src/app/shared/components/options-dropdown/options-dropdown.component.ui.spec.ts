@@ -99,6 +99,16 @@ describe('OptionsDropdownComponent accessible identity', () => {
     });
   }
 
+  it('an applied amount reads with thousands separators', async () => {
+    fixture.componentRef.setInput('adaptive', true);
+    fixture.componentRef.setInput('filters', [{ key: 'min_total', label: 'Valor desde', type: 'amount' }]);
+    fixture.componentRef.setInput('filterValues', { min_total: '50000' });
+    await render();
+    click('.filters-trigger');
+    await render();
+    expect(fixture.debugElement.query(By.css('.active-filter')).nativeElement.textContent).toContain('50.000');
+  });
+
   it('associates same-key filter labels to distinct controls and exposes a clear aria-label', async () => {
     fixture.componentRef.setInput('filters', [{
       key: 'status', label: 'Estado', type: 'select',

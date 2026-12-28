@@ -17,6 +17,7 @@ src/common/helpers/organization-fiscal-columns.helper.spec.ts
 src/common/helpers/sign-product-images.helper.spec.ts
 src/common/middleware/http-compression.middleware.spec.ts
 src/common/observability/slow-requests.spec.ts
+src/common/platform-alerts/platform-alert-catalog.spec.ts
 src/common/public-images/image-sizes.interceptor.spec.ts
 src/common/public-images/image-sizes.spec.ts
 src/common/public-images/public-image-backfill.spec.ts

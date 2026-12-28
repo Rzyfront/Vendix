@@ -25,6 +25,7 @@ import {
 import {
   amountMatches,
   noticeBankAgrees,
+  receiptAmountNote,
   ScorableNotice,
   ScoreAiSignals,
   ScorablePayment,
@@ -503,6 +504,18 @@ export class PaymentMatchingService {
       }
     }
     return warnings;
+  }
+
+  /** De esas ventas, las que guardan un comprobante leído con otro valor que el del aviso. Solo advierte. */
+  async receiptAmountNotes(payments: LoadedPayment[], noticeAmount: number): Promise<Map<string, string>> {
+    const notes = new Map<string, string>();
+    if (!payments.length) return notes;
+    const state = await this.loadAiState(await this.getSettings(), payments);
+    for (const [ref, { reading }] of state) {
+      const note = receiptAmountNote(reading?.amount, noticeAmount);
+      if (note) notes.set(ref, note);
+    }
+    return notes;
   }
 
   /** Rango [from, to] que cubre las ventanas de todos los pagos dados. */

@@ -106,7 +106,7 @@ export type ModalSize = 'sm' | 'md' | 'lg' | 'xl-mid' | 'xl' | 'xxl' | 'full';
                 @if (showCloseButton()) {
                   <button
                     type="button"
-                    class="inline-flex items-center justify-center flex-shrink-0 h-8 w-8 md:h-9 md:w-9 border border-[rgba(var(--color-error-rgb),0.45)] text-[var(--color-error)] hover:bg-[rgba(var(--color-error-rgb),0.12)] hover:border-[var(--color-error)] active:bg-[var(--color-error)] active:text-white active:border-[var(--color-error)] transition-all duration-200 motion-reduce:transition-none rounded-[var(--radius-md)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--color-error-rgb),0.4)]"
+                    class="inline-flex items-center justify-center flex-shrink-0 h-8 w-8 md:h-9 md:w-9 border border-[rgba(var(--color-error-rgb),0.45)] text-[var(--color-error)] hover:bg-[rgba(var(--color-error-rgb),0.12)] hover:border-[var(--color-error)] active:bg-[var(--color-error)] active:text-[var(--color-surface)] active:border-[var(--color-error)] transition-all duration-200 motion-reduce:transition-none rounded-[var(--radius-md)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--color-error-rgb),0.4)]"
                     [class.absolute]="overlayCloseButton()"
                     [class.top-4]="overlayCloseButton()"
                     [class.right-4]="overlayCloseButton()"
