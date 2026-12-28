@@ -14,6 +14,7 @@ import {
 import {
   changeRiskWarning,
   IRREVERSIBLE_DOMAINS,
+  missingMethodRefusal,
   typedToolRefusal,
 } from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
@@ -250,6 +251,9 @@ function labelOf(field: string): string {
     ai_enabled: 'Revisar comprobantes con IA',
     disclaimer_version: 'Aviso de responsabilidad, versión',
     payment_source: 'De dónde sale la plata',
+    payment_method: 'Medio de pago',
+    store_payment_method_id: 'Medio de pago',
+    down_payment_method_id: 'Medio de pago de la cuota inicial',
   };
 
   if (known[field]) return known[field];
@@ -890,6 +894,9 @@ export function createApiBridgeTools({
           return { status: 'error' as const, message: invalid };
         }
 
+        const no_method = missingMethodRefusal(method, entry.path, body);
+        if (no_method) return { status: 'error' as const, message: no_method };
+
         if (entry.multipart && !args.attachment_id) {
           return {
             status: 'error' as const,
@@ -1023,6 +1030,15 @@ export function createApiBridgeTools({
         const typed = typedToolRefusal(method, entry.path);
         if (typed) {
           return JSON.stringify({ applied: false, error: typed, next_step: typed });
+        }
+
+        const no_method = missingMethodRefusal(
+          method,
+          entry.path,
+          args.body as Record<string, unknown> | undefined,
+        );
+        if (no_method) {
+          return JSON.stringify({ applied: false, error: no_method, next_step: no_method });
         }
 
         const attachmentId = args.attachment_id

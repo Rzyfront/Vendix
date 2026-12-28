@@ -155,6 +155,41 @@ export function typedToolRefusal(method: string, path: string): string | undefin
   return TYPED_TOOL_ROUTES[`${method} ${path}`];
 }
 
+const given = (value: unknown) =>
+  value !== undefined && value !== null && String(value).trim() !== '';
+
+/**
+ * Money a customer hands over whose DTO leaves the method optional (the screen
+ * already picks one): said through the assistant it would be saved as cash, or
+ * without a trace in the drawer. `true`: the method is missing.
+ */
+const MONEY_IN_WITHOUT_METHOD: Record<
+  string,
+  (body: Record<string, unknown>) => boolean
+> = {
+  'POST store/layaway': (body) =>
+    Number(body.down_payment_amount) > 0 && !given(body.down_payment_method_id),
+  'POST store/layaway/:id/payment': (body) =>
+    !given(body.store_payment_method_id),
+  'POST store/wallets/:customerId/topup': (body) => !given(body.payment_method),
+  'POST store/reservations': ({ deposit }) => {
+    const desk = deposit as Record<string, unknown> | null | undefined;
+    return desk?.mode === 'desk' && !given(desk.method);
+  },
+  'POST store/reservations/:id/deposit-payment': (body) => !given(body.method),
+};
+
+/** Why this payment cannot be proposed yet: nobody said how the money came in. */
+export function missingMethodRefusal(
+  method: string,
+  path: string,
+  body: Record<string, unknown> | undefined,
+): string | undefined {
+  return MONEY_IN_WITHOUT_METHOD[`${method} ${path}`]?.(body ?? {})
+    ? 'Falta el medio de pago: pregúntale a la persona si el dinero entró en efectivo, por transferencia o por otro medio, y envíalo en el campo del medio de pago de esa ruta. No lo supongas.'
+    : undefined;
+}
+
 /** Same risk as the payment assistant screen (`autoRiskText`). */
 function autoValidationRisk(
   body: Record<string, unknown>,

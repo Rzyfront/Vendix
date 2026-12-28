@@ -566,7 +566,7 @@ const CASES: Case[] = [
   ),
   {
     name: 'collect_receivable',
-    args: { receivable_id: 4, amount: 1 },
+    args: { receivable_id: 4, amount: 1, payment_method: 'cash' },
     build: (read) =>
       createReceivablesPayablesTools({
         accountsReceivableService: {

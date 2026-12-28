@@ -103,6 +103,23 @@ describe('automatic validation risk on the approval card', () => {
     expect(card.message).toContain('Puede equivocarse');
   });
 
+  it.each([
+    ['store/layaway/:id/payment', 'store/layaway/3/payment', { amount: 1000 }, { store_payment_method_id: 4 }],
+    ['store/layaway', 'store/layaway', { down_payment_amount: 1000 }, { down_payment_method_id: 4 }],
+    ['store/wallets/:customerId/topup', 'store/wallets/3/topup', { amount: 1000 }, { payment_method: 'bank_transfer' }],
+    ['store/reservations/:id/deposit-payment', 'store/reservations/3/deposit-payment', { amount: 1000 }, { method: 'bank_transfer' }],
+    ['store/reservations', 'store/reservations', { deposit: { mode: 'desk', amount: 1 } }, { deposit: { mode: 'desk', amount: 1, method: 'cash' } }],
+  ])('money in through %s is not proposed without its method', async (pattern, path, body, method) => {
+    const { write, fetchSpy } = writeOver({ path: pattern, method: 'POST', bodySchema: [] });
+    const missing: any = await write.preview!({ path, method: 'POST', body }, {} as never);
+    expect(missing).toMatchObject({ status: 'error', message: expect.stringContaining('Falta el medio de pago') });
+    const out = JSON.parse(await write.handler!({ path, method: 'POST', body }, {} as never));
+    expect(out).toMatchObject({ applied: false, error: expect.stringContaining('Falta el medio de pago') });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const given: any = await write.preview!({ path, method: 'POST', body: { ...body, ...method } }, {} as never);
+    expect(given.status).toBe('ok');
+  });
+
   it('charging a sale goes through its own card: the generic route neither proposes nor writes it', async () => {
     const { write, fetchSpy } = writeOver({ path: 'store/payment-checks/:id/apply', method: 'POST', bodySchema: [] });
     const args = { path: 'store/payment-checks/9/apply', method: 'POST', body: { payment_ref: 'order_payment:5' } };

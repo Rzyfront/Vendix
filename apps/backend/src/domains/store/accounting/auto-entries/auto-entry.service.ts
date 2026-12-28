@@ -18690,8 +18690,8 @@ export class AutoEntryService {
    * sabe si entró dinero. Va a la transitoria con aviso para que el contador
    * lo clasifique (contrato §3), no a otra cuenta real.
    *
-   * Sin medio (Vexi y flujos, donde es opcional): sigue en Caja, con aviso en
-   * la bandeja. `resolveCashBankKey` solo avisa de un medio no reconocido.
+   * Sin medio (solo flujos publicados antes de exigirlo): sigue en Caja, con aviso
+   * en la bandeja. `resolveCashBankKey` solo avisa de un medio no reconocido.
    *
    * Solo se arma cuando el asiento se va a crear: los avisos del medio
    * acompañan siempre al asiento.

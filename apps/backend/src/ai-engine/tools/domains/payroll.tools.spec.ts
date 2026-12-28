@@ -55,6 +55,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         create: jest.fn(),
       },
       advancesService: {
+        paymentSources: jest.fn(),
         findAll: jest.fn(),
         findOne: jest.fn(),
         approve: jest.fn(),
@@ -1600,6 +1601,41 @@ describe('payroll.tools · contrato canónico T4', () => {
 
       expect(card.status).toBe('error');
       expect(card.message).toMatch(/de dónde sale el dinero/);
+    });
+
+    it('desde el banco, la tarjeta nombra la cuenta; sin elegirla o con una ajena, la pregunta', async () => {
+      const { deps, tools } = buildTools();
+      deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
+      deps.advancesService.paymentSources.mockResolvedValue({
+        cash: { register_enabled: false, sessions: [] },
+        bank_accounts: [
+          { id: 3, name: 'Nómina', bank_name: 'Banco Uno', last4: '1234' },
+          { id: 4, name: 'Ventas', bank_name: 'Banco Dos', last4: '9876' },
+        ],
+      });
+      const card = (bank_account_id?: number) =>
+        preview(tools, 'approve_advance', {
+          advance_id: 9,
+          action: 'approve',
+          payment_source: 'bank',
+          ...(bank_account_id && { bank_account_id }),
+        });
+
+      expect((await card(4)).changes).toContainEqual({
+        field: 'sale_de',
+        label: 'El dinero sale de',
+        from: null,
+        to: 'Banco: Ventas · Banco Dos · termina en 9876',
+      });
+      for (const wrong of [await card(), await card(99)]) {
+        expect(wrong.status).toBe('error');
+        expect(wrong.message).toContain('3 = Nómina');
+      }
+
+      deps.advancesService.paymentSources.mockResolvedValue({ bank_accounts: [] });
+      expect((await card()).changes).toContainEqual(
+        expect.objectContaining({ field: 'sale_de', to: 'Banco' }),
+      );
     });
 
     it('QUI-1399: anular uno entregado muestra cuánto vuelve y a dónde', async () => {

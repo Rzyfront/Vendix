@@ -1931,7 +1931,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     inputs: {
       receivable_id: inId("Cuenta por cobrar"),
       amount: inMoney("Monto"),
-      payment_method: inText("Medio de pago"),
+      payment_method: inText("Medio de pago (efectivo, transferencia o cheque)", true),
       reference: inText("Referencia"),
     },
   },
