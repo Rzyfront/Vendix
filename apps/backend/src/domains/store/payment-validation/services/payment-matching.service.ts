@@ -32,7 +32,7 @@ import {
   withinWindow,
 } from './payment-scoring';
 import { onlyAccountOfBank } from './recipient-account.util';
-import { findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
+import { findAccountBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 
 /** Pago cargado para cruzarlo o validarlo (origen validable). */
 export interface LoadedPayment extends ScorablePayment {
@@ -52,6 +52,8 @@ export interface LoadedPayment extends ScorablePayment {
 interface DestinationAccount {
   last4: string;
   bank: string | null;
+  /** `otro`: la tienda dijo que no es ninguno de la lista; no se compara (QUI-1461). */
+  bank_code: string | null;
 }
 
 interface NoticeRow {
@@ -405,11 +407,13 @@ export class PaymentMatchingService {
     if (!settings.destination_bank_account_ids.length) return byAccount;
     const accounts = await this.prisma.bank_accounts.findMany({
       where: { id: { in: settings.destination_bank_account_ids } },
-      select: { id: true, account_number: true, bank_name: true },
+      select: { id: true, account_number: true, bank_name: true, bank_code: true },
     });
     for (const account of accounts) {
       const digits = lastDigits(account.account_number);
-      if (digits) byAccount.set(account.id, { last4: digits, bank: account.bank_name ?? null });
+      if (digits) {
+        byAccount.set(account.id, { last4: digits, bank: account.bank_name ?? null, bank_code: account.bank_code ?? null });
+      }
     }
     return byAccount;
   }
@@ -421,9 +425,11 @@ export class PaymentMatchingService {
     if (payment.bank_account_id == null) return null;
     const account = await this.prisma.bank_accounts.findFirst({
       where: { id: payment.bank_account_id },
-      select: { account_number: true, bank_name: true },
+      select: { account_number: true, bank_name: true, bank_code: true },
     });
-    return account ? { last4: lastDigits(account.account_number), bank: account.bank_name ?? null } : null;
+    return account
+      ? { last4: lastDigits(account.account_number), bank: account.bank_name ?? null, bank_code: account.bank_code ?? null }
+      : null;
   }
 
   private withAccount<T extends MatchablePayment>(payment: T, accounts: Map<number, DestinationAccount>): T & ScorablePayment {
@@ -450,7 +456,8 @@ export class PaymentMatchingService {
     if (!notice.destination_account_last4) {
       // El aviso no dice la cuenta, pero sí el banco: no sirve para una cuenta de otro (QUI-1450).
       if (!neverSendsAccount(notice.bank)) return true;
-      return noticeBankAgrees(notice.bank, (await this.declaredAccount(payment))?.bank) !== false;
+      const declared = await this.declaredAccount(payment);
+      return noticeBankAgrees(notice.bank, declared?.bank, declared?.bank_code) !== false;
     }
     const account = await this.prisma.bank_accounts.findFirst({
       where: { id: payment.bank_account_id },
@@ -518,7 +525,7 @@ export class PaymentMatchingService {
     const rows = await this.findNotices({ destination_account_last4: { in: last4s } }, range, settings.ai_enabled);
     // QUI-1450: los avisos que nunca dicen la cuenta (Nequi) entran por su banco,
     // solo si la tienda recibe en una cuenta de ese banco.
-    const banks = [...new Set([...accounts.values()].map((account) => findBank(account.bank ?? '')?.code ?? ''))].filter(neverSendsAccount);
+    const banks = [...new Set([...accounts.values()].map((account) => findAccountBank({ bank_name: account.bank, bank_code: account.bank_code })?.code ?? ''))].filter(neverSendsAccount);
     if (!banks.length) return rows;
     const byBank = await this.findNotices({ bank: { in: banks } }, range, settings.ai_enabled, { payer_bank: true });
     // Los de `byBank` pisan a los repetidos: traen además el banco de origen.
@@ -555,7 +562,7 @@ export class PaymentMatchingService {
   ): boolean {
     const all = [...accounts.values()];
     if (notice.destination_account_last4) return all.some((account) => account.last4 === notice.destination_account_last4);
-    return neverSendsAccount(notice.bank) && all.some((account) => noticeBankAgrees(notice.bank, account.bank) === true);
+    return neverSendsAccount(notice.bank) && all.some((account) => noticeBankAgrees(notice.bank, account.bank, account.bank_code) === true);
   }
 
   private async findNotices(
@@ -735,7 +742,7 @@ export class PaymentMatchingService {
       if (!expected) return false;
       const sameAccount =
         !notice.destination_account_last4 && neverSendsAccount(notice.bank)
-          ? noticeBankAgrees(notice.bank, expected.bank) === true
+          ? noticeBankAgrees(notice.bank, expected.bank, expected.bank_code) === true
           : expected.last4 === notice.destination_account_last4;
       if (!sameAccount) return false;
     }

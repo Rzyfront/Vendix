@@ -1,3 +1,4 @@
+import { OTHER_BANK_CODE } from '@colombian-banks';
 import { AssistantSettings, AssistantTestResult, DISCARD_REASON_TEXT } from './payment-assistant.interface';
 
 /** QUI-1447 · Paso a paso «Conectar mi banco» (`store/payment-center/assistant/bank-guide`). */
@@ -126,6 +127,7 @@ export function hasAccountOfBank(s: AssistantSettings, bank: string | null): boo
   if (!bank || !s.destination_accounts.length) return true;
   return s.destination_accounts.some((account) => {
     if (account.available === false) return false;
+    if (account.bank_code === OTHER_BANK_CODE) return true;
     const named = s.supported_banks.filter((b) => plain(account.bank_name ?? '').includes(plain(b.name)));
     return !named.length || named.some((b) => b.key === bank);
   });

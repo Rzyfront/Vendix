@@ -119,6 +119,9 @@ describe('Conectar mi banco · estado de la conexión (QUI-1447)', () => {
     expect(hasAccountOfBank(account('Bancolombia'), 'nequi')).toBeFalse();
     expect(hasAccountOfBank(account('Bancolombia'), 'bancolombia')).toBeTrue();
     expect(hasAccountOfBank(account('Nombre del titular'), 'nequi')).toBeTrue();
+    // «Otro» is never compared, even if its text names a bank (QUI-1461).
+    const other = { id: 3, name: 'Principal', bank_name: 'Bancolombia Panamá', bank_code: 'otro', last4: '1234' };
+    expect(hasAccountOfBank(settings({ destination_accounts: [other] }), 'nequi')).toBeTrue();
   });
 
   it('a closed account does not count as chosen', () => {

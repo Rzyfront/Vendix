@@ -17,6 +17,7 @@ import { parseOrderDateRange } from '../utils/order-date-range.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   Order,
+  OrderFilterSelection,
   OrderQuery,
   PaginatedOrdersResponse,
   OrderStats,
@@ -448,6 +449,16 @@ export class StoreOrdersService {
         return throwError(() => this.buildApiError(error));
       }),
     );
+  }
+
+  /** QUI-1412 — exactamente las órdenes del filtro, sin paginar. */
+  getFilterSelection(query: OrderQuery): Observable<OrderFilterSelection> {
+    const params = this.buildQueryParams(query);
+    return this.http
+      .get<{ data: OrderFilterSelection }>(
+        `${this.apiUrl}/store/orders/bulk/selection?${params.toString()}`,
+      )
+      .pipe(map((res) => res.data));
   }
 
   /**

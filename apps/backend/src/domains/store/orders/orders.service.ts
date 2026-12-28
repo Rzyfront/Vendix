@@ -25,7 +25,12 @@ import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-inta
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { CrmSegmentQueryService } from '../customers/crm/segments/crm-segment-query.service';
+import { bulkOrderFilterConditions } from './utils/orders-list-filters.util';
+import { tableZoneKey } from '../tables/utils/table-order.util';
+import type { OrderSelectionRow } from './dto/bulk-edit-orders.dto';
 import {
   assertOrderNotInvoiceLocked,
   findReopenInvoiceBlock,
@@ -580,6 +585,8 @@ export class OrdersService {
     // QUI-1089 — reservas de las líneas agendadas en el POS, creadas en la
     // transacción que persiste las líneas (`PUT /:id/items`).
     @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
+    // QUI-1412 — motor de segmentos del CRM, solo para filtrar por segmento.
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
@@ -1544,7 +1551,6 @@ export class OrdersService {
       // `status && !dispatchable` que evita que ambos spreads pisen la
       // misma clave `state` del `where`.
       dispatchable,
-      invoice_status,
       has_customer,
       pending_balance,
     } = query;
@@ -1675,29 +1681,15 @@ export class OrdersService {
       ...(createdAt && { created_at: createdAt }),
     };
 
-    // Filtro «factura» (operaciones masivas). «Documento de venta» = mismo
-    // criterio que `assertOrderNotInvoiceLocked`: sales_invoice, export_invoice
-    // o pos_equivalent_document de la orden (no de una cuenta del reparto).
-    if (invoice_status) {
-      const saleDoc = (statuses: string[]): Prisma.ordersWhereInput => ({
-        invoices: {
-          some: {
-            invoice_type: {
-              in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
-            },
-            financial_account_id: null,
-            status: { in: statuses as any },
-          },
-        },
-      });
-      const live = ['validated', 'sent', 'accepted'];
-      const extra: Prisma.ordersWhereInput[] =
-        invoice_status === 'none'
-          ? [{ NOT: saleDoc([...live, 'rejected']) }]
-          : invoice_status === 'invoiced'
-            ? [saleDoc(live)]
-            : // rejected: el rechazado no fue reemplazado por uno vigente.
-              [saleDoc(['rejected']), { NOT: saleDoc(live) }];
+    // QUI-1412 — filtros de la edición masiva (incluida «Factura»): todos se
+    // suman en `AND` para no pisar los de arriba.
+    const extra = bulkOrderFilterConditions(
+      query,
+      RequestContextService.getContext()?.store_id,
+      await this.segmentCustomerIds(query.customer_segment_ids),
+      await this.zoneTableIds(query.table_zones),
+    );
+    if (extra.length) {
       const current = where.AND;
       where.AND = [
         ...(Array.isArray(current) ? current : current ? [current] : []),
@@ -1716,6 +1708,91 @@ export class OrdersService {
     }
 
     return where;
+  }
+
+  /**
+   * Clientes de estos segmentos, con la MISMA evaluación que el listado de
+   * clientes y las campañas. `undefined` = no se filtra por segmento; un
+   * segmento de otra tienda se ignora y deja el filtro sin nadie.
+   */
+  private async segmentCustomerIds(
+    segmentIds: number[] | undefined,
+  ): Promise<number[] | undefined> {
+    if (!segmentIds?.length) return undefined;
+    // `strict: false`: el motor vive en el módulo del CRM; importarlo aquí
+    // abriría un ciclo de módulos por un filtro.
+    const segments = this.moduleRef?.get(CrmSegmentQueryService, {
+      strict: false,
+    });
+    if (!segments) throw new VendixHttpException(ErrorCodes.SYS_INTERNAL_001);
+    const saved = await this.prisma.crm_segments.findMany({
+      where: { id: { in: segmentIds } },
+      select: { id: true, filter: true, is_dynamic: true },
+    });
+    const now = new Date();
+    const ids = new Set<number>();
+    for (const segment of saved) {
+      const resolved = await segments.resolveSaved(segment, now);
+      for (const id of await segments.memberIds(resolved)) ids.add(id);
+    }
+    return [...ids];
+  }
+
+  /** Mesas de estas zonas: «Terraza » y «Terraza» son la misma zona. */
+  private async zoneTableIds(
+    zones: string[] | undefined,
+  ): Promise<number[] | undefined> {
+    if (!zones?.length) return undefined;
+    const wanted = new Set(zones.map((zone) => tableZoneKey(zone)));
+    const tables: Array<{ id: number; zone: string | null }> =
+      await this.prisma.tables.findMany({
+        where: { zone: { not: null } },
+        select: { id: true, zone: true },
+      });
+    return tables
+      .filter((table) => wanted.has(tableZoneKey(table.zone)))
+      .map((table) => table.id);
+  }
+
+  /**
+   * «Seleccionar las N del filtro»: exactamente las órdenes del listado, sin
+   * paginar. Si pasan del tope de una selección no se recorta: va solo el total
+   * y la pantalla pide acotar el filtro.
+   */
+  async listSelection(
+    query: OrderQueryDto,
+    max: number,
+  ): Promise<{ total: number; max: number; orders: OrderSelectionRow[] }> {
+    const where = await this.listWhere(query);
+    const total = await this.prisma.orders.count({ where });
+    if (total > max) return { total, max, orders: [] };
+    const rows = await this.prisma.orders.findMany({
+      where,
+      orderBy: [this.listOrderBy(query), { id: 'desc' }],
+      take: max,
+      select: {
+        id: true,
+        order_number: true,
+        state: true,
+        customer_id: true,
+        customer_alias: true,
+        grand_total: true,
+        users: { select: { first_name: true, last_name: true, legal_name: true } },
+      },
+    });
+    return {
+      total: rows.length,
+      max,
+      orders: rows.map(({ users, customer_alias, grand_total, ...row }) => ({
+        ...row,
+        grand_total: Number(grand_total),
+        customer_name:
+          users?.legal_name?.trim() ||
+          (users && personName(users)) ||
+          customer_alias?.trim() ||
+          'Consumidor Final',
+      })),
+    };
   }
 
   /** Order of the list and of its Excel: the chosen column or newest first. */
@@ -1760,11 +1837,15 @@ export class OrdersService {
   /**
    * Excel of the filtered list: every order of the filters, not only the page.
    * Above {@link MAX_ORDERS_EXPORT_ROWS} it refuses instead of truncating.
+   * With `ids` it only holds those orders (bulk selection).
    */
   async exportReport(
     query: OrderQueryDto,
+    ids?: number[],
   ): Promise<{ buffer: Buffer; filename: string }> {
-    const where = await this.listWhere(query);
+    const where: Prisma.ordersWhereInput = ids
+      ? { id: { in: ids } }
+      : await this.listWhere(query);
     const total = await this.prisma.orders.count({ where });
     if (total === 0) throw new VendixHttpException(ErrorCodes.REPORT_EXPORT_EMPTY);
     if (total > MAX_ORDERS_EXPORT_ROWS) {
@@ -8725,6 +8806,12 @@ export class OrdersService {
    * quién lo cambió, el anterior y el nuevo. No toca quién cobró ni los pagos.
    */
   async updateSeller(orderId: number, sellerUserId: number) {
+    await this.changeSeller(orderId, sellerUserId);
+    return this.findOne(orderId);
+  }
+
+  /** {@link updateSeller} sin releer la orden: lo usa también la edición masiva. */
+  async changeSeller(orderId: number, sellerUserId: number): Promise<void> {
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     const policy = readSellerCodePolicy(await this.settingsService.getSettings());
@@ -8764,7 +8851,6 @@ export class OrdersService {
         },
       });
     });
-    return this.findOne(orderId);
   }
 
   /**

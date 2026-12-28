@@ -423,7 +423,7 @@ export class ReconciliationListComponent {
       .filter((a) => a.status === 'active' && a.can_edit !== false)
       .map((a) => ({
         value: a.id,
-        label: `${a.name} - ${a.bank_name}`,
+        label: `${a.name} - ${a.bank_name} (${a.account_number})`,
       })),
   );
 

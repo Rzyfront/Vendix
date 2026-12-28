@@ -19,9 +19,13 @@ else
   cp -R "$source_root/apps/$app" "$stage/apps/$app"
   app_dir=$stage/apps/$app
   if [[ "$app" == frontend ]]; then
-    # This alias already exists in frontend tsconfig; no app-source changes.
+    # These aliases already exist in frontend tsconfig; no app-source changes.
     mkdir -p "$stage/apps/backend/src/common"
     cp -R "$source_root/apps/backend/src/common/money-kernel" "$stage/apps/backend/src/common/"
+    # Older baselines do not have the bank list yet.
+    if [[ -d "$source_root/apps/backend/src/common/banks" ]]; then
+      cp -R "$source_root/apps/backend/src/common/banks" "$stage/apps/backend/src/common/"
+    fi
     # Frontend's existing peer policy is required for compatibility testing.
     # A separate STRICT job verifies Docker defaults and exposes that pending debt.
     npm --prefix "$app_dir" ci --workspaces=false --legacy-peer-deps --ignore-scripts --no-audit --no-fund

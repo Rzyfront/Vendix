@@ -309,4 +309,46 @@ describe('Payments BankAccountsService (QUI-1061)', () => {
       await expect(service.close(999)).rejects.toThrow(ForbiddenException);
     });
   });
+
+  describe('Llave Bre-B y cuentas que administra la organización (QUI-1461)', () => {
+    const row = (over: Record<string, unknown> = {}) => ({
+      id: 7, name: 'Tienda', bank_name: 'Nequi', bank_code: null, account_number: '000-1', bre_b_key: null,
+      store_id: 10, image_s3_key: null, ...over,
+    });
+
+    beforeEach(() => prisma.stores.findUnique.mockResolvedValue({ organization_id: 1 }));
+
+    it('guarda la llave sin espacios en la cuenta nueva y sin llave deja NULL', async () => {
+      setContext({ store_id: 10, organization_id: 1, roles: ['store_admin'] });
+      prisma.bank_accounts.findMany.mockResolvedValue([]);
+      prisma.bank_accounts.create.mockResolvedValue(row());
+      const dto = { name: 'Tienda', bank_name: 'Nequi', account_number: '000-1' };
+      await service.create({ ...dto, bre_b_key: ' @mitienda ' });
+      await service.create(dto);
+      const saved = prisma.bank_accounts.create.mock.calls.map(([args]: any) => args.data);
+      expect(saved[0]).toMatchObject({ account_number: '000-1', bre_b_key: '@mitienda' });
+      expect(saved[1].bre_b_key).toBeNull();
+    });
+
+    it('al corregir: vacía la borra, y sin enviarla no la toca', async () => {
+      setContext({ store_id: 10, organization_id: 1, roles: ['store_admin'] });
+      prisma.bank_accounts.findFirst.mockResolvedValue({
+        id: 7, organization_id: 1, store_id: 10, available_in_all_stores: true, store_assignments: [],
+      });
+      prisma.bank_accounts.update.mockResolvedValue(row());
+      await service.update(7, { bre_b_key: '' });
+      await service.update(7, { name: 'Otra' });
+      const saved = prisma.bank_accounts.update.mock.calls.map(([args]: any) => args.data);
+      expect(saved).toEqual([{ bre_b_key: null }, { name: 'Otra' }]);
+    });
+
+    it('la lista trae la llave y dice cuáles puede corregir la tienda', async () => {
+      fiscalScopeService.getFiscalScope.mockResolvedValue('ORGANIZATION');
+      setContext({ store_id: 10, organization_id: 1, is_owner: false, roles: ['store_admin'] });
+      prisma.bank_accounts.findMany.mockResolvedValue([row({ bre_b_key: '@mitienda' }), row({ id: 8, store_id: null })]);
+      const list = await service.listForStore();
+      expect(list.map((a) => [a.id, a.can_edit, a.bre_b_key])).toEqual([[7, true, '@mitienda'], [8, false, null]]);
+      expect(list[0]).not.toHaveProperty('store_id');
+    });
+  });
 });

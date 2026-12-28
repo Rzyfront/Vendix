@@ -7,12 +7,17 @@ import {
   IsEnum,
   IsDateString,
   IsBoolean,
+  IsNumber,
+  ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 import {
+  order_delivery_type_enum,
   order_state_enum,
   payments_state_enum,
   order_channel_enum,
 } from '@prisma/client';
+import { applyDecorators } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
@@ -57,6 +62,31 @@ function normalizeMultiValue({ value }: { value: unknown }): string[] | undefine
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
   return parts.length > 0 ? parts : undefined;
+}
+
+/** Máximo de valores por filtro de lista: más que eso se rechaza, no se recorta. */
+export const MAX_ORDER_FILTER_VALUES = 50;
+
+/** Ids repetidos o separados por coma → números. Lo no numérico lo rechaza `@IsInt`. */
+function normalizeIdList(params: { value: unknown }): number[] | undefined {
+  return normalizeMultiValue(params)?.map(Number);
+}
+
+/** Textos libres (zonas de mesa): no se parten por coma, el nombre puede traerla. */
+function normalizeTextList({ value }: { value: unknown }): string[] | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  return Array.isArray(value) ? value : [value as string];
+}
+
+/** Lista de ids en la URL: `?x=1&x=2` o `?x=1,2`. */
+function IdListFilter(): PropertyDecorator {
+  return applyDecorators(
+    IsOptional(),
+    Transform(normalizeIdList),
+    ArrayMaxSize(MAX_ORDER_FILTER_VALUES),
+    IsInt({ each: true }),
+    Min(1, { each: true }),
+  );
 }
 
 export class OrderQueryDto {
@@ -140,11 +170,13 @@ export class OrderQueryDto {
   /**
    * Bulk-operations invoice filter: `none` = no current sale document
    * (validated|sent|accepted|rejected), `invoiced` = validated|sent|accepted,
-   * `rejected` = rejected and not superseded by a current one.
+   * `rejected` = rejected and not superseded by a current one. Several values
+   * are joined: the order only has to match one of them.
    */
   @IsOptional()
-  @IsIn(ORDER_INVOICE_STATUS_FILTERS)
-  invoice_status?: OrderInvoiceStatusFilter;
+  @Transform(normalizeMultiValue)
+  @IsIn(ORDER_INVOICE_STATUS_FILTERS, { each: true })
+  invoice_status?: OrderInvoiceStatusFilter | OrderInvoiceStatusFilter[];
 
   /** `true`: orders with a customer; `false`: orders without one. */
   @IsOptional()
@@ -184,4 +216,71 @@ export class OrderQueryDto {
   @QueryBoolean()
   @IsBoolean()
   pending_balance?: boolean;
+
+  // ─── QUI-1412: filtros de la edición masiva ───────────────────────────────
+  // Los aplica `listWhere`, así que el listado, «Seleccionar todas las del
+  // filtro» y el Excel siempre hablan de las mismas órdenes. Varios valores de
+  // un filtro se suman (basta uno); filtros distintos se cruzan.
+
+  @IsOptional()
+  @Transform(normalizeMultiValue)
+  @IsEnum(order_delivery_type_enum, { each: true })
+  delivery_type?: order_delivery_type_enum | order_delivery_type_enum[];
+
+  /** Pagadas (al menos en parte) con alguno de estos métodos. */
+  @IdListFilter()
+  payment_method_ids?: number[];
+
+  /** Las que vendió o cobró alguna de estas personas. */
+  @IdListFilter()
+  staff_ids?: number[];
+
+  @IdListFilter()
+  table_ids?: number[];
+
+  @IsOptional()
+  @Transform(normalizeTextList)
+  @ArrayMaxSize(MAX_ORDER_FILTER_VALUES)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  table_zones?: string[];
+
+  /** Nombre o SKU de un producto que contiene. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  product?: string;
+
+  @IdListFilter()
+  category_ids?: number[];
+
+  @IsOptional()
+  @Transform(({ value }) => (value === '' ? undefined : Number(value)))
+  @IsNumber()
+  @Min(0)
+  min_total?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => (value === '' ? undefined : Number(value)))
+  @IsNumber()
+  @Min(0)
+  max_total?: number;
+
+  @IdListFilter()
+  route_ids?: number[];
+
+  @IdListFilter()
+  shipping_zone_ids?: number[];
+
+  /** `true`: ventas a crédito que todavía deben. */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  credit_balance?: boolean;
+
+  @IdListFilter()
+  customer_segment_ids?: number[];
+
+  @IdListFilter()
+  customer_tag_ids?: number[];
 }

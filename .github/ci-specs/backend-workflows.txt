@@ -68,6 +68,7 @@ src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
+src/common/banks/colombian-banks.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
 src/common/platform-alerts/platform-alert.service.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
@@ -131,6 +132,7 @@ src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.t
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
 src/domains/store/accounting/auto-entries/payment-invoice-branch.util.spec.ts
 src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts
+src/domains/store/accounting/bank-reconciliation/bank-accounts.service.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-transactions.service.spec.ts
@@ -174,10 +176,10 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts
-src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/customers/dto/bulk-edit-customers.coverage.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
@@ -186,8 +188,10 @@ src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.deliver.s
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.receive.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.void.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
+src/domains/store/dispatch-notes/dispatch-notes-stock-gate.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.service.spec.ts
+src/domains/store/dispatch-notes/dispatch-notes.stock-preview.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
 src/domains/store/dispatch-notes/listeners/dispatch-note-events.listener.spec.ts
 src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
@@ -345,6 +349,7 @@ src/domains/store/orders/order-flow/services/returned-money.spec.ts
 src/domains/store/orders/order-flow/utils/return-decision.util.spec.ts
 src/domains/store/orders/order-history/item-price-override.util.spec.ts
 src/domains/store/orders/order-history/order-history.service.spec.ts
+src/domains/store/orders/orders-bulk-edit.service.spec.ts
 src/domains/store/orders/orders-bulk.service.spec.ts
 src/domains/store/orders/orders.controller.spec.ts
 src/domains/store/orders/orders.coupon.spec.ts
@@ -402,6 +407,7 @@ src/domains/store/payments/payments.service.promo-line-discount.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
+src/domains/store/payments/services/bank-accounts.service.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
 src/domains/store/payments/services/organization-payment-policies.service.spec.ts

@@ -17,7 +17,7 @@ import {
   ColumnMappingConfig,
   StatementParseResult,
 } from './interfaces/parsed-transaction.interface';
-import { findBank, StatementBank } from './statement-bank.util';
+import { findBank, findBankInBody, StatementBank } from './statement-bank.util';
 import {
   findStatementTable,
   isMoney,
@@ -282,8 +282,8 @@ export class StatementReaderService {
       },
       bank:
         header_bank ??
-        findBank(text(table.loose)) ??
-        findBank(context.join(' ')),
+        findBankInBody(text(table.loose)) ??
+        findBankInBody(context.join(' ')),
       bank_in_header: !!header_bank,
       ...periodOf(transactions, reading.period),
       break_at: reading.break_at,

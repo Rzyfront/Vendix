@@ -16,9 +16,11 @@ import {
   IconComponent,
   InputComponent,
   SelectorComponent,
+  BankPickerComponent,
   ToastService,
 } from '../../../../../../shared/components';
-import type { SelectorOption } from '../../../../../../shared/components';
+import type { BankChoice, SelectorOption } from '../../../../../../shared/components';
+import { OTHER_BANK_CODE, needsBankChoice } from '@colombian-banks';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { AccountingService } from '../../services/accounting.service';
@@ -39,6 +41,7 @@ import {
     IconComponent,
     InputComponent,
     SelectorComponent,
+    BankPickerComponent,
   ],
   template: `
     <app-modal
@@ -49,27 +52,33 @@ import {
       [title]="editAccount() ? 'Editar Cuenta Bancaria' : 'Nueva Cuenta Bancaria'"
     >
       <div class="space-y-4">
-        <!-- Name -->
+        <!-- Name: es el titular que ve quien transfiere -->
         <app-input
-          label="Nombre de la Cuenta"
-          placeholder="Ej: Cuenta Corriente Bancolombia"
+          label="Titular"
+          helperText="Como aparece en el banco"
           [(ngModel)]="form['name']"
           [required]="true"
         ></app-input>
 
         <!-- Bank Name + Bank Code -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <app-input
-            label="Nombre del Banco"
-            placeholder="Ej: Bancolombia"
-            [(ngModel)]="form['bank_name']"
+          <app-bank-picker
+            label="Banco"
             [required]="true"
-          ></app-input>
-          <app-input
-            label="Código del Banco"
-            placeholder="Ej: 007"
-            [(ngModel)]="form['bank_code']"
-          ></app-input>
+            [bankName]="form['bank_name']"
+            [bankCode]="form['bank_code']"
+            [previousName]="unknownBank()"
+            [holder]="form['name']"
+            (bankChange)="chooseBank($event)"
+            (holderChange)="useAsHolder($event)"
+          />
+          @if (form['bank_code'] !== otherBank) {
+            <app-input
+              label="Código del Banco"
+              placeholder="Ej: 007"
+              [(ngModel)]="form['bank_code']"
+            ></app-input>
+          }
         </div>
 
         <!-- Account Number + Currency -->
@@ -86,6 +95,14 @@ import {
             [(ngModel)]="form['currency']"
           ></app-selector>
         </div>
+
+        <app-input
+          label="Llave Bre-B (opcional)"
+          placeholder="Celular, correo, cédula o @llave"
+          helperText="Tus clientes la verán junto al número de cuenta."
+          [maxlength]="100"
+          [(ngModel)]="form['bre_b_key']"
+        ></app-input>
 
         <!-- Opening Balance -->
         @if (editAccount()?.opening_balance !== null) {
@@ -202,6 +219,8 @@ export class BankAccountFormModalComponent {
   private accountingService = inject(AccountingService);
   private toastService = inject(ToastService);
 
+  protected readonly otherBank = OTHER_BANK_CODE;
+
   saving = signal(false);
   chartAccounts = signal<ChartAccount[]>([]);
   chartAccountOptions = signal<SelectorOption[]>([]);
@@ -214,10 +233,17 @@ export class BankAccountFormModalComponent {
     return !acct || acct.store_id === null || acct.store_id === undefined;
   });
 
+  /** Lo que dice hoy el banco, si no se reconoce: puede ser el titular. */
+  readonly unknownBank = computed(() => {
+    const account = this.editAccount();
+    return account && needsBankChoice(account) ? account.bank_name : null;
+  });
+
   form: Record<string, any> = {
     name: '',
     bank_name: '',
     bank_code: '',
+    bre_b_key: '',
     account_number: '',
     currency: 'COP',
     opening_balance: 0,
@@ -239,6 +265,7 @@ export class BankAccountFormModalComponent {
             name: acct.name || '',
             bank_name: acct.bank_name || '',
             bank_code: acct.bank_code || '',
+            bre_b_key: acct.bre_b_key || '',
             account_number: acct.account_number || '',
             currency: acct.currency || 'COP',
             opening_balance: acct.opening_balance || 0,
@@ -256,6 +283,14 @@ export class BankAccountFormModalComponent {
       }
     });
     this.loadChartAccounts();
+  }
+
+  chooseBank(choice: BankChoice): void {
+    this.form = { ...this.form, ...choice, bank_code: choice.bank_code ?? '' };
+  }
+
+  useAsHolder(name: string): void {
+    this.form = { ...this.form, name };
   }
 
   setAvailabilityMode(allStores: boolean): void {
@@ -308,7 +343,7 @@ export class BankAccountFormModalComponent {
   onSave(): void {
     if (
       !this.form['name'] ||
-      !this.form['bank_name'] ||
+      !this.form['bank_name']?.trim() ||
       !this.form['account_number']
     ) {
       this.toastService.error('Por favor completa los campos obligatorios');
@@ -329,7 +364,12 @@ export class BankAccountFormModalComponent {
     this.saving.set(true);
     const dto: BankAccountPayload = { ...this.form };
     if (!dto.chart_account_id) delete dto.chart_account_id;
-    if (!dto.bank_code) delete dto.bank_code;
+    // Al cambiar de banco, el código del anterior se borra; si nunca hubo, no se envía.
+    if (!dto.bank_code) {
+      if (this.editAccount()?.bank_code) dto.bank_code = null;
+      else delete dto.bank_code;
+    }
+    dto.bre_b_key = dto.bre_b_key?.trim() || null;
     // Un saldo que no se envió a esta persona no se guarda como cero.
     if (this.editAccount()?.opening_balance === null) delete dto.opening_balance;
 
@@ -371,6 +411,7 @@ export class BankAccountFormModalComponent {
       name: '',
       bank_name: '',
       bank_code: '',
+      bre_b_key: '',
       account_number: '',
       currency: 'COP',
       opening_balance: 0,

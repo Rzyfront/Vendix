@@ -12701,6 +12701,8 @@ model bank_accounts {
   account_number   String                   @db.VarChar(50)
   bank_name        String                   @db.VarChar(100)
   bank_code        String?                  @db.VarChar(20)
+  // QUI-1461 — llave Bre-B opcional. No reemplaza el número ni se compara al validar.
+  bre_b_key        String?                  @db.VarChar(100)
   // QUI-728 — S3 key del logo/imagen 21:9 de la cuenta. Nullable: las
   // cuentas existentes y las que no requieren imagen siguen siendo válidas.
   // La URL firmada se genera en lectura vía `S3Service.getPresignedUrl`.

@@ -1076,6 +1076,10 @@ export class PaymentInstructionsModalComponent {
         copyable: true,
       });
 
+      if (acc.bre_b_key) {
+        fields.push({ key: 'bre_b_key', label: 'Llave Bre-B', value: acc.bre_b_key, copyable: true });
+      }
+
       return fields;
     }
 
@@ -1197,10 +1201,10 @@ export class PaymentInstructionsModalComponent {
       setTimeout(() => {
         if (this.copiedKey() === field.key) this.copiedKey.set(null);
       }, 1500);
-      // Al copiar el número de cuenta el siguiente paso es pagar y adjuntar
+      // Al copiar el número de cuenta o la llave, el siguiente paso es pagar y adjuntar
       // el soporte: lleva la vista a la carga (informativo, sin resaltado de
       // error). La pausa deja ver el "Copiado" antes del scroll.
-      if (field.key === 'account_number' && !this.currentFile()) {
+      if ((field.key === 'account_number' || field.key === 'bre_b_key') && !this.currentFile()) {
         setTimeout(() => this.revealUploadSection({ highlight: false }), 700);
       }
     } catch {
