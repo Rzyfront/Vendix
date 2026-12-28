@@ -1980,6 +1980,63 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(await documents(store, 'accounts_receivable')).toHaveLength(1);
     });
 
+    it.each([['exclude', 1], ['load_anyway', 2]])('el cliente llega en la misma importación y su factura viene repetida: «%s» vale al cargar', async (value, loaded) => {
+      const { store } = await ready();
+      const n = ++sequence;
+      const document_number = `91${String(n).padStart(6, '0')}`;
+      const job = await createRun(store, [
+        { target: 'customers' as any, rows: [{ email: `n-${tag}-${n}@harness.test`, first_name: 'Nora', last_name: 'Paz', document_type: 'CC', document_number }] },
+        receivables([doc('FV-1', document_number, 100), doc('FV-1', document_number, 100)]),
+      ]);
+      const { table, cards } = await portfolioCards(store, job);
+      expect(cards.map((c) => c.kind)).toEqual([DOUBLE]);
+      await answer({ id: job.run_id, ...store }, table.id, DOUBLE, value, cards[0].details);
+      await reviewed(store, job, 'receivables_opening');
+      // The sheet of customers goes first and leaves the person in the store; its target is not in this harness.
+      const role = await db().roles.findFirstOrThrow({ where: { name: 'customer', organization_id: null } });
+      const nora = await db().users.create({
+        data: { organization_id: store.organization_id, username: `n-${tag}-${n}`, email: `n-${tag}-${n}@harness.test`, first_name: 'Nora', last_name: 'Paz', password: 'not-a-real-hash', document_number, user_roles: { create: { role_id: role.id } } },
+      });
+      await db().store_users.create({ data: { store_id: store.store_id, user_id: nora.id } });
+      await db().import_tables.updateMany({ where: { run_id: job.run_id, target_key: 'customers' }, data: { status: 'applied' } });
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      expect(await documents(store, 'accounts_receivable')).toHaveLength(loaded);
+      expect(await entriesOf(store)).toHaveLength(loaded);
+    });
+
+    it('abonada en Vendix y con otro saldo en el archivo: solo aviso, y entra', async () => {
+      const { store, customer } = await ready();
+      await db().accounts_receivable.create({
+        data: { store_id: store.store_id, organization_id: store.organization_id, customer_id: customer.id, source_type: 'credit_sale', source_id: 1, document_number: 'FV-3', original_amount: 100, balance: 40, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      const sheet = [receivables([doc('FV-3', customer.document_number, 100)])];
+      expect(await portfolioCards(store, await createRun(store, sheet))).toMatchObject({ cards: [], issues: [['document_repeated']] });
+      expect((await portfolioCards(store, await createRun(store, [receivables([doc('FV-3', customer.document_number, 40)])]))).cards.map((c) => c.kind)).toEqual([DOUBLE]);
+    });
+
+    it('con el repetido sin responder no queda un periodo abierto y vacío; al responder, se crea', async () => {
+      const store = await createStore();
+      const { customer } = await people(store);
+      const periods = () => db().fiscal_periods.count({ where: { organization_id: store.organization_id } });
+      const before = await periods();
+      const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100)])]);
+      const { table, cards } = await portfolioCards(store, job);
+      const period = cards.find((c) => c.kind === 'period')!;
+      expect(cards.map((c) => c.kind)).toContain(DOUBLE);
+      await answer({ id: job.run_id, ...store }, table.id, 'period', first(period), period.details);
+      await execute(store, job);
+      expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+      expect([await periods(), await documents(store, 'accounts_receivable')]).toEqual([before, []]);
+      const other = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100)])]);
+      const again = await portfolioCards(store, other);
+      await answer({ id: other.run_id, ...store }, again.table.id, 'period', first(period), period.details);
+      await answer({ id: other.run_id, ...store }, again.table.id, DOUBLE, 'exclude', again.cards.find((c) => c.kind === DOUBLE)!.details);
+      await execute(store, other);
+      expect((await errorsOf(other)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      expect([await periods(), (await documents(store, 'accounts_receivable')).length]).toEqual([before + 1, 1]);
+    });
+
     it('tres cuotas del mismo número: solo aviso, y entran las tres', async () => {
       const { store, customer } = await ready();
       const sheet = receivables(['2027-01-30', '2027-02-28', '2027-03-30'].map((due_date) => doc('FV-1', customer.document_number, 100, { due_date })));
@@ -1999,8 +2056,12 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
 
       const yes = await ready();
       const mine = receivables([doc('FV-1', yes.customer.document_number, 100), doc('FV-9', yes.customer.document_number, 70, { issue_date: '2027-01-05' })]);
-      await run(yes.store, [balance([dc('130505', 100), dc('370505', null, 100)]), mine], 'yes');
+      const both = await createRun(yes.store, [balance([dc('130505', 100), dc('370505', null, 100)]), mine]);
+      await answer({ id: both.run_id, ...yes.store }, null, 'opening_includes_subledgers', 'yes');
+      await reviewed(yes.store, both, 'receivables_opening');
+      await execute(yes.store, both);
       expect((await documents(yes.store, 'accounts_receivable')).map((d) => d.document_number)).toEqual(['FV-1']);
+      expect((await rowsOf(both, 'receivables_opening')).map((r) => [r.outcome, r.failure_code])).toEqual([['created', null], ['excluded', 'issued_after_cutoff']]);
       const check = await createRun(yes.store, [receivables(mine.rows.slice(1))]);
       const { table } = await portfolioCards(yes.store, check);
       const scope = { table_id: String(table.id), decisions: { opening_includes_subledgers: 'yes' }, pass: new Map() } as any;
@@ -2028,7 +2089,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(await documents(store, 'accounts_receivable')).toHaveLength(1);
     });
 
-    it('deshacer una importación con su propio balance no avisa que otro descontó su stock; uno posterior de otra, sí', async () => {
+    it('deshacer una importación con su propio balance no avisa que otro descontó su stock', async () => {
       const { store, customer } = await ready();
       await run(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
       const { sku, created } = await stockable(store);
