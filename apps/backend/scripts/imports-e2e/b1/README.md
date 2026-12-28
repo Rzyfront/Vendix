@@ -67,6 +67,6 @@ zsh scripts/imports-e2e/b1/limpiar.sh carga   # además, el worker y la carpeta 
 | `U515_PEOR` | Qué partes del peor escenario corren: `lector`, `cargas` e `ia`. Sin ella, las tres. Sirve para saber cuánta memoria pone cada una |
 | `U515_HEAP`, `U515_ANCHO`, `U515_LATENCIA_MS`, `U515_CLIENTES`, `U515_PROVEEDORES`, `U515_VECES`, `U515_TRAMO_MIN`, `U515_DESHACER_MIN` | Heap del worker, filas del libro ancho de `peor`, espera del modelo simulado, filas por cargar, repeticiones de `ritmo` y corte de cada tramo |
 
-Cada línea de evidencia guarda el commit (o `U515_SRC`), el heap del worker, las cargas a la vez y las filas por página. Si el worker muere, guarda además su última memoria y los asientos manuales medidos hasta ahí; las fases que siguen fallan con «No corrió» y no dejan línea.
+Cada línea de evidencia guarda el commit (o `U515_SRC`), el heap del worker, las cargas a la vez y las filas por página. `memoria_mib.en_el_pico` dice a los cuántos segundos cayó el pico, cuánto era heap y si se estaba leyendo un libro. Si el worker muere, guarda además su última memoria y los asientos manuales medidos hasta ahí; las fases que siguen fallan con «No corrió» y no dejan línea.
 
 La carga de 50.000 va por tramos: `cadena`, luego `cadena-seguir` hasta completar y al final `cadena-deshacer`, sobre la misma base.
