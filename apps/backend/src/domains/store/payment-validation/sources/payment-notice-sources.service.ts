@@ -189,13 +189,12 @@ export class PaymentNoticeSourcesService {
     }));
   }
 
-  /** Lo mismo, en los avisos de un correo compartido que todavía esperan tienda. */
+  /** Lo mismo, en los avisos que todavía esperan tienda. */
   private async heldUnlisted(listed: StoreSource[]) {
-    const shared = listed.filter((source) => source.scope === 'organization').map((source) => source.id);
-    if (!shared.length) return [];
+    if (!listed.length) return [];
     const rows = await this.prisma.withoutScope().payment_notice_holds.findMany({
       where: {
-        source_id: { in: shared },
+        source_id: { in: listed.map((source) => source.id) },
         status: { in: ['pending', 'duplicate'] },
         received_at: { gte: new Date(Date.now() - UNLISTED_DAYS * DAY_MS) },
         notice: { path: ['unlisted_forwarder_email'], string_contains: '@' },
@@ -318,7 +317,7 @@ export class PaymentNoticeSourcesService {
         // La tienda que se lo queda ya tiene su primero: dos compartirían la huella de sus avisos.
         const others = shared ? [] : (await storeSources(tx, storeIds[0])).filter((other) => other.id !== id);
         if (others.some((other) => other.is_primary && other.scope === 'store')) data.is_primary = false;
-        if (source.email) await assertEmailFreeIn(tx, source.id, source.email, storeIds);
+        if (source.email) await assertEmailFreeIn(tx, source.id, source.email, storeIds, storeId);
         await tx.payment_notice_source_stores.deleteMany({ where: { source_id: id, store_id: { notIn: storeIds } } });
         await tx.payment_notice_source_stores.createMany({
           data: storeIds.map((store_id) => ({ source_id: id, store_id })),

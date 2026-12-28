@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { PaymentNoticeReceiverService } from '../inbound/payment-notice-receiver.service';
 import { PaymentMatchingService } from '../services/payment-matching.service';
+import { storeScopedTx } from '../auto/store-scoped-tx';
 import { PaymentNoticeHoldsService } from './payment-notice-holds.service';
 import { PaymentNoticeSourcesService } from './payment-notice-sources.service';
 
@@ -102,20 +103,20 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
   interface Mail { mailbox_local_part: string; email: string | null }
 
   /** El aviso del banco, reenviado por ese correo. `messageId` igual = el mismo mensaje. */
-  function send(mail: Mail, amount: number, last4: string, messageId?: string) {
+  function send(mail: Mail, amount: number, last4: string, messageId?: string, sesId?: string) {
     const day = TODAY.split('-').reverse().join('/');
     const text =
       `Bancolombia: Recibiste una transferencia por $${amount.toLocaleString('en-US')} de ANA RUIZ en tu cuenta *${last4}, ` +
       `el ${day} a las ${NOW}.`;
-    return deliverMail(mail, 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>', text, messageId);
+    return deliverMail(mail, 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>', text, messageId, sesId);
   }
 
   /** Un aviso de Nequi: nunca dice la cuenta. `recipient` es a quién lo firmó el banco. */
-  function sendNequi(mail: Mail, amount: number, recipient = mail.email) {
+  function sendNequi(mail: Mail, amount: number, recipient = mail.email, verified = true) {
     const [year, month, day] = TODAY.split('-').map(Number);
     const [hour, minute] = NOW.split(':');
     const time = `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? 'a.m' : 'p.m'}`;
-    signatures.verify.mockResolvedValueOnce({ ...signed, signed_recipient: recipient });
+    signatures.verify.mockResolvedValueOnce({ ...signed, verified, signed_recipient: recipient });
     return deliverMail(
       mail,
       'notificaciones@nequi.com.co',
@@ -123,8 +124,7 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
     );
   }
 
-  function deliverMail(mail: Mail, from: string, text: string, messageId = `${run}-${++sequence}`) {
-    const id = `${run}-${++sequence}`;
+  function deliverMail(mail: Mail, from: string, text: string, messageId = `${run}-${++sequence}`, id = `${run}-${++sequence}`) {
     const raw = Buffer.from(
       `From: ${from}\r\nSubject: Notificacion\r\n` +
       `Message-ID: <${messageId}@banco.example>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n`,
@@ -455,14 +455,19 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       expect(await both(a, b, amount)).toHaveLength(1);
     });
 
-    it('si esperaba tienda y llega por el correo propio de una, es de esa y no se pregunta más', async () => {
+    it('si esperaba tienda y llega por el correo propio de una, sigue siendo de la que tenga la venta', async () => {
       const { a, b, mail } = await sharedPair('6666');
       const own = await addMail([b.storeId], [a.accountId]);
       const amount = nextAmount();
       await send(mail, amount, '6666');
       expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(1);
       await send(own, amount, '6666');
-      expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+      expect(await both(a, b, amount)).toHaveLength(0);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(1);
+      await pendingSale(a.storeId, a.accountId, amount);
+      await holds.retry();
+      expect(await both(a, b, amount)).toMatchObject([{ store_id: a.storeId }]);
+      expect(await noticesOf(b.storeId, amount)).toMatchObject([{ status: 'discarded' }]);
       expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
     });
 
@@ -516,6 +521,150 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       await asOwner(a.storeId, () => holds.assign(held[0].id, a.storeId));
       expect(await usable(a.storeId, amount)).toHaveLength(1);
       expect(await noticesOf(a.storeId, amount)).toHaveLength(2);
+    });
+
+    it('un solo mensaje enviado a dos direcciones compartidas: la pregunta se puede responder', async () => {
+      const { a, b, mail } = await sharedPair('6675');
+      const second = await addMail([a.storeId, b.storeId], [a.accountId]);
+      const [amount, ses] = [nextAmount(), `${run}-dos-destinos`];
+      await send(mail, amount, '6675', ses, ses);
+      await send(second, amount, '6675', ses, ses);
+      const held = await asOwner(a.storeId, () => holds.list());
+      expect(held).toHaveLength(1);
+      await asOwner(a.storeId, () => holds.assign(held[0].id, b.storeId));
+      expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+    });
+
+    describe('la misma cuenta, cada tienda con su propio correo', () => {
+      /** Como quedan dos tiendas que ya tenían cada una su conexión. */
+      async function ownMails(last4: string, bank?: string) {
+        const { a, b, mail } = await sharedPair(last4, bank);
+        await db.payment_notice_sources.update({ where: { id: mail.id }, data: { status: 'removed' } });
+        return {
+          a, b,
+          mailA: await addMail([a.storeId], [a.accountId], true),
+          mailB: await addMail([b.storeId], [a.accountId], true),
+        };
+      }
+
+      it('llega primero a la que no vendió: queda en la que tiene la venta, y la otra con su copia', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9101');
+        const amount = nextAmount();
+        await pendingSale(b.storeId, a.accountId, amount);
+        await send(mailA, amount, '9101');
+        await send(mailB, amount, '9101');
+        const [kept] = await usable(b.storeId, amount);
+        expect(kept).toMatchObject({ source_id: mailB.id });
+        expect(await noticesOf(a.storeId, amount)).toMatchObject([
+          { source_id: mailA.id, status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: kept.id },
+        ]);
+        expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+
+        // Otra transferencia igual, de verdad: ahora vende la primera.
+        await db.bank_payment_notices.update({ where: { id: kept.id }, data: { status: 'assigned' } });
+        await db.payments.updateMany({ where: { orders: { store_id: b.storeId } }, data: { state: 'cancelled' } });
+        await pendingSale(a.storeId, a.accountId, amount);
+        await send(mailB, amount, '9101');
+        await send(mailA, amount, '9101');
+        expect(await usable(a.storeId, amount)).toHaveLength(1);
+        expect(await usable(b.storeId, amount)).toHaveLength(0);
+      });
+
+      it('llega primero a la que sí vendió: se queda ahí, en la misma fila', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9102');
+        const amount = nextAmount();
+        await pendingSale(a.storeId, a.accountId, amount);
+        await send(mailA, amount, '9102');
+        const [first] = await usable(a.storeId, amount);
+        await send(mailB, amount, '9102');
+        expect(await both(a, b, amount)).toMatchObject([{ id: first.id, store_id: a.storeId, status_reason: null, discarded_at: null }]);
+        expect(await noticesOf(b.storeId, amount)).toMatchObject([{ status: 'discarded', duplicate_of_notice_id: first.id }]);
+      });
+
+      it('a la vez por los dos correos: un solo usable, en la que vendió', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9103');
+        for (let round = 0; round < 4; round++) {
+          const amount = nextAmount();
+          await pendingSale(b.storeId, a.accountId, amount);
+          await Promise.all([send(mailA, amount, '9103'), send(mailB, amount, '9103')]);
+          expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+        }
+      });
+
+      it('vendieron las dos: pregunta una vez, y la elegida lo recibe', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9104');
+        const amount = nextAmount();
+        await pendingSale(a.storeId, a.accountId, amount);
+        await pendingSale(b.storeId, a.accountId, amount);
+        await send(mailA, amount, '9104');
+        await send(mailB, amount, '9104');
+        expect(await both(a, b, amount)).toHaveLength(0);
+        const held = await asOwner(a.storeId, () => holds.list());
+        expect(held).toMatchObject([{ reason: 'several_stores', amount }]);
+        expect(held[0].stores.map((store) => store.id).sort()).toEqual([a.storeId, b.storeId].sort());
+        await asOwner(b.storeId, () => holds.assign(held[0].id, a.storeId));
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: a.storeId, source_id: mailA.id }]);
+        expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+
+        // Ya lo dijo una persona: otro correo con el mismo pago no lo vuelve a preguntar.
+        const third = await addMail([a.storeId, b.storeId], [a.accountId]);
+        await send(third, amount, '9104');
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: a.storeId }]);
+        expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+      });
+
+      it('sin venta todavía: espera, y se entrega solo a la que la registre', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9105');
+        const amount = nextAmount();
+        await send(mailA, amount, '9105');
+        await send(mailB, amount, '9105');
+        expect(await asOwner(a.storeId, () => holds.list())).toMatchObject([{ reason: 'no_sale' }]);
+        await pendingSale(b.storeId, a.accountId, amount);
+        await holds.retry();
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+      });
+
+      it('una tienda desactivada no se queda con el aviso de la otra, llegue antes o después', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9106');
+        await db.stores.update({ where: { id: a.storeId }, data: { is_active: false } });
+        for (const order of [[mailA, mailB], [mailB, mailA]]) {
+          const amount = nextAmount();
+          for (const mail of order) await send(mail, amount, '9106');
+          expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+        }
+        expect(await asOwner(b.storeId, () => holds.list())).toHaveLength(0);
+      });
+
+      it('si ya lo usaron en la primera, a la otra solo le llega la copia', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9107');
+        const amount = nextAmount();
+        await pendingSale(b.storeId, a.accountId, amount);
+        await send(mailA, amount, '9107');
+        const [used] = await usable(a.storeId, amount);
+        await db.bank_payment_notices.update({ where: { id: used.id }, data: { status: 'assigned' } });
+        await send(mailB, amount, '9107');
+        expect(await noticesOf(b.storeId, amount)).toMatchObject([{ status: 'discarded', duplicate_of_notice_id: used.id }]);
+      });
+
+      it('una con correo propio y además uno compartido: también va a la que vendió', async () => {
+        const { a, b, mailA } = await ownMails('9108');
+        const shared = await addMail([a.storeId, b.storeId], [a.accountId]);
+        const amount = nextAmount();
+        await pendingSale(b.storeId, a.accountId, amount);
+        await send(mailA, amount, '9108');
+        await send(shared, amount, '9108');
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId, source_id: shared.id }]);
+      });
+
+      it('Nequi sin comprobar por un correo en pausa no le quita el lugar al que sí funciona', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9109', 'Nequi');
+        await db.payment_notice_sources.update({ where: { id: mailA.id }, data: { status: 'paused' } });
+        const amount = nextAmount();
+        for (const mail of [mailA, mailB]) await sendNequi(mail, amount, mail.email, false);
+        expect([...(await noticesOf(a.storeId, amount)), ...(await noticesOf(b.storeId, amount))].filter((n) => n.status !== 'discarded'))
+          .toMatchObject([{ store_id: b.storeId }]);
+      });
     });
 
     it('repartirlo desde la pantalla lo conecta de verdad a las dos tiendas, con sus cuentas', async () => {
@@ -576,6 +725,14 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
         await pendingSale(a.storeId, a.accountId, amount);
         await sendNequi(mail, amount);
         expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId, destination_account_last4: '8866' }]);
+
+        // La automática repite el cruce dentro de su transacción, también con un correo compartido.
+        const order = await pendingSale(b.storeId, b.accountId, amount);
+        const payment = await db.payments.findFirstOrThrow({ where: { order_id: order.id } });
+        const [candidate] = await asOwner(b.storeId, () =>
+          prisma.$transaction(async (tx: any) =>
+            (await new PaymentMatchingService(storeScopedTx(tx, b.storeId)).candidatesForPayment(`order_payment:${payment.id}`)).candidates));
+        expect(candidate).toMatchObject({ trusted: true });
       });
 
       it('la Nequi de la otra tienda que avisa a su propio correo no confunde', async () => {

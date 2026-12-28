@@ -12,20 +12,22 @@ import { amountMatches, amountRangeForNotice, noticeBankAgrees, withinWindow } f
 import { accountsThatMayReceive, provenLast4 } from '../services/recipient-account.util';
 import { accountsVisibleTo, manageableStores } from './notice-source.access';
 import {
-  canReplaceHeld,
   copiesOf,
   createHold,
   Delivery,
   findOriginal,
   HeldNotice,
+  HeldRow,
   HoldReason,
-  joinHeld,
   readHeld,
-  replaceHeld,
+  regroup,
+  rowFor,
+  Saved,
   settleHeld,
+  votersOf,
 } from './held-copies';
-import { lockPayment, NoticeData, saveNotice, sourceHashes } from './notice-copies';
-import { isListed, sourceAccounts, SOURCE_RELATIONS, storeSources } from './notice-source.store';
+import { asCopyOf, isStronger, lockPayment, NoticeData, saveNotice, sourceHashes } from './notice-copies';
+import { sourceAccounts, SOURCE_RELATIONS, storeSources } from './notice-source.store';
 
 /** Lo que cada tienda sabe de un aviso. */
 interface StoreAnswer {
@@ -74,7 +76,8 @@ function choicesOf(candidates: number[], linked: Array<{ store_id: number }>, ac
  * Nequi en el mismo correo siempre son duda: tener la venta no prueba que el
  * dinero sea de esa tienda. Con duda no lo recibe
  * ninguna: queda aquí hasta que una persona elige. Nunca se copia a varias. Si
- * el mismo pago ya llegó por otro correo de la organización, es su copia.
+ * el mismo pago ya llegó por otro correo de la organización, es su copia; si ese
+ * correo es de otra tienda y nadie lo ha usado, se reparte igual entre las dos.
  */
 @Injectable()
 export class PaymentNoticeHoldsService {
@@ -108,30 +111,75 @@ export class PaymentNoticeHoldsService {
     const answers = await this.askAll(delivery);
     const route = await this.route(delivery, answers);
     const known = { ...data, destination_account_last4: onlyKnown(answers) };
-    const noticeId = await this.prisma.withoutScope().$transaction(async (tx) => {
+    const saved = await this.prisma.withoutScope().$transaction(async (tx): Promise<Saved | 'duplicate'> => {
       await lockPayment(tx, source.organization_id, data, baseHash);
       // Otra entrega del mismo mensaje pudo terminar mientras esta esperaba el candado.
-      if (await this.alreadySeen(source.id, key, tx)) return 'duplicate' as const;
-      const { notice: twin, held } = await findOriginal(tx, source, known, baseHash);
-      if (held && !canReplaceHeld(held, data)) {
-        await joinHeld(tx, delivery, held);
-        return null;
-      }
+      if (await this.alreadySeen(source.id, key, tx)) return 'duplicate';
+      const original = await findOriginal(tx, source, known, baseHash);
+      const grouped = await regroup(tx, delivery, original);
+      if (grouped) return grouped;
+      const twin = original.notice;
       // Es copia (o la auténtica) de uno que ya tiene tienda: se registra ahí si el correo la atiende.
       const same = twin && answers.find((answer) => answer.store_id === twin.store_id);
-      const isCopy = !!twin && (twin.status !== 'untrusted' || data.status === 'untrusted');
+      const isCopy = !!twin && !isStronger(data, twin);
       const store = same ?? (isCopy ? (answers.find((answer) => answer.owns_account) ?? answers[0]) : null) ?? ('store' in route ? route.store : null);
-      if (store) {
-        const saved = await this.saveIn(store, delivery, tx);
-        if (held) await settleHeld(tx, [held, ...held.copies], saved.original_id, store.store_id);
-        return saved.id;
-      }
-      const holdId = await createHold(tx, delivery, route as Exclude<Route, { store: StoreAnswer }>);
-      if (held) await replaceHeld(tx, held, holdId);
-      return null;
+      if (store) return { id: (await this.saveIn(store, delivery, tx)).id };
+      await createHold(tx, delivery, route as Exclude<Route, { store: StoreAnswer }>);
+      return { id: null };
     }, { timeout: 20_000 });
-    if (noticeId === 'duplicate') return { status: 'duplicate' };
-    return { status: 'accepted', notice_id: noticeId, kind: 'notice' };
+    if (saved === 'duplicate') return { status: 'duplicate' };
+    return { status: 'accepted', notice_id: await this.settled(saved), kind: 'notice' };
+  }
+
+  /**
+   * Reparte lo que quedó en espera al llegar el mismo pago por correos de tiendas
+   * distintas. Si falla, el correo ya está guardado y lo repite el barrido.
+   */
+  async settled({ id, hold_id }: Saved): Promise<number | null> {
+    if (hold_id == null) return id;
+    try {
+      return await this.settle(hold_id);
+    } catch (error) {
+      this.logger.error(`PAYVAL_HOLD ${hold_id} failed: ${(error as Error)?.message}`);
+      return null;
+    }
+  }
+
+  /** Vuelve a mirar de qué tienda es. Devuelve el aviso si alguna lo recibió. */
+  private async settle(holdId: number): Promise<number | null> {
+    const hold = await readHeld(this.prisma.withoutScope(), holdId);
+    const rows = await this.groupOf(hold);
+    // Pausado o quitado después: ya no se entrega solo.
+    const voters = await votersOf(this.prisma.withoutScope(), rows.map((row) => row.delivery.source));
+    if (!voters.length) return null;
+    const answers: StoreAnswer[] = [];
+    for (const storeId of voters) answers.push(await this.askIn(storeId, rows));
+    // Le llegó por su propio correo y ninguna otra tienda puede reclamarlo.
+    const alone = answers.length === 1 && rows.some(({ delivery: { source } }) => source.scope === 'store' && source.store_ids.includes(voters[0]));
+    const route = alone ? await this.ifOn(answers[0], 'no_sale') : await this.route(hold.delivery, answers);
+    if ('store' in route) return this.resolve(hold.id, route.store, hold.delivery, null, rows);
+    if (route.reason === hold.reason && String(route.candidates) === String(hold.candidate_store_ids)) return null;
+    await this.prisma.withoutScope().payment_notice_holds.updateMany({
+      where: { id: hold.id, status: 'pending' },
+      data: { reason: route.reason, candidate_store_ids: route.candidates },
+    });
+    return null;
+  }
+
+  /** El que espera y los mismos pagos que llegaron por otros correos. */
+  private async groupOf(hold: HeldRow): Promise<HeldRow[]> {
+    return [hold, ...(await copiesOf(this.prisma.withoutScope(), hold.delivery.source.organization_id, hold.id))];
+  }
+
+  /** Cada tienda responde por el aviso que entró por un correo suyo. */
+  private askIn(storeId: number, rows: HeldRow[]): Promise<StoreAnswer> {
+    const { delivery } = rowFor(rows, storeId);
+    // Nequi: la cuenta que se comprobó por un correo vale para el mismo pago por el otro.
+    const known = [...new Set(rows.flatMap((row) => row.notice.destination_account_last4 ?? []))];
+    const last4 = delivery.data.destination_account_last4 ?? (known.length === 1 ? known[0] : null);
+    return inStore(storeId, delivery.source.organization_id, () =>
+      this.ask(storeId, { ...delivery, data: { ...delivery.data, destination_account_last4: last4 } }),
+    );
   }
 
   private async askAll(delivery: Delivery): Promise<StoreAnswer[]> {
@@ -144,8 +192,8 @@ export class PaymentNoticeHoldsService {
   }
 
   private async route(delivery: Delivery, answers: StoreAnswer[]): Promise<Route> {
-    const { source, data } = delivery;
-    if (data.amount == null || !data.occurred_at) return { reason: 'unreadable', candidates: source.store_ids };
+    const { data } = delivery;
+    if (data.amount == null || !data.occurred_at) return { reason: 'unreadable', candidates: answers.map((answer) => answer.store_id) };
     const owners = answers.filter((answer) => answer.owns_account);
     if (owners.length === 1) return this.ifOn(owners[0], 'no_sale');
     const possible = answers.filter((answer) => answer.may_own);
@@ -227,13 +275,35 @@ export class PaymentNoticeHoldsService {
   }
 
   /** `tx` va sin alcance de tienda: cada consulta dice la suya. */
-  private async saveIn(answer: StoreAnswer, { source, data, baseHash }: Delivery, tx: any) {
+  private async saveIn(answer: StoreAnswer, { source, data, baseHash }: Delivery, tx: any, contentHash?: string) {
     const known = { ...data, destination_account_last4: answer.last4 };
-    const saved = await saveNotice(tx, { storeId: answer.store_id, source, baseHash, data: known });
+    const saved = await saveNotice(tx, { storeId: answer.store_id, source, baseHash, contentHash, data: known });
     await tx.payment_assistant_settings.updateMany({
       where: { store_id: answer.store_id },
       data: { last_notice_at: new Date() },
     });
+    return saved;
+  }
+
+  /** Si ya estaba guardado en esa tienda, vuelve a quedar usable esa misma fila. */
+  private async saveHeld(answer: StoreAnswer, { delivery, notice }: HeldRow, tx: any) {
+    if (notice.notice_id == null) return this.saveIn(answer, delivery, tx);
+    const { status, status_reason } = delivery.data;
+    const restored = await tx.bank_payment_notices.updateMany({
+      where: { id: notice.notice_id, store_id: answer.store_id },
+      data: {
+        status,
+        status_reason,
+        destination_account_last4: answer.last4,
+        duplicate_of_notice_id: null,
+        discarded_at: null,
+      },
+    });
+    if (restored.count) return { id: notice.notice_id, original_id: notice.notice_id };
+    // Estaba en otra tienda del mismo correo: allá queda su copia.
+    const { content_hash } = await tx.bank_payment_notices.findUniqueOrThrow({ where: { id: notice.notice_id }, select: { content_hash: true } });
+    const saved = await this.saveIn(answer, delivery, tx, content_hash);
+    await tx.bank_payment_notices.update({ where: { id: notice.notice_id }, data: asCopyOf(saved.original_id) });
     return saved;
   }
 
@@ -295,9 +365,9 @@ export class PaymentNoticeHoldsService {
     if (!hold.choices.includes(storeId)) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORES_INVALID);
     if (!(await this.isOn(storeId))) throw new VendixHttpException(ErrorCodes.PAYVAL_HOLD_ASSISTANT_OFF);
     const userId = RequestContextService.getUserId() ?? null;
-    const { delivery } = await readHeld(this.prisma.withoutScope(), hold.id);
-    const answer = await inStore(storeId, delivery.source.organization_id, () => this.ask(storeId, delivery));
-    const noticeId = await this.resolve(hold.id, answer, delivery, userId);
+    const held = await readHeld(this.prisma.withoutScope(), hold.id);
+    const answer = await this.askIn(storeId, await this.groupOf(held));
+    const noticeId = (await this.resolve(hold.id, answer, held.delivery, userId)) as number;
     await this.log('payment_assistant.held_notice_assigned', hold.id, { store_id: storeId, notice_id: noticeId });
     return { notice_id: noticeId, store_id: storeId };
   }
@@ -331,20 +401,37 @@ export class PaymentNoticeHoldsService {
     return { id: hold.id, choices };
   }
 
-  /** Reserva la espera y guarda el aviso a la vez: dos personas no lo mandan a dos tiendas. */
-  private resolve(holdId: number, answer: StoreAnswer, delivery: Delivery, userId: number | null): Promise<number> {
+  /**
+   * Reserva la espera y guarda el aviso a la vez: dos personas no lo mandan a dos
+   * tiendas. `asked`: los que se tuvieron en cuenta; si mientras tanto llegó otro,
+   * no se entrega y devuelve `null`, porque falta preguntarle a su tienda.
+   */
+  private resolve(
+    holdId: number,
+    answer: StoreAnswer,
+    delivery: Delivery,
+    userId: number | null,
+    asked?: HeldRow[],
+  ): Promise<number | null> {
     const { source, data, baseHash } = delivery;
     return this.prisma.withoutScope().$transaction(async (tx) => {
       // Primero el candado, como al recibir: así nadie espera al otro.
       await lockPayment(tx, source.organization_id, data, baseHash);
+      const copies = await copiesOf(tx, source.organization_id, holdId);
+      if (asked && asked.length !== copies.length + 1) return null;
       const taken = await tx.payment_notice_holds.updateMany({
         where: { id: holdId, status: 'pending' },
         data: { status: 'assigned', resolved_store_id: answer.store_id, resolved_at: new Date(), resolved_by_user_id: userId },
       });
       if (!taken.count) throw new VendixHttpException(ErrorCodes.PAYVAL_HOLD_NOT_FOUND);
-      const saved = await this.saveIn(answer, delivery, tx);
-      await tx.payment_notice_holds.update({ where: { id: holdId }, data: { resolved_notice_id: saved.id } });
-      await settleHeld(tx, await copiesOf(tx, source.organization_id, holdId), saved.original_id, answer.store_id);
+      const rows = [await readHeld(tx, holdId), ...copies];
+      const chosen = rowFor(rows, answer.store_id);
+      const saved = await this.saveHeld(answer, chosen, tx);
+      await tx.payment_notice_holds.update({
+        where: { id: chosen.id },
+        data: { status: 'assigned', resolved_store_id: answer.store_id, resolved_notice_id: saved.id, resolved_at: new Date() },
+      });
+      await settleHeld(tx, rows.filter((row) => row.id !== chosen.id), saved.original_id, answer.store_id);
       return saved.id;
     }, { timeout: 20_000 });
   }
@@ -366,19 +453,7 @@ export class PaymentNoticeHoldsService {
     let delivered = 0;
     for (const hold of holds) {
       try {
-        const { delivery } = await readHeld(this.prisma.withoutScope(), hold.id);
-        // Pausado o quitado después: ya no se entrega solo.
-        if (!isListed(delivery.source) || delivery.source.status === 'paused' || !delivery.source.store_ids.length) continue;
-        const route = await this.route(delivery, await this.askAll(delivery));
-        if ('store' in route) {
-          await this.resolve(hold.id, route.store, delivery, null);
-          delivered += 1;
-        } else if (route.reason !== hold.reason || String(route.candidates) !== String(hold.candidate_store_ids)) {
-          await this.prisma.withoutScope().payment_notice_holds.updateMany({
-            where: { id: hold.id, status: 'pending' },
-            data: { reason: route.reason, candidate_store_ids: route.candidates },
-          });
-        }
+        if ((await this.settle(hold.id)) != null) delivered += 1;
       } catch (error) {
         this.logger.error(`PAYVAL_HOLD ${hold.id} failed: ${(error as Error)?.message}`);
       }

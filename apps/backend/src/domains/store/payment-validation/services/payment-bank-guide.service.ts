@@ -174,8 +174,8 @@ export class PaymentBankGuideService {
         ? accepted
         : await latest({ OR: ACCEPTED, bank: guide.bank });
     const iso = (notice: NoticeRow | null) => (notice ? new Date(notice.received_at).toISOString() : null);
-    // Un correo de la organización pudo entregar su último aviso a otra tienda: también prueba la conexión.
-    const elsewhere = source?.scope === 'organization' && !accepted ? this.lastNoticeSince(source, guide) : null;
+    // Su último aviso pudo ir a otra tienda o esperar a que digan de cuál es: también prueba la conexión.
+    const elsewhere = source && !accepted ? this.lastNoticeSince(source, guide) : null;
     return {
       accepted_at: iso(accepted) ?? elsewhere,
       bank_accepted_at: iso(ofBank) ?? elsewhere,

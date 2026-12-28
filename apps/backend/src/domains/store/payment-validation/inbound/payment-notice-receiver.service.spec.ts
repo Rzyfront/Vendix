@@ -14,6 +14,8 @@ interface Opts {
   source?: Record<string, unknown>;
   others?: any[];
   twins?: any[];
+  /** Tiendas con el asistente encendido. */
+  on?: number[];
   settings?: any | null;
   bankAccounts?: any[];
   seenSes?: boolean;
@@ -39,9 +41,10 @@ function build(opts: Opts = {}) {
       updateMany: jest.fn(async () => ({ count: 1 })),
       findMany: jest.fn(async () => [source, ...(opts.others ?? [])]),
     },
-    payment_notice_holds: { findMany: jest.fn(async () => []) },
+    payment_notice_holds: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     payment_assistant_settings: {
       findFirst: jest.fn(async () => (settings?.enabled && settings.notices_email_enabled ? { store_id: 3 } : null)),
+      findMany: jest.fn(async () => (opts.on ?? [3, 4]).map((store_id) => ({ store_id }))),
     },
     stores: { findFirst: jest.fn(async () => ({ organization_id: 2 })), findMany: jest.fn(async () => [{ id: 3 }, { id: 4 }]) },
   };
@@ -82,6 +85,7 @@ function build(opts: Opts = {}) {
   const holds: any = {
     alreadySeen: jest.fn(async () => false),
     deliver: jest.fn(async () => ({ status: 'accepted', notice_id: null, kind: 'notice' })),
+    settled: jest.fn(async (saved: any) => (saved.hold_id == null ? saved.id : null)),
   };
   const service = new PaymentNoticeReceiverService(scoped, encryption, verifier, holds);
   return { service, scoped, unscoped, created, encryption, verifier, holds };
@@ -507,14 +511,32 @@ describe('PaymentNoticeReceiverService', () => {
       expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: 40 });
     });
 
-    it('the same payment already in another store of the organization is a copy too', async () => {
+    it('the same payment already used in another store of the organization is a copy too', async () => {
       const h = build({
         source: { id: 12, is_primary: false },
-        twins: [{ id: 41, store_id: 4, status: 'unassigned', bank: 'bancolombia', destination_account_last4: '1234', payer_name: null }],
+        twins: [{ id: 41, store_id: 4, status: 'assigned', bank: 'bancolombia', destination_account_last4: '1234', payer_name: null }],
       });
       await h.service.receive(delivery(bankMail()));
       expect(h.scoped.bank_payment_notices.findMany.mock.calls[0][0].where.store_id).toEqual({ in: [3, 4] });
       expect(h.created[0]).toMatchObject({ store_id: 3, status: 'discarded', duplicate_of_notice_id: 41 });
+    });
+
+    it('between two that cannot be proven, the one from a paused mail gives way to the one that is listening', async () => {
+      const receive = async (status_reason: string) => {
+        const h = build({
+          source: { id: 12, is_primary: false },
+          twins: [{ id: 40, store_id: 3, status: 'untrusted', status_reason, bank: 'nequi', destination_account_last4: null, payer_name: 'ANA RUIZ' }],
+          verify: jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'x' })),
+        });
+        await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+        return h;
+      };
+      const paused = await receive('source_paused');
+      expect(paused.created[0]).toMatchObject({ status: 'untrusted' });
+      expect(paused.scoped.bank_payment_notices.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'discarded', duplicate_of_notice_id: 50 }) }),
+      );
+      expect((await receive('unsigned')).created[0]).toMatchObject({ status: 'discarded', duplicate_of_notice_id: 40 });
     });
 
     it('without the account in the notice, another store is the same payment only if it sees an account of this mail', async () => {
@@ -523,7 +545,7 @@ describe('PaymentNoticeReceiverService', () => {
         const h = build({
           source: { id: 12, is_primary: false },
           bankAccounts: [{ ...account, store_assignments: assigned.map((store_id) => ({ store_id })) }],
-          twins: [{ id: 41, store_id: 4, status: 'untrusted', bank: 'nequi', destination_account_last4: null, payer_name: 'ANA RUIZ' }],
+          twins: [{ id: 41, store_id: 4, status: 'assigned', bank: 'nequi', destination_account_last4: null, payer_name: 'ANA RUIZ' }],
           verify: jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'x' })),
         });
         await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));

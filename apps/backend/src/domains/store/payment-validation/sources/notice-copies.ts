@@ -29,12 +29,23 @@ export interface NoticeData {
   received_at: Date;
 }
 
+/**
+ * Cuánto vale un aviso frente a otro del mismo pago: el auténtico manda; entre
+ * dos sin comprobar, el que no llegó por un correo en pausa o quitado.
+ */
+const strength = ({ status, status_reason }: { status: string; status_reason: string | null }): number =>
+  status !== 'untrusted' ? 2 : status_reason?.startsWith('source_') ? 0 : 1;
+
+export const isStronger = (one: Pick<TwinRow, 'status' | 'status_reason'>, other: Pick<TwinRow, 'status' | 'status_reason'>): boolean =>
+  strength(one) > strength(other);
+
 const AUTHENTIC = { signature_verified: true, forwarder_authorized: true } as const;
 
 export interface TwinRow {
   id: number;
   store_id: number;
   status: string;
+  status_reason: string | null;
   bank: string | null;
   destination_account_last4: string | null;
   payer_name: string | null;
@@ -193,7 +204,7 @@ export async function findTwin(db: any, source: CopySource, data: NoticeData, ba
       },
     },
     orderBy: { id: 'asc' },
-    select: { id: true, store_id: true, status: true, bank: true, destination_account_last4: true, payer_name: true },
+    select: { id: true, store_id: true, status: true, status_reason: true, bank: true, destination_account_last4: true, payer_name: true },
   });
   // El mismo mensaje sin leer es el mismo pago, esté donde esté.
   if (!readable) return best(rows);
@@ -205,7 +216,7 @@ export async function findTwin(db: any, source: CopySource, data: NoticeData, ba
 const best = (twins: TwinRow[]): TwinRow | null => twins.find((twin) => twin.status !== 'untrusted') ?? twins[0] ?? null;
 
 /** Guarda un aviso como copia de otro: queda registrado y no valida nada. */
-const asCopyOf = (id: number) => ({
+export const asCopyOf = (id: number | null) => ({
   status: 'discarded',
   status_reason: DUPLICATE_SOURCE_REASON,
   duplicate_of_notice_id: id,
@@ -217,11 +228,13 @@ export interface NoticeToSave {
   source: CopySource;
   data: NoticeData;
   baseHash: string;
+  /** Huella con la que ya estaba guardado, si no se puede volver a calcular. */
+  contentHash?: string;
 }
 
-const createNotice = (tx: any, { storeId, source, data, baseHash }: NoticeToSave, extra: Record<string, unknown> = {}): Promise<{ id: number }> =>
+const createNotice = (tx: any, { storeId, source, data, baseHash, contentHash: hash }: NoticeToSave, extra: Record<string, unknown> = {}): Promise<{ id: number }> =>
   tx.bank_payment_notices.create({
-    data: { ...data, store_id: storeId, source_id: source.id, content_hash: contentHash(baseHash, source), ...extra },
+    data: { ...data, store_id: storeId, source_id: source.id, content_hash: hash ?? contentHash(baseHash, source), ...extra },
     select: { id: true },
   });
 
@@ -230,20 +243,20 @@ export const saveCopy = (tx: any, notice: NoticeToSave, originalId: number): Pro
 
 /**
  * Guarda el aviso en la tienda. Si el mismo pago ya llegó por otro correo, solo
- * uno de los dos queda usable en toda la organización: el auténtico, o el
- * primero. `original_id` es el usable. `tx` va sin alcance de tienda.
+ * uno de los dos queda usable en toda la organización: el que más vale
+ * (`isStronger`), o el primero. `original_id` es el usable. `tx` va sin alcance de tienda.
  */
 export async function saveNotice(tx: any, notice: NoticeToSave): Promise<{ id: number; original_id: number }> {
   const { source, data, baseHash } = notice;
   await lockPayment(tx, source.organization_id, data, baseHash);
   const twin = await findTwin(tx, source, data, baseHash);
-  if (twin && (twin.status !== 'untrusted' || data.status === 'untrusted')) {
+  if (twin && !isStronger(data, twin)) {
     return { id: (await saveCopy(tx, notice, twin.id)).id, original_id: twin.id };
   }
   const { id } = await createNotice(tx, notice);
   if (!twin) return { id, original_id: id };
 
-  // Este sí se pudo comprobar y el anterior no: el usable es este.
+  // Este vale más que el anterior: el usable es este.
   const demoted = await tx.bank_payment_notices.updateMany({
     where: { id: twin.id, store_id: twin.store_id, status: 'untrusted' },
     data: asCopyOf(id),

@@ -385,7 +385,7 @@ export class PaymentAssistantSettingsService {
       const { mail, general } = splitMailFields(data);
       if (source && (ids || name || Object.keys(mail).length)) await assertCanEditSource(this.prisma, source);
       if (mail.email && mail.email !== before.authorized_forwarder_email) {
-        await assertEmailFreeIn(tx, source?.id ?? null, String(mail.email), source?.linked_store_ids ?? [storeId]);
+        await assertEmailFreeIn(tx, source?.id ?? null, String(mail.email), source?.linked_store_ids ?? [storeId], storeId);
       }
       // Las columnas de antes guardan el primer correo de la tienda, por si hay que volver a la versión anterior.
       const mirrored = !source || (source.scope === 'store' && source.id === defaultSource(sources)?.id);

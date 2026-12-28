@@ -130,6 +130,7 @@ const BANK_READERS: Record<string, { read: (mail: NoticeMail) => ParsedBankNotic
  *   while it is neither paused nor removed; otherwise it is `untrusted` and
  *   never validates a payment by itself.
  * - The same payment through two mails counts once in the whole organization (`findOriginal`).
+ *   When the mails are of different stores, the one with the sale keeps it (`regroup`).
  * - A mail of the organization: `PaymentNoticeHoldsService` finds the store.
  *
  * Never throws for a bad mail. A throw means a transient failure (database,
@@ -380,17 +381,18 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
       ? await onlyAccountOfBank(this.prisma, data.bank, source.account_ids, await sourceAccounts(this.prisma, sources, source.id))
       : null;
     // Without the store scope: the same payment may already be in another store.
-    const noticeId = await this.prisma.withoutScope().$transaction(
+    const saved = await this.prisma.withoutScope().$transaction(
       (tx) =>
         saveFromStoreMail(tx, {
           storeId: store_id,
           source,
           baseHash,
+          recipientProven,
           data: last4 ? { ...data, destination_account_last4: last4 } : data,
         }),
       { timeout: 20_000 },
     );
-    return { status: 'accepted', notice_id: noticeId, kind: 'notice' };
+    return { status: 'accepted', notice_id: await this.holds.settled(saved), kind: 'notice' };
   }
 
   /** Gmail forwarding confirmation: keep the code (or the link, without one) encrypted for the owner to read; no notice row. */

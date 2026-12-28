@@ -150,9 +150,9 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     expect((await service.list()).unlisted).toEqual([
       { email: 'nuevo@example.com', last_notice_at: recent.toISOString(), verified: true },
     ]);
-    // Un correo de una sola tienda no tiene avisos en espera propios.
+    // El de una sola tienda también puede tener avisos en espera: el mismo pago llegó al correo de otra.
     const own = build({ mails: [mail(1)], held });
-    expect((await own.service.list()).unlisted).toEqual([]);
+    expect((await own.service.list()).unlisted).toMatchObject([{ email: 'nuevo@example.com' }]);
   });
 
   it('agregar otro correo le da su propia dirección y no toca el primero', async () => {
@@ -241,6 +241,16 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     });
     await expect(shared.service.update(1, { paused: true })).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_STORES_FORBIDDEN' });
     await expect(shared.service.remove(1)).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_STORES_FORBIDDEN' });
+  });
+
+  it('el mismo correo ya puesto en la otra tienda: dice en cuál y qué hacer', async () => {
+    const { service, prisma } = build({ mails: [mail(1)] });
+    prisma.payment_notice_source_stores.findFirst.mockImplementation(async ({ where }: any) =>
+      where.store_id === STORE ? null : { store_id: OTHER_STORE, store: { name: 'Norte' } });
+    await expect(service.update(1, { store_ids: [STORE, OTHER_STORE] })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_SOURCE_EMAIL_TAKEN',
+      response: { message: expect.stringContaining('«Norte»') },
+    });
   });
 
   it('el correo que se queda en una tienda con su propio principal deja de ser el primero', async () => {

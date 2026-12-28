@@ -240,20 +240,39 @@ export async function saveDestinationIds(tx: any, storeId: number, settingsId: n
   });
 }
 
-/** Un correo está una sola vez en la lista de cada tienda: con dos direcciones, todo le llegaría repetido. */
-export async function assertEmailFreeIn(tx: any, sourceId: number | null, email: string, storeIds: number[]): Promise<void> {
-  const taken = await tx.payment_notice_source_stores.findFirst({
-    where: {
-      store_id: { in: storeIds },
-      source: {
-        ...(sourceId != null ? { id: { not: sourceId } } : {}),
-        email: { equals: email, mode: 'insensitive' },
-        status: { not: 'removed' },
+/**
+ * Un correo está una sola vez en la lista de cada tienda: con dos direcciones,
+ * todo le llegaría repetido. Si está en otra tienda, dice en cuál: en la lista de
+ * `currentStoreId` no se ve.
+ */
+export async function assertEmailFreeIn(
+  tx: any,
+  sourceId: number | null,
+  email: string,
+  storeIds: number[],
+  currentStoreId: number,
+): Promise<void> {
+  const linkIn = (store_id: number | { in: number[] }): Promise<{ store_id: number; store: { name: string } } | null> =>
+    tx.payment_notice_source_stores.findFirst({
+      where: {
+        store_id,
+        source: {
+          ...(sourceId != null ? { id: { not: sourceId } } : {}),
+          email: { equals: email, mode: 'insensitive' },
+          status: { not: 'removed' },
+        },
       },
-    },
-    select: { source_id: true },
-  });
-  if (taken) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN);
+      select: { store_id: true, store: { select: { name: true } } },
+    });
+  const taken = await linkIn({ in: storeIds });
+  if (!taken) return;
+  if (taken.store_id === currentStoreId || (await linkIn(currentStoreId))) {
+    throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN);
+  }
+  throw new VendixHttpException(
+    ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN,
+    `Ese correo ya está conectado en la tienda «${taken.store.name}». Quítalo primero allá y vuelve a intentarlo aquí.`,
+  );
 }
 
 /** Cambia las cuentas de un correo. */
