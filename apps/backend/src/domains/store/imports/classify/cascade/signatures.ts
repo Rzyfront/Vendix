@@ -2,7 +2,7 @@
  * Deterministic signatures of the R level (§3.3): standard formats (OFX,
  * MT940, UBL) and header shapes of the data whose handler is still
  * deferred (SP4: bank CSV, expenses, rooms, serials, document lines…) or that
- * Vendix does not import (`IMPORT_UNSUPPORTED_KINDS`). Pure: no I/O, no AI.
+ * Vendix does not import (`IMPORT_ARCHIVE_KINDS`). Pure: no I/O, no AI.
  *
  * A signature names a KIND; the cascade decides what that kind is today:
  * `deferred` while it is in `IMPORT_DEFERRED_KINDS`, the target itself once

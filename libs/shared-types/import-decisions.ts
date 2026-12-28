@@ -227,6 +227,13 @@ export const IMPORT_SPLIT_MAX_PARTS = 2;
 /** Rows of a file that can still be split: `IMPORT_SPLIT_MAX_PARTS × IMPORT_MAX_ROWS`. */
 export const IMPORT_SPLIT_MAX_ROWS = IMPORT_SPLIT_MAX_PARTS * IMPORT_MAX_ROWS;
 
+/**
+ * D21, §18.2 · Caps of what is only kept to be consulted, apart from the ones
+ * of what loads into modules (assumptions, calibrated by u6-12).
+ */
+export const IMPORT_ARCHIVE_MAX_ROWS = 1_000_000;
+export const IMPORT_ARCHIVE_MAX_BYTES = 500 * MB;
+
 // ─── D21 · What each delivery switches on (§16.1, §18.4) ────────────────────
 
 /** Delivery phases of the importer (§16.1). */

@@ -1457,7 +1457,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.tables()[0]).toMatchObject({ status: 'deferred', deferred_kind: 'bank_statement' });
     });
 
-    it('un tipo de IMPORT_UNSUPPORTED_KINDS en el primer lote: tabla unsupported, resto excluded, sin más llamadas', async () => {
+    it('un tipo de IMPORT_ARCHIVE_KINDS en el primer lote: tabla unsupported, resto excluded, sin más llamadas', async () => {
       // No document_kind maps to an unsupported kind today (§7.2: the cut is a
       // mechanism for a future kind); the mapping is widened only in this test.
       const mapping = IMPORT_DOCUMENT_KIND_TO_IMPORT_KIND as Record<string, string>;

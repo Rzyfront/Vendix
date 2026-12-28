@@ -17,7 +17,8 @@ import {
   type ClassifierQuestions,
 } from '../../../../../ai-engine/classifier/classifier-client.service';
 import {
-  IMPORT_UNSUPPORTED_KINDS,
+  IMPORT_ARCHIVE_KINDS,
+  isImportUnsupportedKind,
   type ImportDeferredKind,
   type ImportDeferredKindEntry,
   type ImportTargetKey,
@@ -102,10 +103,12 @@ function targetCriteria(
     criteria[spec.key] = `${IMPORT_TARGET_LABELS[spec.key]}: ${IMPORT_TARGET_DESCRIPTIONS[spec.key]}`;
   }
   for (const kind of Object.keys(deferredKinds) as ImportDeferredKind[]) {
+    // Also an archive kind (warehouses until O6): one choice, never two for the same data.
+    if (isImportUnsupportedKind(kind)) continue;
     const description = IMPORT_TARGET_DESCRIPTIONS[kind as ImportTargetKey] ?? IMPORT_DEFERRED_LABELS[kind];
     criteria[`${DEFERRED_CHOICE_PREFIX}${kind}`] = `${IMPORT_DEFERRED_LABELS[kind]}: ${description}`;
   }
-  for (const kind of IMPORT_UNSUPPORTED_KINDS) {
+  for (const kind of IMPORT_ARCHIVE_KINDS) {
     // Set by the reader (u6-21a), never by the content of the table.
     if (kind === 'hidden_sheet') continue;
     criteria[`${UNSUPPORTED_CHOICE_PREFIX}${kind}`] =

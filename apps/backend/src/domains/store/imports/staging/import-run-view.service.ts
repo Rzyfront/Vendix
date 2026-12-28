@@ -25,6 +25,7 @@ import {
   IMPORT_SOURCE_ERROR_CODES,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
+  importTargetEnabled,
   isImportMovementKind,
   isImportTargetKey,
   isImportDeferredKind,
@@ -1659,6 +1660,8 @@ export class ImportRunViewService {
         }
         const fresh = values.filter((v) => !matched.has(v));
         if (!isImportTargetKey(pair.to_target)) continue;
+        // Warehouses are only looked up until their module is on (u6-01b).
+        if (pair.to_target === 'locations' && !importTargetEnabled(pair.to_target)) continue;
         // The `relation` card of this table (and column, when it names one).
         const card = relationCards.find(
           (d) => d.table_id === table.id.toString() && (!d.column || !pair.column || d.column === pair.column),
