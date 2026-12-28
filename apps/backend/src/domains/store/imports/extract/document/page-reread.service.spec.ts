@@ -788,9 +788,9 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(1);
       });
 
-      it('el dibujo falló por el servidor, no por la página: más tarde una visita lo vuelve a intentar', async () => {
+      it('una página anotada como imposible se vuelve a intentar más tarde', async () => {
         const { w, see } = world();
-        w.documents.renderPdfPages.mockRejectedValueOnce(new Error('Array buffer allocation failed'));
+        w.documents.renderPdfPages.mockRejectedValueOnce(new Error('bad xref'));
         expect(await see()).not.toHaveProperty('image_url');
         expect(await see()).not.toHaveProperty('image_url');
         const later = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + IMPORT_PAGE_NOT_DRAWN_MS);
@@ -800,6 +800,18 @@ describe('PageRereadService (u4-06, §7.6)', () => {
           later.mockRestore();
         }
         expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        ['V8', () => new RangeError('Array buffer allocation failed')],
+        ['el lienzo, detrás del mensaje que ve la persona', () => Object.assign(new Error('No se pudo leer el PDF del documento.'), { cause: new Error('Create skia surface failed') })],
+        ['el sistema', () => Object.assign(new Error('spawn'), { code: 'ENOMEM' })],
+      ])('se acabó la memoria al dibujar (%s): no queda como imposible y la visita siguiente la dibuja (u5-34)', async (_who, failure) => {
+        const { w, see } = world();
+        w.documents.renderPdfPages.mockRejectedValueOnce(failure());
+        expect(await see()).not.toHaveProperty('image_url');
+        expect([...w.objects.keys()].filter((k) => k.endsWith('.not-drawn'))).toEqual([]);
+        expect((await see()).image_url).toBeDefined();
       });
 
       it.each(['downloadFile', 'putObjectEncrypted'] as const)('S3 falla un momento (%s): no queda anotada y la visita siguiente la dibuja', async (broken) => {
@@ -818,6 +830,14 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       w.objects.set(source.s3_key, Buffer.from('PK\u0003\u0004 y lo demás'));
       const page = await asUser(AUTHOR, () => w.service.page(run.public_id, source.id, 1));
       expect(page).toEqual({ message: expect.stringMatching(/Word no se puede ver aquí/) });
+    });
+
+    it('una lista que empieza por «PK-001» se ve como texto, no como un Word (u5-34)', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, [], { format_class: 'text', pages_total: 1 });
+      w.objects.set(source.s3_key, Buffer.from('PK-001 Camisa 25.000'));
+      expect(await asUser(AUTHOR, () => w.service.page(run.public_id, source.id, 1))).toEqual({ text: 'PK-001 Camisa 25.000' });
     });
 
     it.each([['tildes', 'á'], ['de tres bytes', '€'], ['de cuatro bytes', '😀']])(

@@ -220,5 +220,8 @@ function toPrepError(error: unknown, buffer: Buffer): ImagePrepError {
     // The prebuilt sharp/libvips only decodes AVIF, not HEVC (HEIC) photos.
     return new ImagePrepError('unsupported', HEIC_UNSUPPORTED_MESSAGE);
   }
-  return new ImagePrepError('unreadable', 'No se pudo leer la imagen.');
+  const unreadable = new ImagePrepError('unreadable', 'No se pudo leer la imagen.');
+  // Only for the server: a broken photo is not a server without memory.
+  unreadable.cause = error;
+  return unreadable;
 }

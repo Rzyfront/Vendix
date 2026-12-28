@@ -21,7 +21,7 @@ import {
 } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../../staging/staging.types';
-import { lostChoices, lostLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
+import { isZip, lostChoices, lostLayoutOps, nextAiBatchAttempt, stagedTablesOfPages } from './generic-document.extractor';
 import { importPageS3Key, importPagesS3Prefix, preparePhotoPage, writePageObjects, type PageObjectStore } from './page-range.preparer';
 import {
   documentPageCount,
@@ -41,6 +41,16 @@ export const IMPORT_AI_REREAD_TOKENS = { text: 3_000, 'text+image': 6_000 } as c
 export const IMPORT_PAGE_TEXT_MAX_CHARS = 20_000;
 /** Life of the signed URL of a page image. */
 export const IMPORT_PAGE_IMAGE_URL_SECONDS = 5 * 60;
+
+/** Whether the server ran out of memory, however deep in the causes of `error`. */
+function isOutOfMemory(error: unknown): boolean {
+  for (let at = error, depth = 0; at instanceof Error && depth < 5; at = at.cause, depth += 1) {
+    if ((at as NodeJS.ErrnoException).code === 'ENOMEM') return true;
+    // V8, libvips and the surface of the canvas, in that order.
+    if (/out of memory|allocation failed|(?:cannot|unable to|failed to) allocate|create skia surface failed/i.test(at.message)) return true;
+  }
+  return false;
+}
 
 const NO_AI_PLAN_MESSAGE = 'Tu plan no incluye saldo de IA: escribe la página a mano o exclúyela.';
 const NOTHING_TO_REREAD_MESSAGE = 'No hay páginas para volver a leer.';
@@ -516,7 +526,7 @@ export class PageRereadService {
       const start = await this.startOf(source.s3_key);
       if (!start) throw notFound();
       // A Word file is stored as `text`: its bytes are not the text.
-      if (start.body.subarray(0, 2).toString('latin1') === 'PK') return { message: WORD_NOT_SHOWN_MESSAGE };
+      if (isZip(start.body)) return { message: WORD_NOT_SHOWN_MESSAGE };
       return cutText(wholeLetters(start.body, start.size), start.size > start.body.length);
     }
     if (source.format_class !== 'pdf' && source.format_class !== 'image') throw notFound();
@@ -618,7 +628,7 @@ export class PageRereadService {
     if (!original) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     const written: { key: string; versionId: string | null }[] = [];
     let drawn = false;
-    /** S3 or the clock failed, not the page: the next visit tries again. */
+    /** S3, the clock or the memory of the server failed, not the page: the next visit tries again. */
     let transient = false;
     const store: PageObjectStore = {
       putObjectEncrypted: async (key, body, contentType) => {
@@ -647,7 +657,7 @@ export class PageRereadService {
       }
     } catch (error) {
       const name = (error as Error)?.name ?? 'error';
-      if (/timeout|abort/i.test(name)) transient = true;
+      if (/timeout|abort/i.test(name) || isOutOfMemory(error)) transient = true;
       this.logger.warn(`[PageReread] run=${run.public_id} source=${source.id} page=${n} not drawn: ${name}`);
     }
     if (!drawn && !transient) {
