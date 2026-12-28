@@ -6,6 +6,7 @@ import { computeNitDv } from '../../../../../common/utils/nit.util';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { presentedDeclarationLabel, PRESENTED_DECLARATION_STATUSES } from '../../../accounting/journal-entries/journal-entry-flow.service';
 import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
+import { EntryPeriodClosedError } from '../../accounting/entry-periods';
 import { mayInBooks } from '../../accounting/shared-books';
 import { PrismaImportApplyPermissions } from '../../apply/import-apply.providers';
 import { ImportTableError } from '../../apply/import-apply.types';
@@ -73,6 +74,18 @@ export function refusal(error: unknown): ImportTableError | null {
   const said = record(error.getResponse()).message;
   const code = error instanceof VendixHttpException ? error.errorCode : 'IMPORT_ROW_INVALID';
   return new ImportTableError(code, typeof said === 'string' ? said : error.message, { http_status: error.getStatus() });
+}
+
+/**
+ * The month was closed while the sheet was loading (PERLA-U311 Q1): `nothing`
+ * says what did not go in. Any other error goes on as it is.
+ */
+export function periodClosedMeanwhile(error: unknown, nothing: string): unknown {
+  if (!(error instanceof EntryPeriodClosedError)) return error;
+  return new ImportTableError(
+    'IMPORT_ROW_INVALID',
+    `El periodo ${error.period.name} se cerró mientras cargabas: ${nothing}. Reábrelo en Contabilidad → Periodos y vuelve a cargar`,
+  );
 }
 
 export interface TableInfo {

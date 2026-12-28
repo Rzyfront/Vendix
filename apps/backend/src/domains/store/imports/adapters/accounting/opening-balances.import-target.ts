@@ -19,6 +19,7 @@ import {
   openingLockKey,
 } from '../../../accounting/journal-entries/journal-entries.service';
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
+import { holdEntryPeriods } from '../../accounting/entry-periods';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { VOID_ENTRIES, mayInBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
@@ -61,6 +62,7 @@ import {
   isoDay,
   mayCreatePeriod,
   numberConflict,
+  periodClosedMeanwhile,
   provisionalPrefix,
   query,
   record,
@@ -288,8 +290,11 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   private readonly logger = new Logger(OpeningBalancesImportTarget.name);
   /** Moves of the runs a load replaced, told once it commits. */
   private readonly replaced = new Map<string, { move: ImportRunMove; revert_public_id: string }>();
-  /** Replacements whose new entry is written, by run: {@link finishTable} does them. */
-  private readonly replacing = new Map<string, Replacement>();
+  /**
+   * Replacements whose new entry is written: {@link finishTable} does them. By
+   * transaction: one that rolled back never leaves its own to the next try.
+   */
+  private readonly replacing = new WeakMap<object, Replacement>();
   /** The entry each transaction wrote and the rows it took: the runner creates its item after the page. */
   private readonly written = new WeakMap<object, { run_id: number; entry_id: number; row_ids: number[] }>();
 
@@ -626,6 +631,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       accounting_excluded: info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude,
       not_ready: await missingToPost(this.readiness, tenant, cutoff, info, loading),
       has: await this.modulesOf(db, tenant, info.targets),
+      kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
     };
     let plan = planOpeningBalance(input);
     // The period it lacks is one nobody created because another card asks again: that card is the reason.
@@ -817,6 +823,13 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (own && !this.mayReplace(person.granted, shared)) throw replaceForbidden();
     const accepted = decisions.opening_exists ? await this.acceptedOpenings(tx, tenant.store_id, run.id, table_id) : [];
     const parties = await this.reader.partiesOf(tx, tenant, plan.lines);
+    // Before writing: a month closed from here on is one closed meanwhile.
+    const previous = own
+      ? await tx.accounting_entries.findFirst({
+          where: { id: own.entry_id, organization_id: tenant.organization_id },
+          select: { fiscal_period: { select: { status: true } } },
+        })
+      : null;
     const day = formatDay(cutoff.date);
     const [entry] = await this.entries.importEntries(
       [
@@ -847,8 +860,9 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       },
     );
     if (own) {
-      this.replacing.set(ctx.run_public_id, {
+      this.replacing.set(tx, {
         opening: own,
+        month_open: previous?.fiscal_period?.status === 'open',
         entry_id: entry.entry_id,
         accepted,
         person,
@@ -922,23 +936,29 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
   private forget(run_public_id: string): void {
     this.replaced.delete(run_public_id);
-    this.replacing.delete(run_public_id);
   }
 
   /**
-   * Last step before the commit (§6.1): the replaced opening goes out, then
-   * the new entry gets its final number, the one after the reversal. From the
+   * Last step before the commit (§6.1): the months held, of the new entry and
+   * of the replaced one in one call; the replaced opening goes out; then the
+   * new entry gets its final number, the one after the reversal. From the
    * reversal on, the numbering of the entity is taken until the commit.
    */
   async finishTable(ctx: ApplyCtx): Promise<void> {
     const { organization_id, store_id } = ctx.snapshot;
     const { id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx: ctx.tx });
-    const replacement = this.replacing.get(ctx.run_public_id);
-    this.replacing.delete(ctx.run_public_id);
+    const replacement = this.replacing.get(ctx.tx);
+    this.replacing.delete(ctx.tx);
     const written = this.written.get(ctx.tx);
     this.written.delete(ctx.tx);
     try {
-      if (written) await this.recordRows(ctx.tx, store_id, written);
+      if (written) {
+        const previous = replacement ? [replacement.opening.entry_id] : [];
+        // A month that was already closed goes on as ever: its reversal finds its place.
+        const open = replacement?.month_open ? previous : [];
+        await holdEntryPeriods(ctx.tx, { organization_id, accounting_entity_id: id }, [written.entry_id, ...open], previous);
+        await this.recordRows(ctx.tx, store_id, written);
+      }
       if (replacement) {
         await this.replace(replacement, ctx);
         await this.assertOnlyOpening(ctx.tx, organization_id, id, replacement);
@@ -947,7 +967,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     } catch (error) {
       this.forget(ctx.run_public_id);
       if (isEntryNumberConflict(error)) throw numberConflict();
-      throw (replacement && refusal(error)) || error;
+      throw (replacement && refusal(error)) || periodClosedMeanwhile(error, replacement ? 'los saldos nuevos no entraron y los que tenías siguen como estaban' : 'no entró ningún saldo');
     }
   }
 
@@ -1070,6 +1090,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 /** «Reemplazar» of a table whose new entry is already written, until {@link OpeningBalancesImportTarget.finishTable}. */
 interface Replacement {
   opening: OpeningFound;
+  /** Its month was open before the new entry was written. */
+  month_open: boolean;
   /** The new entry. */
   entry_id: number;
   /** Openings by hand the person accepted to keep. */
