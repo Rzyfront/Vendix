@@ -5,27 +5,15 @@
   },
   "private/modules/store/dispatch-notes/pages/dispatch-note-detail-page/dispatch-note-detail-page.component.ts": {
     "veces": 1,
-    "motivo": "Visor de PDF de la remisión: solo se abre si la remisión no salió directo (sin impresora o plantilla en hoja carta)."
-  },
-  "private/modules/store/invoicing/components/invoice-detail/invoice-detail.component.ts": {
-    "veces": 1,
-    "motivo": "Factura electrónica en hoja carta: Vendix Print hoy solo imprime en rollo."
+    "motivo": "Visor de PDF de la remisión: solo se abre si la remisión no salió directo (sin una impresora de su papel)."
   },
   "private/modules/store/manufacturing/orders/components/batch-document-viewer/batch-document-viewer.component.ts": {
     "veces": 1,
     "motivo": "Documento de lote en hoja carta."
   },
-  "private/modules/store/orders/pages/order-details/order-details-page.component.ts": {
-    "veces": 1,
-    "motivo": "Factura electrónica en hoja carta: Vendix Print hoy solo imprime en rollo."
-  },
-  "private/modules/store/orders/purchase-orders/services/purchase-order-print.service.ts": {
-    "veces": 1,
-    "motivo": "Orden de compra en hoja carta: Vendix Print hoy solo imprime en rollo."
-  },
   "private/modules/store/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.component.ts": {
     "veces": 1,
-    "motivo": "Guía de ruta en hoja carta, en un visor de PDF: Vendix Print hoy solo imprime en rollo."
+    "motivo": "Visor de PDF de la guía de ruta: solo se abre si no salió directo (sin una impresora de su papel)."
   },
   "private/modules/store/pos/components/pos-customer-modal.component.ts": {
     "veces": 1,
@@ -38,10 +26,6 @@
   "private/modules/store/pos/services/pos-ticket.service.ts": {
     "veces": 1,
     "motivo": "Impresión masiva: aquí solo llegan las órdenes que no tienen impresora."
-  },
-  "private/modules/store/quotations/services/quotation-print.service.ts": {
-    "veces": 1,
-    "motivo": "Cotización en hoja carta: Vendix Print hoy solo imprime en rollo."
   },
   "private/modules/store/reservations/components/service-stations/service-stations-page.component.ts": {
     "veces": 1,
@@ -74,10 +58,6 @@
   "private/modules/store/settings/templates/print/print-template-editor.page.ts": {
     "veces": 1,
     "motivo": "Prueba y «Guardar como PDF» del editor de plantillas."
-  },
-  "private/modules/store/withholding-tax/services/withholding-certificate-print.service.ts": {
-    "veces": 1,
-    "motivo": "Certificado en hoja carta."
   },
   "shared/components/print-issues/print-jobs-list.component.ts": {
     "veces": 1,

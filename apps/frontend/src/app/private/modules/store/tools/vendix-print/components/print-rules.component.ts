@@ -11,11 +11,14 @@ import {
 import { VendixPrintApiService } from '../../../../../../shared/services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../../../../../shared/services/vendix-print/vendix-print-live.service';
 import {
+  CERTIFICATE_FORMATS,
   DirectPrintFormat,
   PrintAgent,
+  PrintPrinter,
   PrintRoute,
   PrintRouteScopes,
   PrintScope,
+  paperKindOf,
 } from '../../../../../../shared/services/vendix-print/vendix-print.models';
 
 /** «Sin impresora»: ese documento sale como hoy. */
@@ -23,18 +26,23 @@ const NONE = 0;
 /** El ticket y la factura de una caja quedaron en impresoras distintas. */
 const MIXED = -1;
 
-const ROLL_ONLY_HINT = 'En papel de rollo salen directo; en hoja carta, desde el navegador.';
+const TEMPLATE_HINT =
+  'Aquí aparecen solo las impresoras del papel de cada plantilla: de rollo o de hojas.';
 
 type ScopeField = 'kds_id' | 'cash_register_id';
 
 interface RuleRow {
   key: string;
   label: string;
+  /** Los documentos que se asignan juntos. */
+  formats: readonly DirectPrintFormat[];
   scopeId: number | null;
   routes: PrintRoute[];
   printerId: number;
   copies: number;
   options: { value: number; label: string; disabled?: boolean }[];
+  /** Por qué, aun con impresora, sale desde el navegador. */
+  warning: string | null;
 }
 
 interface RuleGroup {
@@ -42,10 +50,11 @@ interface RuleGroup {
   icon: string;
   hint: string;
   field: ScopeField;
-  /** Los documentos que se asignan juntos. */
-  formats: DirectPrintFormat[];
   rows: RuleRow[];
 }
+
+/** Lo que comparten las filas de un grupo de una sola clase de documento. */
+type RuleBase = Omit<RuleGroup, 'rows'> & { formats: readonly DirectPrintFormat[] };
 
 const COPIES = [
   { value: 0, label: 'Copias: las de la plantilla' },
@@ -54,8 +63,8 @@ const COPIES = [
 ];
 
 /**
- * «Qué imprime cada una»: comandas por área, tickets y cierres por caja, y despacho. Cada
- * cambio se guarda solo. Lo que no tiene impresora sigue saliendo con el cuadro
+ * «Qué imprime cada una»: comandas por área, tickets y cierres por caja, despacho y
+ * documentos en hoja. Cada cambio se guarda solo. Lo que no tiene impresora sigue saliendo con el cuadro
  * del navegador.
  */
 @Component({
@@ -79,7 +88,12 @@ const COPIES = [
                 class="grid gap-2 py-3 lg:grid-cols-[1fr_22rem_17rem] lg:items-center"
                 [attr.data-testid]="'rule-' + row.key"
               >
-                <span class="break-words text-sm font-semibold text-text-primary">{{ row.label }}</span>
+                <div class="min-w-0">
+                  <span class="break-words text-sm font-semibold text-text-primary">{{ row.label }}</span>
+                  @if (row.warning) {
+                    <p class="text-xs text-text-secondary">{{ row.warning }}</p>
+                  }
+                </div>
                 <app-selector
                   [options]="row.options"
                   [value]="row.printerId"
@@ -154,31 +168,57 @@ export class PrintRulesComponent {
         {
           title: 'Cierre de caja',
           icon: 'calculator',
-          hint: ROLL_ONLY_HINT,
+          hint: TEMPLATE_HINT,
           field: 'cash_register_id',
           formats: ['cash_session_close'],
         },
         'Todas las cajas',
         cash_registers,
       ),
-      this.group(
-        {
-          title: 'Despacho',
-          icon: 'truck',
-          hint: `${ROLL_ONLY_HINT} La remisión viene en hoja carta: elige papel de rollo en su plantilla. La guía de ruta sale desde el navegador.`,
-          field: 'cash_register_id',
-          formats: ['dispatch_ticket', 'dispatch_note'],
-        },
-        'Remisiones y tiquetes de despacho',
-        [],
+      this.list('Despacho', 'truck', TEMPLATE_HINT, [
+        ['Tiquetes de despacho', ['dispatch_ticket']],
+        ['Remisiones', ['dispatch_note']],
+        ['Guías de ruta', ['dispatch_route']],
+      ]),
+      this.list(
+        'Documentos',
+        'file-text',
+        'Salen en una impresora de hojas, con el tamaño, los márgenes y la orientación de su plantilla. Los certificados de retención traen su propio tamaño, que no se cambia en Plantillas. Para usar la tuya, elige el papel «Hojas» en «Equipos e impresoras».',
+        [
+          ['Cotizaciones', ['quotation']],
+          ['Órdenes de compra', ['purchase_order']],
+          ['Facturas electrónicas en carta', ['fiscal_electronic_invoice']],
+          ['Certificados de retención', CERTIFICATE_FORMATS],
+        ],
       ),
     );
     return groups;
   });
 
-  private group(base: Omit<RuleGroup, 'rows'>, allLabel: string, scopes: PrintScope[]): RuleGroup {
-    const routes = this.routes().filter((r) => base.formats.includes(r.format_type));
-    const general = this.row(base, routes, null, allLabel, false);
+  /** Documentos de toda la tienda, que no dependen de un área ni de una caja. */
+  private list(
+    title: string,
+    icon: string,
+    hint: string,
+    documents: [string, readonly DirectPrintFormat[]][],
+  ): RuleGroup {
+    const field = 'cash_register_id';
+    return {
+      title,
+      icon,
+      hint,
+      field,
+      rows: documents.map(([label, formats]) => {
+        const routes = this.routes().filter((r) => formats.includes(r.format_type));
+        return this.row({ field, formats }, routes, null, label, false);
+      }),
+    };
+  }
+
+  private group({ formats, ...base }: RuleBase, allLabel: string, scopes: PrintScope[]): RuleGroup {
+    const routes = this.routes().filter((r) => formats.includes(r.format_type));
+    const rule = { field: base.field, formats };
+    const general = this.row(rule, routes, null, allLabel, false);
     // Con una sola área o caja, la regla general ya lo dice todo.
     const own = scopes.filter((s) => scopes.length > 1 || routes.some((r) => r[base.field] === s.id));
     // Un área o caja apagada con regla sigue aplicando: se muestra para poder quitarla.
@@ -195,16 +235,16 @@ export class PrintRulesComponent {
         general,
         ...own.map((s) =>
           s.is_active === false
-            ? this.row(base, routes, s.id, `${s.name} (inactiva)`, hasGeneral, true)
-            : this.row(base, routes, s.id, s.name, hasGeneral),
+            ? this.row(rule, routes, s.id, `${s.name} (inactiva)`, hasGeneral, true)
+            : this.row(rule, routes, s.id, s.name, hasGeneral),
         ),
-        ...[...inactive].map(([id, name]) => this.row(base, routes, id, name, hasGeneral)),
+        ...[...inactive].map(([id, name]) => this.row(rule, routes, id, name, hasGeneral)),
       ],
     };
   }
 
   private row(
-    { field, formats }: Omit<RuleGroup, 'rows'>,
+    { field, formats }: Pick<RuleBase, 'field' | 'formats'>,
     all: PrintRoute[],
     scopeId: number | null,
     label: string,
@@ -219,6 +259,11 @@ export class PrintRulesComponent {
     };
     const printerId = agreed((r) => r.printer_id);
     const copies = agreed((r) => r.copies ?? 0);
+    const paper = this.scopes().papers?.[formats[0]];
+    const fits = (p: PrintPrinter) => !paper || paperKindOf(p.paper_width_mm) === paper;
+    const chosen = this.agents()
+      .flatMap((agent) => agent.printers)
+      .find((p) => p.id === printerId);
     const options: RuleRow['options'] = [
       {
         value: NONE,
@@ -232,7 +277,7 @@ export class PrintRulesComponent {
       },
       ...this.agents().flatMap((agent) =>
         agent.printers
-          .filter((p) => p.is_active || p.id === printerId)
+          .filter((p) => (p.is_active && fits(p)) || p.id === printerId)
           .map((p) => ({
             value: p.id,
             label: `${p.name} (${agent.name}${p.is_active ? '' : ', apagada'})`,
@@ -245,11 +290,16 @@ export class PrintRulesComponent {
     return {
       key: `${formats[0]}-${scopeId ?? 'all'}-${this.attempt()}`,
       label,
+      formats,
       scopeId,
       routes,
       printerId,
       copies: Math.max(copies, 0),
       options,
+      warning:
+        chosen && !fits(chosen)
+          ? `Su plantilla es de ${paper === 'sheet' ? 'hoja' : 'rollo'} y esta impresora no: sale desde el navegador.`
+          : null,
     };
   }
 
@@ -265,7 +315,7 @@ export class PrintRulesComponent {
       if (printerId === NONE) {
         for (const route of row.routes) await firstValueFrom(this.api.removeRoute(route.id));
       } else {
-        for (const format_type of group.formats) {
+        for (const format_type of row.formats) {
           await firstValueFrom(
             this.api.saveRoute({
               format_type,

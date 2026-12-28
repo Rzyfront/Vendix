@@ -783,6 +783,25 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
   },
+  // QUI-1455 — hojas carta y media carta.
+  VENDIX_PRINT_PAPER_MISMATCH_001: {
+    code: 'VENDIX_PRINT_PAPER_MISMATCH_001',
+    httpStatus: 409,
+    devMessage:
+      'El papel no coincide: un documento de hoja va a una impresora de hojas, y uno de rollo, a una de rollo.',
+  },
+  VENDIX_PRINT_PAPER_IN_USE_001: {
+    code: 'VENDIX_PRINT_PAPER_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime cada una» y vuelve a intentar.',
+  },
+  VENDIX_PRINT_SHEETS_UNSUPPORTED_001: {
+    code: 'VENDIX_PRINT_SHEETS_UNSUPPORTED_001',
+    httpStatus: 409,
+    devMessage:
+      'Para imprimir en hojas, la impresora debe estar instalada en Windows y su equipo tener Vendix Print 1.1 o más reciente.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',

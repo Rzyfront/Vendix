@@ -8,6 +8,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { WithholdingTaxService } from '../services/withholding-tax.service';
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { WithholdingCertificatePrintService } from '../services/withholding-certificate-print.service';
 import {
   WithholdingCertificateData,
@@ -596,21 +597,29 @@ export class WithholdingCertificateViewerComponent {
       });
   }
 
-  printCertificate(): void {
+  async printCertificate(): Promise<void> {
+    try {
+      await this.printCurrent();
+    } catch (error) {
+      this.toast.error(printFailureMessage(error, 'No se pudo imprimir el certificado'));
+    }
+  }
+
+  private async printCurrent(): Promise<void> {
     switch (this.kind()) {
       case 'suffered': {
         const cert = this.sufferedCertificate();
-        if (cert) this.printService.printSufferedCertificate(cert);
+        if (cert) await this.printService.printSufferedCertificate(cert);
         return;
       }
       case 'employee': {
         const cert = this.employeeCertificate();
-        if (cert) this.printService.printEmployeeCertificate(cert);
+        if (cert) await this.printService.printEmployeeCertificate(cert);
         return;
       }
       default: {
         const cert = this.practicedCertificate();
-        if (cert) this.printService.printCertificate(cert);
+        if (cert) await this.printService.printCertificate(cert);
       }
     }
   }

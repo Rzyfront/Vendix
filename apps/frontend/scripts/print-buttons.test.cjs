@@ -98,7 +98,8 @@ test('reconoce un botón que se salta Vendix Print', () => {
   assert.equal(count('documentPrint.print(request);'), 1);
   assert.equal(count('p = inject(DocumentPrintService); go() { this.p.print(request); }'), 1);
   assert.equal(count('this.documentPrint.printGatewayHtml(html, 1);'), 1);
-  assert.equal(count("this.documentPrint.printViaGateway({ formatType: 'quotation', documentId: 1 });"), 1);
+  assert.equal(count("this.documentPrint.printViaGateway({ formatType: 'credit_note', documentId: 1 });"), 1);
+  assert.equal(count("this.documentPrint.printViaGateway({ formatType: 'quotation', documentId: 1 });"), 0);
   assert.equal(count('this.documentPrint.printViaGateway({ formatType: format, documentId: 1 });'), 1);
   assert.equal(count("this.documentPrint.printViaGateway({ formatType: 'dispatch_note', documentId: 1 });"), 0);
   assert.equal(

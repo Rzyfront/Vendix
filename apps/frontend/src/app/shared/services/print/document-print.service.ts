@@ -22,7 +22,12 @@ import {
   MAX_UNANSWERED_IN_A_ROW,
   PrintUnansweredError,
 } from '../vendix-print/direct-print.service';
-import { LocalPrintDocument, PrintJob, PrintNotice } from '../vendix-print/vendix-print.models';
+import {
+  LocalPrintDocument,
+  PrintJob,
+  PrintNotice,
+  isCertificate,
+} from '../vendix-print/vendix-print.models';
 import {
   PrintGeometryMargins,
   resolvePrintGeometry,
@@ -194,7 +199,7 @@ export interface PrintRequest {
   sandbox?: boolean;
   /**
    * Vendix Print: which sheet this is. On roll paper it goes to the store's ticket
-   * printer when there is one. Without it the job always opens the browser dialog,
+   * printer when there is one; a withholding certificate, to its own sheet printer. Without it the job always opens the browser dialog,
    * and `apps/frontend/scripts/print-buttons.test.cjs` asks why.
    */
   direct?: DirectSheet;
@@ -540,22 +545,22 @@ export class DocumentPrintService {
       return { documents: 0, pages: 0, copies: 0, format: config.format };
     }
 
-    const roll = this.directRoll(request, config);
-    if (request.direct && roll) {
+    const paper = this.directPaper(request, config);
+    if (request.direct && paper) {
       const { rollStyles = '', ...sheet } = request.direct;
       const sent = await this.sendSheet({
         ...sheet,
         title: request.title || 'Documento',
-        html: this.buildDocumentHtml(roll, this.composeBlocks(bodies, 1), {
+        html: this.buildDocumentHtml(paper, this.composeBlocks(bodies, 1), {
           title: request.title,
           styles: `${request.styles ?? ''}${rollStyles}`,
         }),
         copies,
-        widthMm: roll.paperWidthMm,
-        printableWidthMm: roll.printableWidthMm,
-        contentWidthMm: roll.contentWidthMm,
+        widthMm: paper.paperWidthMm,
+        printableWidthMm: paper.printableWidthMm,
+        contentWidthMm: paper.contentWidthMm,
       });
-      if (sent) return { ...sent, documents: bodies.length, format: roll.format };
+      if (sent) return { ...sent, documents: bodies.length, format: paper.format };
     }
 
     const documentHtml = this.buildDocumentHtml(
@@ -575,11 +580,12 @@ export class DocumentPrintService {
   }
 
   /**
-   * Roll a sheet goes to Vendix Print on: its own paper or, if it is a letter/A4
-   * sheet that knows how to fit (`rollStyles`), the one of the store's tickets.
-   * `null` = only the browser can print it.
+   * Paper a sheet goes to Vendix Print on: its own roll or, if it is a letter/A4
+   * sheet that knows how to fit (`rollStyles`), the one of the store's tickets. A
+   * certificate keeps its own letter/A4 page. `null` = only the browser can print it.
    */
-  private directRoll(request: PrintRequest, own: ResolvedPrintConfig): ResolvedPrintConfig | null {
+  private directPaper(request: PrintRequest, own: ResolvedPrintConfig): ResolvedPrintConfig | null {
+    if (request.direct && isCertificate(request.direct.document)) return own.isRoll ? null : own;
     if (own.isRoll) return own;
     if (!request.direct?.rollStyles || request.overrides?.format) return null;
     const ticket = this.resolveConfig('pos_ticket');

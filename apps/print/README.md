@@ -1,9 +1,9 @@
 # Vendix Print
 
-App de Windows que imprime tickets y comandas de Vendix en silencio, sin el cuadro del navegador.
+App de Windows que imprime tickets, comandas y hojas carta de Vendix en silencio, sin el cuadro del navegador.
 Vive como un ícono junto al reloj.
 
-**Estado: conectada.** Se vincula a una tienda con un código e imprime sus comandas, tickets y facturas POS. Falta
+**Estado: conectada.** Se vincula a una tienda con un código e imprime sus comandas, tickets, facturas y documentos en hoja. Falta
 probarla con impresoras reales.
 Para probarla: [`PRUEBA.md`](PRUEBA.md). Lo que decide el servidor: [`SERVIDOR.md`](SERVIDOR.md).
 
@@ -37,6 +37,21 @@ usaría (`spooler::accepted`) y decide una sola vez (`crates/core/src/route.rs`)
 también si la hoja falla. Directo no pasa por los ajustes del controlador: si ese abre el cajón de dinero, ahí deja de abrirlo.
 Los controladores versión 4 y XPS se tragan los datos directos y Windows dice «impreso» (`spooler::passes_raw`).
 Agregar una familia de impresoras: `ESCPOS` en `route.rs`, solo si entiende `GS v 0`.
+
+### Hojas carta, media carta y A4
+
+Una hoja llega con `page`: el tamaño y los márgenes de su plantilla. Sale siempre por el controlador y en las páginas que
+haga falta. El espacio para el contenido no cambia, así que cada página trae lo mismo que en la vista previa
+(`crates/core/src/sheet.rs`):
+
+| La impresora | Sale |
+| --- | --- |
+| Tiene puesto ese papel | Con él, tal cual |
+| Tiene otro, pero acepta el de la plantilla | Se le pide ese papel |
+| Solo tiene otro donde cabe | En el suyo, con otros bordes. Si es algo más corto, con menos renglones por página |
+| Tiene uno donde no cabe, o es de rollo o de red | No sale: avisa qué papel pide la plantilla |
+
+`ci/hojas.py` imprime una cotización de varias páginas en carta, horizontal, media carta y A4, y la compara con Edge.
 
 ### Resolución del cabezal
 
@@ -77,6 +92,7 @@ Que la impresora la reciba no prueba que el papel salió bien: muchas térmicas 
 - `contrato-v1.json`: lo que envía y lee la app 1.0.0. Lo prueban la app, el Vendix de mentira y el servidor. **No se edita
   para que pase una prueba**: si el servidor deja de cumplirlo, los equipos ya instalados dejan de imprimir.
 - `contrato-v1-resolucion.json`: lo que se agregó después, la resolución elegida en Vendix. La app solo la lee.
+- `contrato-v1-hojas.json`: lo que se agregó en la 1.1, el tamaño y los márgenes de una hoja. La app solo lo lee.
 - `msix`: manifiesto e íconos del paquete.
 - `ci`: impresora y Vendix de mentira, y guiones de prueba que usa Actions.
 - `assets/*.css`: copia de los estilos que produce el servidor, solo para las hojas de ejemplo.

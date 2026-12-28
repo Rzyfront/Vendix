@@ -92,6 +92,11 @@ import {
   toCents as moneyToCents,
   undeliveredLineCents,
 } from '../utils/quick-close.util';
+import {
+  ROUTE_PDF_INCLUDE,
+  type RouteWithPayableStops,
+  withDerivedStops,
+} from '../utils/route-sheet.util';
 import { OPEN_RETURN_NOTE_WHERE } from '../../invoicing/credit-notes/undelivered-return.util';
 import {
   REFUND_OF_ORDER_SELECT,
@@ -108,10 +113,8 @@ import {
 import type { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/dto/confirm-dispatch-note.dto';
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
-  CardTerminalDueOrder,
   resolveCardTerminalDue,
   resolveNoteCardTerminalDue,
-  withoutPaymentResponses,
 } from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
@@ -493,87 +496,6 @@ const ROUTE_INCLUDE = {
 };
 
 /**
- * PDF-only include: a clone of {@link ROUTE_INCLUDE} that additionally pulls the
- * dispatch_note LINES (`dispatch_note_items`) so the PDF can build the
- * consolidated "DETALLE DE SALIDA DE ARTÍCULOS" page (sum of
- * `dispatched_quantity` per product across the route).
- *
- * Kept separate from `ROUTE_INCLUDE` on purpose so the plain
- * `GET /store/dispatch-routes/:id` response is NOT inflated with line items.
- * The lines are nested under the already-scoped `dispatch_routes` query, so no
- * extra model registration in `StorePrismaService` is required.
- */
-const ROUTE_PDF_INCLUDE = {
-  vehicle: true,
-  driver_user: {
-    select: { id: true, first_name: true, last_name: true, document_number: true },
-  },
-  origin_location: { select: { id: true, name: true, code: true } },
-  stops: {
-    orderBy: { stop_sequence: 'asc' as const },
-    include: {
-      dispatch_note: {
-        select: {
-          id: true,
-          dispatch_number: true,
-          customer_id: true,
-          customer_name: true,
-          // Live name fallback for legacy notes whose snapshot is blank.
-          customer: {
-            select: { legal_name: true, first_name: true, last_name: true },
-          },
-          grand_total: true,
-          status: true,
-          sales_order_id: true,
-          order_id: true,
-          needs_collection: true,
-          customer_address: true,
-          sales_order: { select: { id: true, order_number: true, status: true } },
-          invoice: { select: { payment_date: true } },
-          order: {
-            select: {
-              id: true,
-              ...CARD_TERMINAL_DUE_ORDER_SELECT,
-              payment_form: true,
-              credit_type: true,
-              shipping_address_snapshot: true,
-              addresses_orders_shipping_address_idToaddresses: {
-                select: {
-                  address_line1: true,
-                  address_line2: true,
-                  city: true,
-                  state_province: true,
-                  country_code: true,
-                  postal_code: true,
-                },
-              },
-            },
-          },
-          // PDF-only: lines feed the consolidated article-exit detail page.
-          dispatch_note_items: {
-            select: {
-              product_id: true,
-              product_variant_id: true,
-              ordered_quantity: true,
-              dispatched_quantity: true,
-              product: {
-                select: {
-                  name: true,
-                  sku: true,
-                  barcode: true,
-                  stock_unit: true,
-                },
-              },
-              product_variant: { select: { sku: true, name: true } },
-            },
-          },
-        },
-      },
-    },
-  },
-};
-
-/**
  * Post-commit payload emitted as `dispatch_note.confirmed` for a dispatch_note
  * that was auto-confirmed (draft → confirmed) while assembling/dispatching a
  * route. The reservation listener (`handleConfirmed`) reserves stock on this
@@ -691,48 +613,8 @@ export class RouteFlowService {
    * cash filter, settle gate, PDF, route response) consumes the result of
    * `getRoute`, so deriving here keeps all of them consistent.
    */
-  private withDerivedStopPrepaid<
-    R extends {
-      stops: Array<{
-        is_prepaid: boolean;
-        dispatch_note?: {
-          grand_total?: unknown;
-          customer_name?: string | null;
-          customer?: {
-            legal_name?: string | null;
-            first_name?: string | null;
-            last_name?: string | null;
-          } | null;
-          needs_collection?: boolean | null;
-          invoice?: { payment_date: Date | null } | null;
-          order?:
-            | ({ remaining_balance: Prisma.Decimal | null } & CardTerminalDueOrder)
-            | null;
-        } | null;
-      }>;
-    },
-  >(route: R): R {
-    return {
-      ...route,
-      stops: route.stops.map((stop) => ({
-        ...stop,
-        is_prepaid: deriveStopIsPrepaid(stop),
-        // Live amount still to collect (see `derivePendingAmount`).
-        pending_amount: derivePendingAmount(stop),
-        // «Por cobrar con datáfono»: informative, never collected on the route.
-        card_due_amount: resolveNoteCardTerminalDue(stop.dispatch_note),
-        dispatch_note: stop.dispatch_note
-          ? {
-              ...stop.dispatch_note,
-              order: withoutPaymentResponses(stop.dispatch_note.order),
-              customer_name: resolveCustomerSnapshotName(
-                stop.dispatch_note.customer_name,
-                stop.dispatch_note.customer,
-              ),
-            }
-          : stop.dispatch_note,
-      })),
-    };
+  private withDerivedStopPrepaid<R extends RouteWithPayableStops>(route: R): R {
+    return withDerivedStops(route);
   }
 
   /**

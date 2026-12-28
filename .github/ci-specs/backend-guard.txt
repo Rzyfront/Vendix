@@ -134,6 +134,7 @@ src/domains/store/notifications/notifications-push.service.spec.ts
 src/domains/store/notifications/silence/notice-silence.spec.ts
 src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
+src/domains/store/print-formats/services/__tests__/dispatch-sheets-content.spec.ts
 src/domains/store/products/products-bulk-image.service.spec.ts
 src/domains/store/products/products.service.variant-image.spec.ts
 src/domains/store/products/services/product-tax-combination.util.spec.ts
@@ -157,6 +158,7 @@ src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
+src/domains/store/vendix-print/vendix-print.sheets.spec.ts
 src/domains/store/vendix-whatsapp-assistant/approval-changes.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.spec.ts
 src/domains/store/withholding-tax/late-withholding.service.spec.ts

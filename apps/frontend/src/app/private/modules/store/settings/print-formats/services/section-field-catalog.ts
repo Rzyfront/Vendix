@@ -125,10 +125,17 @@ export const SECTION_FIELD_CATALOG: Readonly<Record<string, readonly CatalogFiel
   ],
   document_reference: [{ id: 'f_ref', key: 'document.reference_document_number', label: 'Doc. Afectado', format: 'text', position: 'left' }],
   shipping_info: [
+    { id: 'f_num', key: 'document.number', label: 'Remisión', format: 'text', position: 'left' },
+    { id: 'f_date', key: 'document.date_formatted', label: 'Fecha', format: 'date', position: 'left' },
+    { id: 'f_cname', key: 'customer.name', label: 'Cliente', format: 'text', position: 'left' },
+    { id: 'f_cnit', key: 'customer.tax_id', label: 'NIT / CC', format: 'text', position: 'left' },
+    { id: 'f_cphone', key: 'customer.phone', label: 'Teléfono', format: 'text', position: 'left' },
+    { id: 'f_caddr', key: 'customer.address', label: 'Dirección', format: 'text', position: 'left' },
     { id: 'f_carrier', key: 'document.shipping_carrier', label: 'Transportadora', format: 'text', position: 'left' },
     { id: 'f_tracking', key: 'document.shipping_tracking_number', label: 'Guía', format: 'text', position: 'left' },
     { id: 'f_origin', key: 'document.origin_location', label: 'Origen', format: 'text', position: 'left' },
     { id: 'f_dest', key: 'document.destination_location', label: 'Destino', format: 'text', position: 'left' },
+    { id: 'f_notes', key: 'document.notes', label: 'Notas', format: 'text', position: 'left' },
   ],
   locations_info: [
     { id: 'f_origin', key: 'document.origin_location', label: 'Origen', format: 'text', position: 'left' },
@@ -190,6 +197,7 @@ const DEFAULT_IDS_BY_TYPE: Readonly<Record<string, readonly string[]>> = Object.
   totals_summary: ['f_sub', 'f_disc', 'f_tax', 'f_tot', 'f_paym', 'f_chg'],
   totals: ['f_sub', 'f_disc', 'f_tax', 'f_tot', 'f_paym', 'f_chg'],
   footer: ['f_msg', 'f_powered'],
+  shipping_info: ['f_num', 'f_date', 'f_cname', 'f_cnit', 'f_cphone', 'f_caddr', 'f_carrier', 'f_tracking', 'f_notes'],
 });
 
 const LOGO_DEFAULT: CatalogField = { id: 'f_logo', key: 'store.logo_url', label: 'Logo (imagen)', format: 'text', position: 'center' };
