@@ -150,7 +150,11 @@ impl SheetPage {
         if usual.is_some_and(|u| same(u, asked)) {
             return Ok(only(self.placed(true)));
         }
-        let own = usual.filter(|u| u.0 > f64::from(MAX_ROLL_MM)).and_then(|u| self.on(u));
+        // Hay controladores de rollo que «aceptan» carta: lo que cuenta es lo que tienen puesto.
+        if let Some(roll) = usual.filter(|u| u.0 <= f64::from(MAX_ROLL_MM)) {
+            return Err(self.no_paper(roll));
+        }
+        let own = usual.and_then(|u| self.on(u));
         match accepted.map(paper_of) {
             Some(a) if same(a, asked) => Ok(only(self.placed(false))),
             Some(a) => own.map(only).ok_or_else(|| self.no_paper(usual.unwrap_or(a))),
@@ -268,6 +272,10 @@ mod tests {
         for has in [driver(80.0, 297.0), driver(127.0, 178.0)] {
             let text = letter.plan(has, has).unwrap_err();
             assert!(text.contains("216 × 279") && text.contains("Plantillas"), "{text}");
+        }
+        // Uno de rollo que dice que sí a la carta, o que no contesta.
+        for says in [driver(215.9, 279.4), None] {
+            assert!(letter.plan(driver(80.0, 297.0), says).is_err());
         }
         assert!(
             page(215.9, 279.4, 3.0)
