@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { LINE_CHARGED_TEXT, LINE_FIRED_OR_DELIVERED_TEXT } from '../../tables/utils/table-line-remove-block.util';
+import { LINE_CHARGED_TEXT, LINE_FIRED_OR_DELIVERED_TEXT, tableLineSentOrDelivered } from '../../tables/utils/table-line-remove-block.util';
 
 /**
  * QUI-1192 / D9: the ONE rule of «something was served» on a station account (a fact the station cannot void).
@@ -14,7 +14,7 @@ export interface ServedLineCandidate {
   service_line_kind: string | null;
   delivered_at: Date | null;
   inventory_consumed_at_fire: boolean | null;
-  kitchen_ticket_items?: readonly unknown[] | null;
+  kitchen_ticket_items?: ReadonlyArray<{ id?: number; status?: string | null; is_delivery_only?: boolean | null }> | null;
 }
 
 export const SERVED_LINE_WHERE = {
@@ -45,9 +45,11 @@ export const PRODUCED_VOID_REASON =
 export function removeBlockedReason(line: ServedLineCandidate, produced: boolean, charged: boolean): string | null {
   if (line.cancelled_at) return `${line.product_name} se canceló: no se cobra y queda como registro.`;
   if (charged) return LINE_CHARGED_TEXT;
-  if (line.delivered_at) return LINE_FIRED_OR_DELIVERED_TEXT;
-  // Any KDS row (even a cancelled one) keeps the line: deleting it would orphan the ticket history.
-  if (line.inventory_consumed_at_fire || (line.kitchen_ticket_items?.length ?? 0) > 0) return LINE_FIRED_OR_DELIVERED_TEXT;
+  // QUI-1458: a drink still waiting at the bar can be removed, with the table's own rule. A dish keeps the line
+  // with any KDS row, even a cancelled one.
+  if (tableLineSentOrDelivered(line) || line.kitchen_ticket_items?.some((row) => row.is_delivery_only !== true)) {
+    return LINE_FIRED_OR_DELIVERED_TEXT;
+  }
   if (produced) return `${line.product_name} ya se produjo; no se puede quitar de la cuenta.`;
   return null;
 }

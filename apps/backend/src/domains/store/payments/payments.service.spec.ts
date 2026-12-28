@@ -779,6 +779,10 @@ describe('PaymentsService', () => {
           options,
         );
         expect(announce).toHaveBeenCalledTimes(times);
+        // QUI-1458: la venta nueva también avisa a la entrega automática; la membresía no.
+        expect(emitMock.mock.calls.filter(([name]: any[]) => name === 'order.auto_delivery_requested')).toEqual(
+          times ? [['order.auto_delivery_requested', { store_id: 1, order_id: 9, trigger: 'added', whole_order: true, only_if_paid: true }]] : [],
+        );
       });
     });
 

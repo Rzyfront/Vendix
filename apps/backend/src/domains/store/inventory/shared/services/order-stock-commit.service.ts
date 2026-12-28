@@ -632,6 +632,8 @@ export class OrderStockCommitService {
    * Written by `OrderFlowService.deliverOrderItem` in the line's history. A line
    * whose delivery was undone still counts: its stock is out and delivering it
    * again costs 0. The entry is keyed by order, so a second full commit never posts it twice.
+   * A product without inventory control never commits, but its add-ons do leave the stock
+   * (`addons_consumed_at`): the history then holds only the cost of the add-ons.
    */
   private async costOfLinesDeliveredBefore(
     tx: Prisma.TransactionClient,
@@ -640,6 +642,7 @@ export class OrderStockCommitService {
       id: number;
       cancelled_at?: Date | null;
       inventory_committed?: boolean | null;
+      addons_consumed_at?: Date | null;
       inventory_consumed_at_fire?: boolean | null;
       fulfillment_destination?: string | null;
     }>,
@@ -647,7 +650,7 @@ export class OrderStockCommitService {
     const ids = lines
       .filter(
         (line) =>
-          line.inventory_committed &&
+          (line.inventory_committed || line.addons_consumed_at) &&
           !line.cancelled_at &&
           !line.inventory_consumed_at_fire &&
           line.fulfillment_destination !== 'production',

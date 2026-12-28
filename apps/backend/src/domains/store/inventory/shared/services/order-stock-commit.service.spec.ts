@@ -175,6 +175,22 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
     expect(again.committedItemCount).toBe(0);
   });
 
+  it('QUI-1458 — si el cobro ya descontó la venta directa, la entrega automática no descuenta otra vez', async () => {
+    const row = buildOrder();
+    txMock.orders.findUnique.mockImplementation(async () => row);
+    txMock.orders.findFirst.mockImplementation(async () => row);
+    txMock.order_items.updateMany.mockImplementation(async ({ where, data }: any) => {
+      const item = row.order_items.find((i) => i.id === where.id);
+      if (!item || item.inventory_committed !== where.inventory_committed) return { count: 0 };
+      item.inventory_committed = data.inventory_committed;
+      return { count: 1 };
+    });
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
+  });
+
   it('QUI-1012: venta de contado reabierta al programarla: al finalizarla en la entrega no vuelve a descontar inventario ni a registrar costo', async () => {
     // La venta se cobró y cerró en caja (línea ya descontada) y luego se
     // reabrió a `processing` al programar su entrega. «Finalizar» pasa por
@@ -1155,6 +1171,21 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
     setup('stock');
     await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
     await service.commitOrderDelivery(1, { ...OPTS, reason: 'Order completed' }, txMock);
+    expect(addonStockCalls()).toHaveLength(1);
+  });
+
+  it('QUI-1458 — al cobrar suma una sola vez el costo de la adición ya entregada, aunque el producto no controle inventario', async () => {
+    setup('stock', { products: { id: 100, track_inventory: false, product_type: 'physical' } });
+    // Entrega de la línea: solo sale la adición y su costo queda en el historial.
+    const delivery = await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    expect(delivery.totalCost).toBe(5);
+    expect(row.order_items[0].inventory_committed).toBe(false);
+    txMock.order_events.findMany.mockImplementation(async ({ where }: any) =>
+      where.order_item_id.in.includes(10) ? [{ payload: { stock_cost: delivery.totalCost } }] : [],
+    );
+
+    const charge = await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(charge.totalCost).toBe(5);
     expect(addonStockCalls()).toHaveLength(1);
   });
 

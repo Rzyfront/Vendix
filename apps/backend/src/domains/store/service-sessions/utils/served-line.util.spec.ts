@@ -55,6 +55,16 @@ describe('served-line.util (D9: una sola regla de «lo servido»)', () => {
     expect(removeBlockedReason(base, true, false)).toBe('Gaseosa ya se produjo; no se puede quitar de la cuenta.');
   });
 
+  it('QUI-1458: lo que espera en la barra se puede quitar, como en la mesa; un plato con comanda, no', () => {
+    const row = (status: string, is_delivery_only = true) => ({ ...base, kitchen_ticket_items: [{ id: 1, status, is_delivery_only }] });
+    expect(removeBlockedReason(row('pending'), false, false)).toBeNull();
+    expect(removeBlockedReason(row('ready'), false, false)).toBeNull();
+    expect(removeBlockedReason(row('delivered'), false, false)).not.toBeNull();
+    for (const status of ['pending', 'in_preparation', 'ready', 'cancelled']) {
+      expect(removeBlockedReason(row(status, false), false, false)).not.toBeNull();
+    }
+  });
+
   it('cobrada: el motivo es CHARGED y gana sobre entregado, cocina y producido; la cancelada conserva el suyo', () => {
     const charged = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
     expect(removeBlockedReason(base, false, true)).toBe(charged);

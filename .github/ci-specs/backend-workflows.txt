@@ -476,6 +476,7 @@ src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
+src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/service-stations/booking-offer/booking-offer.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts

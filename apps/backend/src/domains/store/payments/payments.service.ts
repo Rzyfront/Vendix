@@ -668,6 +668,7 @@ export class PaymentsService {
         user?.id ?? RequestContextService.getUserId(),
       );
 
+      let chargedOrderId: number | undefined;
       const result = await this.chargeAtCounter(user?.id, (counterSale) => this.paymentGateway.processPaymentWithNewOrder({
         orderId: createOrderPaymentDto.orderId,
         customerId: createOrderPaymentDto.customerId,
@@ -691,7 +692,25 @@ export class PaymentsService {
         billingAddressId: createOrderPaymentDto.billingAddressId,
         shippingAddressId: createOrderPaymentDto.shippingAddressId,
         ...(options?.lineTaxes && { lineTaxes: options.lineTaxes }),
-      }, counterSale), !options?.announcedByCaller);
+      }, {
+        ...counterSale,
+        onSucceeded: async (ctx) => {
+          await counterSale.onSucceeded(ctx);
+          chargedOrderId = ctx.orderId;
+        },
+      }), !options?.announcedByCaller);
+
+      // QUI-1458: la venta nace y se cobra aquí, así que nadie más avisa. La
+      // renovación de una membresía no entrega productos.
+      if (chargedOrderId && !options?.announcedByCaller) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: createOrderPaymentDto.storeId,
+          order_id: chargedOrderId,
+          trigger: 'added',
+          whole_order: true,
+          only_if_paid: true,
+        });
+      }
 
       return {
         success: true,

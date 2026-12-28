@@ -99,6 +99,24 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
     expect(api.undoAddedItems).toHaveBeenCalledOnceWith(80, [1]);
   });
 
+  it('QUI-1458: agua y cerveza de barra: «Deshacer» solo para el agua; solo cerveza, el aviso de siempre', () => {
+    settings.set({ restaurant: { auto_delivery: true } });
+    const beer = { id: 2, fulfillment_destination: 'stock', sent_to_bar: true };
+    api.addItemsBulk.and.returnValue(of({ order_id: 80, items: [{ id: 1, fulfillment_destination: 'stock' }, beer] }));
+    api.undoAddedItems.and.returnValue(of({}));
+    const c = withSession();
+    spyOn(c, 'refreshSession');
+    c.onModalAddItems([{ product_id: 5, quantity: 1 }, { product_id: 7, quantity: 1 }]);
+    expect([...c.autoDelivery.waiting()]).toEqual([1]);
+    toast.show.calls.mostRecent().args[0].action?.onClick();
+    expect(api.undoAddedItems).toHaveBeenCalledOnceWith(80, [1]);
+
+    toast.show.calls.reset();
+    api.addItemsBulk.and.returnValue(of({ order_id: 80, items: [beer] }));
+    c.onModalAddItems([{ product_id: 7, quantity: 1 }]);
+    expect(toast.show).not.toHaveBeenCalled();
+  });
+
   it('QUI-1458: «Deshacer» says so when something could not be removed', () => {
     settings.set({ restaurant: { auto_delivery: true } });
     api.addItemsBulk.and.returnValue(

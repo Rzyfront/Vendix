@@ -303,6 +303,36 @@ describe('AutoDeliveryListener', () => {
       expect(paid.delivered()).toEqual([1]);
     });
 
+    // Cuentas divididas, pago del QR confirmado por el personal y pago en línea desde la mesa.
+    it.each([
+      ['la última cuenta dividida o el personal que confirma el pago', 'processing', {}],
+      ['la pasarela, con la cuenta todavía abierta', 'draft', { only_if_paid: true }],
+    ])('cobra %s: la gaseosa que esperaba queda entregada, una sola vez aunque avisen dos', async (_who, state, over) => {
+      const t = build([water(1), water(2)], {
+        waiting: [1],
+        order: { ...qrTable, state, remaining_balance: 0 },
+      });
+      const charged = added([], { whole_order: true, ...over });
+      await t.listener.handleRequest(charged);
+      await t.listener.handleRequest(charged);
+      expect(t.delivered()).toEqual([1]);
+    });
+
+    it('un abono en línea a la mesa no entrega; con la opción apagada, saldarla tampoco', async () => {
+      const charged = added([], { whole_order: true, only_if_paid: true });
+      const partial = build([water(1)], { waiting: [1], order: { ...qrTable, remaining_balance: 500 } });
+      await partial.listener.handleRequest(charged);
+      expect(partial.deliverOrderItem).not.toHaveBeenCalled();
+
+      const off = build([water(1)], {
+        waiting: [1],
+        order: { ...qrTable, remaining_balance: 0 },
+        restaurant: { auto_delivery: false },
+      });
+      await off.listener.handleRequest(charged);
+      expect(off.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
     it('con «Enviar a cocina lo del QR» se entrega al pedirlo', async () => {
       const t = build([water(1)], { order: qrTable, restaurant: { qr_auto_fire: true } });
       await t.listener.handleRequest(added([1], { awaits_confirmation: true }));

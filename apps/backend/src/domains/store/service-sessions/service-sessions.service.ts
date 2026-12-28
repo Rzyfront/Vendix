@@ -2953,16 +2953,25 @@ export class ServiceSessionsService {
       // QUI-1458: with «Entregas automáticas» a drink controlled by the bar reaches its screen when it is added,
       // like the table; its «Listo» is what delivers it. Turned off, the station works as before.
       let barTicketIds: number[] = [];
+      let barItemIds: number[] = [];
       const autoDelivery = await loadAutoDeliveryStore(tx, storeId);
       if (autoDelivery) {
         const sent = await this.kitchenFire?.sendDeliveryLinesInTx(tx, storeId, orderId, {
           orderItemIds: items.map((item) => item.id),
         });
         barTicketIds = sent?.createdTicketIds ?? [];
+        barItemIds = sent?.orderItemIds ?? [];
         // Who added it: «Deshacer» only works for that person.
         await recordAddedLines(this.orderHistory, tx, { storeId, orderId, origin: 'service_station' }, items);
       }
-      return { order_id: orderId, grand_total: totals.grand_total, items, barTicketIds, settings: autoDelivery?.settings ?? null };
+      return {
+        order_id: orderId,
+        grand_total: totals.grand_total,
+        // The screen offers «Deshacer» only for what did not go to the bar.
+        items: items.map((item) => (barItemIds.includes(item.id) ? { ...item, sent_to_bar: true } : item)),
+        barTicketIds,
+        settings: autoDelivery?.settings ?? null,
+      };
     });
     const { barTicketIds, settings: storeSettings, ...result } = added;
 
@@ -3206,7 +3215,7 @@ export class ServiceSessionsService {
         include: {
           products: { select: { product_type: true, track_inventory: true } },
           product_variants: { select: { track_inventory_override: true } },
-          kitchen_ticket_items: { select: { id: true }, take: 1 },
+          kitchen_ticket_items: { select: { id: true, status: true, is_delivery_only: true } },
         },
       });
       if (!item) {
@@ -3230,6 +3239,26 @@ export class ServiceSessionsService {
           : false;
       const blocked = removeBlockedReason(item, produced, false);
       if (blocked) throw new VendixHttpException(ErrorCodes.STATION_006, blocked);
+      const done = async () => {
+        const totals = await this.recalcOrderTotals(tx, session.order_id!, now);
+        await this.writeProgress(tx, storeId, session.id, 'item_removed', userId ?? null, `Se eliminó ${item.product_name} de la cuenta`);
+        return { deleted: true, itemId, grand_total: totals.grand_total, production: item.fulfillment_destination === 'production' };
+      };
+      // QUI-1458: a drink waiting at the bar leaves like on the table: its row is cancelled, its reservation is
+      // released and the line stays as cancelled (the bar ticket points to it).
+      if (item.kitchen_ticket_items.length > 0) {
+        const account = await tx.orders.findFirst({
+          where: { id: session.order_id!, store_id: storeId },
+          select: { id: true, store_id: true, stores: { select: { organization_id: true } } },
+        });
+        const cancelEffects = await this.orderFlow.cancelOrderItemInTx(tx, {
+          order: account,
+          orderItemId: itemId,
+          reason: 'Quitado de la cuenta de la estación',
+          skipTotalsRecalc: true,
+        });
+        return { ...(await done()), cancelEffects };
+      }
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);
       // Review r6: a production line reserved nothing (made to order, like the table): releasing here would free a
@@ -3243,14 +3272,14 @@ export class ServiceSessionsService {
 
       // order_item_taxes cae en cascada con la línea.
       await tx.order_items.delete({ where: { id: itemId } });
-      const totals = await this.recalcOrderTotals(tx, session.order_id!, now);
-
-      await this.writeProgress(tx, storeId, session.id, 'item_removed', userId ?? null, `Se eliminó ${item.product_name} de la cuenta`);
-      return { deleted: true, itemId, grand_total: totals.grand_total, production: item.fulfillment_destination === 'production' };
+      return { ...(await done()), cancelEffects: null };
     });
 
     // QUI-1192: like every write point (QUI-995), the sync heals the production order of a removed line. Best-effort.
-    const { production, ...removed } = result;
+    const { production, cancelEffects, ...removed } = result;
+    if (cancelEffects) {
+      await this.orderFlow.runOrderItemCancelEffectsAfterCommit(session.order_id, itemId, storeId, cancelEffects);
+    }
     if (production) {
       await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: session.order_id });
     }

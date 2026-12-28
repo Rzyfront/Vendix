@@ -83,7 +83,10 @@ import { VexFabClearDirective } from '../../../../../../../shared/components/vex
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
 /** What `POST service-sessions/:id/items` returns of each new line. */
-type AddedLine = Pick<StationServiceLine, 'id' | 'fulfillment_destination'>;
+type AddedLine = Pick<StationServiceLine, 'id' | 'fulfillment_destination'> & {
+  /** QUI-1458: it went to the bar's screen; its «Listo» delivers it. */
+  sent_to_bar?: boolean;
+};
 
 interface SessionOrder {
   id: number;
@@ -1066,10 +1069,11 @@ export class ServiceSessionPageComponent {
 
   /**
    * QUI-1458: with «Entregas automáticas», what is not prepared is delivered once added; for a few
-   * seconds it can be undone. Off, the usual notice.
+   * seconds it can be undone. What went to the bar waits for its «Listo» and is removed from the account.
+   * Off, the usual notice.
    */
   private announceAdded(message: string, orderId: number | undefined, lines: AddedLine[]): void {
-    const ids = lines.filter((line) => line.fulfillment_destination === 'stock').map((line) => line.id);
+    const ids = lines.filter((line) => line.fulfillment_destination === 'stock' && !line.sent_to_bar).map((line) => line.id);
     if (this.storeSettings.settings()?.restaurant?.auto_delivery !== true || !orderId || !ids.length) {
       this.toast.success(message);
       return;

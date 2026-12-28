@@ -4743,7 +4743,11 @@ export class OrderFlowService {
     // Mesa: la sesion sigue abierta (cierre manual) y el stock de platos ya se
     // consumio al fire; NO se ejecuta el commit direct_delivery. La orden queda
     // en `processing` lista para finalizar.
-    if (table) return;
+    if (table) {
+      // QUI-1458: cobrar confirma lo que el comensal pidió por QR.
+      this.requestAutoDeliveryAfterCharge(order, undefined, undefined);
+      return;
+    }
     const current = await this.prisma.orders.findFirst({
       where: { id: orderId, store_id: order.store_id },
       include: { order_items: { include: { products: { select: { requires_serial_numbers: true } } } } },
@@ -4771,6 +4775,8 @@ export class OrderFlowService {
         reason: 'POS Sale (cuentas financieras cobradas)', userId: actorUserId ?? context?.user_id,
       });
     }
+    // QUI-1458: después de descontar, para que la entrega encuentre la línea ya descontada.
+    this.requestAutoDeliveryAfterCharge(order, undefined, undefined);
   }
 
   /**

@@ -2325,6 +2325,21 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       ]);
     });
 
+    it('QUI-1458: agua y cerveza de barra: la respuesta dice cuál fue a la barra', async () => {
+      const kitchenFire = {
+        sendDeliveryLinesInTx: jest.fn().mockResolvedValue({ createdTicketIds: [900], joinedTicketIds: [], orderItemIds: [99] }),
+        emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
+      };
+      Object.assign(service as any, { kitchenFire, orderHistory: { recordMany: jest.fn().mockResolvedValue(undefined) } });
+      (service as any).addItemTx.mockResolvedValueOnce({ id: 98 }).mockResolvedValueOnce({ id: 99 });
+      const { tx } = buildOrderTx([{ name: 'Agua', gross: 3000 }, { name: 'Cerveza', gross: 10000 }]);
+      tx.service_sessions.findFirst.mockResolvedValue(live({ deposit_exhausted_policy: null }));
+      tx.store_settings.findFirst.mockResolvedValue({ settings: { restaurant: { auto_delivery: true } } });
+      tx.stores = { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) };
+      const added = await service.addItemsBulk(30, [{ product_id: 5 }, { product_id: 6 }] as any);
+      expect(added.items).toEqual([{ id: 98 }, { id: 99, sent_to_bar: true }]);
+    });
+
     it('en recarga rechaza el consumo que pasa el anticipo y nombra lo que falta', async () => {
       const { tx } = buildOrderTx([{ name: 'Cerveza', gross: 1000000 }]);
       tx.service_sessions.findFirst.mockResolvedValue(live());
@@ -2582,6 +2597,39 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
       await expect(service.removeItem(30, 1)).resolves.toMatchObject({ deleted: true, itemId: 1 });
       expect(tx.order_items.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+    });
+
+    describe('QUI-1458: cerveza que espera en la barra', () => {
+      const setup = (rows: object[]) => {
+        prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
+        const { tx, items } = buildOrderTx([{ name: 'Cerveza', gross: 10000 }]);
+        tx.service_sessions.findFirst.mockResolvedValue({ settled_at: null });
+        tx.payments = { findMany: jest.fn().mockResolvedValue([]) };
+        tx.order_items.findFirst.mockResolvedValue({ ...items[0], products: { product_type: 'physical', track_inventory: true }, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: rows });
+        jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
+        jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+        const effects = { alreadyCancelled: false };
+        const seam = {
+          cancelOrderItemInTx: jest.fn().mockResolvedValue(effects),
+          runOrderItemCancelEffectsAfterCommit: jest.fn().mockResolvedValue(undefined),
+        };
+        Object.assign(orderFlow, seam);
+        return { tx, effects, seam };
+      };
+
+      it('se quita como en la mesa: cancela su fila de barra y no borra la línea', async () => {
+        const { tx, effects, seam } = setup([{ id: 3, status: 'pending', is_delivery_only: true }]);
+        await expect(service.removeItem(30, 1)).resolves.toEqual({ deleted: true, itemId: 1, grand_total: 0 });
+        expect(seam.cancelOrderItemInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ orderItemId: 1, skipTotalsRecalc: true }));
+        expect(seam.runOrderItemCancelEffectsAfterCommit).toHaveBeenCalledWith(200, 1, 1, effects);
+        expect(tx.order_items.delete).not.toHaveBeenCalled();
+      });
+
+      it.each(['pending', 'in_preparation', 'ready'])('un plato %s sigue bloqueado', async (status) => {
+        const { seam } = setup([{ id: 3, status, is_delivery_only: false }]);
+        await expect(service.removeItem(30, 1)).rejects.toMatchObject({ message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden' });
+        expect(seam.cancelOrderItemInTx).not.toHaveBeenCalled();
+      });
     });
 
     it('sin liquidar quita el ítem como siempre', async () => {

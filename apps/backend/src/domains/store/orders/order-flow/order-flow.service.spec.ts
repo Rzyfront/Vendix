@@ -9232,6 +9232,73 @@ describe('OrderFlowService.settleFinancialSplitSource — guardia de stock (docs
 // PR #858 hallazgo 4 — la base de reteIVA (`ivaAmount`) que `flow/pay` le
 // pasa a `resolveSufferedByOperation` es el IVA de la línea, no Σ de todos
 // sus impuestos: un INC no entra. `tax_type` nulo = IVA (fila legada).
+describe('OrderFlowService — la cuenta saldada avisa a la entrega automática (QUI-1458)', () => {
+  const NOTICE = {
+    store_id: 105, order_id: 9635, trigger: 'added', whole_order: true,
+  };
+  const paid = (amount: number) => ({ state: 'succeeded', amount });
+
+  const build = (opts: { payments: object[]; split?: number | null; table?: boolean; session?: number | null }) => {
+    const steps: string[] = [];
+    const prisma = {
+      table_sessions: { findFirst: jest.fn(async () => (opts.table === false ? null : { id: 910 })) },
+      orders: {
+        updateMany: jest.fn(async () => { steps.push('processing'); return { count: 1 }; }),
+        findFirst: jest.fn(async () => ({ channel: 'pos', delivery_type: 'direct_delivery', order_items: [] })),
+      },
+    };
+    const emit = jest.fn((name: string, _payload?: object) => { steps.push(name); });
+    const service = new OrderFlowService(
+      prisma as any, { emit } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      { commitOrderDelivery: jest.fn(async () => { steps.push('stock'); }) } as any,
+      {} as any,
+    );
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: 9635, store_id: 105, state: 'draft', grand_total: 100, payments: opts.payments,
+      active_financial_split_id: opts.split ?? null, service_session_id: opts.session ?? null,
+    });
+    jest.spyOn(service as any, 'promoteDraftToCreated').mockResolvedValue(true);
+    jest.spyOn(service as any, 'emitPosSaleCompletedIfFullyPaid').mockResolvedValue(undefined);
+    const notices = () => emit.mock.calls.filter(([name]) => name === 'order.auto_delivery_requested').map(([, data]) => data);
+    return { service, emit, steps, notices };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('mesa por cuentas divididas: las primeras partes no avisan y la última avisa una vez', async () => {
+    const first = build({ split: 3, payments: [paid(60)] });
+    await first.service.settleFinancialSplitSource(9635);
+    expect(first.notices()).toEqual([]);
+
+    const last = build({ split: 3, payments: [paid(60), paid(40)] });
+    await last.service.settleFinancialSplitSource(9635);
+    expect(last.notices()).toEqual([NOTICE]);
+    expect(last.steps).toEqual(['processing', 'order.auto_delivery_requested']);
+  });
+
+  it('pago del QR confirmado por el personal: avisa al saldar, con un abono no', async () => {
+    const abono = build({ payments: [paid(30)] });
+    await abono.service.settlePaidTableOrder(9635);
+    expect(abono.notices()).toEqual([]);
+
+    const settled = build({ payments: [paid(100)] });
+    await settled.service.settlePaidTableOrder(9635);
+    expect(settled.notices()).toEqual([NOTICE]);
+  });
+
+  it('estación saldada con el anticipo: avisa una vez, después de descontar existencias', async () => {
+    const t = build({ table: false, session: 77, payments: [paid(100)] });
+    await t.service.settlePaidServiceSessionOrder(9635);
+    expect(t.steps).toEqual(['processing', 'stock', 'order.auto_delivery_requested']);
+  });
+
+  it('si el aviso falla, la cuenta queda cobrada igual', async () => {
+    const t = build({ payments: [paid(100)] });
+    t.emit.mockImplementation(() => { throw new Error('sin oyentes'); });
+    await expect(t.service.settlePaidTableOrder(9635)).resolves.toBeUndefined();
+  });
+});
+
 describe('OrderFlowService.emitLegPaymentReceivedEvents — base de reteIVA', () => {
   it('ivaAmount suma sólo IVA (y filas sin tipar); INC queda fuera', async () => {
     const prismaMock: any = {

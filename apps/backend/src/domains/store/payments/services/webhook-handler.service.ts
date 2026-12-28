@@ -47,6 +47,7 @@ import {
   GATEWAY_TABLE_PAYMENT_EVENT,
   type GatewayTablePaymentEvent,
 } from '../../tables/gateway-table-payment.event';
+import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
 import {
@@ -568,6 +569,17 @@ export class WebhookHandlerService {
     // A reopened order follows the normal paid flow: nothing to reconcile.
     if (result.tablePayment && !reopened) {
       this.eventEmitter.emit(GATEWAY_TABLE_PAYMENT_EVENT, result.tablePayment);
+      // QUI-1458: an open check paid online from the table QR stays in `draft`, so
+      // no state change tells it was charged (`confirmOrderPaid` tells the rest).
+      if (!result.tablePayment.late && !result.shouldConfirmOrder) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: order.store_id,
+          order_id: order.id,
+          trigger: 'added',
+          whole_order: true,
+          only_if_paid: true,
+        });
+      }
     }
     if (result.orderId && (result.shouldConfirmOrder ||
         (reopened && await this.isOrderFullyPaid(this.prisma.withoutScope() as unknown as Prisma.TransactionClient, result.orderId)))) {
