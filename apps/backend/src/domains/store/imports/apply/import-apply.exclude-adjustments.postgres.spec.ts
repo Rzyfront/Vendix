@@ -692,7 +692,6 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
 
   // ─── Solicitudes que no se pudieron cerrar ──────────────────────────────
 
-  /** One started request of a count that the person leaves out while closing it fails. */
   it('si cerrar lo que se reabrió falla, «Revisar aprobaciones» responde lo que pasó y la carga ya siguió (u5-25)', async () => {
     const { owner } = await createStore();
     const old = await product(owner);
@@ -733,6 +732,28 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     expect(left.request).not.toHaveProperty('withdrawn');
   });
 
+  it('si tampoco se puede quitar la marca, quien llama recibe el error que impidió cerrarla (u5-25)', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const [gate] = await gatesOf(owner);
+    const client = db();
+    let writes = 0;
+    const failing = new Proxy(client, {
+      get: (of, key) => {
+        if (key === '$transaction') return async () => { throw new Error('la causa'); };
+        // The first one leaves the mark, the second one takes it away.
+        if (key === '$executeRaw') return async (...args: unknown[]) => { if (++writes > 1) throw new Error('la marca'); return of.$executeRaw(...args); };
+        const value = Reflect.get(of, key);
+        return typeof value === 'function' ? value.bind(of) : value;
+      },
+    });
+    await expect(as(owner, () => withdrawGate(failing, engine, gate, 'x'))).rejects.toThrow('la causa');
+    expect(writes).toBe(2);
+  });
+
+  /** One started request of a count that the person leaves out while closing it fails. */
   async function leftOpen() {
     const { owner, boss } = await createStore();
     const old = await product(owner);

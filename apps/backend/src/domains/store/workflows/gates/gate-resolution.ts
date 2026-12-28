@@ -142,7 +142,8 @@ export async function withdrawGate(
       await engine.cancel({ instanceId: now.instance_id, reason });
       return true;
     } catch (error) {
-      await unmark();
+      // What stopped the cancellation is what the caller has to know, also if the mark stays.
+      await unmark().catch(() => undefined);
       const moved = error instanceof VendixHttpException && GATE_MOVED_CODES.has(error.errorCode);
       if (!moved || attempt >= GATE_WITHDRAW_ATTEMPTS) throw error;
     }
