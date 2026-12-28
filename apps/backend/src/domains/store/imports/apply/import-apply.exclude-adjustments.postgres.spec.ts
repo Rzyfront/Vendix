@@ -646,17 +646,34 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
   describe('ajustes de organización, con su destino encendido', () => {
     useImportScope({}, ['org_inventory_adjustments']);
 
-    it('organización: «Excluir» pide el permiso de la organización; con él, la solicitud se cierra y ninguna bodega cambia', async () => {
-      const { owner } = await createStore();
+    const ORG_COUNTS: Omit<Sheet, 'rows'> = { target: 'org_inventory_adjustments', movement: 'stock_count', fields: ['sku', 'location', 'quantity'] };
+    beforeEach(() => {
       if (!registry.get('org_inventory_adjustments')) {
         const get = <T>(token: any): T => app.get(token, { strict: false });
         new OrgAdjustmentsImportTargetsRegistrar(
           registry, prisma, get(InventoryAdjustmentsService), get(OperatingScopeService), get(ImportStockEntryCheck), app.get(ModuleRef),
         ).onModuleInit();
       }
+    });
+
+    it('la solicitud dice el nombre del producto aunque sea de otra tienda (u5-25)', async () => {
+      const { owner } = await createStore();
+      const tag = uid();
+      const other = await db().stores.create({ data: { organization_id: owner.organization_id, name: `Otra ${tag}`, slug: `o-${tag}`, tax_id: `8${tag}`.slice(0, 15) } });
+      // A transfer left it in the warehouse of this store.
+      const foreign = await product(owner);
+      await db().products.update({ where: { id: foreign.id }, data: { store_id: other.id, name: 'Café de la otra tienda' } });
+      const { code } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: owner.store_id } });
+      const run = await preview(owner, [{ ...ORG_COUNTS, rows: [[foreign.sku, code, 30]] }], { module: 'org_inventory_adjustments', scope: 'organization' });
+      expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+      const gates = await gatesOf(owner);
+      expect(gates.map((g) => [g.entity_id, g.context.product_name])).toEqual([[foreign.id, 'Café de la otra tienda']]);
+    });
+
+    it('organización: «Excluir» pide el permiso de la organización; con él, la solicitud se cierra y ninguna bodega cambia', async () => {
+      const { owner } = await createStore();
       const old = await product(owner);
       const { code } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: owner.store_id } });
-      const ORG_COUNTS: Omit<Sheet, 'rows'> = { target: 'org_inventory_adjustments', movement: 'stock_count', fields: ['sku', 'location', 'quantity'] };
       const run = await preview(owner, [{ ...ORG_COUNTS, rows: [[old.sku, code, 30]] }], { module: 'org_inventory_adjustments', scope: 'organization' });
       expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
       // The permission of the store is not the one of the organization.
