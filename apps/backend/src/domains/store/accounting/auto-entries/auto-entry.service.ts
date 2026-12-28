@@ -2580,6 +2580,69 @@ export class AutoEntryService {
       : `SKIPPED_SALE_COST_NOT_BOOKED: ${AutoEntryService.noCostToReturn(event)}`;
   }
 
+  /**
+   * ¿Un aviso de la bandeja que espera a su origen todavía puede dejar un asiento? Mira hoy
+   * lo mismo que «Reintentar», sin escribir nada: el origen ya entró a los libros, o está él
+   * mismo pendiente. Un aviso que no se reconoce cuenta como que sí.
+   */
+  async noticeCanPost(notice: {
+    organization_id: number;
+    source_type: string | null;
+    error_message: string;
+    event_payload: unknown;
+  }): Promise<boolean> {
+    const { organization_id, event_payload } = notice;
+    const ar_payment = AutoEntryService.arPaymentReplayEvent(event_payload);
+    if (notice.source_type === 'ar_payment' && ar_payment) {
+      const { source_type, source_id } = ar_payment;
+      if ((await this.resolveArPaymentOrigin(ar_payment)).posted) return true;
+      if (!source_id || !AutoEntryService.AR_PAYMENT_SALE_ORIGINS.has(source_type)) return false;
+      return this.hasOpenEntry(organization_id, [
+        `credit_sale.created#${source_id}`,
+        `${CREDIT_SALE_LIFECYCLE_SOURCE}#${source_id}`,
+        `lodging.folio_sale#${source_id}`,
+      ]);
+    }
+    const event = event_payload as AutoEntryEventData | null;
+    if (event?.employee_advance && event.employee_advance.step !== 'delivered') {
+      return !!(await this.advanceDelivery(event.employee_advance.event));
+    }
+    if (!event || !notice.error_message.startsWith('SKIPPED_SALE_COST_NOT_BOOKED')) return true;
+    const sale = await this.returnedCostSale(event);
+    if (!sale || (await this.returnableCost(event, sale)).limit > 0) return true;
+    return this.hasOpenEntry(
+      organization_id,
+      sale.voids_return
+        ? [`dispatch_note.received#${event.source_id}`]
+        : [...(await this.costEntriesOfSale(event, sale)).charges],
+    );
+  }
+
+  /** ¿Alguno de estos asientos (`origen#id`) sigue abierto en la bandeja, también omitido? */
+  private async hasOpenEntry(organization_id: number, keys: string[]): Promise<boolean> {
+    if (keys.length === 0) return false;
+    const rows = await this.prisma.withoutScope().accounting_entry_failures.findMany({
+      where: {
+        organization_id,
+        resolved_at: null,
+        NOT: {
+          OR: [
+            { error_message: { startsWith: 'DETECTED_' } },
+            // Una devolución que espera su costo no es el origen de otra: si puede entrar, cuenta ella.
+            { error_message: { startsWith: 'SKIPPED_SALE_COST_NOT_BOOKED' } },
+          ],
+        },
+        OR: keys.map((key) => {
+          const [source_type, id] = key.split('#');
+          return { source_type, source_id: { in: [Number(id)] } };
+        }),
+      },
+      select: { id: true },
+      take: 1,
+    });
+    return rows.length > 0;
+  }
+
   private static noCostToReturn(event: AutoEntryEventData): string {
     return event.source_type === 'dispatch_note.void'
       ? 'Esta remisión no tiene asiento de costo: no hay costo que reversar.'

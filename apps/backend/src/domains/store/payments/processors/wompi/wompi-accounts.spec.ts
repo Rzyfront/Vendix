@@ -121,11 +121,11 @@ describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
     const applyWompiTransaction = jest.fn(async () => 'succeeded');
     const service = new WompiReconciliationService({} as any, factory, encryption, { applyWompiTransaction } as any);
     const outcome = await (service as any).reconcileOne({
-      id: 8, store_id: 3, gateway_reference: REFERENCE, transaction_id: null,
+      id: 8, orders: { store_id: 3 }, gateway_reference: REFERENCE, transaction_id: null,
       store_payment_method: { custom_config: CONFIG },
     });
     expect(outcome).toBe('transitioned');
-    expect(applyWompiTransaction).toHaveBeenCalledWith(PAID, expect.anything());
+    expect(applyWompiTransaction).toHaveBeenCalledWith(PAID, 3, expect.anything());
   });
 
   it('al confirmar, solo la cuenta anterior tiene un límite de espera', async () => {

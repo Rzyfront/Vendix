@@ -127,10 +127,9 @@ export interface NormalizedColumn {
    * Numeric columns where a written `,` or `.` reads as thousands in some
    * cells («2,500» → 2500) and as decimals in others («1,5» → 1.5): read
    * with `parseMoneyCell` (same as the writer) but worth the K `format`
-   * question (D19). Native numbers (JSON) never count. In a `sheetjs` source,
-   * also a column whose only figures with a separator are «d.ddd» («5.000»,
-   * «45.900»): Colombian thousands typed as text or en-US decimals. In any
-   * source, also when the first figure in doubt comes after the sample.
+   * question (D19). Native numbers (JSON) never count. Also a column whose
+   * only figures with a separator have three digits after it («5.000»,
+   * «12,000»), whatever the source and the row they come in.
    */
   decimal_ambiguous?: boolean;
   /**
@@ -142,7 +141,8 @@ export interface NormalizedColumn {
    * Numeric columns of a `sheetjs` source whose written figures are all in
    * the en-US form SheetJS renders and at least one can only be en-US
    * («1,234.56», «0.125», «1.5»): `.` is the decimal separator, and those figures reach `parseMoneyCell` as numbers, like a
-   * native value. `,`: a source-system profile declared it as the decimal
+   * native value. In any source, the one of a figure that starts with zero
+   * («0,500») when no other contradicts it. `,`: a source-system profile declared it as the decimal
    * separator (D19); figures in the «4.500,50» / «320,125» form are read with
    * it (`.` as thousands) and reach `parseMoneyCell` as numbers.
    * Unset: the text goes to `parseMoneyCell` as written.

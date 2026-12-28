@@ -34,6 +34,23 @@ export function cellText(raw: unknown): string {
 const CURRENCY_TOKEN = /(us\$|cop|usd|eur|€|\$)/i;
 
 /**
+ * The decimal separator of a figure that starts with zero («0,500», «0.125»,
+ * «.500»): three digits after it are never thousands. `null` for any other text.
+ */
+export function zeroLedSeparator(text: string): '.' | ',' | null {
+  const core = text
+    .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
+    .replace(/[\s%()+-]/g, '');
+  return (/^0*([.,])\d+$/.exec(core)?.[1] as '.' | ',' | undefined) ?? null;
+}
+
+/** `parseMoneyCell` for the importer: it reads «0,500» as thousands, here it is a half. */
+function parseFigure(text: string): number | null {
+  // Only three digits read as thousands: a fourth one keeps the value and says decimals.
+  return parseMoneyCell(zeroLedSeparator(text) ? text.replace(/[.,]\d{3}(?!\d)/, '$&0') : text);
+}
+
+/**
  * A cell that is a figure: digits with `.`/`,` separators, an optional sign
  * or accounting parentheses, currency symbol or code and trailing `%`.
  */
@@ -53,15 +70,16 @@ export function isNumericText(text: string): boolean {
 export function parseNumberCell(text: string): number | null {
   if (!isNumericText(text)) return null;
   if (/^\(?\s*(us\$|cop|usd|eur|€|\$)\s*-/i.test(text)) return null;
-  return parseMoneyCell(text.replace(/%/g, ''));
+  return parseFigure(text.replace(/%/g, ''));
 }
 
 /**
  * A figure as SheetJS renders a numeric cell with `raw: false` (always
  * en-US: «1,234.56», «-$1,234.00», «(1,234)», «0.125», «19%»): its number,
- * or `null` when the text is not in that strict form («1.234,56», «1,5»).
+ * or `null` when the text is not in that strict form («1.234,56», «1,5», «0,500»).
  */
 export function parseRenderedNumber(text: string): number | null {
+  if (zeroLedSeparator(text) === ',') return null;
   const core = text.replace(/(us\$|cop|usd|eur|€|\$)/gi, '').replace(/\s/g, '');
   const match =
     /^([-+]?)(\(?)([-+]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(\)?)%?$/.exec(core);
@@ -77,10 +95,11 @@ export function parseRenderedNumber(text: string): number | null {
  * A figure written with `,` as the decimal separator and `.` as the
  * thousands one, the convention a source-system profile declares (D19):
  * «4.500,50» → 4500.5, «320,125» → 320.125, «0,125» → 0.125, «5.000» → 5000.
- * `null` when the text is not in that strict form («1,234.56», «1.5»), so the
+ * `null` when the text is not in that strict form («1,234.56», «1.5», «0.125»), so the
  * caller falls back to its own reading instead of guessing.
  */
 export function parseCommaDecimalNumber(text: string): number | null {
+  if (zeroLedSeparator(text) === '.') return null;
   const core = text.replace(/(us\$|cop|usd|eur|€|\$)/gi, '').replace(/\s/g, '');
   const match =
     /^([-+]?)(\(?)([-+]?)(\d{1,3}(?:\.\d{3})+|\d+)(,\d+)?(\)?)%?$/.exec(core);
@@ -95,8 +114,8 @@ export function parseCommaDecimalNumber(text: string): number | null {
 
 /**
  * How a written figure uses its only separator: `thousands` when it is
- * followed by exactly 3 digits («2,500», «5.000»), `decimal` otherwise
- * («1,5», «4201.68»). `null` with no separator or with both kinds (those
+ * followed by exactly 3 digits («2,500», «5.000», «4000.000»), `decimal` otherwise
+ * («1,5», «4201.68», «0,500»). `null` with no separator or with both kinds (those
  * read one way only: «1.234,56»).
  */
 export function separatorUse(
@@ -108,7 +127,7 @@ export function separatorUse(
   const match = /^\d+([.,])(\d+)$/.exec(core);
   if (!match) return null;
   const separator = match[1] as '.' | ',';
-  if (match[2].length === 3 && /^\d{1,3}[.,]/.test(core)) {
+  if (match[2].length === 3 && !zeroLedSeparator(core)) {
     return { separator, use: 'thousands' };
   }
   return { separator, use: 'decimal' };
@@ -225,7 +244,7 @@ export function parseQuantityCell(
   if (text.length > QUANTITY_MAX_CHARS) return null;
   const match = QUANTITY.exec(text);
   if (!match) return null;
-  const value = parseMoneyCell(match[1]);
+  const value = parseFigure(match[1]);
   if (value === null) return null;
   if (!match[2]) return { value, unit: null };
   const unit = unitOf(match[2]);

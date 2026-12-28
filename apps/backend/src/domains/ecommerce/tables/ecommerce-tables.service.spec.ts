@@ -255,7 +255,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     it('aplica el pago por el mismo camino del webhook, que asienta y actualiza el saldo', async () => {
       const apply = arrange('pending');
       await expect(service.confirmWompiTablePayment(TOKEN, 8)).resolves.toMatchObject({ state: 'succeeded' });
-      expect(apply).toHaveBeenCalledWith(txn);
+      expect(apply).toHaveBeenCalledWith(txn, STORE_ID);
       expect(prismaMock.payments.update).not.toHaveBeenCalled();
       // Las pantallas las avisa el evento del webhook, una sola vez.
       expect(sseService.push).not.toHaveBeenCalled();

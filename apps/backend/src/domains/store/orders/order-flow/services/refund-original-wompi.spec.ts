@@ -328,12 +328,12 @@ function build(sold?: ReturnType<typeof sale>) {
   );
   /** Aviso `transaction.updated` de Wompi con el pago anulado. */
   const notice = (id = TX, reference?: string) =>
-    webhook.applyWompiTransaction({ id, status: 'VOIDED', reference });
+    webhook.applyWompiTransaction({ id, status: 'VOIDED', reference }, db.order.store_id);
   /** Aviso `transaction.updated` de Wompi con cualquier estado. */
   const gatewayNotice = (status: string, id: string, reference: string) =>
     webhook.applyWompiTransaction({
       id, status, reference, amount_in_cents: db.payments[0].amount * 100, payment_method_type: remote.type,
-    });
+    }, db.order.store_id);
   const alerts = () => emitter.emit.mock.calls
     .filter((call) => call[0] === GATEWAY_VOID_NOTICED_EVENT).map((call) => call[1]);
   return {

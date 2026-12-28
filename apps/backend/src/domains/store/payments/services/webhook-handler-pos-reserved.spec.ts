@@ -249,7 +249,7 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
     jest.spyOn(handler as any, 'findWompiPayment').mockResolvedValue({ ...payment });
     await handler.applyWompiTransaction({
       id: 'w-1', status: 'APPROVED', reference: payment.gateway_reference, amount_in_cents: 6000000,
-    });
+    }, 3);
     expect(tx.payments.updateMany.mock.calls[0][0].data.amount).toBe(recorded);
   });
 });

@@ -1,4 +1,5 @@
 import { AccountingEventsListener } from './accounting-events.listener';
+import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { AutoEntryService } from './auto-entry.service';
 
 /** QUI-1402 — reponer cuesta lo mismo que la reposición por remisión y no toca la venta. */
@@ -130,6 +131,48 @@ describe('asiento de una devolución sin devolver dinero', () => {
       expect(await service.retryHoldReason(skip.event_payload)).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
       expect(await service.postRetriedEntry(skip.event_payload)).toBeNull();
       expect(service.postAutoEntry).not.toHaveBeenCalled();
+    });
+
+    it('el aviso puede dejar asiento solo si el costo de la venta entró o está pendiente', async () => {
+      const canPost = async (opts: Parameters<typeof build>[0]) => {
+        const service = build({ entries: [] });
+        await service.onReturnDecisionCost(returned);
+        const [[skip]] = (service as any).entry_failure_service.recordSkip.mock.calls;
+        return build(opts).noticeCanPost({ ...skip, error_message: `${skip.cause}: ${skip.detail}` });
+      };
+      expect(await canPost({ entries: [] })).toBe(false);
+      expect(await canPost({ entries: [['order.completed', 8, 1000]] })).toBe(true);
+      expect(await canPost({ entries: [], tray: [['order.completed', 8, 1000]] })).toBe(true);
+      expect(await canPost({ entries: [], tray: [['order.completed', 9, 1000]] })).toBe(false);
+    });
+
+    it('anular una devolución sin costo tampoco deja asiento, salvo que su recepción esté pendiente', async () => {
+      const canPost = (error_message: string) => {
+        const service = build({ entries: [] });
+        const db = (service as any).prisma.withoutScope();
+        db.dispatch_notes.findFirst = jest.fn().mockResolvedValue({
+          subtype: 'customer_return', order_id: 8, related_dispatch_id: null, related_dispatch: null,
+        });
+        const reception = {
+          id: 1, organization_id: 1, source_type: 'dispatch_note.received', source_id: 90,
+          resolved_at: null, error_message,
+        };
+        // Los asientos que esperan (con su monto) se leen aparte de los omitidos.
+        db.accounting_entry_failures.findMany = jest.fn(async ({ where }: any) =>
+          Array.isArray(where.NOT) || !matchesWhere(reception, where) ? [] : [reception],
+        );
+        return service.noticeCanPost({
+          organization_id: 1,
+          source_type: 'dispatch_note.void',
+          error_message: 'SKIPPED_SALE_COST_NOT_BOOKED: sin costo',
+          event_payload: {
+            organization_id: 1, store_id: 2, source_type: 'dispatch_note.void', source_id: 90,
+            description: '', lines: [{ account_code: '1', debit_amount: 40, credit_amount: 0 }],
+          },
+        });
+      };
+      expect(await canPost('SKIPPED_SALE_COST_NOT_BOOKED: sin costo')).toBe(false);
+      expect(await canPost('SKIPPED_MISSING_MAPPING: falta la cuenta')).toBe(true);
     });
 
     it('reponerlo sí carga su costo, como siempre', async () => {

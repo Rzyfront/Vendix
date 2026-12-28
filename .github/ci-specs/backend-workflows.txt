@@ -427,6 +427,7 @@ src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
 src/domains/store/payments/services/store-payment-methods.service.spec.ts
 src/domains/store/payments/services/webhook-credit-table.spec.ts
+src/domains/store/payments/services/webhook-handler-pos-reserved.spec.ts
 src/domains/store/payments/services/webhook-handler.service.spec.ts
 src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
 src/domains/store/payments/utils/order-balance-sync.util.spec.ts

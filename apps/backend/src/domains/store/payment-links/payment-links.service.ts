@@ -346,16 +346,33 @@ export class PaymentLinksService {
   async handlePaymentCompleted(
     wompiLinkId: string,
     transactionData: any,
+    storeId: number,
   ): Promise<void> {
+    if (!storeId) return;
     const link = await (
       this.prisma.withoutScope() as any
     ).payment_links.findFirst({
-      where: { wompi_link_id: wompiLinkId },
+      where: { wompi_link_id: wompiLinkId, store_id: storeId },
     });
 
     if (!link) {
       this.logger.warn(
         `Payment link not found for Wompi link ID: ${wompiLinkId}`,
+      );
+      return;
+    }
+
+    // A link without amount takes whatever the customer typed; any other one is
+    // paid only with its own amount, in its own currency.
+    const amount = Number(transactionData?.amount_in_cents);
+    const currency = String(transactionData?.currency ?? '').toUpperCase();
+    if (
+      !(amount > 0) ||
+      (link.amount_in_cents != null && amount !== Number(link.amount_in_cents)) ||
+      currency !== String(link.currency || 'COP').toUpperCase()
+    ) {
+      this.logger.warn(
+        `Payment link ${link.id} of store ${storeId} not marked as paid: approved ${transactionData?.amount_in_cents} ${currency}, expected ${link.amount_in_cents ?? 'any amount'} ${link.currency}`,
       );
       return;
     }
