@@ -22,6 +22,7 @@ import { FinancialAnalyticsService } from '../services/financial-analytics.servi
  *
  *  - `expense.state_changed`  (emitido por ExpenseFlowService approve/pay/cancel/refund)
  *  - `payment.received`       (emitido por payments.service.ts:1267, 3860; NO OrderFlowService)
+ *  - `ar.payment_registered`  (abono registrado en Cartera, QUI-1418)
  *  - `refund.completed`       (emitido por refund-flow.service.ts:379)
  *  - `credit.surplus_resolved` (devolver el sobrante de un pago en línea, QUI-1360)
  *
@@ -57,6 +58,12 @@ export class FinancialAnalyticsCacheInvalidationListener {
     if (!storeId) return;
     await this.financialAnalytics.invalidateCache(storeId);
     this.logger.log(`Cache invalidated after payment.received (store=${storeId})`);
+  }
+
+  @OnEvent('ar.payment_registered')
+  async handleArPaymentRegistered(payload: { store_id?: number }): Promise<void> {
+    const storeId = this.resolveStoreId(payload);
+    if (storeId) await this.financialAnalytics.invalidateCache(storeId);
   }
 
   @OnEvent('refund.completed')
