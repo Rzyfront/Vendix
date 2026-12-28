@@ -53,6 +53,11 @@ Agentic transport (Anthropic history contract, H streaming selection, cache hint
 
 - Rate limit key `ai:ratelimit:${app.key}` (incr + expire), only when `rate_limit.maxRequests` and `windowSeconds` exist; global per app, not per user/store.
 - `AILoggingService.logRequest()` writes `ai_engine_logs` (request id from ALS, `input_preview` truncated) and swallows its own errors. Cost from `settings.pricing.input_per_1k/output_per_1k`; `cost_usd=0` is not proof of a free call (check usage/cost measurement fields).
+- `error_message` keeps only a safe code and the HTTP status (`credentials_rejected:401`, `SUBSCRIPTION_005`), never provider text. The cause travels attached to the response/chunk/error with `withFailureCause` (`providers/provider-failure.ts`); wrap every new `success: false` or error chunk with it and pass `failure` to `logRequest`.
+
+## Provider health (QUI-1478)
+
+`provider-health/`: `AiProviderHealthService` (worker, every minute) reads the refusals seen in real traffic and every 5 minutes asks OpenRouter about the key (`GET /key`, free). One platform alert per problem (`ai_provider`), closed when it ends; holds and resumes `ai-embedding`. Every process reloads a changed key within a minute (`refreshConfigurationsIfChanged`). Super admin → Motor de IA → Salud: `GET superadmin/ai-engine/provider-health`, `POST superadmin/ai-engine/search-index/reconcile` (`check_only` true by default).
 
 ## Standard autonomy operation (canonical for all agent skills)
 

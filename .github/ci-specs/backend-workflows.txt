@@ -6,6 +6,15 @@ src/ai-engine/ai-agent.parallel-reads.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
+src/ai-engine/embeddings/embedding-events.listener.spec.ts
+src/ai-engine/embeddings/embedding-source.service.spec.ts
+src/ai-engine/embeddings/search-index-reconciler.service.spec.ts
+src/ai-engine/embeddings/smart-search.service.spec.ts
+src/ai-engine/provider-health/ai-provider-health.policy.spec.ts
+src/ai-engine/provider-health/ai-provider-probe.spec.ts
+src/ai-engine/provider-health/provider-outage.spec.ts
+src/ai-engine/providers/provider-failure.spec.ts
+src/ai-engine/queue/processors/ai-embedding.processor.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
 src/ai-engine/sandbox/codemode-bridge.service.spec.ts
 src/ai-engine/tasks/agent-durable-session.service.spec.ts
