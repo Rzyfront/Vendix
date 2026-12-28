@@ -64,6 +64,7 @@ import {
   provisionalPrefix,
   query,
   record,
+  recordItemRows,
   refusal,
   type ComingChartReader,
   type Db,
@@ -212,10 +213,10 @@ export async function balanceOfRun(
   reader: AccountingTableReader,
   store_id: number,
   run_id: number,
-): Promise<{ table_id: string; document_header: unknown; answers: Decisions } | null> {
-  const [table] = await query<{ id: string; document_header: unknown }>(
+): Promise<{ table_id: string; status: string; document_header: unknown; answers: Decisions } | null> {
+  const [table] = await query<{ id: string; status: string; document_header: unknown }>(
     db,
-    importScopedSql`SELECT t."id"::text AS id, t."document_header" FROM "import_tables" t
+    importScopedSql`SELECT t."id"::text AS id, t."status", t."document_header" FROM "import_tables" t
       WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id }, 't')} AND t."target_key" = 'opening_balances'
         AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[])
         AND (t."decided_by" -> 'replaced_by') IS NULL
@@ -224,7 +225,7 @@ export async function balanceOfRun(
   if (!table) return null;
   const answers: Decisions = await reader.answersOf(db, store_id, run_id, table.id);
   if ([answers.opening_exists, answers.opening_overlap].includes(OPENING_VALUES.skip)) return null;
-  return { table_id: table.id, document_header: table.document_header, answers };
+  return { table_id: table.id, status: table.status, document_header: table.document_header, answers };
 }
 
 /** What accounting lacks to post on that date; the preview leaves out what this import brings (§6.1). */
@@ -270,6 +271,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   private readonly replaced = new Map<string, { move: ImportRunMove; revert_public_id: string }>();
   /** Replacements whose new entry is written, by run: {@link finishTable} does them. */
   private readonly replacing = new Map<string, Replacement>();
+  /** The entry each transaction wrote and the rows it took: the runner creates its item after the page. */
+  private readonly written = new WeakMap<object, { run_id: number; entry_id: number; row_ids: number[] }>();
 
   private readonly reader: AccountingTableReader;
 
@@ -754,10 +757,11 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         by: { public_id: run.public_id, number: run.number },
       });
     }
+    this.written.set(tx, { run_id: run.id, entry_id: entry.entry_id, row_ids: written.map((r) => r.id) });
     // One item, the entry; the other rows say they are in it.
     return [
       ...written.map((r, index): ImportApplyRowResult => index > 0
-        ? { row_id: BigInt(r.id), status: 'created', items: [] }
+        ? { row_id: BigInt(r.id), status: 'created', entity_id: entry.entry_id, items: [] }
         : {
             row_id: BigInt(r.id),
             status: 'created',
@@ -832,7 +836,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const { id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx: ctx.tx });
     const replacement = this.replacing.get(ctx.run_public_id);
     this.replacing.delete(ctx.run_public_id);
+    const written = this.written.get(ctx.tx);
+    this.written.delete(ctx.tx);
     try {
+      if (written) await this.recordRows(ctx.tx, store_id, written);
       if (replacement) {
         await this.replace(replacement, ctx);
         await this.assertOnlyOpening(ctx.tx, organization_id, id, replacement);
@@ -843,6 +850,16 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       if (isEntryNumberConflict(error)) throw numberConflict();
       throw (replacement && refusal(error)) || error;
     }
+  }
+
+  /** «Lo importado» shows the whole balance, not only its first row. */
+  private async recordRows(tx: Db, store_id: number, { run_id, entry_id, row_ids }: { run_id: number; entry_id: number; row_ids: number[] }): Promise<void> {
+    const [item] = await query<{ id: bigint }>(
+      tx,
+      importScopedSql`SELECT i."id" FROM "import_run_items" i
+        WHERE i."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'i')} AND i."entity" = ${this.key} AND i."action" = 'posted' AND i."entity_id" = ${entry_id}`,
+    );
+    if (item) await recordItemRows(tx, store_id, row_ids.map((row_id) => ({ item_id: BigInt(item.id), row_id })));
   }
 
   /**

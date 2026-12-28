@@ -15,7 +15,8 @@ import {
 } from './opening-balances.plan';
 import { PAYABLES_OPENING_FIELDS } from './payables-opening.import-target';
 import { recordTriggerEvent } from '../../../workflows/engine/workflow-trigger.outbox';
-import { RECEIVABLES_OPENING_FIELDS, groupedEvents, partyTaxId, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
+import { partyTaxId } from './accounting-table-reader';
+import { RECEIVABLES_OPENING_FIELDS, groupedEvents, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
 
 /**
  * u3-12 · cartera de apertura y doble conteo, sin base de datos
@@ -243,6 +244,21 @@ describe('u3-12 · doble conteo del balance que llega después (§6.4)', () => {
   });
 });
 
+describe('u5-32 · un solo tercero, venga como venga su documento', () => {
+  it('NIT con el dígito pegado en el balance y con guion en la cartera: el descuento cae en su fila', () => {
+    const party = (tax: string) => ({ third_party_tax_id: tax, third_party_name: 'Andina' });
+    const file = [dc('130505', 100, null, party('9001234568')), dc('130505', 50, null, party('1020304050')), dc('370505', null, 150)];
+    const p = plan(file, { recorded: [recorded('130505', 100, { ...party('900123456') }), recorded('370505', -100)], decisions: { [DOUBLE]: 'discount' } });
+    expect(p.lines.map((l) => [l.account_code, l.third_party_tax_id, l.debit.minus(l.credit).toNumber()])).toEqual([['130505', '1020304050', 50], ['370505', null, -50]]);
+  });
+
+  it('documento de más de 50 caracteres: se dice en su celda y en ninguna otra', () => {
+    const p = plan([dc('110505', 100, null, { third_party_tax_id: '9'.repeat(51) }), dc('310505', null, 100)]);
+    expect([...p.rows.values()].map((r) => r.action)).toEqual(['error', 'create']);
+    expect(p.rows.get(1)!.issues.find((i) => i.severity === 'error')).toMatchObject({ field: 'third_party_tax_id', code: 'third_party_too_long', message: expect.stringContaining('más de 50 caracteres') });
+  });
+});
+
 describe('u3-12 · D17 antes de su fase (§16.1, §18.4.2)', () => {
   it('con los saldos iniciales sin encender no pregunta nada ni lee la base', async () => {
     const unread = new Proxy({}, { get: () => { throw new Error('leyó la base'); } });
@@ -274,7 +290,7 @@ describe('u3-12 · lo que quedó de los saldos iniciales (u3-10)', () => {
 
 describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.4)', () => {
   const ANA: PortfolioParty = { id: 5, tax_id: '900123456-8', names: ['Distribuidora Andina S.A.S.'] };
-  const texts = { party: { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' }, account: 'Cuentas por cobrar' };
+  const texts = { party: { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' }, account: 'Cuentas por cobrar', movement: 'venta' };
   const portfolio = (data: Data[], extra: Partial<PortfolioPlanInput> = {}) =>
     planPortfolio({ rows: rows(data), parties: [ANA], decisions: {}, cutoff: CUTOFF, accounting_excluded: false, posts: true, not_ready: [], broken_accounts: [], texts, ...extra });
   const DOC = { document_number: 'FV-1', party_tax_id: '900.123.456', issue_date: '2026-11-01', due_date: '2026-12-01', balance: '1.000.000' };
@@ -316,7 +332,7 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
   });
 
   it('un saldo con más de dos decimales dice cuánto se carga; menos de un centavo no es «cero»', () => {
-    const p = portfolio([{ ...DOC, balance: 1000.456 }, { ...DOC, balance: 0.004 }, { ...DOC, balance: 1000.45 }]);
+    const p = portfolio([{ ...DOC, balance: 1000.456 }, { ...DOC, balance: 0.004 }, { ...DOC, document_number: 'FV-2', balance: 1000.45 }]);
     expect(said(p)).toEqual(['El saldo se redondea a dos decimales: se carga $1.000,46.', 'El saldo es menor que un centavo: no hay nada que cargar.']);
     expect([...p.rows.values()].map((r) => r.action)).toEqual(['create', 'error', 'create']);
     expect(p.total.toNumber()).toBe(2000.91);
@@ -331,6 +347,57 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     expect([out.pending, [...out.rows.values()].map((r) => r.action), out.total.toNumber()]).toEqual([null, ['create', 'skip'], M]);
     // Another person missing asks again.
     expect(portfolio([...file, { ...DOC, party_tax_id: '80111222' }], { decisions: { relation: p.pending!.options[1].value } }).pending?.kind).toBe('relation');
+  });
+
+  const issuesOf = (p: ReturnType<typeof portfolio>, id: number) => p.rows.get(id)!.issues.map((i) => [i.code, i.severity]);
+  const live = (extra: object = {}) => ({ party_id: 5, document_number: ' fv-1 ', due_date: '2026-12-01', amounts: [new Prisma.Decimal(M)], imported: false, ...extra });
+
+  it('el mismo documento dos veces en el archivo: pide confirmación escrita, y sin ella no carga; cuotas, solo aviso (u5-32)', () => {
+    const p = portfolio([DOC, { ...DOC, document_number: 'fv-1', party_tax_id: '9001234568', balance: 1_000_000 }]);
+    expect(p.pending).toMatchObject({ kind: 'opening_double_count', impact: 'high', details: { count: 1 } });
+    expect(p.pending!.message).toContain('1 documento ya está en otra fila del archivo, con el mismo tercero, número, vencimiento y saldo');
+    expect(p.pending!.options.map((o) => o.value)).toEqual(['exclude', 'load_anyway']);
+    // Nothing is left out by itself.
+    expect([...p.rows.values()].map((r) => r.action)).toEqual(['create', 'create']);
+    const answered = (value: string) => portfolio([DOC, DOC], { decisions: { opening_double_count: value } });
+    expect([answered('load_anyway').pending, answered('load_anyway').total.toNumber()]).toEqual([null, 2 * M]);
+    expect([answered('exclude').pending, answered('exclude').total.toNumber(), [...answered('exclude').rows.values()].map((r) => r.action)]).toEqual([null, M, ['create', 'skip']]);
+
+    const instalments = portfolio([DOC, { ...DOC, due_date: '2027-01-01' }, { ...DOC, due_date: '2027-02-01' }]);
+    expect([instalments.cards, instalments.total.toNumber()]).toEqual([[], 3 * M]);
+    expect([1, 2, 3].map((id) => issuesOf(instalments, id))).toEqual(Array(3).fill([['document_repeated', 'warning']]));
+    // Without a number there is nothing to compare, and another third party is another document.
+    expect(portfolio([{ ...DOC, document_number: null }, { ...DOC, document_number: null }]).cards).toEqual([]);
+  });
+
+  it('contra la cartera vigente: igual pide confirmación; con otro saldo o vencimiento, aviso (u5-32)', () => {
+    const same = portfolio([DOC], { existing: [live()] });
+    expect(same.pending).toMatchObject({ kind: 'opening_double_count', message: expect.stringContaining('ya está en Cartera') });
+    // A payment since then: it is still the document it was for.
+    expect(portfolio([DOC], { existing: [live({ amounts: [new Prisma.Decimal(400_000), new Prisma.Decimal(M)] })] }).pending?.kind).toBe('opening_double_count');
+    const other = portfolio([DOC], { existing: [live({ due_date: '2027-03-01' })] });
+    expect([other.cards, issuesOf(other, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
+    expect(portfolio([DOC], { existing: [live({ party_id: 6 })] }).cards).toEqual([]);
+  });
+
+  it('al cargar, un repetido que la tarjeta no mostró vuelve a preguntar; uno menos, no (u5-32)', () => {
+    const file = [DOC, DOC, { ...DOC, document_number: 'FV-2' }];
+    const card = portfolio(file).cards[0];
+    const { accounts, count } = card.details as { accounts: string[]; count: number };
+    const loading = (existing: ReturnType<typeof live>[], answered = { keys: accounts, count, mark: card.subject! }) =>
+      portfolio(file, { existing, decisions: { opening_double_count: 'load_anyway' }, answered_repeats: answered }).pending;
+    expect(loading([])).toBeNull();
+    expect(loading([live({ document_number: 'FV-2' })])?.kind).toBe('opening_double_count');
+    expect(loading([], { keys: [...accounts, 'otro'], count: 2, mark: 'x' })).toBeNull();
+  });
+
+  it('emitido después del corte: con asiento entra con aviso; con D17 = «Sí» no entra y dice la salida (u5-32)', () => {
+    const later = { ...DOC, document_number: 'FV-9', issue_date: '2027-01-05', due_date: '2027-02-05' };
+    const posts = portfolio([DOC, later]);
+    expect([posts.pending, posts.total.toNumber(), issuesOf(posts, 2)]).toEqual([null, 2 * M, [['issued_after_cutoff', 'warning']]]);
+    const included = portfolio([DOC, later], { posts: false });
+    expect([...included.rows.values()].map((r) => r.action)).toEqual(['create', 'skip']);
+    expect(included.rows.get(2)!.issues).toEqual([expect.objectContaining({ code: 'issued_after_cutoff', message: 'No se carga: se emitió el 05/01/2027, después del corte (31/12/2026), y tu balance no puede incluirlo. Corrige la fecha de corte o registra el documento como venta.' })]);
   });
 
   it('por nombre: solo si nadie más lo tiene y no trae otro documento', () => {
