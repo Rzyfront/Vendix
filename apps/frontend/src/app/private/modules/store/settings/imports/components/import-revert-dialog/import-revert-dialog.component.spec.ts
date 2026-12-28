@@ -9,7 +9,7 @@ import {
   type ImportRevertPreview,
   type ImportRunView,
 } from '../../../../../../../shared/constants/imports-contract';
-import { IMPORT_REVERT_COPY, importRevertReasonText } from '../../constants/copy/revert';
+import { IMPORT_REVERT_COPY, importRevertReasonText, importRevertRecordText } from '../../constants/copy/revert';
 import { importReviewProviders, importTableFixture } from '../../pages/run/review/review.testing';
 import type { ImportRevertRetry } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
@@ -824,6 +824,17 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
     answer({ to_revert: 5, blocked: [{ ...importRevertBlockedFixture(1)[0], message }], blocked_total: 1 });
     press('blocked-toggle');
     expect(part('blocked')).toContain(message);
+  });
+
+  it('una orden de compra y un gasto en uso dicen dónde se gestionan, y se nombran por su nombre (u5-26)', () => {
+    open(productsRun());
+    const message = 'Ya se aprobó, se recibió o se pagó; gestiónala desde Compras';
+    answer({ to_revert: 5, blocked: [{ ...importRevertBlockedFixture(1)[0], message }], blocked_total: 1 });
+    press('blocked-toggle');
+    expect(part('blocked')).toContain(message);
+    expect(importRevertRecordText({ target: 'purchase_orders' }, 1)).toBe('1 orden de compra');
+    expect(importRevertRecordText({ target: 'purchase_orders' }, 2)).toBe('2 órdenes de compra');
+    expect(importRevertRecordText({ target: 'expenses' }, 2)).toBe('2 gastos');
   });
 
   it('cada motivo tiene su texto y los iconos existen', () => {

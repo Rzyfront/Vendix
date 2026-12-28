@@ -53,6 +53,21 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'imports.revert.stock.effect_incomplete': 'Falta información de la carga para devolver este inventario; ajústalo desde Inventario',
   'imports.revert.stock.cost_changed': 'El costo cambió después de la carga',
 };
+/**
+ * Before the first undo there is no stored key yet: the probe only says
+ * «already used». For these modules that has a name and a place to go.
+ */
+const BEFORE_UNDO: Readonly<Partial<Record<ImportRevertNode, Partial<Record<RevertBlockReason, string>>>>> = {
+  purchase_orders: { used_downstream: 'Ya se aprobó, se recibió o se pagó; gestiónala desde Compras' },
+  expenses: {
+    used_downstream: 'Ya se aprobó, se rechazó o está en un documento recibido; gestiónalo desde Gastos',
+    payment_registered: 'Ya se pagó; gestiónalo desde Gastos',
+  },
+};
+
+export const importRevertTargetText = (target: ImportRevertNode, reason: RevertBlockReason): string | undefined =>
+  BEFORE_UNDO[target]?.[reason];
+
 const VARIANT_ZEROED = 'imports.revert.products.variant_zeroed';
 
 /** Text of a stored key; `size` = the name of the size, when the person may read it. */

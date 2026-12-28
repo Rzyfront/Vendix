@@ -111,6 +111,7 @@ import {
   IMPORT_REVERT_NODE_LABELS,
   importRevertMessageText,
   importRevertReasonText,
+  importRevertTargetText,
   importRevertRejectedText,
   importRevertSizeName,
   type ImportRevertRejected,
@@ -2582,11 +2583,10 @@ export class ImportRevertService {
       const { product, size: sizeId } = ofCatalog[index];
       const own = isVariant(named) ? importRevertSizeName(named.after ?? named.before) : null;
       const size = canRead(record.named.target, caller) ? (own ?? names.sizes.get(sizeId ?? 0) ?? null) : null;
+      const stored = block && holder.revert_reason === block.reason ? importRevertMessageText(holder.revert_message, size) : undefined;
       const message = block?.rejected
         ? importRevertRejectedText(block.rejected)
-        : block && holder.revert_reason === block.reason
-          ? importRevertMessageText(holder.revert_message, size)
-          : undefined;
+        : (stored ?? (block ? importRevertTargetText(record.target, block.reason) : undefined));
       return {
         target: record.target,
         place: placeOf(item, tables),

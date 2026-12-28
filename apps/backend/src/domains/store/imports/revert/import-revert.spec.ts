@@ -41,7 +41,7 @@ import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import type { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from './import-revert-interrupted';
 import { importRevertRecordRows, importRevertRecords } from './import-revert-records';
-import { IMPORT_REVERT_REASONS, importRevertMessageText } from './import-revert-words';
+import { IMPORT_REVERT_REASONS, importRevertMessageText, importRevertTargetText } from './import-revert-words';
 import { ImportRevertsController } from './import-reverts.controller';
 import type { RevertItemReference } from './posterior-activity.probe';
 import {
@@ -1356,6 +1356,14 @@ describe('what stays, and who said no (u5-22)', () => {
     const texts = [...adapters.matchAll(/'(imports\.revert\.(?:purchase_orders|expenses)\.\w+)': '([^']+)'/g)].filter(([, key]) => !key.endsWith('.cancelled'));
     expect(texts).toHaveLength(6);
     for (const [, key, text] of texts) expect(importRevertMessageText(key, null)).toBe(text);
+  });
+
+  it('before the first undo a purchase or an expense in use already says where to manage it (u5-26)', () => {
+    expect(importRevertTargetText('purchase_orders', 'used_downstream')).toContain('desde Compras');
+    expect(importRevertTargetText('expenses', 'used_downstream')).toContain('desde Gastos');
+    expect(importRevertTargetText('expenses', 'payment_registered')).toBe('Ya se pagó; gestiónalo desde Gastos');
+    expect(importRevertTargetText('purchase_orders', 'window_expired')).toBeUndefined();
+    expect(importRevertTargetText('products', 'used_downstream')).toBeUndefined();
   });
 
   it('every key an adapter stores has its text, or says nothing its reason does not', () => {

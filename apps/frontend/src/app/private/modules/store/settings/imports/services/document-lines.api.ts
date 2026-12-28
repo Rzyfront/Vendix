@@ -96,8 +96,6 @@ export const DOCUMENT_LINES_COPY = {
     'Se juntaron en una sola línea con otras del mismo producto. El costo que ves quedó en todas las unidades: revísalo antes de continuar.',
   mixedLabel: (name: string, units: number): string =>
     `${name}: ${units === 1 ? '1 unidad venía' : `${decimal(units)} unidades venían`} sin costo`,
-  serialLookupError:
-    'No pudimos consultar en el catálogo qué productos de la importación llevan serial: revísalos antes de confirmar la remisión.',
   lookupError: (count: number): string =>
     `No pudimos consultar en el catálogo el valor de ${lineCount(count)}: revisa los ítems en 0 antes de crear la remisión.`,
   loaded: (count: number, merged = 0, draft = false): string => {

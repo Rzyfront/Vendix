@@ -1342,6 +1342,38 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
     });
   });
 
+  it('una factura de tres páginas justo en el corte queda entera en una parte; la lista se reparte; dos tiendas (u5-26)', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      for (const store of [h.a, h.b]) {
+        const run = await analyzingRun(h, store, { split_group_id: randomUUID() });
+        const tenant = { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id };
+        await h.tx.import_tables.updateMany({
+          where: { id: run.table_id, store_id: run.store_id },
+          data: { target_key: 'expenses', column_map: [{ column_index: 0, header: 'Fecha', field: 'expense_date' }] },
+        });
+        // Only the first page prints the supplier and the number.
+        for (const [i, key] of ['p1t1', 'p2t1', 'p3t1'].entries()) {
+          const page = (await h.insert('import_tables', {
+            ...tenant, source_id: run.source_id, table_key: key, atomicity: 'page', status: 'ready', target_key: 'purchase_orders',
+            column_map: [{ column_index: 0, header: 'Código', field: 'sku' }],
+            document_header: { detected: i === 0 ? [{ key: 'NIT', value: '900123456' }, { key: 'Factura', value: 'FE-1' }] : [], assigned: {} },
+          })) as number;
+          await stage(h, run, page, 200, `f${i}`);
+        }
+        await stage(h, run, run.table_id, 51_000);
+
+        await expect(service.closeStructure({ id: run.id })).resolves.toMatchObject({ kind: 'split' });
+        const holding = await h.tx.$queryRaw<{ key: string; rows: number }[]>(Prisma.sql`
+          SELECT CASE WHEN t.table_key LIKE 'p%' THEN 'factura' ELSE 'lista' END AS key, count(*)::int AS rows
+          FROM import_staging_rows r JOIN import_tables t ON t.id = r.table_id
+          WHERE t.store_id = ${run.store_id} GROUP BY 1, r.run_id ORDER BY 1, 2`);
+        expect(holding.filter((g) => g.key === 'factura')).toEqual([{ key: 'factura', rows: 600 }]);
+        expect(holding.filter((g) => g.key === 'lista')).toHaveLength(2);
+      }
+    });
+  });
+
   it('un recibo que pasa del tope de líneas solo por sus filas descartadas va entero a una parte: cuentan las que cargan (u5-35)', async () => {
     await withTwoStores(async (h) => {
       const { service } = pgService(h);
