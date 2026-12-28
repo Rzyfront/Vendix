@@ -88,16 +88,17 @@ export function importMapNodes(tables: readonly ImportReviewTable[], relations: 
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
-    @if (nodes().length > 1) {
-      <section class="flex flex-col gap-2" [attr.aria-label]="copy.title">
+    @if (shown()) {
+      <section class="flex flex-col gap-2" [attr.aria-label]="title()">
         <app-expandable-card [(expanded)]="expanded">
           <span slot="header" class="text-sm font-semibold text-text-primary">
-            {{ copy.title }}
-            <span class="font-normal text-text-secondary"> · {{ copy.summary(nodes().length) }}</span>
+            {{ title() }}
+            <span class="font-normal text-text-secondary"> · {{ linksOnly() ? copy.linksSummary(relations().length) : copy.summary(nodes().length) }}</span>
           </span>
-          <div class="flex flex-col gap-3">
+          <div class="flex flex-col gap-3 p-4">
+            @if (listed().length > 0) {
             <div role="list" class="flex flex-wrap gap-2">
-              @for (node of nodes(); track node.key) {
+              @for (node of listed(); track node.key) {
                 <div role="listitem" class="min-w-0 max-w-full" [attr.data-node]="node.key">
                   @if (node.table_id; as tableId) {
                     <button
@@ -132,6 +133,7 @@ export function importMapNodes(tables: readonly ImportReviewTable[], relations: 
                 </div>
               }
             </div>
+            }
             @if (edges().length > 0) {
               <ul class="flex flex-col gap-1">
                 @for (edge of edges(); track edge.key) {
@@ -165,6 +167,8 @@ export class ImportRelationsMapComponent {
   readonly tables = input.required<readonly ImportReviewTable[]>();
   readonly relations = input<readonly ImportRelationEdge[]>([]);
   readonly readOnly = input(false);
+  /** The modules of the file are already on screen: only how they are related. */
+  readonly linksOnly = input(false);
   readonly openTable = output<string>();
   /** «Relacionar con…». */
   readonly relate = output<void>();
@@ -175,6 +179,9 @@ export class ImportRelationsMapComponent {
   readonly expanded = linkedSignal(() => this.wide());
 
   readonly nodes = computed(() => importMapNodes(this.tables(), this.relations()));
+  readonly listed = computed(() => (this.linksOnly() ? this.nodes().filter((node) => node.table_id === null) : this.nodes()));
+  readonly shown = computed(() => this.nodes().length > 1 && (!this.linksOnly() || this.relations().length > 0 || !this.readOnly()));
+  readonly title = computed(() => (this.linksOnly() ? this.copy.linksTitle : this.copy.title));
   readonly edges = computed(() =>
     this.relations().flatMap((relation, index) => {
       const from = this.tables().find((table) => table.table_id === relation.from_table_id)?.target;

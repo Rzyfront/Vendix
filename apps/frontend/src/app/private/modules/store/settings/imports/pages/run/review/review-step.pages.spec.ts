@@ -100,6 +100,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
   const buttons = (scope: ParentNode = el()): HTMLButtonElement[] => Array.from(scope.querySelectorAll('button'));
   const byText = (label: string, scope: ParentNode = el()): HTMLButtonElement | undefined =>
     buttons(scope).find((button) => flat(button).includes(label));
+  const answered = (): HTMLElement => el().querySelector('[data-testid="answered"]')!;
   const primary = (): HTMLButtonElement => el().querySelector('[data-testid="primary"] button')!;
   const dialog = (selector: string): HTMLElement => el().querySelector(`${selector} [role="dialog"]`)!;
 
@@ -185,7 +186,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
   it('caso mínimo: solo título, archivos plegado, barra de la tabla y filas', async () => {
     await open();
-    expect(text('h1')).toBe('Revisa lo que encontramos');
+    expect(text('h1')).toBe('Encontré 3 productos');
     expect(el().querySelector('app-import-files-panel [data-source]')).toBeNull();
     expect(el().querySelector('table[role="grid"]')).not.toBeNull();
     for (const absent of [
@@ -206,9 +207,9 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     it('duplicados con sugerencia no cuentan; «Cambiar» y flechas no guardan, elegir guarda, pliega y deja el foco en «Cambiar»', async () => {
       await open({ decisions: [resolved()] });
       expect(el().querySelector('#import-decisions-title')).toBeNull();
-      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
-      await press(byText('1 decisión tomada por Vendix'));
-      await press(byText('Cambiar'));
+      expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
+      expect(text('#import-answered-title')).toBe('Lo que ya reconocí');
+      await press(byText('Cambiar', answered()));
       await settle();
       const card = el().querySelector<HTMLElement>('app-import-decision-card')!;
       expect(document.activeElement).toBe(card.querySelector('h3'));
@@ -236,7 +237,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect((await accept('PATCH', '/decisions/91', { decisions: [] })).request.body).toEqual({ revision: 6, value: '8' });
     });
 
-    it('una hoja sin reconocer cuenta como decisión, y «Clientes» crea su pestaña', async () => {
+    it('una hoja sin reconocer se pregunta desde el panorama, y «Clientes» le pone su módulo', async () => {
       const unknown = importTableFixture({ table_id: '11', locator: 'Hoja2', target: null });
       await open({
         status: 'needs_input',
@@ -250,11 +251,11 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           }),
         ],
       });
-      expect(text('#import-decisions-title')).toBe('Necesitamos 1 decisión');
+      expect(text('#import-decisions-title')).toBe('Te hago una pregunta');
       expect(flat(el().querySelector('app-import-decision-card'))).toContain('¿Qué datos tiene «Hoja2»?');
       byText('Clientes', el().querySelector('app-import-decision-card')!)!.click();
       await accept('PATCH', '/decisions/90', { decisions: [], tables: [importTableFixture(), { ...unknown, target: 'customers' }] });
-      expect(flat(el().querySelector('app-scrollable-tabs'))).toContain('Clientes');
+      expect(flat(el().querySelector('[data-module="11"]'))).toContain('Clientes');
     });
 
     it('un formato sugerido se ve en «Columnas» y entre las decisiones tomadas, sin contar', async () => {
@@ -263,9 +264,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         options: [{ value: 'dmy', label: 'Día/mes/año' }, { value: 'mdy', label: 'Mes/día/año' }],
       });
       await open({ decisions: [format] });
-      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
-      await press(byText('1 decisión tomada por Vendix'));
-      expect(byText('Cambiar')).toBeDefined();
+      expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
+      expect(byText('Cambiar', answered())).toBeDefined();
       await press(byText('Columnas'));
       await answerReads();
       expect(dialog('app-import-column-mapper').textContent).toContain('Día/mes/año');
@@ -283,7 +283,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       });
       const stock = importTableFixture({ target: 'inventory_adjustments', movement: 'initial_stock' });
       const whatToDo = (): HTMLSelectElement =>
-        Array.from(el().querySelectorAll('app-selector')).find((node) => flat(node).includes('Qué hacer'))!.querySelector('select')!;
+        el().querySelector<HTMLSelectElement>('[data-testid="table-bar"] select[aria-label="Qué hacer"]')!;
       await open({ status: 'needs_input', can_confirm: false, tables: [stock], decisions: [movement] });
       expect(whatToDo().selectedOptions[0]?.text.trim() ?? '').not.toContain('Stock inicial');
 
@@ -299,7 +299,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(whatToDo().selectedOptions[0].text).toContain('Conteo');
     });
 
-    it('PUC y desactivados llegan abiertas y sin marcar', async () => {
+    it('PUC y desactivados llegan de a una y sin marcar, y se pasa de una a otra sin responder', async () => {
       const options = [{ value: 'seed', label: 'Sembrar' }, { value: 'exclude', label: 'exclude' }];
       await open({
         status: 'needs_input',
@@ -309,8 +309,13 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           importDecisionFixture({ id: '91', kind: 'reactivate_inactive', impact: 'high', options: [{ value: 'reactivate', label: 'Reactivarlos' }, { value: 'keep', label: 'Dejarlos' }] }),
         ],
       });
-      expect(el().querySelectorAll('app-import-decision-card').length).toBe(2);
-      expect(el().querySelectorAll('app-import-decision-card input:checked').length).toBe(0);
+      for (const [id, place] of [['90', 'Pregunta 1 de 2'], ['91', 'Pregunta 2 de 2'], ['90', 'Pregunta 1 de 2']]) {
+        expect(el().querySelectorAll('app-import-decision-card').length).toBe(1);
+        expect(strip(`decision:${id}`)).withContext(place).not.toBeNull();
+        expect(text('[data-testid="question-of"]')).toContain(place);
+        expect(el().querySelectorAll('app-import-decision-card input:checked').length).toBe(0);
+        await press(el().querySelector<HTMLButtonElement>('button[aria-label="Pregunta siguiente"]')!);
+      }
       expect(primary().disabled).toBeFalse();
     });
 
@@ -453,7 +458,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         filter: { error_code: 'required', column: '2' },
         set: { column: '2', value: '15000' },
       });
-      expect(text('[data-testid="counters"]')).toContain('0 errores');
+      expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
     });
 
     it('«Excluir estas 212 filas» también es un solo envío', async () => {
@@ -523,7 +528,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       const layout = await accept('PATCH', '/tables/10/layout', {}, { edits_lost: 2 });
       expect(layout.request.body).toEqual({ revision: 6, ops: [{ op: 'merge', cols: [1, 2] }] });
       expect(toast.info).toHaveBeenCalledOnceWith('Cambiaste la forma de la tabla: se perdieron 2 ediciones');
-      expect(primary().textContent).toContain('Cargar 2 registros');
+      expect(primary().textContent).toContain('Cargar 2 productos');
       const asked = jasmine.createSpy('confirmRequested');
       fixture.componentInstance.confirmRequested.subscribe(asked);
       await press(primary());
@@ -616,6 +621,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       it('el botón de la barra de la tabla sigue el mismo camino', async () => {
         const go = await openLines({ confirm_mode: 'load', tables: [lines(), importTableFixture({ table_id: '11' })], sources: [unreadPage] });
         expect(flat(primary())).toContain('Cargar');
+        await press(el().querySelector<HTMLButtonElement>('[data-module="10"]')!);
+        await answerReads();
         await press(byText('Llevar a la orden de compra'));
         expect(go).not.toHaveBeenCalled();
         expect(document.activeElement).toBe(strip('failed_ai'));
@@ -657,7 +664,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         ],
         sources: [invoicePdf],
       });
-      expect(primary().textContent).toContain('Cargar 3 registros');
+      expect(primary().textContent).toContain('Cargar 3 productos');
     });
 
     it('factura electrónica: se registra desde Archivos y no tiene pestaña', async () => {
@@ -914,7 +921,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(text('[data-testid="without-ai"]')).toContain('Sin IA: las páginas sin leer se pueden escribir a mano');
     });
 
-    it('una foto sin IA, en el teléfono: Escribir a mano → Productos → 2 filas con la foto arriba → «Cargar 2 registros»', async () => {
+    it('una foto sin IA, en el teléfono: Escribir a mano → Productos → 2 filas con la foto arriba → «Cargar 2 productos»', async () => {
       wide.set(false);
       panel.set(false);
       await open({
@@ -961,7 +968,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         const written = await accept('PATCH', `/tables/20/rows/m%3A${n}`);
         expect((written.request.body as { cells: object }).cells).toEqual({ '0': `Camisa ${n}` });
       }
-      expect(primary().textContent).toContain('Cargar 2 registros');
+      expect(primary().textContent).toContain('Cargar 2 productos');
     });
 
     it('una página escrita a mano y sin filas no desaparece en silencio: avisa antes de cargar', async () => {
@@ -1028,12 +1035,12 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
     it('el consumo de IA está en la barra fija', async () => {
       await open({ ai_consent: importConsentFixture({ 1: [1] }), counters: { ...importReviewFixture().counters, ai_tokens: 9_000 } });
-      expect(el().querySelector('.sticky app-import-ai-usage-chip')).not.toBeNull();
+      expect(el().querySelector('app-import-action-bar app-import-ai-usage-chip')).not.toBeNull();
       expect(solids().length).toBeLessThanOrEqual(1);
     });
   });
 
-  /** Saldos con dos cuentas que no están en el PUC, ya en «Con errores». */
+  /** Saldos con dos cuentas que no están en el PUC, ya en «Por corregir». */
   const openMissingAccounts = async (): Promise<void> => {
     server.columns['10'] = importColumnsFixture({
       columns: [
@@ -1277,7 +1284,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       ];
       server.left = 4;
       await open({ tables: [importTableFixture({ counts: importCountsFixture({ total: 70, create: 10, error: 60 }) })] });
-      expect(text('[data-filter="error"]')).toMatch(/Con errores\s*60/);
+      expect(text('[data-filter="error"]')).toMatch(/Por corregir\s*60/);
       await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
       await answerReads();
       const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
@@ -1304,8 +1311,6 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       };
       await after(2);
       expect(pill()!.getAttribute('aria-pressed')).toBe('true');
-      fixture.componentInstance.decidedOpen.set(true);
-      fixture.detectChanges();
       const card = (): string => {
         byText('Cambiar', el().querySelector('[data-change="90"]')!)!.click();
         fixture.detectChanges();
@@ -1378,6 +1383,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
       it('escribir un celular lo quita; editar otra columna no vuelve a pedir las columnas', async () => {
         await start(empty, [customers(), customers({ table_id: '11', locator: 'Otra' })]);
+        fixture.componentInstance.showTable('10');
+        await answerReads();
         expect(notice()).toBeTrue();
         void review().editRow('10', row(2, ''), { '0': 'Otro nombre' });
         await accept('PATCH', '/tables/10/rows/Productos!2');

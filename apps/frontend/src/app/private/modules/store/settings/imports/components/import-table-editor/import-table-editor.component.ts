@@ -34,6 +34,8 @@ import {
   importEditorColumns,
   importEditorRow,
   importHiddenCells,
+
+  injectImportFigures,
 } from './table-editor-model';
 
 interface EditingCell {
@@ -72,7 +74,7 @@ interface EditingCell {
     <ng-content select="[choiceForAll]" />
     @if (wide()) {
       <p class="sr-only" [id]="helpId">{{ copy.gridHelp }}</p>
-      <div class="overflow-x-auto rounded-2xl border border-border bg-surface">
+      <div class="rows overflow-auto border-y border-border">
         <table
           role="grid"
           class="min-w-full border-collapse text-sm"
@@ -87,15 +89,16 @@ interface EditingCell {
           (focusout)="onFocusOut($event)"
         >
           <thead>
-            <tr aria-rowindex="1" class="border-b border-border text-left align-top">
-              <th scope="col" class="p-2 text-xs font-semibold text-text-secondary" aria-colindex="1" data-r="0" data-c="0" [attr.tabindex]="tabindexOf(0, 0)">
+            <tr aria-rowindex="1" class="text-left align-top">
+              <th scope="col" class="w-px px-3 py-2 text-xs font-semibold text-text-secondary" aria-colindex="1" data-r="0" data-c="0" [attr.tabindex]="tabindexOf(0, 0)">
                 {{ copy.rowNumber }}
               </th>
               @for (column of columns(); track column.ref; let c = $index) {
-                <th scope="col" class="p-2" [attr.aria-colindex]="c + 2">
+                <th scope="col" class="px-3 py-2" [attr.aria-colindex]="c + 2">
                   <button
                     type="button"
-                    class="flex flex-col items-start rounded-md text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    class="flex w-full flex-col rounded-md text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    [class]="column.kind === 'text' ? 'items-start text-left' : 'items-end text-right'"
                     data-r="0"
                     [attr.data-c]="c + 1"
                     [attr.data-column]="column.ref"
@@ -116,12 +119,12 @@ interface EditingCell {
                   </button>
                 </th>
               }
-              <th scope="col" class="p-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 2" [attr.data-c]="columns().length + 1" [attr.tabindex]="tabindexOf(0, columns().length + 1)">
+              <th scope="col" class="px-3 py-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 2" [attr.data-c]="columns().length + 1" [attr.tabindex]="tabindexOf(0, columns().length + 1)">
                 {{ copy.whatToDo }}
               </th>
               @if (!readOnly()) {
-                <th scope="col" class="p-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 3" [attr.data-c]="columns().length + 2" [attr.tabindex]="tabindexOf(0, columns().length + 2)">
-                  {{ copy.rowActions }}
+                <th scope="col" class="w-px px-3 py-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 3" [attr.data-c]="columns().length + 2" [attr.tabindex]="tabindexOf(0, columns().length + 2)">
+                  <span class="sr-only">{{ copy.rowActions }}</span>
                 </th>
               }
             </tr>
@@ -129,18 +132,18 @@ interface EditingCell {
           <tbody>
             @for (line of lines(); track line.row.row_ref; let r = $index) {
               <tr
-                class="border-b border-border align-top last:border-b-0"
-                [class.bg-background]="line.row.excluded"
+                class="border-b border-border align-top transition-colors last:border-b-0"
+                [class]="rowClass(line)"
                 [attr.aria-rowindex]="firstRow() + r + 1"
                 [attr.data-row]="line.row.row_ref"
               >
-                <th scope="row" class="p-2 text-xs font-normal text-text-secondary" aria-colindex="1" data-c="0" [attr.data-r]="r + 1" [attr.tabindex]="tabindexOf(r + 1, 0)">
+                <th scope="row" class="px-3 py-3 text-xs font-normal tabular-nums text-text-secondary" aria-colindex="1" data-c="0" [attr.data-r]="r + 1" [attr.tabindex]="tabindexOf(r + 1, 0)">
                   {{ line.row.row_number }}
                 </th>
                 @for (cell of line.cells; track cell.column.ref; let c = $index) {
                   <td
-                    class="max-w-xs border border-transparent p-2 text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
-                    [class.border-error/25]="!!cell.error"
+                    class="max-w-xs px-3 py-3 text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
+                    [class]="cellClass(line, cell)"
                     [attr.aria-colindex]="c + 2"
                     [attr.data-r]="r + 1"
                     [attr.data-c]="c + 1"
@@ -163,24 +166,30 @@ interface EditingCell {
                         (blur)="commit(false)"
                       />
                     } @else {
-                      <span class="block break-words">
+                      <span
+                        class="break-words"
+                        [class]="cell.error ? 'inline-block rounded-md border border-error bg-surface px-2 py-0.5 font-semibold text-error' : 'block'"
+                      >
                         @if (cell.before !== null && cell.before !== cell.value) {
                           <span class="sr-only">{{ copy.match.beforeLabel }} </span>
-                          <span class="text-text-secondary line-through">{{ cell.before || copy.match.empty }}</span>
+                          <span class="text-text-secondary line-through">{{ show(cell, cell.before) || copy.match.empty }}</span>
                           <span aria-hidden="true"> → </span>
                           <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                         }
                         @if (cell.value) {
-                          <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{ cell.value }}</span>
+                          <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{ show(cell, cell.value) }}</span>
                         } @else {
-                          <span class="text-text-secondary">{{ copy.emptyCell }}</span>
+                          <span [class]="cell.error ? '' : 'text-text-secondary'">{{ copy.emptyCell }}</span>
                         }
                       </span>
                     }
                     @if (cell.error || cell.doubt || cell.note) {
                       <span
-                        class="mt-0.5 flex items-start gap-1 text-xs"
-                        [class]="cell.error ? 'text-error' : 'text-text-secondary'"
+                        class="mt-1 flex items-start gap-1 text-xs"
+                        [class]="
+                          (cell.error ? 'text-error' : 'text-text-secondary') +
+                          (cell.column.kind === 'text' ? '' : ' justify-end')
+                        "
                         [id]="noteId(r, c)"
                       >
                         <app-icon
@@ -196,7 +205,7 @@ interface EditingCell {
                   </td>
                 }
                 <td
-                  class="min-w-48 max-w-sm p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
+                  class="min-w-32 max-w-sm px-3 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
                   data-choice
                   [attr.aria-colindex]="columns().length + 2"
                   [attr.data-r]="r + 1"
@@ -209,6 +218,7 @@ interface EditingCell {
                       [row]="line.row"
                       [target]="target()"
                       [fields]="fields()"
+                      [figures]="figures"
                       [linkTabindex]="-1"
                       [choice]="rowChoice() ?? null"
                     />
@@ -220,18 +230,18 @@ interface EditingCell {
                   </div>
                 </td>
                 @if (!readOnly()) {
-                  <td class="p-2" [attr.aria-colindex]="columns().length + 3">
+                  <td class="px-3 py-2" [attr.aria-colindex]="columns().length + 3">
                     <button
                       type="button"
-                      class="inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold text-text-secondary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      class="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      [attr.title]="actionText(line.row)"
                       [attr.data-r]="r + 1"
                       [attr.data-c]="columns().length + 2"
                       [attr.tabindex]="tabindexOf(r + 1, columns().length + 2)"
                       [attr.aria-label]="actionName(line)"
                       (click)="act(line.row)"
                     >
-                      <app-icon [name]="actionIcon(line.row)" [size]="14" aria-hidden="true" />
-                      {{ actionText(line.row) }}
+                      <app-icon [name]="actionIcon(line.row)" [size]="16" aria-hidden="true" />
                     </button>
                   </td>
                 }
@@ -241,9 +251,9 @@ interface EditingCell {
           @if (added(); as line) {
             <tfoot>
               <tr class="border-t border-border bg-background align-top" [attr.aria-rowindex]="page().total + 2" data-testid="added-line">
-                <th scope="row" class="p-2 text-left text-xs font-semibold text-text-primary" aria-colindex="1">{{ line.name }}</th>
+                <th scope="row" class="px-3 py-2 text-left text-xs font-semibold text-text-primary md:pl-4" aria-colindex="1">{{ line.name }}</th>
                 @for (column of columns(); track column.ref; let c = $index) {
-                  <td class="max-w-xs break-words p-2 text-text-primary" [attr.aria-colindex]="c + 2" [attr.data-field]="column.field">
+                  <td class="max-w-xs break-words px-3 py-2 tabular-nums text-text-primary" [class.text-right]="column.kind !== 'text'" [attr.aria-colindex]="c + 2" [attr.data-field]="column.field">
                     {{ line.values[column.field ?? ''] ?? '' }}
                   </td>
                 }
@@ -262,34 +272,34 @@ interface EditingCell {
         </table>
       </div>
     } @else {
-      <div role="list" class="flex flex-col gap-2" [attr.aria-label]="copy.tableLabel(label())" [attr.aria-busy]="busy()">
+      <div role="list" class="flex flex-col gap-2 px-3 pb-3 md:px-4" [attr.aria-label]="copy.tableLabel(label())" [attr.aria-busy]="busy()">
         @for (line of lines(); track line.row.row_ref) {
           <div
             role="listitem"
-            class="flex flex-col gap-2 rounded-2xl border border-border p-3"
-            [class]="line.row.excluded ? 'bg-background' : 'bg-surface'"
+            class="flex flex-col gap-2 rounded-xl border p-3"
+            [class]="line.row.action === 'error' && !line.row.excluded ? 'border-error/25 bg-error/5' : 'border-border ' + rowClass(line)"
             [attr.data-row]="line.row.row_ref"
           >
             <div class="flex items-start justify-between gap-2">
               <p class="min-w-0 break-words text-sm font-semibold text-text-primary">{{ line.name }}</p>
               <app-badge size="sm" [variant]="line.badge.tone">{{ line.badge.label }}</app-badge>
             </div>
-            <dl class="flex flex-col gap-1 text-xs">
+            <dl class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
               @for (cell of cardCells(line); track cell.column.ref) {
-                <div>
-                  <dt class="inline font-semibold text-text-secondary">{{ cell.column.label }}:</dt>
-                  <dd class="inline break-words text-text-primary">
+                <div [class.w-full]="!!cell.error || !!cell.note || cell.before !== null">
+                  <dt class="mr-1 inline text-text-secondary">{{ cell.column.label }}:</dt>
+                  <dd class="inline break-words font-medium tabular-nums text-text-primary">
                     @if (cell.before !== null && cell.before !== cell.value) {
                       <span class="sr-only">{{ copy.match.beforeLabel }} </span>
-                      <span class="text-text-secondary line-through">{{ cell.before || copy.match.empty }}</span>
+                      <span class="text-text-secondary line-through">{{ show(cell, cell.before) || copy.match.empty }}</span>
                       <span aria-hidden="true"> → </span>
                       <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                     }
                     <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{
-                      cell.value || copy.emptyCell
+                      show(cell, cell.value) || copy.emptyCell
                     }}</span>
                     @if (cell.error || cell.doubt || cell.note) {
-                      <span class="flex items-start gap-1" [class]="cell.error ? 'text-error' : 'text-text-secondary'">
+                      <span class="flex items-start gap-1 text-xs font-normal" [class]="cell.error ? 'text-error' : 'text-text-secondary'">
                         @if (!cell.error && cell.doubt) {
                           <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
                         }
@@ -304,6 +314,7 @@ interface EditingCell {
               [row]="line.row"
               [target]="target()"
               [fields]="fields()"
+              [figures]="figures"
               [choice]="rowChoice() ?? null"
             />
             @for (issue of line.issues; track $index) {
@@ -311,9 +322,9 @@ interface EditingCell {
                 {{ issue.message }}
               </p>
             }
-            <div class="flex flex-wrap justify-end gap-2">
+            <div class="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
               @if (hiddenCells(line); as hidden) {
-                <app-button variant="ghost" size="sm" data-more (clicked)="openForm(line)">{{
+                <app-button class="mr-auto" customClasses="!px-0" variant="ghost" size="sm" data-more (clicked)="openForm(line)">{{
                   copy.moreFields(hidden)
                 }}</app-button>
               }
@@ -369,7 +380,7 @@ interface EditingCell {
     }
 
     @if ((manual() || addable()) && !readOnly()) {
-      <div class="mt-2">
+      <div class="px-3 py-2 md:px-4">
         <app-button variant="outline" size="sm" [loading]="busy()" data-add-row (clicked)="addRow.emit()">
           <app-icon slot="icon" name="plus" [size]="14" />
           {{ copy.manual.addRow }}
@@ -379,7 +390,7 @@ interface EditingCell {
 
     @if (totalPages() > 1) {
       <app-pagination
-        class="mt-3 block"
+        class="block px-3 py-2 md:px-4"
         infoStyle="range"
         [currentPage]="page().page"
         [totalPages]="totalPages()"
@@ -387,6 +398,21 @@ interface EditingCell {
         [limit]="page().page_size"
         (pageChange)="pageChange.emit($event)"
       />
+    }
+  `,
+  styles: `
+    /* The rows scroll on their own: the filters, the names of the columns and the bar stay in sight. */
+    .rows {
+      max-height: max(18rem, calc(100dvh - 21rem));
+      scroll-padding: 4rem 1rem 1rem;
+    }
+
+    .rows thead th {
+      position: sticky;
+      top: 0;
+      z-index: var(--z-base);
+      background: var(--color-surface-secondary);
+      box-shadow: inset 0 -1px 0 var(--color-border);
     }
   `,
 })
@@ -427,6 +453,7 @@ export class ImportTableEditorComponent {
   readonly rowPhoto = contentChild<TemplateRef<unknown>>('rowPhoto');
 
   readonly copy = IMPORT_REVIEW_COPY;
+  readonly figures = injectImportFigures();
   readonly cardCells = importCardCells;
   readonly helpId = 'import-grid-help';
 
@@ -465,6 +492,21 @@ export class ImportTableEditorComponent {
         );
       });
     });
+  }
+
+  /** The value as the person reads it; one with an error stays as the file brings it. */
+  show(cell: ImportEditorCell, value: string | null): string {
+    return cell.error || !value ? (value ?? '') : this.figures(cell.column.field, value);
+  }
+
+  rowClass(line: ImportEditorRow): string {
+    if (line.row.excluded) return 'bg-background opacity-60';
+    return line.row.action === 'error' ? 'bg-error/5' : 'bg-surface';
+  }
+
+  cellClass(line: ImportEditorRow, cell: ImportEditorCell): string {
+    const figure = cell.column.kind === 'text' ? '' : 'text-right tabular-nums';
+    return cell.column.field === 'name' && !line.row.excluded ? `${figure} min-w-40 font-semibold` : figure;
   }
 
   noteId(r: number, c: number): string {

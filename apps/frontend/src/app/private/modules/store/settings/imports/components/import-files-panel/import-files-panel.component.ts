@@ -31,13 +31,13 @@ import {
 import {
   IMPORT_SOURCE_ERROR_COPY,
   IMPORT_SOURCE_ERROR_FALLBACK,
-  IMPORT_TARGET_LABELS,
   IMPORT_UPLOAD_COPY,
   importThousands,
 } from '../../constants/copy/common';
-import { IMPORT_REVIEW_COPY, IMPORT_UNSUPPORTED_LABELS, importPageList } from '../../constants/copy/review';
+import { IMPORT_REVIEW_COPY, importPageList } from '../../constants/copy/review';
 import {
   importDetectedText,
+  importTableFate,
   importTableName,
   importTableRows,
   importTableStaysOut,
@@ -177,14 +177,15 @@ interface FileTableLine {
             <span class="text-text-secondary"> · {{ copy.filesNotLoaded(outCount()) }}</span>
           }
         </span>
-        <ul class="flex flex-col gap-4">
+        <ul class="flex flex-col gap-4 p-4">
           @for (file of files(); track file.source.source_id) {
             <li class="flex flex-col gap-2" [attr.data-source]="file.source.source_id">
               <div class="flex flex-wrap items-center gap-2">
-                <app-icon [name]="file.icon" [size]="16" class="text-text-secondary" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate text-sm font-semibold text-text-primary">{{
-                  file.source.file_name
-                }}</span>
+                <!-- The name keeps its own line: the column is narrow and it tells the files apart. -->
+                <span class="flex w-full min-w-0 items-center gap-2">
+                  <app-icon [name]="file.icon" [size]="16" class="shrink-0 text-text-secondary" aria-hidden="true" />
+                  <span class="min-w-0 break-words text-sm font-semibold text-text-primary">{{ file.source.file_name }}</span>
+                </span>
                 @if (!readOnly()) {
                   @if (!file.waiting) {
                     <app-button
@@ -232,7 +233,7 @@ interface FileTableLine {
                   }
                 </div>
               }
-              <ul class="flex flex-col gap-2 pl-4">
+              <ul class="flex flex-col gap-3">
                 @for (table of file.tables; track table.id) {
                   <li class="flex flex-col gap-1.5" [attr.data-table]="table.id">
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
@@ -454,7 +455,7 @@ export class ImportFilesPanelComponent {
       name: importTableName(table, this.sources()),
       rows: this.copy.rowsRead(importTableRows(table)),
       detected: importTableStaysOut(table) ? null : importDetectedText(table),
-      text: this.textOf(table),
+      text: importTableFate(table),
       out: importTableStaysOut(table),
       outIcon: table.deferred_kind ? 'inbox' : 'ban',
       received: this.receivedOf(table),
@@ -491,14 +492,5 @@ export class ImportFilesPanelComponent {
       default:
         return line(received.pending, 'file-text', 'text-text-secondary', received.register);
     }
-  }
-
-  private textOf(table: ImportReviewTable): string {
-    if (table.unsupported_kind === 'hidden_sheet') return this.copy.hiddenSheet;
-    if (table.unsupported_kind) return this.copy.unsupported(IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind]);
-    if (table.ignored_reason) return this.copy.ignored[table.ignored_reason];
-    if (table.deferred_kind) return this.copy.deferred(IMPORT_TARGET_LABELS[table.deferred_kind]);
-    if (table.left_out) return this.copy.leftOutTable;
-    return table.target ? this.copy.tableGoesTo(IMPORT_TARGET_LABELS[table.target]) : this.copy.tableUndecided;
   }
 }

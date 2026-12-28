@@ -32,6 +32,14 @@ import {
 import { ImportColumnSplitComponent } from './import-column-split.component';
 import { ImportLayoutRowsComponent } from './import-layout-rows.component';
 
+type ColumnState = 'open' | 'used' | 'out';
+
+const STATE_ICONS: Readonly<Record<ColumnState, { name: string; css: string }>> = {
+  open: { name: 'alert-triangle', css: 'text-warning' },
+  used: { name: 'check-circle', css: 'text-success' },
+  out: { name: 'minus', css: 'text-text-secondary' },
+};
+
 /** Value of «No importar esta columna» in the selector. */
 export const IMPORT_NO_FIELD = 'ignore';
 
@@ -78,7 +86,7 @@ export interface ImportColumnChoice {
       size="lg"
       [fullScreenOnMobile]="true"
       [title]="copy.columnsModalTitle"
-      [subtitle]="copy.columnsModalSubtitle"
+      [subtitle]="subtitle()"
     >
       <div class="flex flex-col gap-3">
         @for (field of missing(); track field.key) {
@@ -90,90 +98,118 @@ export interface ImportColumnChoice {
         @if (moved(); as field) {
           <p class="text-xs text-text-secondary" role="status">{{ copy.columnDuplicate(field) }}</p>
         }
-        <ul class="flex flex-col gap-3">
-          @for (line of lines(); track line.key) {
-            <li
-              class="grid gap-2 rounded-2xl border border-border p-3 md:grid-cols-2"
-              [attr.data-column]="line.column"
-            >
-              <div class="min-w-0">
-                <p class="flex items-center gap-1.5 text-sm font-semibold text-text-primary">
-                  @if (line.open) {
-                    <app-icon name="alert-triangle" [size]="14" class="text-warning" aria-hidden="true" />
-                  }
-                  <span class="truncate">{{ line.header }}</span>
-                </p>
-                <p class="break-words text-xs text-text-secondary">{{ copy.columnSamples(line.samples) }}</p>
-              </div>
-              <app-selector
-                size="sm"
-                [searchable]="true"
-                [label]="copy.columnSelect(line.header)"
-                [placeholder]="copy.columnPlaceholder"
-                [options]="options()"
-                [value]="line.value"
-                [disabled]="readOnly() || busy()"
-                (valueChange)="choose(line.column, line.value, $event)"
-              />
-              @if (!readOnly() && (line.canSplit || line.canMerge || line.isSplit)) {
-                <div class="flex flex-wrap gap-2 md:col-span-2" data-layout>
-                  @if (line.canMerge) {
-                    <app-button
-                      variant="ghost"
-                      size="sm"
-                      [ariaLabel]="copy.layout.mergeOf(line.header)"
-                      [loading]="busy()"
-                      (clicked)="merge(line.index)"
-                    >
-                      <app-icon slot="icon" name="git-merge" [size]="14" />
-                      {{ copy.layout.merge }}
-                    </app-button>
-                  }
-                  @if (line.isSplit) {
-                    <app-button
-                      variant="ghost"
-                      size="sm"
-                      [ariaLabel]="copy.layout.undoSplitOf(line.header)"
-                      [loading]="busy()"
-                      (clicked)="undoSplit.emit(line.index)"
-                      >{{ copy.layout.undoSplit }}</app-button
-                    >
-                  } @else if (line.canSplit) {
-                    <app-button
-                      variant="ghost"
-                      size="sm"
-                      data-split
-                      [ariaLabel]="copy.layout.splitOf(line.header)"
-                      (clicked)="splitting.set(splitting() === line.column ? null : line.column)"
-                    >
-                      <app-icon slot="icon" name="scissors" [size]="14" />
-                      {{ copy.layout.split }}
-                    </app-button>
-                  }
+        <div class="overflow-hidden rounded-2xl border border-border">
+          <div
+            class="columns-row hidden bg-surface-secondary px-4 py-2 text-xs font-semibold text-text-secondary md:grid"
+            aria-hidden="true"
+          >
+            <span>{{ copy.columnsHead.file }}</span>
+            <span>{{ copy.columnsHead.sample }}</span>
+            <span></span>
+            <span>{{ copy.columnsHead.field }}</span>
+            <span></span>
+          </div>
+          <ul class="divide-y divide-border">
+            @for (line of lines(); track line.key) {
+              <li class="px-3 py-2.5 md:px-4" [class.bg-warning/5]="line.state === 'open'" [attr.data-column]="line.column">
+                <div class="columns-row grid items-center gap-x-3 gap-y-1">
+                  <p class="truncate text-sm font-semibold text-text-primary" [attr.title]="line.header">
+                    {{ line.header }}
+                  </p>
+                  <p
+                    class="columns-sample truncate text-xs text-text-secondary md:text-sm"
+                    [attr.title]="copy.columnSamples(line.samples)"
+                  >
+                    {{ copy.columnSamples(line.samples) }}
+                  </p>
+                  <app-icon
+                    name="arrow-right"
+                    [size]="14"
+                    class="hidden text-text-secondary md:block"
+                    aria-hidden="true"
+                  />
+                  <app-selector
+                    class="columns-select min-w-0"
+                    size="sm"
+                    [searchable]="true"
+                    [ariaLabel]="copy.columnSelect(line.header)"
+                    [placeholder]="copy.columnPlaceholder"
+                    [options]="options()"
+                    [value]="line.value"
+                    [disabled]="readOnly() || busy()"
+                    (valueChange)="choose(line.column, line.value, $event)"
+                  />
+                  <span class="columns-state inline-flex items-center justify-end gap-1" [attr.data-state]="line.state">
+                    @if (!readOnly() && line.canSplit && !line.isSplit) {
+                      <app-button
+                        variant="ghost"
+                        size="sm"
+                        data-split
+                        [ariaLabel]="copy.layout.splitOf(line.header)"
+                        (clicked)="splitting.set(splitting() === line.column ? null : line.column)"
+                      >
+                        <app-icon slot="icon" name="scissors" [size]="14" />
+                        {{ copy.layout.split }}
+                      </app-button>
+                    }
+                    <app-icon
+                      [name]="STATE_ICONS[line.state].name"
+                      [size]="16"
+                      [class]="STATE_ICONS[line.state].css"
+                      aria-hidden="true"
+                    />
+                    <span class="sr-only">{{ copy.columnState[line.state] }}</span>
+                  </span>
                 </div>
-              }
-              @if (splitting() === line.column && !line.isSplit) {
-                <app-import-column-split
-                  class="md:col-span-2"
-                  [samples]="line.samples"
-                  [busy]="busy()"
-                  (applied)="split(line.index, $event)"
-                  (closed)="splitting.set(null)"
-                />
-              }
-              @for (question of line.questions; track question.decision.id) {
-                <app-import-decision-card
-                  class="md:col-span-2"
-                  [decision]="question.decision"
-                  [title]="question.title"
-                  [busy]="busy()"
-                  [readOnly]="readOnly()"
-                  (answer)="decide.emit({ decision: question.decision, answer: $event })"
-                />
-              }
-            </li>
-          }
-        </ul>
+                @if (!readOnly() && (line.canMerge || line.isSplit)) {
+                  <div class="mt-1 flex flex-wrap gap-1" data-layout>
+                    @if (line.canMerge) {
+                      <app-button
+                        variant="ghost"
+                        size="sm"
+                        [ariaLabel]="copy.layout.mergeOf(line.header)"
+                        [loading]="busy()"
+                        (clicked)="merge(line.index)"
+                      >
+                        <app-icon slot="icon" name="git-merge" [size]="14" />
+                        {{ copy.layout.merge }}
+                      </app-button>
+                    }
+                    @if (line.isSplit) {
+                      <app-button
+                        variant="ghost"
+                        size="sm"
+                        [ariaLabel]="copy.layout.undoSplitOf(line.header)"
+                        [loading]="busy()"
+                        (clicked)="undoSplit.emit(line.index)"
+                        >{{ copy.layout.undoSplit }}</app-button
+                      >
+                    }
+                  </div>
+                }
+                @if (splitting() === line.column && !line.isSplit) {
+                  <app-import-column-split
+                    class="mt-3 block"
+                    [samples]="line.samples"
+                    [busy]="busy()"
+                    (applied)="split(line.index, $event)"
+                    (closed)="splitting.set(null)"
+                  />
+                }
+                @for (question of line.questions; track question.decision.id) {
+                  <app-import-decision-card
+                    class="mt-3"
+                    [decision]="question.decision"
+                    [title]="question.title"
+                    [busy]="busy()"
+                    [readOnly]="readOnly()"
+                    (answer)="decide.emit({ decision: question.decision, answer: $event })"
+                  />
+                }
+              </li>
+            }
+          </ul>
+        </div>
         @if (columns()?.structural && !readOnly() && rows().length > 0) {
           <app-import-layout-rows
             [rows]="rows()"
@@ -193,6 +229,34 @@ export interface ImportColumnChoice {
         <app-button variant="outline" size="sm" (clicked)="isOpen.set(false)">{{ copy.close }}</app-button>
       </div>
     </app-modal>
+  `,
+  styles: `
+    /* On a phone the data goes under the column, with its state beside the name. */
+    .columns-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .columns-sample {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+
+    .columns-select {
+      grid-column: 1 / -1;
+      grid-row: 3;
+    }
+
+    @media (min-width: 768px) {
+      .columns-row {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) 1rem minmax(0, 4fr) 7.5rem;
+      }
+
+      .columns-sample,
+      .columns-select {
+        grid-column: auto;
+        grid-row: auto;
+      }
+    }
   `,
 })
 export class ImportColumnMapperComponent {
@@ -220,6 +284,7 @@ export class ImportColumnMapperComponent {
   readonly decide = output<{ decision: ImportDecisionView; answer: ImportDecisionAnswer }>();
 
   readonly copy = IMPORT_REVIEW_COPY;
+  readonly STATE_ICONS = STATE_ICONS;
   /** Name of the data that another column had until now. */
   readonly moved = signal<string | null>(null);
   /** Column whose «Partir…» is open. */
@@ -269,13 +334,18 @@ export class ImportColumnMapperComponent {
         canSplit: index !== null,
         canMerge: !!known?.structural && index !== null && refs.has(String(index + 1)),
         samples: column.samples,
-        open,
+        state: (open ? 'open' : column.field ? 'used' : 'out') as ColumnState,
         value: column.field ?? (open ? null : IMPORT_NO_FIELD),
         questions: mine
           .filter((decision) => decision.kind === 'format' || decision.kind === 'column_movement')
           .map((decision) => ({ decision, title: importDecisionText(decision, { sheet: '', column: header }).title })),
       };
     });
+  });
+
+  readonly subtitle = computed(() => {
+    const lines = this.lines();
+    return this.copy.columnsModalSubtitle(lines.filter((line) => line.state === 'used').length, lines.length);
   });
 
   constructor() {

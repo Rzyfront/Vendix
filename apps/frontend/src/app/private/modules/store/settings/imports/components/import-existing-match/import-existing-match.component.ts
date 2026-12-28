@@ -98,6 +98,9 @@ export class ImportExistingMatchComponent {
   /** Inside the grid the link is reached with the arrows. */
   readonly linkTabindex = input<number | null>(null);
 
+  /** How the figures of the table look. */
+  readonly figures = input<(field: string, value: string) => string>((_, value) => value);
+
   readonly copy = IMPORT_REVIEW_COPY.match;
 
   /** Only a repeated row: without `by`, the match is the record an update changes. */
@@ -148,8 +151,8 @@ export class ImportExistingMatchComponent {
       const label = this.fields().find((field) => field.key === change.field)?.label ?? change.field;
       return {
         label: change.location ? this.copy.inLocation(label, change.location) : label,
-        before: change.before || this.copy.empty,
-        after: change.after || this.copy.empty,
+        before: change.before ? this.figures()(change.field, change.before) : this.copy.empty,
+        after: change.after ? this.figures()(change.field, change.after) : this.copy.empty,
         cleared: this.changing() && !change.after,
         stock: !!change.high_impact,
       };

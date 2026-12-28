@@ -1,5 +1,11 @@
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
-import { IMPORT_REVIEW_COPY, type ImportDecisionText, importAutoEntriesAnswer, importDecisionText } from '../../../constants/copy/review';
+import {
+  IMPORT_REVIEW_COPY,
+  IMPORT_UNSUPPORTED_LABELS,
+  type ImportDecisionText,
+  importAutoEntriesAnswer,
+  importDecisionText,
+} from '../../../constants/copy/review';
 import type {
   ImportExistingChoiceCounts,
   ImportExistingCounts,
@@ -67,9 +73,26 @@ export function importTableName(table: ImportReviewTable, sources: readonly Impo
   return table.locator || file;
 }
 
+/** Where a table goes, or why it does not load. */
+export function importTableFate(table: ImportReviewTable): string {
+  const copy = IMPORT_REVIEW_COPY;
+  if (table.unsupported_kind === 'hidden_sheet') return copy.hiddenSheet;
+  if (table.unsupported_kind) return copy.unsupported(IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind]);
+  if (table.ignored_reason) return copy.ignored[table.ignored_reason];
+  if (table.deferred_kind) return copy.deferred(IMPORT_TARGET_LABELS[table.deferred_kind]);
+  if (table.left_out) return copy.leftOutTable;
+  return table.target ? copy.tableGoesTo(IMPORT_TARGET_LABELS[table.target]) : copy.tableUndecided;
+}
+
 /** It is loaded here: not handed to an assistant nor registered as an electronic document. */
 export const importTableLoads = (table: ImportReviewTable): boolean =>
   !importTableStaysOut(table) && !table.delivery && !table.received_document;
+
+/** The only module that loads, when it is one: the buttons name what goes in («Cargar 7 productos»). */
+export const importOnlyTarget = (tables: readonly ImportReviewTable[]): ImportReviewTable['target'] => {
+  const targets = new Set(tables.filter(importTableLoads).map((table) => table.target));
+  return targets.size === 1 ? [...targets][0] : null;
+};
 
 /** Page a row was read from (`<file>:p<page>:f<row>`); `null` in a sheet. */
 export function importRowPage(rowRef: string): number | null {
