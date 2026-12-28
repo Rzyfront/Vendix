@@ -1,7 +1,8 @@
-import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS } from '../shared/crm.utils';
+import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS, fromLocalInput } from '../shared/crm.utils';
 import { RFM_GROUPS as RFM_SEGMENTS } from './segment-conditions.utils';
 import {
   CampaignChannel,
+  CampaignEstimate,
   CampaignStatus,
   SegmentGroup,
   SegmentOperator,
@@ -308,4 +309,22 @@ export const CAMPAIGN_PLACEHOLDERS = ['{first_name}', '{last_name}', '{store_nam
 
 export function customerName(c: { first_name: string | null; last_name: string | null }): string {
   return `${c.first_name ?? ''} ${c.last_name ?? ''}`.trim() || 'Sin nombre';
+}
+
+/** Why a campaign with this estimate cannot go out, or null. */
+export function estimateBlocker(est: CampaignEstimate): string | null {
+  if (est.exceeds_spend_limit) {
+    return 'El costo supera lo que queda del tope mensual de SMS. Sube el tope en Configuración → Conectores → Mensajes (SMS) o elige menos clientes.';
+  }
+  if (est.exceeds_max_recipients) {
+    return `Supera el máximo de ${est.max_recipients} destinatarios por envío. Elige menos clientes.`;
+  }
+  return est.recipients === 0 ? 'Ningún cliente de estos segmentos puede recibir esta campaña.' : null;
+}
+
+/** What is wrong with a `datetime-local` date to schedule, or null. */
+export function scheduleProblem(value: string): string | null {
+  const iso = fromLocalInput(value);
+  if (!iso) return 'Elige la fecha y la hora.';
+  return new Date(iso).getTime() <= Date.now() ? 'La fecha de programación debe ser futura.' : null;
 }

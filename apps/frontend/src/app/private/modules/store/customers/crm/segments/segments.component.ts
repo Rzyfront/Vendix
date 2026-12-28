@@ -22,6 +22,7 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmCampaign, CrmSegment } from '../shared/crm-segments.interface';
 import { formatDateTime } from '../shared/crm.utils';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
+import { CampaignPickerModalComponent } from './campaign-picker-modal.component';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 import { SegmentFormModalComponent } from './segment-form-modal.component';
 import { SegmentMembersModalComponent } from './segment-members-modal.component';
@@ -58,6 +59,7 @@ const PAGE_SIZE = 25;
     StickyHeaderComponent,
     TooltipComponent,
     CampaignDetailModalComponent,
+    CampaignPickerModalComponent,
     CampaignWizardModalComponent,
     SegmentFormModalComponent,
     SegmentMembersModalComponent,
@@ -144,8 +146,8 @@ const PAGE_SIZE = 25;
                       <app-crm-segment-row-action
                         icon="send"
                         variant="primary"
-                        [label]="'Nueva campaña para ' + segment.name"
-                        hint="Nueva campaña: envía un mensaje a los clientes de este segmento"
+                        [label]="'Enviar campaña a ' + segment.name"
+                        hint="Enviar campaña: usa una guardada o crea una nueva"
                         (pressed)="openCampaign(segment)"
                       ></app-crm-segment-row-action>
                     }
@@ -237,7 +239,7 @@ const PAGE_SIZE = 25;
             <app-empty-state
               icon="send"
               title="Aún no hay campañas"
-              description="Crea una desde un segmento, o prediseña una para lanzarla después a uno o varios segmentos."
+              description="Crea una desde un segmento, o prediseña una para enviarla cuando quieras a uno o varios segmentos."
               actionButtonText="Nueva campaña prediseñada"
               [showActionButton]="true"
               (actionClick)="openPrepared()"
@@ -245,41 +247,48 @@ const PAGE_SIZE = 25;
           } @else {
             <ul class="flex flex-col divide-y divide-[var(--color-border)]" role="list">
               @for (campaign of campaigns(); track campaign.id) {
-                <li>
+                <li class="flex flex-col gap-2 py-3 md:flex-row md:items-center md:gap-4">
                   <button
                     type="button"
-                    class="flex w-full flex-col gap-1 py-3 text-left md:flex-row md:items-center md:justify-between"
+                    class="flex min-h-11 w-full min-w-0 flex-col gap-1 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-ring)] md:flex-1 md:flex-row md:items-center md:justify-between"
                     (click)="openDetail(campaign)"
                   >
                     <span class="min-w-0">
-                      <span class="block text-sm font-semibold text-[var(--color-text-primary)]">{{ campaign.name }}</span>
+                      <span class="block break-words text-sm font-semibold text-[var(--color-text-primary)]">{{ campaign.name }}</span>
                       <span class="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs text-[var(--color-text-secondary)]">
                         <span class="inline-flex items-center gap-1">
                           <app-icon [name]="channelIcons[campaign.channel]" [size]="12"></app-icon>
                           {{ channelLabels[campaign.channel] }}
                         </span>
+                        @if (segmentLabel(campaign)) {
+                          <span>{{ campaign.is_prepared ? 'Para: ' : '' }}{{ segmentLabel(campaign) }}</span>
+                        }
                         @if (campaign.is_prepared) {
-                          <span>{{ campaign._count?.launches ?? 0 }} lanzamientos</span>
-                        } @else if (segmentLabel(campaign)) {
-                          <span>{{ segmentLabel(campaign) }}</span>
+                          <span>{{ campaign._count?.launches ?? 0 }} {{ campaign._count?.launches === 1 ? 'envío' : 'envíos' }}</span>
                         }
                         @if (campaign.launched_from) {
                           <span class="inline-flex items-center gap-1">
                             <app-icon name="layers" [size]="12"></app-icon>
-                            Lanzamiento de «{{ campaign.launched_from.name }}»
+                            Envío de «{{ campaign.launched_from.name }}»
                           </span>
                         }
-                        <span>{{ dateTime(campaign.scheduled_at || campaign.created_at) }}</span>
+                        <span>{{ campaign.status === 'scheduled' ? 'Sale el ' : '' }}{{ dateTime(campaign.scheduled_at || campaign.created_at) }}</span>
                       </span>
+                      @if (campaign.failure_reason) {
+                        <span class="mt-0.5 block text-xs text-[var(--color-error)]">No salió: {{ campaign.failure_reason }}</span>
+                      }
                     </span>
-                    <span class="flex flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
+                    <span class="flex shrink-0 flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
                       @if (campaign.is_prepared) {
                         <app-badge [variant]="campaign.status === 'draft' ? 'info' : 'neutral'">
                           {{ campaign.status === 'draft' ? 'Prediseñada' : 'Archivada' }}
                         </app-badge>
                       } @else {
-                        <span>{{ campaign.recipients_total }} destinatarios</span>
+                        <span>{{ campaign.recipients_total }} {{ campaign.recipients_total === 1 ? 'destinatario' : 'destinatarios' }}</span>
                         <span>{{ campaign.recipients_sent }} enviados</span>
+                        @if (campaign.recipients_pending) {
+                          <span>{{ campaign.recipients_pending }} en proceso</span>
+                        }
                         @if (campaign.recipients_failed) {
                           <span class="text-[var(--color-error)]">{{ campaign.recipients_failed }} fallidos</span>
                         }
@@ -287,6 +296,40 @@ const PAGE_SIZE = 25;
                       }
                     </span>
                   </button>
+                  @if (canSend() && (campaign.is_prepared || campaign.status === 'draft')) {
+                    <div class="flex shrink-0 items-center justify-end gap-1.5" data-testid="campaign-actions">
+                      @if (campaign.is_prepared && campaign.status === 'draft') {
+                        <app-button variant="primary" size="sm" customClasses="!h-11 md:!h-9" (clicked)="openSend(campaign, false)">
+                          <app-icon name="send" [size]="16" slot="icon"></app-icon>
+                          Enviar<span class="sr-only"> {{ campaign.name }}</span>
+                        </app-button>
+                      }
+                      @if (campaign.status === 'draft') {
+                        <app-crm-segment-row-action
+                          icon="pencil"
+                          [label]="'Editar ' + campaign.name"
+                          hint="Editar el mensaje y los segmentos"
+                          (pressed)="openEditCampaign(campaign)"
+                        ></app-crm-segment-row-action>
+                      }
+                      @if (campaign.is_prepared) {
+                        <app-crm-segment-row-action
+                          icon="copy"
+                          [label]="'Duplicar ' + campaign.name"
+                          hint="Duplicar: crea otra igual para cambiarla"
+                          (pressed)="duplicateCampaign(campaign)"
+                        ></app-crm-segment-row-action>
+                      }
+                      @if (campaign.is_prepared && campaign.status === 'draft') {
+                        <app-crm-segment-row-action
+                          icon="archive"
+                          [label]="'Archivar ' + campaign.name"
+                          hint="Archivar: deja de ofrecerse y conserva su historial"
+                          (pressed)="askArchive(campaign)"
+                        ></app-crm-segment-row-action>
+                      }
+                    </div>
+                  }
                 </li>
               }
             </ul>
@@ -328,15 +371,32 @@ const PAGE_SIZE = 25;
         [isOpen]="wizardOpen()"
         (isOpenChange)="wizardOpen.set($event)"
         [segment]="campaignSegment()"
+        [campaign]="editingCampaign()"
+        [segments]="segments()"
         (created)="onCampaignCreated()"
+        (sendRequested)="openSend($event.campaign, $event.schedule)"
       ></app-crm-campaign-wizard-modal>
+
+      <app-crm-campaign-picker-modal
+        [isOpen]="pickerOpen()"
+        (isOpenChange)="pickerOpen.set($event)"
+        [segment]="campaignSegment()"
+        [segments]="segments()"
+        (createNew)="openNewFromSegment()"
+        (launched)="onPickerLaunched($event)"
+      ></app-crm-campaign-picker-modal>
 
       <app-crm-campaign-detail-modal
         [isOpen]="detailOpen()"
         (isOpenChange)="detailOpen.set($event)"
         [campaignId]="detailId()"
+        [segments]="segments()"
+        [mode]="detailMode()"
+        [scheduleFirst]="scheduleFirst()"
         (changed)="loadCampaigns(true)"
-        (openCampaign)="detailId.set($event)"
+        (openCampaign)="detailMode.set('detail'); detailId.set($event)"
+        (editCampaign)="openEditCampaign($event)"
+        (duplicateCampaign)="duplicateCampaign($event)"
       ></app-crm-campaign-detail-modal>
 
       <app-confirmation-modal
@@ -347,6 +407,19 @@ const PAGE_SIZE = 25;
         confirmText="Eliminar"
         confirmVariant="danger"
         (confirm)="confirmDelete()"
+      ></app-confirmation-modal>
+
+      <app-confirmation-modal
+        [isOpen]="archiveOpen()"
+        (isOpenChange)="archiveOpen.set($event)"
+        title="Archivar campaña"
+        [message]="
+          '«' + (archiving()?.name ?? '') + '» no se podrá enviar de nuevo. Su historial se conserva y los envíos ya programados siguen en pie: para detenerlos, cancélalos en su historial.'
+        "
+        confirmText="Archivar"
+        cancelText="Volver"
+        confirmVariant="danger"
+        (confirm)="confirmArchive()"
       ></app-confirmation-modal>
     </section>
   `,
@@ -416,6 +489,14 @@ export class SegmentsComponent {
   protected readonly campaignSegment = signal<CrmSegment | null>(null);
   protected readonly detailOpen = signal(false);
   protected readonly detailId = signal<number | null>(null);
+  protected readonly detailMode = signal<'detail' | 'send'>('detail');
+  protected readonly scheduleFirst = signal(false);
+  protected readonly editingCampaign = signal<CrmCampaign | null>(null);
+  protected readonly pickerOpen = signal(false);
+  protected readonly archiveOpen = signal(false);
+  protected readonly archiving = signal<CrmCampaign | null>(null);
+  /** One duplicate at a time: a double tap does not create two. */
+  private duplicatingCampaign = false;
   protected readonly nameOpen = signal(false);
   /** Segment being frozen; null when the name modal creates a manual one. */
   protected readonly freezing = signal<CrmSegment | null>(null);
@@ -438,6 +519,7 @@ export class SegmentsComponent {
 
   /** The wizard without a segment saves a prepared campaign (QUI-1133). */
   openPrepared(): void {
+    this.editingCampaign.set(null);
     this.campaignSegment.set(null);
     this.wizardOpen.set(true);
   }
@@ -473,14 +555,76 @@ export class SegmentsComponent {
     this.formOpen.set(true);
   }
 
+  /** «Enviar campaña»: a saved one or a new one (QUI-1482). */
   openCampaign(segment: CrmSegment): void {
     this.campaignSegment.set(segment);
+    this.pickerOpen.set(true);
+  }
+
+  openNewFromSegment(): void {
+    this.pickerOpen.set(false);
+    this.editingCampaign.set(null);
+    this.wizardOpen.set(true);
+  }
+
+  openEditCampaign(campaign: CrmCampaign): void {
+    this.detailOpen.set(false);
+    this.campaignSegment.set(null);
+    this.editingCampaign.set(campaign);
     this.wizardOpen.set(true);
   }
 
   openDetail(campaign: CrmCampaign): void {
-    this.detailId.set(campaign.id);
+    this.showCampaign(campaign.id, 'detail', false);
+  }
+
+  openSend(campaign: CrmCampaign, schedule: boolean): void {
+    this.showCampaign(campaign.id, 'send', schedule);
+  }
+
+  private showCampaign(id: number, mode: 'detail' | 'send', schedule: boolean): void {
+    this.detailMode.set(mode);
+    this.scheduleFirst.set(schedule);
+    this.detailId.set(id);
     this.detailOpen.set(true);
+  }
+
+  onPickerLaunched(sent: CrmCampaign): void {
+    this.onCampaignCreated();
+    this.openDetail(sent);
+  }
+
+  /** The copy opens to be edited: that is why it was duplicated. */
+  async duplicateCampaign(campaign: CrmCampaign): Promise<void> {
+    if (this.duplicatingCampaign) return;
+    this.duplicatingCampaign = true;
+    try {
+      const copy = await firstValueFrom(this.api.duplicateCampaign(campaign.id));
+      this.toast.success('Campaña duplicada');
+      void this.loadCampaigns(true);
+      this.openEditCampaign(copy);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.duplicatingCampaign = false;
+    }
+  }
+
+  askArchive(campaign: CrmCampaign): void {
+    this.archiving.set(campaign);
+    this.archiveOpen.set(true);
+  }
+
+  async confirmArchive(): Promise<void> {
+    const campaign = this.archiving();
+    if (!campaign) return;
+    try {
+      await firstValueFrom(this.api.cancelCampaign(campaign.id));
+      this.toast.success('Campaña archivada');
+      void this.loadCampaigns(true);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    }
   }
 
   askDelete(segment: CrmSegment): void {

@@ -175,6 +175,28 @@ export interface LaunchCrmCampaign {
   confirm_estimated_cost: number;
 }
 
+/** New content of a draft or a prepared campaign (QUI-1482). */
+export interface UpdateCrmCampaign extends CreateCrmCampaign {
+  /** Prepared: also apply it to its scheduled sends, confirming their cost. */
+  update_scheduled?: boolean;
+  confirm_scheduled_cost?: number;
+}
+
+/** Scheduled sends of a prepared campaign with new content (QUI-1482). */
+export interface ScheduledSendsEstimate {
+  sends: Array<{
+    id: number;
+    scheduled_at: string;
+    segments: Array<{ id: number; name: string }>;
+    recipients: number;
+    estimated_cost: number;
+    confirmed_cost: number;
+  }>;
+  recipients: number;
+  estimated_cost: number;
+  currency: 'USD';
+}
+
 /** What the first eligible recipient would receive. */
 export interface CampaignSample {
   customer_name: string;
@@ -227,6 +249,11 @@ export interface CrmCampaign {
   recipients_total: number;
   recipients_sent: number;
   recipients_failed: number;
+  /** Counted from the messages: total = sent + failed + pending (QUI-1482). */
+  recipients_delivered?: number;
+  recipients_pending?: number;
+  /** Why a send that failed before starting did not go out. */
+  failure_reason?: string | null;
   estimated_cost: string | number | null;
   /** Prepared campaign: content only, launched to segments later. */
   is_prepared: boolean;
@@ -260,6 +287,8 @@ export interface CampaignMetrics {
   bounced?: number;
   opted_out: number;
   failed_by_reason: Record<string, number>;
+  /** The same failures in plain words (QUI-1482). */
+  failures?: Array<{ reason: string; count: number }>;
 }
 
 export interface CrmCampaignDetail extends CrmCampaign {
@@ -282,6 +311,8 @@ export interface CampaignsPage {
 
 export type CampaignRecipientStatus =
   | 'queued'
+  /** Being handed to the provider. */
+  | 'sending'
   | 'sent'
   | 'delivered'
   | 'read'
@@ -293,6 +324,8 @@ export interface CampaignRecipient {
   id: number;
   status: CampaignRecipientStatus;
   error_code: string | null;
+  /** Plain reason of a failed or bounced message (QUI-1482). */
+  failure_reason?: string | null;
   sent_at: string | null;
   delivered_at: string | null;
   read_at: string | null;

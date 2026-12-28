@@ -27,6 +27,8 @@ import {
   SegmentMembersImportResult,
   SegmentMembersRemoveResult,
   SegmentPreview,
+  ScheduledSendsEstimate,
+  UpdateCrmCampaign,
 } from './crm-segments.interface';
 
 interface ApiResponse<T> {
@@ -214,6 +216,37 @@ export class CrmSegmentsService {
   campaign(id: number): Observable<CrmCampaignDetail> {
     return this.http
       .get<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}`)
+      .pipe(map((r) => r.data));
+  }
+
+  /** Edits a draft or a prepared campaign. */
+  updateCampaign(id: number, body: UpdateCrmCampaign): Observable<CrmCampaignWithEstimate> {
+    return this.http
+      .patch<ApiResponse<CrmCampaignWithEstimate>>(`${this.campaignsUrl}/${id}`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** What the scheduled sends of a prepared campaign cost with new content. */
+  estimateScheduledSends(id: number, body: CampaignContentInput): Observable<ScheduledSendsEstimate> {
+    return this.http
+      .post<ApiResponse<ScheduledSendsEstimate>>(`${this.campaignsUrl}/${id}/scheduled/estimate`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** A new prepared campaign with the same content. */
+  duplicateCampaign(id: number): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/duplicate`, {})
+      .pipe(map((r) => r.data));
+  }
+
+  /** Moves a scheduled send that has not started. */
+  rescheduleCampaign(
+    id: number,
+    body: { scheduled_at: string; confirm_estimated_cost: number },
+  ): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/reschedule`, body)
       .pipe(map((r) => r.data));
   }
 
