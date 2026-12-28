@@ -417,6 +417,42 @@ function nativeDecimalsOf(XLSX, ws, range) {
   return [...found].filter((c) => !typed.has(c));
 }
 
+/**
+ * The number a numeric cell shows («12.375», «$1,234.50», «19.5%» → 19.5), or
+ * null when its text has no separator or does not say its value (a date). The
+ * text of an .ods is the one of the system that wrote it: «12,375» too.
+ */
+function shownNumber(cell) {
+  if (!cell || cell.t !== 'n' || typeof cell.v !== 'number' || !Number.isFinite(cell.v)) return null;
+  const shown = String(cell.w == null ? cell.v : cell.w);
+  if (shown.length > 64 || !/[.,]/.test(shown)) return null;
+  const figure = shown.replace(/[^\d.,]/g, '').replace(/[.,]$/, '');
+  if (!/[.,]/.test(figure)) return null;
+  const value = Math.abs(cell.v) * (shown.includes('%') ? 100 : 1);
+  for (const [thousands, decimal] of [[',', '.'], ['.', ',']]) {
+    const parts = figure.split(decimal);
+    if (parts.length > 2) continue;
+    const whole = parts[0].split(thousands);
+    if (whole.length > 1 && (!/^\d{1,3}$/.test(whole[0]) || whole.slice(1).some((g) => g.length !== 3))) continue;
+    if (parts[1] !== undefined && !/^\d+$/.test(parts[1])) continue;
+    const n = Number((whole.join('') || '0') + '.' + (parts[1] || '0'));
+    const places = (parts[1] || '').length;
+    if (Math.abs(value - n) <= 0.501 * Math.pow(10, -places) + value * 1e-12) return cell.v < 0 && n !== 0 ? -n : n;
+  }
+  return null;
+}
+function numbersOf(XLSX, ws, range, from, to) {
+  const data = ws['!data'];
+  const out = [];
+  for (let r = from; r <= to; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const n = shownNumber(data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })]);
+      if (n !== null) out.push(r - from, c - range.s.c, n);
+    }
+  }
+  return out;
+}
+
 /** Hands over the rows from..to of a sheet; the caller says which chunk closes it. */
 async function emitRows(XLSX, s, ws, range, from, to, closing, first) {
   for (let r = from; r <= to; r += CHUNK) {
@@ -430,6 +466,8 @@ async function emitRows(XLSX, s, ws, range, from, to, closing, first) {
     for (let i = 0; i < rows.length; i++) if (isBlankRow(rows[i])) rows[i] = [];
     const chunk = { table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: !!closing && end >= to };
     if (r === from) Object.assign(chunk, first);
+    const numbers = numbersOf(XLSX, ws, range, r, end);
+    if (numbers.length) chunk.numbers = numbers;
     if (s.hidden) chunk.hidden = true;
     if (chunk.done) chunk.value_rows = closing.value_rows;
     await emit(chunk);

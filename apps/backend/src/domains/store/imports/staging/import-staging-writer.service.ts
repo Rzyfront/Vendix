@@ -92,6 +92,8 @@ export interface StagingExtractedRow {
   cells: string[];
   /** Text of the file where `cells` holds a reading of it (`StagingRaw.file`). */
   file?: Record<string, string>;
+  /** Cells that are numbers of the file (`StagingRaw.native`). */
+  native?: string[];
   page?: number;
   row_in_page?: number;
   confidence?: number | null;
@@ -194,6 +196,7 @@ export class ImportStagingWriterService {
           raw: {
             cells: r.cells.map((c) => (c == null ? '' : String(c))),
             ...(r.file ? { file: r.file } : {}),
+            ...(r.native?.length ? { native: r.native } : {}),
             ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
             ...(r.uncertain?.length ? { uncertain: r.uncertain } : {}),
             ...(r.unrecovered?.length ? { unrecovered: r.unrecovered } : {}),

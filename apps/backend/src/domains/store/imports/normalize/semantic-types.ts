@@ -325,6 +325,8 @@ export interface ColumnSemanticsOptions {
   textRendering?: NormalizeTextRendering;
   /** Type declared by a source-system profile: no inference (D19). */
   declared?: NormalizeDeclaredColumn;
+  /** Values that were text in the source: only they can be written two ways. Default: `written`. */
+  typed?: readonly string[];
 }
 
 const NUMERIC_TYPES = new Set<ImportSemanticType>([
@@ -431,7 +433,8 @@ export function inferColumnSemantics(
     return semantics;
   }
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
-  const evidence = rendered ? renderedEvidence(written) : null;
+  const typed = options.typed ?? written;
+  const evidence = rendered ? renderedEvidence(typed) : null;
   if (evidence === 'en-us') {
     // SheetJS rendered the figures in en-US whatever the system writes.
     semantics.decimal_separator = '.';
@@ -440,7 +443,7 @@ export function inferColumnSemantics(
     // decimal, `.` as thousands, or the strict en-US form), so the column is
     // never ambiguous and never asked.
     semantics.decimal_separator = declared.decimal_separator;
-  } else if (evidence === 'ambiguous' || isDecimalAmbiguous(written)) {
+  } else if (evidence === 'ambiguous' || isDecimalAmbiguous(typed)) {
     semantics.decimal_ambiguous = true;
   }
   if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
@@ -520,23 +523,49 @@ function renderedEvidence(
 const BOTH_SEPARATORS = /^\d{1,3}(?:([.,])\d{3})+([.,])\d+$/;
 
 function isDecimalAmbiguous(written: readonly string[]): boolean {
-  const seen = new Set<string>();
-  for (const value of written) {
-    const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
-    const digits = figure.replace(/[^\d.,]/g, '');
-    const both = digits.length <= 40 ? BOTH_SEPARATORS.exec(digits) : null;
-    if (both && both[1] !== both[2]) {
-      seen.add(`${both[1]}thousands`);
-      seen.add(`${both[2]}decimal`);
-      continue;
-    }
-    const use = separatorUse(figure);
-    if (use) seen.add(`${use.separator}${use.use}`);
-  }
+  return usesClash(new Set(written.flatMap(separatorUsesOf)));
+}
+
+export type SeparatorUse = `${'.' | ','}${'thousands' | 'decimal'}`;
+
+function usesClash(seen: ReadonlySet<SeparatorUse>): boolean {
   return (
     (seen.has('.thousands') && seen.has('.decimal')) ||
     (seen.has(',thousands') && seen.has(',decimal'))
   );
+}
+
+/** What each separator of a written figure is, read on its own. */
+export function separatorUsesOf(value: string): SeparatorUse[] {
+  const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
+  const digits = figure.replace(/[^\d.,]/g, '');
+  const both = digits.length <= 40 ? BOTH_SEPARATORS.exec(digits) : null;
+  if (both && both[1] !== both[2])
+    return [`${both[1]}thousands`, `${both[2]}decimal`] as SeparatorUse[];
+  const use = separatorUse(figure);
+  return use ? [`${use.separator}${use.use}`] : [];
+}
+
+/**
+ * A figure typed after the sample that puts its column in doubt: it clashes
+ * with the ones before («1.5», then «12.375»), or it is the first «d.ddd» of a
+ * column that had shown no thousands nor the other separator as decimal. Adds
+ * its uses to `seen`.
+ */
+export function bringsDecimalDoubt(
+  text: string,
+  column: Pick<ColumnSemantics, 'semantic' | 'decimal_ambiguous' | 'decimal_separator'>,
+  seen: Set<SeparatorUse>,
+): boolean {
+  if (column.decimal_ambiguous || column.decimal_separator || !/[.,]/.test(text)) return false;
+  if (!NUMERIC_TYPES.has(column.semantic) && !(column.semantic === 'empty' && isNumericText(text))) return false;
+  const uses = separatorUsesOf(text);
+  const first =
+    uses.length === 1 &&
+    ((uses[0] === '.thousands' && !seen.has('.thousands') && !seen.has(',decimal')) ||
+      (uses[0] === ',thousands' && !seen.has(',thousands') && !seen.has('.decimal')));
+  for (const use of uses) seen.add(use);
+  return first || usesClash(seen);
 }
 
 /** «19%» next to «0,19»: two scales in one percent column. */

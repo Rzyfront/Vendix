@@ -129,7 +129,8 @@ export interface NormalizedColumn {
    * with `parseMoneyCell` (same as the writer) but worth the K `format`
    * question (D19). Native numbers (JSON) never count. In a `sheetjs` source,
    * also a column whose only figures with a separator are «d.ddd» («5.000»,
-   * «45.900»): Colombian thousands typed as text or en-US decimals.
+   * «45.900»): Colombian thousands typed as text or en-US decimals. In any
+   * source, also when the first figure in doubt comes after the sample.
    */
   decimal_ambiguous?: boolean;
   /**
@@ -193,6 +194,12 @@ export interface NormalizedCell {
    */
   value: string | number | boolean | null;
   issue?: NormalizeCellIssue;
+  /**
+   * The cell was a number in the source and its text has a separator («12.375»
+   * of a spreadsheet, 0.125 of a JSON): this is the number, whatever its column
+   * reads and whoever answers how its texts are written.
+   */
+  native?: number;
   /** `document` cells. */
   document?: NormalizedDocument;
   /** `quantity` cells whose unit differs from the column's. */
@@ -302,6 +309,8 @@ export interface NormalizeInput {
    * Note: `RawTableChunk` does not carry it yet (u0-03/u1-04).
    */
   text_rendering?: NormalizeTextRendering;
+  /** `TabularChunk.numbers` of `rows`. */
+  numbers?: readonly number[];
   /**
    * Declared column types by `headerKey` (source-system profiles, u2-12).
    * A declared column skips type inference; the rest infer as usual.
