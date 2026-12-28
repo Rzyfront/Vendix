@@ -19,6 +19,7 @@ import { AiTopupModalComponent } from '../../../../../subscription/components/ai
 import { ImportAiConsentCardComponent } from '../../../components/import-ai-consent-card/import-ai-consent-card.component';
 import { ImportAiUsageChipComponent } from '../../../components/import-ai-usage-chip/import-ai-usage-chip.component';
 import { ImportProgressBarComponent } from '../../../components/import-progress-bar/import-progress-bar.component';
+import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_ANALYZE_COPY, type ImportAnalyzeStage } from '../../../constants/copy/analyze';
 import type { ImportAiAnswerResult, ImportAiReadAnswer } from '../../../services/analyze.api';
 import { isForeignImport } from '../../../state/import-run-screen';
@@ -78,40 +79,57 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
     ImportAiConsentCardComponent,
     ImportAiUsageChipComponent,
     ImportProgressBarComponent,
+    ImportVexComponent,
     NgTemplateOutlet,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
-    <div class="flex flex-col gap-3 md:gap-4">
-      <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">
-        {{ copy.title }}
-      </h1>
-
+    <div class="mx-auto flex max-w-2xl flex-col gap-3 md:gap-4">
       @if (analyzing()) {
-        <section class="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4">
-          <div class="flex flex-col gap-2">
+        <section
+          class="flex flex-col items-center gap-5 rounded-2xl border border-border bg-surface p-5 text-center md:p-8"
+        >
+          <app-import-vex pose="working" class="h-40 md:h-52" />
+          <ng-container [ngTemplateOutlet]="heading" />
+          <div class="flex w-full flex-col gap-3">
+            <app-import-progress-bar
+              [large]="true"
+              [percent]="percent()"
+              [valueText]="valueText()"
+              [label]="copy.progressLabel"
+            />
             <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-              <span class="text-sm font-bold text-text-primary" aria-hidden="true">{{ copy.percent(percent()) }}</span>
-              <span class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-testid="time">
-                <app-icon name="timer" [size]="14" aria-hidden="true" />
+              <span class="text-2xl font-bold tabular-nums text-text-primary" aria-hidden="true">{{
+                copy.percent(percent())
+              }}</span>
+              <span class="flex min-w-0 items-center gap-1.5 text-left text-sm text-text-secondary" data-testid="time">
+                <app-icon name="timer" [size]="14" class="shrink-0" aria-hidden="true" />
                 {{ timeText() }}
               </span>
             </div>
-            <app-import-progress-bar [percent]="percent()" [valueText]="valueText()" [label]="copy.progressLabel" />
           </div>
 
-          <ng-container [ngTemplateOutlet]="stageList" />
+          <div class="w-fit text-left">
+            <ng-container [ngTemplateOutlet]="stageList" />
+          </div>
           <ng-container [ngTemplateOutlet]="aiLine" />
 
+          <!-- «Está tardando…» already says the person can leave. -->
+          @if (!foreign() && !slow()) {
+            <p class="text-sm text-text-secondary">{{ copy.canLeave }}</p>
+          }
           <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
         </section>
-
-        <!-- «Está tardando…» already says the person can leave. -->
-        @if (!foreign() && !slow()) {
-          <p class="text-xs text-text-secondary">{{ copy.canLeave }}</p>
-        }
-      } @else if (waiting() && store.view(); as view) {
+      } @else {
+        <div class="flex items-center gap-3">
+          @if (waiting()) {
+            <app-import-vex pose="checklist" class="h-16" />
+          }
+          <ng-container [ngTemplateOutlet]="heading" />
+        </div>
+      }
+      @if (!analyzing() && waiting() && store.view(); as view) {
         @if (view.needs_input_reason === 'ai_consent') {
           <ng-container [ngTemplateOutlet]="stageList" />
           <app-import-ai-consent-card
@@ -142,6 +160,12 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
         }
       }
     </div>
+
+    <ng-template #heading>
+      <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">
+        {{ copy.title }}
+      </h1>
+    </ng-template>
 
     <ng-template #stageList>
       <ol class="flex flex-col gap-2" [attr.aria-label]="copy.stagesLabel">
