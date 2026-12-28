@@ -371,8 +371,8 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
         opts.postedLines ?? opts.previousEntry?.accounting_entry_lines ?? [],
       );
     const prisma = {
-      accounting_entries: { findFirst: accEntriesFindFirst },
       withoutScope: () => ({
+        accounting_entries: { findFirst: accEntriesFindFirst },
         accounting_entities: {
           findFirst: jest.fn().mockResolvedValue({ id: entityId }),
         },
@@ -1085,7 +1085,10 @@ describe('AutoEntryService postAutoEntry — omisiones instrumentadas (C.9)', ()
         ...overrides.prisma,
       } as any,
       { resolveForPosting: jest.fn().mockResolvedValue(null) } as any,
-      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      {
+        resolveAccountingEntityForFiscal: jest.fn(),
+        getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+      } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),

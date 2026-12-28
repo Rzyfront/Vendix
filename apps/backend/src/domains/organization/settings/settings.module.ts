@@ -9,6 +9,8 @@ import { RutScannerController } from './rut-scanner.controller';
 import { RutScannerService } from '../../store/settings/rut-scanner.service';
 import { OperatingScopeMigrationService } from '@common/services/operating-scope-migration.service';
 import { FiscalScopeMigrationService } from '@common/services/fiscal-scope-migration.service';
+import { FiscalScopeScheduleService } from '@common/services/fiscal-scope-schedule.service';
+import { FiscalScopeScheduleJob } from '../../../jobs/fiscal-scope-schedule.job';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
@@ -51,6 +53,8 @@ import { FiscalScopeEventsListener } from './fiscal-scope-events.listener';
     SettingsService,
     OperatingScopeMigrationService,
     FiscalScopeMigrationService,
+    FiscalScopeScheduleService,
+    FiscalScopeScheduleJob,
     FiscalStatusService,
     FiscalScopeEventsListener,
     RutScannerService,

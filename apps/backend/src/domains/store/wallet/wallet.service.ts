@@ -269,6 +269,7 @@ export class WalletService {
       dto.type === AdjustmentType.CREDIT ? 'wallet.credited' : 'wallet.debited',
       {
         wallet_id: wallet.id,
+        wallet_transaction_id: result.transaction.id,
         store_id: wallet.store_id,
         organization_id: wallet.organization_id,
         amount: dto.amount,

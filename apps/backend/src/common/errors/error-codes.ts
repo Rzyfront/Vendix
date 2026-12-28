@@ -6962,6 +6962,25 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Los días de salario pendiente no pueden ser negativos.',
   },
+  /** QUI-1454: la fecha del gasto se elige entre el retiro y hoy. */
+  SETTLEMENT_VALIDATE_004: {
+    code: 'SETTLEMENT_VALIDATE_004',
+    httpStatus: 400,
+    devMessage:
+      'La fecha del gasto debe estar entre el día del retiro y hoy. Elige otra fecha.',
+  },
+  SETTLEMENT_VALIDATE_005: {
+    code: 'SETTLEMENT_VALIDATE_005',
+    httpStatus: 409,
+    devMessage:
+      'La fecha del gasto cambió o no se eligió. Cierra esta ventana, ábrela de nuevo y revisa la fecha antes de aprobar.',
+  },
+  SETTLEMENT_VALIDATE_006: {
+    code: 'SETTLEMENT_VALIDATE_006',
+    httpStatus: 409,
+    devMessage:
+      'Ese mes está cerrado en Contabilidad. Elige otro mes para el gasto, o pide al dueño o a un administrador que lo reabra.',
+  },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {
     code: 'ICA_RATE_NOT_FOUND',
@@ -8899,6 +8918,16 @@ export const ErrorCodes = {
     code: 'FISCAL_SCOPE_CHANGE_BLOCKED',
     httpStatus: 409,
     devMessage: 'Fiscal scope change blocked by pre-conditions',
+  },
+  FISCAL_SCOPE_SCHEDULE_UNAVAILABLE: {
+    code: 'FISCAL_SCOPE_SCHEDULE_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'The fiscal scope change cannot be scheduled',
+  },
+  FISCAL_SCOPE_SCHEDULE_NOT_FOUND: {
+    code: 'FISCAL_SCOPE_SCHEDULE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'There is no pending scheduled fiscal scope change',
   },
   FISCAL_SCOPE_FORCE_REASON_REQUIRED: {
     code: 'FISCAL_SCOPE_FORCE_REASON_REQUIRED',
@@ -12627,6 +12656,14 @@ export const FiscalScopeBlockerCodes = {
   PREVIOUS_PERIODS_OPEN: 'FISCAL_SCOPE_PREVIOUS_PERIODS_OPEN',
   PENDING_ACCOUNTING_ENTRIES: 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES',
   ASSIGNED_RESOLUTIONS_IN_USE: 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
+  // QUI-1451: traslado de lo ya habilitado al modo de la organización.
+  NIT_CONFIRMATION_REQUIRED: 'FISCAL_SCOPE_NIT_CONFIRMATION_REQUIRED',
+  PRINCIPAL_STORE_REQUIRED: 'FISCAL_SCOPE_PRINCIPAL_STORE_REQUIRED',
+  DIFFERENT_NIT_STORES: 'FISCAL_SCOPE_DIFFERENT_NIT_STORES',
+  NUMBERING_COLLISION: 'FISCAL_SCOPE_NUMBERING_COLLISION',
+  ORGANIZATION_IDENTITY_INCOMPLETE:
+    'FISCAL_SCOPE_ORGANIZATION_IDENTITY_INCOMPLETE',
+  REQUESTER_WITHOUT_PERMISSION: 'FISCAL_SCOPE_REQUESTER_WITHOUT_PERMISSION',
 } as const;
 
 export type FiscalScopeBlockerCode =

@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { TransferFlowPanelComponent } from './transfer-flow-panel.component';
 import type { TransferFlowView } from './transfer-advanced';
+import { receiveSuccessMessage } from './transfer-shortage';
 
 function transfer(over: Partial<TransferFlowView> = {}): TransferFlowView {
   return {
@@ -28,8 +29,8 @@ function transfer(over: Partial<TransferFlowView> = {}): TransferFlowView {
 
 /**
  * Panel del detalle de la orden avanzada (P3): despacho con conteo, alerta de
- * salida sin soporte, aviso de tienda de la recepción y cierre con pérdida
- * solo con la fecha límite vencida (D4).
+ * salida sin soporte, aviso de tienda de la recepción y qué pasa con lo que
+ * falta (QUI-1452).
  */
 describe('TransferFlowPanelComponent', () => {
   let fixture: ComponentFixture<TransferFlowPanelComponent>;
@@ -50,7 +51,6 @@ describe('TransferFlowPanelComponent', () => {
     }).compileComponents();
     fixture = TestBed.createComponent(TransferFlowPanelComponent);
     component = fixture.componentInstance;
-    fixture.componentRef.setInput('now', new Date('2026-11-19T12:00:00Z'));
   });
 
   function render(
@@ -72,34 +72,164 @@ describe('TransferFlowPanelComponent', () => {
     expect(q(el, 'shipping-cost')?.textContent?.trim()).toBe('$ 25.000');
   });
 
-  it('muestra "Cerrar pendiente como pérdida" solo con la fecha límite vencida', () => {
-    let el = render(transfer());
-    expect(q(el, 'flow-loss-open')).not.toBeNull();
-    expect(q(el, 'flow-loss-hint')).toBeNull();
-
-    el = render(transfer({ expected_date: '2026-11-25T00:00:00Z' }));
-    expect(q(el, 'flow-loss-open')).toBeNull();
-    expect(q(el, 'flow-loss-hint')).not.toBeNull();
+  it('QUI-1452: al recibir, el mensaje dice cómo quedó la transferencia', () => {
+    expect(receiveSuccessMessage('received')).toBe('Transferencia recibida');
+    expect(receiveSuccessMessage('partially_received')).toContain('por llegar');
+    expect(receiveSuccessMessage('cancelled')).toContain('cancelada');
+    expect(receiveSuccessMessage('closed_with_loss')).toContain('con pérdida');
   });
 
-  it('respeta el permiso de cierre de la superficie', () => {
-    const el = render(transfer(), { allowCloseWithLoss: false });
-    expect(q(el, 'flow-loss-open')).toBeNull();
+  it('QUI-1452: decidir lo que falta no espera la fecha límite', () => {
+    const el = render(transfer({ expected_date: '2099-11-25T00:00:00Z' }));
+    expect(q(el, 'shortage-open')?.textContent).toContain('(3)');
+    expect(
+      q(render(transfer(), { allowShortage: false }), 'shortage-open'),
+    ).toBeNull();
   });
 
-  it('exige motivo para cerrar como pérdida', () => {
-    const emitted: unknown[] = [];
-    component.closeWithLoss.subscribe((v) => emitted.push(v));
-    render(transfer());
-    component.lossOpen.set(true);
-    component.lossReason.set('  ');
-    component.confirmLoss();
-    expect(emitted).toEqual([]);
-    expect(component.lossError()).toContain('motivo');
+  it('QUI-1452: nada viene marcado y la pérdida exige motivo y quién la asume', () => {
+    const sent: unknown[] = [];
+    component.shortage.subscribe((v) => sent.push(v));
+    const el = render(
+      transfer({
+        from_location: { name: 'Bodega Norte', store_id: 3 },
+        to_location: { name: 'Bodega Sur', store_id: 4 },
+      }),
+      { surface: 'store', currentStoreId: 4 },
+    );
+    const click = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    click('shortage-open');
+    expect(el.querySelectorAll('[aria-pressed="true"]').length).toBe(0);
+    click('shortage-confirm');
+    expect(q(el, 'shortage-error')).not.toBeNull();
 
-    component.lossReason.set('Se dañó en el camino');
-    component.confirmLoss();
-    expect(emitted).toEqual([{ reason: 'Se dañó en el camino' }]);
+    click('shortage-11-lost');
+    const reason = q(el, 'shortage-reason-11') as HTMLTextAreaElement;
+    reason.value = 'Se rompió en el camino';
+    reason.dispatchEvent(new Event('input'));
+    click('shortage-confirm');
+    expect(q(el, 'shortage-error')?.textContent).toContain('quién asume');
+    expect(sent).toEqual([]);
+
+    click('shortage-bearer-11-receiver');
+    click('shortage-confirm');
+    expect(sent).toEqual([
+      {
+        path: 'shortages',
+        body: {
+          shortages: [
+            {
+              id: 11,
+              action: 'lost',
+              quantity: 3,
+              expected_pending: 3,
+              expected_resent: 0,
+              reason: 'Se rompió en el camino',
+              loss_bearer: 'receiver',
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('QUI-1452: el reenvío le aparece a quien envió y pide decir dónde estaban', () => {
+    const sent: unknown[] = [];
+    component.shortage.subscribe((v) => sent.push(v));
+    const view = transfer({
+      from_location: { name: 'Bodega Norte', store_id: 3 },
+      to_location: { name: 'Bodega Sur', store_id: 4 },
+    });
+    view.stock_transfer_items[0].quantity_resend_requested = 3;
+    let el = render(view, { surface: 'store', currentStoreId: 4 });
+    expect(q(el, 'shortage-resend')).toBeNull();
+    expect(q(el, 'shortage-waiting')).not.toBeNull();
+
+    el = render({ ...view }, { surface: 'store', currentStoreId: 3 });
+    expect(q(el, 'shortage-resend')).not.toBeNull();
+    const press = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    press('resend-confirm');
+    expect(sent).toEqual([]);
+    press('resend-11-at_origin');
+    press('resend-confirm');
+    expect(sent).toEqual([
+      {
+        path: 'resend',
+        body: {
+          items: [
+            {
+              id: 11,
+              quantity: 3,
+              missing_were: 'at_origin',
+              expected_requested: 3,
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('QUI-1452: al reponer solo una parte se elige cuál serial se perdió', () => {
+    const sent: any[] = [];
+    component.shortage.subscribe((v) => sent.push(v));
+    const view = transfer({
+      from_location: { name: 'Bodega Norte', store_id: 3 },
+      to_location: { name: 'Bodega Sur', store_id: 4 },
+      stock_transfer_events: [
+        {
+          id: 1,
+          stock_transfer_item_id: 11,
+          event_type: 'resend_requested',
+          quantity: 2,
+          serial_numbers: ['S1', 'S2'],
+          created_at: '2026-11-12T10:00:00Z',
+        },
+      ],
+    });
+    Object.assign(view.stock_transfer_items[0], {
+      quantity_resend_requested: 2,
+      serial_options: ['S1', 'S2', 'S3'],
+    });
+    const el = render(view, { surface: 'store', currentStoreId: 3 });
+    const press = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    press('resend-11-lost');
+    // Las 2 que pidieron ya vienen señaladas: no hay nada que elegir.
+    expect(q(el, 'resend-serials-11')).toBeNull();
+
+    const quantity = q(el, 'resend-qty-11') as HTMLInputElement;
+    quantity.value = '1';
+    quantity.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const boxes = q(el, 'resend-serials-11')!.querySelectorAll('input');
+    expect(boxes.length).toBe(2);
+    press('resend-confirm');
+    expect(sent).toEqual([]);
+    expect(el.textContent).toContain('Elige 1 serial(es)');
+
+    boxes[1].click();
+    fixture.detectChanges();
+    press('resend-confirm');
+    expect(sent[0].body.items).toEqual([
+      {
+        id: 11,
+        quantity: 1,
+        missing_were: 'lost',
+        expected_requested: 2,
+        serial_numbers: ['S2'],
+      },
+    ]);
   });
 
   it('muestra la alerta de salida sin documento ni motivo', () => {
@@ -181,6 +311,89 @@ describe('TransferFlowPanelComponent', () => {
     );
     expect(q(el, 'flow-receipt-store-block')?.textContent).toContain('Centro');
     expect(q(el, 'flow-receipt-note')?.textContent).toContain('REM261119-0001');
+  });
+
+  it('QUI-1452: si la pérdida la asume una bodega central, avisa que no es gasto de una tienda; si la asume la que recibe, que puede no registrarse', () => {
+    const el = render(
+      transfer({
+        from_location: { name: 'Bodega central', store_id: null },
+        to_location: { name: 'Bodega Sur', store_id: 4 },
+      }),
+      { surface: 'store', currentStoreId: 4 },
+    );
+    const click = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    click('shortage-open');
+    click('shortage-11-lost');
+    expect(q(el, 'shortage-central-11')).toBeNull();
+    click('shortage-bearer-11-sender');
+    expect(q(el, 'shortage-central-11')?.textContent).toContain(
+      'no es de ninguna tienda',
+    );
+    // La asume la tienda, pero esa mercancía no estaba en sus libros.
+    click('shortage-bearer-11-receiver');
+    expect(q(el, 'shortage-central-11')?.textContent).toContain(
+      'queda sin registrar',
+    );
+  });
+
+  it('QUI-1452: al señalar seriales advierte que la lista puede traer otros', () => {
+    const view = transfer({
+      from_location: { name: 'Bodega Norte', store_id: 3 },
+      to_location: { name: 'Bodega Sur', store_id: 4 },
+    });
+    view.stock_transfer_items[0].serial_options = ['S1', 'S2', 'S3', 'S4'];
+    const el = render(view, { surface: 'store', currentStoreId: 4 });
+    const click = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    click('shortage-open');
+    click('shortage-11-lost');
+    expect(q(el, 'shortage-serial-note-11')?.textContent).toContain(
+      'siguen en la bodega de origen',
+    );
+  });
+
+  it('QUI-1452: «Llegó después» solo ofrece los seriales que siguen perdidos', () => {
+    const el = render(
+      transfer({
+        from_location: { name: 'Bodega Norte', store_id: 3 },
+        to_location: { name: 'Bodega Sur', store_id: 4 },
+        stock_transfer_events: [
+          {
+            id: 1,
+            stock_transfer_item_id: 11,
+            event_type: 'lost',
+            quantity: 2,
+            quantity_recovered: 1,
+            serial_numbers: ['S1', 'S2'],
+            created_at: '2026-11-12T10:00:00Z',
+          },
+          {
+            id: 2,
+            stock_transfer_item_id: 11,
+            event_type: 'recovered',
+            quantity: 1,
+            recovers_event_id: 1,
+            serial_numbers: ['S1'],
+            created_at: '2026-11-13T10:00:00Z',
+          },
+        ],
+      }),
+      { surface: 'store', currentStoreId: 4 },
+    );
+    const open = q(el, 'recover-open-1') as HTMLElement;
+    (open.querySelector('button') ?? open).click();
+    fixture.detectChanges();
+    const labels = Array.from(
+      q(el, 'shortage-history')!.querySelectorAll('label'),
+    ).map((label) => label.textContent?.trim());
+    expect(labels).toEqual(['S2']);
   });
 
   it('emite la remisión al pulsarla', () => {

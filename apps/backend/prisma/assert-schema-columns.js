@@ -282,6 +282,12 @@ const REQUIRED_COLUMNS = [
   'stock_transfer_items.quantity_dispatched',
   'stock_transfer_items.quantity_lost',
   'stock_transfer_items.batch_id',
+  // QUI-1452 (20270612145200): lo que falta de un traslado y su historia.
+  'stock_transfer_items.quantity_returned',
+  'stock_transfer_items.quantity_resend_requested',
+  'stock_transfer_items.quantity_resent',
+  'stock_transfer_items.quantity_replaced',
+  'stock_transfer_items.quantity_recovered',
   // --- CRM: origen por anuncio de Meta (20270317090000, QUI-1216) ---
   // Toda lectura de crm_conversations (buzón, webhook entrante) y de
   // store_users (clientes, segmentos) trae estas columnas: sin la migración el
@@ -619,6 +625,8 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1452 (20270612145200): abrir o recibir un traslado lee y escribe aquí.
+  'stock_transfer_events',
   // QUI-1379 (20270504133700): cada cierre de caja y cada estado de WhatsApp
   // sin mensaje en la bandeja las consulta.
   'notice_recipients',
@@ -638,6 +646,8 @@ const REQUIRED_TABLES = [
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
+  // QUI-1451 (20270613110000): la pantalla de modo fiscal la lee al abrir.
+  'fiscal_scope_scheduled_changes',
   // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
   // documento soporte o POS en modo ORGANIZATION revienta con 500.
   'invoice_resolution_establishments',
@@ -711,6 +721,8 @@ const REQUIRED_ENUM_TYPES = [
   'transfer_movement_mode_enum',
   'transfer_transport_method_enum',
   'transfer_support_document_type_enum',
+  'transfer_event_type_enum',
+  'transfer_loss_bearer_enum',
   // QUI-1060 — modo Plan (20261229090000).
   'service_plan_departure_mode_enum',
   'service_plan_departure_status_enum',
@@ -742,7 +754,7 @@ const REQUIRED_ENUM_VALUES = {
   product_type_enum: ['manufactured', 'semi_finished'],
   // CRM PR 6: aviso del tope de SMS (20261106100300) y reclamo de la fila
   // antes de enviar (20261106100400).
-  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval'],
+  notification_type_enum: ['crm_sms_spend_limit_reached', 'vendix_whatsapp_limit_reached', 'mcp_change_approval', 'stock_transfer_shortage'],
   // QUI-1380 (20270505090000).
   notification_channel_enum: ['vendix_whatsapp'],
   crm_message_status_enum: ['sending'],

@@ -44,7 +44,8 @@ describe('AutoEntryService.createAutoEntry · año cerrado con período sin enti
     const service = new AutoEntryService(
       { withoutScope: () => tx } as any,
       {} as any,
-      {} as any,
+      // El libro de la organización es el vigente.
+      { getFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION') } as any,
       { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
       { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
     );

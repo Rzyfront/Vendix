@@ -87,6 +87,10 @@
 **/crm/pages/crm-main-page/crm-main-page.component.spec.ts
 **/crm/segments/segment-members-modal.component.spec.ts
 **/customer-holder-completion-modal/holder-issue.model.spec.ts
+**/customers/bulk-edit/bulk-customer-confirm-modal.component.spec.ts
+**/customers/bulk-edit/bulk-customer-filters.spec.ts
+**/customers/bulk-edit/bulk-editable-customer-fields.constant.spec.ts
+**/customers/bulk-edit/customers-bulk-edit-page.component.spec.ts
 **/customers/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
 **/customers/components/customer-list/crm-filters.util.spec.ts
 **/customers/components/customer-list/customer-list.component.spec.ts
@@ -344,6 +348,7 @@
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
+**/organization/inventory/pages/transfers/components/transfer-detail-modal.component.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/invoicing.component.spec.ts
 **/organization/invoicing/invoicing.routes.spec.ts
@@ -352,6 +357,7 @@
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
+**/organization/settings/fiscal-scope/components/change-fiscal-scope-wizard.component.spec.ts
 **/organization/settings/fiscal-scope/components/same-nit-guide.component.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
@@ -373,6 +379,7 @@
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
+**/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
@@ -783,6 +790,7 @@
 **/store/inventory/operations/adjustment-stock-wording.spec.ts
 **/store/inventory/pop/**/*.spec.ts
 **/store/inventory/pop/services/pop-cart.service.spec.ts
+**/store/inventory/transfers/advanced/transfer-flow-panel.component.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts
 **/store/inventory/utils/inventory-control-prompt.spec.ts
 **/store/invoicing/components/activation-wizard/steps/activation-company-step.component.spec.ts

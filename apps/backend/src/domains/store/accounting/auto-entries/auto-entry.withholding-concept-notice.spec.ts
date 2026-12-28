@@ -24,6 +24,10 @@ describe('AutoEntryService · aviso de la cuenta del concepto de retención en t
         withoutScope: () => ({
           chart_of_accounts,
           invoice_items: { findMany: jest.fn().mockResolvedValue([]) },
+          invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounts_payable: { findFirst: jest.fn().mockResolvedValue(null) },
+          purchase_order_receptions: { findMany: jest.fn().mockResolvedValue([]) },
         }),
       } as any,
       {

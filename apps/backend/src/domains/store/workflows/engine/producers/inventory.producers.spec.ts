@@ -80,6 +80,7 @@ describe('Flujos P1.1 producers: inventory.transferred', () => {
           update: jest.fn().mockResolvedValue({}),
           findMany: jest.fn().mockImplementation(async () => lines),
         },
+        stock_transfer_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
         // Costo de origen que `receive` lee antes de mover el stock.
         $queryRaw: jest.fn().mockResolvedValue([]),
         inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },

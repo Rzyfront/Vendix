@@ -1,14 +1,16 @@
 import {
   IsBoolean,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   MinLength,
   ValidateIf,
   IsIn,
 } from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
 
 export type FiscalScopeValue = 'STORE' | 'ORGANIZATION';
 
@@ -49,4 +51,33 @@ export class ChangeFiscalScopeDto {
   @IsOptional()
   @IsBoolean()
   force?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Store whose DIAN setup becomes the organization setup, when several stores are enabled with the same NIT.',
+  })
+  @IsOptional()
+  @IsInt({ message: 'Elige una tienda de la lista.' })
+  principal_store_id?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'NIT confirmed by the person when the organization and the enabled store do not match.',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{5,15}$/, { message: 'El NIT va sin puntos ni dígito de verificación.' })
+  nit?: string;
+}
+
+/** Programar el paso a la organización para el primer día del mes siguiente. */
+export class ScheduleFiscalScopeDto extends PickType(ChangeFiscalScopeDto, [
+  'principal_store_id',
+  'nit',
+] as const) {
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
