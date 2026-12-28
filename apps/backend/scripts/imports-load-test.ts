@@ -264,7 +264,7 @@ const MONTAJES = (dist: string): string[] => [
 
 const precarga = publicar('precarga.cjs', PRECARGA);
 
-interface Muestra { actual: number; estadistica: number; anon: number; swap: number }
+interface Muestra { actual: number; estadistica: number; anon: number; swap: number; en: number }
 
 /** El worker de producción en su contenedor, con su memoria segundo a segundo. */
 class WorkerMedido {
@@ -315,7 +315,7 @@ class WorkerMedido {
       const p = l.split(/\s+/);
       const de = (k: string): number => Number(p[p.indexOf(k) + 1]) / MIB;
       const actual = Number(p[0]) / MIB;
-      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB });
+      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB, en: Date.now() });
     });
     this.muerte = new Promise((_, rechazar) => {
       this.vigia = setInterval(() => {
@@ -353,9 +353,18 @@ class WorkerMedido {
       const mayor = (t: string, k: string): number | null => eventos.filter((x) => x.t === t).reduce((a, x) => Math.max(a ?? 0, x[k]), null as number | null);
       const redondo = (x?: Muestra): number | null => (x ? Math.round(x.estadistica) : null);
       const tx = eventos.filter((x) => x.t === 'tx');
+      // De quién es el pico: cuándo cayó, qué tenía Node y si se estaban entregando filas de un libro.
+      const cima = muestras.reduce((a, x) => (!a || x.estadistica > a.estadistica ? x : a), undefined as Muestra | undefined);
+      const node = cima && eventos.filter((x) => x.t === 'memoria' && x.en <= cima.en).at(-1);
+      const enElPico = cima && {
+        a_los_s: seg(cima.en - muestras[0].en),
+        heap: node?.heap,
+        fuera_del_heap: node?.fuera,
+        leyendo: eventos.some((x) => x.t === 'lectura' && x.en >= cima.en && x.en - x.ms <= cima.en),
+      };
       const ms = tx.map((x) => x.ms).sort((a, b) => a - b);
       return {
-        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB },
+        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB, en_el_pico: enElPico },
         // Sin swap en el equipo, `--memory-swap` no actúa: un 0 no demuestra nada.
         swap_mib: this.equipoConSwap() ? pico('swap') : 'no comprobable: el equipo no tiene swap',
         transacciones: { n: ms.length, p50: ms[Math.floor(ms.length / 2)], p95: ms[Math.floor(ms.length * 0.95)], max: ms.at(-1), con_error: tx.filter((x) => x.error).map((x) => x.error) },
