@@ -52,6 +52,13 @@ type WorkerMessage =
       peak_heap_bytes: number;
     };
 
+/**
+ * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
+ * times as much. A smaller one reads the styles of the workbook more often.
+ * 0 reads the workbook whole, as xls and ods are read.
+ */
+const XLSX_WINDOW_BYTES = 4 * 1024 * 1024;
+
 const PARSE_TIMEOUT_MESSAGE =
   'El archivo tarda demasiado en leerse. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
 const OUT_OF_MEMORY_MESSAGE =
@@ -148,6 +155,7 @@ export async function* runTabularWorker(
         paths: resolveLibraries(),
         options: {
           chunkRows: IMPORT_EXTRACT_CHUNK_ROWS,
+          windowBytes: XLSX_WINDOW_BYTES,
           maxColumns: IMPORT_LIMITS.maxColumnsPerTable,
           maxSheets: IMPORT_LIMITS.maxSheetsPerWorkbook,
           freeTextMaxChars: IMPORT_LIMITS.freeTextMaxChars,
