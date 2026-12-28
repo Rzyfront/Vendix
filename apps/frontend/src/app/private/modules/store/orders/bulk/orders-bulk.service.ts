@@ -56,6 +56,7 @@ import {
   EMPTY_BULK_ORDERS_PREVIEW,
   IDLE_BULK_ORDERS_PROGRESS,
   MAX_BULK_ORDERS_IDS,
+  MAX_BULK_ORDERS_SELECTION,
   type BulkAssignRouteRequest,
   type BulkOrderDocument,
   type BulkOrderDocuments,
@@ -262,12 +263,21 @@ export class OrdersBulkService {
       .pipe(map((res) => res.data));
   }
 
-  /** Vista previa del cambio. No escribe nada. */
+  /**
+   * Vista previa del cambio. No escribe nada. La fecha va en una sola petición:
+   * partida, cada lote contaría el cupo de la franja desde cero.
+   */
   previewEditInBatches(
     ids: number[],
     change: BulkOrderEditChange,
   ): Observable<BulkOrdersPreviewResult> {
-    const batches = this.startPhase('preview', ids);
+    const batches = this.startPhase(
+      'preview',
+      ids,
+      change.action === 'schedule'
+        ? MAX_BULK_ORDERS_SELECTION
+        : MAX_BULK_ORDERS_IDS,
+    );
     return from(batches).pipe(
       concatMap((batch) =>
         this.http
@@ -509,8 +519,9 @@ export class OrdersBulkService {
   private startPhase(
     phase: Exclude<BulkOrdersProgressPhase, 'idle'>,
     ids: readonly number[],
+    size = MAX_BULK_ORDERS_IDS,
   ): number[][] {
-    const batches = chunk([...ids], MAX_BULK_ORDERS_IDS);
+    const batches = chunk([...ids], size);
     this.progressState.set({
       phase,
       totalBatches: batches.length,

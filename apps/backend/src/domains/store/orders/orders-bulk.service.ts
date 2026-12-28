@@ -21,6 +21,7 @@ import {
   getUnpaidBalanceForFinish,
   isEmptiedOnlyCancelable,
   kitchenHandoffBlocker,
+  type KitchenHandoffLine,
 } from './order-flow/order-action-policy.util';
 import { isCancelledCreditSale } from './order-flow/credit-sale-closed.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
@@ -109,7 +110,18 @@ interface PreviewDispatchOrderRow extends PreviewOrderRow {
   delivery_type: string | null;
   shipping_address_snapshot: unknown;
   shipping_address_id: number | null;
-  order_items: Array<{ id: number; quantity: unknown }>;
+  shipping_method_id: number | null;
+  stores: { industries: string[] | null } | null;
+  order_items: Array<
+    KitchenHandoffLine & {
+      id: number;
+      quantity: unknown;
+      product_id: number | null;
+      product_variant_id: number | null;
+      inventory_committed: boolean;
+      inventory_consumed_at_fire: boolean;
+    }
+  >;
 }
 
 /**
@@ -127,6 +139,9 @@ const NON_PRINTABLE_ORDER_STATES: ReadonlySet<order_state_enum> = new Set([
   order_state_enum.cancelled,
   order_state_enum.refunded,
 ]);
+
+/** Tope de `DispatchNotesService.createFromOrdersBatch` por llamada. */
+export const DISPATCH_BATCH_SIZE = 100;
 
 /**
  * Orquestación de operaciones masivas sobre órdenes (QUI-599).
@@ -162,9 +177,6 @@ const NON_PRINTABLE_ORDER_STATES: ReadonlySet<order_state_enum> = new Set([
  * El tope de ids por lote lo impone el DTO (`@ArrayMaxSize`); el service no
  * re-valida.
  */
-/** Tope de `DispatchNotesService.createFromOrdersBatch` por llamada. */
-export const DISPATCH_BATCH_SIZE = 100;
-
 @Injectable()
 export class OrdersBulkService {
   private readonly logger = new Logger(OrdersBulkService.name);
@@ -668,15 +680,18 @@ export class OrdersBulkService {
   // ─── Preview de asignación a ruta (dry-run) ────────────────────────
 
   /**
-   * Dry-run de `bulkAssignRoute`. Replica las cuatro compuertas que
-   * `DispatchNotesService.createFromOrder` aplica antes de crear la remisión
-   * (`dispatch-notes.service.ts:1985-2020`), en el mismo orden, para que el
-   * modal anticipe exactamente los rechazos que produciría la ejecución real:
+   * Dry-run de `bulkAssignRoute`. Replica las compuertas que
+   * `DispatchNotesService.createFromOrder` aplica antes de crear la remisión,
+   * para que el modal anticipe los rechazos que produciría la ejecución real:
    *
    * 1. estado debe ser `processing` o `pending_payment`
    * 2. `direct_delivery` no pasa por el ciclo de remisión
-   * 3. sin dirección de envío no hay dónde entregar (salvo `pickup`)
-   * 4. si todo lo remitible ya se remitió, no hay nada que crear
+   * 3. si todo lo remitible ya se remitió, no hay nada que crear
+   * 4. la cocina ya entregó todos los platos
+   * 5. un envío «otro» ya tiene método de envío asignado
+   * 6. sin dirección de envío no hay dónde entregar (salvo `pickup`)
+   * 7. todas las líneas son productos del catálogo
+   * 8. alcanzan las existencias (`findStockBlockers`, la misma regla)
    *
    * Es una réplica de reglas, no la ejecución: si `createFromOrder` gana una
    * compuerta nueva, este preview se queda corto y hay que actualizarlo — el
@@ -695,7 +710,27 @@ export class OrdersBulkService {
         delivery_type: true,
         shipping_address_snapshot: true,
         shipping_address_id: true,
-        order_items: { select: { id: true, quantity: true } },
+        shipping_method_id: true,
+        stores: { select: { industries: true } },
+        order_items: {
+          select: {
+            id: true,
+            quantity: true,
+            product_id: true,
+            product_variant_id: true,
+            product_name: true,
+            cancelled_at: true,
+            skip_kds: true,
+            inventory_committed: true,
+            inventory_consumed_at_fire: true,
+            products: { select: { product_type: true } },
+            kitchen_ticket_items: {
+              select: { status: true },
+              orderBy: { id: 'desc' },
+              take: 1,
+            },
+          },
+        },
       },
     })) as PreviewDispatchOrderRow[];
     // `as const` para que el callback devuelva una TUPLA y no `(number | T)[]`:
@@ -725,6 +760,9 @@ export class OrdersBulkService {
       }
     }
 
+    /** Líneas con existencias por descontar de las que pasan lo demás. */
+    const toCheck: Parameters<DispatchNotesService['findStockBlockers']>[0][number][] =
+      [];
     const items: BulkOrderPreviewItemDto[] = dto.ids.map((id) => {
       const order = byId.get(id);
       if (!order) {
@@ -763,6 +801,45 @@ export class OrdersBulkService {
         };
       }
 
+      const pendingLines = order.order_items
+        .map((line) => ({
+          ...line,
+          pending: Number(line.quantity) - (dispatchedByItem.get(line.id) ?? 0),
+        }))
+        .filter((line) => line.pending > 0);
+      const pending = pendingLines.reduce((acc, line) => acc + line.pending, 0);
+      if (pending <= 0) {
+        return {
+          ...base,
+          status: 'skipped' as const,
+          code: 'ORD_BULK_ALREADY_DISPATCHED',
+          message: 'Ya tiene remisión por todas sus unidades',
+        };
+      }
+
+      const kitchen = kitchenHandoffBlocker(order.order_items, {
+        isRestaurant: storeIsRestaurant(order.stores?.industries),
+      });
+      if (kitchen) {
+        return {
+          ...base,
+          status: 'error' as const,
+          code: ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS.code,
+          message:
+            describeKitchenHandoffBlocker(kitchen) ??
+            `Cocina todavía no ha entregado «${kitchen.itemName}»`,
+        };
+      }
+
+      if (order.delivery_type === 'other' && order.shipping_method_id == null) {
+        return {
+          ...base,
+          status: 'error' as const,
+          code: ErrorCodes.ORD_SHIP_REQUIRED_001.code,
+          message: 'Falta asignarle el método de envío',
+        };
+      }
+
       // `pickup` está exento: el cliente retira en tienda, la remisión
       // documenta el handover y no necesita dirección de entrega.
       if (order.delivery_type !== 'pickup' && !this.hasShippingAddress(order)) {
@@ -774,19 +851,33 @@ export class OrdersBulkService {
         };
       }
 
-      const pending = order.order_items.reduce((acc, oi) => {
-        const already = dispatchedByItem.get(oi.id) ?? 0;
-        return acc + Math.max(0, Number(oi.quantity) - already);
-      }, 0);
-      if (pending <= 0) {
+      // La remisión exige un producto del catálogo en cada línea.
+      const custom = pendingLines.find((line) => line.product_id == null);
+      if (custom) {
         return {
           ...base,
-          status: 'skipped' as const,
-          code: 'ORD_BULK_ALREADY_DISPATCHED',
-          message: 'Ya tiene remisión por todas sus unidades',
+          status: 'error' as const,
+          code: 'ORD_BULK_CUSTOM_LINE',
+          message: `«${custom.product_name || 'Una línea'}» no es un producto del catálogo: no puede ir en una remisión`,
         };
       }
 
+      toCheck.push({
+        id,
+        lines: pendingLines.flatMap((line) =>
+          line.product_id == null ||
+          line.inventory_committed ||
+          line.inventory_consumed_at_fire
+            ? []
+            : [
+                {
+                  product_id: line.product_id,
+                  product_variant_id: line.product_variant_id,
+                  quantity: line.pending,
+                },
+              ],
+        ),
+      });
       return {
         ...base,
         status: 'ok' as const,
@@ -794,7 +885,20 @@ export class OrdersBulkService {
       };
     });
 
-    return this.summarize(items);
+    const blockers = await this.dispatchNotesService.findStockBlockers(toCheck);
+    return this.summarize(
+      items.map((item) => {
+        const message = blockers.get(item.id);
+        return message
+          ? {
+              ...item,
+              status: 'error' as const,
+              code: ErrorCodes.DISPATCH_NOTE_INSUFFICIENT_STOCK.code,
+              message,
+            }
+          : item;
+      }),
+    );
   }
 
   /**
@@ -812,7 +916,8 @@ export class OrdersBulkService {
       string,
       unknown
     > | null;
-    return !!snap && Object.keys(snap).length > 0;
+    const line = snap?.address_line1 ?? snap?.line1 ?? snap?.address;
+    return typeof line === 'string' && line.trim().length > 0;
   }
 
   /** Cuenta las cuatro categorías. Un solo lugar para no descuadrar la cabecera. */

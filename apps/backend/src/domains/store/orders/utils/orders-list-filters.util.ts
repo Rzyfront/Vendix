@@ -45,22 +45,23 @@ function saleDocumentWhere(
   };
 }
 
+/** Condiciones que se cumplen todas a la vez para ese estado de factura. */
 function invoiceStatusWhere(
   status: OrderInvoiceStatusFilter,
-): Prisma.ordersWhereInput {
+): Prisma.ordersWhereInput[] {
   switch (status) {
     case 'none':
-      return { NOT: saleDocumentWhere([...LIVE_INVOICE_STATUSES, 'rejected']) };
+      return [
+        { NOT: saleDocumentWhere([...LIVE_INVOICE_STATUSES, 'rejected']) },
+      ];
     case 'invoiced':
-      return saleDocumentWhere(LIVE_INVOICE_STATUSES);
+      return [saleDocumentWhere(LIVE_INVOICE_STATUSES)];
     default:
       // El rechazado que no fue reemplazado por uno vigente.
-      return {
-        AND: [
-          saleDocumentWhere(['rejected']),
-          { NOT: saleDocumentWhere(LIVE_INVOICE_STATUSES) },
-        ],
-      };
+      return [
+        saleDocumentWhere(['rejected']),
+        { NOT: saleDocumentWhere(LIVE_INVOICE_STATUSES) },
+      ];
   }
 }
 
@@ -80,7 +81,13 @@ export function bulkOrderFilterConditions(
   const and: Prisma.ordersWhereInput[] = [];
 
   const invoice = query.invoice_status ? [query.invoice_status].flat() : [];
-  if (invoice.length) and.push({ OR: invoice.map(invoiceStatusWhere) });
+  if (invoice.length === 1) {
+    and.push(...invoiceStatusWhere(invoice[0]));
+  } else if (invoice.length) {
+    and.push({
+      OR: invoice.map((status) => ({ AND: invoiceStatusWhere(status) })),
+    });
+  }
 
   const delivery = query.delivery_type ? [query.delivery_type].flat() : [];
   if (delivery.length) and.push({ delivery_type: { in: delivery } });

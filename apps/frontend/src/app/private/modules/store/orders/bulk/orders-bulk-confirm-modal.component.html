@@ -5,6 +5,8 @@
   [title]="request()?.title ?? 'Confirmar operación masiva'"
   [subtitle]="request()?.subtitle ?? ''"
   [closeOnBackdrop]="false"
+  [canClose]="canClose"
+  [showCloseButton]="stage() !== 'applying'"
 >
   <!-- ═══════════════ Calculando el dry-run ═══════════════════════════════ -->
   @if (stage() === 'previewing') {
@@ -124,6 +126,13 @@
           {{ previewResult()!.warnings === 1 ? 'saltará' : 'saltarán' }} la
           máquina de estados. Se aplicará igual y quedará registrado como
           transición forzada en el historial de cada orden.
+        </app-alert-banner>
+      }
+
+      @if (notifiesCustomers() && applicableCount() > 0) {
+        <app-alert-banner variant="warning" icon="message-circle">
+          Si la tienda tiene activo el aviso de cambio de entrega, cada cliente
+          recibe un mensaje con la nueva fecha.
         </app-alert-banner>
       }
 

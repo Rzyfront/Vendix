@@ -3,7 +3,10 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import { BulkEditOrdersDto } from './dto/bulk-edit-orders.dto';
+import {
+  BulkEditOrdersDto,
+  BulkEditOrdersPreviewDto,
+} from './dto/bulk-edit-orders.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
 import { OrdersBulkEditController } from './orders-bulk-edit.controller';
 import { OrdersBulkEditService } from './orders-bulk-edit.service';
@@ -56,7 +59,11 @@ describe('OrdersBulkEditService', () => {
       stores: { findFirst: jest.fn(), findUnique: jest.fn() },
       store_settings: { findFirst: jest.fn(), findUnique: jest.fn() },
       order_fulfillment_schedules: {
-        findFirst: jest.fn().mockResolvedValue({ id: 70 }),
+        findFirst: jest.fn().mockResolvedValue({
+          id: 70,
+          scheduled_start: new Date('2026-12-29T15:00:00.000Z'),
+          scheduled_end: new Date('2026-12-29T16:00:00.000Z'),
+        }),
       },
     };
     const deps = {
@@ -200,6 +207,22 @@ describe('OrdersBulkEditService', () => {
       expect(t.routes.create).not.toHaveBeenCalled();
     });
 
+    it('una orden ya entregada no vuelve a una ruta aunque tenga remisión suelta', async () => {
+      const t = build([
+        order(1, {
+          state: 'delivered',
+          dispatch_notes: [{ id: 20, dispatch_route_stops: [] }],
+        }),
+      ]);
+      const preview = await t.service.preview(dto([1]));
+      expect(preview.items[0]).toMatchObject({
+        status: 'error',
+        code: 'ORD_BULK_CLOSED',
+      });
+      await t.service.apply(dto([1]));
+      expect(t.routes.create).not.toHaveBeenCalled();
+    });
+
     it('crea las remisiones de a 100', async () => {
       const ids = Array.from({ length: 250 }, (_, i) => i + 1);
       const t = build(ids.map((id) => order(id)));
@@ -265,6 +288,40 @@ describe('OrdersBulkEditService', () => {
 
       await t.service.apply(dto([1, 2, 3, 4, 5]));
       expect(t.scheduled.reschedule.mock.calls).toEqual([[70, { start, end }]]);
+    });
+
+    it('si otra pestaña ya la movió a esa franja, no la registra dos veces', async () => {
+      const t = build([scheduled(2, '2026-12-29T15:00:00.000Z')]);
+      t.availability.getAvailability.mockResolvedValue([
+        {
+          day_capacity: null,
+          day_taken: 0,
+          slots: [{ start, end, capacity: 2, taken: 0 }],
+        },
+      ]);
+      t.prisma.order_fulfillment_schedules.findFirst.mockResolvedValue({
+        id: 70,
+        scheduled_start: new Date(start),
+        scheduled_end: new Date(end),
+      });
+      const result = await t.service.apply(dto([2]));
+      expect(result).toMatchObject({ successful: 1, failed: 0 });
+      expect(t.scheduled.reschedule).not.toHaveBeenCalled();
+    });
+
+    it('la vista previa admite la selección completa; guardar, 300 por petición', () => {
+      const body = (count: number) => ({
+        ...dto(Array.from({ length: count }, (_, i) => i + 1)),
+      });
+      const errors = (type: new () => object, count: number) =>
+        validateSync(plainToInstance(type, body(count)), {
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        }).map((error) => error.property);
+      expect(errors(BulkEditOrdersPreviewDto, 1000)).toEqual([]);
+      expect(errors(BulkEditOrdersPreviewDto, 1001)).toEqual(['ids']);
+      expect(errors(BulkEditOrdersDto, 300)).toEqual([]);
+      expect(errors(BulkEditOrdersDto, 301)).toEqual(['ids']);
     });
   });
 

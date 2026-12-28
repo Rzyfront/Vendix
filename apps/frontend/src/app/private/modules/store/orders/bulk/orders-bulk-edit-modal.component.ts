@@ -88,6 +88,7 @@ const TITLES: Record<BulkOrderEditAction, string> = {
                 <input
                   type="date"
                   class="min-h-10 rounded-md border border-border bg-background px-3 text-sm font-normal outline-none focus:border-primary"
+                  [min]="today()"
                   [value]="routeDate()"
                   (input)="routeDate.set($any($event.target).value)"
                 />
@@ -120,6 +121,10 @@ const TITLES: Record<BulkOrderEditAction, string> = {
             </p>
           }
           @case ('schedule') {
+            <p class="text-xs text-text-secondary">
+              Si la tienda tiene activo el aviso de cambio de entrega, cada
+              cliente recibe un mensaje con la nueva fecha.
+            </p>
             <label class="flex flex-col gap-1 text-sm font-medium text-text-primary">
               Día
               <input
@@ -233,7 +238,8 @@ export class OrdersBulkEditModalComponent {
       case 'seller':
         return person ? { action: 'seller', seller_user_id: person } : null;
       case 'carrier':
-        return person && this.routeDate()
+        // Las fechas AAAA-MM-DD se comparan como texto.
+        return person && this.routeDate() >= this.today()
           ? {
               action: 'carrier',
               carrier_user_id: person,

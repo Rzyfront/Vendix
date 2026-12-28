@@ -21,6 +21,7 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { OrderQueryDto } from './dto';
 import {
   BulkEditOrdersDto,
+  BulkEditOrdersPreviewDto,
   BulkExportOrdersDto,
   BulkOrderDocumentsDto,
   BulkOrderEditAction,
@@ -115,7 +116,7 @@ export class OrdersBulkEditController {
   @HttpCode(HttpStatus.OK)
   @Permissions('store:orders:bulk_update')
   async previewEdit(
-    @Body() dto: BulkEditOrdersDto,
+    @Body() dto: BulkEditOrdersPreviewDto,
     @Req() request: AuthorizedRequest,
   ) {
     this.assertCanEdit(request, dto.action);

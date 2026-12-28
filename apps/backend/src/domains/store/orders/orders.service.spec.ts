@@ -807,6 +807,19 @@ describe('OrdersService', () => {
         ]);
       });
 
+      it('varios valores se suman: basta con cumplir uno', async () => {
+        await service.findAll({ invoice_status: ['none', 'rejected'] } as any);
+        const live = ['validated', 'sent', 'accepted'];
+        expect(lastWhere().AND).toEqual([
+          {
+            OR: [
+              { AND: [{ NOT: doc([...live, 'rejected']) }] },
+              { AND: [doc(['rejected']), { NOT: doc(live) }] },
+            ],
+          },
+        ]);
+      });
+
       it('has_customer=true exige customer_id; false exige NULL', async () => {
         await service.findAll({ has_customer: true } as any);
         expect(lastWhere().customer_id).toEqual({ not: null });

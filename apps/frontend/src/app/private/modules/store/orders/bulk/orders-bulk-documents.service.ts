@@ -64,10 +64,26 @@ export class OrdersBulkDocumentsService {
         );
         return;
       case 'kitchen_ticket':
-        await this.kitchenTickets.printTickets(documents.map((doc) => doc.id));
+        await this.printKitchenTickets(documents);
         return;
       case 'dispatch_ticket':
         await this.printDispatchTickets(documents);
+    }
+  }
+
+  /**
+   * Una llamada por orden: en cocina física `printTickets` saca una sola hoja
+   * por llamada, porque esa hoja ya trae la orden completa.
+   */
+  private async printKitchenTickets(
+    documents: BulkOrderDocuments['documents'],
+  ): Promise<void> {
+    const byOrder = new Map<number, number[]>();
+    for (const { order_id, id } of documents) {
+      byOrder.set(order_id, [...(byOrder.get(order_id) ?? []), id]);
+    }
+    for (const ticketIds of byOrder.values()) {
+      await this.kitchenTickets.printTickets(ticketIds);
     }
   }
 

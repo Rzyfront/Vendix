@@ -34,6 +34,11 @@ import {
 } from './dto';
 import { isShippingDispatchNote } from './utils/dispatch-shipping.util';
 import {
+  describeDispatchShortage,
+  dispatchShortage,
+  type DispatchShortageReason,
+} from './utils/dispatch-stock-shortage.util';
+import {
   ScanReceiptResult,
   ScannedReceiptItem,
   RawReceiptScan,
@@ -850,7 +855,13 @@ export class DispatchNotesService {
       orderBy: { id: 'asc' },
     });
     if (reservation?.location_id) return reservation.location_id;
+    return this.resolveStoreDispatchLocation(store_id);
+  }
 
+  /** Bodega por defecto de la tienda, o `null` si no está configurada. */
+  private async resolveStoreDispatchLocation(
+    store_id: number,
+  ): Promise<number | null> {
     // Fallback: the store's default location via the POS stock scope helper.
     // `stores` is NOT auto-scoped by StorePrismaService → filter store_id.
     const store = await this.prisma.stores.findFirst({
@@ -971,11 +982,7 @@ export class DispatchNotesService {
       reserved_for_this_order: number;
       reserved_by_others: number;
       available: number;
-      reason:
-        | 'no_stock'
-        | 'reserved_by_others'
-        | 'variant_required'
-        | 'location_unresolved';
+      reason: DispatchShortageReason;
     };
     const insufficient: BlockedItem[] = [];
 
@@ -1064,7 +1071,7 @@ export class DispatchNotesService {
       // producto base, así que el arreglo es corregir la línea de la orden, no
       // comprar ni liberar inventario. Sin este caso el mensaje diría "no hay
       // existencias" frente a un producto visiblemente abastecido.
-      let reason: BlockedItem['reason'] = 'no_stock';
+      let variantsAvailable = 0;
       if (item.product_variant_id == null && onHand <= 0) {
         const variantStock = await this.prisma.stock_levels.aggregate({
           where: {
@@ -1074,21 +1081,21 @@ export class DispatchNotesService {
           },
           _sum: { quantity_available: true },
         });
-        if (Number(variantStock._sum.quantity_available ?? 0) > 0) {
-          reason = 'variant_required';
-        }
-      }
-      // `reserved_by_others`: hay unidades físicas suficientes y lo único que
-      // impide despachar son reservas ajenas a esta orden.
-      if (
-        reason === 'no_stock' &&
-        reservedByOthers > 0 &&
-        onHand - reservedForOrder >= qty
-      ) {
-        reason = 'reserved_by_others';
+        variantsAvailable = Number(variantStock._sum.quantity_available ?? 0);
       }
 
-      if (allowOversell && reason !== 'variant_required') {
+      const reason = dispatchShortage({
+        requested: qty,
+        available: effectiveAvailable,
+        on_hand: onHand,
+        reserved_total: reservedTotal,
+        reserved_for_order: reservedForOrder,
+        is_base_line: item.product_variant_id == null,
+        variants_available: variantsAvailable,
+        allow_oversell: allowOversell,
+      });
+      if (reason === null) continue;
+      if (reason === 'oversold') {
         this.logger.warn(
           `Sobreventa permitida al despachar orden ${order_id}: producto ${item.product_id}, ` +
             `variante ${item.product_variant_id ?? 'base'}, requerido ${qty}, disponible ${effectiveAvailable}`,
@@ -1118,6 +1125,188 @@ export class DispatchNotesService {
         { items: insufficient },
       );
     }
+  }
+
+  /**
+   * QUI-1412 — vista previa en lote de {@link validateDispatchItemsStock}: qué
+   * órdenes rechazaría `createFromOrder` por existencias, y por qué. No escribe
+   * nada y hace un número fijo de consultas, sin importar cuántas órdenes haya.
+   *
+   * Cada orden se mira por separado, igual que al guardar: confirmar la remisión
+   * de una orden no aparta existencias nuevas.
+   */
+  async findStockBlockers(
+    orders: ReadonlyArray<{
+      id: number;
+      lines: ReadonlyArray<{
+        product_id: number;
+        product_variant_id: number | null;
+        quantity: number;
+      }>;
+    }>,
+  ): Promise<Map<number, string>> {
+    const blockers = new Map<number, string>();
+    const lines = orders.flatMap((order) => order.lines);
+    if (lines.length === 0) return blockers;
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+
+    const product_ids = [...new Set(lines.map((line) => line.product_id))];
+    const variant_ids = [
+      ...new Set(lines.flatMap((line) => line.product_variant_id ?? [])),
+    ];
+    const [policy, store_location_id, products, variants, levels, reservations] =
+      await Promise.all([
+        this.stockValidator.resolveInventoryPolicy(store_id),
+        this.resolveStoreDispatchLocation(store_id),
+        this.prisma.products.findMany({
+          where: { id: { in: product_ids } },
+          select: { id: true, name: true, track_inventory: true },
+        }) as Promise<
+          Array<{ id: number; name: string; track_inventory: boolean }>
+        >,
+        this.prisma.product_variants.findMany({
+          where: { id: { in: variant_ids } },
+          select: { id: true, track_inventory_override: true },
+        }) as Promise<
+          Array<{ id: number; track_inventory_override: boolean | null }>
+        >,
+        this.prisma.stock_levels.findMany({
+          where: { product_id: { in: product_ids } },
+          select: {
+            product_id: true,
+            product_variant_id: true,
+            location_id: true,
+            quantity_on_hand: true,
+            quantity_reserved: true,
+            quantity_available: true,
+          },
+          orderBy: { quantity_available: 'desc' },
+        }) as Promise<
+          Array<{
+            product_id: number;
+            product_variant_id: number | null;
+            location_id: number;
+            quantity_on_hand: number;
+            quantity_reserved: number;
+            quantity_available: number;
+          }>
+        >,
+        this.prisma.stock_reservations.findMany({
+          where: {
+            reserved_for_type: 'order',
+            reserved_for_id: { in: orders.map((order) => order.id) },
+            status: 'active',
+          },
+          select: {
+            reserved_for_id: true,
+            product_id: true,
+            product_variant_id: true,
+            location_id: true,
+            quantity: true,
+          },
+          orderBy: { id: 'asc' },
+        }) as Promise<
+          Array<{
+            reserved_for_id: number;
+            product_id: number;
+            product_variant_id: number | null;
+            location_id: number;
+            quantity: number;
+          }>
+        >,
+      ]);
+
+    const productById = new Map(products.map((row) => [row.id, row] as const));
+    const variantById = new Map(variants.map((row) => [row.id, row] as const));
+    const levelsByProduct = new Map<number, typeof levels>();
+    for (const level of levels) {
+      const rows = levelsByProduct.get(level.product_id);
+      if (rows) rows.push(level);
+      else levelsByProduct.set(level.product_id, [level]);
+    }
+    const reservedByOrder = new Map<number, typeof reservations>();
+    for (const row of reservations) {
+      const rows = reservedByOrder.get(row.reserved_for_id);
+      if (rows) rows.push(row);
+      else reservedByOrder.set(row.reserved_for_id, [row]);
+    }
+
+    for (const order of orders) {
+      const orderReserved = reservedByOrder.get(order.id) ?? [];
+      const reasons = new Set<string>();
+      for (const line of order.lines) {
+        const product = productById.get(line.product_id);
+        const variant =
+          line.product_variant_id == null
+            ? undefined
+            : variantById.get(line.product_variant_id);
+        if (
+          line.quantity <= 0 ||
+          !product ||
+          !this.stockValidator.resolveEffectiveTracking(product, variant)
+        ) {
+          continue;
+        }
+        const productLevels = levelsByProduct.get(line.product_id) ?? [];
+        const sameItem = (row: { product_id: number; product_variant_id: number | null }) =>
+          row.product_id === line.product_id &&
+          row.product_variant_id === line.product_variant_id;
+        const reserved = orderReserved.filter(sameItem);
+        const own = productLevels.filter(sameItem);
+        // Misma precedencia que `resolveItemDispatchLocation`.
+        const location_id =
+          reserved[0]?.location_id ??
+          own.find((row) => row.quantity_available > 0)?.location_id ??
+          orderReserved[0]?.location_id ??
+          store_location_id;
+        const report = (reason: DispatchShortageReason, available: number) =>
+          reasons.add(
+            describeDispatchShortage(reason, {
+              product_name: product.name,
+              requested: line.quantity,
+              available,
+            }),
+          );
+        if (location_id == null) {
+          report('location_unresolved', 0);
+          continue;
+        }
+        const level = own.find((row) => row.location_id === location_id);
+        const reserved_for_order = reserved
+          .filter((row) => row.location_id === location_id)
+          .reduce((sum, row) => sum + Number(row.quantity), 0);
+        const available = (level?.quantity_available ?? 0) + reserved_for_order;
+        const reason = dispatchShortage({
+          requested: line.quantity,
+          available,
+          on_hand: level?.quantity_on_hand ?? 0,
+          reserved_total: level?.quantity_reserved ?? 0,
+          reserved_for_order,
+          is_base_line: line.product_variant_id == null,
+          variants_available: productLevels
+            .filter(
+              (row) =>
+                row.product_variant_id !== null &&
+                row.location_id === location_id,
+            )
+            .reduce((sum, row) => sum + row.quantity_available, 0),
+          allow_oversell: policy.allowOversell,
+        });
+        if (reason && reason !== 'oversold') report(reason, available);
+      }
+      if (reasons.size) {
+        const [first] = reasons;
+        const more = reasons.size - 1;
+        blockers.set(
+          order.id,
+          more
+            ? `${first}. Y ${more} ${more === 1 ? 'producto más' : 'productos más'} sin poder despachar`
+            : first,
+        );
+      }
+    }
+    return blockers;
   }
 
   /**

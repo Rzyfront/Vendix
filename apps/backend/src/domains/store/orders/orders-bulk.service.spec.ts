@@ -19,7 +19,10 @@ describe('OrdersBulkService', () => {
     finishCashSessionOrders: jest.Mock;
     fastTrackOrder: jest.Mock;
   };
-  let dispatchNotesService: { createFromOrdersBatch: jest.Mock };
+  let dispatchNotesService: {
+    createFromOrdersBatch: jest.Mock;
+    findStockBlockers: jest.Mock;
+  };
   let dispatchRoutesService: { addStops: jest.Mock };
   let prisma: {
     orders: { findMany: jest.Mock; findFirst: jest.Mock };
@@ -41,6 +44,7 @@ describe('OrdersBulkService', () => {
     };
     dispatchNotesService = {
       createFromOrdersBatch: jest.fn(),
+      findStockBlockers: jest.fn().mockResolvedValue(new Map()),
     };
     dispatchRoutesService = {
       addStops: jest.fn(),
@@ -604,6 +608,121 @@ describe('OrdersBulkService', () => {
       dispatchNotesService.createFromOrdersBatch.mockRejectedValue(new Error('boom'));
       await service.bulkAssignRoute({ ids: [1, 2], route_id: 7 } as any);
       expect(lease_keys.size).toBe(0);
+    });
+  });
+
+  describe('previewAssignRoute', () => {
+    const line = (extra: object = {}) => ({
+      id: 1,
+      quantity: 2,
+      product_id: 5,
+      product_variant_id: null,
+      product_name: 'Pizza',
+      cancelled_at: null,
+      skip_kds: false,
+      inventory_committed: false,
+      inventory_consumed_at_fire: false,
+      products: { product_type: 'physical' },
+      kitchen_ticket_items: [],
+      ...extra,
+    });
+    const order = (id: number, items: object[], extra: object = {}) => ({
+      id,
+      order_number: `O-${id}`,
+      state: 'processing',
+      delivery_type: 'home_delivery',
+      shipping_address_snapshot: { address_line1: 'Calle 1' },
+      shipping_address_id: null,
+      shipping_method_id: null,
+      stores: { industries: ['restaurant'] },
+      order_items: items,
+      ...extra,
+    });
+    const preview = async (rows: Array<{ id: number }>) => {
+      prisma.orders.findMany.mockResolvedValue(rows);
+      const result = await service.previewAssignRoute({
+        ids: rows.map((row) => row.id),
+        route_id: 0,
+      });
+      return result.items;
+    };
+
+    beforeEach(() => {
+      (prisma as any).dispatch_notes = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+    });
+
+    it('frena lo que la cocina no ha entregado y deja pasar lo entregado', async () => {
+      const prepared = { products: { product_type: 'prepared' } };
+      const ticket = (status: string) => ({
+        ...prepared,
+        kitchen_ticket_items: [{ status }],
+      });
+      const items = await preview([
+        order(1, [line(prepared)]),
+        order(2, [line(ticket('ready'))]),
+        order(3, [line(ticket('cancelled'))]),
+        order(4, [line(ticket('delivered'))]),
+      ]);
+      expect(items.map((item) => item.status)).toEqual([
+        'error',
+        'error',
+        'error',
+        'ok',
+      ]);
+      expect(items[0]).toMatchObject({
+        code: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+        message: 'Cocina todavía no ha entregado «Pizza»',
+      });
+      expect(items[2].message).toContain('comanda cancelada');
+    });
+
+    it('frena envío sin método, dirección vacía y productos fuera del catálogo', async () => {
+      const items = await preview([
+        order(1, [line()], { delivery_type: 'other' }),
+        order(2, [line()], { delivery_type: 'other', shipping_method_id: 3 }),
+        order(3, [line()], { shipping_address_snapshot: { phone: '300' } }),
+        order(4, [line({ product_id: null })]),
+      ]);
+      expect(items.map((item) => item.code)).toEqual([
+        'ORD_SHIP_REQUIRED_001',
+        undefined,
+        'DISPATCH_NOTE_NO_SHIPPING_ADDRESS',
+        'ORD_BULK_CUSTOM_LINE',
+      ]);
+    });
+
+    it('pregunta existencias solo por lo pendiente sin descontar', async () => {
+      (prisma as any).dispatch_notes.findMany.mockResolvedValue([
+        {
+          order_id: 1,
+          dispatch_note_items: [
+            { sales_order_item_id: 1, dispatched_quantity: 1 },
+          ],
+        },
+      ]);
+      dispatchNotesService.findStockBlockers.mockResolvedValue(
+        new Map([[1, 'No alcanza']]),
+      );
+      const items = await preview([
+        order(1, [
+          line(),
+          line({ id: 2, inventory_committed: true }),
+          line({ id: 3, inventory_consumed_at_fire: true }),
+        ]),
+      ]);
+      expect(dispatchNotesService.findStockBlockers).toHaveBeenCalledWith([
+        {
+          id: 1,
+          lines: [{ product_id: 5, product_variant_id: null, quantity: 1 }],
+        },
+      ]);
+      expect(items[0]).toMatchObject({
+        status: 'error',
+        code: 'DISPATCH_NOTE_INSUFFICIENT_STOCK',
+        message: 'No alcanza',
+      });
     });
   });
 

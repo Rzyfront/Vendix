@@ -34,15 +34,8 @@ export type BulkOrderEditAction = (typeof BULK_ORDER_EDIT_ACTIONS)[number];
 const forAction = (action: BulkOrderEditAction) =>
   ValidateIf((dto: BulkEditOrdersDto) => dto.action === action);
 
-/** Cuerpo de `POST store/orders/bulk/edit` y de su vista previa. */
-export class BulkEditOrdersDto {
-  @IsArray()
-  @ArrayNotEmpty()
-  @ArrayMaxSize(MAX_BULK_ORDERS_IDS)
-  @IsInt({ each: true })
-  @Type(() => Number)
-  ids: number[];
-
+/** El cambio, sin las órdenes. */
+abstract class BulkOrderChangeDto {
   @IsIn(BULK_ORDER_EDIT_ACTIONS)
   action: BulkOrderEditAction;
 
@@ -79,6 +72,29 @@ export class BulkEditOrdersDto {
   @IsNotEmpty({ message: 'Escribe la nota' })
   @MaxLength(1000)
   note?: string;
+}
+
+/** Cuerpo de `POST store/orders/bulk/edit`. */
+export class BulkEditOrdersDto extends BulkOrderChangeDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(MAX_BULK_ORDERS_IDS)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  ids: number[];
+}
+
+/**
+ * Cuerpo de `POST store/orders/bulk/edit/preview`. Admite la selección completa:
+ * el cupo de una franja solo se cuenta bien con todas las órdenes juntas.
+ */
+export class BulkEditOrdersPreviewDto extends BulkOrderChangeDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(MAX_BULK_ORDERS_SELECTION)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  ids: number[];
 }
 
 /** Cuerpo de `POST store/orders/bulk/export`. */

@@ -54,7 +54,12 @@ import { ORDER_STATE_LABELS } from './utils/order-labels.util';
 /** Rutas que se ofrecen en el filtro: las más recientes. */
 const MAX_ROUTE_OPTIONS = 200;
 const RESCHEDULABLE = ['scheduled', 'in_production', 'ready'];
-const CLOSED_STATES: order_state_enum[] = ['finished', 'cancelled', 'refunded'];
+const CLOSED_STATES: order_state_enum[] = [
+  'delivered',
+  'finished',
+  'cancelled',
+  'refunded',
+];
 /** Entregas que no lleva un mensajero. */
 const NO_CARRIER_DELIVERY: Record<string, string> = {
   pickup: 'El cliente la recoge en la tienda: no lleva mensajero',
@@ -131,6 +136,14 @@ const carrierSelect = (store_id: number) =>
 type CarrierOrder = Prisma.ordersGetPayload<{
   select: ReturnType<typeof carrierSelect>;
 }>;
+
+const sameSlot = (
+  schedule: { scheduled_start: Date; scheduled_end: Date },
+  start: Date,
+  end: Date,
+): boolean =>
+  schedule.scheduled_start.getTime() === start.getTime() &&
+  schedule.scheduled_end.getTime() === end.getTime();
 
 type Verdict = Pick<BulkOrderPreviewItemDto, 'status' | 'code' | 'message'>;
 
@@ -565,10 +578,7 @@ export class OrdersBulkEditService {
           message: 'Ya se entregó o se canceló: no se puede reprogramar',
         };
       }
-      if (
-        schedule.scheduled_start.getTime() === start.getTime() &&
-        schedule.scheduled_end.getTime() === end.getTime()
-      ) {
+      if (sameSlot(schedule, start, end)) {
         return { status: 'skipped', message: 'Ya está en esa fecha y hora' };
       }
       if (blocked) return blocked;
@@ -725,10 +735,15 @@ export class OrdersBulkEditService {
         const schedule =
           await this.prisma.order_fulfillment_schedules.findFirst({
             where: { order_id: id },
-            select: { id: true },
+            select: { id: true, scheduled_start: true, scheduled_end: true },
           });
         if (!schedule) {
           throw new VendixHttpException(ErrorCodes.SCHED_INVALID_TRANSITION);
+        }
+        // Otra pestaña pudo dejarla en esa franja después de clasificar: sin
+        // esto quedarían dos registros y dos avisos del mismo cambio.
+        if (sameSlot(schedule, new Date(dto.start!), new Date(dto.end!))) {
+          return 'Ya está en esa fecha y hora';
         }
         await this.scheduledOrders.reschedule(schedule.id, {
           start: dto.start!,

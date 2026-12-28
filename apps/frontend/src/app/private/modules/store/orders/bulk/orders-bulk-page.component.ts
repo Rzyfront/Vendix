@@ -108,6 +108,7 @@ import {
 } from './orders-bulk.interface';
 import { PlanillasRutasService } from '../../planillas-rutas/services/planillas-rutas.service';
 import type { DispatchRoute } from '../../planillas-rutas/interfaces/planilla.interface';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
@@ -496,6 +497,7 @@ export class OrdersBulkPageComponent {
   private readonly bulkService = inject(OrdersBulkService);
   private readonly bulkPrintService = inject(OrdersBulkPrintService);
   private readonly bulkDocuments = inject(OrdersBulkDocumentsService);
+  private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly reportDownload = inject(ReportDownloadService);
   private readonly customersService = inject(CustomersService);
   private readonly routesService = inject(PlanillasRutasService);
@@ -723,7 +725,11 @@ export class OrdersBulkPageComponent {
       case 'schedule':
         return this.options().can_schedule;
       case 'kitchen-tickets':
-        return this.authFacade.storeIndustries().includes('restaurant');
+        // Como en el detalle de la orden: la cocina virtual no usa papel.
+        return (
+          this.authFacade.storeIndustries().includes('restaurant') &&
+          this.kitchenTicketPrint.canPrintTickets()
+        );
       default:
         return true;
     }
@@ -1052,11 +1058,14 @@ export class OrdersBulkPageComponent {
               customer_name: order.customer_name ?? 'Consumidor Final',
             })),
           );
-          this.selectedIds.set(new Set(orders.map((order) => order.id)));
+          const next = new Set(orders.map((order) => order.id));
+          const replaced = [...this.selectedIds()].some((id) => !next.has(id));
+          this.selectedIds.set(next);
           this.toastService.success(
-            total === 1
+            (total === 1
               ? 'Quedó seleccionada la orden del filtro'
-              : `Quedaron seleccionadas las ${total} órdenes del filtro`,
+              : `Quedaron seleccionadas las ${total} órdenes del filtro`) +
+              (replaced ? ', en lugar de las que tenías' : ''),
           );
         },
         error: (err: unknown) =>

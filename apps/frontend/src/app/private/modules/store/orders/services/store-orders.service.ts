@@ -451,10 +451,6 @@ export class StoreOrdersService {
     );
   }
 
-  /**
-   * Excel de las órdenes con los mismos filtros de la lista. El error llega sin
-   * traducir: `ReportDownloadService` lee el motivo del archivo de respuesta.
-   */
   /** QUI-1412 — exactamente las órdenes del filtro, sin paginar. */
   getFilterSelection(query: OrderQuery): Observable<OrderFilterSelection> {
     const params = this.buildQueryParams(query);
@@ -465,6 +461,10 @@ export class StoreOrdersService {
       .pipe(map((res) => res.data));
   }
 
+  /**
+   * Excel de las órdenes con los mismos filtros de la lista. El error llega sin
+   * traducir: `ReportDownloadService` lee el motivo del archivo de respuesta.
+   */
   exportOrders(query: OrderQuery = {}): Observable<Blob> {
     const params = this.buildQueryParams(query);
     const url = `${this.apiUrl}/store/orders/export?${params.toString()}`;
