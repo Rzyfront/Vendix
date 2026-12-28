@@ -52,6 +52,12 @@ export interface TabularChunk extends RawTableChunk {
    * are not these (§18.1): a lost row never becomes a count that adds up.
    */
   value_rows?: number;
+  /**
+   * Cells of these rows that are numbers of the workbook and whose text has a
+   * separator, flat: row (index in `rows`), column, number. «12.375» may be
+   * 12.375 or a typed 12375: only the reader of the workbook can tell.
+   */
+  numbers?: number[];
 }
 
 /** An `Extractor` of §3.5 that also honours the tabular context. */

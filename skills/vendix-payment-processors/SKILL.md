@@ -73,7 +73,7 @@ Sensitive field map currently includes:
 
 ## Store Webhooks
 
-Webhook controller base path is `POST /store/webhooks` with routes for `stripe`, `paypal`, `bank-transfer`, and `wompi`.
+Webhook controller base path is `POST /store/webhooks` with routes for `wompi` and `addi` only.
 
 Webhook handlers run without normal tenant context. Use `prisma.withoutScope()` for webhook lookup/update paths, and derive tenant/store from payload/reference where needed.
 

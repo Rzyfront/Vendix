@@ -54,7 +54,13 @@ import type {
   TableNormalizerOptions,
 } from './normalize.types';
 import { computeNitDv } from '@common/utils/nit.util';
-import { headerSemantic, inferColumnSemantics } from './semantic-types';
+import {
+  type SeparatorUse,
+  bringsDecimalDoubt,
+  headerSemantic,
+  inferColumnSemantics,
+  separatorUsesOf,
+} from './semantic-types';
 import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
 
 export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
@@ -85,6 +91,8 @@ interface Segment {
   base_names: string[];
   columns: NormalizedColumn[] | null;
   sample: SourceLine[];
+  /** How the typed figures of each source column use their separators. */
+  uses: Map<number, Set<SeparatorUse>>;
   skipped: NormalizeSkippedRow[];
   /** Blank rows since the last row with a value (reported only if another one of this table follows). */
   pending_blanks: number[];
@@ -159,19 +167,25 @@ export class TableNormalizerSession {
   /**
    * Feeds consecutive source rows (`firstRowNumber` = number of `rows[0]`).
    * `headers` (JSON/XML chunks) may grow from one chunk to the next. Returns
-   * the rows whose table already has its columns decided.
+   * the rows whose table already has its columns decided. `numbers`: the cells
+   * that are numbers of a workbook (`TabularChunk.numbers`).
    */
   push(
     rows: readonly unknown[][],
     firstRowNumber: number,
     headers?: string[],
+    numbers: readonly number[] = [],
   ): NormalizedRowBatch[] {
     if (this.finished)
       throw new Error('TableNormalizerSession already finished');
     if (headers?.length) this.growGivenHeaders(headers);
-    rows.forEach((row, i) =>
-      this.acceptLine(this.toLine(row, firstRowNumber + i)),
-    );
+    let at = 0;
+    rows.forEach((row, i) => {
+      const native = new Map<number, number>();
+      for (; numbers[at] === i; at += 3)
+        native.set(numbers[at + 1], numbers[at + 2]);
+      this.acceptLine(this.toLine(row, firstRowNumber + i, native));
+    });
     return this.drain();
   }
 
@@ -210,9 +224,15 @@ export class TableNormalizerSession {
 
   // ─── Lines ────────────────────────────────────────────────────────────────
 
-  private toLine(row: readonly unknown[], rowNumber: number): BufferedLine {
+  private toLine(
+    row: readonly unknown[],
+    rowNumber: number,
+    native: ReadonlyMap<number, number>,
+  ): BufferedLine {
     const values = Array.isArray(row) ? [...row] : [];
     const cells = values.map(cellText);
+    // The text stays as the workbook shows it; the value is the number.
+    for (const [column, value] of native) values[column] = value;
     const line: BufferedLine = { row_number: rowNumber, cells, values };
     while (
       this.nextMerge < this.merges.length &&
@@ -353,6 +373,7 @@ export class TableNormalizerSession {
       base_names: baseNames,
       columns: null,
       sample: [],
+      uses: new Map(),
       skipped: [],
       pending_blanks: [],
       after_total: null,
@@ -571,6 +592,11 @@ export class TableNormalizerSession {
     segment.columns = this.typeColumns(segment);
     const sample = segment.sample;
     segment.sample = [];
+    for (const line of sample)
+      line.cells.forEach((text, i) => {
+        if (text !== '' && typeof line.values?.[i] !== 'number')
+          for (const use of separatorUsesOf(text)) this.usesOf(segment, i).add(use);
+      });
     for (const line of sample) this.emit(segment, line);
   }
 
@@ -583,12 +609,12 @@ export class TableNormalizerSession {
     const columns: NormalizedColumn[] = [];
     for (let i = 0; i < width; i++) {
       const values: string[] = [];
-      const written: string[] = [];
+      const typed: string[] = [];
       for (const line of segment.sample) {
         const text = line.cells[i] ?? '';
         if (text === '') continue;
         values.push(text);
-        if (typeof line.values?.[i] !== 'number') written.push(text);
+        if (typeof line.values?.[i] !== 'number') typed.push(text);
       }
       const named =
         segment.header_source !== 'positional' &&
@@ -596,7 +622,7 @@ export class TableNormalizerSession {
         !/^Columna [A-Z]+$/.test(segment.names[i]);
       if (!named && !values.length && segment.header_source !== 'given')
         continue;
-      columns.push(this.column(segment, columns.length, i, values, written));
+      columns.push(this.column(segment, columns.length, i, values, typed));
     }
     return columns;
   }
@@ -606,7 +632,7 @@ export class TableNormalizerSession {
     index: number,
     sourceIndex: number,
     values: string[],
-    written: string[] = values,
+    typed: string[] = values,
   ): NormalizedColumn {
     const header = segment.names[sourceIndex] ?? positionalHeader(sourceIndex);
     // Under a band, the header cell decides the type; the band only when the
@@ -618,8 +644,10 @@ export class TableNormalizerSession {
       typingHeader,
       values,
       this.locale,
-      written,
+      // The percents of a workbook tell their scale even when they are numbers.
+      this.meta.text_rendering === 'sheetjs' ? values : typed,
       {
+        typed,
         textRendering: this.meta.text_rendering,
         declared: this.meta.column_semantics?.[headerKey(header)],
       },
@@ -638,9 +666,18 @@ export class TableNormalizerSession {
     segment: Segment,
     sourceIndex: number,
     values: string[],
+    typed: string[] = values,
   ): void {
     const columns = segment.columns!;
-    columns.push(this.column(segment, columns.length, sourceIndex, values));
+    columns.push(
+      this.column(segment, columns.length, sourceIndex, values, typed),
+    );
+  }
+
+  private usesOf(segment: Segment, sourceIndex: number): Set<SeparatorUse> {
+    const uses = segment.uses.get(sourceIndex) ?? new Set<SeparatorUse>();
+    segment.uses.set(sourceIndex, uses);
+    return uses;
   }
 
   private emit(segment: Segment, line: SourceLine): void {
@@ -648,10 +685,18 @@ export class TableNormalizerSession {
     const known = new Set(columns.map((c) => c.source_index));
     line.cells.forEach((text, i) => {
       if (text !== '' && !known.has(i)) {
-        this.appendColumn(segment, i, [text]);
+        const native = typeof line.values?.[i] === 'number';
+        this.appendColumn(segment, i, [text], native ? [] : [text]);
         known.add(i);
       }
     });
+    // Past the sample a figure can still leave its column in doubt: it is asked.
+    for (const c of columns) {
+      const text = line.cells[c.source_index] ?? '';
+      if (text === '' || typeof line.values?.[c.source_index] === 'number') continue;
+      if (bringsDecimalDoubt(text, c, this.usesOf(segment, c.source_index)))
+        c.decimal_ambiguous = true;
+    }
     const row: NormalizedRow = {
       row_number: line.row_number,
       cells: columns.map((c) =>
@@ -769,7 +814,12 @@ export class TableNormalizer {
       text_rendering: input.text_rendering,
       column_semantics: input.column_semantics,
     });
-    const batches = session.push(input.rows, input.first_row_number ?? 1);
+    const batches = session.push(
+      input.rows,
+      input.first_row_number ?? 1,
+      undefined,
+      input.numbers,
+    );
     const end = session.finish();
     const rowsByTable = new Map<string, NormalizedRow[]>();
     for (const batch of [...batches, ...end.batches]) {

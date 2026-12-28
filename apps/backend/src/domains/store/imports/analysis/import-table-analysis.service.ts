@@ -416,7 +416,7 @@ export class ImportTableAnalysisService {
         };
         sessions.set(chunk.table_key, open);
       }
-      const batches = open.session.push(chunk.rows, chunk.first_row_number, chunk.headers);
+      const batches = open.session.push(chunk.rows, chunk.first_row_number, chunk.headers, chunk.numbers);
       if (!chunk.done) {
         yield { raw_key: chunk.table_key, locator: chunk.locator, batches, hidden: open.hidden };
         continue;
@@ -443,7 +443,7 @@ export class ImportTableAnalysisService {
   /** Types the source-system profile declares for the headers of a first chunk. */
   private probe(normalizer: TableNormalizer, source: TabularSource, chunk: TabularChunk): Semantics {
     const session = normalizer.session(sessionMeta(source, chunk));
-    session.push(chunk.rows, chunk.first_row_number, chunk.headers);
+    session.push(chunk.rows, chunk.first_row_number, chunk.headers, chunk.numbers);
     return this.semanticsOf(
       source,
       chunk.locator,
