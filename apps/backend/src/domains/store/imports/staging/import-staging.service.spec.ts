@@ -1343,6 +1343,13 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       );
       expect(await after(BigInt(9_999))).toBe(true);
       expect(await after(tableId)).toBe(false);
+      // The one that asks about the inventory the entries do not bring also depends on the other sheets.
+      const [card] = w.db.rows('import_decisions', { kind: 'auto_entries_overlap' });
+      card.status = 'obsolete';
+      expect(await after(BigInt(9_999))).toBe(false);
+      card.kind = 'stock_difference';
+      card.status = 'open';
+      expect(await after(BigInt(9_999))).toBe(true);
     });
 
     it('los totales del balance salen en la tabla, se reemplazan al validar otra vez y respetan los demás avisos', async () => {
@@ -1362,6 +1369,32 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '1.000' } }]);
       difference = '0';
       expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '0' } }]);
+    });
+
+    it('el inventario que falta o que espera: las cifras y el asiento, solo a quien puede leer asientos (u5-33)', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      const other = { key: 'imports.notice.remembered', params: { date: '2026-12-04' } };
+      w.db.rows('import_tables', { id: tableId })[0].decided_by = {
+        notices: [
+          other,
+          { key: 'imports.notice.initial_stock_missing', params: { amount: '300.00', message: 'Faltan $300 de inventario', general: 'Falta inventario en tu contabilidad' } },
+          { key: 'imports.notice.initial_stock_waiting', params: { loads: '1', message: 'el asiento AE-2026-000007, de Octubre 2026', general: 'Falta 1 carga' } },
+        ],
+      };
+      const seen = async (extra: string[]) =>
+        (await asUser({ ...AUTHOR, permissions: [...AUTHOR.permissions, ...extra] }, async () => w.view.view(await w.access.reload(run)))).tables[0].notices;
+      expect(AUTHOR.permissions).not.toContain('store:accounting:journal_entries:read');
+      expect(await seen([])).toEqual([
+        other,
+        { key: 'imports.notice.initial_stock_missing', params: { message: 'Falta inventario en tu contabilidad' } },
+        { key: 'imports.notice.initial_stock_waiting', params: { message: 'Falta 1 carga' } },
+      ]);
+      expect(await seen(['store:accounting:journal_entries:read'])).toEqual([
+        other,
+        { key: 'imports.notice.initial_stock_missing', params: { amount: '300.00', message: 'Faltan $300 de inventario' } },
+        { key: 'imports.notice.initial_stock_waiting', params: { loads: '1', message: 'el asiento AE-2026-000007, de Octubre 2026' } },
+      ]);
     });
 
     it('cuando cambia el PUC de la importación, el balance se valida otra vez; con productos no', async () => {

@@ -97,6 +97,7 @@ import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { ImportRevertHandler } from '../revert/import-revert.service';
 import type { ImportApplyDb } from '../apply/import-apply.repository';
 import { toImportRunStatus } from '../runs/import-run.view';
@@ -123,6 +124,7 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  IMPORT_TARGET_NOTICES,
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
@@ -134,6 +136,16 @@ import {
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
+
+/** Notices with the value, number or month of an entry: the same permission as in the undo. */
+const ENTRY_NOTICES: ReadonlySet<string> = new Set([IMPORT_TARGET_NOTICES.initialStockWaiting, IMPORT_TARGET_NOTICES.initialStockMissing]);
+
+/** Who may not read entries gets what happens and what to do, without the figures. */
+function noticeFor({ key, params }: ImportTableNotice, readsEntries: boolean): ImportTableNotice {
+  if (!ENTRY_NOTICES.has(key)) return params ? { key, params } : { key };
+  const { general = '', ...full } = params ?? {};
+  return { key, params: readsEntries ? full : { message: general } };
+}
 
 /** Column of a table in the run view: its field and its own movement (`column_movement`). */
 export interface StagingTableColumnSummary {
@@ -521,8 +533,9 @@ export class ImportRunViewService {
     const xmlUnclosed = status === 'ready' && onlyReceivedXmlLeft(tables, sources, openDecisions);
     const unwritten = await this.unwrittenTables(run.id, tables);
     const accesses = this.access.isEditable(run) ? await this.newAccesses(run, tables) : new Map<bigint, number>();
+    const readsEntries = importCanReadTarget('journal_entries', viewer.permissions, viewer.is_super_admin);
     const tableViews = tables.map((t) => {
-      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
+      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable, readsEntries);
       const received_rows = received.get(t.id.toString());
       return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
@@ -1414,12 +1427,13 @@ export class ImportRunViewService {
     source: StagingSourceRecord | undefined,
     counts: Map<string, ImportTableCounts>,
     existing: Map<string, ImportExistingCounts>,
+    readsEntries: boolean,
   ): StagingTableView {
     const decidedBy = record(table.decided_by);
     const ignored = decidedBy.ignored_reason;
     const header = this.documentHeaderView(table);
     const check = documentCheckOf(table);
-    const notices = (Array.isArray(decidedBy.notices) ? decidedBy.notices : []) as ImportTableNotice[];
+    const notices = ((Array.isArray(decidedBy.notices) ? decidedBy.notices : []) as ImportTableNotice[]).map((n) => noticeFor(n, readsEntries));
     return {
       table_id: table.id.toString(),
       source_id: table.source_id,

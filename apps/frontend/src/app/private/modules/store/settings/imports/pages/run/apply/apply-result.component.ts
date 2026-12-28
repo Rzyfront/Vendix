@@ -43,6 +43,7 @@ import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
+import { ApplyStockNoticesComponent } from './apply-stock-notices.component';
 import { ApplyStockRowsComponent } from './apply-stock-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
@@ -79,6 +80,7 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
     AlertBannerComponent,
     ApplyOutcomeRowsComponent,
     ApplyRevertComponent,
+    ApplyStockNoticesComponent,
     ApplyStockRowsComponent,
     ButtonComponent,
     IconComponent,
@@ -141,6 +143,8 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             notice.message
           }}</app-alert-banner>
         }
+
+        <app-import-stock-notices />
 
         @if (undone()) {
           <app-import-apply-revert />

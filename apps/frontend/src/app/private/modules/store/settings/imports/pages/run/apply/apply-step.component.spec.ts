@@ -177,6 +177,50 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
   // ─── Listo ────────────────────────────────────────────────────────────────
 
+  // Como dueño, quiero leer en el resultado que falta inventario en mi
+  // contabilidad y qué hacer, para no enterarme al cerrar el mes.
+  describe('Inventario que falta o que espera (u5-33)', () => {
+    const missing = 'Faltan $300 de inventario: no podrás cerrar ese mes. Usa «Reintentar filas con error»';
+    const waiting = 'Falta 1 carga de inventario inicial por volver a contar: su periodo está cerrado';
+    const sheet = (table_id: string, said: Record<string, string>) =>
+      importTableFixture({
+        table_id,
+        notices: Object.entries(said).map(([key, message]) => ({ key: `imports.notice.${key}`, params: { message } })),
+      });
+    const told = (): string[] => Array.from(el().querySelectorAll('[data-testid="stock-notice"]')).map(clean);
+
+    for (const status of ['partial', 'completed', 'partially_reverted', 'reverted'] as const) {
+      it(`${status}: dice cada aviso con el texto del servidor, una vez aunque venga en dos hojas`, async () => {
+        await open(
+          done({
+            status,
+            tables: [
+              sheet('10', { initial_stock_missing: missing, journal_entries: 'Se cargan 3 asientos' }),
+              sheet('11', { initial_stock_missing: missing, initial_stock_waiting: waiting }),
+            ],
+          }),
+        );
+        expect(told()).toEqual([missing, waiting]);
+      });
+    }
+
+    it('después de deshacer, desaparece cuando el servidor lo quita', async () => {
+      await open(done({ status: 'partially_reverted', tables: [sheet('10', { initial_stock_waiting: waiting })] }));
+      expect(told()).toEqual([waiting]);
+      const again = store.load('imp_test_1');
+      http.expectOne(RUN).flush(ok(done({ status: 'reverted', tables: [sheet('10', {})] })));
+      await again;
+      fixture.detectChanges();
+      await answerRows();
+      expect(told()).toEqual([]);
+    });
+
+    it('sin aviso no pinta nada', async () => {
+      await open(done());
+      expect(told()).toEqual([]);
+    });
+  });
+
   describe('Listo', () => {
     it('412 filas: 369 creados, 40 que ya existían y 3 por corregir; la suma da 412 y las 3 se descargan', async () => {
       rows = [

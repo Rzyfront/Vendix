@@ -713,7 +713,7 @@ export class ImportStagingValidationService {
       : new Set(
           (
             await this.prisma.import_decisions.findMany({
-              where: { run_id: run.id, kind: 'auto_entries_overlap', status: { not: 'obsolete' }, table_id: { not: changed } },
+              where: { run_id: run.id, kind: { in: ['auto_entries_overlap', 'stock_difference'] }, status: { not: 'obsolete' }, table_id: { not: changed } },
               select: { table_id: true },
             })
           ).map((d: { table_id: bigint | null }) => String(d.table_id)),
