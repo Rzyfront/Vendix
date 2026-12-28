@@ -10,6 +10,7 @@ import {
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
   ORDERS_LIST_EMBEDDED,
   OrdersListComponent,
@@ -39,6 +40,7 @@ class OrdersStubComponent {
   readonly embedded = inject(ORDERS_LIST_EMBEDDED, { optional: true });
   readonly canBulkOperations = input(false);
   readonly canCreateKitchenFire = input(false);
+  readonly dispatchMethods = input<unknown[]>([]);
   readonly viewOrder = output<string>();
   readonly create = output<void>();
 }
@@ -65,6 +67,7 @@ describe('MyRestaurantComponent (QUI-1328)', () => {
             userId: signal(1),
           },
         },
+        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null) } },
         { provide: HOME_PANEL_ID, useValue: 'my_restaurant' },
       ],
     })

@@ -87,6 +87,10 @@
 **/crm/pages/crm-main-page/crm-main-page.component.spec.ts
 **/crm/segments/segment-members-modal.component.spec.ts
 **/customer-holder-completion-modal/holder-issue.model.spec.ts
+**/customers/bulk-edit/bulk-customer-confirm-modal.component.spec.ts
+**/customers/bulk-edit/bulk-customer-filters.spec.ts
+**/customers/bulk-edit/bulk-editable-customer-fields.constant.spec.ts
+**/customers/bulk-edit/customers-bulk-edit-page.component.spec.ts
 **/customers/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
 **/customers/components/customer-list/crm-filters.util.spec.ts
 **/customers/components/customer-list/customer-list.component.spec.ts
@@ -215,6 +219,7 @@
 **/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts
 **/fiscal-operations/components/fiscal-dashboard.component.spec.ts
 **/fiscal-operations/components/fiscal-identity-panel.component.spec.ts
+**/fiscal-operations/components/store-rnt-card.component.spec.ts
 **/fiscal-operations/fiscal-core-shell.component.spec.ts
 **/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts
 **/fiscal-operations/fiscal-operations.component.spec.ts
@@ -283,6 +288,7 @@
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
+**/orders/components/order-dispatch-flow/order-dispatch-flow.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
 **/orders/components/order-money-refund-modal/order-money-refund-modal.component.spec.ts
 **/orders/components/order-payment-modal/order-payment-modal.component.spec.ts
@@ -328,9 +334,11 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
+**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
+**/orders/utils/refund-interest.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
@@ -340,6 +348,7 @@
 **/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
+**/organization/inventory/pages/transfers/components/transfer-detail-modal.component.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/invoicing.component.spec.ts
 **/organization/invoicing/invoicing.routes.spec.ts
@@ -369,6 +378,7 @@
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
+**/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
@@ -630,6 +640,7 @@
 **/settings/general/components/notice-recipients/notice-recipients.component.spec.ts
 **/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
+**/settings/general/pages/hospitality-settings.page.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
 **/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts
@@ -778,6 +789,7 @@
 **/store/inventory/operations/adjustment-stock-wording.spec.ts
 **/store/inventory/pop/**/*.spec.ts
 **/store/inventory/pop/services/pop-cart.service.spec.ts
+**/store/inventory/transfers/advanced/transfer-flow-panel.component.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts
 **/store/inventory/utils/inventory-control-prompt.spec.ts
 **/store/invoicing/components/activation-wizard/steps/activation-company-step.component.spec.ts

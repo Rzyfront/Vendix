@@ -104,6 +104,8 @@ export interface TicketData {
     name: string;
     taxId: string;
   };
+  /** QUI-1441 — RNT de la tienda, bajo el NIT. Ausente = sin renglón. */
+  rnt?: string | null;
   cashier?: string;
   transactionId?: string;
   invoiceDataToken?: string;

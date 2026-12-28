@@ -186,10 +186,9 @@ describe('PaymentsService — reparto por línea de la promoción (F1)', () => {
       split,
     );
     expect(result).toEqual({ tax_amount: 17100, discount_amount_base: 10000 });
-    expect(tx.order_items.update).toHaveBeenCalledWith({
-      where: { id: 50 },
-      data: expect.objectContaining({ discount_amount: 0 }),
-    });
+    // La línea guardada no recibe descuento y, como ya lo dice, no se reescribe (QUI-1396).
+    expect(tx.order_items.update).not.toHaveBeenCalled();
+    expect(existing[0].discount_amount).toBe(0);
     expect((fresh[0] as any).discount_amount).toBe(10000);
   });
 
@@ -215,5 +214,18 @@ describe('PaymentsService — reparto por línea de la promoción (F1)', () => {
       (i: number) => map[i] ?? null,
     );
     expect(split.promotionByLine).toBeNull();
+  });
+
+  it('orden adoptada: dos líneas iguales no se cruzan si cambian la lista de precios o el peso', () => {
+    const line = { product_id: 1, product_variant_id: null, quantity: 1 };
+    const match = (dto: object, saved: object) =>
+      svc.matchDtoItemsToPersistedLines(
+        [line, { ...line, ...dto }],
+        [{ ...line, ...saved }, line],
+      );
+    expect(match({ applied_price_tier_id: 5 }, { applied_price_tier_id: 5 })).toEqual([1, 0]);
+    expect(match({ weight: 2.5 }, { weight: '2.500' })).toEqual([1, 0]);
+    // Sin ese dato en lo que manda la caja, se empareja como antes.
+    expect(match({}, { weight: '2.500' })).toEqual([1, 0]);
   });
 });

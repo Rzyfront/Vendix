@@ -145,4 +145,27 @@ describe('retaxOpenOrderLines — solo escribe lo que cambia (QUI-1396)', () => 
     expect(second.order_item_taxes.update).not.toHaveBeenCalled();
     expect(b).toEqual(a);
   });
+
+  // Cuenta de mesa u orden reabierta: 3 × $1.000 con IVA incluido.
+  const inclusive = (over: Record<string, unknown> = {}) =>
+    line(1, {
+      quantity: 3, unit_price: '840.34', final_unit_price: '1000', total_price: '2521.02',
+      tax_amount_item: '159.66', order_item_taxes: [{ id: 10, tax_rate: '0.19', tax_amount: '478.98' }],
+      ...over,
+    });
+
+  it('QUI-1404: 3 × $1.000 con IVA incluido y 10 % queda en $2.700, no en $2.700,01', async () => {
+    const res = await retaxOpenOrderLines(client(), [inclusive()], [], 300);
+    expect(Math.round((2521.02 - res.discount_amount_base + res.tax_amount) * 100)).toBe(270000);
+  });
+
+  it('QUI-1404: al quitar la promoción vuelve a $3.000, no a $3.000,01', async () => {
+    const tx = client();
+    const discounted = inclusive({
+      discount_amount: '252.1', order_item_taxes: [{ id: 10, tax_rate: '0.19', tax_amount: '431.08' }],
+    });
+    const res = await retaxOpenOrderLines(tx, [discounted], [], 0);
+    expect(res).toEqual({ tax_amount: 478.98, discount_amount_base: 0 });
+    expect(tx.order_item_taxes.update).toHaveBeenCalledWith({ where: { id: 10 }, data: { tax_amount: 478.98 } });
+  });
 });

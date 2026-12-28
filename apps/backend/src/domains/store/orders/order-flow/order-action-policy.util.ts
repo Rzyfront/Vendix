@@ -101,6 +101,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     notes?: string | null;
     order_effect?: string | null;
     order_discount_amount?: Prisma.Decimal | number | string | null;
+    interest_kept_owed?: Prisma.Decimal | number | string | null;
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
@@ -1122,6 +1123,28 @@ export function canDispatchOrder(order: DispatchFlowSnapshot): OrderActionResult
   if (!DISPATCHABLE_ORDER_STATES.has(order.state)) return { enabled: false };
   if (order.hasPendingKitchen) return { enabled: false, reason: ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS.code };
   return { enabled: canOfferDispatchFlow(order) && canGenerateRemisionFlow(order) };
+}
+
+/**
+ * QUI-1460 — «Enviar» del listado: la misma regla de `dispatch_order`, y además
+ * que quede algo por enviar (`createFromOrder` rechaza una orden ya remitida
+ * por completo). La hoja la calcula de la fila: ninguna consulta extra.
+ */
+export function canSendFromList(
+  order: Omit<DispatchFlowSnapshot, 'isKitchenOrder' | 'hasPendingKitchen'> & {
+    dispatch_fulfillment?: string | null;
+    order_items?: ReadonlyArray<KitchenHandoffLine> | null;
+  },
+  ctx: KitchenHandoffContext,
+): boolean {
+  if (order.dispatch_fulfillment === 'full') return false;
+  const items = order.order_items ?? [];
+  return canDispatchOrder({
+    state: order.state,
+    delivery_type: order.delivery_type,
+    isKitchenOrder: items.some((item) => (item.kitchen_ticket_items ?? []).length > 0),
+    hasPendingKitchen: hasKitchenLinesAwaitingHandoff(items, ctx),
+  }).enabled;
 }
 
 /** `manual_ship` — `pending_payment` only: a shipping/direct-delivery/other

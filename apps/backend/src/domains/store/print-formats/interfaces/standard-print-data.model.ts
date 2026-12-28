@@ -4,6 +4,8 @@ export interface StandardPrintParty {
   name: string;
   legal_name?: string;
   tax_id?: string;
+  /** QUI-1441 — Registro Nacional de Turismo; solo tienda y solo si lo registró. */
+  rnt?: string;
   phone?: string;
   email?: string;
   address?: string;

@@ -824,6 +824,7 @@ export class PosTicketService {
       const lines = [
         trade_name,
         issuer.nit ? `NIT ${issuer.nit}` : '',
+        ticketData.rnt ? `RNT ${ticketData.rnt}` : '',
         address,
         // Never the derogated regime legend: only the num. 12 qualities, and
         // only when one applies — `filter(Boolean)` drops the empty line.

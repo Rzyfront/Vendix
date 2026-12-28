@@ -34,6 +34,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   BulkCustomerFilters,
   BulkCustomerIdsResult,
+  BulkCustomerOptions,
   BulkCustomerPage,
   BulkCustomerPreviewItem,
   BulkCustomerPreviewResult,
@@ -83,6 +84,13 @@ export class CustomersBulkEditService {
   // ───────────────────────────────────────────────────────────────────────────
   // Selección
   // ───────────────────────────────────────────────────────────────────────────
+
+  /** Listas de la tienda para filtros y cambios, y qué puede usar la persona. */
+  getOptions(): Observable<BulkCustomerOptions> {
+    return this.http
+      .get<ApiEnvelope<BulkCustomerOptions>>(`${this.baseUrl}/options`)
+      .pipe(map((res) => res.data));
+  }
 
   /** Una página del panel con su total (para `app-pagination`). */
   getPage(
@@ -159,6 +167,7 @@ export class CustomersBulkEditService {
         warnings: 0,
         errors: 0,
         tier_overwrite_count: 0,
+        deactivate_with_balance_count: 0,
         items: [],
       });
     }
@@ -261,6 +270,7 @@ export class CustomersBulkEditService {
       warnings: 0,
       errors: batch.length,
       tier_overwrite_count: 0,
+      deactivate_with_balance_count: 0,
       items,
     };
   }
@@ -285,13 +295,11 @@ export class CustomersBulkEditService {
   /**
    * Serializa filtros + paginación.
    *
-   * Los vacíos se OMITEN (mandar `state=` haría que Prisma lo tomara como un
-   * estado literal y el listado saldría vacío), y los arreglos van en CSV, que
-   * es la forma que el `@Transform` del DTO acepta y la misma que usa el
-   * listado de clientes.
+   * Los vacíos se OMITEN. Las listas de ids van en CSV; las de texto repiten la
+   * clave (`city=a&city=b`) porque hay ciudades con coma («Bogotá, D.C.»).
    */
   private buildParams(
-    filters: BulkCustomerFilters,
+    filters: Partial<BulkCustomerFilters>,
     page?: number,
     limit?: number,
   ): HttpParams {
@@ -307,33 +315,25 @@ export class CustomersBulkEditService {
       params = params.set('limit', String(limit));
     }
 
-    const scalar: Array<keyof BulkCustomerFilters> = [
-      'search',
-      'state',
-      'city',
-      'state_province',
-      'created_from',
-      'created_to',
-    ];
-    for (const key of scalar) {
-      const value = filters[key];
-      if (typeof value === 'string' && value.trim()) {
-        params = params.set(key, value.trim());
+    for (const [key, value] of Object.entries(filters)) {
+      // «Todos» solo dice algo con dos o más valores en su filtro.
+      if (key.endsWith('_match')) {
+        if (value === 'all') params = params.set(key, value);
+      } else if (Array.isArray(value)) {
+        if (value.length === 0) continue;
+        if (typeof value[0] === 'number') {
+          params = params.set(key, value.join(','));
+        } else {
+          for (const text of value) params = params.append(key, text);
+        }
+      } else if (typeof value === 'string') {
+        if (value.trim()) params = params.set(key, value.trim());
+      } else if (key === 'without_price_tier') {
+        // `false` equivale a no filtrar.
+        if (value) params = params.set(key, 'true');
+      } else if (value !== null && value !== undefined) {
+        params = params.set(key, String(value));
       }
-    }
-
-    if (filters.price_tier_id) {
-      params = params.set('price_tier_id', String(filters.price_tier_id));
-    }
-    // Solo se envía cuando es `true`: `false` equivale a no filtrar.
-    if (filters.without_price_tier) {
-      params = params.set('without_price_tier', 'true');
-    }
-    if (filters.tag_ids?.length) {
-      params = params.set('tag_ids', filters.tag_ids.join(','));
-    }
-    if (filters.segment_ids?.length) {
-      params = params.set('segment_ids', filters.segment_ids.join(','));
     }
 
     return params;
@@ -367,6 +367,9 @@ export function mergePreviewResults(
       errors: acc.errors + (part?.errors ?? 0),
       tier_overwrite_count:
         acc.tier_overwrite_count + (part?.tier_overwrite_count ?? 0),
+      deactivate_with_balance_count:
+        acc.deactivate_with_balance_count +
+        (part?.deactivate_with_balance_count ?? 0),
       items: [...acc.items, ...(part?.items ?? [])],
     }),
     {
@@ -375,6 +378,7 @@ export function mergePreviewResults(
       warnings: 0,
       errors: 0,
       tier_overwrite_count: 0,
+      deactivate_with_balance_count: 0,
       items: [],
     },
   );

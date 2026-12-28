@@ -184,6 +184,90 @@ export interface GrossDiscountableLine {
   taxRows: DiscountTaxRow[];
 }
 
+/** Línea ya guardada o planificada, con sus precios por unidad. */
+export interface UnitPricedLine {
+  unit_price?: unknown;
+  final_unit_price?: unknown;
+  /** Base de la línea (`unit_price × unidades`), antes del descuento. */
+  total_price?: unknown;
+}
+
+/** Unidades que cobró la línea: cantidad, escala o peso (3 decimales). */
+function pricedUnits(unitPrice: number, base: number): number {
+  const units = base / unitPrice;
+  const rounded = Math.round(units * 1000) / 1000;
+  return round2(unitPrice * rounded) === round2(base) ? rounded : units;
+}
+
+/**
+ * QUI-1404 — impuesto de cada fila ANTES del descuento, con el redondeo de la
+ * venta nueva: el de una unidad (`final_unit_price − unit_price`) por las
+ * unidades. `tarifa × base` da otros centavos: 3 × $1.000 con IVA incluido
+ * quedaba en $3.000,01 y se rechazaba el efectivo exacto. La diferencia va a la
+ * fila de mayor tarifa. Sin precio final, o si no corresponde a las tarifas de
+ * la línea, queda `tarifa × base`; una fila sin tarifa conserva su monto.
+ */
+export function preDiscountTaxAmounts(
+  line: UnitPricedLine,
+  rows: ReadonlyArray<{ tax_rate?: unknown; tax_amount?: unknown }>,
+): number[] {
+  const base = Number(line.total_price || 0);
+  const rates = rows.map((row) => Number(row.tax_rate || 0));
+  const amounts = rows.map((row, i) =>
+    rates[i] > 0 ? round2(rates[i] * base) : Number(row.tax_amount || 0),
+  );
+  const unitPrice = Number(line.unit_price || 0);
+  const unitTax = round2(Number(line.final_unit_price || 0) - unitPrice);
+  if (!(unitPrice > 0 && base > 0 && unitTax > 0)) return amounts;
+  if (rates.some((rate, i) => !(rate > 0) && amounts[i] !== 0)) return amounts;
+  const rateSum = rates.reduce((a, b) => a + b, 0);
+  const toleranceCents = rows.length + 1;
+  if (Math.abs(unitTax - rateSum * unitPrice) * 100 > toleranceCents) {
+    return amounts;
+  }
+  const difference = round2(
+    round2(unitTax * pricedUnits(unitPrice, base)) -
+      amounts.reduce((a, b) => a + b, 0),
+  );
+  const highest = rates.indexOf(Math.max(...rates));
+  const adjusted = round2(amounts[highest] + difference);
+  if (adjusted >= 0) amounts[highest] = adjusted;
+  return amounts;
+}
+
+/**
+ * QUI-1404 — con IVA 19 % hay totales que ninguna base alcanza: $1.000 con
+ * 15 % daba $850,01 y se rechazaban los $850 exactos de la pantalla. Lo que
+ * falte sale del impuesto, máximo 1 ¢ por fila: la tolerancia que ya acepta la
+ * factura (`settleToTarget` en `order-invoice-lines.util.ts`). Primero las
+ * líneas con descuento, la de mayor base y su mayor tarifa. MUTA `outLines`.
+ */
+function closeWithTaxCents(
+  outLines: DiscountedLine[],
+  discounted: ReadonlyArray<boolean>,
+  residualCents: number,
+): void {
+  let left = residualCents;
+  if (left === 0) return;
+  const step = Math.sign(left);
+  const rows = outLines
+    .flatMap((line, i) => line.taxes.map((tax) => ({ line, tax, i })))
+    .filter(({ line, tax }) => line.base > 0 && tax.rate > 0 && tax.amount > 0)
+    .sort(
+      (a, b) =>
+        Number(discounted[b.i]) - Number(discounted[a.i]) ||
+        b.line.base - a.line.base ||
+        a.i - b.i ||
+        b.tax.rate - a.tax.rate,
+    );
+  for (const { line, tax } of rows) {
+    if (left === 0) return;
+    tax.amount = round2(tax.amount + step / 100);
+    line.taxTotal = round2(line.taxTotal + step / 100);
+    left -= step;
+  }
+}
+
 export function applyGrossDiscountRetax(
   lines: GrossDiscountableLine[],
   grossDiscountByLine: number[],
@@ -217,8 +301,9 @@ export function applyGrossDiscountRetax(
   // Cierre a centavo contra lo que ve el cliente: `Σ bruto original − Σ
   // descuento bruto`. Sumar base y tarifa redondeadas por línea puede
   // diferir en centavos (78.749,99 vs 78.750). El residuo se absorbe en el
-  // DESCUENTO DE BASE de la línea mayor (nunca en el impuesto, que sigue
-  // siendo `base × tarifa`), para que la aritmética DIAN no se rompa.
+  // DESCUENTO DE BASE de la línea mayor; si esa no cierra (p. ej. quedó
+  // gratis), en el de la siguiente con descuento. Sólo si ninguna base lo
+  // cierra se mueve 1 ¢ del impuesto (`closeWithTaxCents`).
   const targetCents = Math.round(
     (lines.reduce((s, l) => s + l.grossOriginal, 0) - grossDiscountTotal) * 100,
   );
@@ -231,9 +316,11 @@ export function applyGrossDiscountRetax(
     const order = lines
       .map((l, i) => ({ i, base: l.base }))
       .filter(({ i }) => lines[i].base > 0)
-      .sort((a, b) => b.base - a.base);
+      .sort((a, b) => b.base - a.base)
+      .filter(({ i }, k) => k === 0 || (grossDiscountByLine[i] || 0) > 0);
     let best: { i: number; nb: number; left: number } | null = null;
     const span = Math.abs(residual) * 2 + 3;
+    // El ajuste va a UNA sola línea: no se reparte entre varias.
     search: for (const { i } of order) {
       const cur = outLines[i];
       for (let step = 0; step <= span; step++) {
@@ -247,9 +334,6 @@ export function applyGrossDiscountRetax(
           if (left === 0) break search;
         }
       }
-      // Sólo se intenta la línea mayor si no cuadra exacto: no repartir el
-      // ajuste entre varias líneas.
-      break;
     }
     if (best && best.left < Math.abs(residual)) {
       const line = lines[best.i];
@@ -261,6 +345,11 @@ export function applyGrossDiscountRetax(
         taxTotal,
       };
     }
+    closeWithTaxCents(
+      outLines,
+      lines.map((_, i) => (grossDiscountByLine[i] || 0) > 0),
+      targetCents - actualCents(),
+    );
   }
 
   const totalBaseDiscount = round2(

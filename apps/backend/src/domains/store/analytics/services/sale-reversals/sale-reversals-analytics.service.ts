@@ -166,6 +166,8 @@ interface RefundRow {
   order_id: number;
   created_at: Date;
   amount: Money;
+  /** Interest of a credit sale given back, apart from `amount` (QUI-1398). */
+  interest_refund: Money;
   tax_refund: Money;
   withholding_reversed: Money;
   reason: string | null;
@@ -1155,7 +1157,7 @@ export class SaleReversalsAnalyticsService {
         ORDER BY e.created_at DESC LIMIT ${cap}`),
       // The same rows as «Reembolsos».
       this.read<RefundRow>(Prisma.sql`
-        SELECT r.id, r.order_id, r.created_at, r.amount, r.tax_refund,
+        SELECT r.id, r.order_id, r.created_at, r.amount, r.interest_refund, r.tax_refund,
           r.withholding_reversed, r.reason, r.notes, r.payment_id, r.refund_method, r.order_effect, u.id AS person_id, ${fullName('u')} AS person_name,
           r.ar_payment_id, a.payment_method AS ar_method, a.reference AS ar_reference,
           COALESCE(p.paid_at, a.payment_date) AS payment_paid_at,
@@ -1327,10 +1329,12 @@ export class SaleReversalsAnalyticsService {
       const items = (linesByRefund.get(refund.id) ?? []).map((line) =>
         refundedItem(line, kitchen.get(line.order_item_id), refund.created_at),
       );
+      // The customer got it back too, but it was never part of the sale: not in `base`.
+      const given = round2(num(refund.amount) + num(refund.interest_refund));
       const split = splitRefund(
         {
           ...refund,
-          amount: num(refund.amount),
+          amount: given,
           withholding: num(refund.withholding_reversed),
           from_cancellation: isCancellationRefund(refund.notes),
           from_card_terminal: refund.order_effect != null && refund.payment_type === 'voucher',
@@ -1351,7 +1355,7 @@ export class SaleReversalsAnalyticsService {
           ? items.map((i) => `${i.quantity} × ${i.product_name}`).join(', ')
           : 'Venta',
         quantity: items.reduce((total, i) => total + i.quantity, 0),
-        amount: round2(num(refund.amount)),
+        amount: given,
         base: num(refund.amount) - num(refund.tax_refund),
         tax: round2(num(refund.tax_refund)),
         at: refund.created_at,

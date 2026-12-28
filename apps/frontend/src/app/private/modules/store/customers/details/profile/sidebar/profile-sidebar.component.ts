@@ -348,6 +348,9 @@ const EDIT_BUTTON =
                             {{ consentSourceLabel(event.source) }} · {{ consentActor(event) }} ·
                             {{ consentDate(event.created_at) }}
                           </span>
+                          @if (event.source === 'bulk_edit' && event.note) {
+                            <span class="block text-text-secondary">Origen: {{ event.note }}</span>
+                          }
                         </li>
                       }
                     </ul>

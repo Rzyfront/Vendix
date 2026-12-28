@@ -21,7 +21,7 @@
   </div>
 
   <!-- ═══ Grupos de campos ═══════════════════════════════════════════════ -->
-  @for (group of groups; track group.group.key) {
+  @for (group of groups(); track group.group.key) {
     <section class="rounded-xl border border-border bg-surface p-3">
       <header class="mb-1 flex items-center gap-2">
         <app-icon [name]="group.group.icon" [size]="15" class="text-primary" />
