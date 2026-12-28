@@ -35,6 +35,7 @@ import { PosScaleService } from '../../services/pos-scale.service';
 import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosStationBookingService } from '../../services/pos-station-booking.service';
 import { PosComponent } from '../../pos.component';
+import { PosCartModalComponent } from '../pos-cart-modal.component';
 import { PosDocumentSearchComponent } from '../pos-document-search/pos-document-search.component';
 import { PosProductSelectionComponent } from '../pos-product-selection.component';
 import { DOCUMENT_TIER_KEY, PosDocumentComponent } from './pos-document.component';
@@ -647,6 +648,44 @@ describe('Venta en tabla (QUI-1224)', () => {
       expect(price()).toBe(4500);
     });
   });
+
+  // QUI-1472 — Como cajero, quiero ver una sola cifra del descuento en cualquier carrito.
+  for (const [name, type, listsPromotion] of [
+    ['computador', PosCartComponent, true],
+    ['documento', PosDocumentComponent, true],
+    ['celular', PosCartModalComponent, false],
+  ] as Array<[string, Type<unknown>, boolean]>) {
+    it(`carrito de ${name}: la promoción, el descuento y el IVA de la línea suman el total`, async () => {
+      const cart = TestBed.inject(PosCartService);
+      const line = {
+        id: 'l1', itemType: 'product', product: tiered(product(9, 'Jabón', 10000), WHOLESALE.id),
+        quantity: 5, unitPrice: 10000, finalPrice: 11900, totalPrice: 59500, taxAmount: 9500,
+      };
+      const discount = {
+        id: 'PROMO_5', type: 'percentage', value: 10, description: 'Diez', amount: 5950, promotion_id: 5,
+      };
+      cart.cartState.set({
+        ...cart.getCurrentState(),
+        items: [line],
+        appliedDiscounts: [discount],
+        summary: { subtotal: 50000, discountAmount: 5000, taxAmount: 8550, total: 53550, itemCount: 1, totalItems: 5 },
+      } as unknown as CartState);
+      const fixture = TestBed.createComponent(type);
+      if (type === PosCartModalComponent) {
+        fixture.componentRef.setInput('isOpen', true);
+        fixture.componentRef.setInput('cartState', cart.cartState());
+      }
+      await settle(fixture);
+
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+      expect(cart.getCurrentState().summary.total).toBe(53550);
+      for (const figure of ['$50000', '-$5000', '$8550', '$53550']) expect(text).toContain(figure);
+      expect(text.split('-$5000').length - 1).toBe(listsPromotion ? 2 : 1);
+      expect(text.split('$8550').length - 1).toBe(2);
+      for (const old of ['5950', '9500', 'Default']) expect(text).not.toMatch(new RegExp(`\\b${old}\\b`));
+      expect(text).toContain('Precio normal');
+    });
+  }
 
   it('al recargar, la lista de precios de arriba coincide con las líneas; al vaciar se olvida', async () => {
     const first = await mount(SaleHost);

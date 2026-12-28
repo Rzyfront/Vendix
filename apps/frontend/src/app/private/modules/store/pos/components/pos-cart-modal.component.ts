@@ -36,6 +36,7 @@ import { TooltipComponent } from '../../../../../shared/components/tooltip/toolt
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
 import { ButtonComponent, BadgeComponent } from '../../../../../shared/components';
 import {
+  CartDiscount,
   CartState,
   CartItem,
   FulfillmentChoice,
@@ -803,6 +804,9 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
                     >
                       <app-icon name="ticket" [size]="11"></app-icon>
                       <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : (couponOutdated() ? 'Cupón sin recalcular: ' : 'Cupón: ') + coupon.coupon_code }}</span>
+                      @if (!couponChecking() && !couponOutdated() && getCouponDiscountAmount() > 0) {
+                        <span class="shrink-0" data-testid="cart-coupon-amount">-{{ formatCurrency(getCouponDiscountAmount()) }}</span>
+                      }
                     </button>
                   } @else {
                     <button
@@ -2385,7 +2389,7 @@ export class PosCartModalComponent {
           if (tier) {
             this.toastService.success(`Tarifa "${tier.name}" aplicada`);
           } else {
-            this.toastService.info('Tarifa default restaurada');
+            this.toastService.info('Precio normal restaurado');
           }
         },
         error: (error) =>
@@ -2522,8 +2526,9 @@ export class PosCartModalComponent {
     return Math.max(0, Math.round(perUnit * multiplier * 100) / 100);
   }
 
+  /** IVA que se cobra por la línea, ya con el descuento. */
   getItemTaxAmount(item: CartItem): number {
-    return item.taxAmount;
+    return this.cartService.discountDisplay().lineTax[item.id] ?? item.taxAmount;
   }
 
   updateQuantity(itemId: string, quantity: number): void {
@@ -3113,9 +3118,14 @@ export class PosCartModalComponent {
     return this.cartService.getAppliedCoupon();
   }
 
+  /** Descuento sin impuesto: el mismo que suma «Descuento aplicado». */
+  getDiscountAmount(discount: CartDiscount): number {
+    return this.cartService.discountDisplay().amounts[discount.id] ?? discount.amount;
+  }
+
   getCouponDiscountAmount(): number {
     const state = this.cartService.getCurrentState();
     const couponDiscount = state.appliedDiscounts?.find((d) => this.cartService.isCodeDiscount(d));
-    return couponDiscount?.amount || 0;
+    return couponDiscount ? this.getDiscountAmount(couponDiscount) : 0;
   }
 }
