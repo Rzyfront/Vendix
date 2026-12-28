@@ -551,18 +551,20 @@ export function dispatchedQuantity(line: {
   return line.quantity_dispatched ?? line.quantity;
 }
 
-/** Saldo pendiente de recibir o dar de baja (no incluye lo ya perdido). */
+/** Saldo pendiente: lo enviado menos lo recibido, lo perdido y lo devuelto. */
 export function pendingQuantity(line: {
   quantity: number;
   quantity_dispatched?: number | null;
   quantity_received: number;
   quantity_lost?: number | null;
+  quantity_returned?: number | null;
 }): number {
   return Math.max(
     0,
     dispatchedQuantity(line) -
       Number(line.quantity_received ?? 0) -
-      Number(line.quantity_lost ?? 0),
+      Number(line.quantity_lost ?? 0) -
+      Number(line.quantity_returned ?? 0),
   );
 }
 

@@ -1,3 +1,4 @@
+import { applyDecorators } from '@nestjs/common';
 import {
   ArrayMaxSize,
   ArrayNotEmpty,
@@ -6,6 +7,7 @@ import {
   IsEnum,
   IsIn,
   IsInt,
+  IsNumber,
   IsISO8601,
   IsObject,
   IsOptional,
@@ -14,13 +16,21 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { persona_type_enum, tax_regime_enum } from '@prisma/client';
+import {
+  persona_type_enum,
+  tax_regime_enum,
+  user_state_enum,
+} from '@prisma/client';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { FiscalResponsibilityInCatalogRule } from '../../../../common/validators/fiscal-responsibility.validator';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
+import { DOCUMENT_TYPE_CODES } from '../../../../common/constants/document-types';
+import { CRM_CUSTOMER_SOURCES } from '../crm/profile/dto/customer-crm.dto';
 
 // Alias locales, igual que `create-customer.dto.ts`: el DTO habla PascalCase y
 // los enums de Prisma siguen en snake_case en el borde.
@@ -49,6 +59,30 @@ export const MAX_BULK_CUSTOMER_FILTER_IDS = 1000;
 
 /** Tope de etiquetas por acción (el catálogo de una tienda no llega a tanto). */
 export const MAX_BULK_CUSTOMER_TAGS = 50;
+
+/** Tope de segmentos por acción. */
+export const MAX_BULK_CUSTOMER_SEGMENTS = 20;
+
+/** Tope de valores dentro de un filtro. */
+export const MAX_BULK_CUSTOMER_FILTER_VALUES = 50;
+
+/** «Sin canal», «Sin régimen»… dentro de su filtro. */
+export const WITHOUT_FILTER_VALUE = 'none';
+
+/** `any`: basta un valor. `all`: el cliente los cumple todos. */
+export const FILTER_MATCHES = ['any', 'all'] as const;
+export type FilterMatch = (typeof FILTER_MATCHES)[number];
+
+/** Los archivados nunca entran al panel. */
+export const BULK_CUSTOMER_STATES = [
+  user_state_enum.active,
+  user_state_enum.pending_verification,
+  user_state_enum.inactive,
+  user_state_enum.suspended,
+] as const;
+
+export const MISSING_CONTACT_FIELDS = ['email', 'phone', 'document'] as const;
+export type MissingContactField = (typeof MISSING_CONTACT_FIELDS)[number];
 
 /** Estado de una fila dentro de un preview o de una aplicación de lote. */
 export type BulkCustomerItemStatus = 'ok' | 'warning' | 'error';
@@ -84,6 +118,66 @@ export class BulkCustomerTagActionDto {
   ids: number[];
 }
 
+/** Agregar o quitar a mano de segmentos; las reglas del segmento no se tocan. */
+export class BulkCustomerSegmentActionDto {
+  @ApiProperty({ enum: BulkCustomerTagActionMode })
+  @IsEnum(BulkCustomerTagActionMode, {
+    message: 'El modo de segmentos debe ser add o remove',
+  })
+  mode: BulkCustomerTagActionMode;
+
+  @ApiProperty({ type: [Number] })
+  @IsArray()
+  @ArrayNotEmpty({ message: 'Debes seleccionar al menos un segmento' })
+  @ArrayMaxSize(MAX_BULK_CUSTOMER_SEGMENTS)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  ids: number[];
+}
+
+export const BULK_CONSENT_DECISIONS = ['grant', 'revoke'] as const;
+export type BulkConsentDecision = (typeof BULK_CONSENT_DECISIONS)[number];
+
+/** Mínimo para que «de dónde salió» diga algo. */
+export const MIN_CONSENT_ORIGIN_LENGTH = 5;
+/** Largo de `crm_consent_events.note`. */
+export const MAX_CONSENT_ORIGIN_LENGTH = 200;
+
+/**
+ * QUI-1411 — permisos de contacto y de uso de datos.
+ *
+ * Registrar una autorización exige `origin` (de dónde salió), que queda en el
+ * historial de permisos de cada cliente. Retirarla no exige nada.
+ */
+export class BulkCustomerConsentActionDto {
+  /** «Permiso para comunicarnos contigo»: WhatsApp, SMS y correo. */
+  @ApiPropertyOptional({ enum: BULK_CONSENT_DECISIONS })
+  @IsOptional()
+  @IsIn(BULK_CONSENT_DECISIONS)
+  contact?: BulkConsentDecision;
+
+  /** «Publicidad inteligente a tu medida». */
+  @ApiPropertyOptional({ enum: BULK_CONSENT_DECISIONS })
+  @IsOptional()
+  @IsIn(BULK_CONSENT_DECISIONS)
+  smart_ads?: BulkConsentDecision;
+
+  @ApiPropertyOptional({ maxLength: MAX_CONSENT_ORIGIN_LENGTH })
+  @ValidateIf(
+    (action: BulkCustomerConsentActionDto) =>
+      action.contact === 'grant' ||
+      action.smart_ads === 'grant' ||
+      (action.origin !== undefined && action.origin !== null),
+  )
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString({ message: 'Indica de dónde salió la autorización' })
+  @MinLength(MIN_CONSENT_ORIGIN_LENGTH, {
+    message: 'Indica de dónde salió la autorización',
+  })
+  @MaxLength(MAX_CONSENT_ORIGIN_LENGTH)
+  origin?: string;
+}
+
 /**
  * Subconjunto ESCALAR de `UpdateCustomerDto` habilitado para edición masiva.
  *
@@ -103,12 +197,6 @@ export class BulkCustomerTagActionDto {
  *   aritmética propia (módulo 11 del NIT, coherencia persona/documento). El
  *   mismo documento para N clientes es imposible por definición — el segundo
  *   chocaría.
- * - `state`: NO está en `UpdateCustomerDto`. El único cambio de estado que la
- *   API expone hoy es `DELETE /store/customers/:id` → `archived`, que además es
- *   irreversible (no hay ruta de restauración). `users.state` gobierna el login
- *   del portal (`active` / `inactive` / `pending_verification` / `suspended`),
- *   así que escribirlo en lote podría dejar fuera a clientes con cuenta sin que
- *   nadie lo haya pedido. Se filtra por estado (lectura), no se edita.
  * - Direcciones (calle, ciudad, departamento, país): viven en `addresses`, no
  *   en `users`, y cada una es un dato propio del cliente que la facturación
  *   electrónica congela como snapshot del adquiriente (municipio DANE, DV).
@@ -124,9 +212,8 @@ export class BulkCustomerTagActionDto {
  *   existe en `users`: es de huéspedes de hotelería y de empleados, no del
  *   cliente.
  *
- * Los campos relacionales van aparte, como en el masivo de productos:
- * `price_tier_action` (tarifa, un solo valor por cliente) y `tag_action`
- * (etiquetas CRM, conjunto por cliente).
+ * `bulk-edit-customers.coverage.spec.ts` obliga a decidir si cada opción nueva
+ * del cliente va en masa.
  */
 export class BulkEditableCustomerChangesDto {
   // ===== Identidad de la persona =====
@@ -224,6 +311,45 @@ export class BulkEditableCustomerChangesDto {
   @ValidateNested()
   @Type(() => BulkCustomerTagActionDto)
   tag_action?: BulkCustomerTagActionDto;
+
+  /**
+   * QUI-1411 — activar o desactivar. Inactivo no puede entrar a la tienda en
+   * línea; sus ventas y datos se conservan. Es reversible, a diferencia de
+   * archivar (`DELETE /store/customers/:id`), que no va en masa.
+   */
+  @ApiPropertyOptional({ enum: ['active', 'inactive'] })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['active', 'inactive'], { message: 'state debe ser active o inactive' })
+  state?: 'active' | 'inactive';
+
+  // ===== Ficha comercial (`store_users`) =====
+  /** Canal por el que llegó. `null` = sin canal. */
+  @ApiPropertyOptional({ enum: CRM_CUSTOMER_SOURCES, nullable: true })
+  @IsOptional()
+  @IsIn(CRM_CUSTOMER_SOURCES, { message: 'El canal no es válido' })
+  source?: (typeof CRM_CUSTOMER_SOURCES)[number] | null;
+
+  /** Responsable. `null` = sin asignar. Exige poder asignar en el CRM. */
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  owner_user_id?: number | null;
+
+  /** Exige `store:crm_segments:manage`, como cargar clientes a un segmento. */
+  @ApiPropertyOptional({ type: BulkCustomerSegmentActionDto })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkCustomerSegmentActionDto)
+  segment_action?: BulkCustomerSegmentActionDto;
+
+  @ApiPropertyOptional({ type: BulkCustomerConsentActionDto })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkCustomerConsentActionDto)
+  consent_action?: BulkCustomerConsentActionDto;
 }
 
 /** Cuerpo de `POST /store/customers/bulk-edit` y de su `/preview`. */
@@ -246,12 +372,42 @@ export class BulkEditCustomersDto {
   changes: BulkEditableCustomerChangesDto;
 }
 
+const MaxFilterValues = () =>
+  ArrayMaxSize(MAX_BULK_CUSTOMER_FILTER_VALUES, {
+    message: `Elige hasta ${MAX_BULK_CUSTOMER_FILTER_VALUES} valores en cada filtro`,
+  });
+
+/** Lista de textos en la query: `a=1&a=2` (o un solo valor). */
+const TextList = () =>
+  applyDecorators(
+    Transform(({ obj, key }) => parseTextList(obj?.[key]), {
+      toClassOnly: true,
+    }),
+    IsArray(),
+    MaxFilterValues(),
+  );
+
+/** Lista de ids en la query: `1,2,3`. */
+const IdList = () =>
+  applyDecorators(
+    Transform(({ value }) => parseIdList(value)),
+    IsArray(),
+    MaxFilterValues(),
+    IsInt({ each: true }),
+  );
+
+const Match = () =>
+  applyDecorators(
+    IsOptional(),
+    IsIn(FILTER_MATCHES, { message: 'Elige any (alguno) o all (todos)' }),
+  );
+
 /**
- * Filtros combinables del panel de selección masiva.
+ * Filtros combinables del panel de selección masiva (QUI-1411).
  *
- * Todos son opcionales y se combinan con AND. `search` se resuelve contra
- * nombre, apellido, razón social, email, documento y teléfono (mismo criterio
- * que `CustomersService.findAll`).
+ * Todos son opcionales. Filtros distintos se suman (el cliente los cumple
+ * todos); dentro de un filtro de varios valores basta con uno, salvo que su
+ * `*_match` sea `all`. `search` usa el mismo criterio que el listado.
  *
  * El scope de tienda NO viaja aquí: lo impone el contexto autenticado
  * (`store_users.store_id`) y no es negociable desde la query.
@@ -263,56 +419,59 @@ export class BulkCustomerFilterDto {
   @MaxLength(120)
   search?: string;
 
-  /** `active` / `inactive`. Los archivados nunca entran al panel. */
-  @ApiPropertyOptional({ enum: ['active', 'inactive'] })
+  @ApiPropertyOptional({ enum: BULK_CUSTOMER_STATES, isArray: true })
   @IsOptional()
-  @IsIn(['active', 'inactive'], {
-    message: 'state debe ser active o inactive',
-  })
-  state?: 'active' | 'inactive';
+  @TextList()
+  @IsIn(BULK_CUSTOMER_STATES, { each: true, message: 'Estado no válido' })
+  state?: string[];
 
-  /** Uno o varios ids de etiqueta (se combinan con OR: basta tener una). */
   @ApiPropertyOptional({ type: [Number] })
   @IsOptional()
-  @Transform(({ value }) => parseIdList(value))
-  @IsArray()
-  @IsInt({ each: true })
+  @IdList()
   tag_ids?: number[];
 
-  /** Uno o varios ids de segmento (se combinan con OR: basta cumplir uno). */
+  @ApiPropertyOptional({ enum: FILTER_MATCHES })
+  @Match()
+  tag_match?: FilterMatch;
+
   @ApiPropertyOptional({ type: [Number] })
   @IsOptional()
-  @Transform(({ value }) => parseIdList(value))
-  @IsArray()
-  @IsInt({ each: true })
+  @IdList()
   segment_ids?: number[];
 
-  /** Tarifa actual exacta. */
-  @ApiPropertyOptional()
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  price_tier_id?: number;
+  @ApiPropertyOptional({ enum: FILTER_MATCHES })
+  @Match()
+  segment_match?: FilterMatch;
 
-  /** Solo clientes SIN tarifa. El complemento de `price_tier_id`. */
+  /** Tarifas actuales; un cliente tiene una sola, así que basta con una. */
+  @ApiPropertyOptional({ type: [Number] })
+  @IsOptional()
+  @IdList()
+  price_tier_id?: number[];
+
+  /** Clientes SIN tarifa; se suma a las tarifas elegidas. */
   @ApiPropertyOptional()
   @IsOptional()
   @QueryBoolean()
   @IsBoolean()
   without_price_tier?: boolean;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: [String] })
   @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  city?: string;
+  @TextList()
+  @MaxLength(100, { each: true })
+  city?: string[];
 
-  @ApiPropertyOptional()
+  /** Un cliente puede tener direcciones en varias ciudades. */
+  @ApiPropertyOptional({ enum: FILTER_MATCHES })
+  @Match()
+  city_match?: FilterMatch;
+
+  @ApiPropertyOptional({ type: [String] })
   @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  state_province?: string;
+  @TextList()
+  @MaxLength(100, { each: true })
+  state_province?: string[];
 
   /** Alta desde (ISO 8601, inclusive). */
   @ApiPropertyOptional()
@@ -325,6 +484,101 @@ export class BulkCustomerFilterDto {
   @IsOptional()
   @IsISO8601({}, { message: 'created_to debe ser una fecha ISO 8601' })
   created_to?: string;
+
+  @ApiPropertyOptional({ isArray: true })
+  @IsOptional()
+  @TextList()
+  @IsIn([...Object.values(persona_type_enum), WITHOUT_FILTER_VALUE], {
+    each: true,
+    message: 'Tipo de persona no válido',
+  })
+  person_type?: string[];
+
+  @ApiPropertyOptional({ isArray: true })
+  @IsOptional()
+  @TextList()
+  @IsIn([...Object.values(tax_regime_enum), WITHOUT_FILTER_VALUE], {
+    each: true,
+    message: 'Régimen no válido',
+  })
+  tax_regime?: string[];
+
+  @ApiPropertyOptional({ enum: DOCUMENT_TYPE_CODES, isArray: true })
+  @IsOptional()
+  @TextList()
+  @IsIn(DOCUMENT_TYPE_CODES, {
+    each: true,
+    message: 'Tipo de documento no válido',
+  })
+  document_type?: string[];
+
+  /** Canal por el que llegó (`store_users.crm_source`). */
+  @ApiPropertyOptional({ isArray: true })
+  @IsOptional()
+  @TextList()
+  @IsIn([...CRM_CUSTOMER_SOURCES, WITHOUT_FILTER_VALUE], {
+    each: true,
+    message: 'Canal no válido',
+  })
+  source?: string[];
+
+  /** Le falta correo, teléfono o documento. */
+  @ApiPropertyOptional({ enum: MISSING_CONTACT_FIELDS, isArray: true })
+  @IsOptional()
+  @TextList()
+  @IsIn(MISSING_CONTACT_FIELDS, { each: true, message: 'Dato no válido' })
+  missing?: string[];
+
+  @ApiPropertyOptional({ enum: FILTER_MATCHES })
+  @Match()
+  missing_match?: FilterMatch;
+
+  /** Última compra desde / hasta: la misma «Última compra» de su ficha. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsISO8601({}, { message: 'last_purchase_from debe ser una fecha ISO 8601' })
+  last_purchase_from?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsISO8601({}, { message: 'last_purchase_to debe ser una fecha ISO 8601' })
+  last_purchase_to?: string;
+
+  /** `true` = ha comprado alguna vez; `false` = nunca. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  has_purchases?: boolean;
+
+  /** Cuánto ha comprado: el mismo «Gasto total» de su ficha. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  spent_min?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  spent_max?: number;
+
+  /** Debe dinero en esta tienda. Exige poder ver las cuentas por cobrar. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  has_debt?: boolean;
+
+  /** Tiene saldo a favor (billetera o sobrante en línea). Exige poder ver las billeteras. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  has_credit?: boolean;
 }
 
 /** Query del listado paginado del panel (filtros + paginación). */
@@ -351,8 +605,9 @@ export class BulkCustomerListQueryDto extends BulkCustomerFilterDto {
    */
   @ApiPropertyOptional({ type: [Number] })
   @IsOptional()
-  @Transform(({ value }) => parseIdList(value, MAX_BULK_EDIT_CUSTOMER_IDS))
+  @Transform(({ value }) => parseIdList(value))
   @IsArray()
+  @ArrayMaxSize(MAX_BULK_EDIT_CUSTOMER_IDS)
   @IsInt({ each: true })
   ids?: number[];
 }
@@ -371,10 +626,10 @@ export type BulkCustomerFilters = BulkCustomerFilterDto & {
 
 /**
  * `1,2,3` (o `[1,2,3]`) → `[1,2,3]`. Los valores inválidos se descartan en vez
- * de romper el listado, y se corta en `MAX_BULK_CUSTOMER_TAGS` para que un
- * query absurdo no genere un `IN` gigante.
+ * de romper el listado. No recorta: pasarse del tope lo rechaza el validador,
+ * para que la pantalla no muestre como activo un valor que no se filtró.
  */
-function parseIdList(value: unknown, max = MAX_BULK_CUSTOMER_TAGS): number[] {
+function parseIdList(value: unknown): number[] {
   const raw = Array.isArray(value)
     ? value
     : typeof value === 'string'
@@ -386,9 +641,19 @@ function parseIdList(value: unknown, max = MAX_BULK_CUSTOMER_TAGS): number[] {
     // Fuera del rango `INT4`: Postgres reventaría el `IN` con un 500.
     if (!Number.isInteger(id) || id < 1 || id > 2_147_483_647) continue;
     ids.add(id);
-    if (ids.size >= max) break;
   }
   return [...ids];
+}
+
+/** Textos sin repetir ni vacíos. No se parte por comas: «Bogotá, D.C.». */
+function parseTextList(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  // Con muchos valores repetidos, el lector de la query arma un objeto.
+  const list =
+    typeof raw === 'object' ? Object.values(raw as object) : [raw];
+  return [
+    ...new Set(list.map((value) => String(value).trim()).filter(Boolean)),
+  ];
 }
 
 /** Un campo que cambiaría de valor en una fila del preview. */
@@ -402,8 +667,8 @@ export class BulkCustomerFieldDiffDto {
  * Resultado read-only por cliente.
  *
  * `warning` significa que el cambio SÍ se aplicará, pero con una consecuencia
- * que el operador debe conocer (hoy: sobrescribir una tarifa distinta, o
- * vaciar nombre y apellido al marcar persona jurídica).
+ * que el operador debe conocer (sobrescribir una tarifa, vaciar nombre y
+ * apellido, desactivar a quien debe o tiene saldo a favor…).
  */
 export class BulkCustomerPreviewItemDto {
   id: number;
@@ -426,6 +691,8 @@ export class BulkCustomerPreviewResultDto {
    * confirmar en voz alta ("3 clientes tienen otra tarifa") antes de escribir.
    */
   tier_overwrite_count: number;
+  /** QUI-1411 — se van a desactivar y deben dinero o tienen saldo a favor. */
+  deactivate_with_balance_count: number;
   items: BulkCustomerPreviewItemDto[];
 }
 
@@ -457,6 +724,20 @@ export class BulkCustomerIdsDto {
   total: number;
   /** `true` si el filtro devuelve más ids que el tope y la selección quedó corta. */
   capped: boolean;
+}
+
+/** Listas de la tienda para filtros y cambios, y qué puede usar la persona. */
+export class BulkCustomerOptionsDto {
+  cities: string[];
+  state_provinces: string[];
+  segments: { id: number; name: string; is_dynamic: boolean }[];
+  tags: { id: number; name: string }[];
+  /** Vacío si la persona no puede asignar responsables. */
+  staff: { id: number; name: string }[];
+  can_assign_owner: boolean;
+  can_manage_segments: boolean;
+  can_filter_debt: boolean;
+  can_filter_credit: boolean;
 }
 
 /** Fila del listado del panel: lo justo para elegir y reconocer al cliente. */

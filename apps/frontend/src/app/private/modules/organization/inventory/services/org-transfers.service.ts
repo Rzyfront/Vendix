@@ -7,9 +7,9 @@ import type {
   TransferPickerRow,
   TransferPayload,
 } from '../../../store/inventory/transfers/quick-move/transfer-draft';
+import type { TransferShortageRequest } from '../../../store/inventory/transfers/advanced/transfer-shortage';
 import {
   CancelOrgTransferRequest,
-  CloseOrgTransferWithLossRequest,
   CompleteOrgTransferRequest,
   CreateOrgTransferRequest,
   DispatchOrgTransferRequest,
@@ -161,13 +161,13 @@ export class OrgTransfersService {
       );
   }
 
-  /** D4 — cierre del pendiente como pérdida (solo tras la fecha límite). */
-  closeWithLoss(
+  /** Decidir qué pasa con lo que falta, reenviarlo o registrar que llegó. */
+  shortage(
     id: number,
-    body: CloseOrgTransferWithLossRequest,
+    request: TransferShortageRequest,
   ): Observable<OrgTransfer> {
     return this.http
-      .post<ApiResponse<OrgTransfer>>(`${this.baseUrl}/${id}/close-with-loss`, body)
+      .post<ApiResponse<OrgTransfer>>(`${this.baseUrl}/${id}/${request.path}`, request.body)
       .pipe(
         map((r) => r.data),
         tap(() => this.invalidateCache()),

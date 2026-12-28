@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsInt,
   IsNumber,
@@ -8,6 +9,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { ShortageDecisionDto } from '../../../../store/orders/stock-transfers/dto/transfer-shortage.dto';
 
 export class CompleteOrgTransferItemDto {
   @IsInt()
@@ -16,6 +18,12 @@ export class CompleteOrgTransferItemDto {
   @IsNumber()
   @Min(0)
   quantity_received!: number;
+
+  /** Pendiente que veía la persona: si cambió, la recepción se rechaza. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expected_pending?: number;
 }
 
 /**
@@ -31,6 +39,14 @@ export class CompleteOrgTransferDto {
   @ValidateNested({ each: true })
   @Type(() => CompleteOrgTransferItemDto)
   items!: CompleteOrgTransferItemDto[];
+
+  /** QUI-1452 — qué pasa con lo que no llegó. Sin esto, sigue pendiente. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => ShortageDecisionDto)
+  shortages?: ShortageDecisionDto[];
 
   @IsOptional()
   @IsString()

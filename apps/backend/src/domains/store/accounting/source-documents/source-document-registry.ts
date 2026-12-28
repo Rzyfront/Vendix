@@ -273,6 +273,13 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   stock_transfer: doc('Traslado de inventario', null),
   'intercompany_transfer.shipped': doc('Traslado entre empresas', null),
   'intercompany_transfer.received': doc('Traslado entre empresas', null),
+  // QUI-1452 — `source_id` = stock_transfer_events.id.
+  'stock_transfer.lost': doc('Pérdida en traslado', null),
+  'stock_transfer.loss_charged': doc('Pérdida en traslado', null),
+  'stock_transfer.loss_assumed': doc('Pérdida en traslado', null),
+  'stock_transfer.recovered': doc('Mercancía recuperada de un traslado', null),
+  'stock_transfer.recovery_charged': doc('Mercancía recuperada de un traslado', null),
+  'stock_transfer.recovery_received': doc('Mercancía recuperada de un traslado', null),
   'dispatch_note.delivered': doc('Remisión', null),
   'dispatch_note.received': doc('Remisión', null),
   'return_decision.delivered': doc('Reposición sin cobro', null),

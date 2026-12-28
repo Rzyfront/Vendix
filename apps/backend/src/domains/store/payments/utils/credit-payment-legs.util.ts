@@ -330,6 +330,31 @@ export function isLateUnappliedPayment(payment: { gateway_response?: unknown }):
   );
 }
 
+/** Estados en los que el dinero del pago sigue en la tienda. */
+export const HELD_PAYMENT_STATES = [
+  'succeeded',
+  'captured',
+  'partially_refunded',
+  'cancelled',
+] as const;
+
+/**
+ * Sobrante «Por conciliar» que sigue siendo saldo a favor del cliente. De contado
+ * el dinero de más tiene su propio camino: cancelar lo devuelve.
+ */
+export function customerPendingSurplus(payment: {
+  state: string;
+  amount: unknown;
+  gateway_response: unknown;
+  orders: { payment_form: string | null };
+}): number {
+  return payment.orders.payment_form === '2' &&
+    (HELD_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
+    (isCreditOnlineMoney(payment) || isLateUnappliedPayment(payment))
+    ? creditPendingSurplus(payment)
+    : 0;
+}
+
 /** Dinero (en centavos) que un pago le abonó a una venta A CRÉDITO. */
 export function creditMoneyCents(payment: Parameters<typeof saleMoneyCents>[0]): number {
   return isLateUnappliedPayment(payment) ? 0 : saleMoneyCents(payment);

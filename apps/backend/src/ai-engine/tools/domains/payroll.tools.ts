@@ -2297,7 +2297,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               : []),
           ],
           message:
-            'La liquidación está calculada. Pagarla es el paso siguiente.',
+            'La liquidación está calculada. Pagarla es el paso siguiente. El gasto queda el día en que se aprueba; para dejarlo en el mes del retiro o en otra fecha, apruébala en Nómina › Liquidaciones.',
           domain: 'payroll',
         };
       },

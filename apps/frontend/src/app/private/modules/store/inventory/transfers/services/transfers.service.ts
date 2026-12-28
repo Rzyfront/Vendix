@@ -13,9 +13,10 @@ import {
   TransferQuery,
   TransferStats,
   CreateTransferRequest,
-  CompleteTransferItem,
+  ReceiveTransferRequest,
   TransferableProduct,
 } from '../interfaces';
+import type { TransferShortageRequest } from '../advanced/transfer-shortage';
 
 /**
  * Stats cards cache, one entry per store and emptied on every store switch
@@ -105,8 +106,9 @@ export class TransfersService {
     );
   }
 
-  complete(id: number, items: CompleteTransferItem[]): Observable<StockTransfer> {
-    return this.http.patch<any>(`${this.apiUrl}/${id}/complete`, { items }).pipe(
+  /** Recepción con conteos y, si faltó algo, qué pasa con ello (QUI-1452). */
+  receive(id: number, body: ReceiveTransferRequest): Observable<StockTransfer> {
+    return this.http.post<any>(`${this.apiUrl}/${id}/receive`, body).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
       catchError((error) => throwError(() => error)),
@@ -128,9 +130,9 @@ export class TransfersService {
     );
   }
 
-  /** D4 — cierre del pendiente como pérdida (solo tras la fecha límite). */
-  closeWithLoss(id: number, body: { reason: string; notes?: string }): Observable<StockTransfer> {
-    return this.http.post<any>(`${this.apiUrl}/${id}/close-with-loss`, body).pipe(
+  /** Decidir qué pasa con lo que falta, reenviarlo o registrar que llegó. */
+  shortage(id: number, request: TransferShortageRequest): Observable<StockTransfer> {
+    return this.http.post<any>(`${this.apiUrl}/${id}/${request.path}`, request.body).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
       catchError((error) => throwError(() => error)),

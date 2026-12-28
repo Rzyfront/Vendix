@@ -9,6 +9,7 @@ import {
   CREDIT_SALE_INTEREST_SOURCE,
   CREDIT_SALE_LIFECYCLE_SOURCE,
   isIntercompanySource,
+  isTransferLossWithoutCost,
 } from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
@@ -212,6 +213,9 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           // QUI-1400: also completes the balance between the two stores.
           if (isIntercompanySource(payload.source_type)) {
             return this.auto_entry_service.retryIntercompanyTransfer(payload);
+          }
+          if (isTransferLossWithoutCost(payload)) {
+            return this.auto_entry_service.retryTransferLoss(payload);
           }
           if (payload.source_type === 'expense.refunded') {
             payload = await this.auto_entry_service.refreshExpenseRefund(payload);
