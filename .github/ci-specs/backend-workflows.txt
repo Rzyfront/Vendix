@@ -155,10 +155,12 @@ src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
+src/domains/store/addresses/addresses.customer-locations.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
+src/domains/store/analytics/analytics.controller.report-exports.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
@@ -266,6 +268,7 @@ src/domains/store/invoicing/credit-notes/credit-notes.undelivered-return.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
 src/domains/store/invoicing/credit-notes/manual-return-note.util.spec.ts
 src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
+src/domains/store/invoicing/dian-config/dian-config.controller.test-set.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.hard-blocks.spec.ts
 src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-numbering-range.service.cross-tenant-lock.spec.ts
@@ -433,6 +436,7 @@ src/domains/store/payments/utils/payment-sale-share.util.spec.ts
 src/domains/store/payments/utils/pos-order-lines.util.spec.ts
 src/domains/store/payments/utils/pos-sale-total-guard.util.spec.ts
 src/domains/store/payments/webhook-handler.service.spec.ts
+src/domains/store/payments/webhook.controller.routes.spec.ts
 src/domains/store/payroll/advances/advances.service.spec.ts
 src/domains/store/payroll/calculation/novelty-valuation.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts

@@ -176,15 +176,6 @@ export class WebhookHandlerService {
       );
 
       switch (event.processor) {
-        case 'stripe':
-          await this.handleStripeWebhook(event);
-          break;
-        case 'paypal':
-          await this.handlePaypalWebhook(event);
-          break;
-        case 'bank_transfer':
-          await this.handleBankTransferWebhook(event);
-          break;
         case 'wompi':
           await this.handleWompiWebhook(event);
           break;
@@ -243,67 +234,10 @@ export class WebhookHandlerService {
     return null;
   }
 
-  private async handleStripeWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'payment_intent.succeeded':
-        await this.updatePaymentStatus(data.payment_intent, 'succeeded', data);
-        break;
-      case 'payment_intent.payment_failed':
-        await this.updatePaymentStatus(data.payment_intent, 'failed', data);
-        break;
-      case 'payment_intent.canceled':
-        await this.updatePaymentStatus(data.payment_intent, 'cancelled', data);
-        break;
-      case 'charge.dispute.created':
-        await this.handleDispute(data.charge, data);
-        break;
-      default:
-        this.logger.log(`Unhandled Stripe event: ${eventType}`);
-    }
-  }
-
-  private async handlePaypalWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'PAYMENT.CAPTURE.COMPLETED':
-        await this.updatePaymentStatus(data.resource.id, 'captured', data);
-        break;
-      case 'PAYMENT.CAPTURE.DENIED':
-        await this.updatePaymentStatus(data.resource.id, 'failed', data);
-        break;
-      case 'PAYMENT.SALE.COMPLETED':
-        await this.updatePaymentStatus(data.resource.id, 'succeeded', data);
-        break;
-      case 'PAYMENT.SALE.DENIED':
-        await this.updatePaymentStatus(data.resource.id, 'failed', data);
-        break;
-      default:
-        this.logger.log(`Unhandled PayPal event: ${eventType}`);
-    }
-  }
-
-  private async handleBankTransferWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'transfer.confirmed':
-        await this.updatePaymentStatus(data.transactionId, 'succeeded', data);
-        break;
-      case 'transfer.failed':
-        await this.updatePaymentStatus(data.transactionId, 'failed', data);
-        break;
-      default:
-        this.logger.log(`Unhandled bank transfer event: ${eventType}`);
-    }
-  }
-
   /**
-   * Generic, atomic, idempotent payment-state transition. Used by Stripe,
-   * PayPal, bank transfer webhooks AND by the Wompi flow (via
-   * `applyWompiTransaction` -> `handleWompiPaymentLookup`) so the compare-and-swap
+   * Generic, atomic, idempotent payment-state transition. Used by
+   * the Wompi flow (via `applyWompiTransaction` -> `handleWompiPaymentLookup`)
+   * and by Addi, so the compare-and-swap
    * logic lives in exactly one place.
    *
    * Atomicity strategy:
@@ -1796,7 +1730,7 @@ export class WebhookHandlerService {
     //
     // Delegating to `updatePaymentStatus` (the unified atomic CAS path) means
     // Wompi shares the exact same atomic state machine + post-commit
-    // confirm/cancel orchestration as Stripe / PayPal / bank transfer.
+    // confirm/cancel orchestration as the other gateways.
     await this.handleWompiPaymentLookup(txn, mappedStatus, payload);
 
     // Check if this transaction is linked to a payment link.
@@ -2046,34 +1980,5 @@ export class WebhookHandlerService {
       },
     });
     return row?.store_payment_method?.system_payment_method?.type === 'wompi';
-  }
-
-  private async handleDispute(
-    chargeId: string,
-    disputeData: any,
-  ): Promise<void> {
-    try {
-      // Use unscoped client because this is called from webhook context
-      const client = this.prisma.withoutScope();
-      const payment = await client.payments.findFirst({
-        where: {
-          gateway_response: {
-            path: ['charge'],
-            equals: chargeId,
-          },
-        },
-      });
-
-      if (payment) {
-        this.logger.warn(
-          `Dispute created for payment ${payment.id}: ${chargeId}`,
-        );
-      }
-    } catch (error) {
-      this.logger.error(
-        `Error handling dispute: ${error.message}`,
-        error.stack,
-      );
-    }
   }
 }

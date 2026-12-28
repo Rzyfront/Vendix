@@ -17,12 +17,6 @@
 
 - `Get Payment Status.bru` - Verificar estado de pago
 
-### **Webhooks**
-
-- `Stripe Webhook.bru` - Webhook de Stripe
-- `PayPal Webhook.bru` - Webhook de PayPal
-- `Bank Transfer Webhook.bru` - Webhook de transferencia
-
 ### **Casos de Error**
 
 - `Invalid Order Payment.bru` - Pago con orden inválida
@@ -47,7 +41,6 @@
 - ✅ Obtención de detalles de pago
 - ✅ Reembolsos parciales y totales
 - ✅ Verificación de estados
-- ✅ Webhooks de procesadores
 - ✅ Manejo de errores y validaciones
 - ✅ Integración completa con órdenes
 
@@ -76,7 +69,6 @@ Los tests utilizan las siguientes variables:
 
 - `{{authToken}}` - Token de autenticación
 - `{{paymentId}}` - ID de pago para pruebas
-- `{{webhookSignature}}` - Firma de webhook para pruebas
 - `{{baseUrl}}` - URL base del API
 
 ## 📝 **Ejecución de Tests**
@@ -90,9 +82,8 @@ Para ejecutar los tests:
 ## 🎯 **Próximos Pasos**
 
 1. **Ejecutar tests de integración** para validar flujo completo
-2. **Probar webhooks** con datos reales de procesadores
-3. **Validar rendimiento** con cargas altas
-4. **Testear casos límite** y escenarios de error
-5. **Documentar resultados** y ajustar según sea necesario
+2. **Validar rendimiento** con cargas altas
+3. **Testear casos límite** y escenarios de error
+4. **Documentar resultados** y ajustar según sea necesario
 
 Los tests están listos para validar completamente el módulo de pagos en el entorno de Vendix.
