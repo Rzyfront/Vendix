@@ -100,6 +100,7 @@ import {
   compileLayout,
   entryRef,
   fieldReadings,
+  figureRefs,
   layoutRow,
   readColumnMap,
   readLayoutOps,
@@ -614,9 +615,10 @@ export class ImportRunViewService {
     })) as StagingRowRecord[];
     const samples = new Map<string, string[]>();
     const readings = fieldReadings(this.fieldsOf(table));
+    const figures = figureRefs(columns, readings);
     for (const row of sampleRows) {
       const raw = readRaw(row.raw);
-      const values = layoutRow(row.row_ref, raw, layout);
+      const values = layoutRow(row.row_ref, raw, layout, figures);
       if (!values) continue;
       const written = writtenTexts(raw, layout);
       for (const column of columns) {
@@ -1511,9 +1513,9 @@ export class ImportRunViewService {
   ): StagingRowView {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
-    const values = layoutRow(row.row_ref, raw, layout) ?? {};
-    const written = writtenTexts(raw, layout);
     const readings = fieldReadings(this.fieldsOf(table));
+    const values = layoutRow(row.row_ref, raw, layout, figureRefs(columns, readings)) ?? {};
+    const written = writtenTexts(raw, layout);
     const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
     const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => issue);
     const data = record(row.data);

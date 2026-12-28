@@ -13,6 +13,7 @@ import {
   type ImportRowValidation,
   type ImportStagingRow,
   type MovementKind,
+  IMPORT_MOVEMENT_CATALOG,
 } from '../contracts/imports-contract';
 import { decideHomonyms, derivedIssues, type HomonymRow } from '../match/import-existing.core';
 import {
@@ -45,6 +46,8 @@ import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
+import { formatOptionLabels } from '../classify/cascade/format-ops';
+import { IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import {
   documentTablePage,
@@ -59,6 +62,7 @@ import {
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
   ImportStagingDecisionsService,
+  decisionColumn,
 } from './import-staging-decisions.service';
 import {
   IMPORT_LOOKUPS,
@@ -70,14 +74,17 @@ import {
   type StagingTenant,
 } from './import-staging.repository';
 import {
+  addDecimals,
   applyStructural,
   columnRef,
   compileLayout,
   entryRef,
   fieldReadings,
+  figureRefs,
   layoutRow,
   matchKeyOf,
   mergedColumn,
+  openDecimals,
   readColumnMap,
   readLayoutOps,
   readRaw,
@@ -85,6 +92,7 @@ import {
   tableColumns,
   virtualColumns,
   writtenTexts,
+  type ColumnDecimals,
   type CompiledLayout,
   type FieldReading,
 } from './staging-layout';
@@ -105,6 +113,8 @@ import {
 interface ValidatingHandler {
   matchKeys: readonly (readonly string[])[];
   fields?: readonly FieldSpec[];
+  movements?: readonly MovementKind[];
+  impact?(movement: MovementKind): 'low' | 'high';
   validateRows(
     rows: ImportStagingRow[],
     scope: {
@@ -156,6 +166,8 @@ interface TableValidationContext {
   columns: { ref: string; field: string }[];
   /** What each field of the target expects of its cell (`rowData`). */
   fields: ReadonlyMap<string, FieldReading>;
+  /** Columns that go to a field of figures (`figureRefs`). */
+  figures: ReadonlySet<string>;
   handler: ValidatingHandler | null;
   lookup: ImportLookupSpec | null;
   /** Rule of the repeated rows (§18.4.1); `null` when the target or the movement has none. */
@@ -359,10 +371,13 @@ export class ImportStagingValidationService {
     const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
 
     // 1. Projection, page by page (resets actions; duplicates come next).
+    const decimals = openDecimals(isDocumentTable(ctx.table) ? new Set() : ctx.figures, ctx.layout);
     await this.forEachPage(ctx, async (rows) => {
+      for (const row of rows) addDecimals(decimals, row.row_ref, readRaw(row.raw), ctx.layout);
       await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
     });
 
+    await this.syncDecimalCards(ctx, decimals);
     await this.syncSegmentCard(ctx);
 
     // 2. In-file duplicates of the whole table (GROUP BY match_key).
@@ -699,6 +714,37 @@ export class ImportStagingValidationService {
   }
 
   /**
+   * «¿Cómo vienen los decimales?» by the field each column goes to: the
+   * analysis only asks about the columns it took for figures, and one with many
+   * words («Agotado») is text for it. A column that goes to a text, a code or a
+   * SKU is not asked. One question at a time: an open one about the same column
+   * (split it, its unit) goes first.
+   */
+  private async syncDecimalCards(ctx: TableValidationContext, decimals: ReadonlyMap<string, ColumnDecimals>): Promise<void> {
+    const { run, table, handler, columns, figures } = ctx;
+    if (!handler) return;
+    const cards = (await this.decisions.list(run.id, table.id)).filter((card) => card.kind === 'format');
+    for (const { ref, field } of columns) {
+      const card = cards.find((c) => decisionColumn(c.suggested) === ref);
+      const asked = !!card && Array.isArray(card.options) && card.options.some((o) => dataOf(o).value === 'comma');
+      if (!figures.has(ref)) {
+        if (asked && card.status === 'open') await this.decisions.obsolete(run.id, table.id, 'format', ref);
+        continue;
+      }
+      if (!decimals.get(ref)?.doubt || asked || card?.status === 'open') continue;
+      const high = handler.movements?.length && handler.movements.every((m) => (handler.impact ? handler.impact(m) === 'high' : IMPORT_MOVEMENT_CATALOG[m]?.vex_handoff));
+      await this.decisions.ensure(run, {
+        kind: 'format',
+        table_id: table.id,
+        column: ref,
+        impact: high || IMPORT_STOCK_FIELDS.has(field) ? 'high' : 'low',
+        options: formatOptionLabels({ index: Number(ref), header: '', kind: 'decimal_separator' }),
+        details: { format_kind: 'decimal_separator' },
+      });
+    }
+  }
+
+  /**
    * Card `segment` (§2.3 M12): with several segments and rows that do not say
    * theirs, the person chooses one for the table. It asks before the rows are
    * validated, so a choice that is no longer offered never reaches them.
@@ -822,6 +868,10 @@ export class ImportStagingValidationService {
   ): Promise<DocumentCheckTable> {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const map = readColumnMap(table.column_map);
+    const figures = figureRefs(
+      map.map((e) => ({ ref: entryRef(e) ?? '', field: e.field })),
+      fieldReadings(this.handlerOf(table)?.fields ?? []),
+    );
     const tablePage = documentTablePage(table) ?? 1;
     const rows: DocumentCheckRow[] = [];
     let width = map.reduce((max, e) => (typeof e.column_index === 'number' ? Math.max(max, e.column_index + 1) : max), 0) + layout.merges.length;
@@ -844,7 +894,7 @@ export class ImportStagingValidationService {
           id,
           row_number: row.row_number,
           page: Number(/^\d+:p(\d+):/.exec(row.row_ref)?.[1] ?? tablePage),
-          values: layoutRow(row.row_ref, raw, layout),
+          values: layoutRow(row.row_ref, raw, layout, figures),
           read: Object.fromEntries(applyStructural(raw.cells, layout).map((cell, i) => [columnRef(i), cell])),
           excluded: row.excluded,
           edited: new Set(Object.keys(raw.edits ?? {})),
@@ -928,13 +978,15 @@ export class ImportStagingValidationService {
       .map((e) => ({ ref: entryRef(e), field: e.field as string }))
       .filter((c): c is { ref: string; field: string } => !!c.ref);
     const columns = [...mapped, ...virtualColumns(existing?.derivedFields ?? [], mapped)];
+    const fields = fieldReadings(handler?.fields ?? []);
     return {
       run,
       tenant: { store_id: run.store_id, organization_id: run.organization_id },
       table,
       layout: compileLayout(readLayoutOps(table.layout_ops)),
       columns,
-      fields: fieldReadings(handler?.fields ?? []),
+      fields,
+      figures: figureRefs(columns, fields),
       handler,
       // With the rule of the repeated rows a record of the store, archived or
       // not, is never reactivated nor updated by the table.
@@ -993,7 +1045,7 @@ export class ImportStagingValidationService {
   /** Row → layout → field data + match key. Excluded rows keep their state. */
   private project(ctx: TableValidationContext, row: StagingRowRecord): StagingRowUpdate {
     const raw = readRaw(row.raw);
-    const values = layoutRow(row.row_ref, raw, ctx.layout);
+    const values = layoutRow(row.row_ref, raw, ctx.layout, ctx.figures);
     if (!values) {
       return {
         id: row.id,

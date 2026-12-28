@@ -1,6 +1,7 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
+import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize/semantic-types';
 import {
   cellText,
   isDateText,
@@ -303,6 +304,12 @@ function decimalText(text: string, decimal: ',' | '.'): string | null {
   return canonicalNumberText(value < 0 ? `-${plain}` : plain);
 }
 
+/** «12,5 kg» → «12,5» and « kg». */
+function figureAndUnit(text: string): [string, string] {
+  const [, figure, unit] = /^(.*\d)(\s*[a-záéíóú][a-záéíóú.]*)$/i.exec(text) ?? [text, text, ''];
+  return [figure, unit];
+}
+
 /** `written`: the text of the file, when `value` is already a reading of it. */
 function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>, written?: string): string {
   let text = value;
@@ -316,7 +323,7 @@ function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>
     // The separator the person chose is the one of the FILE: on «1234.5», read
     // from «$ 1.234,50», a decimal comma would give 12345.
     const said = written !== undefined && isNumericText(text) ? written : text;
-    const [, figure, unit] = /^(.*\d)(\s*[a-záéíóú][a-záéíóú.]*)$/i.exec(said) ?? [said, said, ''];
+    const [figure, unit] = figureAndUnit(said);
     const read = decimalText(figure, op.decimal);
     if (read !== null) text = `${read}${unit}`;
   }
@@ -328,13 +335,25 @@ function parseValue(value: string, op: Extract<StagingLayoutOp, { op: 'parse' }>
 }
 
 /**
+ * A figure the person typed, read with the decimal separator of its column:
+ * with «Punto decimal», «12.000» is 12 («12.0000»). What that separator does
+ * not read, and what was already read, stays as it is.
+ */
+export function typedFigure(value: string, decimal: ',' | '.'): string {
+  return parseValue(cellText(value), { op: 'parse', col: 0, decimal });
+}
+
+/**
  * Column values of one row after the layout and the person's edits, keyed by
  * column ref. `null` when the layout removes the row (header or dropped).
+ * `figures` ({@link figureRefs}): the columns whose edits follow the answer
+ * about their decimals, also when that answer changes later.
  */
 export function layoutRow(
   rowRef: string,
   raw: StagingRaw,
   layout: CompiledLayout,
+  figures: ReadonlySet<string> = new Set(),
 ): Record<string, string> | null {
   if (layout.dropped.has(rowRef) || layout.headerRowRef === rowRef) return null;
   const base = applyStructural(raw.cells ?? [], layout);
@@ -357,7 +376,10 @@ export function layoutRow(
     const whole = !layout.merges.length && !layout.splits.some((s) => s.col === op.col);
     values[ref] = parseValue(values[ref], op, whole && !raw.native?.includes(ref) ? raw.file?.[ref] : undefined);
   }
-  for (const [ref, value] of Object.entries(raw.edits ?? {})) values[ref] = value;
+  for (const [ref, value] of Object.entries(raw.edits ?? {})) {
+    const decimal = figures.has(ref) ? layout.parses.find((op) => op.decimal && columnRef(op.col) === ref)?.decimal : undefined;
+    values[ref] = decimal ? typedFigure(value, decimal) : value;
+  }
   return values;
 }
 
@@ -597,6 +619,73 @@ export function fieldReadings(
 
 const FIGURE_TYPES: readonly FieldSpecType[] = ['number', 'money', 'percent', 'integer'];
 const READ_TYPES: readonly FieldSpecType[] = [...FIGURE_TYPES, 'date', 'phone', 'document'];
+
+/** Refs of the columns that go to a quantity, money, cost, weight or percent field. */
+export function figureRefs(
+  columns: readonly Pick<StagingColumn, 'ref' | 'field'>[],
+  fields: ReadonlyMap<string, FieldReading>,
+): ReadonlySet<string> {
+  return new Set(
+    columns.flatMap(({ ref, field }) => {
+      const type = field ? fields.get(field)?.type : undefined;
+      return type && FIGURE_TYPES.includes(type) ? [ref] : [];
+    }),
+  );
+}
+
+/** What the cells of a column of figures say of its decimals, whatever kind of column the analysis took it for. */
+export class ColumnDecimals {
+  private readonly uses = new Set<SeparatorUse>();
+  private readonly separators = new Set<',' | '.'>();
+  private unread = false;
+
+  /** `said`: the text of the file; `read`: the one of the staging (the same when nobody read it). */
+  add(said: string, read: string): void {
+    const [figure] = figureAndUnit(said);
+    if (parseNumberCell(figure) === null) return;
+    const uses = separatorUsesOf(said);
+    for (const use of uses) this.uses.add(use);
+    if (said === read && uses.some((use) => use.endsWith('three'))) {
+      this.unread = true;
+      return;
+    }
+    const comma = parseCommaDecimalNumber(figure);
+    const dot = parseRenderedNumber(figure);
+    if (comma === dot) return;
+    const value = parseNumberCell(figureAndUnit(read)[0]);
+    if (value !== null && value === comma) this.separators.add(',');
+    else if (value !== null && value === dot) this.separators.add('.');
+  }
+
+  /** Some «12,000» would load as thousands and nothing in the column says it is. */
+  get doubt(): boolean {
+    return this.unread && decimalReading(this.uses) !== null;
+  }
+
+  /** The only decimal separator its figures were read with, if any. */
+  get separator(): ',' | '.' | null {
+    return !this.doubt && this.separators.size === 1 ? [...this.separators][0] : null;
+  }
+}
+
+/**
+ * The columns of figures nobody answered about, to be filled with `addDecimals`.
+ * Not the parts of a split: their text is not the one of the file.
+ */
+export function openDecimals(figures: ReadonlySet<string>, layout: CompiledLayout): Map<string, ColumnDecimals> {
+  const taken = new Set([...layout.splits, ...layout.parses.filter((op) => op.decimal)].map((op) => columnRef(op.col)));
+  return new Map([...figures].filter((ref) => /^\d+$/.test(ref) && !taken.has(ref)).map((ref) => [ref, new ColumnDecimals()]));
+}
+
+export function addDecimals(columns: ReadonlyMap<string, ColumnDecimals>, rowRef: string, raw: StagingRaw, layout: CompiledLayout): void {
+  if (columns.size === 0 || layout.dropped.has(rowRef) || layout.headerRowRef === rowRef) return;
+  const said = fileCells(raw, layout);
+  const read = applyStructural(raw.cells, layout);
+  const native = new Set((raw.native ?? []).map((ref) => columnRef(mergedColumn(Number(ref), layout))));
+  for (const [ref, decimals] of columns) {
+    if (said[Number(ref)] && !native.has(ref)) decimals.add(said[Number(ref)], read[Number(ref)] ?? '');
+  }
+}
 
 /**
  * The text of a cell for the field its column goes to. A figure, a date, a
