@@ -729,10 +729,11 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
         // La automática repite el cruce dentro de su transacción, también con un correo compartido.
         const order = await pendingSale(b.storeId, b.accountId, amount);
         const payment = await db.payments.findFirstOrThrow({ where: { order_id: order.id } });
-        const [candidate] = await asOwner(b.storeId, () =>
+        const candidates = (await asOwner(b.storeId, () =>
           prisma.$transaction(async (tx: any) =>
-            (await new PaymentMatchingService(storeScopedTx(tx, b.storeId)).candidatesForPayment(`order_payment:${payment.id}`)).candidates));
-        expect(candidate).toMatchObject({ trusted: true });
+            (await new PaymentMatchingService(storeScopedTx(tx, b.storeId)).candidatesForPayment(`order_payment:${payment.id}`)).candidates),
+        )) as Array<{ trusted: boolean }>;
+        expect(candidates[0]).toMatchObject({ trusted: true });
       });
 
       it('la Nequi de la otra tienda que avisa a su propio correo no confunde', async () => {
