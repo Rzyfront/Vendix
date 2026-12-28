@@ -5,17 +5,29 @@ jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
 }));
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
-import { closeTwoStoreHarness, describeTwoStores, withTwoStores, type HarnessStore } from '../../../../../test/imports/two-store.harness';
+import { AiExtractionError } from '../../../../common/ai-ingest/extraction/ai-extraction.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportAnalysisRunWriter } from '../analysis/import-analysis-run.writer';
 import { ImportRetentionService } from '../cleanup/import-retention.service';
 import { ImportSourceArchiveReleaseService } from '../cleanup/import-source-archive-release.service';
 import { ImportSourceDisposalService } from '../cleanup/import-source-disposal.service';
 import { GenericDocumentExtractor, StateImportAiReadPause } from '../extract/document/generic-document.extractor';
+import { failedAiPages, handwrittenPages } from '../extract/document/reread-pages';
 import { ImportRunControlService } from '../runs/import-run-control.service';
-import { JOB, RequestContextService, makeEnv, widgetHandler } from '../runs/import-run.pg-fixtures-spec';
+import { JOB, RequestContextService, makeEnv, widgetHandler, type HandlerOptions } from '../runs/import-run.pg-fixtures-spec';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
+import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import { confirmService, sha, versionedS3 } from './import-archive.world-spec';
 import { ImportSourceArchiveService } from './import-source-archive.service';
@@ -36,11 +48,246 @@ import { ImportSourceArchiveService } from './import-source-archive.service';
  * deletion of the working copy and the purge. Doubles: the bucket, the AI and
  * the validation of the values (the SKU of each row is the one it was read with).
  *
+ * u5-34 · lo que se lee de un documento y lo que la persona escribe no se
+ * pierde al dividir, releer, reintentar u omitir una página.
+ *
  *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
  */
 
 const DAY = 24 * 3_600_000;
 const LINES = 40;
+const AT = '2026-12-20T09:00:00.000Z';
+const PERMISSIONS = ['store:imports:use', 'store:imports:read'];
+
+const linesOf = (prefix: string, n: number): string[][] => Array.from({ length: n }, (_, i) => [`${prefix}-${i + 1}`, String(1000 + i)]);
+const listOf = (rows: string[][]) => ({ document_kind: 'list', document_header: [], tables: [{ page: 1, headers: ['Código', 'Precio'], rows }], warnings: [] });
+/** What the AI answers: rows, a cut answer (the photo is asked in two halves) or a failure. */
+type Answer = string[][] | 'cut' | 'fails';
+const HALF_READ: Answer[] = ['cut', linesOf('FAC', 3), 'fails'];
+
+const photoOf = (height: number): Promise<Buffer> =>
+  sharp({ create: { width: 100, height, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+
+/** The import from the photo to the purge, over the transaction of the harness. */
+async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
+  const env = await makeEnv(h, [widgetHandler('products', options)]);
+  const client: any = new Proxy(h.tx as any, {
+    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
+  });
+  const prisma: any = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
+  const { s3, bucket } = versionedS3();
+  const quiet = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const access = new ImportRunAccessService(prisma);
+  const release = new ImportSourceArchiveReleaseService(prisma, s3, undefined);
+  const archive = new ImportSourceArchiveService(prisma, s3, env.redis as any, release, access, env.audit as any);
+  (archive as any).logger = quiet;
+  const as = <T>(store: HarnessStore, fn: () => Promise<T>) =>
+    RequestContextService.runIsolated(
+      {
+        is_super_admin: false,
+        is_owner: false,
+        roles: [],
+        store_id: store.store_id,
+        organization_id: store.organization_id,
+        user_id: store.user_id,
+        permissions: PERMISSIONS,
+        request_id: 'req-u623',
+      },
+      fn,
+    );
+
+  const extract = jest.fn();
+  const repo = new ImportStagingRepository(prisma);
+  const decisions = new ImportStagingDecisionsService(prisma);
+  // The values are not checked here: every step of the validation does nothing.
+  const validation = new Proxy({ documentTables: async () => [] } as any, {
+    get: (target, prop) => target[prop] ?? (prop === 'then' ? undefined : async () => undefined),
+  }) as never;
+  const reader = new GenericDocumentExtractor(
+    prisma,
+    s3,
+    {} as never,
+    { extractWithUsage: extract } as never,
+    { assertVisionModelLinked: async () => undefined } as never,
+    { check: async () => ({ allowed: true }) } as never,
+    new ImportStagingWriterService(prisma, repo, access, validation, decisions),
+    new ImportAnalysisRunWriter(prisma),
+    new StateImportAiReadPause(prisma),
+    { capture: jest.fn() } as never,
+    undefined,
+    { sleep: async () => undefined } as never,
+  );
+  const view = new ImportRunViewService(prisma, repo, env.registry, decisions, access, {} as never);
+  const staging = new ImportStagingService(prisma, repo, env.registry, access, view, validation, decisions);
+  const consent = new AiConsentService(prisma, {} as never, access, decisions, { removeResume: async () => true } as never, {} as never, {} as never);
+  const lifecycle = confirmService(prisma, archive, { launch: jest.fn(async () => undefined) });
+
+  const runOf = (run: Pick<HarnessRun, 'id' | 'store_id'>): Promise<any> =>
+    h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: run.store_id } });
+  const sourceOf = (run: Pick<HarnessRun, 'id' | 'store_id'>): Promise<any> =>
+    h.tx.import_sources.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+  const tableOf = (run: Pick<HarnessRun, 'id' | 'store_id'>, table_key: string): Promise<any> =>
+    h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id, table_key } });
+  const setRun = (run: Pick<HarnessRun, 'id' | 'store_id'>, data: Record<string, unknown>) =>
+    h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data });
+
+  /** The photo, uploaded and accepted for the AI. */
+  async function upload(store: HarnessStore, photo: Buffer, values: Record<string, any> = {}): Promise<HarnessRun> {
+    const run = await h.createRun(store, { status: 'analyzing', revision: 0, completed_at: null, applied_at: null, undo_until: null, ...values });
+    const mine = { run_id: run.id, store_id: store.store_id };
+    await h.tx.import_tables.deleteMany({ where: mine });
+    const key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha(photo)}`;
+    bucket.seed(key, photo, 'image/jpeg');
+    await h.tx.import_sources.updateMany({
+      where: mine,
+      data: {
+        s3_key: key, sha256: sha(photo), size_bytes: BigInt(photo.length), mime: 'image/jpeg', file_name: 'factura.jpg',
+        format_class: 'image', storage_status: 'stored', pages_total: 1, pages_pending: [1], ai_batches: [],
+      },
+    });
+    return run;
+  }
+
+  /** «Leer con IA», or «Volver a leer» with `reread`. */
+  async function read(store: HarnessStore, run: HarnessRun, answers: Answer[], reread?: { accepted_at: string }): Promise<void> {
+    for (const answer of answers) {
+      extract.mockImplementationOnce(async () => {
+        if (answer === 'cut') throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' } as never);
+        if (answer === 'fails') throw new TypeError('fetch failed');
+        return { data: listOf(answer), usage: { promptTokens: 90, completionTokens: 60, totalTokens: 150, calls: 1 } };
+      });
+    }
+    const calls = extract.mock.calls.length;
+    const analyzing = await runOf(run);
+    const source = await sourceOf(run);
+    const done = await as(store, () =>
+      reader.read({
+        run: analyzing as never,
+        consent: reread
+          ? null
+          : ({
+              mode: 'all', accepted_by: store.user_id, accepted_at: new Date().toISOString(), provider_note: null,
+              estimate: { tokens: 4500, tokens_with_margin: 5400, plan_month_percent: 1, by_source: [{ source_id: source.id, pages: [{ n: 1, mode: 'image', tokens: 4500 }] }] },
+              accepted_estimate: { tokens_with_margin: 500_000 },
+            } as never),
+        ...(reread ? { reread } : {}),
+        signal: new AbortController().signal,
+        isCancelled: async () => false,
+        report: async () => true,
+      }),
+    );
+    expect(done).toEqual({ outcome: 'read' });
+    expect(extract).toHaveBeenCalledTimes(calls + answers.length);
+  }
+
+  /** The page that was left half read, as Revisar has it before the person answers. */
+  async function halfRead(store: HarnessStore, photo: Buffer): Promise<HarnessRun> {
+    const run = await upload(store, photo);
+    await read(store, run, HALF_READ);
+    await setRun(run, { status: 'ready' });
+    expect(await unsolved(run)).toEqual([1]);
+    return run;
+  }
+
+  /** Pages that keep the import from loading. */
+  async function unsolved(run: HarnessRun): Promise<number[]> {
+    const source = await sourceOf(run);
+    return failedAiPages({ ...source, handwritten: handwrittenPages(source.id, (await view.tables(run.id)) as never) });
+  }
+
+  const revisionOf = async (run: HarnessRun): Promise<number> => (await runOf(run)).revision;
+
+  /** «Agregar fila» in a table, and what the person writes in it. */
+  async function writeRow(store: HarnessStore, run: HarnessRun, table_key: string, sku: string): Promise<void> {
+    const table = await tableOf(run, table_key);
+    const revision = await revisionOf(run);
+    const { row_refs } = await as(store, () => staging.addRows(run.public_id, table.id, { revision, count: 1 }));
+    await h.tx.import_staging_rows.updateMany({
+      where: { run_id: run.id, store_id: run.store_id, table_id: table.id, row_ref: row_refs[0] },
+      data: { edited: true, raw: { cells: ['', ''], edits: { '0': sku } } },
+    });
+  }
+
+  /** «Escribir a mano» the page. */
+  const writePage = async (store: HarnessStore, run: HarnessRun): Promise<void> => {
+    const revision = await revisionOf(run);
+    await as(store, async () => staging.createManualTable(run.public_id, { revision, target_key: 'products', source_id: (await sourceOf(run)).id, page: 1 }));
+  };
+
+  /** Revisar done: every table that loads goes to products with the SKU of its rows (the validation is not of this spec). */
+  async function review(run: Pick<HarnessRun, 'id' | 'store_id'>): Promise<void> {
+    const mine = { run_id: run.id, store_id: run.store_id };
+    await h.tx.import_tables.updateMany({
+      where: { ...mine, status: { notIn: ['skipped', 'unsupported', 'deferred'] } },
+      data: { target_key: 'products', movement: 'create', status: 'ready' },
+    });
+    await h.tx.$executeRawUnsafe(
+      `UPDATE import_staging_rows SET action = 'create', status = 'valid', errors = '[]'::jsonb,
+         data = jsonb_build_object('sku', COALESCE(raw -> 'edits' ->> '0', raw -> 'cells' ->> 0), 'price', COALESCE(NULLIF(raw -> 'cells' ->> 1, ''), '0'))
+       WHERE run_id = $1 AND excluded = false`,
+      run.id,
+    );
+    await setRun(run, { status: 'ready', needs_input_reason: null });
+  }
+
+  /** «Importar», and the load to its end. */
+  async function load(store: HarnessStore, run: Pick<HarnessRun, 'id' | 'store_id' | 'public_id'>): Promise<string> {
+    const { revision } = await runOf(run);
+    await as(store, () => lifecycle.confirm(run.public_id, { revision }));
+    await setRun(run, { apply_job_id: JOB });
+    return env.runner.execute(
+      {
+        run_id: run.id, public_id: run.public_id, store_id: store.store_id, organization_id: store.organization_id, user_id: store.user_id,
+        roles: [], permissions: [], request_id: `import-run-${run.public_id}`, kind: 'confirm', queued_attempts: 0, enqueued_at: new Date().toISOString(),
+      } as never,
+      JOB,
+    );
+  }
+
+  /** 8 days later: neither the working copy nor the preview are left. */
+  async function eightDaysLater(...runs: Pick<HarnessRun, 'id' | 'store_id'>[]): Promise<void> {
+    const now = new Date();
+    const past = new Date(now.getTime() - 8 * DAY);
+    const disposal = new ImportSourceDisposalService(prisma, s3, undefined, env.audit as never);
+    (disposal as any).logger = quiet;
+    for (const run of runs) {
+      await setRun(run, { created_at: past, confirmed_at: past, completed_at: past, undo_until: new Date(now.getTime() - DAY) });
+    }
+    for (const run of runs) await disposal.disposeRun(run.id, run.store_id);
+    const retention = new ImportRetentionService(prisma, { get: (token: unknown) => (token === ImportRunControlService ? env.control : { purgeUnused: async () => 0 }) } as never);
+    (retention as any).logger = quiet;
+    await retention.sweep(now);
+    for (const run of runs) expect(await h.tx.import_staging_rows.count({ where: { run_id: run.id, store_id: run.store_id } })).toBe(0);
+  }
+
+  /** The kept copy as Importaciones → #N shows it. */
+  const kept = async (store: HarnessStore, run: Pick<HarnessRun, 'id' | 'store_id' | 'public_id'>) => {
+    const source = await sourceOf(run);
+    return as(store, () => archive.rows(run.public_id, String(source.id)));
+  };
+  const outcomesOf = (run: Pick<HarnessRun, 'id' | 'store_id'>) =>
+    h.tx.import_row_outcomes.findMany({ where: { run_id: run.id, store_id: run.store_id }, orderBy: [{ table_key: 'asc' }, { row_number: 'asc' }] });
+  const count = async (run: Pick<HarnessRun, 'id' | 'store_id'>) => {
+    const { received, outcomes } = (await runOf(run)).tally.total;
+    return { received, ...Object.fromEntries(Object.entries(outcomes as Record<string, number>).filter(([, n]) => n > 0)) };
+  };
+  const loaded = async (run: Pick<HarnessRun, 'id' | 'store_id' | 'public_id'>): Promise<string[]> =>
+    (await h.tx.$queryRawUnsafe<{ sku: string }[]>(`SELECT sku FROM spec_widgets WHERE store_id = $1 AND source_module LIKE '%' || $2 || '%' ORDER BY id`, run.store_id, run.public_id)).map((r) => r.sku);
+
+  return {
+    env, prisma, bucket, archive, staging, consent, extract, as, upload, read, halfRead, unsolved, revisionOf, writeRow, writePage, review,
+    load, eightDaysLater, kept, outcomesOf, count, loaded, runOf, sourceOf, tableOf, setRun,
+  };
+}
+
+/** Every row the import has of a store, whatever it says. */
+const everything = async (h: TwoStoreHarness, store: HarnessStore): Promise<string> => {
+  const of = { where: { store_id: store.store_id }, orderBy: { id: 'asc' as const } };
+  return JSON.stringify(
+    [await h.tx.import_runs.findMany(of), await h.tx.import_sources.findMany(of), await h.tx.import_tables.findMany(of), await h.tx.import_staging_rows.findMany(of)],
+    (_key, value) => (typeof value === 'bigint' ? String(value) : value),
+  );
+};
 
 describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
   jest.setTimeout(120_000);
@@ -48,146 +295,242 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
 
   it('una factura en foto de 40 líneas: 8 días después, sin staging, sus 40 filas siguen como se leyeron y consultarlas no gasta IA', async () => {
     await withTwoStores(async (h) => {
-      const env = await makeEnv(h, [widgetHandler('products')]);
-      const client: any = new Proxy(h.tx as any, {
-        get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
-      });
-      const prisma: any = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
-      const { s3, bucket } = versionedS3();
-      const quiet = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
-      const access = new ImportRunAccessService(prisma);
-      const release = new ImportSourceArchiveReleaseService(prisma, s3, undefined);
-      const archive = new ImportSourceArchiveService(prisma, s3, env.redis as any, release, access, env.audit as any);
-      (archive as any).logger = quiet;
-      const as = <T>(store: HarnessStore, fn: () => Promise<T>) =>
-        RequestContextService.runIsolated(
-          {
-            is_super_admin: false,
-            is_owner: false,
-            roles: [],
-            store_id: store.store_id,
-            organization_id: store.organization_id,
-            user_id: store.user_id,
-            permissions: ['store:imports:use', 'store:imports:read'],
-            request_id: 'req-u623',
-          },
-          fn,
-        );
-
-      // The photo, uploaded and accepted for the AI.
-      const photo: Buffer = await sharp({ create: { width: 300, height: 400, channels: 3, background: '#fff' } }).jpeg().toBuffer();
-      const run = await h.createRun(h.a, { status: 'analyzing', revision: 0, completed_at: null, applied_at: null, undo_until: null });
+      const w = await world(h);
+      const lines = linesOf('FAC', LINES);
+      const run = await w.upload(h.a, await photoOf(400));
       const mine = { run_id: run.id, store_id: h.a.store_id };
-      await h.tx.import_tables.deleteMany({ where: mine });
-      const key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha(photo)}`;
-      bucket.seed(key, photo, 'image/jpeg');
-      await h.tx.import_sources.updateMany({
-        where: mine,
-        data: {
-          s3_key: key, sha256: sha(photo), size_bytes: BigInt(photo.length), mime: 'image/jpeg', file_name: 'factura.jpg',
-          format_class: 'image', storage_status: 'stored', pages_total: 1, pages_pending: [1], ai_batches: [],
-        },
-      });
-      const source = await h.tx.import_sources.findFirstOrThrow({ where: mine });
-
-      const lines = Array.from({ length: LINES }, (_, i) => [`FAC-${i + 1}`, String(1000 + i)]);
-      const extract = jest.fn(async () => ({
-        data: { document_kind: 'list', document_header: [], tables: [{ page: 1, headers: ['Código', 'Precio'], rows: lines }], warnings: [] },
-        usage: { promptTokens: 90, completionTokens: 60, totalTokens: 150, calls: 1 },
-      }));
-      const staging = new ImportStagingWriterService(
-        prisma,
-        new ImportStagingRepository(prisma),
-        access,
-        { revalidateTable: async () => undefined, documentTables: async () => [], validateDocuments: async () => undefined } as never,
-        new ImportStagingDecisionsService(prisma),
-      );
-      const reader = new GenericDocumentExtractor(
-        prisma,
-        s3,
-        {} as never,
-        { extractWithUsage: extract } as never,
-        { assertVisionModelLinked: async () => undefined } as never,
-        { check: async () => ({ allowed: true }) } as never,
-        staging,
-        new ImportAnalysisRunWriter(prisma),
-        new StateImportAiReadPause(prisma),
-        { capture: jest.fn() } as never,
-        undefined,
-        { sleep: async () => undefined } as never,
-      );
-      const analyzing = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
-      const read = await as(h.a, () =>
-        reader.read({
-          run: analyzing as never,
-          consent: {
-            mode: 'all', accepted_by: h.a.user_id, accepted_at: new Date().toISOString(), provider_note: null,
-            estimate: { tokens: 4500, tokens_with_margin: 5400, plan_month_percent: 1, by_source: [{ source_id: source.id, pages: [{ n: 1, mode: 'image', tokens: 4500 }] }] },
-            accepted_estimate: { tokens_with_margin: 500_000 },
-          } as never,
-          signal: new AbortController().signal,
-          isCancelled: async () => false,
-          report: async () => true,
-        }),
-      );
-      expect(read).toEqual({ outcome: 'read' });
+      await w.read(h.a, run, [lines]);
       const table = await h.tx.import_tables.findFirstOrThrow({ where: mine });
       expect(table.row_ledger).toEqual({ received: LINES, first_row: 1, last_row: LINES, discarded: [] });
 
       // Revisar: products, and the person corrects row 7 and leaves row 9 out.
-      await h.tx.import_tables.updateMany({ where: mine, data: { target_key: 'products', movement: 'create', status: 'ready' } });
-      await h.tx.$executeRawUnsafe(
-        `UPDATE import_staging_rows SET action = 'create', status = 'valid', data = jsonb_build_object('sku', raw -> 'cells' ->> 0, 'price', raw -> 'cells' ->> 1) WHERE run_id = $1`,
-        run.id,
-      );
+      await w.review(run);
       await h.tx.$executeRawUnsafe(
         `UPDATE import_staging_rows SET edited = true, raw = raw || '{"edits":{"0":"CORREGIDO"}}'::jsonb, data = data || '{"sku":"CORREGIDO"}'::jsonb WHERE run_id = $1 AND row_number = 7`,
         run.id,
       );
       await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET excluded = true, status = 'excluded' WHERE run_id = $1 AND row_number = 9`, run.id);
-      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: h.a.store_id }, data: { status: 'ready' } });
+      expect(await w.load(h.a, run)).toBe('completed');
 
-      const lifecycle = confirmService(prisma, archive, { launch: jest.fn(async () => undefined) });
-      const { revision } = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
-      await as(h.a, () => lifecycle.confirm(run.public_id, { revision }));
-      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: h.a.store_id }, data: { apply_job_id: JOB } });
-      const job = {
-        run_id: run.id, public_id: run.public_id, store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id,
-        roles: [], permissions: [], request_id: `import-run-${run.public_id}`, kind: 'confirm', queued_attempts: 0, enqueued_at: new Date().toISOString(),
-      };
-      expect(await env.runner.execute(job as never, JOB)).toBe('completed');
-
-      // 8 days later: neither the working copy nor the preview are left.
-      const now = new Date();
-      await h.tx.import_runs.updateMany({
-        where: { id: run.id, store_id: h.a.store_id },
-        data: {
-          created_at: new Date(now.getTime() - 8 * DAY), confirmed_at: new Date(now.getTime() - 8 * DAY),
-          completed_at: new Date(now.getTime() - 8 * DAY), undo_until: new Date(now.getTime() - DAY),
-        },
-      });
-      const disposal = new ImportSourceDisposalService(prisma, s3, undefined, env.audit as never);
-      (disposal as any).logger = quiet;
-      await disposal.disposeRun(run.id, h.a.store_id);
-      const retention = new ImportRetentionService(prisma, { get: (token: unknown) => (token === ImportRunControlService ? env.control : { purgeUnused: async () => 0 }) } as never);
-      (retention as any).logger = quiet;
-      await retention.sweep(now);
-      expect(await h.tx.import_staging_rows.count({ where: mine })).toBe(0);
-      expect(bucket.liveKeys().filter((k) => k.startsWith('imports/'))).toEqual([]);
+      await w.eightDaysLater(run);
+      expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports/'))).toEqual([]);
       expect(JSON.stringify(await h.tx.import_tables.findFirstOrThrow({ where: mine }), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toContain('Código');
 
-      const calls = extract.mock.calls.length;
-      const rows = await as(h.a, () => archive.rows(run.public_id, String(source.id)));
+      const calls = w.extract.mock.calls.length;
+      const rows = await w.kept(h.a, run);
       expect(rows.map((r) => r.cells)).toEqual(lines);
       expect(rows.every((r) => r.page === 1 && r.headers.join() === 'Código,Precio')).toBe(true);
-      const outcomes = await h.tx.import_row_outcomes.findMany({ where: mine, orderBy: { row_number: 'asc' } });
+      const outcomes = await w.outcomesOf(run);
       expect(outcomes).toHaveLength(LINES);
       expect(rows.map((r) => [r.table_key, r.row_number])).toEqual(outcomes.map((o) => [o.table_key, o.row_number]));
       expect(outcomes.filter((o) => o.outcome !== 'created').map((o) => [o.row_number, o.outcome])).toEqual([[9, 'excluded']]);
       expect(calls).toBe(1);
-      expect(extract).toHaveBeenCalledTimes(calls);
+      expect(w.extract).toHaveBeenCalledTimes(calls);
 
-      await expect(as(h.b, () => archive.rows(run.public_id, String(source.id)))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+      const source = await w.sourceOf(run);
+      await expect(w.as(h.b, () => w.archive.rows(run.public_id, String(source.id)))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+    });
+  });
+
+  /**
+   * Como dueño de una tienda, cargo la foto de una factura, una página queda a
+   * medias y la escribo a mano: quiero que nada de lo que escribí se pierda y
+   * que lo que la IA leyó, y pagué, quede guardado con mi archivo.
+   */
+  describe('una página a medias (u5-34)', () => {
+    it('escrita a mano: se carga lo escrito, y lo que la IA leyó queda en la copia como dejado por fuera; otra tienda con la misma foto no cambia', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const photo = await photoOf(1600);
+        const run = await w.halfRead(h.a, photo);
+        const theirs = await w.halfRead(h.b, photo);
+        const before = await everything(h, h.b);
+
+        await w.writePage(h.a, run);
+        expect(await w.unsolved(run)).toEqual([]);
+        await w.writeRow(h.a, run, 'm1', 'MANO-1');
+        await w.writeRow(h.a, run, 'm1', 'MANO-2');
+        await w.review(run);
+        expect(await w.load(h.a, run)).toBe('completed');
+        expect(await w.loaded(run)).toEqual(['MANO-1', 'MANO-2']);
+        expect(await w.count(run)).toEqual({ received: 5, created: 2, excluded: 3 });
+        await w.eightDaysLater(run);
+
+        const rows = await w.kept(h.a, run);
+        expect(rows.filter((r) => r.table_key === 'ai-p1').map((r) => r.cells)).toEqual(linesOf('FAC', 3));
+        expect(rows.filter((r) => r.table_key === 'm1').map((r) => r.cells[0])).toEqual(['MANO-1', 'MANO-2']);
+        expect((await w.outcomesOf(run)).map((o) => [o.table_key, o.row_number, o.outcome, o.failure_code])).toEqual([
+          ['ai-p1', 1, 'excluded', 'page_excluded'],
+          ['ai-p1', 2, 'excluded', 'page_excluded'],
+          ['ai-p1', 3, 'excluded', 'page_excluded'],
+          ['m1', 1, 'created', null],
+          ['m1', 2, 'created', null],
+        ]);
+        expect(await everything(h, h.b)).toBe(before);
+        const source = await w.sourceOf(theirs);
+        await expect(w.as(h.a, () => w.archive.rows(theirs.public_id, String(source.id)))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+      });
+    });
+
+    it('escrita a mano y omitida después: la página vuelve a salir por resolver y lo escrito sigue ahí', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const run = await w.halfRead(h.a, await photoOf(1600));
+        await w.writePage(h.a, run);
+        await w.writeRow(h.a, run, 'm1', 'MANO-1');
+        expect(await w.unsolved(run)).toEqual([]);
+
+        const manual = await w.tableOf(run, 'm1');
+        const revision = await w.revisionOf(run);
+        await w.as(h.a, () => w.staging.moveTable(run.public_id, manual.id, { revision, target_key: null }));
+
+        expect(await w.unsolved(run)).toEqual([1]);
+        expect(await h.tx.import_staging_rows.count({ where: { run_id: run.id, store_id: run.store_id, table_id: manual.id } })).toBe(1);
+      });
+    });
+
+    it('«Excluir página» y «Seguir sin IA» sobre la misma foto: la misma copia, el mismo recuento, y lo escrito a mano se carga con las dos', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const photo = await photoOf(1600);
+        const ends: unknown[] = [];
+        for (const how of ['exclude', 'skip'] as const) {
+          const run = await w.halfRead(h.a, photo);
+          await w.writeRow(h.a, run, 'ai-p1', 'AGREGADA');
+          const source = await w.sourceOf(run);
+          if (how === 'exclude') {
+            const revision = await w.revisionOf(run);
+            await w.as(h.a, () => w.staging.excludePages(run.public_id, source.id, { revision, pages: [1] }));
+          } else {
+            // The AI ran out half way: the card offers to go on without it.
+            await w.setRun(run, { status: 'needs_input', needs_input_reason: 'ai_quota' });
+            await h.tx.import_sources.updateMany({ where: { id: source.id, store_id: run.store_id }, data: { pages_failed_ai: [], pages_pending: [1] } });
+            const revision = await w.revisionOf(run);
+            await w.as(h.a, () => w.consent.read(run.public_id, { mode: 'skip', revision } as never));
+          }
+          expect(await w.unsolved(run)).toEqual([]);
+          await w.review(run);
+          expect(await w.load(h.a, run)).toBe('completed');
+          const rows = await w.kept(h.a, run);
+          ends.push({
+            loaded: await w.loaded(run),
+            count: await w.count(run),
+            copy: rows.map((r) => [r.table_key, r.row_number, r.cells]),
+            outcomes: (await w.outcomesOf(run)).map((o) => [o.table_key, o.row_number, o.outcome, o.failure_code]),
+          });
+        }
+        expect(ends[0]).toEqual({
+          loaded: ['AGREGADA'],
+          count: { received: 3, excluded: 3 },
+          copy: linesOf('FAC', 3).map((cells, i) => ['ai-p1', i + 1, cells]),
+          outcomes: [1, 2, 3].map((n) => ['ai-p1', n, 'excluded', 'page_excluded']),
+        });
+        expect(ends[1]).toEqual(ends[0]);
+      });
+    });
+  });
+
+  /**
+   * Como dueño que dividió una importación y volvió a leer una página en la
+   * parte 2, quiero que si esa lectura falla mi copia siga con las filas que
+   * ya se habían leído, para no pagar otra vez por saber qué decía.
+   */
+  it('dividir, volver a leer en la parte 2 y que falle: la copia de la parte 2 trae las filas leídas (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const split_group_id = '00000000-0000-4000-8000-000000000534';
+      const lines = linesOf('FAC', 6);
+      const one = await w.upload(h.a, await photoOf(400), { split_group_id, split_part: 1 });
+      await w.read(h.a, one, [lines]);
+      const from = await w.sourceOf(one);
+      const cut = await w.tableOf(one, 'ai-p1');
+
+      // The cut as «Dividir» leaves it: the same file, without its batches, and half of the rows.
+      const { id: two_id, public_id } = await h.tx.import_runs.create({
+        data: {
+          store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, number: 9_534, status: 'analyzing',
+          revision: 0, split_group_id, split_part: 2,
+        },
+      });
+      const two = { ...one, id: two_id, public_id };
+      const tenant = { run_id: two_id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+      const source = await h.tx.import_sources.create({
+        data: {
+          ...tenant, s3_key: from.s3_key, sha256: from.sha256, file_name: from.file_name, size_bytes: from.size_bytes, mime: from.mime,
+          format_class: from.format_class, storage_status: 'stored', split_group_id, pages_total: 1,
+        },
+      });
+      const table = await h.tx.import_tables.create({
+        data: {
+          ...tenant, source_id: source.id, table_key: 'ai-p1', layout: cut.layout, status: 'ready', target_key: 'products', movement: 'create',
+          column_map: cut.column_map, row_count: 3,
+          row_ledger: { received: 3, first_row: 1, last_row: 6, discarded: [], other_part: [{ from: 1, to: 3 }] },
+        },
+      });
+      await h.tx.import_staging_rows.updateMany({
+        where: { run_id: one.id, store_id: h.a.store_id, row_number: { gt: 3 } },
+        data: { run_id: two_id, table_id: table.id },
+      });
+      await h.tx.import_tables.updateMany({
+        where: { id: cut.id, store_id: h.a.store_id },
+        data: { row_count: 3, row_ledger: { received: 3, first_row: 1, last_row: 6, discarded: [], other_part: [{ from: 4, to: 6 }] } },
+      });
+
+      // «Volver a leer» the photo in part 2, and the AI fails.
+      await h.tx.import_sources.updateMany({
+        where: { id: source.id, store_id: h.a.store_id },
+        data: {
+          ai_batches: [
+            {
+              pages: [1], mode: 'reread', estimate: 4_500, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: `import:${public_id}:s${source.id}:1:1`,
+              status: 'in_flight', accepted_by: h.a.user_id, accepted_at: AT,
+            },
+          ],
+        },
+      });
+      await w.read(h.a, two, ['fails'], { accepted_at: AT });
+      expect((await w.sourceOf(two)).ai_batches).toEqual([expect.objectContaining({ status: 'failed', pages: [1] })]);
+
+      for (const part of [one, two]) {
+        await w.review(part);
+        expect(await w.load(h.a, part)).toBe('completed');
+        expect(await w.count(part)).toEqual({ received: 3, created: 3 });
+      }
+      await w.eightDaysLater(one, two);
+      for (const part of [one, two]) expect((await w.kept(h.a, part)).map((r) => r.cells)).toEqual(lines);
+    });
+  });
+
+  /**
+   * Como dueño que reintenta la fila que falló y agrega otra que le faltaba,
+   * quiero que la agregada también quede guardada y contada.
+   */
+  it('reintentar una tabla escrita a mano y agregarle una fila: está en la copia y en el recuento; la importación de origen no cambia (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      const options: HandlerOptions = { failSku: 'MANO-2' };
+      const w = await world(h, options);
+      const parent = await w.halfRead(h.a, await photoOf(1600));
+      await w.writePage(h.a, parent);
+      for (const sku of ['MANO-1', 'MANO-2', 'MANO-3']) await w.writeRow(h.a, parent, 'm1', sku);
+      await w.review(parent);
+      await w.load(h.a, parent);
+      expect(await w.count(parent)).toEqual({ received: 6, created: 2, error: 1, excluded: 3 });
+      const before = (await w.kept(h.a, parent)).map((r) => [r.table_key, r.row_number, r.cells[0]]);
+
+      const { public_id } = await w.as(h.a, () => w.env.control.retryErrors(parent.public_id));
+      const { id } = await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } });
+      const child = { ...parent, id, public_id };
+      await w.writeRow(h.a, child, 'm1', 'MANO-4');
+      options.failSku = undefined;
+      await w.review(child);
+      expect(await w.load(h.a, child)).toBe('completed');
+      expect(await w.loaded(child)).toEqual(['MANO-2', 'MANO-4']);
+      expect(await w.count(child)).toEqual({ received: 2, created: 2 });
+      expect((await w.outcomesOf(child)).map((o) => [o.table_key, o.row_number, o.outcome])).toEqual([['m1', 2, 'created'], ['m1', 4, 'created']]);
+
+      await w.eightDaysLater(parent, child);
+      expect((await w.kept(h.a, parent)).map((r) => [r.table_key, r.row_number, r.cells[0]])).toEqual(before);
+      expect((await w.kept(h.a, child)).map((r) => [r.table_key, r.row_number, r.cells[0]])).toEqual([...before, ['m1', 4, 'MANO-4']]);
     });
   });
 });
