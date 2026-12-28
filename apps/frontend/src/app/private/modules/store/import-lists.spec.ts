@@ -7,7 +7,7 @@ import { provideMockStore } from '@ngrx/store/testing';
 import { EMPTY, of } from 'rxjs';
 
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
-import { DialogService, IconComponent, ToastService } from '../../../shared/components/index';
+import { ButtonComponent, DialogService, IconComponent, ToastService } from '../../../shared/components/index';
 import type { ImportTargetKey } from '../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../shared/pipes/currency';
 import { ImportLauncher } from '../../../shared/services/import-launcher.service';
@@ -338,6 +338,14 @@ describe('«Importar» en los módulos sin carga con plantilla (u5-09)', () => {
           expect(iconIn(button)).toEqual(['upload-cloud']);
           expect(button.getAttribute('aria-label')).toBe('Importar');
           expect(button.disabled).toBeFalse();
+          // Estaciones lo lleva en su cabecera, con el tamaño de las otras acciones.
+          if (importButton(root)) {
+            const look = fixture.debugElement
+              .queryAll(By.directive(ButtonComponent))
+              .map((entry) => entry.nativeElement.contains(button) && (entry.componentInstance as ButtonComponent))
+              .find((entry) => !!entry) as ButtonComponent;
+            expect([look.variant(), look.size()]).toEqual(['outline', 'sm']);
+          } else expect(item.target).toBe('service_stations');
         }
       });
 
@@ -347,6 +355,14 @@ describe('«Importar» en los módulos sin carga con plantilla (u5-09)', () => {
         const open = spyOn(TestBed.inject(ImportLauncher), 'open').and.resolveTo(true);
         if (inMenu) await chooseAction(fixture, 'Importar');
         else find(root)!.click();
+        expect(open).toHaveBeenCalledOnceWith({ target: item.target });
+      });
+
+      it('el aviso también abre el importador con su módulo (u5-31)', async () => {
+        restore = launchTargets([item.target]);
+        const root = await render(item);
+        const open = spyOn(TestBed.inject(ImportLauncher), 'open').and.resolveTo(true);
+        importNotice(root)!.querySelector<HTMLButtonElement>('.dismissible-banner__text--action')!.click();
         expect(open).toHaveBeenCalledOnceWith({ target: item.target });
       });
 
