@@ -943,6 +943,13 @@ describe('FinancialAnalyticsService', () => {
       await listener.handleSurplusResolved({ store_id: 1 } as any);
       expect(invalidateCache).toHaveBeenCalledWith(1);
     });
+
+    it('QUI-1418: un abono registrado en Cartera también borra la caché', async () => {
+      const invalidateCache = jest.fn();
+      const listener = new FinancialAnalyticsCacheInvalidationListener({ invalidateCache } as any);
+      await listener.handleArPaymentRegistered({ store_id: 1 });
+      expect(invalidateCache).toHaveBeenCalledWith(1);
+    });
   });
 
   describe('getTaxSummary', () => {
@@ -1624,6 +1631,17 @@ describe('FinancialAnalyticsService', () => {
       expect(total!.tax_collected).toBe(277.64);
     });
 
+    it('QUI-1418: the file closes like the screen: collected, returned and net', async () => {
+      prisma.refunds.aggregate.mockResolvedValue({ _sum: { tax_refund: 77.64 } });
+      const rows = await service.getTaxSummaryForExport(QUERY as any);
+
+      expect(rows.slice(-3).map((r) => [r.row_type, r.tax_name, r.tax_collected])).toEqual([
+        ['total', 'TOTAL', 277.64],
+        ['refunded', 'Impuestos devueltos', 77.64],
+        ['net', 'Impuesto neto', 200],
+      ]);
+    });
+
     it('DATA-CELL-3: the TOTAL row uses null (never "") for non-applicable columns', async () => {
       const rows = await service.getTaxSummaryForExport(QUERY as any);
       const total = rows.find((r) => r.row_type === 'total')!;
@@ -1648,8 +1666,8 @@ describe('FinancialAnalyticsService', () => {
         expect(
           row.is_compound === null || typeof row.is_compound === 'boolean',
         ).toBe(true);
-        // monetary columns are always numeric
-        expect(typeof row.taxable_amount).toBe('number');
+        // monetary columns are numeric (the base does not apply to refunded / net)
+        expect(row.taxable_amount === null || typeof row.taxable_amount === 'number').toBe(true);
         expect(typeof row.tax_collected).toBe('number');
       }
     });

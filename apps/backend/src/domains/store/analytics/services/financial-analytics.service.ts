@@ -108,17 +108,19 @@ export interface FinancialSummaryExportRow {
 
 /**
  * One RAW tax-summary export row. `row_type` discriminates detail rows from the
- * single TOTAL row. Every column is single-typed: non-applicable cells on the
- * TOTAL row are `null` (never `''`) so numeric/boolean columns never turn mixed.
+ * TOTAL row and the two that close it like the screen: `refunded` («Impuestos
+ * Devueltos») and `net` («Impuesto Neto» = TOTAL − devueltos). Every column is
+ * single-typed: non-applicable cells of those rows are `null` (never `''`) so
+ * numeric/boolean columns never turn mixed.
  * Monetary/rate values are 2-decimal rounded, and the TOTAL `tax_collected`
  * equals the SUM of the detail `tax_collected` values (reconciliation invariant).
  */
 export interface TaxSummaryExportRow {
-  row_type: 'detail' | 'total';
+  row_type: 'detail' | 'total' | 'refunded' | 'net';
   tax_name: string;
   tax_type: string | null;
   tax_rate: number | null;
-  taxable_amount: number;
+  taxable_amount: number | null;
   tax_collected: number;
   is_compound: boolean | null;
 }
@@ -209,6 +211,23 @@ const REFUND_PASSTHROUGH_TAX_SQL = Prisma.sql`(
         / NULLIF(o.shipping_cost, 0), 0)
       ELSE 0 END
 )`;
+
+/**
+ * QUI-1418 — instalments of a sale registered in Cartera: money that came in with
+ * no `payments` row. One with `payment_id` mirrors a payment already counted. One
+ * given back by a cancellation is counted by `aggregateCancelledPaymentIncome`,
+ * whatever the state of its refund, like a cancelled payment. One paid with the
+ * customer's credit is left out: that money already came in with another payment.
+ */
+const carteraAbonosSql = (storeId: number) => Prisma.sql`
+  SELECT ar.source_id AS order_id, abono.payment_date AS at, abono.amount
+  FROM ar_payments abono
+  INNER JOIN accounts_receivable ar ON ar.id = abono.accounts_receivable_id
+  WHERE ar.store_id = ${storeId}
+    AND ar.source_type IN ('credit_sale', 'order')
+    AND abono.payment_id IS NULL
+    AND NOT COALESCE(starts_with(abono.reference, ${SURPLUS_ABONO_REFERENCE}::text), false)
+    AND NOT EXISTS (SELECT 1 FROM refunds given_back WHERE given_back.ar_payment_id = abono.id)`;
 
 @Injectable()
 export class FinancialAnalyticsService {
@@ -1102,6 +1121,9 @@ export class FinancialAnalyticsService {
    * `COALESCE(..., 0)` then contributes 0 tax and 0 cost instead of NULL-ing the
    * whole aggregate.
    *
+   * An instalment registered in Cartera is money of the sale like any payment
+   * ({@link carteraAbonosSql}, QUI-1418).
+   *
    * VAT is read from `order_item_taxes` filtered to {@link PASSTHROUGH_TAX_TYPES}
    * (`iva` + `inc`) rather than from `orders.tax_amount`: that column mixes
    * withholdings and ICA, which are not money the customer handed over as tax.
@@ -1177,6 +1199,10 @@ export class FinancialAnalyticsService {
           AND COALESCE(p.paid_at, p.created_at) >= ${startDate}
           AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
         UNION
+        SELECT abono.order_id
+        FROM (${carteraAbonosSql(storeId)}) abono
+        WHERE abono.at >= ${startDate} AND abono.at <= ${endDate}
+        UNION
         SELECT owed.order_id
         FROM (${owedAgain}) owed
         WHERE owed.at >= ${startDate}
@@ -1209,6 +1235,12 @@ export class FinancialAnalyticsService {
         WHERE p.order_id IN (SELECT order_id FROM touched)
           AND p.state IN (${paymentStates})
           AND COALESCE(p.paid_at, p.created_at) <= ${endDate}
+        UNION ALL
+        -- QUI-1418: abonos registrados en Cartera.
+        SELECT abono.order_id, abono.at, abono.amount, abono.amount, 1
+        FROM (${carteraAbonosSql(storeId)}) abono
+        WHERE abono.order_id IN (SELECT order_id FROM touched)
+          AND abono.at <= ${endDate}
         UNION ALL
         -- QUI-1397: lo devuelto que el cliente volvió a deber ya no paga la venta.
         SELECT owed.order_id, owed.at, 0, -owed.amount, 0
@@ -1363,9 +1395,8 @@ export class FinancialAnalyticsService {
    * no `refunds` row ({@link SURPLUS_RETURNED_ROWS_SQL}). It was never part of a
    * sale, so it adds to `amount` only: no tax, no freight.
    *
-   * QUI-1418 — an instalment registered in Cartera has no `payments` row, so it
-   * is never in the income: the refund of a cancelled sale that gives it back
-   * does not count as an exit either.
+   * QUI-1418 — the surplus of an online payment of the same cancelled sale is not
+   * in the income, so giving it back does not count as an exit either.
    *
    * QUI-1396 — the three windows of the panel (current, previous and accumulated
    * up to `endDate`) come out of ONE read: the accumulated one contains the
@@ -1404,19 +1435,11 @@ export class FinancialAnalyticsService {
           AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${current.endDate}
           AND NOT EXISTS (
             SELECT 1 FROM ar_payments abono
+            INNER JOIN payments own ON own.order_id = r.order_id
+              AND own.state = 'cancelled'
+              AND abono.reference = ${SURPLUS_ABONO_REFERENCE}::text || own.id::text
             WHERE abono.id = r.ar_payment_id
               AND abono.payment_id IS NULL
-              AND (
-                abono.reference IS NULL
-                OR NOT starts_with(abono.reference, ${SURPLUS_ABONO_REFERENCE}::text)
-                -- Surplus of an online payment of this same sale, now cancelled.
-                OR EXISTS (
-                  SELECT 1 FROM payments own
-                  WHERE own.order_id = r.order_id
-                    AND own.state = 'cancelled'
-                    AND abono.reference = ${SURPLUS_ABONO_REFERENCE}::text || own.id::text
-                )
-              )
           )
         UNION ALL
         SELECT surplus.amount, 0, surplus.returned_at
@@ -1447,7 +1470,8 @@ export class FinancialAnalyticsService {
    * QUI-1396 — `income` of {@link aggregateCashIncome} with no lower bound, for
    * the accumulated balance. That balance only uses the money that came in, so
    * the tax and cost of every sale in the store's history are not computed.
-   * Same rows and same formula: `SUM(amount + withheld_amount)`.
+   * Same rows and same formula: `SUM(amount + withheld_amount)` plus the
+   * instalments registered in Cartera.
    */
   private async aggregateAccumulatedCashIncome(
     storeId: number,
@@ -1457,7 +1481,11 @@ export class FinancialAnalyticsService {
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
       Array<{ accumulated_income: unknown }>
     >`
-      SELECT COALESCE(SUM(p.amount + p.withheld_amount), 0) AS accumulated_income
+      SELECT COALESCE(SUM(p.amount + p.withheld_amount), 0) + (
+        SELECT COALESCE(SUM(abono.amount), 0)
+        FROM (${carteraAbonosSql(storeId)}) abono
+        WHERE abono.at <= ${endDate}
+      ) AS accumulated_income
       FROM payments p
       INNER JOIN orders o ON o.id = p.order_id
       WHERE o.store_id = ${storeId}
@@ -1478,7 +1506,8 @@ export class FinancialAnalyticsService {
    * not happen. A payment voided without a refund is still not income.
    *
    * A cash refund of several payments has no `payment_id`: its note lists them
-   * (`cashCancellationNotes`) and the refund is split by what each one paid.
+   * (`cashCancellationNotes`) and the refund is split by what each one paid. The
+   * refund of an instalment registered in Cartera points to it (`ar_payment_id`).
    */
   private async aggregateCancelledPaymentIncome(
     storeId: number,
@@ -1511,7 +1540,7 @@ export class FinancialAnalyticsService {
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id
         CROSS JOIN LATERAL (
-          SELECT p.state,
+          SELECT p.state::text AS state,
             COALESCE(p.paid_at, p.created_at) AS at,
             (p.amount + p.withheld_amount)
               / NULLIF(SUM(p.amount + p.withheld_amount) OVER (), 0) AS share
@@ -1527,6 +1556,12 @@ export class FinancialAnalyticsService {
                 ))
               )
             )
+          UNION ALL
+          SELECT 'cancelled', abono.payment_date, 1
+          FROM ar_payments abono
+          WHERE abono.id = r.ar_payment_id
+            AND abono.payment_id IS NULL
+            AND NOT COALESCE(starts_with(abono.reference, ${SURPLUS_ABONO_REFERENCE}::text), false)
         ) paid
         WHERE o.store_id = ${storeId}
           AND r.state IN (${states})
@@ -3224,7 +3259,8 @@ export class FinancialAnalyticsService {
       // Refunds (split already computed by the P&L summary)
       money('refunds', 'total_refunds', profitLoss.refunds.total_refunds),
       money('refunds', 'subtotal_refunds', profitLoss.refunds.subtotal_refunds),
-      money('refunds', 'tax_refunds', profitLoss.refunds.tax_refunds),
+      // Same source as `tax_collected`: collected minus returned is the net tax.
+      money('refunds', 'tax_refunds', taxSummary.total_tax_refunded),
       money('refunds', 'shipping_refunds', profitLoss.refunds.shipping_refunds),
       // Expenses
       money('expenses', 'operating_expenses', profitLoss.operating_expenses),
@@ -3273,6 +3309,18 @@ export class FinancialAnalyticsService {
       tax_collected: result.total_tax_collected,
       is_compound: null,
     });
+    // QUI-1418: a returned sale keeps its tax in TOTAL, so the file also says how
+    // much of it went back, with the same two figures as the screen.
+    const closing = { tax_type: null, tax_rate: null, taxable_amount: null, is_compound: null };
+    rows.push(
+      {
+        ...closing,
+        row_type: 'refunded',
+        tax_name: 'Impuestos devueltos',
+        tax_collected: result.total_tax_refunded,
+      },
+      { ...closing, row_type: 'net', tax_name: 'Impuesto neto', tax_collected: result.net_tax },
+    );
     return rows;
   }
 

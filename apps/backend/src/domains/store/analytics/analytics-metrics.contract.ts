@@ -838,6 +838,9 @@ export function computeEffectiveTaxRate(
  * El dinero entró: eso es un hecho histórico que una devolución posterior no
  * borra. La devolución se refleja por separado, en la fecha en que salió.
  *
+ * El abono registrado en Cartera también es dinero que entró, pero no deja fila en
+ * `payments`: lo suma aparte `carteraAbonosSql` (QUI-1418).
+ *
  * Excluidos y por qué:
  *  - `pending`   — cobro iniciado, plata no confirmada.
  *  - `failed`    — nunca entró.

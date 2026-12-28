@@ -5,7 +5,9 @@ import {
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
 import { cashCancellationNotes } from '../../orders/shared/emptied-order.util';
+import { SURPLUS_ABONO_REFERENCE } from '../../payments/utils/credit-payment-legs.util';
 import { FinancialAnalyticsService } from './financial-analytics.service';
+import { PaymentsAnalyticsService } from './payments-analytics.service';
 
 /**
  * QUI-1418 — como dueño, quiero ver la misma ganancia y los mismos impuestos en el
@@ -23,6 +25,7 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
     prisma,
     { get: async () => undefined, set: async () => undefined } as never,
   );
+  const paymentsReport = new PaymentsAnalyticsService(prisma);
   let methodId: number;
   let organizationId: number;
   let customerId: number;
@@ -33,14 +36,18 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
   interface Sale {
     state: 'finished' | 'refunded' | 'cancelled';
     payments: Array<{ day: number; amount: number; state: 'succeeded' | 'refunded' | 'partially_refunded' | 'cancelled' }>;
+    /** Abonos de Cartera. `pos`: refleja el primer pago; `surplus`: pagado con saldo a favor. */
+    abonos?: Array<{ day: number; amount: number; from?: 'pos' | 'surplus' }>;
     refund?: {
       day: number; amount: number; tax: number; shipping?: number;
       /** Intereses que salieron aparte de `amount` (QUI-1398). */
       interest?: number;
       /** Unidades que vuelven al inventario (de 2). */
       units?: number;
-      /** `payment`: enlazada al pago. `notes`: varios pagos en efectivo. `abono`: de Cartera. */
-      link: 'payment' | 'notes' | 'abono';
+      /** `payment`: enlazada al pago. `notes`: varios pagos en efectivo. `abono`: cancelación del
+       * primer abono de Cartera. `none`: devolución de una venta sin pagos propios. */
+      link: 'payment' | 'notes' | 'abono' | 'none';
+      state?: 'completed' | 'processing';
     };
     /** Envío con su IVA incluido. */
     freight?: { cost: number; tax: number };
@@ -90,35 +97,45 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
       include: { payments: { orderBy: { id: 'asc' } }, order_items: true },
     });
 
+    let abonoId: number | null = null;
+    if (sale.abonos) {
+      const paid = sale.abonos.reduce((sum, abono) => sum + abono.amount, 0);
+      const receivable = await db.accounts_receivable.create({
+        data: {
+          organization_id: organizationId, store_id: store.id, customer_id: customerId,
+          source_type: 'credit_sale',
+          source_id: order.id, original_amount: 119_000, paid_amount: paid,
+          balance: sale.state === 'cancelled' ? 0 : 119_000 - paid,
+          issue_date: at(0), due_date: at(1),
+          status: sale.state === 'cancelled' ? 'cancelled' : paid === 119_000 ? 'paid' : 'partial',
+          ar_payments: {
+            create: sale.abonos.map((abono) => ({
+              amount: abono.amount, payment_date: at(abono.day),
+              payment_id: abono.from === 'pos' ? order.payments[0].id : null,
+              reference: abono.from === 'surplus' ? `${SURPLUS_ABONO_REFERENCE}999` : null,
+            })),
+          },
+        },
+        include: { ar_payments: { orderBy: { id: 'asc' } } },
+      });
+      abonoId = receivable.ar_payments[0].id;
+    }
     if (sale.refund) {
       const { refund } = sale;
-      let abonoId: number | null = null;
-      if (refund.link === 'abono') {
-        const receivable = await db.accounts_receivable.create({
-          data: {
-            organization_id: organizationId, store_id: store.id, customer_id: customerId,
-            source_type: 'credit_sale',
-            source_id: order.id, original_amount: 119_000, paid_amount: refund.amount, balance: 0,
-            issue_date: at(0), due_date: at(1), status: 'cancelled',
-            ar_payments: { create: [{ amount: refund.amount, payment_date: at(0) }] },
-          },
-          include: { ar_payments: true },
-        });
-        abonoId = receivable.ar_payments[0].id;
-      }
       await db.refunds.create({
         data: {
           order_id: order.id,
           payment_id: refund.link === 'payment' ? order.payments[0].id : null,
-          ar_payment_id: abonoId,
+          ar_payment_id: refund.link === 'abono' ? abonoId : null,
           notes: refund.link === 'notes'
             ? cashCancellationNotes(order.payments.map((payment) => payment.id))
             : null,
           amount: refund.amount, tax_refund: refund.tax, shipping_refund: refund.shipping ?? 0,
           subtotal_refund: refund.amount - refund.tax - (refund.shipping ?? 0),
           interest_refund: refund.interest ?? 0,
-          state: 'completed', refund_method: 'cash',
-          requested_at: at(refund.day), processed_at: at(refund.day), created_at: at(refund.day),
+          state: refund.state ?? 'completed', refund_method: 'cash',
+          requested_at: at(refund.day),
+          processed_at: refund.state === 'processing' ? null : at(refund.day), created_at: at(refund.day),
           refund_items: refund.units
             ? {
                 create: [{
@@ -141,7 +158,20 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
           const query = { date_from: DAYS[from], date_to: DAYS[to] } as never;
           const { cash, bottom_line } = await service.getProfitLossSummary(query);
           const tax = await service.getTaxSummary(query);
+          const payments = await paymentsReport.getSummary(query);
+          const taxFile = await service.getTaxSummaryForExport(query);
+          const financialFile = await service.getFinancialSummaryForExport(query);
+          const taxRow = (type: string) => taxFile.find((row) => row.row_type === type)?.tax_collected;
+          const metric = (name: string) => financialFile.find((row) => row.metric === name)?.value;
+          // Los dos Excel dicen los mismos impuestos que la pantalla, en todos los casos.
+          expect([taxRow('total'), taxRow('refunded'), taxRow('net')]).toEqual([
+            tax.total_tax_collected, tax.total_tax_refunded, tax.net_tax,
+          ]);
+          expect([metric('tax_collected'), metric('tax_refunds')]).toEqual([
+            tax.total_tax_collected, tax.total_tax_refunded,
+          ]);
           return {
+            paymentsNet: payments.net_collected,
             panel: cash.net_profit, balance: cash.balance, accumulated: cash.balance_accumulated,
             income: cash.income, refunds: cash.refunds, statement: bottom_line.net_profit,
             collected: tax.total_tax_collected, returned: tax.total_tax_refunded, net: tax.net_tax,
@@ -206,7 +236,7 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
       refund: { day: 0, amount: 40_000, tax: 6_386.55, link: 'payment' },
     });
     expect(await read(0, 1)).toEqual({
-      panel: 0, balance: 0, accumulated: 0, income: 40_000, refunds: 40_000, statement: 0,
+      paymentsNet: 0, panel: 0, balance: 0, accumulated: 0, income: 40_000, refunds: 40_000, statement: 0,
       collected: 0, returned: 0, net: 0, vat: 0, inc: 0,
     });
   });
@@ -252,12 +282,77 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
     expect(await read(0, 1)).toMatchObject({ panel: 0, balance: 0, accumulated: 0, statement: 0 });
   });
 
-  it('un abono de Cartera nunca sumó en el Panel: devolverlo tampoco resta', async () => {
+  it('cobrada por Cartera: cuenta igual que de contado, el día de cada abono', async () => {
     const read = await sell({
-      state: 'cancelled', payments: [],
-      refund: { day: 0, amount: 40_000, tax: 6_386.55, link: 'abono' },
+      state: 'finished', payments: [],
+      abonos: [{ day: 0, amount: 59_500 }, { day: 1, amount: 59_500 }],
     });
-    expect(await read(0, 1)).toMatchObject({ panel: 0, balance: 0, accumulated: 0, statement: 0 });
+    expect(await read(0, 0)).toMatchObject({ panel: 20_000, income: 59_500, balance: 59_500 });
+    expect(await read(1, 1)).toMatchObject({ panel: 20_000, income: 59_500, accumulated: 119_000 });
+    expect(await read(0, 1)).toMatchObject({
+      panel: 40_000, statement: 40_000, balance: 119_000, accumulated: 119_000,
+    });
+  });
+
+  it('cobrada por Cartera y devuelta: no gana ni pierde', async () => {
+    const read = await sell({
+      state: 'refunded', payments: [], abonos: [{ day: 0, amount: 119_000 }],
+      refund: { day: 1, amount: 119_000, tax: 19_000, units: 2, link: 'none' },
+    });
+    expect(await read(0, 0)).toMatchObject({ panel: 40_000, balance: 119_000 });
+    expect(await read(1, 1)).toMatchObject({ panel: -40_000, balance: -119_000, accumulated: 0 });
+    expect(await read(0, 1)).toMatchObject({
+      panel: 0, statement: 0, balance: 0, accumulated: 0, income: 119_000, refunds: 119_000,
+      collected: 19_000, returned: 19_000, net: 0, vat: 0,
+    });
+  });
+
+  it('cobrada por Cartera y devuelta a medias: igual que el Estado de Resultados', async () => {
+    const read = await sell({
+      state: 'finished', payments: [], abonos: [{ day: 0, amount: 119_000 }],
+      refund: { day: 0, amount: 59_500, tax: 9_500, units: 1, link: 'none' },
+    });
+    expect(await read(0, 1)).toMatchObject({ panel: 20_000, statement: 20_000, balance: 59_500 });
+  });
+
+  it('mitad en el POS y mitad en Cartera: el pago reflejado en Cartera no suma dos veces', async () => {
+    const abonos: Sale['abonos'] = [
+      { day: 0, amount: 59_500, from: 'pos' }, { day: 0, amount: 59_500 },
+    ];
+    const paid = await sell({
+      state: 'finished', payments: [{ day: 0, amount: 59_500, state: 'succeeded' }], abonos,
+    });
+    expect(await paid(0, 1)).toMatchObject({
+      income: 119_000, panel: 40_000, statement: 40_000, accumulated: 119_000,
+    });
+    const returned = await sell({
+      state: 'refunded', payments: [{ day: 0, amount: 59_500, state: 'refunded' }], abonos,
+      refund: { day: 0, amount: 119_000, tax: 19_000, units: 2, link: 'payment' },
+    });
+    expect(await returned(0, 1)).toMatchObject({ panel: 0, statement: 0, balance: 0, accumulated: 0 });
+  });
+
+  it('con abono de Cartera y cancelada: entra y sale lo mismo, sin costo', async () => {
+    const read = await sell({
+      state: 'cancelled', payments: [], abonos: [{ day: 0, amount: 40_000 }],
+      refund: { day: 1, amount: 40_000, tax: 6_386.55, link: 'abono' },
+    });
+    expect(await read(0, 0)).toMatchObject({ panel: 33_613.45, balance: 40_000 });
+    expect(await read(0, 1)).toMatchObject({
+      panel: 0, balance: 0, accumulated: 0, statement: 0, income: 40_000, refunds: 40_000,
+    });
+    const waiting = await sell({
+      state: 'cancelled', payments: [], abonos: [{ day: 0, amount: 40_000 }],
+      refund: { day: 0, amount: 40_000, tax: 6_386.55, link: 'abono', state: 'processing' },
+    });
+    expect(await waiting(0, 1)).toMatchObject({ panel: 0, balance: 0, accumulated: 0 });
+  });
+
+  it('un abono pagado con saldo a favor no es dinero nuevo', async () => {
+    const read = await sell({
+      state: 'finished', payments: [], abonos: [{ day: 0, amount: 40_000, from: 'surplus' }],
+    });
+    expect(await read(0, 1)).toMatchObject({ income: 0, panel: 0, balance: 0, accumulated: 0 });
   });
 
   it('un pago anulado sin devolución sigue sin contar', async () => {

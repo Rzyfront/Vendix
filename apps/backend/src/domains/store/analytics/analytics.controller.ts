@@ -2100,7 +2100,7 @@ export class AnalyticsController {
     // stay raw. tax_rate is stored as a FRACTION (order_item_taxes.tax_rate is
     // Decimal(6,5), e.g. 0.19), so it maps to a `percent` column.
     const rows = data.map((r) => ({
-      row_type: r.row_type === 'total' ? 'TOTAL' : 'Detalle',
+      row_type: { detail: 'Detalle', total: 'TOTAL', refunded: 'Devueltos', net: 'Neto' }[r.row_type],
       tax_name: r.tax_name,
       tax_type: r.tax_type,
       tax_rate: r.tax_rate,
