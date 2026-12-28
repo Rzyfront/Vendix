@@ -344,6 +344,7 @@ export class BankAccountsService {
         account_number: create_dto.account_number,
         bank_name: create_dto.bank_name,
         bank_code: create_dto.bank_code || null,
+        bre_b_key: create_dto.bre_b_key?.trim() || null,
         currency: create_dto.currency || 'COP',
         opening_balance: create_dto.opening_balance || 0,
         current_balance: create_dto.opening_balance || 0,
@@ -450,6 +451,9 @@ export class BankAccountsService {
       }),
       ...(update_dto.bank_code !== undefined && {
         bank_code: update_dto.bank_code,
+      }),
+      ...(update_dto.bre_b_key !== undefined && {
+        bre_b_key: update_dto.bre_b_key?.trim() || null,
       }),
       ...(update_dto.currency !== undefined && {
         currency: update_dto.currency,

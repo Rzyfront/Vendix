@@ -31,6 +31,8 @@
     // (que reexporta además `dian-money.ts`, no necesario en la mayoría de
     // los sitios del frontend que sólo comparan montos).
     "paths": {
+      // QUI-1461: la lista única de bancos, también con las fuentes del backend.
+      "@colombian-banks": ["../backend/src/common/banks/colombian-banks.ts"],
       "@money-kernel": ["../backend/src/common/money-kernel/index.ts"],
       "@money-kernel/*": ["../backend/src/common/money-kernel/*"]
     }
