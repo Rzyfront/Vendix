@@ -155,6 +155,14 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       expect(journalGroupKey(a)).toBe(journalGroupKey(b));
     });
 
+    it('sin número de comprobante, el mismo NIT escrito de dos formas es un solo asiento (u5-32)', () => {
+      const of = (third_party_tax_id: string) => ({ third_party_tax_id });
+      const same = plan([line(null, '510506', 100, null, '15/10/2026', of('900123456-8')), line(null, '110505', null, 100, '15/10/2026', of('900.123.456'))]);
+      expect([same.excluded, card(same, 'journal_grouping').message]).toEqual([[], expect.stringContaining('1 asiento')]);
+      const other = plan([line(null, '510506', 100, null, '15/10/2026', of('900123456-8')), line(null, '110505', null, 100, '15/10/2026', of('800200300'))]);
+      expect(codes(other)).toEqual(['unbalanced', 'unbalanced']);
+    });
+
     it('sin número de comprobante: se juntan por fecha, documento y tercero, y la persona lo confirma', () => {
       const file = [...pair(null, 100), ...pair(null, 30, '16/10/2026'), ...pair('CE-1', 5)];
       const p = plan(file);

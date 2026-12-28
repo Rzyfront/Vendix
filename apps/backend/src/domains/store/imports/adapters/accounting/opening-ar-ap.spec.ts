@@ -395,6 +395,25 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     expect(loading([live()])?.kind).toBe('opening_double_count');
   });
 
+  it('lo que Revisar dejó por fuera sigue por fuera al cargar, aunque el otro ya no sea idéntico (u5-32)', () => {
+    const left = portfolio([DOC], { existing: [live({ balance: new Prisma.Decimal(400_000) })], decisions: { opening_double_count: 'exclude' }, kept_out: new Set([1]) });
+    expect([left.cards, left.pending, left.rows.get(1)!.action, left.total.toNumber()]).toEqual([[], null, 'skip', 0]);
+    // The rows that do load keep asking about what the person did not see.
+    const card = portfolio([DOC, DOC, { ...DOC, document_number: 'FV-2' }]).cards[0];
+    const { accounts, count } = card.details as { accounts: string[]; count: number };
+    const loading = (existing: ReturnType<typeof live>[]) => portfolio([DOC, DOC, { ...DOC, document_number: 'FV-2' }], {
+      existing, decisions: { opening_double_count: 'exclude' }, kept_out: new Set([2]), answered_repeats: { keys: accounts, count, mark: card.subject! },
+    });
+    expect([loading([]).pending, [...loading([]).rows.values()].map((r) => r.action)]).toEqual([null, ['create', 'skip', 'create']]);
+    expect(loading([live({ document_number: 'FV-2' })]).pending?.kind).toBe('opening_double_count');
+  });
+
+  it('un documento de tercero de más de 50 caracteres es error de su fila, aunque el nombre exista (u5-32)', () => {
+    const p = portfolio([DOC, { ...DOC, document_number: 'FV-2', party_tax_id: '7'.repeat(51), party_name: 'Beto' }], { parties: [ANA, { id: 6, tax_id: null, names: ['Beto'] }] });
+    expect([...p.rows.values()].map((r) => r.action)).toEqual(['create', 'error']);
+    expect(p.rows.get(2)!.issues).toEqual([expect.objectContaining({ field: 'party_tax_id', severity: 'error', message: expect.stringContaining('más de 50 caracteres') })]);
+  });
+
   it('el cliente viene en la misma importación: la respuesta vale al cargar, cuando ya tiene id (u5-32)', () => {
     const file = [DOC, DOC];
     const card = portfolio(file, { parties: [{ ...ANA, id: null }] }).cards[0];

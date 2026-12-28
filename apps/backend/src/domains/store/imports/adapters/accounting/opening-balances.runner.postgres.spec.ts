@@ -1967,6 +1967,34 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(await documents(store, 'accounts_payable')).toHaveLength(1);
     });
 
+    it.each([
+      ['receivables_opening', 'la abonan', { balance: 60 }],
+      ['receivables_opening', 'la cancelan', { status: 'cancelled' }],
+      ['payables_opening', 'le cambian el vencimiento', { due_date: new Date('2027-03-30') }],
+    ] as const)('«No cargar los repetidos» vale aunque la otra ya no sea idéntica al cargar: %s, %s', async (target, _what, change) => {
+      const { store, customer, supplier } = await ready();
+      const theirs = target === 'receivables_opening';
+      const kind = theirs ? 'accounts_receivable' : 'accounts_payable';
+      const party = theirs ? { customer_id: customer.id } : { supplier_id: supplier.id };
+      await db()[kind].create({
+        data: { ...party, store_id: store.store_id, organization_id: store.organization_id, source_type: theirs ? 'credit_sale' : 'purchase_order', source_id: 1, document_number: 'FV-1', original_amount: 100, balance: 100, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
+      });
+      const tax_id = theirs ? customer.document_number : supplier.tax_id;
+      const sheet = [doc('FV-1', tax_id, 100), doc('FV-2', tax_id, 30)];
+      const job = await createRun(store, [theirs ? receivables(sheet) : payables(sheet)]);
+      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+      const cards: any[] = await inStore(store, () => (registry.require(target) as any).decisionCards({ table_id: String(table.id), decisions: {}, pass: new Map() }));
+      expect(cards.map((c) => c.kind)).toEqual([DOUBLE]);
+      await answer({ id: job.run_id, ...store }, table.id, DOUBLE, 'exclude', cards[0].details);
+      await reviewed(store, job, target);
+      await db()[kind].updateMany({ where: { store_id: store.store_id }, data: change });
+      await execute(store, job);
+      expect(await statusOf(job)).toBe('completed');
+      expect((await documents(store, kind)).map((d) => d.document_number)).toEqual(['FV-1', 'FV-2']);
+      expect(await entriesOf(store)).toHaveLength(1);
+      expect((await rowsOf(job, target)).map((r) => [r.outcome, r.failure_code])).toEqual([['excluded', 'excluded_by_decision'], ['created', null]]);
+    });
+
     it('un repetido que llegó después de responder vuelve a preguntar', async () => {
       const { store, customer } = await ready();
       const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100), doc('FV-1', customer.document_number, 100), doc('FV-2', customer.document_number, 80)])]);
@@ -2035,6 +2063,21 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await execute(store, other);
       expect((await errorsOf(other)).filter((e) => e.severity !== 'warning')).toEqual([]);
       expect([await periods(), (await documents(store, 'accounts_receivable')).length]).toEqual([before + 1, 1]);
+    });
+
+    it('saldos iniciales: con otra tarjeta sin responder no queda un periodo abierto y vacío, y el motivo es esa tarjeta', async () => {
+      const store = await createStore();
+      const periods = () => db().fiscal_periods.count({ where: { organization_id: store.organization_id } });
+      const before = await periods();
+      const job = await createRun(store, [balance([dc('110505', 100), dc('310505', null, 70)])]);
+      expect(await respond(store, job, { period: first })).toEqual(['opening_plug']);
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('no cuadra') });
+      expect([await periods(), await entriesOf(store)]).toEqual([before, []]);
+      const other = await createRun(store, [balance([dc('110505', 100), dc('310505', null, 70)])]);
+      expect(await respond(store, other, { period: first, opening_plug: first })).toEqual([]);
+      await execute(store, other);
+      expect([await periods(), (await openingsOf(store)).length]).toEqual([before + 1, 1]);
     });
 
     it('tres cuotas del mismo número: solo aviso, y entran las tres', async () => {
@@ -2132,6 +2175,22 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       ];
       expect((await portfolioCards(store, await createRun(store, sheets({})))).issues).toEqual([[]]);
       expect((await portfolioCards(store, await createRun(store, sheets({ document_number: '77' })))).issues).toEqual([['party_ambiguous']]);
+    });
+
+    it('un cliente nuevo sin documento en dos filas que su hoja carga como uno (dos direcciones) no sale «ambiguo»; dos clientes con el mismo nombre sí', async () => {
+      const { store } = await ready();
+      const issues = async (emails: string[]) => {
+        const job = await createRun(store, [
+          { target: 'customers' as any, rows: emails.map((email) => ({ first_name: 'Luz', last_name: 'Mora', email })) },
+          receivables([{ document_number: 'FV-1', party_name: 'Luz Mora', due_date: '2027-01-30', balance: 10 }]),
+        ]);
+        const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'customers' } });
+        // The review of that sheet leaves in the row what makes two of them the same person.
+        for (const [i, match_key] of emails.entries()) await db().import_staging_rows.updateMany({ where: { table_id: table.id, row_number: i + 1 }, data: { match_key } });
+        return (await portfolioCards(store, job)).issues;
+      };
+      expect(await issues(['luz@harness.test', 'luz@harness.test'])).toEqual([[]]);
+      expect(await issues(['luz@harness.test', 'otra@harness.test'])).toEqual([['party_ambiguous']]);
     });
 
     it.each([['por defecto', null, '130505'], ['remapeada', '130510', '130510']])('el castigo de una CxC de apertura usa la misma cuenta de la apertura: %s', async (_name, code, expected) => {
