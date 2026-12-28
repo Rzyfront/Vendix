@@ -226,7 +226,7 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       },
     );
 
-    it('la carga se cortó entre su acceso y su ficha: continuar la crea y deshacer le devuelve lo suyo', async () => {
+    it('la carga se cortó entre su acceso y su ficha: nadie puede saber quién cambió su cuenta, y la fila lo dice', async () => {
       const { user, row } = await withAccount();
       const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
       const spy = jest.spyOn(EmployeesService.prototype, 'createOrAssociate').mockRejectedValue(new Error('sin conexión'));
@@ -238,9 +238,73 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       withdraw.mockRestore();
       expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
       expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+      expect(await told(run)).toEqual([true]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
+      expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
+    });
+
+    // u5-47: the page is cut when it already said how the account was, and before touching it.
+    const cutBeforeTouching = async (run: any) => {
+      const spy = jest.spyOn((w.registry.require('employees') as any).writer, 'uploadEmployees').mockRejectedValue(new Error('sin conexión'));
+      await w.cut(a, run, 'employees', 'after');
+      spy.mockRestore();
+    };
+    const told = async (run: any) => (await w.codes(run)).map((codes) => codes.includes('account_change_unknown'));
+    const byHand = async (id: number, { store = false, app = false, link = false }) => {
+      if (store) await w.db().users.update({ where: { id }, data: { main_store_id: a.store_id } });
+      if (app) await w.db().user_settings.update({ where: { user_id: id }, data: { app_type: 'STORE_ADMIN' } });
+      if (link) await w.db().store_users.create({ data: { store_id: a.store_id, user_id: id } });
+    };
+
+    describe.each([
+      ['la tienda de inicio', { store: true }],
+      ['el tipo de app', { app: true }],
+      ['los dos, con su acceso a la tienda', { store: true, app: true, link: true }],
+    ])('una persona le cambia a mano %s entre el corte y «Continuar»', (_what, change: { store?: boolean; app?: boolean; link?: boolean }) => {
+      it.each([[false], [true]])('deshacer conserva el cambio y la fila lo dice (otro corte tras escribir: %s)', async (again) => {
+        const { user, row } = await withAccount();
+        const run = await w.preview(a, [{ target: 'employees', rows: [row as any, employee({}) as any] }]);
+        await cutBeforeTouching(run);
+        expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
+        await byHand(user.id, change);
+        if (again) await w.cut(a, run, 'employees', 'after');
+        expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+        expect(await told(run)).toEqual([true, false]);
+        expect(await w.undo(a, run)).toBe('reverted');
+        // What the load did change goes back; what the person changed stays.
+        expect(await defaults(user.id)).toEqual([change.store ? a.store_id : user.main_store_id, change.app ? 'STORE_ADMIN' : 'ORG_ADMIN']);
+      });
+    });
+
+    it('si nadie la tocó entre el corte y «Continuar», no hay aviso y deshacer le devuelve lo suyo', async () => {
+      const { user, row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+      await cutBeforeTouching(run);
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+      expect(await told(run)).toEqual([false]);
+      expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
       expect(await w.undo(a, run)).toBe('reverted');
       expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
-      expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
+    });
+
+    it('dos tiendas: la misma persona con cuenta en otra organización queda como estaba', async () => {
+      const b = await w.createStore('B', ['gym']);
+      const { user, row } = await withAccount();
+      const tag = w.uid();
+      const theirs = await w.db().users.create({
+        data: { organization_id: b.organization_id, username: `b-${tag}`, email: `b-${tag}@harness.test`, first_name: 'Ana', last_name: tag, password: 'not-a-real-hash', state: 'active', document_type: 'CC', document_number: user.document_number, main_store_id: b.store_id },
+      });
+      await w.db().user_settings.create({ data: { user_id: theirs.id, app_type: 'ORG_ADMIN', config: {} } });
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+      await cutBeforeTouching(run);
+      await byHand(user.id, { store: true });
+      await w.load(a, run);
+      await w.undo(a, run);
+      expect(await defaults(user.id)).toEqual([a.store_id, 'ORG_ADMIN']);
+      expect(await defaults(theirs.id)).toEqual([b.store_id, 'ORG_ADMIN']);
+      const [{ page_mark }] = await w.db().import_tables.findMany({ where: { run_id: run.id } });
+      expect(JSON.stringify(page_mark ?? {})).not.toContain(`"${theirs.id}"`);
     });
 
     it('si nadie puede saber cómo estaba su cuenta, la fila lo dice y no se adivina', async () => {
@@ -418,6 +482,21 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
         expect(await last(run)).toEqual(['match_conflict']);
         await w.load(a, run);
         expect(await membersOf(vip.id)).toEqual([ana.id]);
+      });
+
+      it.each([
+        ['excluida', { excluded: true }],
+        ['con error', { status: 'error', action: 'error' }],
+      ])('su ficha está %s: salen los dos avisos y no entra nadie', async (_how, state) => {
+        const { vip, ana, run } = await setup({ phone: 'same' });
+        const [customers, segments] = await w.db().import_tables.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+        await w.db().import_staging_rows.updateMany({ where: { table_id: customers.id }, data: state });
+        await w.db().import_staging_rows.updateMany({ where: { table_id: segments.id }, data: { action: 'create', status: 'valid' } });
+        await w.inStore(a, () => w.app.get(ImportStagingValidationService, { strict: false }).revalidateTable(run, segments.id));
+        expect(await last(run)).toEqual(['already_member', 'partial_match']);
+        await w.load(a, run);
+        expect(await membersOf(vip.id)).toEqual([ana.id]);
+        expect(await w.items(run, 'crm_segment_members')).toEqual([]);
       });
 
       it('si su ficha no se pudo cargar, no se agrega a la otra persona', async () => {
