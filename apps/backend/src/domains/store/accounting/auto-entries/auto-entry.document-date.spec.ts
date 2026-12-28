@@ -23,6 +23,8 @@ describe('fecha de los asientos de gastos y nómina', () => {
       period_end: day('2026-11-30'), payment_date: null, ...opts.run,
     };
     const db = {
+      // Nunca cambió de modo fiscal: un solo libro.
+      fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
       stores: { findUnique: jest.fn().mockResolvedValue({ timezone: opts.timezone ?? null }) },
       accounting_entries: {
         findFirst: jest.fn().mockResolvedValue(opts.approval ?? null),

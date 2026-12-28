@@ -217,6 +217,12 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           if (isTransferLossWithoutCost(payload)) {
             return this.auto_entry_service.retryTransferLoss(payload);
           }
+          // QUI-1451: la venta a crédito y sus intereses quedan en un mismo libro,
+          // aunque uno se reintente después de cambiar de modo fiscal.
+          if (['credit_sale.created', CREDIT_SALE_INTEREST_SOURCE].includes(payload.source_type)) {
+            const book = await this.auto_entry_service.creditSaleBook(payload);
+            if (book != null) payload.accounting_entity_id = book;
+          }
           if (payload.source_type === 'expense.refunded') {
             payload = await this.auto_entry_service.refreshExpenseRefund(payload);
           }
@@ -245,6 +251,8 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
               user_id: payload.user_id,
             });
           }
+          // QUI-1451: el saldo que usó este documento puede estar en otro libro.
+          if (posted) await this.auto_entry_service.carryAfterRetry(payload, posted);
           return posted;
         },
       );

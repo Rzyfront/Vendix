@@ -53,6 +53,7 @@ describe('AutoEntryService · nómina cuadra por subcuenta entre causación y pa
           }),
         },
         accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
+        accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
       }),
     };
     // Cost-center expense lines pick their key from the configured rows; an

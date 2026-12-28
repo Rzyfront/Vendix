@@ -45,6 +45,7 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(books.note ?? null),
         findMany: jest.fn().mockResolvedValue(books.notes ?? [DELIVERY]),
+        findUnique: jest.fn().mockResolvedValue(null),
       },
       order_items: {
         // Ninguna es un plato de cocina.
@@ -59,7 +60,9 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         findMany: jest.fn().mockResolvedValue([{ id: 30, refund_items: [] }, { id: 31, refund_items: [] }]),
       },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue([{ id: 55 }, { id: 56 }]) },
-      accounting_entries: { findMany: rows(books.entries ?? SALE) },
+      accounting_entries: {
+        findMany: rows(books.entries ?? SALE), findFirst: jest.fn().mockResolvedValue(null),
+      },
       accounting_entry_failures: { findMany: rows(books.tray ?? []) },
     };
     Object.assign(service, {

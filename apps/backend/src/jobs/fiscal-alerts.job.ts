@@ -698,13 +698,36 @@ export class FiscalAlertsJob {
         nit: true,
         certificate_expiry: true,
         certificate_fingerprint: true,
+        configuration_type: true,
+        organization: { select: { fiscal_scope: true } },
       },
       orderBy: { id: 'asc' },
     });
+    // QUI-1451: con un solo NIT se envía con la configuración de la
+    // organización; el certificado que quedó en la tienda ya no se usa.
+    const replaceable = configs.filter(
+      (c) => c.store_id != null && c.organization?.fiscal_scope === 'ORGANIZATION',
+    );
+    const consolidated = replaceable.length
+      ? await this.prisma.dian_configurations.findMany({
+          where: {
+            organization_id: { in: replaceable.map((c) => c.organization_id) },
+            store_id: null,
+            enablement_status: 'enabled',
+          },
+          select: { organization_id: true, configuration_type: true },
+        })
+      : [];
+    const typeKey = (c: { organization_id: number; configuration_type: string }) =>
+      `${c.organization_id}:${c.configuration_type}`;
+    const in_use = new Set(consolidated.map(typeKey));
+    const active = configs.filter(
+      (c) => !replaceable.includes(c) || !in_use.has(typeKey(c)),
+    );
     // A cloned configuration (e.g. the "(Documento Soporte)" copy) carries the
     // same certificate: report each certificate once per owner.
     const seen = new Set<string>();
-    const unique = configs.filter((c) => {
+    const unique = active.filter((c) => {
       const key = `${c.organization_id}:${c.store_id ?? 'org'}:${
         c.certificate_fingerprint ?? c.certificate_expiry!.toISOString()
       }`;

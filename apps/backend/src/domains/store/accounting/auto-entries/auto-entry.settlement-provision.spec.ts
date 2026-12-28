@@ -48,6 +48,8 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     const codeOf = (key: string) =>
       rows[key] ?? DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
     const db = {
+      // Nunca cambió de modo fiscal: un solo libro.
+      fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue({ id: 10 }),
       },

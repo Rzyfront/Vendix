@@ -44,6 +44,12 @@ export interface RequestContext {
    */
   external_ai?: boolean;
   /**
+   * QUI-1451 — se está registrando un asiento en un libro de antes de un cambio
+   * de modo fiscal (el de la tienda o el de la organización): la contabilidad lee
+   * ese libro y no el vigente. Solo lo pone `AutoEntryService`.
+   */
+  previous_book_entity_id?: number;
+  /**
    * The caller's raw bearer token.
    *
    * Carried so the AI api-bridge can replay a `GET` over internal HTTP as the

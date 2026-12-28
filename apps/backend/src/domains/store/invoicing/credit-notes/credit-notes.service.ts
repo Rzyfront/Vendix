@@ -54,6 +54,7 @@ import {
   consumeApproval,
 } from '../../workflows/gates/approval-gate';
 import { enforceCreditNoteApproval } from '../invoice-approval-gate';
+import { isNoteSourceEntityOfStore } from '../utils/current-fiscal-entity.util';
 import { findRefundOptions, resolveRefundAnswers } from './credit-note-refund-options.util';
 import {
   BILLED_SALE_WHERE,
@@ -730,7 +731,13 @@ export class CreditNotesService {
       sourceInvoice.organization_id !== context.organization_id ||
       sourceInvoice.store_id !== context.store_id ||
       !sourceInvoice.accounting_entity_id ||
-      sourceInvoice.accounting_entity_id !== accounting_entity_id
+      (sourceInvoice.accounting_entity_id !== accounting_entity_id &&
+        !(await isNoteSourceEntityOfStore(this.prisma.withoutScope(), {
+          organization_id: context.organization_id,
+          store_id: context.store_id,
+          source_entity_id: sourceInvoice.accounting_entity_id,
+          current_entity_id: accounting_entity_id,
+        })))
     ) {
       throw new VendixHttpException(ErrorCodes.FISCAL_SCOPE_INVALID, undefined, {
         reason: 'source_fiscal_scope_mismatch', related_invoice_id,
@@ -881,7 +888,13 @@ export class CreditNotesService {
       related_invoice.organization_id !== context.organization_id ||
       related_invoice.store_id !== context.store_id ||
       !related_invoice.accounting_entity_id ||
-      related_invoice.accounting_entity_id !== accounting_entity_id
+      (related_invoice.accounting_entity_id !== accounting_entity_id &&
+        !(await isNoteSourceEntityOfStore(this.prisma.withoutScope(), {
+          organization_id: context.organization_id,
+          store_id: context.store_id,
+          source_entity_id: related_invoice.accounting_entity_id,
+          current_entity_id: accounting_entity_id,
+        })))
     ) {
       throw new VendixHttpException(ErrorCodes.FISCAL_SCOPE_INVALID, undefined, {
         reason: 'source_fiscal_scope_mismatch',
