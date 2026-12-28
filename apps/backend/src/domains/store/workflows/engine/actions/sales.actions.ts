@@ -267,7 +267,9 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * (review r3 H1), so the canonical rule `orderBalanceDue` decides, the same
    * balance the order screen shows: no settled payment → grand total; credit
    * sale → its `remaining_balance` (the receivable); cancelled or fully
-   * refunded → 0, even though the column is kept for «Reactivar». The service
+   * refunded → 0, even though the column is kept for «Reactivar». The interest a
+   * refunded credit sale may still owe (QUI-1398) is only paid in Cartera, so it
+   * gets no link. The service
    * still checks the sale is of the store; here `orders` is scoped too, so a
    * foreign sale is simply not found.
    */
@@ -288,6 +290,11 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       throw new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.');
     }
     const balance = orderBalanceDue(order);
+    if (order.state === 'refunded' && balance > 0) {
+      throw new WorkflowActionInputError(
+        `La venta ${orderId} está reembolsada: los intereses que el cliente debe se pagan en Cartera.`,
+      );
+    }
     if (!(balance > 0)) {
       throw new WorkflowActionInputError(`La venta ${orderId} no tiene saldo pendiente por cobrar.`);
     }

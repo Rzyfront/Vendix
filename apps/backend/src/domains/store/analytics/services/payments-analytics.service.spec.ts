@@ -198,7 +198,7 @@ describe('PaymentsAnalyticsService', () => {
       prisma.$queryRaw.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([]);
       await service.getPayments(QUERY);
       const rows = capturedSql()[1];
-      expect(rows.text).toContain('SELECT SUM(r.amount - r.withholding_reversed)');
+      expect(rows.text).toContain('SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)');
       expect(rows.text).not.toMatch(/SUM\(r\.amount\)/);
     });
 
@@ -210,7 +210,7 @@ describe('PaymentsAnalyticsService', () => {
         .mockResolvedValueOnce([]);
       await service.getSummary(QUERY);
       const totals = capturedSql()[0];
-      expect(totals.text).toContain('SELECT SUM(r.amount - r.withholding_reversed)');
+      expect(totals.text).toContain('SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)');
     });
   });
 

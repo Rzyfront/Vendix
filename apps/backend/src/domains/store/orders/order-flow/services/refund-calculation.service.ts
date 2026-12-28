@@ -27,6 +27,20 @@ import {
 } from '../../../dispatch-routes/undelivered-returns/undelivered-return-money.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
 import { returnLimits } from '../utils/return-decision.util';
+import {
+  creditOrderBalanceDue,
+  withCreditReceivable,
+} from '../../../payments/utils/order-balance-sync.util';
+import {
+  type CreditInterest,
+  type InterestAnswers,
+  type InterestSlice,
+  afterInterestDecision,
+  agreedInterestCents,
+  decideInterest,
+  decidedInterestOf,
+  interestOfReturn,
+} from '../../shared/credit-interest-return.util';
 
 const DECIDED_ROW_SELECT = {
   id: true, order_item_id: true, decision: true, quantity: true, inventory_action: true,
@@ -270,6 +284,25 @@ export interface RefundCalculationResult {
    * de la deuda por estas unidades, y por eso no se devuelve en dinero.
    */
   debt_covered?: number;
+  /** QUI-1398 — solo si lo que se devuelve trae intereses por decidir. */
+  interest?: RefundInterest;
+}
+
+/** QUI-1398 — intereses de lo que se devuelve y lo que hacen las respuestas dadas. */
+export interface RefundInterest {
+  /** Los que el cliente todavía debe. */
+  owed: number;
+  /** Los que ya pagó. */
+  paid: number;
+  forgiven: number;
+  kept_owed: number;
+  refunded: number;
+  kept_paid: number;
+  /** Lo que el cliente debe de la venta antes y después de esta devolución. */
+  balance: number;
+  balance_after: number;
+  /** Todo lo que se le devuelve: productos (`cash_refund`) e intereses. */
+  customer_refund: number;
 }
 
 const toCents = (value: Prisma.Decimal | number) =>
@@ -348,6 +381,9 @@ export interface CalculateRefundParams {
    * cambian, y las líneas siguen siendo las que recalcula la nota crédito).
    */
   whole_payment?: 'check' | 'settle';
+  /** QUI-1398 — lo que la persona eligió; `refunded_before`: ver `PreviewRefundDto`. */
+  interest_answers?: InterestAnswers;
+  refunded_before?: ReadonlyArray<{ order_item_id: number; quantity: number }>;
 }
 
 @Injectable()
@@ -1034,7 +1070,28 @@ export class RefundCalculationService {
           )
         : [];
 
+    const cash_refund_cents = total_refund_cents - withholding_reversal_cents;
+    const interest = skip_paid_cap || items.length === 0
+      ? null
+      : await this.interestOf(
+          order,
+          {
+            sale_cents: Math.round(ceiling_total * 100),
+            paid_cents: Math.round((paid_total - charged_again) * 100),
+            cash_cents: cash_refund_cents,
+            valueOf: (item) => {
+              const line = projectedLines?.[order.order_items.indexOf(item)];
+              return line ? toCents(line.base.plus(line.tax_total)) : toCents(item.total_price);
+            },
+            refunded: refundedQtyMap,
+            requested: requestedQtyMap,
+          },
+          params,
+          client,
+        );
+
     return {
+      ...(interest ? { interest } : {}),
       items: calculatedItems,
       subtotal_refund:
         (settled_subtotal_cents ?? Math.round(subtotal_refund * 100)) / 100,
@@ -1055,10 +1112,124 @@ export class RefundCalculationService {
       already_refunded,
       max_refundable: Math.round(max_refundable * 100) / 100,
       withholding_reversal: withholding_reversal_cents / 100,
-      cash_refund: (total_refund_cents - withholding_reversal_cents) / 100,
+      cash_refund: cash_refund_cents / 100,
       withholding_reversal_lines,
       ...(whole_payment ? { returns_whole_payment } : {}),
       ...(debt_covered > 0 ? { debt_covered } : {}),
+    };
+  }
+
+  /**
+   * QUI-1398 — la parte de los intereses que corresponde a lo que se devuelve, según el
+   * valor de esos productos entre los que faltaban por devolver. `null`: no hay nada que
+   * decidir, y la devolución es la de siempre.
+   */
+  private async interestOf<
+    L extends { id: number; quantity: number; total_price: Prisma.Decimal },
+  >(
+    order: {
+      id: number;
+      store_id: number;
+      payment_form: string | null;
+      grand_total: Prisma.Decimal;
+      total_paid: Prisma.Decimal | null;
+      remaining_balance: Prisma.Decimal | null;
+      total_with_interest: Prisma.Decimal | null;
+      interest_rate: Prisma.Decimal | null;
+      order_items: L[];
+      payments: Parameters<typeof creditOrderBalanceDue>[1];
+      refunds: Parameters<typeof decidedInterestOf>[0];
+    },
+    sale: {
+      sale_cents: number;
+      paid_cents: number;
+      cash_cents: number;
+      valueOf: (line: L) => number;
+      refunded: ReadonlyMap<number, number>;
+      requested: ReadonlyMap<number, number>;
+    },
+    params: Pick<CalculateRefundParams, 'interest_answers' | 'refunded_before'>,
+    client: Prisma.TransactionClient | StorePrismaService,
+  ): Promise<RefundInterest | null> {
+    if (order.payment_form !== '2' || order.total_with_interest == null) return null;
+    const db = client as Prisma.TransactionClient;
+    const decided = decidedInterestOf(order.refunds);
+    const agreed = agreedInterestCents({
+      total_with_interest: order.total_with_interest,
+      interest_rate: order.interest_rate,
+      sale_cents: sale.sale_cents,
+      forgiven: decided.forgiven,
+      installments: await db.order_installments.findMany({
+        where: { order_id: order.id },
+        select: { interest_amount: true },
+      }),
+    });
+    if (agreed <= 0) return null;
+    const receivables = await db.accounts_receivable.findMany({
+      where: {
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+        source_id: order.id,
+      },
+      select: { balance: true, status: true },
+    });
+    // Lo que Cartera ya no cobra (castigado, anulado) tampoco se puede quitar aquí.
+    const in_cartera = receivables
+      .filter((row) => ['open', 'partial', 'overdue'].includes(row.status))
+      .reduce((sum, row) => sum + toCents(row.balance), 0);
+    const on_order = toCents(
+      creditOrderBalanceDue(await withCreditReceivable(db, order), order.payments),
+    );
+    let state: CreditInterest = {
+      ...decided,
+      agreed,
+      balance: receivables.length > 0 ? Math.min(on_order, in_cartera) : on_order,
+      paid_beyond_sale: sale.paid_cents - sale.sale_cents,
+    };
+
+    const back = new Map(sale.refunded);
+    const sliceOf = (units: ReadonlyMap<number, number>): InterestSlice => {
+      const slice: InterestSlice = { value: 0, left: 0, is_last: true };
+      for (const line of order.order_items) {
+        const left = Math.max(line.quantity - (back.get(line.id) ?? 0), 0);
+        const now = Math.min(units.get(line.id) ?? 0, left);
+        if (now < left) slice.is_last = false;
+        const unit = line.quantity > 0 ? sale.valueOf(line) / line.quantity : 0;
+        slice.left += unit * left;
+        slice.value += unit * now;
+        back.set(line.id, (back.get(line.id) ?? 0) + now);
+      }
+      return slice;
+    };
+    const answers = params.interest_answers ?? {};
+    if (params.refunded_before?.length) {
+      const before = interestOfReturn(
+        state,
+        sliceOf(new Map(params.refunded_before.map((row) => [row.order_item_id, row.quantity]))),
+      );
+      // Sin responder todavía, esa parte igual ya no es de esta: conservarla no cambia montos.
+      state = afterInterestDecision(
+        state,
+        decideInterest(before, {
+          interest_owed: answers.interest_owed ?? 'keep',
+          interest_paid: answers.interest_paid ?? 'keep',
+        }),
+      );
+    }
+    const part = interestOfReturn(state, sliceOf(sale.requested));
+    if (part.owed <= 0 && part.paid <= 0) return null;
+    const now = decideInterest(part, answers);
+    const after = afterInterestDecision(state, now);
+    return {
+      owed: part.owed / 100,
+      paid: part.paid / 100,
+      forgiven: now.forgiven / 100,
+      kept_owed: now.kept_owed / 100,
+      refunded: now.refunded / 100,
+      kept_paid: now.kept_paid / 100,
+      balance: state.balance / 100,
+      balance_after: after.balance / 100,
+      customer_refund: (sale.cash_cents + now.refunded) / 100,
     };
   }
 

@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import {
-  addReturnedChargeToBalance, assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, creditPaidAmount, syncOrderBalanceFromPayments, withCreditReceivable,
+  addReturnedChargeToBalance, assertWithinCreditBalance, creditBalanceDue, creditOrderBalanceDue, creditPaidAmount, moneyLeftInPaymentsCents, syncOrderBalanceFromPayments, withCreditReceivable,
 } from './order-balance-sync.util';
 
 /** QUI-1360 — el saldo de una venta a crédito cuenta los abonos de Cuentas por cobrar. */
@@ -266,5 +266,16 @@ describe('Un cobro de contado devuelto sin quitar productos', () => {
     const h = ledger({ order: sale(), payments: sale().payments });
     expect(await h.sync()).toBe(70000);
     expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+});
+
+describe('moneyLeftInPaymentsCents', () => {
+  it('los intereses devueltos ya no están en la tienda (QUI-1398)', () => {
+    const refund = { payment_id: 1, state: 'completed', amount: 1000, interest_refund: 100 };
+    const left = (state: string, amount: number) =>
+      moneyLeftInPaymentsCents({ payments: [{ id: 1, state, amount }], refunds: [refund] });
+    expect(left('succeeded', 1100)).toBe(0);
+    expect(left('refunded', 1100)).toBe(0);
+    expect(left('partially_refunded', 1150)).toBe(50_00);
   });
 });

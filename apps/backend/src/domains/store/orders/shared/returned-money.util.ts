@@ -207,7 +207,7 @@ export const DISCOUNT_LINES_SELECT = {
 const RETURNED_MONEY_ORDER = {
   id: true, store_id: true, state: true, payment_form: true, active_financial_split_id: true,
   grand_total: true, tax_amount: true, discount_amount: true, tip_amount: true,
-  total_paid: true, remaining_balance: true,
+  total_paid: true, remaining_balance: true, total_with_interest: true, interest_rate: true,
   order_items: DISCOUNT_LINES_SELECT,
   table_sessions: { where: { closed_at: null }, take: 1, select: { id: true } },
   payments: {
@@ -455,6 +455,31 @@ export function previewOrderEffects(
   };
 }
 
+const hasCreditInterest = (
+  order: Pick<ReturnedMoneyOrder, 'payment_form' | 'total_with_interest' | 'interest_rate'>,
+): boolean =>
+  order.payment_form === '2' &&
+  order.total_with_interest != null &&
+  Number(order.interest_rate ?? 0) > 0;
+
+/** QUI-1398 — cierre de un crédito por la devolución de sus pagos, sin que nadie eligiera. */
+export async function assertNoCreditInterestToDecide(
+  tx: Pick<Prisma.TransactionClient, 'orders'>,
+  order_id: number,
+): Promise<void> {
+  const order = await tx.orders.findUnique({
+    where: { id: order_id },
+    select: {
+      state: true, payment_form: true, total_with_interest: true, interest_rate: true,
+      remaining_balance: true,
+    },
+  });
+  // Cancelada ya soltó sus intereses, y la que todavía debe sigue activa.
+  if (!order || ['cancelled', 'refunded'].includes(order.state)) return;
+  if (toCents(order.remaining_balance) > 1 || !hasCreditInterest(order)) return;
+  throw new VendixHttpException(ErrorCodes.REFUND_INTEREST_USE_RETURNS_001);
+}
+
 /** Rechaza, antes de mover el dinero, lo que no se podría dejar como la persona eligió. */
 export function assertOrderEffectFits(
   order: ReturnedMoneyOrder,
@@ -468,7 +493,14 @@ export function assertOrderEffectFits(
   const { now, discount } = previewOrderEffects(order, amount_cents);
   const cents = toCents(now.total) - toCents(discount.total);
   // Devolver todo cierra el pedido como reembolsado: no queda nada que rebajar.
-  if (toCents(discount.total) <= 0 || cents <= 0) return;
+  if (toCents(discount.total) <= 0 || cents <= 0) {
+    // QUI-1398 — cerrar así un crédito con intereses obligaría a decidir por la persona
+    // qué pasa con ellos: esa pregunta solo la hace la devolución de productos.
+    if (hasCreditInterest(order)) {
+      throw new VendixHttpException(ErrorCodes.REFUND_INTEREST_USE_RETURNS_001);
+    }
+    return;
+  }
   if (hasOpenTable(order)) throw new VendixHttpException(ErrorCodes.REF_ORDER_EFFECT_TABLE_001);
   if (!planReturnedMoneyDiscount(order, cents)) {
     throw new VendixHttpException(

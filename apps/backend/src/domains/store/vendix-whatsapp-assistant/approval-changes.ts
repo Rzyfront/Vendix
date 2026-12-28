@@ -74,7 +74,13 @@ export const APPROVABLE_CHANGES: Readonly<Record<string, AmountRule | null>> = {
     const balance = preview.changes.find((change) => change.field === 'saldo');
     return balance && Number(balance.from) - Number(balance.to);
   },
-  refund_order: from_preview('monto'),
+  // Con intereses devueltos (QUI-1398) sale más que el valor de los productos.
+  refund_order: (args, preview, db) => {
+    const total = from_preview('total_al_cliente')(args, preview, db);
+    return total === undefined
+      ? from_preview('monto')(args, preview, db)
+      : { value: total, label: 'Total que recibe el cliente' };
+  },
   resolve_return: NO_AMOUNT,
   collect_receivable: from_args('amount'),
   // Compras, gastos y proveedores.

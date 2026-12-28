@@ -2133,8 +2133,8 @@ describe('FinancialAnalyticsService', () => {
      * previous); `raw` answers each $queryRaw by its SQL shape.
      */
     const setupSummary = (opts: {
-      current: { amount: number; subtotal: number; tax: number; shipping: number; count: number };
-      previous: { amount: number; count: number; tax?: number };
+      current: { amount: number; subtotal: number; tax: number; shipping: number; count: number; interest?: number };
+      previous: { amount: number; count: number; tax?: number; interest?: number };
       revenue: [number, number];
       inconsistent?: number;
       /** Freight tax inside the refunded shipping: [current, previous]. */
@@ -2156,6 +2156,7 @@ describe('FinancialAnalyticsService', () => {
             subtotal_refund: opts.current.subtotal,
             tax_refund: opts.current.tax,
             shipping_refund: opts.current.shipping,
+            interest_refund: opts.current.interest ?? 0,
           },
           _count: { id: opts.current.count },
         })
@@ -2163,6 +2164,7 @@ describe('FinancialAnalyticsService', () => {
           _sum: {
             amount: opts.previous.amount,
             tax_refund: opts.previous.tax ?? 0,
+            interest_refund: opts.previous.interest ?? 0,
           },
           _count: { id: opts.previous.count },
         });
@@ -2270,6 +2272,28 @@ describe('FinancialAnalyticsService', () => {
       });
       expect(result.total_refunds).toBe(300);
       expect(result.return_rate).toBe(10);
+    });
+
+    it('QUI-1398: los intereses devueltos suman en el total y el motivo, no en la tasa', async () => {
+      setupSummary({
+        current: { amount: 1000000, subtotal: 1000000, tax: 0, shipping: 0, count: 1, interest: 40000 },
+        previous: { amount: 100000, count: 1, interest: 4000 },
+        revenue: [10000000, 2000000],
+      });
+      prisma.refunds.groupBy = jest.fn().mockResolvedValue([
+        { reason: 'Daño', _count: { id: 1 }, _sum: { amount: 1000000, interest_refund: 40000 } },
+      ]);
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.total_refunds).toBe(1040000);
+      expect(result.interest_refunds).toBe(40000);
+      expect(result.previous_total_refunds).toBe(104000);
+      expect(result.by_reason).toEqual([{ reason: 'Daño', count: 1, amount: 1040000 }]);
+      expect(result.return_rate).toBe(10); // 1.000.000 / 10.000.000
+      expect(result.previous_return_rate).toBe(5); // 100.000 / 2.000.000
+      const series = prisma.$queryRaw.mock.calls.find((c) => sqlText(c[0]).includes('AS period'));
+      expect(sqlText(series![0])).toContain('SUM(r.amount + r.interest_refund)');
     });
 
     it('QUI-1311: cancelar una venta ya reembolsada no mueve la tasa ni infla los ingresos', async () => {
@@ -2456,6 +2480,7 @@ describe('FinancialAnalyticsService', () => {
           created_at: createdAt,
           order_id: 76,
           amount: 200,
+          interest_refund: new Prisma.Decimal('8.50'),
           reason: null,
           state: 'approved',
           refund_method: null,
@@ -2501,6 +2526,7 @@ describe('FinancialAnalyticsService', () => {
         refund_method: 'cash',
       });
       expect(result.data[1].customer_name).toBeNull();
+      expect(result.data[1].amount).toBe(208.5); // con sus intereses (QUI-1398)
     });
 
     it('getRefundsList caps limit at 100 and defaults to page 1 / limit 20', async () => {
