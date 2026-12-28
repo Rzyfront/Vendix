@@ -148,12 +148,13 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 | Los cuatro libros (2.279 con el lector anterior) | 1.825 | 1.821 y 1.851 |
 | La IA: tres PDF de 50 páginas y tres RUT | 1.830; 592 fuera del heap | 1.904; 579 fuera del heap |
 | Dividir el libro de 100.000 × 40, solo (2.250 con el lector anterior) | 1.759 | 1.610 a 1.867 |
-| Hilo lector solo, 100.000 × 40: lo que agrega (673 y 678 con el anterior) | No se repitió | 70 a 100 compartido; 101 a 113 copiado |
+| Hilo lector solo, 100.000 × 40: lo que agrega (673 y 678 con el anterior) | No se repitió | 70 a 100 compartido; 71 a 113 copiado (ver abajo) |
 
+- **Compartir el Excel no tiene un ahorro demostrado en el hilo.** La comparación anterior (70 a 100 compartido contra 101 a 113 copiado) solo usaba las cuatro corridas de cada lado hechas con `1976e42064`. La evidencia trae otras tres copiadas, con código anterior (`f610534ff5` y `2ae82a536f`) y la misma ventana de 1 MB: 71, 71 y 84. Con todas, copiado va de 71 a 113 y los dos rangos se cruzan. La de `f610534ff5` usó además la generación joven limitada a 16 MB. El script de esa medición no estaba en el repo; ahora es la fase `hilo-solo`.
 - **Al lector le quedan unos 90 MiB propios.** Casi la mitad es el heap del hilo; cargar las librerías, sin leer nada, ya son 25. Bajar la ventana a 512 KB o limitar la generación joven no ahorra.
 - **En el pico, el heap del proceso está en unos 1.450 a 1.500 MiB, y tras limpiar usa a lo sumo unos 1.000.** El resto, unos 500, es memoria que Node todavía no recogió. Eso explica también que `dividir-ancho` varíe unos 200 MiB entre corridas. Otros 480 a 510 están fuera del heap: sin la IA, esa cifra es de 80 a 129.
 - **Qué falta para cumplir con holgura:** bajar el reposo, la IA o la memoria que Node deja sin recoger. No es del lector y no se tocó. `en_el_pico` dice en cada corrida a los cuántos segundos cae el pico, cuánto es heap y si se leía un libro.
-- **Repetir `peor` con 4 cargas sobre la integración ya unida, antes de u6-30**, y más de una vez.
+- **La dueña del tope de `peor` es u5-48, y u6-30 la espera.** Ver [Memoria después de u5-48](#memoria-después-de-u5-48).
 
 **Límites conocidos del lector**
 
