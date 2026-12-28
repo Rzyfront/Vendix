@@ -239,6 +239,7 @@ src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
+src/domains/store/hospitality/reservations/room-charges/room-charges.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts
@@ -304,6 +305,7 @@ src/domains/store/invoicing/utils/note-prefix-cross-account.spec.ts
 src/domains/store/invoicing/utils/resolution-selection.util.spec.ts
 src/domains/store/kds/sessions/kds-sessions.service.spec.ts
 src/domains/store/kitchen-fire/addon-return.spec.ts
+src/domains/store/kitchen-fire/auto-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
@@ -323,8 +325,12 @@ src/domains/store/menus/menus.service.spec.ts
 src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
+src/domains/store/orders/order-flow/listeners/auto-delivery.listener.spec.ts
+src/domains/store/orders/order-flow/jobs/finish-pending-sweep.job.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+src/domains/store/orders/order-flow/order-delivery-sync.spec.ts
 src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
+src/domains/store/orders/order-flow/order-flow.cancel-delivered-deposit.spec.ts
 src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
 src/domains/store/orders/order-flow/order-flow.cod-promise.spec.ts
 src/domains/store/orders/order-flow/order-flow.controller.spec.ts
@@ -353,6 +359,7 @@ src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
 src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
 src/domains/store/orders/order-flow/services/returned-money.spec.ts
+src/domains/store/orders/order-flow/services/undo-added-items.service.spec.ts
 src/domains/store/orders/order-flow/utils/return-decision.util.spec.ts
 src/domains/store/orders/order-history/item-price-override.util.spec.ts
 src/domains/store/orders/order-history/order-history.service.spec.ts
@@ -502,6 +509,7 @@ src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
+src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/service-stations/booking-offer/booking-offer.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
@@ -509,6 +517,7 @@ src/domains/store/settings/settings.service.rnt.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
+src/domains/store/tables/order-table-assignment.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts
@@ -516,6 +525,7 @@ src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
 src/domains/store/taxes/utils/final-price.util.spec.ts
 src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
+src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts

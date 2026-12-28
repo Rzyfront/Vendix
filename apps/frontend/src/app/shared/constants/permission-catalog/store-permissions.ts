@@ -47,7 +47,7 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       act('store:orders:seller:update', 'Cambiar el vendedor de una orden', 'comisión asesor'),
       view('store:orders:order_flow:read', 'Ver el avance de una orden y sus devoluciones', 'estado seguimiento reembolso devolver'),
       actSensitive('store:orders:order_flow:create', 'Cobrar, entregar, cancelar órdenes y devolver dinero', 'pagar pago reembolso devolución reembolsar anular despachar perdonar cuota'),
-      actSensitive('store:orders:order_flow:cancel_delivered', 'Reversar un producto ya entregado', 'devolver devolución deshacer entrega inventario merma'),
+      actSensitive('store:orders:order_flow:cancel_delivered', 'Cancelar un producto ya entregado', 'reversar devolver devolución deshacer entrega inventario merma'),
       act('store:orders:order_flow:reactivate', 'Reactivar órdenes canceladas', 'recuperar pedido anulado'),
       actSensitive('store:orders:delete', 'Eliminar órdenes', 'borrar pedido venta'),
       actSensitive('store:orders:bulk_update', 'Cambiar varias órdenes a la vez', 'masivo lote estado ruta'),

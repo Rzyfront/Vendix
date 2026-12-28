@@ -184,6 +184,8 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
+  /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
+  delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
   balance_due?: number;
   /** Propina ya incluida en `grand_total`. Ausente para el rol cocina. */
@@ -318,6 +320,8 @@ export interface TableSessionOrderItem {
    * UI falls back to `false` (non-dish).
    */
   item_type?: string | null;
+  /** QUI-1458 — `production`: lo mueve su orden de producción y no se entrega solo. */
+  fulfillment_destination?: string | null;
   /**
    * Kitchen-ticket items linked to this order item, ordered DESC by id
    * (most recent first). Empty/undefined when the item was never fired.

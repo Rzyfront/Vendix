@@ -1201,6 +1201,22 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
         actorUserId: null,
       }),
     );
+    expect(orderHistoryService.record.mock.calls[0][1]).not.toHaveProperty('payload');
+
+    // QUI-1458 — «Entregas automáticas»: la misma entrega, y el historial lo dice.
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID, { returnOrder: false, automatic: true });
+    expect(orderHistoryService.record).toHaveBeenLastCalledWith(
+      prismaMock,
+      expect.objectContaining({ type: 'item_delivered', payload: { automatic: true } }),
+    );
+
+    // Lo que costó queda guardado para el asiento de la venta, también a mano.
+    orderStockCommit.commitOrderLines.mockResolvedValue({ totalCost: 1200, committedItemCount: 1 });
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID, { returnOrder: false });
+    expect(orderHistoryService.record).toHaveBeenLastCalledWith(
+      prismaMock,
+      expect.objectContaining({ type: 'item_delivered', payload: { stock_cost: 1200 } }),
+    );
   });
 });
 
@@ -1292,7 +1308,11 @@ describe('OrderFlowService.deliverOrderItem — doble toque concurrente (QUI-127
             kitchen_ticket_items: [{ id: 900, status: 'ready' }],
           })
           // Relectura bajo el lock: el primer toque ya la entregó.
-          .mockResolvedValueOnce({ cancelled_at: null, delivered_at: new Date('2026-12-01T12:00:00Z') }),
+          .mockResolvedValueOnce({
+            cancelled_at: null,
+            delivered_at: new Date('2026-12-01T12:00:00Z'),
+            kitchen_ticket_items: [{ status: 'delivered' }],
+          }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       kitchen_ticket_items: {
@@ -1356,6 +1376,7 @@ describe('OrderFlowService.cancelOrderItem — item_cancelled', () => {
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([{ total_price: 50000, order_item_taxes: [] }]),
       },
@@ -1421,12 +1442,14 @@ describe('OrderFlowService.cancelDeliveredOrderItem — item_delivery_reverted',
 
   it('reversa una entrega y registra item_delivery_reverted con destino', async () => {
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'created' }]),
       kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
-        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
+        // Se vuelve a leer con la orden bloqueada (QUI-1440).
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null, quantity: 2 }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([{ total_price: 30000, order_item_taxes: [] }]),
       },
@@ -1499,12 +1522,14 @@ describe('OrderFlowService.cancelDeliveredOrderItem — item_delivery_reverted',
   });
   it('reversa con reingreso de una línea de PESO ya descontada repone 180 g, no 1', async () => {
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'created' }]),
       kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
-        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
+        // Se vuelve a leer con la orden bloqueada (QUI-1440).
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null, quantity: 1 }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([{ total_price: 30000, order_item_taxes: [] }]),
       },

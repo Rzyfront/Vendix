@@ -10,6 +10,7 @@ import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import { resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../lib/kitchen-fire-log';
 import { KitchenSheetInfo, KitchenSheetMark, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
+import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
 import { startEarly } from '../lib/early-read.util';
@@ -217,13 +218,24 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     const kitchenMode = await kitchenModeRead;
     const isPhysical = kitchenMode === 'physical';
     let sheetItems: any[] = ticket.items || [];
+    // QUI-1458 — con «Entregas automáticas» lo de papel queda entregado al
+    // enviarse: los platos de ESTA comanda salen igual en su hoja.
+    const printsDelivered =
+      isPhysical && (await loadAutoDeliveryStore(this.prisma, storeId)) != null;
     if (isPhysical && order?.id) {
       const siblings: any[] = await this.prisma.kitchen_tickets.findMany({
         where: { order_id: order.id, store_id: storeId },
         orderBy: [{ fired_at: 'asc' }, { id: 'asc' }],
         include: {
           items: {
-            where: { status: { notIn: [...DEAD_ITEM_STATES] } },
+            where: printsDelivered
+              ? {
+                  OR: [
+                    { status: { notIn: [...DEAD_ITEM_STATES] } },
+                    { status: 'delivered', kitchen_ticket_id: ticket.id },
+                  ],
+                }
+              : { status: { notIn: [...DEAD_ITEM_STATES] } },
             orderBy: { id: 'asc' },
             include: ITEM_INCLUDE,
           },
@@ -249,7 +261,8 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       sheetItems = sheetItems.filter(
         (it: any) =>
           it.id === correction.kitchenTicketItemId &&
-          !(DEAD_ITEM_STATES as readonly string[]).includes(it.status),
+          (!(DEAD_ITEM_STATES as readonly string[]).includes(it.status) ||
+            (printsDelivered && it.status === 'delivered')),
       );
     }
     const orderNotes: string | undefined = order?.notes?.trim() || undefined;

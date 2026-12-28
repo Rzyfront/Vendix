@@ -63,6 +63,8 @@ export const KDS_POLLING_INTERVAL_MS = 10_000;
 export const KDS_RECONNECT_WINDOW_MS = 5 * 60_000;
 /** Lo traído con «Ver más» se suelta solo tras este tiempo sin volver a pedir. */
 export const KDS_CLOSED_EXPANDED_MS = 10 * 60_000;
+/** QUI-1458 — lo que un ticket entregado solo se queda a la vista antes de salir. */
+export const KDS_AUTO_DELIVERED_MS = 3_500;
 
 /**
  * KDS SSE service — wraps the browser's EventSource with explicit
@@ -138,6 +140,14 @@ export class KdsSseService {
    */
   readonly snapshotVersion = signal(0);
   /**
+   * QUI-1458 — tickets que se acaban de entregar solos: el tablero los deja unos
+   * segundos en «Listos» con «Entregado automáticamente». Solo visual: el ticket
+   * ya está entregado en `tickets`.
+   */
+  readonly autoDelivered = signal<ReadonlySet<number>>(new Set());
+  private readonly autoDeliveredTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+  /**
    * QUI-1457 — lo último que dijo el servidor sobre «Pedir confirmación al
    * cambiar el estado»; `null` = aún nada, valen los ajustes ya cargados.
    */
@@ -185,6 +195,7 @@ export class KdsSseService {
     this.clearReconnectTimer();
     this.stopPollingInternal();
     this.collapseClosed();
+    for (const id of [...this.autoDeliveredTimers.keys()]) this.releaseAutoDelivered(id);
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
@@ -465,7 +476,30 @@ export class KdsSseService {
     const id = incoming?.id;
     if (typeof id !== 'number') return;
 
+    this.trackAutoDelivered(event, incoming);
     this.reconcileConfirmedTicket(incoming);
+  }
+
+  private trackAutoDelivered(event: KdsEvent, ticket: KitchenTicket): void {
+    if (ticket.status !== 'delivered') {
+      this.releaseAutoDelivered(ticket.id);
+      return;
+    }
+    if (event.type !== 'ticket.updated' || event.meta?.auto_delivered !== true) return;
+    this.releaseAutoDelivered(ticket.id);
+    this.autoDelivered.update((ids) => new Set(ids).add(ticket.id));
+    this.autoDeliveredTimers.set(
+      ticket.id,
+      setTimeout(() => this.releaseAutoDelivered(ticket.id), KDS_AUTO_DELIVERED_MS),
+    );
+  }
+
+  private releaseAutoDelivered(id: number): void {
+    const timer = this.autoDeliveredTimers.get(id);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.autoDeliveredTimers.delete(id);
+    this.autoDelivered.update((ids) => new Set([...ids].filter((other) => other !== id)));
   }
 
   private scheduleReconnect(reason: string, windowMinutes: number): void {

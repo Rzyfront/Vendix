@@ -81,6 +81,16 @@ describe('RestaurantSettingsForm · Buscar productos por categorías', () => {
     expect(component.tableSearchByCategoriesControl.value).toBeFalse();
   });
 
+  it('«Entregas automáticas» nace apagado y se envía al encenderlo (QUI-1458)', () => {
+    const { fixture, component, emitted } = build({ enable_table_checkout: false });
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Entregas automáticas');
+    expect(component.autoDeliveryControl.value).toBeFalse();
+
+    component.autoDeliveryControl.setValue(true);
+    component.onFieldChange();
+    expect(emitted[0].auto_delivery).toBeTrue();
+  });
+
   it('refleja el valor guardado y lo envía al cambiarlo', () => {
     const { component, emitted } = build({
       enable_table_checkout: false,

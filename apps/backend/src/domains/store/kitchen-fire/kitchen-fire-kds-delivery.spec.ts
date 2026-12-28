@@ -92,7 +92,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       const tx = buildTx({ lines: [line(1, true, null)] });
       const { service } = build();
       const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7);
-      expect(res).toEqual({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] });
+      expect(res).toMatchObject({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] });
       expect(tx.$executeRaw).not.toHaveBeenCalled();
       expect(tx.order_items.findMany).not.toHaveBeenCalled();
       expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
@@ -285,5 +285,22 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       await expect(foreign.service.deliverTicketItem(70)).rejects.toBeDefined();
       expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
     });
+  });
+
+  it('QUI-1458: el envío al cobrar avisa todas las estaciones, no solo la primera', async () => {
+    const { service } = build({
+      prisma: { kitchen_tickets: { findMany: jest.fn().mockResolvedValue([]) } },
+    });
+    const emit = jest.spyOn((service as any).eventEmitter, 'emit');
+    await service.emitKitchenFiredAfterCommit(
+      1,
+      2,
+      { ticketId: 40, ticketIds: [40, 41], firedItemSnapshots: [], cogsTotal: 0, consumedLineCount: 0 },
+      7,
+    );
+    expect(emit).toHaveBeenCalledWith(
+      'kitchen.fired',
+      expect.objectContaining({ kitchen_ticket_ids: [40, 41], order_id: 7 }),
+    );
   });
 });

@@ -1101,10 +1101,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Mesas'],
         settings: [
           {
-            id: 'mesas-cobro', name: 'Mesas y cobro', hint: 'Cierre, pago y categorías', keywords: 'cuenta',
+            id: 'mesas-cobro', name: 'Mesas y cobro', hint: 'Cierre, pago y entregas', keywords: 'cuenta categorías entregar',
             labels: [
               'Habilitar cobro desde la mesa', 'No permitir cerrar mesa sin pago',
-              'Enviar a cocina al agregar productos', 'Buscar productos por categorías',
+              'Enviar a cocina al agregar productos', 'Entregas automáticas',
+              'Buscar productos por categorías',
             ],
           },
           {

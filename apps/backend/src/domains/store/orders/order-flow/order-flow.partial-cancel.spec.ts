@@ -37,6 +37,8 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     stockUnits?: number | null;
     payments?: Array<{ state: string; amount: number }>;
     quantity?: number;
+    /** QUI-1458 — costo guardado al entregarla; la entrega se deshizo. */
+    reopenedCost?: number;
     /** QUI-892 — fila anterior de un reenvío `remake_dish`, viva en el KDS. */
     superseded?: { status: string } | null;
     /** r3 MAJOR-1 — descuentos que dependen de la cantidad. */
@@ -66,6 +68,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       weight: o.weight ?? null,
       refunded_qty: null,
       inventory_consumed_at_fire: o.consumedAtFire ?? false,
+      inventory_committed: o.reopenedCost != null,
       products: { product_type: o.productType ?? 'physical' },
       cancelled_at: null,
       delivered_at: null,
@@ -193,6 +196,21 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
         })),
       },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      order_events: {
+        findMany: jest.fn(async () =>
+          o.reopenedCost != null
+            ? [{ event_type: 'item_delivered', payload: { stock_cost: o.reopenedCost } }]
+            : [],
+        ),
+      },
+      // La sacó su propia entrega: la venta, sin cerrar, todavía no asentó su costo.
+      inventory_transactions: {
+        findMany: jest.fn(async () =>
+          o.reopenedCost != null
+            ? [{ id: 1, notes: 'Entrega de item de orden', quantity_change: -quantity, total_cost: o.reopenedCost }]
+            : [],
+        ),
+      },
     };
 
     // Consumo del ticket: 400 g de arroz ($4.000) y 4 presas ($20.000), neto de
@@ -322,6 +340,22 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     expect(ctx.stock.releaseReservationQuantity).toHaveBeenCalledWith(
       'order', ORDER_ID, 11, undefined, 2, 'cancelled', ctx.tx,
     );
+  });
+
+  it('QUI-1458 — entrega deshecha: vuelven solo las unidades canceladas y su costo sale de la venta', async () => {
+    const ctx = build({ reopenedCost: 2400 });
+    await cancel(ctx, 1, 4);
+    expect(ctx.line.quantity).toBe(3);
+    expect(ctx.stock.updateStock).toHaveBeenCalledTimes(1);
+    expect(ctx.stock.updateStock).toHaveBeenCalledWith(
+      expect.objectContaining({ product_id: 11, quantity_change: 1, movement_type: 'return' }),
+      ctx.tx,
+    );
+    expect(ctx.stock.releaseReservationQuantity).not.toHaveBeenCalled();
+    const cancelled = ctx.history.record.mock.calls
+      .map((args: any[]) => args[1])
+      .find((event: any) => event.type === 'item_cancelled');
+    expect(cancelled.payload.stock_cost).toBe(-600);
   });
 
   it('respeta stock_units_consumed (paquetes): libera la parte proporcional', async () => {

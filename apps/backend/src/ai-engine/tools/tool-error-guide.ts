@@ -57,6 +57,9 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   CASH_REGISTER_LOCATION_REQUIRED_001:
     'La persona asigna la bodega en Finanzas › Cajas. Las bodegas se ven con get_inventory_locations.',
 
+  ORD_ITEM_CANCEL_DELIVERED_PERM_001:
+    'Dile a la persona que lo cancela un encargado con ese permiso. No lo intentes por otro camino.',
+
   FISCAL_PERIOD_CLOSED: PERIOD_NEXT_STEP,
   FISCAL_PERIOD_NOT_OPEN: PERIOD_NEXT_STEP,
   DEPRECIATION_NO_OPEN_PERIOD: PERIOD_NEXT_STEP,

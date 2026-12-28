@@ -63,6 +63,9 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
       $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'processing' }]),
       order_items: { updateMany: jest.fn() },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       // reservationReader = tx (tx presente) → sin reserva activa.
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
     };
@@ -112,6 +115,65 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
     );
   });
 
+  it('QUI-1458 — al cobrar, el costo incluye lo que ya se entregó línea por línea', async () => {
+    const [soda] = buildOrder().order_items;
+    const line = { ...soda, inventory_committed: true, delivered_at: new Date(), cancelled_at: null };
+    const order = {
+      ...buildOrder(),
+      order_items: [
+        line,
+        { ...line, id: 11, cancelled_at: new Date() },
+        { ...line, id: 12, inventory_consumed_at_fire: true },
+        { ...soda, id: 13 },
+        // Su entrega se deshizo: ya salió, así que su costo sigue siendo de esta venta.
+        { ...line, id: 14, delivered_at: null },
+      ],
+    };
+    txMock.orders.findUnique.mockResolvedValue(order);
+    txMock.order_items.updateMany.mockResolvedValue({ count: 1 });
+    txMock.order_events = {
+      findMany: jest.fn().mockResolvedValue([
+        { order_item_id: 10, payload: { automatic: true, stock_cost: 1200 } },
+        { order_item_id: 10, payload: null },
+        { order_item_id: 14, payload: { stock_cost: 400 } },
+        // Se canceló una parte después de deshacer: su costo se resta.
+        { order_item_id: 14, payload: { quantity_cancelled: 1, stock_cost: -300 } },
+      ]),
+    };
+    stockLevelManagerMock.updateStock.mockResolvedValue({ cost_snapshot: { total_cost: 500 } });
+
+    // La cancelada no cuenta y el plato ya asentó su costo al enviarse a cocina.
+    const result = await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(result.totalCost).toBe(1800);
+    expect(txMock.order_events.findMany.mock.calls[0][0].where.order_item_id).toEqual({ in: [10, 14] });
+
+    // Entregar otra línea no arrastra el costo de las demás.
+    txMock.order_events.findMany.mockClear();
+    await service.commitOrderLines(1, [13], { ...OPTS, tx: txMock });
+    expect(txMock.order_events.findMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1458 — lo que ya volvió por reembolso o devolución antes de cerrar no se asienta con la venta', async () => {
+    const [soda] = buildOrder().order_items;
+    const line = { ...soda, inventory_committed: true, delivered_at: new Date(), cancelled_at: null };
+    txMock.orders.findUnique.mockResolvedValue({ ...buildOrder(), order_items: [line, { ...line, id: 15 }] });
+    txMock.order_events.findMany.mockResolvedValue([
+      { order_item_id: 10, payload: { stock_cost: 1200 } },
+      // Salió antes de guardar su costo: ni suma ni se le resta lo que volvió.
+      { order_item_id: 15, payload: null },
+    ]);
+    txMock.inventory_transactions.findMany.mockResolvedValue([{ total_cost: 300 }]);
+    txMock.order_return_decisions.findMany.mockResolvedValue([{ returned_cost: 200 }]);
+
+    const result = await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(result.totalCost).toBe(700);
+    expect(txMock.inventory_transactions.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { quantity_change: { gt: 0 }, OR: [{ order_item_id: { in: [10] } }] },
+      }),
+    );
+  });
+
   it('D — entregar, anular el pago y volver a cobrar descuenta el stock UNA sola vez (claim con estado real)', async () => {
     // Fila en memoria: el `updateMany` condicional se comporta como Postgres
     // (sólo reclama si `inventory_committed` sigue en false) y cada lectura
@@ -135,6 +197,22 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
     const again = await service.commitOrderDelivery(1, { ...OPTS, reason: 'Order completed' }, txMock);
     expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
     expect(again.committedItemCount).toBe(0);
+  });
+
+  it('QUI-1458 — si el cobro ya descontó la venta directa, la entrega automática no descuenta otra vez', async () => {
+    const row = buildOrder();
+    txMock.orders.findUnique.mockImplementation(async () => row);
+    txMock.orders.findFirst.mockImplementation(async () => row);
+    txMock.order_items.updateMany.mockImplementation(async ({ where, data }: any) => {
+      const item = row.order_items.find((i) => i.id === where.id);
+      if (!item || item.inventory_committed !== where.inventory_committed) return { count: 0 };
+      item.inventory_committed = data.inventory_committed;
+      return { count: 1 };
+    });
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
   });
 
   it('QUI-1012: venta de contado reabierta al programarla: al finalizarla en la entrega no vuelve a descontar inventario ni a registrar costo', async () => {
@@ -994,6 +1072,9 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
         }),
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
       products: { findFirst: jest.fn().mockResolvedValue({ is_batch_produced: false }) },
@@ -1119,6 +1200,21 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
     expect(addonStockCalls()).toHaveLength(1);
   });
 
+  it('QUI-1458 — al cobrar suma una sola vez el costo de la adición ya entregada, aunque el producto no controle inventario', async () => {
+    setup('stock', { products: { id: 100, track_inventory: false, product_type: 'physical' } });
+    // Entrega de la línea: solo sale la adición y su costo queda en el historial.
+    const delivery = await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    expect(delivery.totalCost).toBe(5);
+    expect(row.order_items[0].inventory_committed).toBe(false);
+    txMock.order_events.findMany.mockImplementation(async ({ where }: any) =>
+      where.order_item_id.in.includes(10) ? [{ order_item_id: 10, payload: { stock_cost: delivery.totalCost } }] : [],
+    );
+
+    const charge = await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(charge.totalCost).toBe(5);
+    expect(addonStockCalls()).toHaveLength(1);
+  });
+
   it('losing the add-ons claim (already taken by another path) consumes nothing', async () => {
     setup('stock', { addons_consumed_at: null });
     txMock.order_items.updateMany.mockImplementation(async ({ where }: any) =>
@@ -1210,6 +1306,7 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
         }),
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: {
         findMany: jest.fn().mockResolvedValue([{ id: 40, product_variant_id: null }]),

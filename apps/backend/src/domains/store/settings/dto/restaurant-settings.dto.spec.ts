@@ -67,6 +67,17 @@ describe('RestaurantSettingsDto · cocina híbrida (QUI-1301)', () => {
   });
 });
 
+/** QUI-1458 — «Entregas automáticas». */
+describe('RestaurantSettingsDto · entregas automáticas (QUI-1458)', () => {
+  it('nace apagado, acepta encender y apagar, y rechaza lo que no es sí o no', async () => {
+    expect(getDefaultStoreSettings().restaurant?.auto_delivery).toBe(false);
+    for (const auto_delivery of [true, false]) {
+      expect(await check({ auto_delivery })).toHaveLength(0);
+    }
+    expect((await check({ auto_delivery: 'yes' }))[0]?.property).toBe('auto_delivery');
+  });
+});
+
 /** QUI-1457 — confirmar «Iniciar» y «Listo» en la cocina. */
 describe('RestaurantSettingsDto.kds_confirm_status_change', () => {
   it('viene encendido, se puede apagar y solo acepta sí o no', async () => {

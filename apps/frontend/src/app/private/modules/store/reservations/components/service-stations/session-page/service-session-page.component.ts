@@ -28,6 +28,10 @@ import {
 import type { PaymentSubmit } from '../../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import {
+  canCancelDelivered,
+  type DeliveredCancelGate,
+} from '../../../../orders/components/delivered-item-cancellation/delivered-cancel.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
@@ -70,6 +74,7 @@ import { stationTypeLabel } from '../station-type-labels';
 import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
 import type { AddItemsProductFilter } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
 import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/interfaces';
+import { AutoDeliveryWait, offerUndoAdded } from '../../../../restaurant-ops/tables/utils/auto-delivery-ui.util';
 import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
@@ -81,6 +86,11 @@ import { VexFabClearDirective } from '../../../../../../../shared/components/vex
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
+/** What `POST service-sessions/:id/items` returns of each new line. */
+type AddedLine = Pick<StationServiceLine, 'id' | 'fulfillment_destination'> & {
+  /** QUI-1458: it went to the bar's screen; its «Listo» delivers it. */
+  sent_to_bar?: boolean;
+};
 
 interface SessionOrder {
   id: number;
@@ -95,6 +105,9 @@ interface SessionOrder {
   customer?: { id?: number } | null;
   customer_id?: number | null;
   order_items?: SessionOrderItem[];
+  discount_amount?: number | string | null;
+  /** QUI-1440: a delivered line is cancelled, refunded or frozen (same rule as the order detail). */
+  delivered_cancel?: DeliveredCancelGate | null;
   /** QUI-1170: order note, always visible on the items panel. */
   notes?: string | null;
   /** QUI-1170: payments of the account (method and amount) for the summary panel. */
@@ -221,6 +234,8 @@ export class ServiceSessionPageComponent {
   private readonly panelHistory = inject(PanelHistoryService);
   private readonly http = inject(HttpClient);
   private readonly destroyRef = inject(DestroyRef);
+  /** QUI-1458: just added, the server is delivering them on its own. */
+  readonly autoDelivery = new AutoDeliveryWait(this.destroyRef);
   private readonly actions = inject(Actions);
   private readonly api = inject(ServiceStationsService);
   private readonly ordersApi = inject(StoreOrdersService);
@@ -436,6 +451,8 @@ export class ServiceSessionPageComponent {
       roles.includes('SUPER_ADMIN')
     );
   });
+
+  readonly mayCancelDelivered = computed(() => canCancelDelivered(this.authFacade));
 
   readonly canCancelSession = computed(() => {
     const permissions = this.authFacade.userPermissions();
@@ -989,7 +1006,7 @@ export class ServiceSessionPageComponent {
       .addItem(sessionId, payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res: { item?: AddedLine; order_id?: number } | null) => {
           this.addingItem.set(false);
           if (!retrying || formMatches()) {
             this.addProductId.set(null);
@@ -998,7 +1015,7 @@ export class ServiceSessionPageComponent {
             this.addUnitPrice.set(null);
             this.addPriceEdited.set(false);
           }
-          this.toast.success('Ítem agregado a la cuenta de la estación.');
+          this.announceAdded('Ítem agregado a la cuenta de la estación.', res?.order_id, res?.item ? [res.item] : []);
           this.refreshSession();
         },
         error: (error: unknown) => {
@@ -1038,10 +1055,14 @@ export class ServiceSessionPageComponent {
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res: { items?: AddedLine[]; order_id?: number } | null) => {
           this.addingItem.set(false);
           this.showAddItemsModal.set(false);
-          this.toast.success(items.length === 1 ? 'Ítem agregado a la cuenta de la estación.' : `${items.length} ítems agregados a la cuenta de la estación.`);
+          this.announceAdded(
+            items.length === 1 ? 'Ítem agregado a la cuenta de la estación.' : `${items.length} ítems agregados a la cuenta de la estación.`,
+            res?.order_id,
+            res?.items ?? [],
+          );
           this.refreshSession();
         },
         error: (error: unknown) => {
@@ -1053,6 +1074,21 @@ export class ServiceSessionPageComponent {
           this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });
+  }
+
+  /**
+   * QUI-1458: with «Entregas automáticas», what is not prepared is delivered once added; for a few
+   * seconds it can be undone. What went to the bar waits for its «Listo» and is removed from the account.
+   * Off, the usual notice.
+   */
+  private announceAdded(message: string, orderId: number | undefined, lines: AddedLine[]): void {
+    const ids = lines.filter((line) => line.fulfillment_destination === 'stock' && !line.sent_to_bar).map((line) => line.id);
+    if (this.storeSettings.settings()?.restaurant?.auto_delivery !== true || !orderId || !ids.length) {
+      this.toast.success(message);
+      return;
+    }
+    this.autoDelivery.start(ids);
+    offerUndoAdded(this.toast, this.destroyRef, message, () => this.api.undoAddedItems(orderId, ids), () => this.refreshSession());
   }
 
   /** QUI-1192: «Entregar» returns the whole attention; apply it only if it is still this one. */

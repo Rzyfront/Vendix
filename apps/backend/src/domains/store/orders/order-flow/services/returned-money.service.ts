@@ -76,6 +76,10 @@ type Refund = Prisma.refundsGetPayload<{ select: typeof REFUNDS_SELECT }>;
 
 type ClaimHook = (tx: Prisma.TransactionClient, refund: { id: number } | null) => Promise<void>;
 
+interface OpenAccountOption {
+  openAccount?: boolean;
+}
+
 export interface ReturnablePayment {
   id: number;
   label: string;
@@ -134,10 +138,19 @@ export class ReturnedMoneyService {
     private readonly moduleRef: ModuleRef,
   ) {}
 
-  async getOptions(orderId: number): Promise<MoneyRefundOptions> {
+  /**
+   * `openAccount` (QUI-1440): lo pide solo la cancelación de un producto entregado, para
+   * resolver el sobrante de una cuenta de mesa o estación que sigue abierta (`draft`).
+   */
+  async getOptions(
+    orderId: number,
+    { openAccount = false }: OpenAccountOption = {},
+  ): Promise<MoneyRefundOptions> {
     const { sale, payments, refunds, pending_replacements } = await this.read(this.prisma, orderId);
     const { now } = previewOrderEffects(sale, 0);
-    let blocked_reason = this.blockedReason(sale, payments, refunds, pending_replacements);
+    let blocked_reason = this.blockedReason(
+      sale, payments, refunds, pending_replacements, openAccount,
+    );
     if (!blocked_reason) {
       blocked_reason = await assertNoLiveDepositAdvance(
         this.prisma, orderId, LIVE_DEPOSIT_ADVANCE_REFUND_REASON, payments,
@@ -191,6 +204,7 @@ export class ReturnedMoneyService {
     dto: CreateMoneyRefundDto,
     user: { id: number },
     onClaimed?: ClaimHook,
+    { openAccount = false }: OpenAccountOption = {},
   ) {
     const { payments, refunds } = await this.read(this.prisma, orderId);
     await assertNoLiveDepositAdvance(
@@ -207,7 +221,7 @@ export class ReturnedMoneyService {
 
     const type = this.typeOf(payment);
     if (awaitsExternalReversal(dto.refund_method, type)) {
-      await this.claim(orderId, payment.id, dto, null, onClaimed);
+      await this.claim(orderId, payment.id, dto, null, { onClaimed, openAccount });
       return this.throughGateway(payment, dto, user);
     }
 
@@ -215,7 +229,7 @@ export class ReturnedMoneyService {
     // Antes de reservar: sin caja abierta no sale efectivo.
     if (channel === 'cash') await this.sessions.assertSessionForSales(user.id);
     const refund = await this.prisma.$transaction((tx) =>
-      this.claim(orderId, payment.id, dto, user.id, onClaimed, tx), CLAIM_TX,
+      this.claim(orderId, payment.id, dto, user.id, { onClaimed, openAccount }, tx), CLAIM_TX,
     );
     let closed: Awaited<ReturnType<RefundFlowService['manuallyResolveRefund']>>;
     try {
@@ -350,11 +364,13 @@ export class ReturnedMoneyService {
     payments: readonly Payment[],
     refunds: readonly Refund[],
     pending_replacements: number,
+    openAccount: boolean,
   ): string | null {
     if (pending_replacements > 0) {
       return 'Este pedido tiene un producto por reponer. Entrégalo o marca que ya no se repone.';
     }
-    if (!REFUNDABLE_ORDER_STATES.includes(sale.state)) return 'Este pedido ya está cerrado.';
+    const open = openAccount && sale.state === 'draft';
+    if (!open && !REFUNDABLE_ORDER_STATES.includes(sale.state)) return 'Este pedido ya está cerrado.';
     if (sale.active_financial_split_id != null) return ErrorCodes.REF_ORDER_EFFECT_SPLIT_001.devMessage;
     if (refunds.some((row) => row.state !== 'completed')) {
       return ErrorCodes.REFUND_GATEWAY_IN_PROGRESS_001.devMessage;
@@ -486,18 +502,21 @@ export class ReturnedMoneyService {
     payment_id: number,
     dto: CreateMoneyRefundDto,
     user_id: number | null,
-    onClaimed?: ClaimHook,
+    options: OpenAccountOption & { onClaimed?: ClaimHook } = {},
     client?: Prisma.TransactionClient,
   ): Promise<{ id: number } | null> {
     if (!client) {
       return this.prisma.$transaction((tx) =>
-        this.claim(orderId, payment_id, dto, user_id, onClaimed, tx), CLAIM_TX,
+        this.claim(orderId, payment_id, dto, user_id, options, tx), CLAIM_TX,
       );
     }
+    const { onClaimed, openAccount = false } = options;
     const { order, sale, payments, refunds, pending_replacements } = await this.lockAndRead(
       client, orderId,
     );
-    const blocked = this.blockedReason(sale, payments, refunds, pending_replacements);
+    const blocked = this.blockedReason(
+      sale, payments, refunds, pending_replacements, openAccount,
+    );
     if (blocked) throw new VendixHttpException(ErrorCodes.REF_VALIDATE_001, blocked);
     if (
       dto.expected_paid != null &&

@@ -19,6 +19,8 @@ import {
   IconComponent,
   ToastService,
   TooltipComponent,
+  partialCancelMaxUnits,
+  partialCancelPromoNotice,
 } from '../../../../../../../../../shared/components';
 import type { BadgeVariant } from '../../../../../../../../../shared/components/badge/badge.component';
 import { CurrencyPipe } from '../../../../../../../../../shared/pipes/currency/currency.pipe';
@@ -49,6 +51,14 @@ import type {
   KitchenTicketItemRef,
   KitchenTicketItemRefStatus,
 } from '../../../../../../restaurant-ops/tables/interfaces/table.interface';
+import {
+  CANCEL_DELIVERED_BY_MANAGER,
+  type DeliveredCancelGate,
+} from '../../../../../../orders/components/delivered-item-cancellation/delivered-cancel.util';
+import {
+  DeliveredItemCancellationComponent,
+  type DeliveredCancellationTarget,
+} from '../../../../../../orders/components/delivered-item-cancellation/delivered-item-cancellation.component';
 import { ServiceStationsService } from '../../../service-stations.service';
 import { panelHour } from '../../../../../../../../../shared/utils/panel-reading.util';
 
@@ -72,6 +82,8 @@ export interface StationServiceLine {
   notes?: string | null;
   /** Rental / extension time of the station: not a product, never delivered. */
   service_line_kind?: string | null;
+  discount_amount?: number | string | null;
+  weight?: number | string | null;
   cancelled_at?: string | null;
   /** Why the line was cancelled (kitchen or order); the backend already left it out of the totals. */
   cancellation_reason?: string | null;
@@ -82,6 +94,13 @@ export interface StationServiceLine {
   inventory_consumed_at_fire?: boolean | null;
   products?: { product_type?: string | null } | null;
   kitchen_ticket_items?: KitchenTicketItemRef[] | null;
+}
+
+/** What the panel reads of the attention account. */
+export interface StationAccount {
+  grand_total: number | string;
+  discount_amount?: number | string | null;
+  delivered_cancel?: DeliveredCancelGate | null;
 }
 
 /** QUI-1210: the API reason of every line of a charged account (the only way out is the refund). */
@@ -122,6 +141,7 @@ const PHASE_VARIANT: Record<LineServicePhase, BadgeVariant> = {
     IconComponent,
     TooltipComponent,
     KitchenConfirmModalComponent,
+    DeliveredItemCancellationComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './session-items-panel.component.html',
@@ -143,10 +163,17 @@ export class SessionItemsPanelComponent {
   readonly serviceActive = input(false);
   /** The account is still a draft: lines can be removed. */
   readonly editable = input(false);
+  /** Money of the account the delivered cancellation needs, and its rule from the API. */
+  readonly account = input<StationAccount | null>(null);
+  readonly mayCancelDelivered = input(false);
+  readonly deliveredCancellation = signal<DeliveredCancellationTarget | null>(null);
+  readonly deliveredByManagerText = CANCEL_DELIVERED_BY_MANAGER;
   readonly chargedText = CHARGED_LINE_TEXT;
   /** One notice for a charged account: any live line whose API reason is «charged». */
   readonly accountCharged = computed(() => this.items().some((item) => !item.cancelled_at && item.remove_blocked_reason === CHARGED_LINE_TEXT));
   readonly timezone = input<string | null>(null);
+  /** QUI-1458: just added, the server is delivering them on its own: no «Entregar» meanwhile. */
+  readonly autoDeliveringIds = input<ReadonlySet<number>>(new Set<number>());
 
   /** The backend returns the whole attention after a delivery. */
   readonly sessionChanged = output<unknown>();
@@ -307,6 +334,7 @@ export class SessionItemsPanelComponent {
     if (this.awaitsStation(item)) return awaitingStationLabel(this.stationNameOf(item));
     if (phase === 'in_kitchen' && this.kitchenStatus(item) === 'in_preparation') return 'En preparación';
     if (phase === 'to_deliver' && this.needsKitchen(item)) return 'Listo para entregar';
+    if (phase === 'to_deliver' && this.autoDeliveringIds().has(item.id)) return 'Entregando…';
     return PHASE_LABEL[phase];
   }
 
@@ -317,7 +345,7 @@ export class SessionItemsPanelComponent {
   }
 
   canDeliver(item: StationServiceLine): boolean {
-    if (!this.serviceActive()) return false;
+    if (!this.serviceActive() || this.autoDeliveringIds().has(item.id)) return false;
     return canDeliverLine({
       delivered: this.isDelivered(item),
       cancelled: item.cancelled_at != null,
@@ -473,6 +501,43 @@ export class SessionItemsPanelComponent {
     this.kitchenPreview.set(null);
     this.pendingFireIds.set([]);
     this.firingItemId.set(null);
+  }
+
+  // ---------- Cancel a delivered product (QUI-1440, same window as the order detail and the table) ----------
+
+  /** Delivered with a balance still due: it is cancelled, not refunded. */
+  deliveredCancellable(item: StationServiceLine): boolean {
+    return (
+      this.serviceActive() &&
+      this.hasServiceState(item) &&
+      item.delivered_at != null &&
+      !item.cancelled_at &&
+      this.account()?.delivered_cancel === 'available'
+    );
+  }
+
+  requestCancelDelivered(item: StationServiceLine): void {
+    const orderId = this.orderId();
+    if (!orderId || !this.mayCancelDelivered() || !this.deliveredCancellable(item)) return;
+    const account = this.account();
+    const maxUnits = partialCancelMaxUnits(item, account);
+    this.deliveredCancellation.set({
+      orderId,
+      itemId: item.id,
+      itemName: item.product_name,
+      quantity: Number(item.quantity) || 1,
+      maxUnits,
+      partialNotice: partialCancelPromoNotice(item, account),
+      currentTotal: Number(account?.grand_total ?? 0),
+      // The server previews the whole line only: with units to choose, that total could be wrong.
+      serverPreview: maxUnits === 1,
+    });
+  }
+
+  onDeliveredRefundRequired(message: string): void {
+    this.deliveredCancellation.set(null);
+    this.toast.warning(message);
+    this.refreshRequested.emit();
   }
 
   requestRemove(item: StationServiceLine): void {

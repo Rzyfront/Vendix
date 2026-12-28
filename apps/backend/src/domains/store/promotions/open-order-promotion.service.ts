@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { VendixHttpException } from 'src/common/errors';
+import { CouponsService } from '../coupons/coupons.service';
 import { PromotionEngineService } from './promotion-engine/promotion-engine.service';
 import type {
   PromotionQuoteItemInput,
@@ -8,6 +10,7 @@ import { promotionDiscountByLine } from './promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
   persistedLineToPromotionQuoteItem,
+  resolvePreDiscountLineTax,
   retaxOpenOrderLines,
 } from './open-order-promotion.util';
 
@@ -23,7 +26,30 @@ export interface OpenOrderRepriceResult {
   discount_amount: number;
   /** subtotal + impuesto − descuento (sin envío ni propina). */
   items_total: number;
+  /** Solo con `keepCoupon`: el descuento que conserva, o por qué ya no aplica. */
+  coupon?: KeptCouponResult;
 }
+
+/** QUI-1440 — cupón que hoy descuenta en una cuenta abierta. */
+export interface OpenOrderCoupon {
+  id: number | null;
+  code: string;
+  state: string;
+}
+
+export interface KeptCouponResult {
+  code: string;
+  /** Descuento bruto del cupón sobre lo que queda. */
+  discount: number;
+  /** Ya no cumple sus condiciones: código y mensaje de la regla del cupón. */
+  lost: { error_code: string; message: string } | null;
+}
+
+/** Calcula sin escribir: solo interesa el resultado. */
+const NO_WRITES = {
+  order_items: { update: async () => undefined },
+  order_item_taxes: { update: async () => undefined },
+};
 
 /**
  * La cuenta abierta de una mesa refleja la promoción ANTES del cobro.
@@ -41,33 +67,55 @@ export interface OpenOrderRepriceResult {
 export class OpenOrderPromotionService {
   private readonly logger = new Logger(OpenOrderPromotionService.name);
 
-  constructor(private readonly promotionEngine: PromotionEngineService) {}
+  constructor(
+    private readonly promotionEngine: PromotionEngineService,
+    @Optional() private readonly coupons?: CouponsService,
+  ) {}
 
-  async repriceInTx(tx: any, orderId: number): Promise<OpenOrderRepriceResult> {
+  /**
+   * QUI-1440 — el cupón que la cuenta tiene descontado ahora, o `null`. Agregar o quitar
+   * productos deja el código en la orden sin su descuento: si lo guardado es solo la
+   * promoción, no hay cupón que conservar.
+   */
+  async readAppliedCouponInTx(tx: any, orderId: number): Promise<OpenOrderCoupon | null> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        customer_id: true, discount_amount: true, state: true,
+        coupon_id: true, coupon_code: true, coupon: { select: { code: true } },
+      },
+    });
+    const code: string | undefined = order?.coupon_code || order?.coupon?.code;
+    if (!code || !(Number(order.discount_amount) > 0)) return null;
+    const lines = await this.readLines(tx, orderId);
+    const quote = await this.quote(tx, orderId, order.customer_id ?? null, lines);
+    const promotions = await this.retax(NO_WRITES, lines, quote, 0);
+    if (Math.abs(Number(order.discount_amount) - promotions.discount_amount_base) <= 0.01) return null;
+    return { id: order.coupon_id ?? null, code, state: order.state };
+  }
+
+  /**
+   * `keepCoupon` (QUI-1440) lo pasa solo la cancelación de un producto entregado: vuelve a
+   * calcular ese cupón con sus reglas sobre las líneas vivas. Sin él, como siempre.
+   */
+  async repriceInTx(
+    tx: any,
+    orderId: number,
+    { keepCoupon = null }: { keepCoupon?: OpenOrderCoupon | null } = {},
+  ): Promise<OpenOrderRepriceResult> {
     const [order, lines] = await Promise.all([
       tx.orders.findFirst({
         where: { id: orderId },
         select: { customer_id: true },
       }),
-      tx.order_items.findMany({
-        where: { order_id: orderId, cancelled_at: null },
-        include: { order_item_taxes: true },
-        orderBy: { id: 'asc' },
-      }),
+      this.readLines(tx, orderId),
     ]);
 
     const quote = await this.quote(tx, orderId, order?.customer_id ?? null, lines);
-    const promotionTotal = roundMoney(Number(quote?.total_discount) || 0);
-    const retax = await retaxOpenOrderLines(tx, lines, [], promotionTotal, {
-      promotionTotal,
-      couponTotal: 0,
-      promotionByLine: promotionDiscountByLine(quote, lines.length, (lineId) => {
-        const index = Number(lineId);
-        return Number.isInteger(index) && index >= 0 && index < lines.length
-          ? index
-          : null;
-      }),
-    });
+    const coupon = keepCoupon
+      ? await this.quoteCoupon(tx, orderId, order?.customer_id ?? null, lines, quote, keepCoupon)
+      : undefined;
+    const retax = await this.retax(tx, lines, quote, coupon?.discount ?? 0);
 
     const subtotal = roundMoney(
       lines.reduce(
@@ -82,7 +130,99 @@ export class OpenOrderPromotionService {
       items_total: roundMoney(
         Math.max(0, subtotal + retax.tax_amount - retax.discount_amount_base),
       ),
+      ...(coupon ? { coupon } : {}),
     };
+  }
+
+  private readLines(tx: any, orderId: number): Promise<any[]> {
+    return tx.order_items.findMany({
+      where: { order_id: orderId, cancelled_at: null },
+      include: { order_item_taxes: true },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  private retax(
+    client: any,
+    lines: any[],
+    quote: PromotionQuoteResult | null,
+    couponTotal: number,
+  ) {
+    const promotionTotal = roundMoney(Number(quote?.total_discount) || 0);
+    return retaxOpenOrderLines(client, lines, [], roundMoney(promotionTotal + couponTotal), {
+      promotionTotal,
+      couponTotal,
+      promotionByLine: promotionDiscountByLine(quote, lines.length, (lineId) => {
+        const index = Number(lineId);
+        return Number.isInteger(index) && index >= 0 && index < lines.length
+          ? index
+          : null;
+      }),
+    });
+  }
+
+  /**
+   * Misma validación y misma base que al aplicar el cupón a la orden
+   * (`executeApplyOrderCoupon`): el bruto de las líneas menos la promoción. Un fallo que
+   * no sea una regla del cupón se lanza: nunca se pierde el descuento por un error.
+   */
+  private async quoteCoupon(
+    tx: any,
+    orderId: number,
+    customerId: number | null,
+    lines: any[],
+    quote: PromotionQuoteResult | null,
+    kept: OpenOrderCoupon,
+  ): Promise<KeptCouponResult> {
+    const none: KeptCouponResult = { code: kept.code, discount: 0, lost: null };
+    // No queda nada que descontar.
+    if (lines.length === 0) return none;
+    if (!this.coupons) throw new Error('CouponsService no disponible para recalcular el cupón');
+    const categoryIds = await loadCategoryIdsByProduct(
+      tx,
+      lines.map((line) => Number(line.product_id)),
+    );
+    const gross = lines.map((line) =>
+      roundMoney(
+        Number(line.total_price || 0) + resolvePreDiscountLineTax(line, line.order_item_taxes ?? []),
+      ),
+    );
+    const remaining = Math.max(
+      0,
+      roundMoney(
+        gross.reduce((sum, value) => sum + value, 0) - (Number(quote?.total_discount) || 0),
+      ),
+    );
+    if (remaining <= 0) return none;
+    try {
+      const { discount_amount } = await this.coupons.validate(
+        {
+          code: kept.code,
+          cart_subtotal: remaining,
+          customer_id: customerId ?? undefined,
+          items: lines.flatMap((line, index) =>
+            line.product_id
+              ? [{
+                  product_id: Number(line.product_id),
+                  category_id: null,
+                  category_ids: categoryIds.get(Number(line.product_id)) ?? null,
+                  line_total: gross[index],
+                }]
+              : [],
+          ),
+        } as any,
+        {
+          excludeOrderId: orderId,
+          orderCouponId: kept.id,
+          orderState: kept.state,
+          keepInactiveUsedByOrder: true,
+        },
+      );
+      return { ...none, discount: roundMoney(Math.min(discount_amount || 0, remaining)) };
+    } catch (error) {
+      if (!(error instanceof VendixHttpException) || !error.errorCode?.startsWith('CPN_')) throw error;
+      return { ...none, lost: { error_code: error.errorCode, message: error.message } };
+    }
   }
 
   /**

@@ -499,6 +499,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La factura en borrador todavía incluye productos que ya se reembolsaron o cancelaron. Abre la factura, pulsa «Cancelar» y vuelve a facturar desde la orden: saldrá solo con lo que el cliente conserva. No se usó ningún número nuevo.',
   ORD_ITEM_CANCEL_PAID_001:
     'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
+  ORD_ITEM_CANCEL_SURPLUS_001:
+    'Al cancelar queda un sobrante: elige si se devuelve o queda a favor del cliente.',
+  ORD_ITEM_CANCEL_COUPON_001:
+    'Sin este producto el cupón de la cuenta deja de aplicar: los demás productos pierden ese descuento. Confirma para cancelar de todas formas.',
+  ORD_ITEM_CANCEL_DELIVERED_PERM_001:
+    'Este producto ya se había entregado: lo cancela un encargado.',
   ORD_ITEM_CANCEL_CREDIT_PAID_001:
     'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
   ORD_ITEM_PARTIAL_CANCEL_001:
@@ -1661,6 +1667,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KITCHEN_FIRE_ALL_ALREADY_CONSUMED: 'Este plato ya se envió a cocina.',
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
+  ORDER_ITEM_UNDO_UNAVAILABLE:
+    'Ya no se puede deshacer. Si fue un error, cancela el producto desde la cuenta.',
   ORDER_ITEM_NOT_DELIVERABLE:
     'Aún no está listo. Podrás entregarlo cuando cocina o la barra lo marque «Listo» en el KDS.',
   KITCHEN_TICKET_NOT_READY:

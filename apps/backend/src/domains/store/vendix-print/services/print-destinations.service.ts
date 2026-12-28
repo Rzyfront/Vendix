@@ -9,6 +9,7 @@ import {
   kitchenStationDocumentId,
   parseKitchenStationDocumentId,
 } from '../../kitchen-fire/kitchen-station-document.util';
+import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { DirectPrintFormat, KITCHEN_FORMAT, LOCAL_DOCUMENT_FORMAT, POS_FORMATS } from '../vendix-print.constants';
 import { pickPrintRoute } from '../utils/print-routing.util';
@@ -130,6 +131,11 @@ export class PrintDestinationsService {
     } else {
       // Automática: solo las áreas con platos en ESTA ronda. Manual: todas las
       // de la orden, como la hoja completa que se reimprime hoy.
+      // QUI-1458 — lo de esta ronda que ya se entregó solo también se imprime.
+      const own =
+        (await loadAutoDeliveryStore(this.prisma, ticket.store_id)) != null
+          ? ticket.items.filter((i) => i.status === 'delivered')
+          : [];
       const items =
         trigger === 'auto'
           ? ticket.items
@@ -140,7 +146,7 @@ export class PrintDestinationsService {
               })
             ).flatMap((t) => t.items);
       const pending = new Set<number>(
-        items.filter(isLive).map((i) => kitchenItemStationId(i, ticket.kds_id)),
+        [...items.filter(isLive), ...own].map((i) => kitchenItemStationId(i, ticket.kds_id)),
       );
       sheets = [...pending]
         .sort((a, b) => a - b)

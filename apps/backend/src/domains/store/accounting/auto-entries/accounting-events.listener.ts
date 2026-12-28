@@ -23,6 +23,10 @@ import {
   CREDIT_SURPLUS_RESOLVED_EVENT,
   type CreditSurplusResolvedEvent,
 } from '../../payments/utils/credit-payment-legs.util';
+import {
+  BOOKED_SALE_CORRECTED,
+  type BookedSaleCorrectedEvent,
+} from '../../payments/utils/booked-sale-correction.util';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 
@@ -477,6 +481,24 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to reverse auto-entry for payment.voided #${event.payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /**
+   * QUI-1440 — se canceló un producto entregado y los abonos habían asentado un impuesto que
+   * la cuenta ya no tiene. No lanza hacia el emisor: la cancelación ya se completó.
+   */
+  @OnEvent(BOOKED_SALE_CORRECTED)
+  async handleBookedSaleCorrected(event: BookedSaleCorrectedEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'payments', event.organization_id))) return;
+      await this.auto_entry_service.onBookedSaleCorrected(event);
+      this.logger.log(`Auto-entry processed for ${BOOKED_SALE_CORRECTED} #${event.event_id}`);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${BOOKED_SALE_CORRECTED} #${event.event_id}: ${error.message}`,
         error.stack,
       );
     }

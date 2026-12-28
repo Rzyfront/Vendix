@@ -378,6 +378,17 @@ describe('KdsVoiceTracker (QUI-1272)', () => {
     expect(sync([ticket({ status: 'delivered', updated_at: at(6) })])).toEqual(['delivered']);
   });
 
+  it('QUI-1458: «Listo» que entregó solo se anuncia como listo; con la opción apagada, como entregado', () => {
+    const missed = (autoDelivery: boolean) => {
+      const own = new KdsVoiceTracker();
+      own.sync([ticket()], DAY, T0, undefined, autoDelivery);
+      const done = ticket({ status: 'delivered', ready_at: at(2), updated_at: at(2) });
+      return kinds(own.sync([done], DAY, T0 + 2 * MINUTE, undefined, autoDelivery));
+    };
+    expect(missed(true)).toEqual(['ready']);
+    expect(missed(false)).toEqual(['delivered']);
+  });
+
   it('QUI-1278: un ticket de entregas nace «ready» pero se anuncia como nuevo, sin «demorado»', () => {
     sync([]);
     const t = ticket({

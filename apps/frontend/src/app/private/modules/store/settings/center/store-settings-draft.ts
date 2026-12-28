@@ -31,6 +31,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
     block_close_without_payment: false,
     tables_auto_fire_on_add: false,
     table_search_by_categories: false,
+    auto_delivery: false,
     qr_scan_behavior: 'menu_only',
     qr_auto_fire: false,
     kitchen_mode: 'virtual',

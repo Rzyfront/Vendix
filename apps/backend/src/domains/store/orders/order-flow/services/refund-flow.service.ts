@@ -2084,6 +2084,7 @@ export class RefundFlowService {
       cancellationType?: OrderItemCancellationType;
       refundAmount?: number;
       reservationReleased?: boolean;
+      stockHandled?: boolean;
     }> = [];
     const stockByCancelCore = new Set<number>();
     if (preDelivery) {
@@ -2106,6 +2107,7 @@ export class RefundFlowService {
         undeliveredCancels.push({
           orderItemId: orderItem.id,
           refundAmount: Number(item.refund_amount),
+          stockHandled: refundOwnsStock,
           ...(firedDish
             ? {
                 cancellationType:

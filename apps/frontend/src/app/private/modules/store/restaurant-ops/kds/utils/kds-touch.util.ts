@@ -69,7 +69,8 @@ function itemReady(ticket: KitchenTicket, itemId: number, at: string): KitchenTi
 
 function itemUndone(ticket: KitchenTicket, itemId: number): KitchenTicket {
   const item = ticket.items?.find((it) => it.id === itemId);
-  if (item?.status !== 'ready' || (!isCooking(ticket.status) && ticket.status !== 'ready')) {
+  // QUI-1458: con «Entregas automáticas» el plato listo ya figura entregado.
+  if ((item?.status !== 'ready' && item?.status !== 'delivered') || (!isCooking(ticket.status) && ticket.status !== 'ready')) {
     return ticket;
   }
   const items = setStatus(

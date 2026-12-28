@@ -71,17 +71,21 @@ const BUDGET = {
   'Cobrar en POS (× 1)': 219,
   'Cobrar en POS (× 20)': 542,
   'Emitir factura de una venta (× 20)': 351,
-  'Cancelar un producto de una orden': 59,
-  'Pagar una orden (× 19)': 514,
-  'Entregar un producto de la orden': 74,
+  // QUI-1458: +1, relee la línea con la orden bloqueada (pudo entregarse mientras tanto).
+  'Cancelar un producto de una orden': 60,
+  'Pagar una orden (× 19)': 515,
+  // QUI-1458: +1, relee la cocina con la orden bloqueada (pudo deshacerse el «Listo»).
+  'Entregar un producto de la orden': 75,
   'Recibir una remisión (× 20)': 154,
   'Abrir una mesa': 26,
   'Agregar productos a una mesa': 84,
   'Abrir la cuenta de una mesa': 21,
   'Cocina: empezar ticket': 27,
-  'Cocina: plato listo': 27,
-  'Cocina: ticket listo': 29,
-  'Entregar un producto de la mesa': 87,
+  // QUI-1458: «Listo» no leía los ajustes de la tienda; con uno sabe si entrega solo.
+  'Cocina: plato listo': 28,
+  'Cocina: ticket listo': 30,
+  // QUI-1458: +1, la misma relectura.
+  'Entregar un producto de la mesa': 88,
   'Pagos de la mesa': 7,
   'Cerrar una mesa': 32,
   'Carrito tienda en línea': 33,

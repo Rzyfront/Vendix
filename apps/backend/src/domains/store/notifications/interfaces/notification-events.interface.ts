@@ -28,6 +28,11 @@ export interface OrderStatusChangedEvent {
    * sin tocar su código.
    */
   source?: 'kitchen_bridge' | string;
+  /**
+   * QUI-1458: la entregó «Entregas automáticas», no una persona. `ready` =
+   * cocina dio «Listo»; `sent` = se envió a cocina; `added` = se agregó o cobró.
+   */
+  auto_delivery?: 'added' | 'sent' | 'ready';
 }
 
 export interface PaymentReceivedEvent {

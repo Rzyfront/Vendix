@@ -30,6 +30,7 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { MoneyRefundFieldsComponent } from './money-refund-fields.component';
 import { MoneyRefundForm } from './money-refund-form';
+import { moneyRefundIssue } from './money-refund-notice.util';
 
 export const MONEY_REFUND_REASON_PRESETS: readonly string[] = [
   'Demora',
@@ -265,8 +266,8 @@ export class OrderMoneyRefundModalComponent {
       (result) => {
         if (result?.pending) return 'pending';
         // Primero lo que obliga a revisar dónde quedó el dinero.
-        if (result?.wallet_credited === false) return 'wallet_failed';
-        if (result?.cash_movement?.status === 'pending') return 'cash_pending';
+        const issue = moneyRefundIssue(result);
+        if (issue) return issue;
         return result?.left_owed ? 'left_owed' : 'done';
       },
       this.preview()!.now.paid,

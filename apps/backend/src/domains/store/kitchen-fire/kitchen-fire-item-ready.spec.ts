@@ -168,7 +168,10 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     expect(t.statuses()).toEqual(['ready', 'in_preparation']);
     expect(ticket.status).toBe('in_preparation');
     expect(t.events()).toEqual(['ticket.updated']);
-    expect(t.emitter.emit).not.toHaveBeenCalled();
+    // QUI-1458: sin aviso de ticket listo; solo «puede entregarse solo», y solo ese plato.
+    expect(t.emitter.emit.mock.calls).toEqual([
+      ['order.auto_delivery_requested', { store_id: 1, order_id: 7, order_item_ids: [101], trigger: 'ready' }],
+    ]);
     expect(t.sessions.assertCanMutateStationTicket).toHaveBeenCalledWith(2);
   });
 
@@ -354,6 +357,84 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     ]);
     await t.service.revertTicket(40);
     expect(t.statuses()).toEqual(['delivered', 'pending']);
+  });
+
+  // QUI-1458 — deshacer el «Listo» de un plato que se entregó solo.
+  describe('«Entregas automáticas»', () => {
+    function delivered(automatic: boolean) {
+      const t = build('in_preparation', [
+        { id: 1, status: 'delivered' },
+        { id: 2, status: 'in_preparation' },
+      ]);
+      t.prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 7, state: 'processing' }]);
+      t.prisma.order_events = {
+        findFirst: jest.fn().mockResolvedValue({ payload: automatic ? { automatic: true } : null }),
+      };
+      t.prisma.order_items = {
+        findFirst: jest.fn().mockResolvedValue({ order_id: 7 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      t.prisma.audit_logs = { create: jest.fn().mockResolvedValue({}) };
+      return t;
+    }
+
+    it('vuelve a preparación y la línea deja de estar entregada', async () => {
+      const t = delivered(true);
+      await t.service.unmarkTicketItemReady(1);
+      expect(t.statuses()).toEqual(['in_preparation', 'in_preparation']);
+      expect(t.events()).toEqual(['ticket.reverted']);
+      expect(t.prisma.order_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 101, order_id: 7 },
+          data: expect.objectContaining({ delivered_at: null, delivered_by_user_id: null }),
+        }),
+      );
+      expect(t.history.record).toHaveBeenCalledWith(
+        t.prisma,
+        expect.objectContaining({ type: 'item_delivery_reverted', orderItemId: 101 }),
+      );
+      // Cancelarlo después pide el mismo permiso que si siguiera entregado (QUI-1440).
+      expect(t.prisma.audit_logs.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'kitchen_ticket.delivery_reopened',
+          resource_id: 7,
+          metadata: { ticket_id: 40, order_item_ids: [101] },
+        }),
+      });
+    });
+
+    it('si el plato ya pasó a la cuenta de una habitación, se deshace en esa cuenta', async () => {
+      const t = delivered(true);
+      t.prisma.order_items.findFirst.mockResolvedValue({ order_id: 500 });
+      await t.service.unmarkTicketItemReady(1);
+      expect(t.prisma.order_events.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ order_id: { in: [500, 7] } }) }),
+      );
+      expect(t.prisma.order_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 101, order_id: 500 } }),
+      );
+      expect(t.prisma.audit_logs.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ resource_id: 500 }),
+      });
+    });
+
+    it('un ticket vencido no se reabre', async () => {
+      const t = delivered(true);
+      t.state.status = 'expired';
+      await expect(t.service.unmarkTicketItemReady(1)).rejects.toMatchObject({
+        errorCode: 'KITCHEN_TICKET_EXPIRED',
+      });
+      expect(t.prisma.order_items.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('lo que entregó una persona no se reabre desde cocina', async () => {
+      const t = delivered(false);
+      await expect(t.service.unmarkTicketItemReady(1)).rejects.toMatchObject({
+        errorCode: 'KITCHEN_TICKET_ALREADY_DELIVERED',
+      });
+      expect(t.statuses()).toEqual(['delivered', 'in_preparation']);
+      expect(t.prisma.order_items.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   // QUI-1366 — lo que se entrega por KDS espera a que su estación lo despache.

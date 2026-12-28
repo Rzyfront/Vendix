@@ -191,6 +191,13 @@ function build(
     }),
   };
 
+  const eventEmitter = {
+    emit: jest.fn(() => {
+      calls.push('auto-delivery');
+      return true;
+    }),
+  };
+
   const service = new LodgingRoomChargesService(
     prisma as any,
     orderFlow as any,
@@ -200,9 +207,11 @@ function build(
     settings as any,
     orderHistory as any,
     kitchenFire as any,
+    eventEmitter as any,
   );
   return {
     calls,
+    eventEmitter,
     kitchenFire,
     service,
     prisma,
@@ -266,6 +275,31 @@ describe('LodgingRoomChargesService (H3.6)', () => {
       });
       expect(Number(ctx.charges[0].cost_amount)).toBe(12000);
       expect(ctx.tableSessions.closeSession).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1458: announces the moved lines once, on the folio order; a double click announces nothing', async () => {
+      const ctx = build();
+
+      await ctx.service.chargeToRoom({ reservation_room_id: 8, order_id: 900 });
+      await ctx.service.chargeToRoom({ reservation_room_id: 8, order_id: 900 });
+
+      expect(ctx.eventEmitter.emit.mock.calls).toEqual([
+        [
+          'order.auto_delivery_requested',
+          { store_id: 3, order_id: 500, order_item_ids: [11, 12], trigger: 'added' },
+        ],
+      ]);
+    });
+
+    it('QUI-1458: a failing announcement never fails the charge', async () => {
+      const ctx = build();
+      ctx.eventEmitter.emit.mockImplementation(() => {
+        throw new Error('bus');
+      });
+
+      const result = await ctx.service.chargeToRoom({ reservation_room_id: 8, order_id: 900 });
+
+      expect(result.amount).toBe(45000);
     });
 
     it('records draft → cancelled in the history of the source sale', async () => {
@@ -375,7 +409,7 @@ describe('LodgingRoomChargesService (H3.6)', () => {
       expect(ctx.kitchenFire.prepareFireContext).toHaveBeenCalledWith(910, [21], ctx.tx);
       expect(ctx.kitchenFire.fireOrderItemsInTx).toHaveBeenCalledWith(ctx.tx, 3, { firedItemIds: [21] });
       // Fired (stock leaves at fire) before the delivery commit skips those lines and before they move.
-      expect(ctx.calls).toEqual(['fire-candidates', 'fire', 'stock', 'move', 'emit']);
+      expect(ctx.calls).toEqual(['fire-candidates', 'fire', 'stock', 'move', 'emit', 'auto-delivery']);
       expect(ctx.tx.order_items.findMany).toHaveBeenCalledWith({
         where: {
           order_id: 910,
@@ -408,7 +442,7 @@ describe('LodgingRoomChargesService (H3.6)', () => {
       const ctx = build({ industries: ['hospitality'], unsent: [21] });
       await ctx.service.chargeToRoom({ reservation_room_id: 8, table_session_id: 31 });
       expect(ctx.kitchenFire.prepareFireContext).not.toHaveBeenCalled();
-      expect(ctx.calls).toEqual(['stock', 'move']);
+      expect(ctx.calls).toEqual(['stock', 'move', 'auto-delivery']);
     });
 
     it('rejects a table already paid', async () => {

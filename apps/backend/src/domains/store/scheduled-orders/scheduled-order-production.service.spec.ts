@@ -653,7 +653,7 @@ describe('ScheduledOrderProductionService.start', () => {
 
 
 describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
-  function build(opts: { status?: string; items?: Array<{ id: number }> } = {}) {
+  function build(opts: { status?: string; items?: Array<{ id: number }>; auto?: boolean } = {}) {
     const schedule = { id: 7, store_id: 3, order_id: 40, status: opts.status ?? 'scheduled' };
     const client = {
       order_items: { findMany: jest.fn().mockResolvedValue(opts.items ?? [{ id: 11 }, { id: 12 }]) },
@@ -663,7 +663,20 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
         findFirst: jest.fn().mockResolvedValue(schedule),
       },
       withoutScope: jest.fn().mockReturnValue(client),
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({ settings: { restaurant: { auto_delivery: opts.auto === true } } }),
+      },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({ state: 'processing', channel: 'pos', delivery_type: 'pickup' }),
+      },
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 21, item_type: 'physical', products: { product_type: 'physical', kds_delivery: null } },
+        ]),
+      },
     };
+    const events = { emit: jest.fn() };
     const scheduledOrders = {
       registerProductionStartHook: jest.fn(),
       transition: jest.fn().mockResolvedValue({ ...schedule, status: 'in_production' }),
@@ -685,10 +698,10 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
       {} as any,
       {} as any,
       {} as any,
-      { emit: jest.fn() } as any,
+      events as any,
       kitchenFire as any,
     );
-    return { service, client, scheduledOrders, kitchenFire, fireTx };
+    return { service, client, scheduledOrders, kitchenFire, fireTx, events };
   }
 
   let ctx: jest.SpyInstance;
@@ -767,6 +780,18 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
       errorCode: 'SCHED_NOTHING_TO_SEND',
     });
     expect(kitchenFire.fireOrderItems).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1458: solo bebidas y «Entregas automáticas»: enviarlo lo confirma y pide su entrega', async () => {
+    const { service, scheduledOrders, events } = build({ items: [], auto: true });
+    await service.sendToKitchen(7);
+    expect(scheduledOrders.transition).toHaveBeenCalledWith(7, 'in_production', expect.any(String));
+    expect(events.emit).toHaveBeenCalledWith('order.auto_delivery_requested', {
+      store_id: 3,
+      order_id: 40,
+      order_item_ids: [21],
+      trigger: 'sent',
+    });
   });
 
   it('QUI-1278: sin platos pero con bebidas de entrega por KDS, las envía y pasa a producción', async () => {

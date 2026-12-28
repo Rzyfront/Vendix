@@ -6,6 +6,7 @@ import {
   OrderFlowController,
   OrderRefundsController,
 } from './order-flow.controller';
+import { UndoAddedItemsController } from './undo-added-items.controller'; // QUI-1458
 import { MoneyRefundsController } from './money-refunds.controller';
 import { ReturnedMoneyService } from './services/returned-money.service';
 import { ReturnDecisionsController } from './return-decisions.controller';
@@ -27,6 +28,8 @@ import { SettingsModule } from '../../settings/settings.module';
 import { OrderEtaService } from '../services/order-eta.service';
 import { OrderAutoFulfillmentListener } from './listeners/order-auto-fulfillment.listener';
 import { KitchenOrderDeliveredListener } from './listeners/kitchen-order-delivered.listener';
+import { AutoDeliveryListener } from './listeners/auto-delivery.listener'; // QUI-1458
+import { UndoAddedItemsService } from './services/undo-added-items.service'; // QUI-1458
 import { KitchenOrderDeliveryRevertedListener } from './listeners/kitchen-order-delivery-reverted.listener';
 import { ReturnCreditNoteAcceptedListener } from './listeners/return-credit-note-accepted.listener';
 import { PaymentFromDispatchRouteListener } from './listeners/payment-from-dispatch-route.listener';
@@ -68,7 +71,7 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     // payments.module.ts) so DI resolves on both sides of the cycle.
     forwardRef(() => PaymentsModule),
   ],
-  controllers: [OrderFlowController, OrderRefundsController, MoneyRefundsController, ReturnDecisionsController],
+  controllers: [OrderFlowController, UndoAddedItemsController, OrderRefundsController, MoneyRefundsController, ReturnDecisionsController],
   providers: [
     OrderFlowService,
     // QUI-1015: retention of the advance when a scheduled order is cancelled. All
@@ -100,6 +103,9 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     KitchenOrderDeliveredListener,
     // Restaurant: KDS reversa -> order delivered->processing bridge.
     KitchenOrderDeliveryRevertedListener,
+    // QUI-1458: «Entregas automáticas» y el «Deshacer» al agregar.
+    AutoDeliveryListener,
+    UndoAddedItemsService,
     // COD: dispatch route settlement -> COD order balance bridge (paso 7).
     PaymentFromDispatchRouteListener,
     // QUI-1383: nota crédito de una entrega parcial aceptada -> baja la deuda.

@@ -658,6 +658,11 @@ export interface RestaurantSettings {
    */
   table_search_by_categories?: boolean;
   /**
+   * QUI-1458 — «Entregas automáticas». Missing/null resolves to off. Lo que no
+   * se prepara queda entregado al agregarlo; lo de cocina y barra, con «Listo».
+   */
+  auto_delivery?: boolean;
+  /**
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */
   kitchen_mode?: KitchenMode;

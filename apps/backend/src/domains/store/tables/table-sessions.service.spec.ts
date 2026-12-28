@@ -17,11 +17,13 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
   let settingsService: any;
   let prismaMock: any;
   let context: any;
-  let orderHistory: { record: jest.Mock };
+  let orderHistory: { record: jest.Mock; recordMany: jest.Mock };
   let orderFlowService: {
     markItemDelivered: jest.Mock;
     settlePaidTableOrder: jest.Mock;
     markFinishPendingAfterPayment: jest.Mock;
+    markSaleReadyToCloseInTx: jest.Mock;
+    closeMarkedSale: jest.Mock;
   };
 
   const STORE_ID = 100;
@@ -162,11 +164,16 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       })),
     };
     // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
-    orderHistory = { record: jest.fn().mockResolvedValue(null) };
+    orderHistory = {
+      record: jest.fn().mockResolvedValue(null),
+      recordMany: jest.fn().mockResolvedValue(undefined),
+    };
     orderFlowService = {
       markItemDelivered: jest.fn(),
       settlePaidTableOrder: jest.fn().mockResolvedValue(undefined),
       markFinishPendingAfterPayment: jest.fn().mockResolvedValue(undefined),
+      markSaleReadyToCloseInTx: jest.fn().mockResolvedValue(false),
+      closeMarkedSale: jest.fn().mockResolvedValue(undefined),
     };
 
     service = new TableSessionsService(
@@ -264,8 +271,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         .mockResolvedValueOnce({ id: 76 });
       prismaMock.orders.findUnique.mockResolvedValue({ grand_total: 100 });
       prismaMock.payments.findMany.mockResolvedValue([
-        { id: 400, amount: 40 },
-        { id: paymentId, amount: 60 },
+        { id: 400, state: 'succeeded', amount: 40, withheld_amount: 0 },
+        { id: paymentId, state: 'succeeded', amount: 60, withheld_amount: 0 },
       ]);
 
       await expect(
@@ -300,13 +307,40 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: 76 });
       prismaMock.orders.findUnique.mockResolvedValue({ grand_total: 100 });
-      prismaMock.payments.findMany.mockResolvedValue([{ id: paymentId, amount: 60 }]);
+      prismaMock.payments.findMany.mockResolvedValue([
+        { id: paymentId, state: 'succeeded', amount: 60, withheld_amount: 0 },
+      ]);
 
       await expect(
         service.projectOrderPaymentToTableSession(orderId, paymentId),
       ).rejects.toMatchObject({
         errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
       });
+    });
+
+    it.each([
+      ['lo que falta', 20, true],
+      ['menos de lo que falta', 15, false],
+    ])('QUI-1440: mesa ya cerrada con parte de un abono devuelta, el cobro trae %s', async (_case, amount, settles) => {
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 76 });
+      // Abonó 70 y se le devolvieron 10: de 80 debía 20.
+      prismaMock.orders.findUnique.mockResolvedValue({
+        grand_total: 80, tip_amount: 0,
+        refunds: [{
+          state: 'completed', amount: 10, payment_id: 400, subtotal_refund: 10, tax_refund: 0, shipping_refund: 0,
+          order_effect: 'owed', order_discount_amount: 0, refund_items: [],
+        }],
+      });
+      prismaMock.payments.findMany.mockResolvedValue([
+        { id: 400, state: 'partially_refunded', amount: 70, withheld_amount: 0 },
+        { id: paymentId, state: 'succeeded', amount, withheld_amount: 0 },
+      ]);
+
+      const projection = service.projectOrderPaymentToTableSession(orderId, paymentId);
+      if (settles) await expect(projection).resolves.toBeNull();
+      else await expect(projection).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001' });
     });
 
     it('is idempotent on a second projection: no new paid_at or event', async () => {
@@ -1423,6 +1457,30 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(kds.sendDeliveryLinesInTx).toHaveBeenCalledWith(prismaMock, STORE_ID, 100);
       expect(kds.emitDeliveryTicketsAfterCommit).toHaveBeenCalledWith(STORE_ID, [900]);
       expect((service as any).stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1458: con «Entregas automáticas» deja quién agregó cada línea; lo del comensal no', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 709 });
+      prismaMock.orders.update.mockResolvedValue({});
+      const kds = (service as any).kitchenFireService;
+      const sent = (auto_delivery: boolean) => ({
+        createdTicketIds: [], joinedTicketIds: [], orderItemIds: [], settings: { restaurant: { auto_delivery } },
+      });
+      const items = { items: [{ product_id: 51, quantity: 1 }] } as any;
+
+      kds.sendDeliveryLinesInTx.mockResolvedValueOnce(sent(false));
+      await service.addItems(1, items);
+      kds.sendDeliveryLinesInTx.mockResolvedValueOnce(sent(true));
+      await service.addItems(1, items, { channel: 'ecommerce' });
+      expect(orderHistory.recordMany).not.toHaveBeenCalled();
+
+      kds.sendDeliveryLinesInTx.mockResolvedValueOnce(sent(true));
+      await service.addItems(1, items);
+      expect(orderHistory.recordMany).toHaveBeenCalledWith(prismaMock, [
+        expect.objectContaining({ type: 'item_added', orderId: 100, orderItemId: 709 }),
+      ]);
     });
 
     it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {
@@ -2741,6 +2799,52 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
     });
 
+    // ─── QUI-1440 — la cuenta quedó pagada al cancelar un producto ───────
+    it('QUI-1440 — una cuenta pagada sin cobro se cierra con la mesa: marca en la transacción, cierre después', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: null });
+      prismaMock.table_sessions.update.mockResolvedValue({});
+      prismaMock.tables.update.mockResolvedValue({});
+      orderFlowService.markSaleReadyToCloseInTx.mockResolvedValue(true);
+
+      await service.closeSession(77);
+
+      expect(orderFlowService.markSaleReadyToCloseInTx).toHaveBeenCalledWith(
+        expect.anything(), { id: 10, store_id: STORE_ID }, { from: 'account_close' },
+      );
+      // Orden bloqueada → mesa cerrada → marca → cierre de la venta.
+      const at = (mock: jest.Mock) => mock.mock.invocationCallOrder[0];
+      expect(at(prismaMock.$queryRaw)).toBeLessThan(at(prismaMock.table_sessions.update));
+      expect(at(prismaMock.table_sessions.update)).toBeLessThan(at(orderFlowService.markSaleReadyToCloseInTx));
+      expect(at(orderFlowService.markSaleReadyToCloseInTx)).toBeLessThan(at(orderFlowService.closeMarkedSale));
+      expect(orderFlowService.closeMarkedSale).toHaveBeenCalledWith(10);
+      // La mesa sigue sin escribir el estado de la orden.
+      expect(prismaMock.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1440 — si no se puede dejar la marca, la mesa tampoco se cierra', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: null });
+      prismaMock.table_sessions.update.mockResolvedValue({});
+      prismaMock.tables.update.mockResolvedValue({});
+      orderFlowService.markSaleReadyToCloseInTx.mockRejectedValue(new Error('sin conexión'));
+      await expect(service.closeSession(77)).rejects.toThrow('sin conexión');
+      expect(orderFlowService.closeMarkedSale).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1440 — con saldo no cierra la venta, y una mesa ya cobrada no hace consultas de más', async () => {
+      prismaMock.table_sessions.update.mockResolvedValue({});
+      prismaMock.tables.update.mockResolvedValue({});
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: null });
+      await service.closeSession(77);
+      expect(orderFlowService.closeMarkedSale).not.toHaveBeenCalled();
+
+      orderFlowService.markSaleReadyToCloseInTx.mockClear();
+      prismaMock.$queryRaw.mockClear();
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: new Date() });
+      await service.closeSession(77);
+      expect(orderFlowService.markSaleReadyToCloseInTx).not.toHaveBeenCalled();
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+    });
+
     // ─── QUI-1313 — «No permitir cerrar mesa sin pago» ───────────────────
     describe('QUI-1313: flag «No permitir cerrar mesa sin pago»', () => {
       const unpaidOrder = {
@@ -3982,6 +4086,22 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(emit.mock.invocationCallOrder[call]).toBeGreaterThan(
         (prismaMock.orders.update as jest.Mock).mock.invocationCallOrder[0],
       );
+    });
+
+    it('QUI-1458: al deshacer recotiza la cuenta, salvo que la cancelación ya lo hiciera con su cupón', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ id: 83 });
+      const reprice = jest
+        .spyOn(service as any, 'repriceOpenAccountAfterItemChange')
+        .mockResolvedValue(undefined);
+      const emit = (service as any).eventEmitter.emit as jest.Mock;
+      const changes = () => emit.mock.calls.filter(([name]) => name === 'order.items_changed').length;
+      const before = changes();
+
+      await service.handleItemsUndone({ store_id: STORE_ID, order_id: 9001, repriced: true });
+      expect(reprice).not.toHaveBeenCalled();
+      await service.handleItemsUndone({ store_id: STORE_ID, order_id: 9001 });
+      expect(reprice).toHaveBeenCalledWith(9001);
+      expect(changes()).toBe(before + 2);
     });
 
     it('si la recotización tras cancelar falla, la cancelación no se rompe', async () => {

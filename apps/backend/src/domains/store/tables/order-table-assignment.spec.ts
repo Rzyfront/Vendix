@@ -448,6 +448,13 @@ describe('TableSessionsService.assignOrderToTable', () => {
       shipping_method_id: null,
       delivery_type: 'dine_in',
     });
+    // QUI-1458: lo que la orden ya traía se entrega como lo de cualquier mesa.
+    expect(emit).toHaveBeenCalledWith('order.auto_delivery_requested', {
+      store_id: STORE_ID,
+      order_id: ORDER_ID,
+      trigger: 'added',
+      all_lines: true,
+    });
   });
 
   it('mesa con sesión abierta de otra cuenta: rechaza sin escribir', async () => {
