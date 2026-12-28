@@ -68,6 +68,13 @@ export class BulkCustomerChangesPanelComponent {
   /** Catálogo de etiquetas del CRM de la tienda. */
   readonly crmTags = input<readonly SelectorOption[]>([]);
 
+  /** Catálogo de segmentos de la tienda. */
+  readonly crmSegments = input<readonly SelectorOption[]>([]);
+  /** Personas que pueden quedar como responsables. */
+  readonly staff = input<readonly SelectorOption[]>([]);
+  /** Campos que esta persona no puede cambiar. */
+  readonly hiddenFields = input<readonly BulkCustomerFieldKey[]>([]);
+
   /** Campos que el usuario activó explícitamente. */
   readonly activeFields = model<ReadonlySet<BulkCustomerFieldKey>>(
     new Set<BulkCustomerFieldKey>(),
@@ -76,7 +83,12 @@ export class BulkCustomerChangesPanelComponent {
   readonly resetRequested = output<void>();
 
   /** Bloques con sus campos, en el orden del registro. */
-  readonly groups = getBulkCustomerGroups();
+  readonly groups = computed(() =>
+    getBulkCustomerGroups().map(({ group, fields }) => ({
+      group,
+      fields: fields.filter((field) => !this.hiddenFields().includes(field.key)),
+    })),
+  );
 
   /**
    * Configuraciones activadas que EXISTEN en el contrato. Se cuenta contra el
@@ -85,7 +97,7 @@ export class BulkCustomerChangesPanelComponent {
   readonly activeCount = computed<number>(() => {
     const active = this.activeFields();
     let count = 0;
-    for (const group of this.groups) {
+    for (const group of this.groups()) {
       for (const field of group.fields) {
         if (active.has(field.key)) count += 1;
       }
@@ -104,6 +116,10 @@ export class BulkCustomerChangesPanelComponent {
         return this.priceTiers();
       case 'crm-tags':
         return this.crmTags();
+      case 'crm-segments':
+        return this.crmSegments();
+      case 'staff':
+        return this.staff();
       default:
         return [];
     }
@@ -130,12 +146,7 @@ export class BulkCustomerChangesPanelComponent {
    * ese valor SÍ viajaría al backend.
    */
   private resetControl(key: BulkCustomerFieldKey): void {
-    const control = this.form().get(key);
-    if (!control) return;
-    if (control instanceof FormGroup) {
-      control.reset({ mode: 'add', ids: [] });
-      return;
-    }
-    control.reset();
+    // Todos los controles vuelven a su valor inicial.
+    this.form().get(key)?.reset();
   }
 }

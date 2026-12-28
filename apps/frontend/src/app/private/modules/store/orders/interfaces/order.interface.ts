@@ -306,6 +306,10 @@ export interface Order {
     payment_id?: number | null;
     refund_method?: string | null;
     withholding_reversed?: number | string | null;
+    /** QUI-1398 — intereses devueltos y conservados, aparte de `amount`. */
+    interest_refund?: number | string | null;
+    interest_kept_owed?: number | string | null;
+    interest_kept_paid?: number | string | null;
     notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
@@ -1721,8 +1725,36 @@ export interface CreateRefundRequest {
   reason: string;
   /** QUI-1359 — confirma devolver por otro medio aunque Wompi ya anuló un pago. */
   confirm_voided_payment?: boolean;
+  /** QUI-1398 — intereses de una venta a crédito: lo que eligió la persona. */
+  interest_owed?: InterestOwedAnswer;
+  interest_paid?: InterestPaidAnswer;
+  /** Productos de la misma devolución que salen antes, en otro reembolso. */
+  refunded_before?: { order_item_id: number; quantity: number }[];
   notes?: string;
   bank_account_id?: number;
+}
+
+/** Intereses que el cliente aún debe: quitarlos o que los siga debiendo. */
+export type InterestOwedAnswer = 'forgive' | 'keep';
+/** Intereses que ya pagó: devolverlos o que la tienda los conserve. */
+export type InterestPaidAnswer = 'refund' | 'keep';
+/** Montos que vio la persona al responder. */
+export interface InterestSeen {
+  owed: number;
+  paid: number;
+}
+
+/** QUI-1398 — intereses de lo que se devuelve; todo lo calcula el servidor. */
+export interface RefundInterest extends InterestSeen {
+  forgiven: number;
+  kept_owed: number;
+  refunded: number;
+  kept_paid: number;
+  /** Lo que el cliente debe de la venta antes y después de la devolución. */
+  balance: number;
+  balance_after: number;
+  /** Todo lo que recibe: productos e intereses. */
+  customer_refund: number;
 }
 
 export interface RefundItemCalculation {
@@ -1782,6 +1814,8 @@ export interface RefundCalculationResult {
   voided_payment?: { amount: number; code: string; message: string };
   /** QUI-1383 — lo que la nota de una entrega parcial ya bajó de la deuda. */
   debt_covered?: number;
+  /** QUI-1398 — solo si lo que se devuelve trae intereses por decidir. */
+  interest?: RefundInterest;
 }
 
 export interface RefundTicketResponse {
@@ -1807,6 +1841,11 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
+  /** QUI-1398 — qué se decidió con los intereses de lo devuelto. */
+  interest_refund?: number | string | null;
+  interest_forgiven?: number | string | null;
+  interest_kept_owed?: number | string | null;
+  interest_kept_paid?: number | string | null;
   /** QUI-1397 — lo que eligió la persona; `null` = nadie eligió. */
   order_effect?: 'owed' | 'discount' | null;
   /** Parte que bajó el valor del pedido. */
@@ -1976,6 +2015,11 @@ export interface CreateReturnDecisionRequest {
     tip_amount?: number;
     confirm_voided_payment?: boolean;
     bank_account_id?: number;
+    interest_owed?: InterestOwedAnswer;
+    interest_paid?: InterestPaidAnswer;
+    interest_seen?: InterestSeen;
+    /** Los de los productos que quedan como saldo a favor. */
+    credit_interest_seen?: InterestSeen;
   };
   partial?: Omit<CreateMoneyRefundRequest, 'reason'>;
 }

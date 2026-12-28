@@ -1,3 +1,4 @@
+import { REFUND_INTEREST_SELECT } from './shared/credit-interest-return.util';
 import { ORDER_LINK_EVENTS, continuesInNewOrder, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
@@ -203,6 +204,7 @@ import { PromotionEngineService } from '../promotions/promotion-engine/promotion
 import { CouponsService } from '../coupons/coupons.service';
 import {
   applyGrossDiscountRetax,
+  preDiscountTaxAmounts,
   distributeAmount,
   resolveGrossDiscountByLine,
   type GrossDiscountableLine,
@@ -2029,7 +2031,9 @@ export class OrdersService {
     const [refunds, notes, folios, payments] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: { in: ids } },
-        select: { order_id: true, state: true, amount: true, payment_id: true, notes: true },
+        select: {
+          order_id: true, state: true, amount: true, interest_refund: true, payment_id: true, notes: true,
+        },
       }),
       this.prisma.dispatch_notes.findMany({
         where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
@@ -2458,6 +2462,7 @@ export class OrdersService {
             // QUI-1360 — con esto la pantalla sabe si el pago volvió completo.
             refund_method: true,
             withholding_reversed: true,
+            ...REFUND_INTEREST_SELECT,
             notes: true,
           },
         },
@@ -2565,6 +2570,7 @@ export class OrdersService {
                 scope: true,
                 value: true,
                 is_auto_apply: true,
+                rule_type: true,
               },
             },
           },
@@ -7956,6 +7962,7 @@ export class OrdersService {
                   scope: true,
                   value: true,
                   is_auto_apply: true,
+                  rule_type: true,
                 },
               },
             },
@@ -10029,18 +10036,15 @@ export class OrdersService {
     return shelfByIndex;
   }
 
-  /** Impuesto PRE-descuento de una línea planificada: `tax_rate × base`. */
+  /**
+   * Impuesto PRE-descuento de una línea planificada, con los centavos de la
+   * venta nueva (`preDiscountTaxAmounts`).
+   */
   private plannedLinePreDiscountTax(line: PlannedOrderLine): number {
     if (line.taxes.length === 0) return roundMoney(line.line_tax_total);
-    return line.taxes.reduce((sum, t) => {
-      const rate = Number(t.tax_rate || 0);
-      return (
-        sum +
-        (rate > 0
-          ? roundMoney(rate * Number(line.total_price))
-          : Number(t.tax_amount || 0))
-      );
-    }, 0);
+    return roundMoney(
+      preDiscountTaxAmounts(line, line.taxes).reduce((sum, v) => sum + v, 0),
+    );
   }
 
   /** Bruto (base + impuesto pre-descuento) de un plan de líneas. */
@@ -10061,8 +10065,8 @@ export class OrdersService {
    * proporcional al bruto de cada línea. Descuento
    * trasladado a la BASE e impuesto recalculado sobre la base descontada.
    * Devuelve líneas nuevas (no muta), el descuento de base por línea, el
-   * impuesto total y el descuento de base total. Sin descuento reconstruye el
-   * impuesto desde la tarifa (restituye líneas antes descontadas).
+   * impuesto total y el descuento de base total. Sin descuento restituye el
+   * impuesto completo de cada línea, también de las antes descontadas.
    */
   applyGrossDiscountToPlannedLines(
     lines: PlannedOrderLine[],
@@ -10118,7 +10122,10 @@ export class OrdersService {
               grossDiscount,
               discountable.map((l) => l.grossOriginal),
             );
-    const retax = applyGrossDiscountRetax(discountable, grossByLine);
+    const retax =
+      grossDiscount > 0
+        ? applyGrossDiscountRetax(discountable, grossByLine)
+        : this.undiscountedPlannedLines(lines);
     const out = lines.map((line, i) => {
       const result = retax.lines[i];
       // `tax_amount_item` es el impuesto de UNA unidad de precio: el
@@ -10145,6 +10152,20 @@ export class OrdersService {
       discountByLine: retax.lines.map((l) => l.baseDiscount),
       tax: retax.totalTax,
       baseDiscount: retax.totalBaseDiscount,
+    };
+  }
+
+  /** El plan sin descuento: base íntegra e impuesto completo por fila. */
+  private undiscountedPlannedLines(lines: PlannedOrderLine[]) {
+    const out = lines.map((line) => ({
+      baseDiscount: 0,
+      taxes: preDiscountTaxAmounts(line, line.taxes).map((amount) => ({ amount })),
+      taxTotal: this.plannedLinePreDiscountTax(line),
+    }));
+    return {
+      lines: out,
+      totalTax: roundMoney(out.reduce((sum, line) => sum + line.taxTotal, 0)),
+      totalBaseDiscount: 0,
     };
   }
 

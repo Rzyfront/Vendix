@@ -10,6 +10,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { PayrollService } from '../services/payroll.service';
 import {
   PayrollSettlement,
+  SettlementExpenseChoice,
   SettlementStats } from '../interfaces/payroll.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -22,6 +23,7 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
 import { SettlementListComponent } from '../components/settlements/settlement-list/settlement-list.component';
 import { SettlementCreateComponent } from '../components/settlements/settlement-create/settlement-create.component';
 import { SettlementDetailComponent } from '../components/settlements/settlement-detail/settlement-detail.component';
+import { SettlementExpenseMonthModalComponent } from '../components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component';
 import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
@@ -32,7 +34,8 @@ import { initialPageSize } from '../../../../../shared/utils/panel-reading.util'
     PaginationComponent,
     SettlementListComponent,
     SettlementCreateComponent,
-    SettlementDetailComponent
+    SettlementDetailComponent,
+    SettlementExpenseMonthModalComponent
 ],
   template: `
     <div class="w-full">
@@ -85,7 +88,7 @@ import { initialPageSize } from '../../../../../shared/utils/panel-reading.util'
         (filter)="onFilterChange($event)"
         (create)="openCreateModal()"
         (view)="viewSettlement($event)"
-        (approve)="onApprove($event)"
+        (approve)="openApproval($event)"
         (pay)="onPay($event)"
         (cancel)="onCancel($event)"
       ></app-settlement-list>
@@ -113,6 +116,15 @@ import { initialPageSize } from '../../../../../shared/utils/panel-reading.util'
         [settlement]="selectedSettlement()"
         (updated)="onSettlementUpdated()"
       ></app-settlement-detail>
+
+      <!-- QUI-1454: mes del gasto antes de aprobar desde el listado -->
+      <app-settlement-expense-month-modal
+        [isOpen]="approvalOpen()"
+        (isOpenChange)="approvalOpen.set($event)"
+        [settlement]="approvingSettlement()"
+        [loading]="approvalLoading()"
+        (confirmed)="onApprove(approvingSettlement()!, $event)"
+      ></app-settlement-expense-month-modal>
     </div>
   ` })
 export class PayrollSettlementsPageComponent {
@@ -139,6 +151,10 @@ export class PayrollSettlementsPageComponent {
   isCreateModalOpen = false;
   readonly isDetailModalOpen = signal(false);
   readonly selectedSettlement = signal<PayrollSettlement | null>(null);
+
+  readonly approvalOpen = signal(false);
+  readonly approvalLoading = signal(false);
+  readonly approvingSettlement = signal<PayrollSettlement | null>(null);
 
   totalSettlements = computed(() => {
     const s = this.stats();
@@ -234,21 +250,31 @@ export class PayrollSettlementsPageComponent {
     this.loadStats();
   }
 
-  onApprove(settlement: PayrollSettlement): void {
+  openApproval(settlement: PayrollSettlement): void {
+    this.approvingSettlement.set(settlement);
+    this.approvalOpen.set(true);
+  }
+
+  onApprove(settlement: PayrollSettlement, expense: SettlementExpenseChoice): void {
+    this.approvalLoading.set(true);
     this.payrollService
-      .approveSettlement(settlement.id)
+      .approveSettlement(settlement.id, expense)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.toastService.show({
             variant: 'success',
             description: 'Liquidación aprobada' });
+          this.approvalLoading.set(false);
+          this.approvalOpen.set(false);
           this.onSettlementUpdated();
         },
-        error: (error: unknown) =>
+        error: (error: unknown) => {
+          this.approvalLoading.set(false);
           this.toastService.show({
             variant: 'error',
-            description: parseApiError(error).userMessage }) });
+            description: parseApiError(error).userMessage });
+        } });
   }
 
   onPay(settlement: PayrollSettlement): void {

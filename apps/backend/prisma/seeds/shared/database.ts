@@ -41,6 +41,7 @@ export async function clearDatabase(prisma?: PrismaClient) {
     { name: 'inventory_locations', model: client.inventory_locations },
 
     // Stock transfers (must delete before users, stores, products)
+    { name: 'stock_transfer_events', model: client.stock_transfer_events },
     { name: 'stock_transfer_items', model: client.stock_transfer_items },
     { name: 'stock_transfers', model: client.stock_transfers },
 
@@ -212,6 +213,7 @@ export async function clearModule(module: string, prisma?: PrismaClient) {
       { name: 'stock_reservations', model: client.stock_reservations },
       { name: 'inventory_adjustments', model: client.inventory_adjustments },
       { name: 'stock_levels', model: client.stock_levels },
+      { name: 'stock_transfer_events', model: client.stock_transfer_events },
       { name: 'stock_transfer_items', model: client.stock_transfer_items },
       // Order-related dependencies
       { name: 'order_items', model: client.order_items },
@@ -241,6 +243,7 @@ export async function clearModule(module: string, prisma?: PrismaClient) {
       // Order dependencies (have Restrict FK to users)
       { name: 'sales_orders', model: client.sales_orders },
       { name: 'purchase_orders', model: client.purchase_orders },
+      { name: 'stock_transfer_events', model: client.stock_transfer_events },
       { name: 'stock_transfers', model: client.stock_transfers },
       { name: 'inventory_adjustments', model: client.inventory_adjustments },
       { name: 'inventory_movements', model: client.inventory_movements },

@@ -578,7 +578,7 @@ export function createCustomerTools(deps: CustomerToolDeps): RegisteredTool[] {
           open_balance: {
             orders_with_balance: openBalance.orders,
             amount_due: round2(openBalance.amount),
-            note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
+            note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas y borradores; de las reembolsadas cuenta solo los intereses que se decidió que el cliente siga debiendo, que se pagan en Cartera).',
           },
           bookings_count: bookingsCount,
           recent_orders: recentOrders.map((order) => ({

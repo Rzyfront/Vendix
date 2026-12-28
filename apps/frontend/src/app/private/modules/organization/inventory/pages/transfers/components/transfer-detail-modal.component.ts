@@ -10,13 +10,10 @@ import {
   CompleteOrgTransferItemRequest,
   normalizeOrgTransferStatus,
   OrgTransfer,
-  orgTransferItemPending,
-  OrgTransferItem,
   OrgTransferStatus,
 } from '../../../interfaces/org-transfer.interface';
 import {
   TransferFlowPanelComponent,
-  type TransferCloseWithLossRequest,
   type TransferDispatchRequest,
 } from '../../../../../store/inventory/transfers/advanced/transfer-flow-panel.component';
 import {
@@ -24,6 +21,15 @@ import {
   TransferFlowView,
   isAdvancedTransfer,
 } from '../../../../../store/inventory/transfers/advanced/transfer-advanced';
+import {
+  itemNetLost,
+  itemPending,
+  rowsMissing,
+  type ShortageDecision,
+  type ShortageRow,
+  type TransferShortageRequest,
+} from '../../../../../store/inventory/transfers/advanced/transfer-shortage';
+import { TransferShortageFormComponent } from '../../../../../store/inventory/transfers/advanced/transfer-shortage-form.component';
 import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_LABELS: Record<
@@ -75,6 +81,7 @@ const STATUS_ICONS: Record<
     ButtonComponent,
     IconComponent,
     TransferFlowPanelComponent,
+    TransferShortageFormComponent,
   ],
   template: `
     <app-modal
@@ -141,15 +148,15 @@ const STATUS_ICONS: Record<
           </div>
         </div>
 
-        <!-- Orden avanzada: remisiones, transporte, despacho y pérdida (P3) -->
+        <!-- Orden avanzada: remisiones, transporte, despacho y faltantes -->
         <app-transfer-flow-panel
           [transfer]="flowView()"
           surface="organization"
           [isProcessing]="isProcessing()"
           [allowDispatch]="canDispatch()"
-          [allowCloseWithLoss]="canComplete()"
+          [allowShortage]="canComplete()"
           (dispatch)="dispatchWithCount.emit($event)"
-          (closeWithLoss)="closeWithLoss.emit($event)"
+          (shortage)="shortage.emit($event)"
           (openNote)="openNote.emit($event)"
         />
 
@@ -298,9 +305,13 @@ const STATUS_ICONS: Record<
                   }
                 </div>
                 <div class="col-span-2 text-right">
-                  @if (getMaxReceivable(item) === 0 && (item.quantity_lost ?? 0) > 0) {
+                  @if (getMaxReceivable(item) === 0 && netLost(item) > 0) {
                     <span class="text-xs text-error font-medium">
-                      Pérdida {{ item.quantity_lost }}
+                      Pérdida {{ netLost(item) }}
+                    </span>
+                  } @else if (getMaxReceivable(item) === 0 && (item.quantity_returned ?? 0) > 0) {
+                    <span class="text-xs text-text-secondary font-medium">
+                      Devuelto {{ item.quantity_returned }}
                     </span>
                   } @else if (getMaxReceivable(item) === 0 && item.quantity_received > 0) {
                     <span class="text-xs text-success font-medium">
@@ -338,6 +349,23 @@ const STATUS_ICONS: Record<
               </p>
             </div>
           </div>
+        }
+
+        @if (missingRows(); as rows) {
+          <app-transfer-shortage-form
+            [rows]="rows"
+            [sameStore]="sameStore()"
+            [senderName]="t.from_location?.name"
+            [receiverName]="t.to_location?.name"
+            [senderCentral]="t.from_location?.store_id == null"
+            [receiverCentral]="t.to_location?.store_id == null"
+            intro="El destino sumará lo que registres como recibido."
+            confirmLabel="Confirmar recepción"
+            [allowEmpty]="receivedTotal() > 0"
+            [isProcessing]="isProcessing()"
+            (decided)="emitComplete($event)"
+            (back)="missingRows.set(null)"
+          />
         }
 
         @if (confirmReception()) {
@@ -442,12 +470,14 @@ const STATUS_ICONS: Record<
             </app-button>
           }
           @if (
-            canCompleteCurrent() && isCompleting() && !confirmReception()
+            canCompleteCurrent() &&
+            isCompleting() &&
+            !confirmReception() &&
+            !missingRows()
           ) {
             <app-button
               variant="primary"
-              (clicked)="confirmReception.set(true)"
-              [disabled]="!hasReceivedQuantities()"
+              (clicked)="reviewReception()"
               customClasses="!rounded-xl font-bold"
             >
               Continuar
@@ -506,7 +536,7 @@ export class OrgTransferDetailModalComponent {
   readonly dispatchTransfer = output<OrgTransfer>();
   /** Despacho con conteo de salida desde el panel de la orden avanzada (D3). */
   readonly dispatchWithCount = output<TransferDispatchRequest>();
-  readonly closeWithLoss = output<TransferCloseWithLossRequest>();
+  readonly shortage = output<TransferShortageRequest>();
   readonly openNote = output<TransferFlowNote>();
 
   readonly flowView = computed(
@@ -518,12 +548,23 @@ export class OrgTransferDetailModalComponent {
   readonly completeTransfer = output<{
     transfer: OrgTransfer;
     items: CompleteOrgTransferItemRequest[];
+    shortages?: ShortageDecision[];
   }>();
 
   readonly isCompleting = signal(false);
   readonly confirmReception = signal(false);
   readonly confirmDispatch = signal(false);
   readonly receivedDraft = signal<Map<number, number>>(new Map());
+  /** Llegó menos de lo enviado: se pregunta qué pasa con el resto. */
+  readonly missingRows = signal<ShortageRow[] | null>(null);
+  readonly receivedTotal = computed(() =>
+    [...this.receivedDraft().values()].reduce((sum, q) => sum + q, 0),
+  );
+  readonly sameStore = computed(
+    () =>
+      (this.transfer()?.from_location?.store_id ?? null) ===
+      (this.transfer()?.to_location?.store_id ?? null),
+  );
 
   readonly statusValue = computed<
     Exclude<OrgTransferStatus, 'draft' | 'completed'>
@@ -571,10 +612,13 @@ export class OrgTransferDetailModalComponent {
 
   constructor() {
     effect(() => {
-      // Reset transient state on open / when transfer changes.
+      // Al abrir y cada vez que llega el traslado actualizado: lo que se estaba
+      // recibiendo o decidiendo ya se guardó o quedó viejo.
+      this.transfer();
       if (this.isOpen()) {
         this.isCompleting.set(false);
         this.confirmReception.set(false);
+        this.missingRows.set(null);
         this.confirmDispatch.set(false);
         this.receivedDraft.set(new Map());
       }
@@ -582,8 +626,7 @@ export class OrgTransferDetailModalComponent {
   }
 
   onClose(): void {
-    this.isCompleting.set(false);
-    this.confirmReception.set(false);
+    this.cancelCompleting();
     this.confirmDispatch.set(false);
     this.closed.emit();
   }
@@ -593,7 +636,7 @@ export class OrgTransferDetailModalComponent {
     if (!t) return;
     const next = new Map<number, number>();
     for (const item of t.stock_transfer_items) {
-      next.set(item.id, orgTransferItemPending(item));
+      next.set(item.id, itemPending(item));
     }
     this.receivedDraft.set(next);
     this.isCompleting.set(true);
@@ -603,11 +646,21 @@ export class OrgTransferDetailModalComponent {
   cancelCompleting(): void {
     this.isCompleting.set(false);
     this.confirmReception.set(false);
+    this.missingRows.set(null);
   }
 
-  getMaxReceivable(item: OrgTransferItem): number {
-    return orgTransferItemPending(item);
+  /** Completo → confirmar; incompleto → «¿Qué pasa con lo que falta?». */
+  reviewReception(): void {
+    const missing = rowsMissing(
+      this.transfer()?.stock_transfer_items ?? [],
+      (id) => this.getReceivedDraft(id),
+    );
+    if (missing.length > 0) this.missingRows.set(missing);
+    else this.confirmReception.set(true);
   }
+
+  readonly getMaxReceivable = itemPending;
+  readonly netLost = itemNetLost;
 
   getReceivedDraft(itemId: number): number {
     return this.receivedDraft().get(itemId) ?? 0;
@@ -619,26 +672,30 @@ export class OrgTransferDetailModalComponent {
     const next = new Map(this.receivedDraft());
     next.set(itemId, cleaned);
     this.receivedDraft.set(next);
+    // Cambiar un conteo invalida lo que se estaba decidiendo o confirmando.
+    this.missingRows.set(null);
+    this.confirmReception.set(false);
   }
 
-  hasReceivedQuantities(): boolean {
-    let total = 0;
-    this.receivedDraft().forEach((v) => {
-      total += v;
-    });
-    return total > 0;
-  }
-
-  emitComplete(): void {
+  emitComplete(shortages: ShortageDecision[] = []): void {
     const t = this.transfer();
     if (!t) return;
     const items: CompleteOrgTransferItemRequest[] = [];
-    this.receivedDraft().forEach((quantity_received, stock_transfer_item_id) => {
+    for (const item of t.stock_transfer_items) {
+      const quantity_received = this.getReceivedDraft(item.id);
       if (quantity_received > 0) {
-        items.push({ stock_transfer_item_id, quantity_received });
+        items.push({
+          stock_transfer_item_id: item.id,
+          quantity_received,
+          expected_pending: itemPending(item),
+        });
       }
+    }
+    this.completeTransfer.emit({
+      transfer: t,
+      items,
+      ...(shortages.length ? { shortages } : {}),
     });
-    this.completeTransfer.emit({ transfer: t, items });
   }
 
   private locationLabel(loc: OrgTransfer['from_location'] | null): string {

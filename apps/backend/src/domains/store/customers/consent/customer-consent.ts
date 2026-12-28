@@ -39,6 +39,8 @@ export const CONSENT_SOURCES = [
   'whatsapp_keyword',
   'whatsapp_button',
   'unsubscribe_link',
+  // QUI-1411: edición masiva; de dónde salió la autorización va en `note`.
+  'bulk_edit',
 ] as const;
 export type ConsentSource = (typeof CONSENT_SOURCES)[number];
 

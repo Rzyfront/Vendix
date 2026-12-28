@@ -307,6 +307,12 @@ const TRANSACTIONAL: Record<string, string> = {
     TRANSFER_DOC,
   'domains/organization/inventory/transfers/org-transfers.controller.ts#OrgTransfersController.receive':
     TRANSFER_DOC,
+  'domains/organization/inventory/transfers/org-transfers.controller.ts#OrgTransfersController.recoverLoss':
+    TRANSFER_DOC,
+  'domains/organization/inventory/transfers/org-transfers.controller.ts#OrgTransfersController.resendShortage':
+    TRANSFER_DOC,
+  'domains/organization/inventory/transfers/org-transfers.controller.ts#OrgTransfersController.resolveShortage':
+    TRANSFER_DOC,
   'domains/organization/invoicing/invoicing.controller.ts#OrgInvoicingController.createCreditNote':
     FISCAL_DOC,
   'domains/organization/invoicing/invoicing.controller.ts#OrgInvoicingController.createDebitNote':
@@ -442,6 +448,12 @@ const TRANSACTIONAL: Record<string, string> = {
   'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.dispatch':
     TRANSFER_DOC,
   'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.receive':
+    TRANSFER_DOC,
+  'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.recoverLoss':
+    TRANSFER_DOC,
+  'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.resendShortage':
+    TRANSFER_DOC,
+  'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.resolveShortage':
     TRANSFER_DOC,
   'domains/store/orders/stock-transfers/stock-transfers.controller.ts#StockTransfersController.update':
     TRANSFER_DOC,

@@ -1,5 +1,8 @@
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
-import type { PayrollSettlement } from '../../interfaces/payroll.interface';
+import type {
+  PayrollSettlement,
+  SettlementExpenseMonth,
+} from '../../interfaces/payroll.interface';
 
 /** Estados posibles de una liquidacion laboral. */
 export type SettlementStatus =
@@ -99,4 +102,31 @@ export function usesPreviousSettlementFormula(
     (settlement?.calculation_detail?.calculation_version ?? 1) <
     CURRENT_SETTLEMENT_FORMULA
   );
+}
+
+/** QUI-1454: en qué mes queda el gasto de la liquidación. */
+export const SETTLEMENT_EXPENSE_MONTH_LABELS: Record<SettlementExpenseMonth, string> = {
+  termination: 'En el mes del retiro',
+  approval: 'En el mes en que se aprueba',
+  custom: 'En otra fecha',
+};
+
+/** «28 de noviembre de 2026» de una fecha sin hora. */
+export function longDay(day: string): string {
+  return new Date(day).toLocaleDateString('es-CO', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/** «Noviembre de 2026» de una fecha sin hora. */
+export function monthOf(day: string): string {
+  const month = new Date(day).toLocaleDateString('es-CO', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return month.charAt(0).toUpperCase() + month.slice(1);
 }

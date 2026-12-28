@@ -500,8 +500,12 @@ jobs:
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
   # El esquema sale de `migrate diff` y no de `migrate deploy`: las migraciones
   # antiguas asumen datos sembrados y no corren sobre una base vacía.
-  backend-workflows-postgres:
-    name: Backend Workflows Postgres
+  backend-workflows-postgres-partes:
+    name: Backend Workflows Postgres (${{ matrix.parte }} de 3)
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3]
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.workflows == 'true'
@@ -560,6 +564,7 @@ jobs:
       # Fija y no por diff: "PR regressions" se omite con más de 25 specs. Ninguna
       # usa la base, así que van en 3 procesos (el runner tiene 4 núcleos).
       - name: Jest — flujos, Vex y servicios (.github/ci-specs/backend-workflows.txt)
+        if: matrix.parte == 1
         working-directory: apps/backend
         shell: bash
         run: |
@@ -569,6 +574,7 @@ jobs:
           npx jest --ci --maxWorkers=3 --config jest.isolated.config.js --runTestsByPath "${specs[@]}"
       # Vive fuera de `src`: sin `--roots`, Jest la ignora sin avisar. Sin base de datos ni gasto de IA.
       - name: Jest — Vex, ejecución de varios pasos
+        if: matrix.parte == 1
         working-directory: apps/backend
         run: >-
           npx jest --ci --runInBand --config jest.isolated.config.js --roots ../test/agentic --runTestsByPath
@@ -586,7 +592,10 @@ jobs:
           set -euo pipefail
           node ../../scripts/ci/specs.cjs lista backend-workflows-postgres > "$RUNNER_TEMP/specs.txt"
           node ../../scripts/ci/specs.cjs lista importador-postgres >> "$RUNNER_TEMP/specs.txt"
-          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          # Reparto alternado: cada parte lleva pruebas cortas y largas.
+          awk -v p="${{ matrix.parte }}" '(NR - 1) % 3 == p - 1' "$RUNNER_TEMP/specs.txt" > "$RUNNER_TEMP/parte.txt"
+          mapfile -t specs < "$RUNNER_TEMP/parte.txt"
+          (( ${#specs[@]} > 0 ))
           admin() { psql -h localhost -U vendix -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
           admin -c 'CREATE DATABASE vendix_limpia TEMPLATE vendix_test'
           failed=()
@@ -599,8 +608,19 @@ jobs:
           for spec in "${failed[@]}"; do echo "::error::Falló $spec"; done
           (( ${#failed[@]} == 0 ))
 
-  frontend:
-    name: Frontend
+  # Conserva el nombre que exige la rama y resume las partes.
+  backend-workflows-postgres:
+    name: Backend Workflows Postgres
+    runs-on: ubuntu-latest
+    needs: [audits, backend-workflows-postgres-partes]
+    if: ${{ !cancelled() && needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.workflows == 'true' }}
+    timeout-minutes: 5
+    steps:
+      - name: Todas las partes en verde
+        run: test '${{ needs.backend-workflows-postgres-partes.result }}' = success
+
+  frontend-build:
+    name: Frontend (compilación)
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.frontend == 'true'
@@ -637,6 +657,35 @@ jobs:
       - name: Límite de peso por pantalla
         working-directory: apps/frontend
         run: node scripts/bundle-budget.cjs dist/vendix
+
+  frontend-karma:
+    name: Frontend (pruebas ${{ matrix.parte }} de 2)
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2]
+    runs-on: ubuntu-latest
+    needs: audits
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.frontend == 'true'
+    # Medido en develop (dic-2026): npm ci ~1m45s + build AOT ~3 min + Karma
+    # ~4m30s = 9m15s-9m20s; con 10 min el job se cancelaba con todos los specs
+    # en verde. 15 min deja margen sin abrir la puerta a la suite global: se
+    # conserva el subconjunto zoneless ya acotado.
+    # 23-dic-2026: con ~9.400 specs los 15 min cortaban el job sin ninguna
+    # prueba fallida (8.604 y 8.910 ejecutadas). Rafael aprobó subirlo a 20.
+    timeout-minutes: 30
+    # El build AOT de producción supera el heap por defecto de Node desde
+    # #1871 («Worker terminated due to reaching memory limit: JS heap out of
+    # memory» en todos los PR). Mismo tope que los demás jobs.
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
       # Aquí y no en Audits: karma.conf.js carga sus plugins de node_modules.
       - name: Configuración de Karma en CI
         run: node --test apps/frontend/scripts/karma-ci.test.cjs
@@ -647,8 +696,21 @@ jobs:
         run: |
           set -euo pipefail
           node ../../scripts/ci/specs.cjs lista frontend > "$RUNNER_TEMP/specs.txt"
-          mapfile -t specs < "$RUNNER_TEMP/specs.txt"
+          awk -v p="${{ matrix.parte }}" '(NR - 1) % 2 == p - 1' "$RUNNER_TEMP/specs.txt" > "$RUNNER_TEMP/parte.txt"
+          mapfile -t specs < "$RUNNER_TEMP/parte.txt"
+          (( ${#specs[@]} > 0 ))
           npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox --progress=false "${specs[@]/#/--include=}"
+
+  # Conserva el nombre que exige la rama y resume las partes.
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    needs: [audits, frontend-build, frontend-karma]
+    if: ${{ !cancelled() && needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.frontend == 'true' }}
+    timeout-minutes: 5
+    steps:
+      - name: Compilación y pruebas en verde
+        run: test '${{ needs.frontend-build.result }}${{ needs.frontend-karma.result }}' = successsuccess
 
   # QUI-1414: mide la letra contra su fondo en toda la app con los cuatro estilos
   # oscuros. Va aparte porque Frontend ya usa 18 de sus 20 minutos.

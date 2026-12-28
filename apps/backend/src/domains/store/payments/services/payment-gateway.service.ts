@@ -45,6 +45,7 @@ import {
 import {
   type OrderEffect,
   applyOrderEffect,
+  assertNoCreditInterestToDecide,
   leavesNothing,
   orderEffectData,
   orderEffectToSave,
@@ -1352,7 +1353,9 @@ export class PaymentGatewayService {
           order_id,
           state: { in: [refunds_state_enum.completed, ...OPEN_GATEWAY_REFUND_STATES] },
         },
-        select: { state: true, amount: true, payment_id: true, refund_method: true },
+        select: {
+          state: true, amount: true, interest_refund: true, payment_id: true, refund_method: true,
+        },
       });
       if (
         refunds.some(
@@ -1373,8 +1376,11 @@ export class PaymentGatewayService {
       const withheld_cents = whole ? toCents(fresh.withheld_amount) : 0;
       const settled = (row: { amount: unknown; withheld_amount?: unknown }) =>
         toCents(row.amount) + toCents(row.withheld_amount);
-      const sum = (rows: { amount: unknown }[]) =>
-        rows.reduce((total, row) => total + toCents(row.amount), 0);
+      const sum = (rows: { amount: unknown; interest_refund?: unknown }[]) =>
+        rows.reduce(
+          (total, row) => total + toCents(row.amount) + toCents(row.interest_refund),
+          0,
+        );
       const refunded_cents = sum(refunds);
       if (refunded_cents > 0) {
         const receivable = await tx.ar_payments.findMany({
@@ -1401,8 +1407,17 @@ export class PaymentGatewayService {
       }
 
       // QUI-1397 — se revisa antes de pedirle el dinero a la pasarela.
-      const sale = order_effect ? await readReturnedMoneyOrder(tx, order_id) : null;
+      const effect_chosen = !!order_effect;
+      const sale = effect_chosen ? await readReturnedMoneyOrder(tx, order_id) : null;
       const document_cents = cash_cents + withheld_cents;
+      // QUI-1398 — sin elegir, devolver lo último que queda de un crédito ya pagado lo cierra
+      // como reembolsado, y con él decidiría por la persona qué pasa con sus intereses.
+      if (!effect_chosen) {
+        const left_cents = payments
+          .filter((row) => row.state !== 'refunded')
+          .reduce((total, row) => total + toCents(row.amount), 0) - refunded_cents - cash_cents;
+        if (left_cents <= 0) await assertNoCreditInterestToDecide(tx, order_id);
+      }
       const effect = sale && orderEffectToSave(
         sale,
         order_effect,

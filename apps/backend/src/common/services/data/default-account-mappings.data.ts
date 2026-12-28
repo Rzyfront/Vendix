@@ -366,6 +366,11 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '413505',
     description: 'Ingresos por Ventas (venta a crédito)',
   },
+  // QUI-1398: intereses pactados en la venta, aparte del valor de la venta.
+  'credit_sale.created.interest_income': {
+    code: '421005',
+    description: 'Ingreso por Intereses (venta a crédito)',
+  },
   'credit_sale.created.vat_payable': {
     code: '240802',
     description: 'IVA por Pagar (venta a crédito)',

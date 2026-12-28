@@ -86,6 +86,7 @@ export function paymentFullyReturned(
     refund_method?: string | null;
     amount?: unknown;
     withholding_reversed?: unknown;
+    interest_refund?: unknown;
     refund_items?: readonly unknown[] | null;
   }>,
 ): boolean {
@@ -98,7 +99,10 @@ export function paymentFullyReturned(
         refund.state === refunds_state_enum.completed &&
         (throughGateway(refund) ||
           (!refund.refund_items?.length &&
-            cents(refund.amount) - cents(refund.withholding_reversed) >= cents(payment.amount))),
+            cents(refund.amount) -
+              cents(refund.withholding_reversed) +
+              cents(refund.interest_refund) >=
+              cents(payment.amount))),
     )
   );
 }
@@ -110,6 +114,7 @@ export const RETURNED_PAYMENT_REFUND_SELECT = {
   refund_method: true,
   amount: true,
   withholding_reversed: true,
+  interest_refund: true,
   refund_items: { select: { id: true } },
 } as const;
 
