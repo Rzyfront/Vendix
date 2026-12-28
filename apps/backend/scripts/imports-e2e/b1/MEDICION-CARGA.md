@@ -2,7 +2,7 @@
 
 > Como dueño de una tienda grande que viene de otro sistema, quiero subir mis 50.000 productos, clientes o saldos y que terminen de cargar, para no partir mis archivos ni quedarme esperando sin saber si algo falló.
 
-**Resultado vigente (28-dic): el worker ya no muere, pero el peor escenario no cumple el tope de 2.253 MiB.** Con el código final de u5-18 (`1466db9012`), seis corridas: 2.263, 2.241 y 2.283 MiB con 4 cargas a la vez; 2.249, 2.264 y 2.239 con 2. Tres se pasan, hasta por 30. Bajar a 2 cargas no lo arregla. Ver [Memoria después de u5-18](#memoria-después-de-u5-18).
+**Resultado vigente (28-dic): el peor escenario cabe en el tope de 2.253 MiB.** Con el código final de u5-48, seis corridas: 2.069, 2.113 y 2.087 MiB con 4 cargas a la vez; 2.078, 2.091 y 2.127 con 2. La más alta deja 126 MiB libres. **Lo que no se cumple es el inventario:** en dos de las seis corridas, 1 de 12.000 productos quedó creado sin inventario. Ver [Memoria después de u5-48](#memoria-después-de-u5-48).
 
 **Saldos y numeración:** ya se cumplen con u5-37 (27-dic). Ver [Saldos y cartera después de u5-37](#saldos-y-cartera-después-de-u5-37).
 
@@ -122,7 +122,7 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez)
 
 El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1 MB de XML. Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048). En la evidencia, las líneas llevan `"unidad": "u5-18"` y el código medido. Código final: `1466db9012`.
 
-**El objetivo no se cumple.** Todas las corridas completas del peor escenario, en MiB (tope: 2.253; en negrita, las que se pasan):
+**Con u5-18 el objetivo no se cumplía; se cumple desde u5-48.** Todas las corridas completas del peor escenario, en MiB (tope: 2.253; en negrita, las que se pasan):
 
 | Código | El Excel y el hilo | 4 cargas a la vez | 2 cargas a la vez |
 |---|---|---|---|
@@ -153,7 +153,7 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 - **Compartir el Excel no tiene un ahorro demostrado en el hilo.** La comparación anterior (70 a 100 compartido contra 101 a 113 copiado) solo usaba las cuatro corridas de cada lado hechas con `1976e42064`. La evidencia trae otras tres copiadas, con código anterior (`f610534ff5` y `2ae82a536f`) y la misma ventana de 1 MB: 71, 71 y 84. Con todas, copiado va de 71 a 113 y los dos rangos se cruzan. La de `f610534ff5` usó además la generación joven limitada a 16 MB. El script de esa medición no estaba en el repo; ahora es la fase `hilo-solo`.
 - **Al lector le quedan unos 90 MiB propios.** Casi la mitad es el heap del hilo; cargar las librerías, sin leer nada, ya son 25. Bajar la ventana a 512 KB o limitar la generación joven no ahorra.
 - **En el pico, el heap del proceso está en unos 1.450 a 1.500 MiB, y tras limpiar usa a lo sumo unos 1.000.** El resto, unos 500, es memoria que Node todavía no recogió. Eso explica también que `dividir-ancho` varíe unos 200 MiB entre corridas. Otros 480 a 510 están fuera del heap: sin la IA, esa cifra es de 80 a 129.
-- **Qué falta para cumplir con holgura:** bajar el reposo, la IA o la memoria que Node deja sin recoger. No es del lector y no se tocó. `en_el_pico` dice en cada corrida a los cuántos segundos cae el pico, cuánto es heap y si se leía un libro.
+- **Qué falta para cumplir con holgura:** bajar el reposo, la IA o la memoria que Node deja sin recoger. No es del lector y no se tocó en u5-18; u5-48 bajó la IA. `en_el_pico` dice en cada corrida a los cuántos segundos cae el pico, cuánto es heap y si se leía un libro.
 - **La dueña del tope de `peor` es u5-48, y u6-30 la espera.** Ver [Memoria después de u5-48](#memoria-después-de-u5-48).
 
 **Límites conocidos del lector**
@@ -171,14 +171,77 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 
 **Corridas que no cuentan:** siete. El kernel mató el worker porque se agotó la memoria de la máquina de Docker (compartida con otros contenedores), sin llegar al tope del contenedor (`CONSTRAINT_NONE`, `global_oom`). Cinco están en la evidencia; dos murieron al arrancar y no dejaron línea. En la última el worker iba en 2.211 MiB.
 
+## Memoria después de u5-48
+
+La lectura con IA suelta el PDF y las páginas en cuanto deja de necesitarlos. Mismo contenedor, mismos límites (2.560 MiB, heap de 2.048) y la misma forma de medir. En la evidencia, las líneas llevan `"unidad": "u5-48"`.
+
+**`peor`, las seis corridas (tope: 2.253 MiB):**
+
+| Corrida | Cargas a la vez | Pico (MiB) | Libres | Creados | Sin inventario | Lectura más larga (límite 120 s) | Transacción mayor; vencidas |
+|---|---|---|---|---|---|---|---|
+| 1 | 4 | 2.069 | 184 | 12.000 | 0 | 37,6 s | 15,3 s; 4 |
+| 2 | 2 | 2.078 | 175 | 12.000 | 0 | 38,7 s | 15,1 s; 3 |
+| 3 | 4 | 2.113 | 140 | 12.000 | **1** | 36,5 s | 15,0 s; 1 |
+| 4 | 2 | 2.091 | 162 | 12.000 | **1** | 38,3 s | 13,9 s; 0 |
+| 5 | 4 | 2.087 | 166 | 12.000 | 0 | 38,4 s | 14,3 s; 0 |
+| 6 | 2 | 2.127 | 126 | 12.000 | 0 | 27,6 s | 14,3 s; 0 |
+
+- **Código medido.** Las corridas se hicieron con commits distintos (`063cfe3d6f`, `873da41e60` y `637045315f`), pero el código del producto es el mismo desde `ac61e74e77`: después solo cambiaron una prueba, el script y este documento. Las de 2 cargas usan una copia con `IMPORT_APPLY_QUEUE_CONCURRENCY` en 2; nada más cambia.
+- **Se pedían 50 MiB libres**, más que los 47 de variación entre corridas iguales. La más alta deja 126. Entre corridas iguales de esta tabla hay hasta 49 (44 con 4 cargas).
+- **Ningún trabajo quedó atascado** y el kernel no mató ningún worker. Las transacciones vencidas (`P2028`) se reintentaron y las cargas terminaron.
+- **Dos cortes, ninguno por memoria ni por el código.** A las 14:15 la cadena se detuvo con la quinta corrida todavía en la fila, y se retomó a las 14:24. A las 15:26 se cortó la sexta a los 9 minutos para dar paso a un arreglo urgente de producción; se repitió completa y la cortada no cuenta. Antes de repetirla se cancelaron, en la base desechable, sus dos importaciones a medias, para que no se reanudaran durante la medición.
+
+**Productos sin inventario: no se cumple «ninguno».** Dos corridas de seis dejaron 1 de 12.000, siempre por la misma causa:
+
+| Corrida | Importación | Fila | Motivo guardado en `import_staging_rows.errors` |
+|---|---|---|---|
+| 3 | 32 | 692 | `stock_not_loaded` / `write_failed`: «Failed to create inventory transaction: no time left in the page for this stock» |
+| 4 | 43 | 167 | El mismo |
+
+El producto quedó creado y la persona ve el aviso. La causa no es la memoria: a la página se le acabó el tiempo mientras el servicio de inventario escribía, ese servicio devolvió el corte como otro error y el reintento no lo reconoció (leído en el código, sin reproducir aparte). **Lo corrige u5-56 y lo demuestra u5-38**, que repite `peor` con ese arreglo. El campo `avisos_inventario` de la evidencia no lo registra (salió vacío en la corrida 4; en la 3 aún no existía): no sirve para afirmar que no falta inventario; el dato está en `created_without_stock` y el motivo, en la base.
+
+**Qué retenía la lectura con IA.** Medido aparte, con un PDF de 50 MB y 50 páginas, después de limpiar la memoria:
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| El original descargado, por trabajo | Vivo hasta soltar el documento (50 MB), aun con el PDF cerrado | Se suelta al abrir el PDF |
+| La copia que usa el lector de PDF, por trabajo | Viva hasta el final del trabajo (50 MB) | Se suelta al dibujar la última página |
+| Las páginas dibujadas y su base64 | Solo el rango en curso (≤ 10 páginas): sube de 16 a 35 MB mientras dibuja y se recoge | Igual, y también se sueltan al terminar cada archivo |
+| Las fotos sueltas ya leídas | Hasta el final del trabajo | Hasta terminar cada una |
+
+Cada trabajo tenía entonces dos copias del mismo PDF, y hay tres a la vez. Las imágenes en base64 y los pedidos al proveedor no se acumulan: no se tocaron. Los RUT los lee `ai-scan`, fuera de `imports/`; su memoria no se separó.
+
+| Parte sola | Antes (`b694257cda`) | Ahora | Diferencia |
+|---|---|---|---|
+| IA: tres PDF de 50 páginas y tres RUT | 1.915 | 1.707 | −208 |
+| Fuera del heap tras limpiar, en esa corrida | 705 | 522 | −183 |
+| Llamadas a la IA; duración | 78; 336,6 s | 78; 330,9 s | Iguales |
+| Reposo, 2 min | 1.355 | 1.326 | Sin cambio: está dentro de la variación |
+
+Es una corrida de cada lado. El rango de u5-18 para la IA sola era de 1.830 a 1.904.
+
+**Reposo: no se bajó, porque el ahorro está fuera de `imports/`.**
+
+- Ninguna librería la carga solo el importador: `exceljs`, `adm-zip`, `csv-parse` y `sharp` también las piden otros módulos. Cargarlas al usarlas en `imports/` no ahorra nada. Pesan poco: 7,6, 0,4, 0,3 y 1,1 MiB de heap.
+- **Lo que pesa son los clientes de Prisma.** Cada `new PrismaClient` ocupa unos 142 MiB de heap, y `src/prisma/base/base-prisma.service.ts` crea uno por cada uno de los cuatro servicios (`Global`, `Organization`, `Store` y `Ecommerce`). Cuatro clientes solos usan 625 MiB de heap; el worker en reposo usa unos 900 tras limpiar. Compartir un cliente ahorraría hasta unos 425 MiB: es un cálculo, no se probó, y cambia también el grupo de conexiones. Necesita dueña fuera del importador.
+
+**El hilo lector solo** (fase `hilo-solo`, 100.000 × 40, tres veces cada modo):
+
+| Excel | Partida | Agrega el hilo | Suma |
+|---|---|---|---|
+| Compartido | 63 a 64 | 119 a 130 | 182 a 194 |
+| Copiado | 39 a 40 | 151 a 155 | 190 a 195 |
+
+La partida del compartido ya incluye su copia, por eso se comparan las sumas: la diferencia es de pocos MiB, así que tampoco aquí hay un ahorro claro. Estas cifras no se comparan con las de 70 a 113 de u5-18, cuyo script no estaba en el repo: aquí el hilo también carga sus librerías. Leer tomó de 15,8 a 18,2 s.
+
 ## Qué hacer con los límites (los integra el padre en `IMPORT_LIMITS`)
 
 | Valor | Hoy | Propuesta |
 |---|---|---|
-| Cargas a la vez | 4 | **Se quedan 4** (u5-18): bajar a 2 no ahorra memoria; con el código final se pasan dos de tres corridas con 4 y una de tres con 2. Las cargas solas llegan a 1.709 MiB con 4 y a 1.716 con 2 |
+| Cargas a la vez | 4 | **Se quedan 4** (u5-18): bajar a 2 no ahorra memoria; con el código de u5-18 se pasaban dos de tres corridas con 4 y una de tres con 2; con u5-48 no se pasa ninguna. Las cargas solas llegan a 1.709 MiB con 4 y a 1.716 con 2 |
 | Análisis a la vez / IA a la vez | 3 / 3 | Sin cambio |
 | Tope descomprimido / heap del hilo | 128 MB / 512 MB | Sin cambio: 120 MB usan 451 |
-| Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen. Con u5-18, de 13 a 18 s sin otro trabajo en esta máquina y hasta 40,3 s en el peor escenario; 91 s en una corrida con la máquina muy cargada |
+| Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen. Con u5-18, de 13 a 18 s sin otro trabajo en esta máquina y hasta 40,3 s en el peor escenario; 91 s en una corrida con la máquina muy cargada. En las seis de u5-48, hasta 38,7 s |
 | Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto. Corregido en u5-37: 91 ms |
 | `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
 | `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. **Hecho en u5-37:** ahora tarda 1,6 s |
@@ -193,6 +256,6 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 | Peor escenario, 4 cargas de 3.000 (sin leer el libro ancho) | 14,1 s | 0 | 34 de 12.000 |
 | Peor escenario, 4 cargas, heap de 1.536 | **16,7 s**; una de cada veinte pasó de 10,2 s | **4** | **747 de 12.000** |
 
-Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). Con u5-18, la más larga llegó a 14,9 s con 4 cargas sin vencer ninguna. Con 2 llegó a 17,3 s en una corrida con la máquina muy cargada: vencieron dos y se reintentaron. Los 15 s alcanzan sin margen.
+Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). Con u5-18, la más larga llegó a 14,9 s con 4 cargas sin vencer ninguna. Con 2 llegó a 17,3 s en una corrida con la máquina muy cargada: vencieron dos y se reintentaron. Los 15 s alcanzan sin margen. En las seis de u5-48 vencieron ocho y se reintentaron.
 
 Conviene pasar a segundo plano, con su avance en pantalla, la **vista previa del deshacer** (primero, porque es la que no cabe) y la respuesta de las tarjetas de «Cantidad» y bodega, si no se logra bajarlas a menos de 20 s (u5-38).
