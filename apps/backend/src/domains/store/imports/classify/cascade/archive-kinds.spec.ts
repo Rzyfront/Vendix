@@ -3,7 +3,7 @@ import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import type { CascadeRunInput, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import { ImportCascadeService } from './import-cascade.service';
-import { RowsBeyondSample, historyEvidence, mayHoldStaffAdvances } from './signatures';
+import { RowsBeyondSample, historyEvidence, isHistoryRecord, mayHoldStaffAdvances } from './signatures';
 import {
   RegistryCascadeTargetCatalog,
   StaticCascadeTargetCatalog,
@@ -76,6 +76,33 @@ async function classify(sheet: Book, extra: Partial<CascadeRunInput> = {}, defer
 const offered = (table: CascadeTableResult): string[] =>
   table.decisions.find((d) => d.kind === 'target')!.options.map((o) => o.value).filter((value) => !value.includes(':'));
 
+/** The modules as they are today: some on, the rest «aún no se importa aquí». */
+const TODAY = { ...IMPORT_DEFERRED_KINDS };
+/** Over the scope of the file, which puts everything on. */
+const asToday = () => beforeEach(() => void Object.assign(IMPORT_DEFERRED_KINDS, TODAY));
+const real = new ImportCascadeService(new RegistryCascadeTargetCatalog(), {} as never, {} as never, undefined, undefined, IMPORT_DEFERRED_KINDS);
+const realOf = async (sheet: Book, extra: Partial<CascadeRunInput> = {}): Promise<CascadeTableResult> =>
+  (await real.classify({ ...RUN, today: '2026-12-28', ai_disabled: true, tables: [input(sheet)], ...extra })).tables[0];
+/** Two rows that fit the headers. */
+const filled = (sheet: string, headers: string): Book => {
+  const value = (header: string, i: number): string => {
+    if (/correo/i.test(header)) return `p${i}@correo.test`;
+    if (/tel[eé]fono|celular/i.test(header)) return `300111223${i}`;
+    if (/documento|c[eé]dula|nit/i.test(header)) return `5212345${i}`;
+    if (/fecha/i.test(header)) return `2025-01-0${i + 1}`;
+    if (/^tipo$/i.test(header)) return ['Entrada', 'Salida'][i];
+    if (/^estado$/i.test(header)) return 'Entregado';
+    return /precio|valor|costo|total|salario|anticipo|pr[eé]stamo|stock|exist|cantidad|descuento|vlr|pvp|publico|mayorista|saldo|entradas|salidas/i.test(header) ? `${i + 1}000` : `${header} ${i}`;
+  };
+  return book(sheet, headers, ...[0, 1].map((i) => headers.split(', ').map((h) => value(h, i)).join('|')));
+};
+const today = (sheet: string, headers: string): Promise<CascadeTableResult> => realOf(filled(sheet, headers));
+/** Neither loaded nor kept alone: one card asks which module it is of. */
+const expectAsked = (table: CascadeTableResult) => {
+  expect(table).toMatchObject({ status: 'classified', target: { key: null } });
+  expect(table.decisions.filter((d) => d.status === 'open').map((d) => d.kind)).toEqual(['target']);
+};
+
 beforeEach(() => ask.mockReset().mockRejectedValue(new Error('no AI for the archive')));
 
 /** One table for each kind of §18.3, with the headers its module would have liked. */
@@ -105,16 +132,16 @@ const KINDS: Partial<Record<ImportUnsupportedKind, Book[]>> = {
     book('Cotizaciones', 'Número, Fecha, Cliente, Teléfono, Total', '12|2025-01-02|Ana|3001112233|9000'),
     book('Hoja1', 'N° cotización, Fecha, Cliente, Total', '12|2025-01-02|Ana|9000'),
   ],
-  fixed_assets: [book('Hoja1', 'Código, Nombre, Descripción, Depreciación', 'A1|Nevera|Grande|10000'), book('Activos fijos', 'Código, Nombre, Marca', 'A1|Nevera|LG')],
+  fixed_assets: [book('Hoja1', 'Activo, Fecha adquisición, Vida útil, Depreciación', 'Nevera|2025-01-02|10|10000'), book('Activos fijos', 'Activo, Estado, Responsable', 'Nevera|Bueno|Ana')],
   bank_accounts: [book('Cuentas bancarias', 'Banco, Tipo, Número de cuenta', 'Bancolombia|Ahorros|123')],
-  cost_centers: [book('Centros de costo', 'Código, Nombre', '1|Administración'), book('Hoja1', 'Código centro de costo, Nombre centro de costo', '1|Ventas')],
-  locations: [book('Bodegas', 'Código, Nombre, Dirección, Ciudad', '1|Norte|Calle 1|Cali'), book('Sucursales', 'Nombre, Dirección, Ciudad, Teléfono', 'Norte|Calle 1|Cali|3001112233')],
-  coupons: [book('Hoja1', 'Código cupón, Nombre, Descuento, Vence', 'HOLA|Bienvenida|10|2027-01-01')],
-  promotions: [book('Hoja1', 'Promoción, Descuento, Fecha inicio, Fecha fin', 'Navidad|10|2026-12-01|2026-12-31'), book('Promociones', 'Nombre, Código, Descuento', 'Navidad|N1|10')],
+  cost_centers: [book('Centros de costo', 'Código, Centro, Responsable, Estado', '1|Administración|Ana|Activo')],
+  locations: [book('Bodegas', 'Bodega, Dirección, Responsable', 'Norte|Calle 1|Ana'), book('Sucursales', 'Sede, Ciudad, Responsable, Horario', 'Norte|Cali|Ana|8 a 5')],
+  coupons: [book('Hoja1', 'Código cupón, Descuento, Vence, Usos', 'HOLA|10|2027-01-01|3')],
+  promotions: [book('Hoja1', 'Promoción, Descuento, Fecha inicio, Fecha fin', 'Navidad|10|2026-12-01|2026-12-31'), book('Promociones', 'Promoción, Descuento, Desde, Hasta', 'Navidad|10|2026-12-01|2026-12-31')],
   crm_records: [
     book('Hoja1', 'Oportunidad, Cliente, Correo, Etapa, Responsable', 'Dotación|Ana|ana@correo.test|Propuesta|Luis'),
-    book('Tareas', 'Nombre, Cliente, Estado', 'Llamar|Ana|Abierta'),
-    book('Notas', 'Cliente, Nota', 'Ana|Prefiere la tarde'),
+    book('Tareas', 'Asunto, Responsable, Estado', 'Llamar|Ana|Abierta'),
+    book('Notas', 'Asunto, Nota', 'Ana|Prefiere la tarde'),
   ],
   vehicles: [book('Hoja1', 'Placa, Marca, Modelo, Nombre', 'ABC123|Mazda|2020|Camioneta')],
   shipping_rates: [book('Hoja1', 'Ciudad, Tarifa de envío', 'Cali|9000'), book('Domicilios', 'Barrio, Valor', 'Centro|5000')],
@@ -126,10 +153,10 @@ const KINDS: Partial<Record<ImportUnsupportedKind, Book[]>> = {
   ],
   payroll_history: [book('Hoja1', 'Empleado, Cédula, Total devengado, Neto a pagar', 'Ana Ruiz|1020304050|2000000|1800000'), book('Nómina pagada', 'Nombre, Cédula, Valor', 'Ana|1020304050|900000')],
   layaway_history: [
-    book('Planes separe', 'Cliente, Documento, Teléfono, Total, Estado', 'Ana|52123456|3001112233|9000|Entregado', 'Luis|79123456|3004445566|7000|Cancelado'),
-    book('Separes entregados', 'Cliente, Documento, Saldo', 'Ana|52123456|0'),
+    book('Planes separe', 'Cliente, Artículo, Plazo, Total, Estado', 'Ana|Nevera|30|9000|Entregado', 'Luis|Silla|60|7000|Cancelado'),
+    book('Separes entregados', 'Cliente, Artículo, Plazo, Saldo', 'Ana|Nevera|30|0'),
   ],
-  bookings_history: [book('Citas', 'Fecha, Hora, Cliente, Teléfono, Servicio', '2025-01-02|10:00|Ana|3001112233|Corte'), book('Reservas', 'Fecha, Cliente, Servicio, Estado', '2099-01-02|Ana|Corte|Cancelada')],
+  bookings_history: [book('Citas', 'Fecha, Hora, Cliente, Teléfono, Servicio', '2025-01-02|10:00|Ana|3001112233|Corte'), book('Reservas', 'Fecha, Hora, Cliente, Servicio, Estado', '2099-01-02|10:00|Ana|Corte|Cancelada')],
   other: [book('Encuesta', 'Pregunta, Respuesta, Puntaje', '¿Volverías?|Sí|5')],
 };
 
@@ -138,15 +165,23 @@ describe('un caso por tipo de §18.3: al archivo sin preguntar, y sin IA salvo l
     expect(IMPORT_ARCHIVE_KINDS.filter((kind) => !KINDS[kind])).toEqual(['attachments', 'hidden_sheet']);
   });
 
-  it.each(Object.entries(KINDS).flatMap(([kind, books]) => books!.map((b): [string, string, Book] => [kind, `${b.sheet}: ${b.headers}`, b])))(
-    '%s · %s',
-    async (kind, _name, sheet) => {
-      const table = await classify(sheet, kind === 'other' ? { ai_disabled: true } : {});
-      expect(table).toMatchObject({ status: 'unsupported', unsupported_kind: kind, target: { key: null }, movement: { kind: null } });
-      expect(table.decisions.filter((d) => d.status === 'open')).toEqual([]);
-      expect(ask).not.toHaveBeenCalled();
-    },
-  );
+  const ALL = Object.entries(KINDS).flatMap(([kind, books]) => books!.map((b): [string, string, Book] => [kind, `${b.sheet}: ${b.headers}`, b]));
+  const closed = (table: CascadeTableResult, kind: string) => {
+    expect(table).toMatchObject({ status: 'unsupported', unsupported_kind: kind, target: { key: null }, movement: { kind: null } });
+    expect(table.decisions.filter((d) => d.status === 'open')).toEqual([]);
+  };
+
+  describe('con los módulos de hoy', () => {
+    asToday();
+    it.each(ALL)('%s · %s', async (kind, _name, sheet) => closed(await realOf(sheet), kind));
+  });
+
+  // With «Cartera», «Compras» and «Ajustes» on, a quote may look like a debt and is asked; what already happened never is.
+  const HAPPENED = ALL.slice(0, ALL.findIndex(([kind]) => kind === 'quotes'));
+  it.each([...HAPPENED, ...ALL.filter(([kind]) => /payroll|advances|other/.test(kind))])('con todo encendido · %s · %s', async (kind, _name, sheet) => {
+    closed(await classify(sheet, kind === 'other' ? { ai_disabled: true } : {}), kind);
+    expect(ask).not.toHaveBeenCalled();
+  });
 });
 
 describe('nunca a otro módulo por parecido', () => {
@@ -186,7 +221,7 @@ describe('nunca a otro módulo por parecido', () => {
 
   it('una cotización se puede mandar a un módulo, porque la persona sabe más que el nombre de la hoja', async () => {
     const [quotes] = KINDS.quotes!;
-    expect(offered(await classify(quotes))).toContain('customers');
+    expect(offered(await classify(quotes, { ai_disabled: true }))).toContain('customers');
     expect(await classify(quotes, { ai_disabled: true, person_targets: { '1|s1': 'customers' } })).toMatchObject({ target: { key: 'customers', decided_by: 'user' }, stock_history: false });
   });
 });
@@ -241,8 +276,8 @@ describe('lo que sí es de un módulo no se pierde en el archivo', () => {
   });
 
   it.each([
-    ['planes separe con saldo', book('Planes separe', 'Cliente, Documento, Teléfono, Total, Saldo', 'Ana|52123456|3001112233|9000|4000', 'Luis|79123456|3004445566|7000|0'), 'layaway_opening'],
-    ['un plan sin estado ni saldo', book('Planes separe', 'Cliente, Documento, Teléfono', 'Ana|52123456|3001112233'), 'layaway_opening'],
+    ['planes separe con saldo', book('Planes separe', 'Cliente, Artículo, Plazo, Total, Saldo', 'Ana|Nevera|30|9000|4000', 'Luis|Silla|60|7000|0'), 'layaway_opening'],
+    ['un plan sin estado ni saldo', book('Planes separe', 'Cliente, Artículo, Plazo', 'Ana|Nevera|30'), 'layaway_opening'],
     ['reservas futuras', book('Citas', 'Fecha, Hora, Cliente, Servicio', '2025-01-02|10:00|Ana|Corte', '2099-01-02|10:00|Luis|Corte'), 'bookings_opening'],
   ])('%s: es de su módulo, que llega después, y nunca un cliente', async (_what, sheet, kind) => {
     expect(await classify(sheet, {}, NOT_YET)).toMatchObject({ status: 'deferred', deferred_kind: kind });
@@ -259,6 +294,7 @@ describe('anticipos de empleados: qué encabezados piden el permiso de nómina (
     ['Nombre, Cédula, Anticipo de nómina, Fecha', true],
     ['Quien, Adelanto de sueldo', true],
     ['Trabajador, Vale, Fecha', true],
+    ['Funcionario, Cédula, Anticipo', true],
     ['Cliente, Documento, Anticipo', false],
     ['Proveedor, NIT, Anticipo', false],
     ['Servicio, Precio, Anticipo', false],
@@ -268,23 +304,8 @@ describe('anticipos de empleados: qué encabezados piden el permiso de nómina (
   });
 });
 
-/** The modules as they are today: some on, the rest «aún no se importa aquí». */
-const TODAY = { ...IMPORT_DEFERRED_KINDS };
 describe('un módulo encendido gana a lo que solo se parece a un tipo del archivo', () => {
-  // Over the scope of the file, which puts everything on.
-  beforeEach(() => void Object.assign(IMPORT_DEFERRED_KINDS, TODAY));
-  const real = new ImportCascadeService(new RegistryCascadeTargetCatalog(), {} as never, {} as never, undefined, undefined, IMPORT_DEFERRED_KINDS);
-  const today = async (sheet: string, headers: string): Promise<CascadeTableResult> => {
-    const value = (header: string, i: number): string => {
-      if (/correo/i.test(header)) return `p${i}@correo.test`;
-      if (/tel[eé]fono|celular/i.test(header)) return `300111223${i}`;
-      if (/documento|c[eé]dula|nit/i.test(header)) return `5212345${i}`;
-      if (/fecha/i.test(header)) return `2025-01-0${i + 1}`;
-      return /precio|valor|costo|total|salario|anticipo|pr[eé]stamo|stock|exist|cantidad|descuento|vlr|pvp|publico|mayorista|saldo/i.test(header) ? `${i + 1}000` : `${header} ${i}`;
-    };
-    const rows = [0, 1].map((i) => headers.split(', ').map((h) => value(h, i)).join('|'));
-    return (await real.classify({ ...RUN, ai_disabled: true, tables: [input(book(sheet, headers, ...rows))] })).tables[0];
-  };
+  asToday();
 
   it.each([
     // Review 1a
@@ -308,6 +329,33 @@ describe('un módulo encendido gana a lo que solo se parece a un tipo del archiv
     ['products', 'Hoja1', 'SKU, Producto, Precio venta 1, Cupón, Descuento'],
     ['customers', 'Clientes', 'Nombres, Apellidos, Documento, Dirección, Placa, Modelo'],
     ['suppliers', 'Proveedores', 'Nombre, Banco, Número de cuenta'],
+    // Review 2a and 2b: «Valor» is the price of the module that explains them
+    ['products', 'Repuestos vehículos', 'Referencia, Nombre, Marca, Valor'],
+    ['products', 'Promociones', 'Código, Producto, Valor, Descuento'],
+    ['products', 'Repuestos vehiculos', 'Código, Descripción, Marca, Valor, Cantidad'],
+    ['products', 'repuestos vehiculos', 'Referencia, Producto, Marca, Modelo, Valor'],
+    ['products', 'Repuestos vehiculos', 'Código, Nombre, Marca, Costo, Valor venta, Cantidad'],
+    ['products', 'Promociones', 'Código, Nombre, Valor, Descuento'],
+    ['products', 'Hoja1', 'Código, Nombre, Valor, Descuento, Promoción'],
+    ['products', 'Hoja1', 'Código, Descripción, Categoría, Valor, IVA, Cupón, Descuento'],
+    ['products', 'Bodega', 'Código, Descripción, Valor'],
+    ['products', 'bodega', 'Código, Nombre, Categoría, Marca, Valor'],
+    ['products', 'Hoja1', 'SKU, Nombre, Precio, Cotización'],
+    ['customers', 'Tareas', 'Tarea, Cliente, Teléfono, Fecha límite'],
+    ['customers', 'Notas', 'Cliente, Teléfono, Nota'],
+    // Review 2c: a column or a sheet of plans or bookings is not enough
+    ['products', 'Hoja1', 'SKU, Nombre, Precio 1, Stock, Separe'],
+    ['products', 'Hoja1', 'Código, Nombre, Precio base, Stock, Separe'],
+    ['products', 'Hoja1', 'Código, Nombre, Precio mayorista, Precio detal, Separe'],
+    ['products', 'Hoja1', 'Código, Nombre, Valor, Separe'],
+    ['products', 'Separes', 'SKU, Nombre, Precio detal, Stock'],
+    ['customers', 'Hoja1', 'Cliente, Cédula, Teléfono, Correo, Dirección, Separe'],
+    ['customers', 'Hoja1', 'Cliente, Cédula, Teléfono, Correo, Dirección, Plan separe, Estado'],
+    ['customers', 'Hoja1', 'Cliente, Cédula, Celular, Correo, Fecha, Reservas'],
+    ['customers', 'Hoja1', 'Cliente, Cédula, Celular, Correo, Fecha, Canal de reserva'],
+    ['customers', 'agenda clientes', 'Fecha, Cliente, Cédula, Teléfono, Correo, Dirección'],
+    ['customers', 'Base clientes', 'Nombre, Documento, Celular, Correo, Notas, Promoción, Plan separe'],
+    ['customers', 'Planes separe', 'Cliente, Documento, Teléfono'],
   ])('%s · «%s»: %s', async (target, sheet, headers) => {
     expect(await today(sheet, headers)).toMatchObject({ status: 'classified', target: { key: target } });
   });
@@ -328,22 +376,55 @@ describe('un módulo encendido gana a lo que solo se parece a un tipo del archiv
     ['dos precios', 'Hoja1', 'Detalle, Publico, Mayorista'],
     ['celular y correo', 'Hoja1', 'Titular, Celular, Correo'],
     ['celular y dirección', 'Hoja1', 'Persona, Celular, Dirección'],
+    // Review 2: a price or a phone alone
+    ['un precio', 'Hoja1', 'Mercancía, Precio'],
+    ['un PVP', 'Hoja1', 'Mercancía, PVP'],
+    ['precio de venta', 'Hoja1', 'Libro, Autor, Editorial, Precio de venta, ISBN'],
+    ['talla y precio', 'Hoja1', 'Zapato, Talla, Color, Precio'],
+    ['detal y mayor', 'Hoja1', 'Juguete, Precio detal, Precio mayor'],
+    ['un valor', 'Hoja1', 'Libro, Autor, Valor'],
+    ['una venta', 'Hoja1', 'Barras, Prenda, Talla, Color, Venta'],
+    ['un teléfono', 'Hoja1', 'Titular, Teléfono'],
+    ['un celular', 'Hoja1', 'Paciente, Celular, Fecha de nacimiento'],
+    ['cantidad y costo', 'Repuestos vehículos', 'Referencia, Descripción, Marca, Cantidad, Costo'],
+    // A quote says so, with its customer or without
+    ['cotización con su número y productos', 'Cotizaciones', 'No. cotización, Fecha, SKU, Producto, Cantidad, Precio'],
+    ['cotización de productos sin hoja', 'Hoja1', 'Cotización, Fecha, SKU, Producto, Cantidad, Precio unitario'],
+    ['cotización de productos sin fecha', 'Hoja1', 'No. cotización, SKU, Producto, Cantidad, Precio'],
+    ['solo la hoja dice que es una cotización', 'Cotizaciones', 'SKU, Producto, Cantidad, Precio'],
+    // A module explains them, but nothing in them is of a product or a person
+    ['un choque de verdad: centros de costo', 'Centros de costo', 'Código, Nombre'],
+    ['un choque de verdad: centros de costo por encabezados', 'Hoja1', 'Código centro de costo, Nombre centro de costo'],
+    ['un choque de verdad: bodegas', 'Bodegas', 'Código, Nombre, Dirección, Ciudad'],
+    ['un choque de verdad: sucursales con teléfono', 'Sucursales', 'Nombre, Dirección, Ciudad, Teléfono'],
+    ['un choque de verdad: activos fijos, que también tienen valor', 'Activos fijos', 'Código, Nombre, Valor'],
+    ['un choque de verdad: activos por encabezados', 'Hoja1', 'Código, Nombre, Valor, Depreciación'],
+    ['un choque de verdad: cupones', 'Hoja1', 'Código cupón, Nombre, Descuento, Vence'],
+    ['un choque de verdad: promociones', 'Promociones', 'Nombre, Código, Descuento'],
+    ['un choque de verdad: tareas', 'Tareas', 'Nombre, Cliente, Estado'],
+    // A real plan or booking that also explains a customer
+    ['un plan con precio', 'Planes separe', 'Cliente, Documento, Teléfono, SKU, Producto, Precio, Total, Estado'],
+    ['un plan con saldo y los datos del cliente', 'Planes separe', 'Cliente, Documento, Teléfono, Total, Saldo'],
+    ['un plan terminado con los datos del cliente', 'Planes separe', 'Cliente, Documento, Teléfono, Total, Estado'],
+    ['una agenda con los datos del cliente', 'Citas', 'Fecha, Hora, Cliente, Documento, Teléfono, Correo, Servicio'],
+    ['existencias con lo separado, sin precio', 'Hoja1', 'SKU, Nombre, Stock, Separe'],
+    ['clientes con muchas columnas y una suelta de reserva', 'Base clientes', 'Cliente, Documento, Celular, Correo, Vehículo, Notas, Anticipo, Número de cuenta, Reserva, Fecha'],
+    ['clientes con muchas columnas y su placa', 'Base clientes', 'Cliente, Documento, Ciudad, Placa, Vehículo, Número de cuenta, Fecha de nacimiento'],
+    ['costo y existencias con lo separado', 'Hoja1', 'SKU, Nombre, Costo, Stock, Separe'],
   ])('en la duda se pregunta: %s («%s»: %s)', async (_what, sheet, headers) => {
-    const table = await today(sheet, headers);
-    expect(table).toMatchObject({ status: 'classified', target: { key: null } });
-    expect(table.decisions.filter((d) => d.status === 'open').map((d) => d.kind)).toEqual(['target']);
+    expectAsked(await today(sheet, headers));
   });
 
   it.each([
-    ['coupons', 'Hoja1', 'Código cupón, Nombre, Descuento, Vence'],
-    ['promotions', 'Promociones', 'Nombre, Código, Descuento'],
+    ['coupons', 'Hoja1', 'Código cupón, Descuento, Vence, Usos'],
+    ['promotions', 'Promociones', 'Promoción, Descuento, Desde, Hasta'],
     ['vehicles', 'Hoja1', 'Placa, Marca, Modelo, Nombre'],
     ['bank_accounts', 'Cuentas bancarias', 'Banco, Tipo, Número de cuenta'],
-    ['cost_centers', 'Centros de costo', 'Código, Nombre'],
-    ['locations', 'Sucursales', 'Código, Nombre, Dirección, Ciudad'],
-    ['fixed_assets', 'Hoja1', 'Código, Nombre, Descripción, Depreciación'],
+    ['cost_centers', 'Centros de costo', 'Código, Centro, Responsable, Estado'],
+    ['locations', 'Sucursales', 'Sede, Ciudad, Responsable, Horario'],
+    ['shipping_rates', 'Domicilios', 'Barrio, Valor'],
     ['payroll_history', 'Nómina pagada', 'Nombre, Cédula, Valor'],
-  ])('sin datos de un producto ni de una persona sigue en el archivo, sin preguntar: %s · «%s»: %s', async (kind, sheet, headers) => {
+  ])('si ningún módulo encendido la explica sigue en el archivo, sin preguntar: %s · «%s»: %s', async (kind, sheet, headers) => {
     const table = await today(sheet, headers);
     expect(table).toMatchObject({ status: 'unsupported', unsupported_kind: kind });
     expect(table.decisions.filter((d) => d.status === 'open')).toEqual([]);
@@ -351,15 +432,15 @@ describe('un módulo encendido gana a lo que solo se parece a un tipo del archiv
 });
 
 describe('planes separe y reservas: solo lo terminado va al archivo', () => {
-  const STATE = 'Cliente, Documento, Total, Estado';
+  const STATE = 'Cliente, Artículo, Plazo, Total, Estado';
   const AGENDA = 'Fecha, Hora, Cliente, Servicio';
-  const one = async (sheet: Book, extra: Partial<CascadeTableInput> = {}, today = '2026-12-28') =>
-    (await service(NOT_YET).classify({ ...RUN, today, tables: [{ ...input(sheet), ...extra }] })).tables[0];
+  const one = async (sheet: Book, extra: Partial<CascadeTableInput> = {}, day = '2026-12-28') =>
+    (await service(NOT_YET).classify({ ...RUN, today: day, tables: [{ ...input(sheet), ...extra }] })).tables[0];
 
   it.each([
-    ['pagado', book('Planes separe', STATE, 'Ana|52123456|9000|Pagado')],
-    ['con saldo 0 y sin estado', book('Planes separe', 'Cliente, Documento, Saldo', 'Ana|52123456|0')],
-    ['uno entregado y otro sin estado', book('Planes separe', STATE, 'Ana|52123456|9000|Entregado', 'Luis|79123456|7000|')],
+    ['pagado', book('Planes separe', STATE, 'Ana|Nevera|30|9000|Pagado')],
+    ['con saldo 0 y sin estado', book('Planes separe', 'Cliente, Artículo, Plazo, Saldo', 'Ana|Nevera|30|0')],
+    ['uno entregado y otro sin estado', book('Planes separe', STATE, 'Ana|Nevera|30|9000|Entregado', 'Luis|Silla|60|7000|')],
   ])('un separe %s aún se debe entregar', async (_what, sheet) => {
     expect(await one(sheet)).toMatchObject({ status: 'deferred', deferred_kind: 'layaway_opening' });
   });
@@ -375,13 +456,13 @@ describe('planes separe y reservas: solo lo terminado va al archivo', () => {
   });
 
   it('la muestra dice que todo terminó, pero otra fila del archivo no', async () => {
-    const ended = book('Planes separe', STATE, 'Ana|52123456|9000|Entregado');
+    const ended = book('Planes separe', STATE, 'Ana|Nevera|30|9000|Entregado');
     expect(await one(ended, { beyond_sample: 'current' })).toMatchObject({ deferred_kind: 'layaway_opening' });
     expect(await one(ended, { beyond_sample: 'ended' })).toMatchObject({ unsupported_kind: 'layaway_history' });
   });
 
   it.each([
-    ['separes', 'Planes separe', STATE, ['Ana', '1', '9', 'Entregado'], ['Luis', '2', '9', 'Vigente']],
+    ['separes', 'Planes separe', STATE, ['Ana', 'Nevera', '30', '9', 'Entregado'], ['Luis', 'Silla', '60', '9', 'Vigente']],
     ['citas', 'Citas', AGENDA, ['2025-01-02', '10:00', 'Ana', 'Corte'], ['2026-12-28', '10:00', 'Luis', 'Corte']],
   ])('%s: cada fila después de la muestra cuenta', (_what, sheet, headers, over, live) => {
     const columns = headers.split(', ').map((header) => ({ header }));
@@ -393,5 +474,51 @@ describe('planes separe y reservas: solo lo terminado va al archivo', () => {
     expect(read()).toBeUndefined();
     expect(read(over, over)).toBe('ended');
     expect(read(over, live, over)).toBe('current');
+  });
+});
+
+describe('lo que ya pasó sigue cerrado aunque se parezca a un tipo del archivo (revisión 2)', () => {
+  asToday();
+
+  it.each([
+    ['inventory_movements', 'Movimientos activos fijos', 'Fecha, Código, Nombre, Entradas, Salidas, Saldo'],
+    ['inventory_movements', 'Vehículos', 'Fecha, SKU, Producto, Marca, Tipo, Cantidad'],
+    ['inventory_movements', 'Repuestos vehículos', 'Código, Producto, Marca, Entradas, Salidas, Saldo'],
+    ['inventory_movements', 'Hoja1', 'Código, Producto, Promoción, Descuento, Entradas, Salidas'],
+    ['inventory_movements', 'Movimientos', 'Fecha, Producto, Entradas, Salidas, Empleado, Vale'],
+    ['inventory_movements', 'Movimientos', 'Fecha, SKU, Producto, Tipo, Cantidad, Cotización'],
+    ['inventory_movements', 'Hoja1', 'Fecha, SKU, Producto, Entradas, Salidas, Saldo, Cotización'],
+    ['historical_sales', 'Ventas promociones', 'Fecha, Código, Producto, Cantidad, Descuento'],
+    ['historical_sales', 'Ventas y cotizaciones', 'Fecha, Cliente, Producto, Cantidad, Total'],
+    ['historical_sales', 'Ventas con cupones', 'Fecha, Cliente, Producto, Cantidad, Descuento, Total'],
+    ['historical_sales', 'Ventas vehículos', 'Fecha, Cliente, Marca, Modelo, Total'],
+    ['historical_sales', 'Hoja1', 'Código, Producto, Promoción, Descuento, Cantidad vendida'],
+    ['historical_sales', 'Ventas', 'Fecha, No. cotización, Cliente, Total'],
+    ['historical_sales', 'Ventas', 'Fecha, Cliente, Producto, Cantidad, Valor, Cotización'],
+    ['historical_sales', 'Ventas', 'Fecha, SKU, Producto, Cantidad, Valor, Cotización'],
+    ['historical_sales', 'Ventas', 'Fecha, Cliente, Servicio, Valor, Reserva'],
+    ['historical_sales', 'Ventas', 'Fecha, Cliente, Producto, Valor, Placa, Vehículo'],
+    ['payments_history', 'Recibos de caja', 'Fecha, No. recibo, Cliente, Valor, Cotización'],
+    ['payments_history', 'Pagos', 'Fecha, Cliente, Valor pagado, Reserva'],
+    ['payments_history', 'Pagos vehículos', 'Fecha, Cliente, Placa, Valor'],
+    ['purchases_history', 'Compras', 'Fecha, Proveedor, Producto, Cantidad, Costo, Cotización'],
+    ['purchases_history', 'Compras activos fijos', 'Fecha, Proveedor, Código, Nombre, Total'],
+    // A payroll already paid keeps its name, and the lock of the payment it is.
+    ['payroll_history', 'Nómina pagada', 'Nombre, Cédula, Valor pagado'],
+  ])('%s · «%s»: %s: ningún módulo se ofrece ni se acepta a mano', async (kind, sheet, headers) => {
+    const file = filled(sheet, headers);
+    const table = await realOf(file);
+    expect(table).toMatchObject({ status: 'unsupported', unsupported_kind: kind });
+    expect(offered(table)).toEqual([]);
+    for (const target of ['products', 'customers', 'suppliers'] as const) {
+      expect(await realOf(file, { person_targets: { '1|s1': target } })).toMatchObject({ status: 'unsupported', unsupported_kind: kind, target: { key: null } });
+    }
+    // Revisar reads the same: it neither takes its quantity as stock nor confirms it.
+    expect(isHistoryRecord(historyEvidence(headers.split(', '), sheet, file.rows.map((row) => row.split('|'))))).toBe(true);
+  });
+
+  it('un kardex con lo que se le dio a un empleado sigue pidiendo el permiso de nómina', async () => {
+    expect(await today('Movimientos', 'Fecha, Producto, Entradas, Salidas, Empleado, Vale')).toMatchObject({ is_payroll: true });
+    expect(await today('Pagos', 'Fecha, Empleado, Cédula, Anticipo, Valor pagado')).toMatchObject({ is_payroll: true });
   });
 });

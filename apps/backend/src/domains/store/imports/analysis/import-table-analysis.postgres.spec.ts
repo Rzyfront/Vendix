@@ -1325,9 +1325,9 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
 
   it('u6-03 · planes separe y citas de más de 200 filas: basta una vigente al final, o una para hoy, para que no sean historial', async () => {
     const today = localDateString(new Date(), 'America/Bogota');
-    const PLAN = ['Cliente', 'Documento', 'Total', 'Estado'];
+    const PLAN = ['Cliente', 'Artículo', 'Plazo', 'Total', 'Estado'];
     const AGENDA = ['Fecha', 'Hora', 'Cliente', 'Servicio'];
-    const plans = (last: string) => [PLAN, ...Array.from({ length: 200 }, (_, i) => [`Cliente ${i}`, 52000000 + i, 9000, 'Entregado']), ['Rosa Zea', 52999999, 9000, last]];
+    const plans = (last: string) => [PLAN, ...Array.from({ length: 200 }, (_, i) => [`Cliente ${i}`, 'Nevera', 30, 9000, 'Entregado']), ['Rosa Zea', 'Nevera', 30, 9000, last]];
     const agenda = (last: string) => [AGENDA, ...Array.from({ length: 200 }, (_, i) => ['2025-01-02', '10:00', `Cliente ${i}`, 'Corte']), [last, '10:00', 'Rosa Zea', 'Corte']];
     const run = await analyzed(a, {
       'libro.xlsx': xlsx({

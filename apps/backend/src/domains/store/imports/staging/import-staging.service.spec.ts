@@ -3526,6 +3526,23 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
         expect(w.db.rows('import_tables', { id: rows[0].id })[0]).toMatchObject({ target_key: 'purchase_orders', decided_by: { stock_history: true } });
         await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
       });
+
+      it('compras de otro sistema, que solo su perfil reconoce: en «Compras» se aceptan y de ahí no salen', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', source_system: 'siigo', locator: 'Reporte' }]);
+        await move(w, run, rows[0].id, 'purchase_orders');
+        const table = w.db.rows('import_tables', { id: rows[0].id })[0] as any;
+        expect(await asUser(AUTHOR, () => w.view.historyMayGoTo(run, table, 'purchase_orders'))).toBe(true);
+        expect(await asUser(AUTHOR, () => w.view.historyToLoad(run, [table]))).toBeNull();
+        await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      });
+
+      it('una nómina ya pagada, marcada como historial, no ofrece ni acepta ningún módulo', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'payroll_history', decided_by: { ...KNOWN.decided_by, stock_history: true } }]);
+        expect((await shown(w, run, rows[0].id)).move_to).toEqual([]);
+        await expectHttp(move(w, run, rows[0].id, 'products'), 422, 'IMPORT_ROW_INVALID');
+      });
     });
   });
 
@@ -3578,6 +3595,26 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
         }
       }
       expect(tableOf(w, tableId)).toMatchObject({ target_key: null });
+    });
+
+    it.each([
+      ['Movimientos activos fijos', ['Fecha', 'Código', 'Nombre', 'Entradas', 'Salidas', 'Saldo'], 5],
+      ['Vehículos', ['Fecha', 'SKU', 'Producto', 'Marca', 'Tipo', 'Cantidad'], 5],
+      ['Ventas promociones', ['Fecha', 'Código', 'Producto', 'Cantidad', 'Descuento'], 3],
+      ['Repuestos vehículos', ['Código', 'Producto', 'Marca', 'Entradas', 'Salidas', 'Saldo'], 5],
+    ])('u6-03 · «%s» se parece a un tipo del archivo y sigue siendo historial: ni módulo, ni existencias, ni confirmar', async (locator, headers, stock) => {
+      const w = world();
+      const rows = [0, 1].map((i) => headers.map((h) => (h === 'Tipo' ? ['Entrada', 'Salida'][i] : h === 'Fecha' ? `2025-11-0${i + 1}` : /Entradas|Salidas|Saldo|Cantidad/.test(h) ? '3' : `${h} ${i}`)));
+      const fields = headers.map((h) => (h === 'SKU' || h === 'Código' ? 'sku' : h === 'Nombre' || h === 'Producto' ? 'name' : null));
+      const { run, tableId } = await analyzed(w, AUTHOR, rows, { ...CREATE, column_map: map(headers, fields) });
+      tableOf(w, tableId).locator = locator;
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, String(stock), { revision: fresh(w, run).revision, field: 'stock_quantity' })),
+        422,
+        'IMPORT_ROW_INVALID',
+      );
+      expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('stock_history');
     });
 
     it('unas compras ya hechas tampoco (4b-M1)', async () => {

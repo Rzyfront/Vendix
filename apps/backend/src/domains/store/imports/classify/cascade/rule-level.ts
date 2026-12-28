@@ -37,6 +37,7 @@ import {
   tableNameOf,
   type HistoryEvidence,
   type HistoryReading,
+  type Resemblance,
   type SignatureKind,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile, SourceProfileMatch } from './source-profiles';
@@ -48,7 +49,7 @@ import {
   IMPORT_TARGET_YIELDS_TO,
   type CascadeTargetSpec,
 } from './target-catalog';
-import { IMPORT_IGNORE_COLUMN } from './target-labels';
+import { IMPORT_IGNORE_COLUMN, IMPORT_STOCK_FIELDS } from './target-labels';
 
 /** `source_system` of a table recognised as a Vendix template. */
 export const VENDIX_TEMPLATE_SYSTEM = 'vendix_template';
@@ -93,6 +94,8 @@ export type RuleOutcome =
       via: 'format' | 'headers' | 'profile';
       /** Header that says it is history (§18.3); without it, the name of the sheet does. */
       history_column?: string;
+      /** History under a name of its own: no module is offered. */
+      locked?: true;
       profile?: SourceProfile;
     }
   | {
@@ -212,6 +215,13 @@ function isDemoted(c: RuleCandidate): boolean {
 /** A target R could decide alone: its required fields and half the columns. */
 function isStrongCandidate(c: RuleCandidate): boolean {
   return !isDemoted(c) && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
+}
+
+/** The module finds in the table the price, the cost or the stock of its products («Valor» is one too). */
+function findsPriceOrStock(c: RuleCandidate, options: RuleLevelOptions): boolean {
+  if (!isProductTarget(c.key)) return false;
+  const fields = options.catalog.find((s) => s.key === c.key)!.fields;
+  return [...c.columns.values()].some((key) => IMPORT_STOCK_FIELDS.has(key) || fields.find((f) => f.key === key)?.type === 'money');
 }
 
 /** Every column of the table equals a field label or key of the target. */
@@ -577,21 +587,29 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   let doubtful = false;
   // What only resembles data of no module gives way to the module that
   // explains it; without one, a product or a person in it is asked about.
+  const explaining = candidates.filter(isStrongCandidate);
+  const valued = explaining.some((c) => findsPriceOrStock(c, options));
+  const verdict = (r: Resemblance): 'stays' | 'asks' | 'archive' => {
+    if (explaining.length > 0) return valued ? r.valued : r.enabled;
+    return r.off !== 'archive' && off() ? r.off : r.nobody;
+  };
+  let stays = false;
   if (history?.level === 'strong' && history.resembles) {
-    const explained = history.resembles.module !== 'archive' && (candidates.some(isStrongCandidate) || !!off());
-    if (explained && history.resembles.module === 'stays') history = historyOf(input, { ...reading, archive: false });
-    else doubtful = explained || history.resembles.nobody === 'asks';
+    const said = verdict(history.resembles);
+    stays = said === 'stays';
+    doubtful = said === 'asks';
+    if (stays) history = historyOf(input, { ...reading, archive: false });
   }
   if (history?.level === 'strong' && !doubtful) {
-    return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}) };
+    return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}), ...(history.locked ? { locked: true } : {}) };
   }
   const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
   if (doubtful) return undecided;
-  const current = currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
-  const offKind =
-    offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ??
-    (current && options.deferredKinds[current] ? current : null) ??
-    (history ? null : off());
+  const offModule = offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]);
+  const plan = offModule || stays ? null : currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
+  const planIs = plan && options.deferredKinds[plan.kind] ? verdict(plan.resembles) : null;
+  if (planIs === 'asks') return undecided;
+  const offKind = offModule ?? (planIs === 'archive' ? plan!.kind : null) ?? (history ? null : off());
   if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
   if (history) return undecided;
   const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);

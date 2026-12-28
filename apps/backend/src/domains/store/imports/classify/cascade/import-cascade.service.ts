@@ -315,7 +315,8 @@ export class ImportCascadeService {
         // Its rows are not staged: the header is what lets Revisar say why it does not load.
         const said = rule.history_column ? table.table?.columns.find((c) => c.header === rule.history_column) : undefined;
         if (said) out.column_map = [{ column: said.header, column_index: said.index, field: null, confidence: 1, decided_by: 'rule', history: true }];
-        if (correctable) out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}${rule.unsupported_kind}`, 'rule', 1)];
+        if (correctable) out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}${rule.unsupported_kind}`, 'rule', 1, false, rule.locked)];
+        if (rule.locked) out.stock_history = true;
         results.push(out);
         continue;
       }
@@ -758,9 +759,11 @@ export class ImportCascadeService {
     confidence: number | null,
     /** K is not sure: every module stays on the card. */
     doubtful = false,
+    /** It is history, whatever its kind is called. */
+    locked = false,
   ): CascadeDecisionDraft {
     const kind = value.startsWith(UNSUPPORTED_CHOICE_PREFIX) ? value.slice(UNSUPPORTED_CHOICE_PREFIX.length) : null;
-    const history = !doubtful && (isPastStock(kind) || (by === 'rule' && kind === 'other'));
+    const history = locked || (!doubtful && (isPastStock(kind) || (by === 'rule' && kind === 'other')));
     const label = value.startsWith(DEFERRED_CHOICE_PREFIX)
       ? IMPORT_DEFERRED_LABELS[value.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind]
       : IMPORT_UNSUPPORTED_LABELS[value.slice(UNSUPPORTED_CHOICE_PREFIX.length) as keyof typeof IMPORT_UNSUPPORTED_LABELS];

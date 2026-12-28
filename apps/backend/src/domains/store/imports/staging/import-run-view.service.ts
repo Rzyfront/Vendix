@@ -1036,7 +1036,10 @@ export class ImportRunViewService {
     if (table.unsupported_kind) return isChosenHistoryTarget(table.unsupported_kind, target);
     // Without rows yet it is what the cascade reads next, which checks it again.
     const evidence = target === null ? null : await this.historyEvidence(run, table);
-    return isHistoryRecord(evidence) && isChosenHistoryTarget(evidence.kind, target);
+    if (evidence) return isHistoryRecord(evidence) && isChosenHistoryTarget(evidence.kind, target);
+    // Its columns do not say it (the export of another system, by its profile):
+    // the mark does, and only purchases already made keep it inside a module.
+    return record(table.decided_by)[STOCK_HISTORY_KEY] === true && table.target_key === target && isChosenHistoryTarget('purchases_history', target);
   }
 
   /** What the columns and the first rows of the table say, without looking at its mark. */

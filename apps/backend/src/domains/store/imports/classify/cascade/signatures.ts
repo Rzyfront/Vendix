@@ -278,7 +278,10 @@ const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: Head
   },
 ];
 
-const STAFF = ['empleado', 'empleados', 'empleada', 'trabajador', 'trabajadores', 'colaborador', 'colaboradores', 'employee', 'employees'];
+const STAFF = [
+  ...['empleado', 'empleados', 'empleada', 'trabajador', 'trabajadores', 'colaborador', 'colaboradores', 'employee', 'employees'],
+  ...['funcionario', 'funcionarios', 'funcionaria', 'funcionarias'],
+];
 const STAFF_ADVANCE = ['anticipo', 'anticipos', 'prestamo', 'prestamos', 'adelanto', 'adelantos', 'vale', 'vales'];
 /** What a list of employees has and an advance to one of them may have too. */
 const STAFF_DATA = ['cargo', 'puesto', 'nomina', 'sueldo', 'salario', 'eps', 'arl', 'devengado', 'devengados'];
@@ -293,7 +296,15 @@ const identifiesProduct = (h: HeaderSet): boolean =>
   h.has('sku', 'existencia', 'existencias', 'stock') || h.only([...PRICE, 'pvp'], ['envio', 'envios', 'domicilio', 'domicilios', 'flete']);
 /** A document with whose it is: a customer, a supplier, an employee. */
 const identifiesPerson = (h: HeaderSet): boolean =>
-  h.has(...ID_DOCUMENT) && h.has(...CONTACT, 'nombre', 'nombres', 'apellido', 'apellidos', 'razon social');
+  h.has(...ID_DOCUMENT) && h.has(...CONTACT, 'cliente', 'nombre', 'nombres', 'apellido', 'apellidos', 'razon social');
+/** A product by its name or code next to a cost, a quantity or a value: not enough to load it, enough to ask. */
+const mayBeProduct = (h: HeaderSet): boolean =>
+  identifiesProduct(h) ||
+  (h.is(...PRODUCT_ONLY) && h.is(...COST, ...QUANTITY, ...RECORD_AMOUNT, 'valor venta')) ||
+  (h.is('codigo') && h.is('nombre', 'descripcion') && h.is(...COST, ...QUANTITY));
+/** The person of a plan or a booking, never the supplier of a product. */
+const hasClient = (h: HeaderSet): boolean =>
+  h.has('cliente', 'clientes', 'comprador', 'titular', 'apellido', 'apellidos', ...CONTACT) || h.only(ID_DOCUMENT, SUPPLIER);
 /** What every sale, purchase or invoice has: none of the kinds below is one. */
 const isTrade = (h: HeaderSet): boolean => h.has(...INVOICE, 'pedido') || h.is(...RECORD_TOTAL);
 const SHIPPING_ZONE = [
@@ -301,8 +312,16 @@ const SHIPPING_ZONE = [
 ];
 const SHIPPING_FEE = ['tarifa', 'costo', 'valor', 'precio', 'flete'];
 const PLAN = ['plan separe', 'planes separe', 'separe', 'layaway'];
+/** What only a plan has: what was paid, what is owed, in how many parts. */
+const PLAN_FIGURES = ['abono', 'abonos', 'abonado', 'saldo', 'cuota', 'cuotas'];
+const PLAN_TOTAL = [...RECORD_TOTAL, 'total plan', 'total del plan', 'valor plan', 'valor del plan', 'total separe'];
 const BOOKING = ['cita', 'citas', 'reserva', 'reservas', 'booking', 'agendamiento'];
+/** What only a booking has, next to its date. */
+const BOOKING_OWN = ['hora', 'servicio', 'profesional', 'especialista'];
 const BOOKING_DATE = [...RECORD_DATE, 'fecha cita', 'fecha de cita', 'fecha de la cita', 'fecha reserva', 'fecha de reserva', 'fecha de la reserva'];
+
+/** The number of a quote; «Cotización» alone may be one more column of a product. */
+const QUOTE_NUMBER = ['no cotizacion', 'no de cotizacion', 'cotizacion no', 'codigo cotizacion', 'quote no'];
 
 /**
  * More data only kept for reference (§18.3), of no module of the importer but
@@ -341,12 +360,14 @@ const ARCHIVE_SIGNATURES: readonly {
   {
     kind: 'quotes',
     about: true,
+    // «Cotización» alone, next to an undated product, is one more column of the list.
     headers: (h) =>
-      h.is('cotizacion', 'no cotizacion', 'no de cotizacion', 'cotizacion no', 'codigo cotizacion', 'quote', 'quote no') &&
-      h.has(...DATE, ...AMOUNT, ...TOTALS, 'cliente') &&
-      !(isPriced(h) && !h.is(...RECORD_DATE) && !h.has('cliente')),
+      (h.is(...QUOTE_NUMBER) && h.has(...DATE, ...AMOUNT, ...TOTALS, ...PRODUCT_ONLY, 'cliente')) ||
+      (h.is('cotizacion', 'quote') &&
+        h.has(...DATE, ...AMOUNT, ...TOTALS, 'cliente') &&
+        (h.is(...RECORD_DATE) || h.has('cliente') || !(identifiesProduct(h) || h.is(...PRODUCT_REF, 'descripcion')))),
     sheet: /\b(cotizacion|cotizaciones|quotes?)\b/,
-    named: (h) => h.is(...RECORD_DATE) || h.has(...AMOUNT, ...TOTALS),
+    named: (h) => h.is(...RECORD_DATE) || h.has(...AMOUNT, ...TOTALS, ...PRODUCT_ONLY) || identifiesProduct(h),
   },
   {
     kind: 'fixed_assets',
@@ -482,16 +503,38 @@ export interface HistoryReading {
   archive?: false;
 }
 
+interface PlanOrBooking {
+  what: 'layaway' | 'booking';
+  resembles: Resemblance;
+}
+
 /** Layaway plans or bookings (§18.3), by their headers and the name of the sheet. */
-function planOrBooking({ h, lines }: Pick<TableFacts, 'h' | 'lines'>, sheet: string): 'layaway' | 'booking' | null {
-  // A plan or a booking has its total, and never the number of an invoice.
-  if (LIST_SHEET_NAME.test(sheet) || h.has(...INVOICE) || isPriced(h)) return null;
-  const about = h.has('cliente', 'nombre', 'documento', 'cedula');
-  if ((h.has(...PLAN) || /\b(planes? separe|separes?|layaways?)\b/.test(sheet)) && about) return 'layaway';
-  const dated = h.is(...BOOKING_DATE);
-  if (h.has('sku') || lines || !dated) return null;
-  const shaped = h.has('servicio', 'hora', 'profesional', 'especialista', 'cliente');
-  return shaped && (h.has(...BOOKING) || /\b(citas|reservas|agenda|agendamientos?)\b/.test(sheet)) ? 'booking' : null;
+function planOrBooking({ h, lines, product, cost }: TableFacts, sheet: string): PlanOrBooking | null {
+  // A plan or a booking never has the number of an invoice.
+  if (LIST_SHEET_NAME.test(sheet) || h.has(...INVOICE)) return null;
+  const client = hasClient(h);
+  const priced = isPriced(h);
+  const ofProducts = priced || product || lines || cost || identifiesProduct(h);
+  // How many of a product are set aside is a column of the list of products.
+  if (ofProducts && !client) return null;
+  /**
+   * A module that explains the table keeps it, unless it has what only a plan
+   * or a booking has (`own`): then it is asked. With a price, or as a loose
+   * column next to the data of a person, nobody decides.
+   */
+  const reading = (what: PlanOrBooking['what'], own: boolean): PlanOrBooking | null => {
+    if (priced && !own) return null;
+    const explained = own ? 'asks' : 'stays';
+    return { what, resembles: { valued: explained, enabled: explained, off: 'archive', nobody: priced || (!own && identifiesPerson(h)) ? 'asks' : 'archive' } };
+  };
+  const planSheet = /\b(planes? separe|separes?|layaways?)\b/.test(sheet);
+  if ((h.has(...PLAN) || planSheet) && h.has('cliente', 'nombre', 'documento', 'cedula')) {
+    const somebody = client || !h.has(...PRODUCT_REF);
+    return reading('layaway', somebody && (h.has(...PLAN_FIGURES) || h.is(...PLAN_TOTAL) || (planSheet && h.is(...RECORD_AMOUNT))));
+  }
+  if (h.has('sku') || lines || !h.is(...BOOKING_DATE) || !h.has(...BOOKING_OWN, 'cliente')) return null;
+  if (!h.has(...BOOKING) && !/\b(citas|reservas|agenda|agendamientos?)\b/.test(sheet)) return null;
+  return reading('booking', h.has(...BOOKING_OWN));
 }
 
 /**
@@ -549,8 +592,8 @@ export class RowsBeyondSample {
       this.width = headers.length;
       const names = headers.map((c) => c.header);
       const t = tableFacts(names, []);
-      const what = planOrBooking(t, this.sheet);
-      this.ended = what && rowEndedOf(what, t.columns, this.sheet, this.today);
+      const what = planOrBooking(t, this.sheet)?.what;
+      this.ended = what ? rowEndedOf(what, t.columns, this.sheet, this.today) : null;
     }
     this.seen = this.ended?.(cells.map((cell) => cell.raw)) ? 'ended' : 'current';
   }
@@ -567,12 +610,12 @@ export function currentPlanOrBooking(
   sheetName?: string,
   rows: readonly (readonly string[])[] = [],
   reading: HistoryReading = {},
-): Extract<ImportDeferredKind, 'layaway_opening' | 'bookings_opening'> | null {
+): { kind: Extract<ImportDeferredKind, 'layaway_opening' | 'bookings_opening'>; resembles: Resemblance } | null {
   const t = tableFacts(headers, rows);
   const sheet = headerKey(sheetName ?? '');
-  const what = planOrBooking(t, sheet);
-  if (!what || hasEnded(t, what, sheet, rows, reading)) return null;
-  return what === 'layaway' ? 'layaway_opening' : 'bookings_opening';
+  const plan = planOrBooking(t, sheet);
+  if (!plan || hasEnded(t, plan.what, sheet, rows, reading)) return null;
+  return { kind: plan.what === 'layaway' ? 'layaway_opening' : 'bookings_opening', resembles: plan.resembles };
 }
 
 /** The kind of {@link ARCHIVE_SIGNATURES} a table is, with what said it. */
@@ -595,28 +638,35 @@ function archiveEvidence(
     const product = identifiesProduct(h);
     // A branch has a phone too, and is not a supplier; a quote, the one of who asked for it.
     const somebody = h.has(...ID_DOCUMENT) || (!found.about && found.kind !== 'locations' && h.has(...CONTACT));
+    // A quote of products is still a quote: it is asked, with its customer or without.
+    const quoted = found.kind === 'quotes' && (product || t.product);
+    const enabled = (product || somebody) && !found.about ? 'stays' : 'asks';
     return {
       ...evidence,
       resembles: {
-        module: product || (somebody && !found.about) ? 'stays' : somebody ? 'asks' : 'archive',
+        enabled,
+        // An asset has a value too: it does not make it a product.
+        valued: found.about || found.kind === 'fixed_assets' ? enabled : 'stays',
+        off: quoted ? 'asks' : product || (somebody && !found.about) ? 'stays' : somebody ? 'asks' : 'archive',
         // The person of an advance is who works in the store: nothing to ask.
-        nobody: product || (identifiesPerson(h) && found.kind !== 'employee_advances') ? 'asks' : 'archive',
+        nobody: quoted || mayBeProduct(h) || (identifiesPerson(h) && found.kind !== 'employee_advances') ? 'asks' : 'archive',
       },
     };
   }
-  const what = planOrBooking(t, sheet);
-  return what && hasEnded(t, what, sheet, rows, reading) ? strong(what === 'layaway' ? 'layaway_history' : 'bookings_history') : null;
+  const plan = planOrBooking(t, sheet);
+  if (!plan || !hasEnded(t, plan.what, sheet, rows, reading)) return null;
+  return { level: 'strong', kind: plan.what === 'layaway' ? 'layaway_history' : 'bookings_history', cause: {}, resembles: plan.resembles };
 }
 
 /**
  * Signs of a list of products or of people under names no module knows
- * («Mercancía, PVP, Existencias», «Titular, Celular, Correo»): it is asked.
+ * («Mercancía, PVP», «Titular, Celular»): a price or a contact is enough to ask.
  */
 export function mayBeList(headers: readonly string[]): boolean {
   const h = new HeaderSet(headers);
-  const priced = h.has(...PRICE, 'pvp', 'valor', 'vlr', 'publico', 'detal', 'mayorista');
-  const contacts = [PHONE, EMAIL, ['direccion']].filter((names) => h.has(...names)).length;
-  return (priced && h.has(...STOCK_QUANTITY, 'exist', 'disponible')) || (h.has('publico', 'detal') && h.has('mayorista')) || contacts > 1;
+  if (h.has(...PRICE, 'pvp', 'vlr', 'detal', 'mayorista', ...CONTACT, 'tel', 'movil', 'whatsapp')) return true;
+  // «Parámetro, Valor» is any pair; next to more columns, or to a stock, it is a price.
+  return (headers.length > 2 && h.is('valor', 'venta', 'publico')) || (h.has('valor', 'publico') && h.has(...STOCK_QUANTITY, 'exist', 'disponible'));
 }
 
 /** What the cells of a table say about being movements of stock. */
@@ -810,7 +860,20 @@ export function isChosenHistoryTarget(kind: string | null | undefined, target: s
 
 /** The table says it is history: `other` is a voucher that does not tell if it was sold or bought. */
 export function isHistoryRecord(evidence: HistoryEvidence | null): evidence is Extract<HistoryEvidence, { level: 'strong' }> {
-  return evidence?.level === 'strong' && (evidence.kind === 'other' || isPastStock(evidence.kind));
+  return evidence?.level === 'strong' && (evidence.locked === true || evidence.kind === 'other' || isPastStock(evidence.kind));
+}
+
+/**
+ * What only resembles data of no module never takes a table from the module
+ * that explains it (§5.6): what to do when an enabled one does, by the prices
+ * or the stock it finds in it (`valued`) or without them (`enabled`); when only
+ * one that is off does; and when none does.
+ */
+export interface Resemblance {
+  valued: 'stays' | 'asks';
+  enabled: 'stays' | 'asks';
+  off: 'stays' | 'asks' | 'archive';
+  nobody: 'asks' | 'archive';
 }
 
 /** What made a table look like history: a header, or the name of its sheet. */
@@ -831,12 +894,10 @@ export type HistoryEvidence =
       level: 'strong';
       kind: ImportUnsupportedKind;
       cause: HistoryCause;
-      /**
-       * Only of {@link ARCHIVE_SIGNATURES}, whose words a list of products or
-       * customers may have too: what to do when a module explains the table
-       * (`module`; `stays` there) and when none does (`nobody`).
-       */
-      resembles?: { module: 'stays' | 'asks' | 'archive'; nobody: 'asks' | 'archive' };
+      /** Only of {@link ARCHIVE_SIGNATURES}, plans and bookings, whose words a list may have too. */
+      resembles?: Resemblance;
+      /** History under a name of its own (a payroll already paid): no module takes it, as with {@link isPastStock}. */
+      locked?: true;
     }
   | { level: 'weak' };
 
@@ -1034,9 +1095,25 @@ export function historyEvidence(
   reading: HistoryReading = {},
 ): HistoryEvidence | null {
   const t = tableFacts(headers, rows);
-  const { h, c } = t;
-  if (isAccounting(h)) return null;
+  if (isAccounting(t.h)) return null;
   const sheet = headerKey(sheetName ?? '');
+  const recorded = recordedEvidence(t, sheet, sheetName, rows);
+  if (reading.archive === false) return recorded;
+  const archive = archiveEvidence(t, sheet, sheetName, rows, reading);
+  if (recorded?.level !== 'strong') return archive ?? recorded;
+  // A sale with its quote, or a kardex of vehicles, is still a sale and a kardex.
+  if (archive?.level !== 'strong' || archive.kind !== SETTLED_PAYROLL.kind || !isHistoryRecord(recorded)) return recorded;
+  return { ...archive, cause: recorded.cause, locked: true };
+}
+
+/** What already happened: sales, purchases, payments, movements of stock and the closed list of {@link HISTORY_SIGNATURES}. */
+function recordedEvidence(
+  t: TableFacts,
+  sheet: string,
+  sheetName: string | undefined,
+  rows: readonly (readonly string[])[],
+): HistoryEvidence | null {
+  const { h, c } = t;
   const bySheet: HistoryCause = { sheet: sheetName };
   if (/\b(kardex|movimientos? de inventario)\b/.test(sheet)) return strong('inventory_movements', bySheet);
   if (h.has('kardex')) return strong('inventory_movements', causeOf(t, (x) => x.has('kardex')));
@@ -1048,8 +1125,6 @@ export function historyEvidence(
   if (isInvoiceLines(h)) return unlessList(strong('historical_sales', causeOf(t, (x) => x.has(...INVOICE))));
   const other = HISTORY_SIGNATURES.find((sig) => sig.test(h));
   if (other) return strong(other.kind);
-  const archive = reading.archive === false ? null : archiveEvidence(t, sheet, sheetName, rows, reading);
-  if (archive) return archive;
 
   const named = sheetHistory(t, sheet);
   /** «Ventas» tells better than its columns which history it is, unless they say entrada / salida. */
@@ -1301,7 +1376,7 @@ export const isEmployeeHeader = (header: string): boolean => {
 
 /** Signs of a list of employees that alone may be of anything; two of them are not. */
 const STAFF_SIGNS: readonly (readonly string[])[] = [
-  ['empleado', 'empleados', 'trabajador', 'trabajadores', 'colaborador', 'employee'],
+  ['empleado', 'empleados', 'trabajador', 'trabajadores', 'colaborador', 'employee', 'funcionario', 'funcionarios', 'funcionaria'],
   ['cargo', 'puesto', 'position', 'job title'],
   ['fecha de ingreso', 'fecha ingreso', 'fecha de contratacion', 'hire date'],
   ['tipo de contrato', 'tipo contrato', 'contract type'],
