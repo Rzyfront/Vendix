@@ -35,7 +35,7 @@ import { INITIAL_STOCK_WAY_OUT, initialStockGap, initialStockWayOut, undoPlaces 
 import { readAutoEntriesChoice } from '../../accounting/auto-entries-choice';
 import { ImportEntryReversalAdapter, withEntryReversalRetry, type EntryReversalAttempt } from '../../accounting/import-entry-reversal.adapter';
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
-import { livePortfolio, portfolioInsideHistory } from '../../accounting/portfolio-overlap';
+import { livePortfolio, portfolioInsideHistory, type PortfolioHistory } from '../../accounting/portfolio-overlap';
 import { VOID_ENTRIES, mayInBooks, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import {
   ImportTableError,
@@ -111,7 +111,7 @@ import {
   type StockElsewhere,
 } from './journal-entries.plan';
 import { formatAmount, formatDay } from './opening-balances.plan';
-import type { OpeningBalancesImportTarget } from './opening-balances.import-target';
+import { lockOpenings, type OpeningBalancesImportTarget } from './opening-balances.import-target';
 import { groupedEvents } from './receivables-opening.import-target';
 
 /**
@@ -572,7 +572,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   }
 
   /** Net the sheets of entries of a run will leave in the accounts of `prefix` up to `until`, as they would load now (PERLA-CARTERA Q4). */
-  async comingNet(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string): Promise<Prisma.Decimal | null> {
+  async comingNet(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string): Promise<PortfolioHistory | null> {
     const sheets = await query<{ id: string }>(
       db,
       importScopedSql`SELECT t."id"::text AS id FROM "import_tables" t
@@ -582,16 +582,19 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     );
     if (sheets.length === 0) return null;
     const person = await this.reader.personOf(tenant.store_id);
-    let net: Prisma.Decimal | null = null;
+    let net = new Prisma.Decimal(0);
+    const accounts = new Set<string>();
     for (const { id } of sheets) {
       const rows = await this.reader.tableRows(db, tenant.store_id, id);
       const answers = await this.reader.answersOf(db, tenant.store_id, run_id, id);
       const { plan } = await this.evaluate(db, tenant, entity_id, id, rows, answers, person, false);
       for (const line of plan.entries.filter((e) => e.date <= until).flatMap((e) => e.lines)) {
-        if (line.account_code.startsWith(prefix)) net = (net ?? new Prisma.Decimal(0)).plus(line.debit).minus(line.credit);
+        if (!line.account_code.startsWith(prefix)) continue;
+        net = net.plus(line.debit).minus(line.credit);
+        accounts.add(line.account_code);
       }
     }
-    return net;
+    return accounts.size === 0 ? null : { net, accounts: [...accounts].sort() };
   }
 
   /** Import that took out the initial stock whose place these entries take. */
@@ -844,6 +847,9 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const tenant = { organization_id: snapshot.organization_id, store_id: snapshot.store_id };
     const table_id = String(rows[0].table_id);
     const { id: entity_id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ ...tenant, tx });
+    // A portfolio or a balance that loads meanwhile waits: it asks about these entries, and these about it.
+    // Same order as theirs: openings, then years and months, then the numbering.
+    await lockOpenings(tx, tenant.organization_id, entity_id);
     const run = await this.runOf(tx, { public_id: ctx.run_public_id, store_id: tenant.store_id });
     const all = await this.reader.tableRows(tx, tenant.store_id, table_id);
     const found = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
@@ -1032,7 +1038,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
         await events.save();
       }
       await this.acceptDifference(ctx as ImportApplyPageCtx, table);
-      if (table?.elsewhere && table.plan.entries.length > 0) await this.tell(tx, table.run, table.table_id, IMPORT_TARGET_NOTICES.initialStockElsewhere, elsewhereNotice(table.elsewhere));
+      if (table?.elsewhere && table.plan.entries.length > 0) await this.tell(tx, table.run, table.table_id, IMPORT_TARGET_NOTICES.initialStockElsewhere, [elsewhereNotice(table.elsewhere)]);
     } catch (error) {
       if (isEntryNumberConflict(error)) throw numberConflict();
       if (error instanceof InitialStockBlockedError) {
@@ -1120,7 +1126,8 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const key = IMPORT_TARGET_NOTICES.initialStockWaiting;
     const loads = `${waiting === 1 ? 'Falta 1 carga' : `Faltan ${waiting} cargas`} de inventario inicial por volver a contar`;
     const why = displaced ? displacedText(displaced) : 'su periodo está cerrado o declarado, o están en una conciliación. Pide el ajuste a tu contador';
-    await this.tell(db, run, table_id, key, waiting === 0 ? null : { key, params: { loads: String(waiting), message: `${loads}: ${why}` } });
+    const general = `${loads}. Pide el detalle a quien pueda ver los asientos de tu contabilidad`;
+    await this.tell(db, run, table_id, key, waiting === 0 ? [] : [{ key, params: { loads: String(waiting), message: `${loads}: ${why}`, general } }]);
   }
 
   /**
@@ -1132,22 +1139,26 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const key = IMPORT_TARGET_NOTICES.initialStockMissing;
     const family = await this.stock.family(db, run);
     const registers = await this.stock.outstanding(db, run);
-    let notice: ImportTableNotice | null = null;
+    const gaps: { prefix: string; missing: Prisma.Decimal }[] = [];
     for (const prefix of new Set(registers.map((r) => r.prefix))) {
       const gap = await initialStockGap(db, run, prefix);
       if (!gap?.open || (await this.stock.historical(db, run, prefix, { any: true })).length === 0) continue;
-      const less = !gap.missing.isNegative();
-      const way_out = await initialStockWayOut(db, run);
-      notice = {
+      gaps.push({ prefix, missing: gap.missing });
+    }
+    const way_out = gaps.length > 0 ? INITIAL_STOCK_WAY_OUT[await initialStockWayOut(db, run)] : '';
+    const notices = gaps.map(({ prefix, missing }): ImportTableNotice => {
+      const less = !missing.isNegative();
+      const account = gaps.length > 1 ? ` en la cuenta ${prefix}` : '';
+      const why = `la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. No podrás cerrar ese mes. ${way_out}`;
+      return {
         key,
         params: {
-          amount: gap.missing.toFixed(2),
-          message:
-            `${less ? 'Faltan' : 'Sobran'} $${formatAmount(gap.missing.abs())} de inventario: la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. ` +
-            `No podrás cerrar ese mes. ${INITIAL_STOCK_WAY_OUT[way_out]}`,
+          amount: missing.toFixed(2),
+          message: `${less ? 'Faltan' : 'Sobran'} $${formatAmount(missing.abs())} de inventario${account}: ${why}`,
+          general: `${less ? 'Falta' : 'Sobra'} inventario en tu contabilidad: ${why}`,
         },
       };
-    }
+    });
     const sheets = await query<{ id: bigint; run_id: number; status: string; told: boolean }>(
       db,
       importScopedSql`SELECT t."id", t."run_id", t."status", (t."decided_by" -> 'notices') @> ${JSON.stringify([{ key }])}::jsonb AS told FROM "import_tables" t
@@ -1158,21 +1169,21 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const takers = new Set(registers.map((r) => r.table_id));
     const shown = new Set((failed.length > 0 ? failed : sheets.filter((t) => takers.has(BigInt(t.id)))).map((t) => t.id));
     for (const t of sheets) {
-      const own = notice && shown.has(t.id) ? notice : null;
-      if (own || t.told) await this.tell(db, { store_id: run.store_id }, BigInt(t.id), key, own);
+      const own = shown.has(t.id) ? notices : [];
+      if (own.length > 0 || t.told) await this.tell(db, { store_id: run.store_id }, BigInt(t.id), key, own);
     }
   }
 
-  /** Leaves `notice` as the only one of its key in the sheet; `null` takes it out. */
-  private async tell(db: Db, run: Pick<InitialStockRun, 'store_id'>, table_id: bigint, key: string, notice: ImportTableNotice | null): Promise<void> {
+  /** Leaves `notices` as the only ones of their key in the sheet; none takes them out. */
+  private async tell(db: Db, run: Pick<InitialStockRun, 'store_id'>, table_id: bigint, key: string, notices: readonly ImportTableNotice[]): Promise<void> {
     const said = Prisma.sql`CASE WHEN jsonb_typeof(t."decided_by" -> 'notices') = 'array' THEN t."decided_by" -> 'notices' ELSE '[]'::jsonb END`;
     await importScopedExecuteRaw(
       db,
       importScopedSql`UPDATE "import_tables" t SET "decided_by" = jsonb_set(
           CASE WHEN jsonb_typeof(t."decided_by") = 'object' THEN t."decided_by" ELSE '{}'::jsonb END, '{notices}',
-          (SELECT COALESCE(jsonb_agg(n), '[]'::jsonb) FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' <> ${key}) || ${JSON.stringify(notice ? [notice] : [])}::jsonb)
+          (SELECT COALESCE(jsonb_agg(n), '[]'::jsonb) FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' <> ${key}) || ${JSON.stringify(notices)}::jsonb)
         WHERE t."id" = ${table_id} AND ${tenantSql({ store_id: run.store_id }, 't')}
-          AND (${notice !== null} OR EXISTS (SELECT 1 FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' = ${key}))`,
+          AND (${notices.length > 0} OR EXISTS (SELECT 1 FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' = ${key}))`,
     );
   }
 

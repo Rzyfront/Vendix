@@ -19,14 +19,20 @@ import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accoun
 import {
   PORTFOLIO_OVERLAP_KIND,
   PORTFOLIO_PREFIX_DIGITS,
+  addHistory,
   historyOfPortfolio,
+  isIncludedPortfolioChoice,
+  otherAccountsText,
   portfolioIncludedValue,
   portfolioInsideHistory,
   portfolioPostValue,
+  type PortfolioHistory,
 } from '../../accounting/portfolio-overlap';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
+import { isChangingChoice, shownChanges } from '../../match/import-existing-choice';
+import { IMPORT_MATCHED_OTHER_STORE } from '../../match/import-existing.types';
 import type {
   ApplyCtx,
   ImportJobSnapshot,
@@ -573,19 +579,22 @@ const totalAtCutoff = (plan: PortfolioPlan, cutoff: string): Prisma.Decimal =>
  * The historical entries already move the account of the portfolio (PERLA-O6
  * c.2 to c.6 and c.9): the person says whether they bring it. `history` is
  * read on the side of the account. Recommended only when both are the same;
- * without a balance there, «included» is not an option.
+ * without a balance there, «included» is not an option. `account`: the exact
+ * one of the portfolio, which may not be the one of the entries.
  */
-export function portfolioOverlapCard(history: Prisma.Decimal, documents: Prisma.Decimal, prefix: string, cutoff: string, texts: Pick<PortfolioTexts, 'account'>): ImportTargetCard {
+export function portfolioOverlapCard({ net: history, accounts }: PortfolioHistory, documents: Prisma.Decimal, account: string, cutoff: string, texts: Pick<PortfolioTexts, 'account'>): ImportTargetCard {
+  const prefix = account.slice(0, PORTFOLIO_PREFIX_DIGITS);
   const difference = documents.minus(history);
   const same = difference.isZero();
   const [entries, total] = [formatAmount(history), formatAmount(documents)];
+  const others = otherAccountsText(accounts, [account]);
   const gap = same
     ? 'Coinciden.'
     : `${difference.gt(0) ? 'A tus asientos les faltan' : 'Tus asientos traen de más'} $${formatAmount(difference.abs())}${difference.gt(0) ? ': al cobrar o pagar esos documentos, la cuenta quedaría en contra por ese valor.' : ': puede haber otros documentos en esa cuenta.'}`;
   return {
     kind: PORTFOLIO_OVERLAP_KIND,
     impact: 'high',
-    message: `Tus asientos históricos ya mueven ${texts.account} (${prefix}) hasta el ${formatDay(cutoff)}: dejan $${entries}, y esta tabla trae $${total}. ¿Ya incluyen esta cartera?`,
+    message: `Tus asientos históricos ya mueven ${texts.account} (${prefix}) hasta el ${formatDay(cutoff)}: dejan $${entries}, y esta tabla trae $${total}. ${others && `${others}. `}¿Ya incluyen esta cartera?`,
     options: [
       ...(history.gt(0)
         ? [{ value: portfolioIncludedValue(history, documents), label: 'Sí: cargarla sin asiento', description: `${same ? 'Recomendada. ' : ''}${gap} Los documentos quedan en Cartera y tu contabilidad no cambia.` }]
@@ -606,6 +615,10 @@ export interface PortfolioKind {
   documents: 'accounts_receivable' | 'accounts_payable';
   party_target: 'customers' | 'suppliers';
   party_type: 'customer' | 'supplier';
+  /** Field of its sheet with the document. */
+  party_document: 'document_number' | 'tax_id';
+  /** «Crear y actualizar» changes the data of a person the store has; of a customer it only adds the address. */
+  upsert_updates_party: boolean;
   receipt_key: 'ar_id' | 'ap_id';
   source_type: 'import_opening_receivable' | 'import_opening_payable';
   mapping_key: string;
@@ -647,8 +660,8 @@ export interface PortfolioDeps {
 
 /** What the sheets of historical entries of an import will leave in an account (Q4). */
 export interface ComingHistoryReader {
-  /** Net (debit − credit) up to `until`; `null` = none of them moves it. */
-  comingNet(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string): Promise<Prisma.Decimal | null>;
+  /** Up to `until`; `null` = none of them moves it. */
+  comingNet(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string): Promise<PortfolioHistory | null>;
 }
 
 const SUBLEDGERS = 'opening_includes_subledgers';
@@ -657,6 +670,9 @@ const BALANCE_NOT_POSTED =
 /** The balance of this same import loaded without an entry: everything it brought was in the books. */
 const BALANCE_ALREADY_RECORDED =
   'Dijiste que tus saldos contables ya incluyen esta cartera, pero tu balance no publicó ningún asiento: todo lo que traía ya estaba registrado. Esta cartera no se cargó porque, sin asiento, no quedaría en ningún libro. Si estos documentos ya están en Cartera, no los subas otra vez; si son nuevos, responde «No: generar sus asientos» y vuelve a cargar esta tabla';
+/** «Sí: cargarla sin asiento» counts on entries that are not in the books: their sheet failed, or somebody undid them. */
+const HISTORY_NOT_POSTED =
+  'Dijiste que tus asientos históricos ya incluyen esta cartera, pero esos asientos no quedaron en tu contabilidad. No la cargamos para no contabilizarla sin preguntarte: corrige lo que dice la hoja de asientos y usa «Reintentar filas con error» para cargar las dos. Si vas a cargar la cartera sola, responde otra vez cómo contabilizarla';
 const DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando esta cartera: si la deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 
@@ -810,9 +826,9 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     if (digits.size + names.size === 0) return [];
     const stored = await this.storedParties(db, tenant, [...digits], [...names]);
     if (loading) return stored;
-    const coming = await query<{ data: Record<string, unknown> | null; match_key: string | null; existing_id: number | null }>(
+    const coming = await query<{ data: Record<string, unknown> | null; match_key: string | null; existing_id: number | null; matched_by: string | null; choice: string; raw: unknown }>(
       db,
-      importScopedSql`SELECT r."data", r."match_key", r."existing_id" FROM "import_staging_rows" r
+      importScopedSql`SELECT r."data", r."match_key", r."existing_id", r."matched_by", r."existing_choice" AS choice, r."raw" FROM "import_staging_rows" r
         JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
         WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND t."target_key" = ${this.kind.party_target}
           AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
@@ -822,18 +838,26 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const documents = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
     const byKey = new Map<string, PortfolioParty>();
     const out = [...stored];
-    for (const { data, match_key, existing_id } of coming) {
+    for (const { data, match_key, existing_id, matched_by, choice, raw } of coming) {
       const party: PortfolioParty = { id: existing_id === null ? null : Number(existing_id), ...this.comingParty(data ?? {}) };
       const own = partyTaxId(party.tax_id).digits;
       // The preview already said which rows update a record of the store (`match/import-existing.core.ts`):
-      // that is one person, with the document the row brings. The others create another one, whatever their name.
+      // that is one person, with the document it ends with. The others create another one, whatever their name.
       const updated = party.id === null ? undefined : out.find((p) => p.id === party.id);
+      const chosen = isChangingChoice(choice);
+      // «Actualizar» and «Reemplazar»: the «antes y después» of the row, which is what its sheet writes.
+      const change = chosen ? shownChanges(raw)?.changes.find((c) => c.field === this.kind.party_document) : undefined;
       if (updated) {
         updated.names.push(...party.names);
-        if (own && !partyTaxId(updated.tax_id).digits) updated.tax_id = party.tax_id;
-        if (own) documents.add(own);
+        if (change) updated.tax_id = text(change.after);
+        else if (own && !chosen && (this.kind.upsert_updates_party || !partyTaxId(updated.tax_id).digits)) updated.tax_id = party.tax_id;
+        const kept = partyTaxId(updated.tax_id).digits;
+        if (kept) documents.add(kept);
         continue;
       }
+      // A record of the store that keeps another document: nobody will have the one of the row.
+      const written = !!change || (!chosen && this.kind.upsert_updates_party);
+      if (party.id !== null && !written && digits.has(own) && matched_by !== IMPORT_MATCHED_OTHER_STORE) continue;
       if (own && documents.has(own)) continue;
       // And so are two rows that its own sheet loads as one (two addresses, the same email).
       const same = !own && match_key ? byKey.get(match_key) : undefined;
@@ -938,8 +962,8 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     let in_history = false;
     if (history && own.account) {
       const documents = totalAtCutoff(plan, cutoff.date);
-      input.overlap = portfolioOverlapCard(history, documents, own.account.code.slice(0, PORTFOLIO_PREFIX_DIGITS), cutoff.date, this.kind.texts);
-      in_history = history.gt(0) && decisions[PORTFOLIO_OVERLAP_KIND] === portfolioIncludedValue(history, documents);
+      input.overlap = portfolioOverlapCard(history, documents, own.account.code, cutoff.date, this.kind.texts);
+      in_history = history.net.gt(0) && decisions[PORTFOLIO_OVERLAP_KIND] === portfolioIncludedValue(history.net, documents);
       if (in_history) Object.assign(input, { posts: false, in_history, not_ready: [] });
       plan = planPortfolio(input);
     }
@@ -952,13 +976,12 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
   }
 
   /** What the historical entries, loaded or of this same import, leave in the account of the portfolio, on its side. */
-  private async historyOf(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string, loading: boolean): Promise<Prisma.Decimal | null> {
+  private async historyOf(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string, loading: boolean): Promise<PortfolioHistory | null> {
     const booked = entity_id === null ? null : await historyOfPortfolio(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id }, prefix, until);
     // At the load they already went first: a sheet that failed brings nothing.
     const coming = loading ? null : ((await this.deps.history?.()?.comingNet(db, tenant, entity_id, run_id, prefix, until)) ?? null);
-    if (booked === null && coming === null) return null;
-    const net = (booked ?? D(0)).plus(coming ?? 0);
-    return this.kind.side === 'debit' ? net : net.negated();
+    const found = addHistory(booked, coming);
+    return found && this.kind.side === 'credit' ? { ...found, net: found.net.negated() } : found;
   }
 
   // ── Preview ────────────────────────────────────────────────────────────────
@@ -1046,8 +1069,8 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const tenant = { store_id, organization_id };
     const entity_id = await this.deps.fiscalScope.findFiscalAccountingEntityId(tenant);
     const rows = await this.reader.tableRows(db, store_id, table_id);
-    const { plan } = await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, { user_id, granted }, true);
-    return asksSomethingElse(plan);
+    const { plan, posts } = await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, { user_id, granted }, true);
+    return asksSomethingElse(plan) || (posts && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND]));
   }
 
   /** All the rows of the table in one call: one writer call, one number block. */
@@ -1088,6 +1111,8 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       const question = await this.deps.opening?.()?.subledgersCard(tenant, info.run_id);
       if (question) throw new ImportTableError('decision_required', question.details.message);
     }
+    // The entries it counted on are not there: without this it would load with an entry nobody asked for.
+    if (loads && posts && !waiting && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND])) throw new ImportTableError('decision_required', HISTORY_NOT_POSTED);
     // «Sí» counts on a balance that has them: without it they would be in no books at all.
     if (loads && !posts && !in_history) {
       const openings = await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
@@ -1361,6 +1386,8 @@ export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget
         documents: 'accounts_receivable',
         party_target: 'customers',
         party_type: 'customer',
+        party_document: 'document_number',
+        upsert_updates_party: false,
         receipt_key: 'ar_id',
         source_type: 'import_opening_receivable',
         mapping_key: RECEIVABLES_KEY,

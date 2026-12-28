@@ -1483,6 +1483,26 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
+    it('Q2 · faltantes en dos cuentas: la hoja dice los dos, cada uno con su cuenta, y guarda un texto sin cifras', async () => {
+      const { store, job } = await halfLoaded();
+      const [item] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'initial_stock_entries' } });
+      const { id, ...copy } = item;
+      // A register is of one sheet: the other one took out the loads of another account.
+      const second = await db().import_run_items.create({ data: { ...copy, table_id: (await tableOf(job, 1)).id, group_key: '14' } });
+      for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
+        await db().import_run_effects.create({ data: { ...effect, item_id: second.id } });
+      }
+      const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+      await (target() as any).tellMissing(db(), run);
+      expect(await noticesOf(job, 'initial_stock_missing', 1)).toEqual([
+        expect.stringMatching(new RegExp(`^Faltan \\$300 de inventario en la cuenta ${copy.group_key}:`)),
+        expect.stringMatching(/^Faltan \$300 de inventario en la cuenta 14:/),
+      ]);
+      const { decided_by } = await tableOf(job, 1);
+      expect(decided_by.notices[0].params.general).toMatch(/^Falta inventario en tu contabilidad: .*No podrás cerrar ese mes/);
+      expect(decided_by.notices[0].params.general).not.toMatch(/\$|AE-/);
+    });
+
     it('Q2 · deshacer la importación también libera el mes', async () => {
       const { store, loads, job } = await halfLoaded();
       await undo(store, job);

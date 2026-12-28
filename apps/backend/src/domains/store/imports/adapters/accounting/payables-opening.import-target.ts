@@ -44,6 +44,8 @@ export class PayablesOpeningImportTarget extends OpeningPortfolioImportTarget {
         documents: 'accounts_payable',
         party_target: 'suppliers',
         party_type: 'supplier',
+        party_document: 'tax_id',
+        upsert_updates_party: true,
         receipt_key: 'ap_id',
         source_type: 'import_opening_payable',
         mapping_key: PAYABLES_KEY,

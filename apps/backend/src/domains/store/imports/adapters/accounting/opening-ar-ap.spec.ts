@@ -409,7 +409,7 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
 
   it('cartera contra asientos históricos: «Sí» solo si hay saldo, y recomendada solo si coinciden (PERLA-O6)', () => {
     const texts = { account: 'Cuentas por cobrar' };
-    const ask = (history: number, documents: number) => portfolioOverlapCard(D(history), D(documents), '1305', '2026-12-31', texts);
+    const ask = (history: number, documents: number, accounts = ['130505']) => portfolioOverlapCard({ net: D(history), accounts }, D(documents), '130505', '2026-12-31', texts);
     const same = ask(100, 100);
     expect(same.options.map((o) => o.value)).toEqual(['included:100.00:100.00', 'post:100.00']);
     expect(same.options[0].description).toContain('Recomendada');
@@ -422,6 +422,9 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     const none = ask(0, 100);
     expect(none.options.map((o) => [o.value, isTypedPortfolioChoice(o.value)])).toEqual([['post:0.00', false]]);
     expect(['exclude', 'load:1305=5.00'].map(isTypedPortfolioChoice)).toEqual([false, true]);
+    // The 4 digits are the same and the exact account is not: it is said.
+    expect(same.message).not.toContain('Tus asientos usan');
+    expect(ask(100, 100, ['130505', '130510']).message).toContain('Tus asientos usan la cuenta 130510 y tu cartera la 130505: los cobros y pagos irán a la de tu cartera. ¿Ya incluyen');
   });
 
   it('al cargar, un repetido que la tarjeta no mostró vuelve a preguntar; uno menos, no (u5-32)', () => {

@@ -59,7 +59,7 @@ import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { InventoryAdjustmentsImportTargetsRegistrar } from '../inventory-adjustments-import-targets.registrar';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../org-adjustments/org-adjustments-import-targets.registrar';
 import type { OrgInventoryAdjustmentsImportTarget } from '../org-adjustments/org-inventory-adjustments.import-target';
-import { decideRow, documentKey, textKey, type ExistingCandidate } from '../../match/import-existing.core';
+import { changeOf, decideRow, documentKey, textKey, type ExistingCandidate } from '../../match/import-existing.core';
 import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { importDecisionKey } from '../../staging/staging.types';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
@@ -2486,6 +2486,46 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(await issues({ email: luz.email, document_number: '78' })).toEqual([[]]);
     });
 
+    describe.each([
+      ['clientes', 'customers', 'document_number', 'receivables_opening'],
+      ['proveedores', 'suppliers', 'tax_id', 'payables_opening'],
+    ] as const)('%s: el archivo cambia el documento de alguien que ya existe (u5-33)', (_name, party, field, target) => {
+      /** What the portfolio of `document` says while the row of that person, with a new one, has this choice. */
+      async function said(choice: 'update' | 'keep', document: 'old' | 'new', named = true): Promise<string[]> {
+        const { store, customer, supplier } = await ready();
+        const person = party === 'customers' ? { id: customer.id, name: 'Ana Ruiz', old: customer.document_number } : { id: supplier.id, name: supplier.name, old: supplier.tax_id };
+        const next = '79123456';
+        const data = party === 'customers' ? { first_name: 'Ana', last_name: 'Ruiz', email: customer.email, document_number: next } : { name: person.name, code: supplier.code, tax_id: next };
+        const row = doc('F-1', document === 'new' ? next : person.old, 10, named ? { party_name: person.name } : {});
+        const job = await createRun(store, [{ target: party as any, rows: [data] }, target === 'receivables_opening' ? receivables([row]) : payables([row])]);
+        const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: party } });
+        // As «Revisar» leaves the row with each answer.
+        await db().import_staging_rows.updateMany({
+          where: { table_id: table.id },
+          data: {
+            existing_id: person.id, matched_by: party === 'customers' ? 'email' : 'code', existing_choice: choice, status: 'warning',
+            action: choice === 'update' ? 'update' : 'skip',
+            raw: choice === 'update' ? { shown: { changes: changeOf(field, person.old, next) } } : {},
+          },
+        });
+        const own = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: target } });
+        const rows = (await db().import_staging_rows.findMany({ where: { table_id: own.id } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+        const checked: any[] = await inStore(store, () => (registry.require(target) as any).validateRows(rows, { table_id: String(own.id), decisions: {}, pass: new Map() }));
+        return checked.flatMap((r) => r.issues.map((i: any) => i.code));
+      }
+
+      it('«Actualizar»: la cartera lo encuentra por el documento nuevo, con nombre o sin él, y ya no por el anterior', async () => {
+        expect(await said('update', 'new')).toEqual([]);
+        expect(await said('update', 'new', false)).toEqual([]);
+        expect(await said('update', 'old')).toEqual(['party_missing']);
+      });
+
+      it('«Dejar como está»: vale el que ya tenía', async () => {
+        expect(await said('keep', 'old')).toEqual([]);
+        expect(await said('keep', 'new')).toEqual(['party_missing']);
+      });
+    });
+
     it('un cliente nuevo sin documento en dos filas que su hoja carga como uno (dos direcciones) no sale «ambiguo»; dos clientes con el mismo nombre sí', async () => {
       const { store } = await ready();
       const issues = async (emails: string[]) => {
@@ -2864,8 +2904,75 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await db().accounting_account_mappings.create({ data: { organization_id: store.organization_id, store_id: store.store_id, mapping_key: 'payment.received.accounts_receivable', account_id, origin: 'user', is_active: true } });
       await loadPast(store, past('130505', 100));
       const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
-      expect((await decide(store, job, 'receivables_opening', { [OVERLAP]: included })).map((c) => c.kind)).toEqual([OVERLAP]);
+      const asked = await decide(store, job, 'receivables_opening', { [OVERLAP]: included });
+      expect(asked.map((c) => c.kind)).toEqual([OVERLAP]);
+      expect(asked[0].message).toContain('Tus asientos usan la cuenta 130505 y tu cartera la 130510');
       await done(store, job);
+      expect(await booked(store, '1305')).toBe(100);
+    });
+
+    it('cartera en 130510 y luego históricos en 130505: la tarjeta de los asientos también dice las dos cuentas; en la misma, no', async () => {
+      const { store, customer } = await ready();
+      const { id: account_id } = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, code: '130510' } });
+      await db().accounting_account_mappings.create({ data: { organization_id: store.organization_id, store_id: store.store_id, mapping_key: 'payment.received.accounts_receivable', account_id, origin: 'user', is_active: true } });
+      await done(store, await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]));
+      const said = async (account: string) =>
+        (await cardsOf(store, await createRun(store, [past(account, 100)]), 'journal_entries')).cards.find((c) => c.kind === OVERLAP).message;
+      expect(await said('130505')).toContain('Tus asientos usan la cuenta 130505 y tu cartera la 130510');
+      expect(await said('130510')).not.toContain('Tus asientos usan');
+    });
+
+    it.each(sides)('%s: respondió «Sí» y la hoja de asientos de la misma importación falla → la cartera no entra con asiento, y dice por qué', async (...side) => {
+      const [, target, , account] = side;
+      const { store, file, loaded } = await owing(side);
+      const job = await createRun(store, [file(), past(account, 100)]);
+      await decide(store, job, 'journal_entries', {});
+      await decide(store, job, target, { [OVERLAP]: included });
+      const write = entries.importEntries.bind(entries);
+      jest.spyOn(entries, 'importEntries').mockImplementation(async (list, options) => {
+        if (options?.source_type === 'import_journal') throw new Error('se cortó');
+        return write(list, options);
+      });
+      await execute(store, job);
+      expect([await entriesOf(store), await loaded()]).toEqual([[], 0]);
+      expect(await errorsOf(job)).toContainEqual(
+        expect.objectContaining({ code: 'decision_required', message: expect.stringMatching(/esos asientos no quedaron en tu contabilidad.*«Reintentar filas con error»/) }),
+      );
+      jest.restoreAllMocks();
+      // On its own, it asks nothing about entries that are not there, and loads with its entry.
+      const alone = await createRun(store, [file()]);
+      expect(await decide(store, alone, target, {})).toEqual([]);
+      await done(store, alone);
+      expect([(await entriesOf(store)).length, await loaded()]).toEqual([1, 1]);
+    });
+
+    /** Two sheets that load at the same time: `first` holds the openings until the other one waits. */
+    it.each([
+      ['primero la cartera', 'receivables_opening'],
+      ['primero los asientos', 'journal_entries'],
+    ])('cartera e históricos a la vez, %s: el segundo espera, y no entra sin preguntar', async (_name, first_in) => {
+      const { store, customer } = await ready();
+      const jobs = {
+        receivables_opening: await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]),
+        journal_entries: await createRun(store, [past('130505', 100)]),
+      };
+      for (const [key, job] of Object.entries(jobs)) expect(await decide(store, job, key, {})).toEqual([]);
+      const second_in = first_in === 'journal_entries' ? 'receivables_opening' : 'journal_entries';
+      const [one, two] = [jobs[first_in as keyof typeof jobs], jobs[second_in]];
+      const write = entries.importEntries.bind(entries);
+      let other: Promise<unknown> | undefined;
+      jest.spyOn(entries, 'importEntries').mockImplementationOnce(async (list, options) => {
+        const out = await write(list, options);
+        other = execute(store, two, 'all', otherRunner);
+        other.catch(() => undefined);
+        await until(() => waitingOn('%pg_advisory_xact_lock%accounting_entities%'));
+        return out;
+      });
+      await execute(store, one);
+      await other;
+      expect(await statusOf(one)).toBe('completed');
+      expect(await errorsOf(two)).toContainEqual(expect.objectContaining({ code: 'decision_required' }));
+      expect(await entriesOf(store)).toHaveLength(1);
       expect(await booked(store, '1305')).toBe(100);
     });
 

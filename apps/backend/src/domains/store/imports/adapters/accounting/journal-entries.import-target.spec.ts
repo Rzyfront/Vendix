@@ -121,11 +121,13 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   });
 
   it('cartera ya cargada: pregunta por los asientos hasta su corte que mueven esa cuenta; otro valor vuelve a preguntar', () => {
-    const portfolio = [{ prefix: '1305', label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const }];
+    const portfolio = [{ prefix: '1305', accounts: ['130505'], label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const }];
     const file = [...pair('SI', 100, '15/10/2026', ['130505', '310505']), ...pair('VTA', 40, '16/10/2026', ['130505', '110505']), ...pair('CE', 5)];
     const p = plan(file, { portfolio });
     expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '1305', portfolio: '100.00', entries: '100.00' }] } });
     expect(p.pending!.options.map((o) => o.value)).toEqual(['exclude', 'load:1305=100.00/100.00']);
+    expect(p.pending!.message).not.toContain('Tus asientos usan');
+    expect(plan(file, { portfolio: [{ ...portfolio[0], accounts: ['130510'] }] }).pending!.message).toContain('Tus asientos usan la cuenta 130505 y tu cartera la 130510');
     const answered = (value: string) => plan(file, { portfolio, decisions: { portfolio_overlap: value } });
     expect([answered('exclude').pending, answered('exclude').entries.map((e) => e.reference)]).toEqual([null, ['VTA', 'CE']]);
     expect([answered('load:1305=100.00/100.00').pending, answered('load:1305=100.00/100.00').entries.length]).toEqual([null, 3]);
