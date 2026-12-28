@@ -28,7 +28,8 @@ import {
 } from './bancolombia-notice.parser';
 import { looksLikeNequiIncoming, readNequiNotice } from './nequi-notice.parser';
 import { onlyAccountOfBank } from '../services/recipient-account.util';
-import { contentHash, NoticeData, saveNotice } from '../sources/notice-copies';
+import { saveFromStoreMail } from '../sources/held-copies';
+import { NoticeData, ownHashes } from '../sources/notice-copies';
 import {
   createPrimarySource,
   lockAssistant,
@@ -128,7 +129,7 @@ const BANK_READERS: Record<string, { read: (mail: NoticeMail) => ParsedBankNotic
  *   the bank domain AND it arrives from the mail authorized for THAT address,
  *   while it is neither paused nor removed; otherwise it is `untrusted` and
  *   never validates a payment by itself.
- * - The same payment through two mails of the store counts once (`saveNotice`).
+ * - The same payment through two mails counts once in the whole organization (`findOriginal`).
  * - A mail of the organization: `PaymentNoticeHoldsService` finds the store.
  *
  * Never throws for a bad mail. A throw means a transient failure (database,
@@ -222,13 +223,12 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
   private async receiveInStore(inbox: Inbox, delivery: PaymentNoticeDelivery): Promise<PaymentNoticeOutcome> {
     const { source } = inbox;
     const shared = source.scope === 'organization';
-    const seen = shared
-      ? await this.holds.alreadySeen(source.id, { ses_message_id: delivery.ses_message_id })
-      : await this.prisma.bank_payment_notices.findFirst({
-          where: { store_id: inbox.store_id, ses_message_id: delivery.ses_message_id },
-          select: { id: true },
-        });
-    if (seen) return { status: 'duplicate' };
+    const key = { ses_message_id: delivery.ses_message_id };
+    const seen =
+      !shared &&
+      (await this.prisma.bank_payment_notices.findFirst({ where: { store_id: inbox.store_id, ...key }, select: { id: true } }));
+    // A copy of a notice that waits for its store is kept with it.
+    if (seen || (await this.holds.alreadySeen(source.id, key))) return { status: 'duplicate' };
 
     if (delivery.facts.virus_status !== 'PASS') return this.discard(inbox, delivery, 'virus');
     if (delivery.facts.spam_status === 'FAIL') return this.discard(inbox, delivery, 'spam');
@@ -353,25 +353,25 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     recipientProven: boolean,
   ): Promise<PaymentNoticeOutcome> {
     const { source, store_id } = inbox;
-    const repeated = await this.prisma.bank_payment_notices.findFirst({
-      where: { store_id, content_hash: contentHash(baseHash, source) },
-      select: { id: true },
-    });
-    if (repeated) return { status: 'duplicate' };
+    const content_hash = { in: ownHashes(baseHash, source) };
+    const repeated = await this.prisma.bank_payment_notices.findFirst({ where: { store_id, content_hash }, select: { id: true } });
+    if (repeated || (await this.holds.alreadySeen(source.id, { content_hash }))) return { status: 'duplicate' };
     const sources = await storeSources(this.prisma, store_id);
     const last4 = recipientProven
       ? await onlyAccountOfBank(this.prisma, data.bank, source.account_ids, sourceAccounts(sources, source.id))
       : null;
-    const saved = await this.prisma.$transaction((tx: any) =>
-      saveNotice(tx, {
-        storeId: store_id,
-        source,
-        sources,
-        baseHash,
-        data: last4 ? { ...data, destination_account_last4: last4 } : data,
-      }),
+    // Without the store scope: the same payment may already be in another store.
+    const noticeId = await this.prisma.withoutScope().$transaction(
+      (tx) =>
+        saveFromStoreMail(tx, {
+          storeId: store_id,
+          source,
+          baseHash,
+          data: last4 ? { ...data, destination_account_last4: last4 } : data,
+        }),
+      { timeout: 20_000 },
     );
-    return { status: 'accepted', notice_id: saved.id, kind: 'notice' };
+    return { status: 'accepted', notice_id: noticeId, kind: 'notice' };
   }
 
   /** Gmail forwarding confirmation: keep the code (or the link, without one) encrypted for the owner to read; no notice row. */

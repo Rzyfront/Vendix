@@ -87,9 +87,13 @@ export class NoticeSourcesComponent {
   private loads = 0;
 
   readonly sources = computed(() => this.list()?.sources ?? []);
-  readonly storeOptions = computed<MultiSelectorOption[]>(() =>
-    (this.list()?.stores ?? []).map((store) => ({ value: store.id, label: store.name })),
-  );
+  /** The stores this person manages plus the ones the mail already has: a deactivated one can be taken out. */
+  readonly storeOptions = computed<MultiSelectorOption[]>(() => {
+    const own = this.editing()?.stores ?? [];
+    const inactive = new Set(own.filter((store) => !store.active).map((store) => store.id));
+    const byId = new Map([...own, ...(this.list()?.stores ?? [])].map((store) => [store.id, store.name]));
+    return [...byId].map(([id, name]) => ({ value: id, label: inactive.has(id) ? `${name} (desactivada)` : name }));
+  });
   /** The store accounts plus the ones the mail already has (a closed one stays visible). */
   readonly accountOptions = computed<MultiSelectorOption[]>(() => {
     const byId = new Map([...(this.editing()?.accounts ?? []), ...this.accounts()].map((account) => [account.id, account]));
@@ -136,7 +140,12 @@ export class NoticeSourcesComponent {
   }
 
   storesText(source: NoticeSource): string {
-    return source.stores.map((store) => (store.assistant_on ? store.name : `${store.name} (asistente apagado)`)).join(', ');
+    return source.stores
+      .map((store) => {
+        if (!store.active) return `${store.name} (desactivada)`;
+        return store.assistant_on ? store.name : `${store.name} (asistente apagado)`;
+      })
+      .join(', ');
   }
 
   canChange(source: NoticeSource): boolean {

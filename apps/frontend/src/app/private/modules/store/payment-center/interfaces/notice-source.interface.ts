@@ -16,14 +16,15 @@ export interface NoticeSource {
   bank_account_ids: number[];
   accounts: Array<{ id: number; name: string; bank_name: string; last4: string | null }>;
   store_ids: number[];
-  stores: Array<{ id: number; name: string; assistant_on: boolean }>;
+  /** `active: false`: the store was deactivated; it gets nothing until it is active again. */
+  stores: Array<{ id: number; name: string; active: boolean; assistant_on: boolean }>;
   can_edit: boolean;
 }
 
 export interface NoticeSourceList {
   sources: NoticeSource[];
-  /** Mails that forwarded an authentic notice without being in the list. */
-  unlisted: Array<{ email: string; last_notice_at: string }>;
+  /** Mails that forwarded a notice without being in the list. `verified: false`: it could not be proven to be from the bank. */
+  unlisted: Array<{ email: string; last_notice_at: string; verified: boolean }>;
   /** Stores this person can share a mail with; empty with a single store. */
   stores: Array<{ id: number; name: string }>;
 }
@@ -44,6 +45,8 @@ export interface HeldNotice {
   received_at: string;
   payer_name: string | null;
   destination_account_last4: string | null;
+  /** `false`: it could not be proven to be an authentic notice. */
+  trusted: boolean;
   source: { name: string; email: string | null };
   stores: Array<{ id: number; name: string }>;
 }

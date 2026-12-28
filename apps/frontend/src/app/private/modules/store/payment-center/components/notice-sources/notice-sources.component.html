@@ -33,7 +33,11 @@
   } @else {
     @for (mail of list()?.unlisted ?? []; track mail.email) {
       <app-alert-banner class="mt-3 block" variant="warning" icon="mail" data-testid="unlisted-source">
-        Llegó un aviso del banco desde <strong class="break-all">{{ mail.email }}</strong>, que no está en tu lista. No se usó.
+        @if (mail.verified) {
+          Llegó un aviso del banco desde <strong class="break-all">{{ mail.email }}</strong>, que no está en tu lista. No se usó.
+        } @else {
+          Llegó un aviso que dice ser de tu banco desde <strong class="break-all">{{ mail.email }}</strong>, que no está en tu lista. No se usó. Agrégalo solo si conoces ese correo.
+        }
         @if (canEdit()) {
           <app-button bannerActions variant="outline" size="sm" [disabled]="working()" (clicked)="add(mail.email)">Agregarlo</app-button>
         }

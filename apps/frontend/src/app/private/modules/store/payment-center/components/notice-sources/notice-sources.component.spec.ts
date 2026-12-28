@@ -123,7 +123,7 @@ describe('NoticeSourcesComponent (QUI-1467)', () => {
   });
 
   it('a mail that is not in the list is offered, with its address already written', async () => {
-    await open({ sources: [source()], unlisted: [{ email: 'otro@ejemplo.co', last_notice_at: '2026-12-27T14:00:00.000Z' }] });
+    await open({ sources: [source()], unlisted: [{ email: 'otro@ejemplo.co', last_notice_at: '2026-12-27T14:00:00.000Z', verified: true }] });
     api.createSource.and.returnValue(of(nequi));
     const notice = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('[data-testid="unlisted-source"]');
     expect(notice?.textContent).toContain('otro@ejemplo.co');
@@ -167,7 +167,9 @@ describe('NoticeSourcesComponent (QUI-1467)', () => {
   });
 
   it('with several stores a mail must serve at least one', async () => {
-    const shared = source({ scope: 'organization', store_ids: [7, 9], stores: [{ id: 7, name: 'Centro', assistant_on: true }, { id: 9, name: 'Norte', assistant_on: false }] });
+    const shared = source({ scope: 'organization', store_ids: [7, 9], stores: [
+      { id: 7, name: 'Centro', active: true, assistant_on: true }, { id: 9, name: 'Norte', active: true, assistant_on: false },
+    ] });
     const page = await open({ sources: [shared], stores: [{ id: 7, name: 'Centro' }, { id: 9, name: 'Norte' }] });
     expect(cards()[0].textContent).toContain('Centro, Norte (asistente apagado)');
     page.edit(shared);
@@ -178,6 +180,25 @@ describe('NoticeSourcesComponent (QUI-1467)', () => {
     page.form.patchValue({ store_ids: [7] });
     await page.save();
     expect(api.updateSource).toHaveBeenCalledOnceWith(1, { store_ids: [7] });
+  });
+
+  it('a deactivated store is named, and it can be taken out of the mail', async () => {
+    const shared = source({ scope: 'organization', store_ids: [7, 9], stores: [
+      { id: 7, name: 'Centro', active: true, assistant_on: true }, { id: 9, name: 'Norte', active: false, assistant_on: true },
+    ] });
+    const page = await open({ sources: [shared] });
+    expect(cards()[0].textContent).toContain('Centro, Norte (desactivada)');
+    page.edit(shared);
+    expect(page.storeOptions().map((option) => option.label)).toEqual(['Centro', 'Norte (desactivada)']);
+    page.form.patchValue({ store_ids: [7] });
+    await page.save();
+    expect(api.updateSource).toHaveBeenCalledOnceWith(1, { store_ids: [7] });
+  });
+
+  it('a mail that could not be proven to be from the bank is offered with a warning', async () => {
+    await open({ sources: [source()], unlisted: [{ email: 'otro@ejemplo.co', last_notice_at: '2026-12-27T14:00:00.000Z', verified: false }] });
+    expect(text()).toContain('dice ser de tu banco');
+    expect(text()).toContain('Agrégalo solo si conoces ese correo');
   });
 
   it('changing the address asks first and warns to update the forwarding', async () => {

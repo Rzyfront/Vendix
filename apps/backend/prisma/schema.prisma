@@ -22080,7 +22080,7 @@ model payment_notice_holds {
   id                  Int       @id @default(autoincrement())
   organization_id     Int
   source_id           Int
-  /// `pending` | `assigned` | `discarded`
+  /// `pending` | `assigned` | `discarded` | `duplicate` (copia de otro en espera: `notice.copy_of`)
   status              String    @default("pending") @db.VarChar(20)
   /// `no_sale` | `several_stores` | `unreadable`
   reason              String    @db.VarChar(30)

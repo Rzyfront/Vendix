@@ -15,7 +15,7 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
     jest.restoreAllMocks();
   });
 
-  function build(opts: { settings?: any; notice?: any; sources?: any[] } = {}) {
+  function build(opts: { settings?: any; notice?: any; sources?: any[]; held?: any } = {}) {
     const settings =
       opts.settings === undefined
         ? { enabled: true, notices_email_enabled: true, gmail_code_received_at: null }
@@ -25,6 +25,7 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       bank_payment_notices: { findFirst: jest.fn(async () => opts.notice ?? null) },
       payment_notice_source_stores: { findMany: jest.fn(async () => (opts.sources ?? []).map((source) => ({ source }))) },
     };
+    prisma.withoutScope = () => ({ ...prisma, payment_notice_holds: { findFirst: jest.fn(async () => opts.held ?? null) } });
     return { service: new PaymentAssistantTestService(prisma), prisma };
   }
 
@@ -237,6 +238,12 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       await expect(service.result(SINCE, 21)).resolves.toMatchObject({ state: 'notice', trusted: true, untrusted_reason: null });
       const other = build({ sources: [mail()], notice: { ...copy, forwarder_authorized: false } });
       await expect(other.service.result(SINCE, 21)).resolves.toMatchObject({ trusted: false, untrusted_reason: 'forwarder_not_authorized' });
+    });
+
+    it('a copy of a payment that still waits for its store also proves the mail', async () => {
+      const { received_at, id: _id, ...notice } = { ...copy, status: 'unassigned', status_reason: null };
+      const { service } = build({ sources: [mail()], held: { notice, received_at } });
+      await expect(service.result(SINCE, 21)).resolves.toMatchObject({ state: 'notice', notice_id: null, trusted: true });
     });
 
     it('refuses a mail that is not of the store or was removed', async () => {

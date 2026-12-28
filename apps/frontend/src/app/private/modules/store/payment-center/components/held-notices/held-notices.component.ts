@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { ButtonComponent, CardComponent } from '../../../../../../shared/components';
+import { ButtonComponent, CardComponent, IconComponent } from '../../../../../../shared/components';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -19,7 +19,7 @@ import { PaymentAssistantService } from '../../services/payment-assistant.servic
 @Component({
   selector: 'app-held-notices',
   standalone: true,
-  imports: [ButtonComponent, CardComponent],
+  imports: [ButtonComponent, CardComponent, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -37,6 +37,12 @@ import { PaymentAssistantService } from '../../services/payment-assistant.servic
                 @if (notice.destination_account_last4) { · Cuenta ···{{ notice.destination_account_last4 }} }
               </p>
               <p class="mt-1 text-xs text-text-secondary">Llegó por {{ notice.source.name }}. {{ REASON[notice.reason] }}</p>
+              @if (!notice.trusted) {
+                <p class="mt-1 flex items-start gap-1 text-xs text-warning" data-testid="held-untrusted">
+                  <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0" />
+                  <span>No pudimos comprobar que este aviso sea auténtico: confirma en tu banco que el dinero llegó.</span>
+                </p>
+              }
               <div class="mt-3 flex flex-wrap gap-2">
                 @for (store of notice.stores; track store.id) {
                   <app-button variant="outline" size="sm" [disabled]="working()" (clicked)="assign(notice, store.id)">{{ store.name }}</app-button>

@@ -11,17 +11,16 @@ import type { NoticeSource } from '../contracts/notice-source.contract';
 import type { CreateNoticeSourceDto, UpdateNoticeSourceDto } from '../dto/notice-sources.dto';
 import { normalizeForwarder } from '../inbound/email-headers.util';
 import { lastDigits } from '../services/payment-matching.service';
-import { assertCanEditSource, manageableStores, visibleAccountIds } from './notice-source.access';
+import { assertCanEditSource, manageableStores, syncStoreAccounts, visibleAccountIds } from './notice-source.access';
 import {
   asSettingsFields,
+  assertEmailFreeIn,
   createPrimarySource,
   defaultSource,
   isListed,
   lockAssistant,
-  mergedDestinationIds,
   newMailboxLocalPart,
   pickSource,
-  saveDestinationIds,
   saveSourceAccounts,
   storeSources,
   StoreSource,
@@ -40,8 +39,8 @@ export interface NoticeSourceView extends NoticeSource {
   days_without_notices: number;
   can_edit: boolean;
   accounts: Array<{ id: number; name: string; bank_name: string; last4: string | null }>;
-  /** Solo si sirve a varias. `assistant_on: false` = esa tienda no lo está usando. */
-  stores: Array<{ id: number; name: string; assistant_on: boolean }>;
+  /** Solo si sirve a varias. `assistant_on: false` = esa tienda no lo está usando; `active: false` = desactivada. */
+  stores: Array<{ id: number; name: string; active: boolean; assistant_on: boolean }>;
 }
 
 interface AccountRow {
@@ -74,7 +73,7 @@ export class PaymentNoticeSourcesService {
 
   async list(): Promise<{
     sources: NoticeSourceView[];
-    unlisted: Array<{ email: string; last_notice_at: string }>;
+    unlisted: Array<{ email: string; last_notice_at: string; verified: boolean }>;
     /** Tiendas entre las que se puede repartir un correo; vacío si la persona no maneja varias. */
     stores: Array<{ id: number; name: string }>;
   }> {
@@ -98,13 +97,14 @@ export class PaymentNoticeSourcesService {
         })
       : [];
     const byId = new Map(accounts.map((account) => [account.id, account]));
-    const sharedStoreIds = [...new Set(sources.filter((s) => s.scope === 'organization').flatMap((s) => s.store_ids))];
+    const sharedStoreIds = [...new Set(sources.filter((s) => s.scope === 'organization').flatMap((s) => s.linked_store_ids))];
     const stores = sharedStoreIds.length
       ? await this.prisma.stores.findMany({
           where: { id: { in: sharedStoreIds }, organization_id: RequestContextService.getOrganizationId() },
           select: {
             id: true,
             name: true,
+            is_active: true,
             payment_assistant_settings: { select: { enabled: true, notices_email_enabled: true } },
           },
           orderBy: { name: 'asc' },
@@ -121,7 +121,7 @@ export class PaymentNoticeSourcesService {
         scope: source.scope,
         organization_id: source.organization_id,
         store_id: source.store_id,
-        store_ids: source.store_ids,
+        store_ids: source.linked_store_ids,
         name: source.name,
         email: source.email ?? '',
         mailbox_address: receives ? `${source.mailbox_local_part}@${source.mailbox_domain}` : '',
@@ -142,10 +142,11 @@ export class PaymentNoticeSourcesService {
           source.scope === 'store'
             ? []
             : stores
-                .filter((store) => source.store_ids.includes(store.id))
+                .filter((store) => source.linked_store_ids.includes(store.id))
                 .map((store) => ({
                   id: store.id,
                   name: store.name,
+                  active: store.is_active,
                   assistant_on:
                     !!store.payment_assistant_settings?.enabled && !!store.payment_assistant_settings.notices_email_enabled,
                 })),
@@ -162,7 +163,7 @@ export class PaymentNoticeSourcesService {
 
   /** Correos que reenviaron un aviso auténtico sin estar en la lista: se ofrece agregarlos. */
   private async unlisted(storeId: number, listed: StoreSource[]) {
-    const rows: Array<{ unlisted_forwarder_email: string; received_at: Date }> =
+    const rows: Array<{ unlisted_forwarder_email: string; received_at: Date; signature_verified: boolean }> =
       await this.prisma.bank_payment_notices.findMany({
         where: {
           store_id: storeId,
@@ -171,13 +172,17 @@ export class PaymentNoticeSourcesService {
         },
         distinct: ['unlisted_forwarder_email'],
         orderBy: { received_at: 'desc' },
-        select: { unlisted_forwarder_email: true, received_at: true },
+        select: { unlisted_forwarder_email: true, received_at: true, signature_verified: true },
         take: 10,
       });
     const known = new Set(listed.map((source) => normalizeForwarder(source.email)));
     return rows
       .filter((row) => !known.has(row.unlisted_forwarder_email))
-      .map((row) => ({ email: row.unlisted_forwarder_email, last_notice_at: row.received_at.toISOString() }));
+      .map((row) => ({
+        email: row.unlisted_forwarder_email,
+        last_notice_at: row.received_at.toISOString(),
+        verified: row.signature_verified,
+      }));
   }
 
   private async one(id: number): Promise<NoticeSourceView> {
@@ -264,15 +269,17 @@ export class PaymentNoticeSourcesService {
     await assertCanEditSource(this.prisma, target);
     const storeIds = dto.store_ids ? await this.allowedStores(target, [...new Set(dto.store_ids)]) : null;
 
-    await this.prisma.$transaction(async (tx: any) => {
+    // Sin el alcance de la tienda actual: un correo compartido también cambia a las otras.
+    // `target` y `storeIds` ya se revisaron, y cada consulta dice su tienda.
+    await this.prisma.withoutScope().$transaction(async (tx: any) => {
       // Siempre en el mismo orden: dos cambios a la vez no se esperan el uno al otro.
-      const touched = [...new Set([storeId, ...target.store_ids, ...(storeIds ?? [])])].sort((a, b) => a - b);
+      const touched = [...new Set([storeId, ...target.linked_store_ids, ...(storeIds ?? [])])].sort((a, b) => a - b);
       for (const each of touched) await lockAssistant(tx, each);
       const source = pickSource(await storeSources(tx, storeId), id) as StoreSource;
       for (const each of storeIds ?? []) {
         if (!(await storeSources(tx, each)).length) await this.adoptSettings(tx, each, source.organization_id);
       }
-      const nextStores = storeIds ?? source.store_ids;
+      const nextStores = storeIds ?? source.linked_store_ids;
       const nextAccounts = dto.bank_account_ids ? await this.allowedAccounts(source, nextStores, dto.bank_account_ids) : source.account_ids;
 
       const data: Record<string, unknown> = { updated_by_user_id: RequestContextService.getUserId() ?? null };
@@ -283,7 +290,7 @@ export class PaymentNoticeSourcesService {
         const shared = storeIds.length > 1;
         data.scope = shared ? 'organization' : 'store';
         data.store_id = shared ? null : storeIds[0];
-        await this.assertEmailFreeIn(tx, source, storeIds);
+        if (source.email) await assertEmailFreeIn(tx, source.id, source.email, storeIds);
         await tx.payment_notice_source_stores.deleteMany({ where: { source_id: id, store_id: { notIn: storeIds } } });
         await tx.payment_notice_source_stores.createMany({
           data: storeIds.map((store_id) => ({ source_id: id, store_id })),
@@ -294,12 +301,17 @@ export class PaymentNoticeSourcesService {
       if (dto.bank_account_ids) await saveSourceAccounts(tx, id, nextAccounts);
       if (dto.bank_account_ids || storeIds) {
         for (const each of touched) {
-          await this.syncAccounts(tx, each, source, nextStores.includes(each) ? nextAccounts : []);
+          await syncStoreAccounts(tx, each, source, nextStores.includes(each) ? nextAccounts : []);
         }
       }
       for (const each of touched) await this.mirrorDefault(tx, each);
     }, { timeout: 20_000 });
-    await this.log('payment_assistant.source_updated', id, { ...dto });
+    await this.log('payment_assistant.source_updated', id, { ...dto }, {
+      name: target.name,
+      status: target.status,
+      store_ids: target.linked_store_ids,
+      bank_account_ids: target.account_ids,
+    });
     return this.one(id);
   }
 
@@ -311,8 +323,8 @@ export class PaymentNoticeSourcesService {
     const storeId = this.storeId();
     const target = pickSource(await storeSources(this.prisma, storeId), id) as StoreSource;
     await assertCanEditSource(this.prisma, target);
-    await this.prisma.$transaction(async (tx: any) => {
-      const touched = [...target.store_ids].sort((a, b) => a - b);
+    await this.prisma.withoutScope().$transaction(async (tx: any) => {
+      const touched = [...target.linked_store_ids].sort((a, b) => a - b);
       for (const each of touched) await lockAssistant(tx, each);
       await tx.payment_notice_sources.update({
         where: { id },
@@ -330,10 +342,11 @@ export class PaymentNoticeSourcesService {
     await this.log('payment_assistant.source_removed', id, { email: target.email });
   }
 
-  /** Solo tiendas que la persona maneja; las que ya tenía también tienen que serlo. */
+  /** Solo tiendas que la persona maneja; las que ya tenía también tienen que serlo. Una desactivada se conserva o se saca. */
   private async allowedStores(source: StoreSource, storeIds: number[]): Promise<number[]> {
     const mine = new Set((await manageableStores(this.prisma)).map((store) => store.id));
-    if (![...storeIds, ...source.store_ids].every((id) => mine.has(id))) {
+    const inactive = source.linked_store_ids.filter((id) => !source.store_ids.includes(id));
+    if (![...storeIds.filter((id) => !inactive.includes(id)), ...source.store_ids].every((id) => mine.has(id))) {
       const unchanged = storeIds.length === 1 && source.store_ids.length === 1 && storeIds[0] === source.store_ids[0];
       if (!unchanged) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORES_FORBIDDEN);
     }
@@ -351,43 +364,6 @@ export class PaymentNoticeSourcesService {
     }
     if (!wanted.every((id) => visible.has(id))) throw new VendixHttpException(ErrorCodes.PAYVAL_BANK_ACCOUNT_INVALID);
     return wanted;
-  }
-
-  private async assertEmailFreeIn(tx: any, source: StoreSource, storeIds: number[]): Promise<void> {
-    if (!source.email) return;
-    const taken = await tx.payment_notice_sources.findFirst({
-      where: {
-        id: { not: source.id },
-        email: { equals: source.email, mode: 'insensitive' },
-        status: { not: 'removed' },
-        stores: { some: { store_id: { in: storeIds } } },
-      },
-      select: { id: true },
-    });
-    if (taken) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN);
-  }
-
-  /** Las cuentas que cruza una tienda siguen a las de sus correos. `source` trae las de antes del cambio. */
-  private async syncAccounts(tx: any, storeId: number, source: StoreSource, accountIds: number[]): Promise<void> {
-    const visible = [...(await visibleAccountIds(this.prisma, storeId, source.organization_id, accountIds))];
-    const settings =
-      (await tx.payment_assistant_settings.findFirst({
-        where: { store_id: storeId },
-        include: { destination_accounts: { select: { bank_account_id: true } } },
-      })) ??
-      // Nace con todo apagado: cada tienda enciende su asistente.
-      (visible.length ? { ...(await tx.payment_assistant_settings.create({ data: { store_id: storeId } })), destination_accounts: [] } : null);
-    if (!settings) return;
-    const stored: number[] = settings.destination_accounts.map((a: { bank_account_id: number }) => a.bank_account_id);
-    const others = (await storeSources(tx, storeId)).filter((other) => other.id !== source.id);
-    // Una cuenta cerrada que ya estaba elegida no se pierde por guardar otra cosa.
-    const kept = stored.filter((id) => accountIds.includes(id));
-    await saveDestinationIds(
-      tx,
-      storeId,
-      settings.id,
-      mergedDestinationIds(stored, source.account_ids, [...new Set([...kept, ...visible])], others),
-    );
   }
 
   /**
@@ -410,7 +386,12 @@ export class PaymentNoticeSourcesService {
     });
   }
 
-  private log(action: string, resourceId: number, metadata: Record<string, unknown>): Promise<void> {
+  private log(
+    action: string,
+    resourceId: number,
+    metadata: Record<string, unknown>,
+    oldValues?: Record<string, unknown>,
+  ): Promise<void> {
     return this.audit.log({
       userId: RequestContextService.getUserId(),
       storeId: this.storeId(),
@@ -418,6 +399,7 @@ export class PaymentNoticeSourcesService {
       action,
       resource: 'payment_notice_sources',
       resourceId,
+      ...(oldValues ? { oldValues } : {}),
       metadata,
     });
   }

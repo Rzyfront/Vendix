@@ -228,6 +228,11 @@
                         {{ bank(n.bank) }} · {{ money(n.amount) }} · {{ date(n.occurred_at) }}
                         @if (n.payer_name) { · {{ n.payer_name }} }
                       </p>
+                      @if (n.source; as mail) {
+                        <p class="break-words text-xs text-text-secondary" data-testid="candidate-source">
+                          Avisó por {{ mail.name }}@if (mail.email) { ({{ mail.email }})}
+                        </p>
+                      }
                     }
                     @if (!view.candidate.trusted) {
                       <p class="flex items-center gap-1 text-xs text-warning">

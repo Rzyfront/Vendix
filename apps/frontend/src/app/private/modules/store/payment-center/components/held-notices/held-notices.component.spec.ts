@@ -19,6 +19,7 @@ const held: HeldNotice = {
   received_at: '2026-12-27T14:01:00.000Z',
   payer_name: 'PERSONA DE EJEMPLO',
   destination_account_last4: '1234',
+  trusted: true,
   source: { name: 'Correo del grupo', email: 'pagos@ejemplo.co' },
   stores: [{ id: 7, name: 'Centro' }, { id: 9, name: 'Norte' }],
 };
@@ -86,6 +87,14 @@ describe('HeldNoticesComponent (QUI-1467)', () => {
     expect(toast.success).toHaveBeenCalledWith('Aviso enviado a Norte');
     expect(placed).toHaveBeenCalledTimes(1);
     expect(text().trim()).toBe('');
+  });
+
+  it('says so when the notice could not be proven', async () => {
+    await open([held]);
+    expect(text()).not.toContain('No pudimos comprobar');
+    TestBed.resetTestingModule();
+    await open([{ ...held, trusted: false }]);
+    expect(text()).toContain('No pudimos comprobar que este aviso sea auténtico');
   });
 
   it('discarding asks first', async () => {

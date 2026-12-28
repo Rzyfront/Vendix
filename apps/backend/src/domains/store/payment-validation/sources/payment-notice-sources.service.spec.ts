@@ -15,13 +15,13 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     gmail_code_received_at: null, gmail_code_expires_at: null, connection_guide: null, stores: [STORE], accounts: [], ...over,
   });
 
-  function build(opts: { mails?: any[]; settings?: any; unlisted?: any[]; owner?: boolean; storesOfUser?: any[]; reception?: boolean } = {}) {
+  function build(opts: { mails?: any[]; settings?: any; unlisted?: any[]; owner?: boolean; storesOfUser?: any[]; reception?: boolean; inactive?: number[] } = {}) {
     const context = { store_id: STORE, organization_id: 1, user_id: 9, is_owner: opts.owner ?? true };
     mockRequestContext(context);
     const mails: any[] = opts.mails ?? [];
     const row = (m: any) => ({
       ...m,
-      stores: m.stores.map((store_id: number) => ({ store_id })),
+      stores: m.stores.map((store_id: number) => ({ store_id, store: { is_active: !opts.inactive?.includes(store_id) } })),
       accounts: m.accounts.map((bank_account_id: number) => ({ bank_account_id })),
     });
     const accounts = [
@@ -37,6 +37,7 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
       $executeRaw: jest.fn(async () => 1),
       payment_notice_source_stores: {
         findMany: jest.fn(async ({ where }: any) => mails.filter((m) => m.stores.includes(where.store_id)).map((m) => ({ source: row(m) }))),
+        findFirst: jest.fn(async () => null),
         deleteMany: jest.fn(async ({ where }: any) => {
           const target = mails.find((m) => m.id === where.source_id);
           target.stores = target.stores.filter((id: number) => where.store_id.notIn.includes(id));
@@ -59,7 +60,6 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
           return row(created);
         }),
         update: jest.fn(async ({ where, data }: any) => Object.assign(mails.find((m) => m.id === where.id), data)),
-        findFirst: jest.fn(async () => null),
       },
       payment_notice_source_accounts: {
         deleteMany: jest.fn(async ({ where }: any) => {
@@ -92,6 +92,7 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
       },
     };
     prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+    prisma.withoutScope = () => prisma;
     const audit: any = { log: jest.fn(async () => undefined) };
     const env: Record<string, string> = opts.reception === false ? {} : {
       EMAIL_RECEPTION_ENVIRONMENT: 'staging',
@@ -128,11 +129,13 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     const { service } = build({
       mails: [mail(1)],
       unlisted: [
-        { unlisted_forwarder_email: 'nuevo@example.com', received_at },
+        { unlisted_forwarder_email: 'nuevo@example.com', received_at, signature_verified: false },
         { unlisted_forwarder_email: 'correo1@example.com', received_at },
       ],
     });
-    expect((await service.list()).unlisted).toEqual([{ email: 'nuevo@example.com', last_notice_at: received_at.toISOString() }]);
+    expect((await service.list()).unlisted).toEqual([
+      { email: 'nuevo@example.com', last_notice_at: received_at.toISOString(), verified: false },
+    ]);
   });
 
   it('agregar otro correo le da su propia dirección y no toca el primero', async () => {
@@ -219,5 +222,22 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     });
     await expect(shared.service.update(1, { paused: true })).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_STORES_FORBIDDEN' });
     await expect(shared.service.remove(1)).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_STORES_FORBIDDEN' });
+  });
+
+  it('con una de sus tiendas desactivada, quien maneja las demás lo pausa, lo quita y saca esa tienda', async () => {
+    const shared = () => build({
+      mails: [mail(1, { scope: 'organization', store_id: null, stores: [STORE, OTHER_STORE] })],
+      storesOfUser: [{ id: STORE, name: 'Centro' }], inactive: [OTHER_STORE],
+    });
+    const { service, mails } = shared();
+    expect((await service.list()).sources[0]).toMatchObject({ can_edit: true, store_ids: [STORE, OTHER_STORE] });
+    expect((await service.update(1, { paused: true })).status).toBe('paused');
+    // Guardar sin tocar las tiendas la conserva: si se reactiva, sigue ahí.
+    await service.update(1, { store_ids: [STORE, OTHER_STORE] });
+    expect(mails[0].stores).toEqual([STORE, OTHER_STORE]);
+    expect(await service.update(1, { store_ids: [STORE] })).toMatchObject({ scope: 'store', store_ids: [STORE] });
+    const other = shared();
+    await other.service.remove(1);
+    expect(other.mails[0].status).toBe('removed');
   });
 });

@@ -138,26 +138,26 @@ export class PaymentAssistantTestService {
       received_at: true,
     };
     const orderBy = [{ received_at: 'desc' as const }, { id: 'desc' as const }];
-    if (source?.scope !== 'organization') {
-      return this.prisma.bank_payment_notices.findFirst({
-        where: { store_id: storeId, received_at: { gte: from }, ...(source ? noticesOf(source) : {}) },
-        orderBy,
-        select,
-      });
-    }
+    const received_at = { gte: from };
+    const shared = source?.scope === 'organization';
     // An organization mail delivers to any of its stores, or keeps the notice until someone says which one.
     // Only the bank and whether it was accepted leave this method.
-    const raw = this.prisma.withoutScope();
-    const [stored, held] = await Promise.all([
-      raw.bank_payment_notices.findFirst({ where: { source_id: source.id, received_at: { gte: from } }, orderBy, select }),
-      raw.payment_notice_holds.findFirst({
-        where: { source_id: source.id, received_at: { gte: from } },
-        orderBy,
-        select: { notice: true, received_at: true },
-      }),
-    ]);
+    const stored: TestNotice | null = shared
+      ? await this.prisma.withoutScope().bank_payment_notices.findFirst({ where: { source_id: source.id, received_at }, orderBy, select })
+      : await this.prisma.bank_payment_notices.findFirst({
+          where: { store_id: storeId, received_at, ...(source ? noticesOf(source) : {}) },
+          orderBy,
+          select,
+        });
+    if (!source) return stored;
+    // Also for the mail of one store: its notice may be a copy of one that waits for its store.
+    const held = await this.prisma.withoutScope().payment_notice_holds.findFirst({
+      where: { source_id: source.id, received_at },
+      orderBy,
+      select: { notice: true, received_at: true },
+    });
     if (!held || (stored && stored.received_at >= held.received_at)) {
-      return stored && { ...stored, id: null };
+      return stored && (shared ? { ...stored, id: null } : stored);
     }
     const data = held.notice as unknown as Omit<TestNotice, 'id' | 'received_at'>;
     return { ...data, id: null, received_at: held.received_at };

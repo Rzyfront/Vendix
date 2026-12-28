@@ -25,24 +25,30 @@ export interface StoreSource {
   gmail_code_received_at: Date | null;
   gmail_code_expires_at: Date | null;
   connection_guide: unknown;
+  /** Tiendas que atiende. Si es de la organización, solo las activas: una desactivada no vota ni recibe. */
   store_ids: number[];
+  /** Todas las que tiene puestas, también las desactivadas. */
+  linked_store_ids: number[];
   account_ids: number[];
 }
 
 export const SOURCE_RELATIONS = {
-  stores: { select: { store_id: true }, orderBy: { store_id: 'asc' } },
+  stores: { select: { store_id: true, store: { select: { is_active: true } } }, orderBy: { store_id: 'asc' } },
   accounts: { select: { bank_account_id: true }, orderBy: { id: 'asc' } },
 } as const;
 
-type SourceRow = Omit<StoreSource, 'store_ids' | 'account_ids'> & {
-  stores?: Array<{ store_id: number }>;
+type SourceRow = Omit<StoreSource, 'store_ids' | 'linked_store_ids' | 'account_ids'> & {
+  stores?: Array<{ store_id: number; store?: { is_active: boolean } }>;
   accounts?: Array<{ bank_account_id: number }>;
 };
 
 export function toStoreSource({ stores, accounts, ...row }: SourceRow): StoreSource {
+  const links = stores ?? [];
+  const serving = row.scope === 'organization' ? links.filter((link) => link.store?.is_active !== false) : links;
   return {
     ...row,
-    store_ids: (stores ?? []).map((link) => link.store_id),
+    store_ids: serving.map((link) => link.store_id),
+    linked_store_ids: links.map((link) => link.store_id),
     account_ids: (accounts ?? []).map((link) => link.bank_account_id),
   };
 }
@@ -88,11 +94,15 @@ export function noticesOf(source: Pick<StoreSource, 'id' | 'is_primary'>): Recor
   return source.is_primary ? { OR: [{ source_id: source.id }, { source_id: null }] } : { source_id: source.id };
 }
 
-/** Las cuentas de un correo y las que avisan a los demás. Un correo que no es de la tienda no tiene ninguna. */
+/**
+ * Las cuentas de un correo y las que avisan a los demás. Un correo que no es de
+ * la tienda no tiene ninguna. Las de uno quitado siguen siendo de otro: quitarlo
+ * no puede volver dudosas las de los que quedan.
+ */
 export function sourceAccounts(sources: StoreSource[], id: number): SourceAccounts {
   return {
     own: sources.find((source) => source.id === id)?.account_ids ?? [],
-    others: sources.filter((source) => source.id !== id && isListed(source)).flatMap((source) => source.account_ids),
+    others: sources.filter((source) => source.id !== id).flatMap((source) => source.account_ids),
   };
 }
 
@@ -200,6 +210,22 @@ export async function saveDestinationIds(tx: any, storeId: number, settingsId: n
   await tx.payment_assistant_destination_accounts.createMany({
     data: ids.map((bank_account_id) => ({ store_id: storeId, settings_id: settingsId, bank_account_id })),
   });
+}
+
+/** Un correo está una sola vez en la lista de cada tienda: con dos direcciones, todo le llegaría repetido. */
+export async function assertEmailFreeIn(tx: any, sourceId: number | null, email: string, storeIds: number[]): Promise<void> {
+  const taken = await tx.payment_notice_source_stores.findFirst({
+    where: {
+      store_id: { in: storeIds },
+      source: {
+        ...(sourceId != null ? { id: { not: sourceId } } : {}),
+        email: { equals: email, mode: 'insensitive' },
+        status: { not: 'removed' },
+      },
+    },
+    select: { source_id: true },
+  });
+  if (taken) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN);
 }
 
 /** Cambia las cuentas de un correo. */

@@ -2,7 +2,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import type { StoreSource } from './notice-source.store';
+import { mergedDestinationIds, saveDestinationIds, storeSources, StoreSource } from './notice-source.store';
 
 /** Cuentas activas que ve una tienda: propias, de la organización o asignadas. */
 export function accountsVisibleTo(storeId: number, organizationId: number | undefined): Record<string, unknown> {
@@ -18,7 +18,7 @@ export function accountsVisibleTo(storeId: number, organizationId: number | unde
 
 /** De esas cuentas, las que ve la tienda. */
 export async function visibleAccountIds(
-  prisma: StorePrismaService,
+  prisma: Pick<StorePrismaService, 'bank_accounts'>,
   storeId: number,
   organizationId: number | undefined,
   ids: number[],
@@ -52,7 +52,7 @@ export async function manageableStores(prisma: StorePrismaService): Promise<Arra
   });
 }
 
-/** Un correo que sirve a varias tiendas solo lo cambia quien las maneja todas. */
+/** Un correo que sirve a varias tiendas solo lo cambia quien maneja todas las activas. */
 export async function canEditSource(
   prisma: StorePrismaService,
   source: Pick<StoreSource, 'scope' | 'store_ids'>,
@@ -69,4 +69,30 @@ export async function assertCanEditSource(
   if (!(await canEditSource(prisma, source))) {
     throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORES_FORBIDDEN);
   }
+}
+
+/**
+ * Las cuentas que cruza una tienda siguen a las de sus correos. `source` trae
+ * las de antes del cambio. `tx` va sin alcance: la tienda puede no ser la actual.
+ */
+export async function syncStoreAccounts(tx: any, storeId: number, source: StoreSource, accountIds: number[]): Promise<void> {
+  const visible = [...(await visibleAccountIds(tx, storeId, source.organization_id, accountIds))];
+  const settings =
+    (await tx.payment_assistant_settings.findFirst({
+      where: { store_id: storeId },
+      include: { destination_accounts: { select: { bank_account_id: true } } },
+    })) ??
+    // Nace con todo apagado: cada tienda enciende su asistente.
+    (visible.length ? { ...(await tx.payment_assistant_settings.create({ data: { store_id: storeId } })), destination_accounts: [] } : null);
+  if (!settings) return;
+  const stored: number[] = settings.destination_accounts.map((a: { bank_account_id: number }) => a.bank_account_id);
+  const others = (await storeSources(tx, storeId)).filter((other) => other.id !== source.id);
+  // Una cuenta cerrada que ya estaba elegida no se pierde por guardar otra cosa.
+  const kept = stored.filter((id) => accountIds.includes(id));
+  await saveDestinationIds(
+    tx,
+    storeId,
+    settings.id,
+    mergedDestinationIds(stored, source.account_ids, [...new Set([...kept, ...visible])], others),
+  );
 }

@@ -298,5 +298,121 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       expect(await usable(b.storeId, amount)).toHaveLength(1);
       expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
     });
+
+    const both = async (a: { storeId: number }, b: { storeId: number }, amount: number) =>
+      [...(await usable(a.storeId, amount)), ...(await usable(b.storeId, amount))];
+
+    it('el mismo pago por dos correos compartidos: una sola pregunta y un solo aviso usable', async () => {
+      const { a, b, mail } = await sharedPair('6664');
+      const second = await addMail([a.storeId, b.storeId], [a.accountId]);
+      for (let round = 0; round < 3; round++) {
+        const amount = nextAmount();
+        await pendingSale(a.storeId, a.accountId, amount);
+        await pendingSale(b.storeId, a.accountId, amount);
+        await Promise.all([send(mail, amount, '6664'), send(second, amount, '6664')]);
+        const held = await asOwner(a.storeId, () => holds.list());
+        expect(held).toHaveLength(1);
+        await asOwner(a.storeId, () => holds.assign(held[0].id, b.storeId));
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+        expect(await noticesOf(b.storeId, amount)).toHaveLength(2);
+        expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+      }
+    });
+
+    it('ya entregado a una tienda, el correo propio de la otra solo trae una copia', async () => {
+      const { a, b, mail } = await sharedPair('6665');
+      const own = await addMail([b.storeId], [a.accountId]);
+      const amount = nextAmount();
+      await pendingSale(a.storeId, a.accountId, amount);
+      await send(mail, amount, '6665');
+      const [kept] = await usable(a.storeId, amount);
+      await send(own, amount, '6665');
+      expect(await noticesOf(b.storeId, amount)).toMatchObject([{ status: 'discarded', duplicate_of_notice_id: kept.id }]);
+      expect(await both(a, b, amount)).toHaveLength(1);
+    });
+
+    it('si esperaba tienda y llega por el correo propio de una, es de esa y no se pregunta más', async () => {
+      const { a, b, mail } = await sharedPair('6666');
+      const own = await addMail([b.storeId], [a.accountId]);
+      const amount = nextAmount();
+      await send(mail, amount, '6666');
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(1);
+      await send(own, amount, '6666');
+      expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+    });
+
+    it('dos pagos iguales de verdad por dos correos compartidos: dos preguntas, dos usables', async () => {
+      const { a, b, mail } = await sharedPair('6667');
+      const second = await addMail([a.storeId, b.storeId], [a.accountId]);
+      const amount = nextAmount();
+      for (const each of [mail, mail, second, second]) await send(each, amount, '6667');
+      const held = await asOwner(a.storeId, () => holds.list());
+      expect(held).toHaveLength(2);
+      await asOwner(a.storeId, () => holds.assign(held[0].id, a.storeId));
+      await asOwner(a.storeId, () => holds.assign(held[1].id, b.storeId));
+      expect(await usable(a.storeId, amount)).toHaveLength(1);
+      expect(await usable(b.storeId, amount)).toHaveLength(1);
+    });
+
+    it('descartado mientras esperaba, su copia por otro correo tampoco es dinero nuevo', async () => {
+      const { a, b, mail } = await sharedPair('6668');
+      const [second, own] = [await addMail([a.storeId, b.storeId], [a.accountId]), await addMail([b.storeId], [a.accountId])];
+      const amount = nextAmount();
+      await send(mail, amount, '6668');
+      const [held] = await asOwner(a.storeId, () => holds.list());
+      await asOwner(a.storeId, () => holds.discard(held.id));
+      for (const each of [second, own]) await send(each, amount, '6668');
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+      expect(await both(a, b, amount)).toHaveLength(0);
+    });
+
+    it('el auténtico toma el lugar del que no se pudo comprobar', async () => {
+      const { a, b, mail } = await sharedPair('6669');
+      const second = await addMail([a.storeId, b.storeId], [a.accountId]);
+      const amount = nextAmount();
+      signatures.verify.mockResolvedValueOnce({ ...signed, verified: false });
+      await send(mail, amount, '6669');
+      expect(await asOwner(a.storeId, () => holds.list())).toMatchObject([{ trusted: false }]);
+      await send(second, amount, '6669');
+      const held = await asOwner(a.storeId, () => holds.list());
+      expect(held).toMatchObject([{ trusted: true }]);
+      await asOwner(a.storeId, () => holds.assign(held[0].id, a.storeId));
+      expect(await usable(a.storeId, amount)).toHaveLength(1);
+      expect(await noticesOf(a.storeId, amount)).toHaveLength(2);
+    });
+
+    it('repartirlo desde la pantalla lo conecta de verdad a las dos tiendas, con sus cuentas', async () => {
+      const [a, b] = [await seedStore('7771'), await seedStore('7772')];
+      const mail = await addMail([a.storeId], [a.accountId], true);
+      await asOwner(a.storeId, () =>
+        sources.update(mail.id, { store_ids: [a.storeId, b.storeId], bank_account_ids: [a.accountId, b.accountId] }));
+      expect((await asOwner(b.storeId, () => sources.list())).sources).toMatchObject([
+        { id: mail.id, scope: 'organization', store_ids: [a.storeId, b.storeId] },
+      ]);
+      const amount = nextAmount();
+      await send(mail, amount, '7772');
+      expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+    });
+
+    it('al desactivar una tienda, el correo se puede pausar y sus avisos en duda los ve la que sigue', async () => {
+      const { a, b, mail } = await sharedPair('7773');
+      const amount = nextAmount();
+      await send(mail, amount, '7773');
+      const [waiting] = await asOwner(a.storeId, () => holds.list());
+      // Solo estaba en duda para la tienda que se desactiva.
+      await db.payment_notice_holds.update({ where: { id: waiting.id }, data: { candidate_store_ids: [b.storeId] } });
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+      await db.stores.update({ where: { id: b.storeId }, data: { is_active: false } });
+      const [held] = await asOwner(a.storeId, () => holds.list());
+      expect(held.stores).toMatchObject([{ id: a.storeId }]);
+      await asOwner(a.storeId, () => holds.assign(held.id, a.storeId));
+      expect(await usable(a.storeId, amount)).toHaveLength(1);
+
+      expect((await asOwner(a.storeId, () => sources.list())).sources[0]).toMatchObject({ id: mail.id, can_edit: true });
+      expect((await asOwner(a.storeId, () => sources.update(mail.id, { paused: true }))).status).toBe('paused');
+      await asOwner(a.storeId, () => sources.update(mail.id, { store_ids: [a.storeId] }));
+      expect(await db.payment_notice_source_stores.count({ where: { source_id: mail.id } })).toBe(1);
+    });
   });
 });

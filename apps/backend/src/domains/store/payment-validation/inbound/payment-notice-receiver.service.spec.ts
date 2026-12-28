@@ -37,11 +37,13 @@ function build(opts: Opts = {}) {
     payment_notice_sources: {
       findFirst: jest.fn(async () => source),
       updateMany: jest.fn(async () => ({ count: 1 })),
+      findMany: jest.fn(async () => [source, ...(opts.others ?? [])]),
     },
+    payment_notice_holds: { findMany: jest.fn(async () => []) },
     payment_assistant_settings: {
       findFirst: jest.fn(async () => (settings?.enabled && settings.notices_email_enabled ? { store_id: 3 } : null)),
     },
-    stores: { findFirst: jest.fn(async () => ({ organization_id: 2 })) },
+    stores: { findFirst: jest.fn(async () => ({ organization_id: 2 })), findMany: jest.fn(async () => [{ id: 3 }, { id: 4 }]) },
   };
   const scoped: any = {
     withoutScope: () => unscoped,
@@ -61,11 +63,16 @@ function build(opts: Opts = {}) {
     payment_notice_source_stores: {
       findMany: jest.fn(async () => [source, ...(opts.others ?? [])].map((each) => ({ source: each }))),
     },
-    $executeRaw: jest.fn(async () => 1),
-    $transaction: jest.fn(async (fn: any) => fn(scoped)),
     payment_assistant_settings: { updateMany: jest.fn(async () => ({ count: 1 })) },
     bank_accounts: { findMany: jest.fn(async () => opts.bankAccounts ?? []) },
   };
+  // The notice is saved without the store scope: the copy may be in another store.
+  Object.assign(unscoped, {
+    bank_payment_notices: scoped.bank_payment_notices,
+    bank_accounts: scoped.bank_accounts,
+    $executeRaw: jest.fn(async () => 1),
+    $transaction: jest.fn(async (fn: any) => fn(unscoped)),
+  });
   const encryption: any = { encrypt: jest.fn(() => 'cipher-only') };
   const verifier: any = {
     verify:
@@ -491,6 +498,45 @@ describe('PaymentNoticeReceiverService', () => {
       });
       expect(await h.service.receive(delivery(bankMail()))).toMatchObject({ status: 'accepted' });
       expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: 40 });
+    });
+
+    it('the same payment already in another store of the organization is a copy too', async () => {
+      const h = build({
+        source: { id: 12, is_primary: false },
+        twins: [{ id: 41, store_id: 4, status: 'unassigned', bank: 'bancolombia', destination_account_last4: '1234', payer_name: null }],
+      });
+      await h.service.receive(delivery(bankMail()));
+      expect(h.scoped.bank_payment_notices.findMany.mock.calls[0][0].where.store_id).toEqual({ in: [3, 4] });
+      expect(h.created[0]).toMatchObject({ store_id: 3, status: 'discarded', duplicate_of_notice_id: 41 });
+    });
+
+    it('without the account in the notice, another store is the same payment only if it sees an account of this mail', async () => {
+      const account = { id: 7, store_id: 3, account_number: '3001234567', bank_name: 'Nequi', available_in_all_stores: true };
+      const receive = async (assigned: number[]) => {
+        const h = build({
+          source: { id: 12, is_primary: false },
+          bankAccounts: [{ ...account, store_assignments: assigned.map((store_id) => ({ store_id })) }],
+          twins: [{ id: 41, store_id: 4, status: 'untrusted', bank: 'nequi', destination_account_last4: null, payer_name: 'ANA RUIZ' }],
+          verify: jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'x' })),
+        });
+        await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+        return h.created[0];
+      };
+      expect(await receive([4])).toMatchObject({ status: 'discarded', duplicate_of_notice_id: 41 });
+      expect(await receive([])).toMatchObject({ status: 'untrusted' });
+    });
+
+    it('Nequi stays proven after removing the other mail that had its own Nequi account', async () => {
+      const nequi = (id: number) => ({ id, account_number: `300123456${id}`, bank_name: 'Nequi' });
+      const h = build({
+        bankAccounts: [nequi(7), nequi(8)],
+        others: [{ id: 12, status: 'removed', is_primary: false, stores: [{ store_id: 3 }], accounts: [{ bank_account_id: 8 }] }],
+        verify: jest.fn(async () => ({
+          method: 'dkim', verified: true, signing_domain: 'firma.example', reason: 'ok', signed_recipient: 'owner@gmail.com',
+        })),
+      });
+      await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+      expect(h.created[0]).toMatchObject({ destination_account_last4: '4567' });
     });
 
     it('Nequi in one mail is proven even if another mail has its own Nequi account', async () => {

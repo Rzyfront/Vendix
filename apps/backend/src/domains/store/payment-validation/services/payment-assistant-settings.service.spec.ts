@@ -54,7 +54,13 @@ describe('PaymentAssistantSettingsService', () => {
 
   beforeEach(() => {
     sources = [];
-    const source_stores = { findMany: jest.fn(async () => sources.map((source) => ({ source }))) };
+    const source_stores = {
+      findMany: jest.fn(async () => sources.map((source) => ({ source }))),
+      // La base busca en las tiendas pedidas, sin mirar mayúsculas ni los quitados.
+      findFirst: jest.fn(async ({ where }: any) =>
+        sources.find((s) => s.id !== where.source.id?.not && s.status !== 'removed' &&
+          s.email.toLowerCase() === where.source.email.equals.toLowerCase()) ?? null),
+    };
     settingsDb = {
       findFirst: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
@@ -83,6 +89,7 @@ describe('PaymentAssistantSettingsService', () => {
       bank_accounts: { findMany: jest.fn().mockResolvedValue([]) },
       bank_payment_notices: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((fn: any) => fn(tx)),
+      withoutScope: () => db,
     };
     encryption = { decrypt: jest.fn().mockReturnValue('123456') };
     audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -484,6 +491,24 @@ describe('PaymentAssistantSettingsService', () => {
       await expect(run(() => service.update({ authorized_forwarder_email: 'Correo1@example.com' }, 2))).rejects.toMatchObject({
         errorCode: 'PAYVAL_SOURCE_EMAIL_TAKEN',
       });
+    });
+
+    it('en un correo compartido, las cuentas y la dirección cambian para todas sus tiendas', async () => {
+      const OTHER = 8;
+      sources = [mail(2, {
+        scope: 'organization', store_id: null, accounts: accountsOf(3),
+        stores: [STORE_ID, OTHER].map((store_id) => ({ store_id, store: { is_active: true } })),
+      })];
+      db.stores = { findMany: jest.fn(async () => [{ id: STORE_ID, name: 'Centro' }, { id: OTHER, name: 'Norte' }]) };
+      db.bank_accounts.findMany.mockResolvedValue([{ id: 4 }]);
+      tx.bank_accounts = db.bank_accounts;
+      settingsDb.findFirst.mockImplementation(async ({ where }: any) =>
+        row({ id: where.store_id === OTHER ? 5 : 3, store_id: where.store_id, destination_accounts: [account(3)] }));
+      await run(() => service.update({ authorized_forwarder_email: 'nuevo@example.com', destination_bank_account_ids: [4] }, 2));
+      expect(tx.payment_assistant_destination_accounts.createMany).toHaveBeenCalledWith({
+        data: [{ store_id: OTHER, settings_id: 5, bank_account_id: 4 }],
+      });
+      expect(tx.payment_notice_source_stores.findFirst.mock.calls[0][0].where.store_id).toEqual({ in: [STORE_ID, OTHER] });
     });
 
     it('un correo quitado o de otra tienda no se encuentra', async () => {

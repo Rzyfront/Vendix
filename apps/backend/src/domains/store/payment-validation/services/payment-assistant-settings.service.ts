@@ -17,9 +17,10 @@ import {
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { lastDigits } from './payment-matching.service';
-import { assertCanEditSource, visibleAccountIds } from '../sources/notice-source.access';
+import { assertCanEditSource, syncStoreAccounts, visibleAccountIds } from '../sources/notice-source.access';
 import {
   asSettingsFields,
+  assertEmailFreeIn,
   createPrimarySource,
   defaultSource,
   isListed,
@@ -366,10 +367,15 @@ export class PaymentAssistantSettingsService {
     if (ids) await this.assertBankAccounts(storeId, ids);
     const name = dto.source_name?.trim();
 
-    const { current, before, saved, mailboxGenerated } = await this.prisma.$transaction(async (tx: any) => {
+    // Un correo compartido también cambia a sus otras tiendas: se bloquean todas, siempre en el mismo orden.
+    const linked = pickSource(await storeSources(this.prisma, storeId), sourceId)?.linked_store_ids ?? [];
+    const touched = [...new Set([storeId, ...linked])].sort((a, b) => a - b);
+
+    // Sin el alcance de la tienda actual: cada consulta dice la suya.
+    const { current, before, saved, mailboxGenerated } = await this.prisma.withoutScope().$transaction(async (tx: any) => {
       // Dos cambios a la vez van en fila: el modo se decide con lo que ya quedó
       // guardado. Bloqueo por tienda, porque la fila puede no existir todavía.
-      await lockAssistant(tx, storeId);
+      for (const each of touched) await lockAssistant(tx, each);
       const sources = await storeSources(tx, storeId);
       const source = pickSource(sources, sourceId);
       const stored = await this.loadRow(storeId, tx);
@@ -378,7 +384,9 @@ export class PaymentAssistantSettingsService {
       const { data, mailboxGenerated } = this.changes(dto, before, current);
       const { mail, general } = splitMailFields(data);
       if (source && (ids || name || Object.keys(mail).length)) await assertCanEditSource(this.prisma, source);
-      if (mail.email && mail.email !== before.authorized_forwarder_email) this.assertEmailFree(sources, source, String(mail.email));
+      if (mail.email && mail.email !== before.authorized_forwarder_email) {
+        await assertEmailFreeIn(tx, source?.id ?? null, String(mail.email), source?.linked_store_ids ?? [storeId]);
+      }
       // Las columnas de antes guardan el primer correo de la tienda, por si hay que volver a la versión anterior.
       const mirrored = !source || (source.scope === 'store' && source.id === defaultSource(sources)?.id);
       const row = await tx.payment_assistant_settings.upsert({
@@ -423,13 +431,6 @@ export class PaymentAssistantSettingsService {
     return this.get(sourceId);
   }
 
-  /** Un correo está una sola vez en la lista: con dos direcciones, todo le llegaría repetido. */
-  private assertEmailFree(sources: StoreSource[], source: StoreSource | null, email: string): void {
-    if (sources.some((other) => isListed(other) && other.id !== source?.id && other.email?.toLowerCase() === email)) {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_EMAIL_TAKEN);
-    }
-  }
-
   private async updateSource(tx: any, source: StoreSource, mail: Record<string, unknown>, name?: string): Promise<void> {
     const emailChanged = 'email' in mail && (mail.email || null) !== (source.email?.toLowerCase() ?? null);
     if (!Object.keys(mail).length && !name) return;
@@ -463,7 +464,11 @@ export class PaymentAssistantSettingsService {
     const hidden = source.scope === 'organization'
       ? source.account_ids.filter((id) => !usable.has(id) && !storedIds.includes(id))
       : [];
-    await saveSourceAccounts(tx, source.id, [...own, ...hidden]);
+    const final = [...own, ...hidden];
+    await saveSourceAccounts(tx, source.id, final);
+    for (const each of source.linked_store_ids) {
+      if (each !== storeId) await syncStoreAccounts(tx, each, source, final);
+    }
     await saveDestinationIds(tx, storeId, settingsId, mergedDestinationIds(storedIds, source.account_ids, own, others));
   }
 
