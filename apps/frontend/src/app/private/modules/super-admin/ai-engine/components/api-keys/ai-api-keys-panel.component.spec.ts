@@ -5,6 +5,7 @@ import {
   DialogService,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { AiApiKey } from '../../interfaces';
 import { AiApiKeysService } from '../../services/ai-api-keys.service';
 import { AiApiKeysPanelComponent } from './ai-api-keys-panel.component';
@@ -52,6 +53,8 @@ describe('AiApiKeysPanelComponent (QUI-1479)', () => {
         { provide: AiApiKeysService, useValue: api },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
+        // app-input lo inyecta, aunque aquí no hay campos de dinero.
+        { provide: CurrencyFormatService, useValue: {} },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(AiApiKeysPanelComponent);
