@@ -344,7 +344,7 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
       const { refund } = dishLine(3, [
         consumedLeaf({ quantity_change: -3, unit_cost: null, total_cost: new Prisma.Decimal(-100) }),
       ]);
-      const costs = [];
+      const costs: number[] = [];
       for (const id of [1, 2, 3]) costs.push((await refund(id, 1, id === 2 ? 'write_off' : 'restock'))[0][2]);
       expect(costs).toEqual([33.33, 33.34, 33.33]);
     });
