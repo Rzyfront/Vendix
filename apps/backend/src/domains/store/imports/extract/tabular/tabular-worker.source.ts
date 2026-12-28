@@ -1,3 +1,5 @@
+import { XLSX_STREAM_SOURCE } from './xlsx-stream.source';
+
 /**
  * Plain CommonJS run by the parse thread of the importer (§3.2, §12.2), with
  * `eval: true`. Libraries are required by the absolute paths the parent
@@ -8,6 +10,7 @@
  *   { type: 'chunk', chunk }         one RawTableChunk (≤ chunkRows rows);
  *                                     the thread WAITS for 'ack' before the next
  *   { type: 'warning', warning }     no ack
+ *   { type: 'read_whole', reason }   an xlsx that could not be read by parts; no ack
  *   { type: 'row_limit', rows, at_least } data rows above the cap (`at_least`:
  *                                     a lower bound); the thread stops
  *   { type: 'fail', reason, message } readable failure for the person
@@ -16,7 +19,9 @@
  * Modes:
  *   xlsx_extract  workbook → chunks (SheetJS dense, `sheetRows` cap); the
  *                 hidden sheets come marked, out of the row cap and whole:
- *                 the ones longer than the read cap come last, by parts
+ *                 the ones longer than the read cap come last. An xlsx is
+ *                 read by parts (xlsx-stream.source.ts); xls, ods and an xlsx
+ *                 written in an unusual way, whole
  *   xlsx_count    cheap count per sheet + C4 fingerprint when rows ≤ cap
  *   fingerprint   only the C4 fingerprint (CSV ≤ 10.000 rows)
  *   docx          tables → chunks, paragraphs → text (count-only with emit=false)
@@ -120,35 +125,49 @@ const BOMB_MESSAGE = 'Este archivo comprimido declara un contenido mucho mayor d
 const isRowTag = (xml, at) => /^<row[\s\/>]/.test(xml.toString('latin1', at, at + 5));
 
 /** Last row any sheet of the ZIP writes, whatever size it declares; 0 when it cannot be told. */
-let lastRowWritten = 0;
-function noteLastRow(name, xml) {
-  if (!SHEET_PART.test(name)) return;
-  let at = xml.lastIndexOf('<row');
-  while (at > 0 && !isRowTag(xml, at)) at = xml.lastIndexOf('<row', at - 1);
-  if (at < 0) return;
-  const given = /\sr\s*=\s*["'](\d+)["']/.exec(xml.toString('latin1', at, xml.indexOf('>', at) + 1));
-  let last = given ? Number(given[1]) : 0;
-  // Without numbers the rows are consecutive.
-  if (!given) for (let i = xml.indexOf('<row'); i >= 0; i = xml.indexOf('<row', i + 4)) if (isRowTag(xml, i)) last++;
-  lastRowWritten = Math.max(lastRowWritten, last);
+function lastRowWritten() {
+  let max = 0;
+  for (const entry of isZip() ? zipEntries() : []) {
+    if (!SHEET_PART.test(entry.entryName)) continue;
+    const xml = inflateEntry(entry);
+    let at = xml.lastIndexOf('<row');
+    while (at > 0 && !isRowTag(xml, at)) at = xml.lastIndexOf('<row', at - 1);
+    if (at < 0) continue;
+    const given = /\sr\s*=\s*["'](\d+)["']/.exec(xml.toString('latin1', at, xml.indexOf('>', at) + 1));
+    let last = given ? Number(given[1]) : 0;
+    // Without numbers the rows are consecutive.
+    if (!given) for (let i = xml.indexOf('<row'); i >= 0; i = xml.indexOf('<row', i + 4)) if (isRowTag(xml, i)) last++;
+    max = Math.max(max, last);
+  }
+  return max;
+}
+
+const isZip = () => bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+let entriesRead = null;
+function zipEntries() {
+  const AdmZip = require(paths.admZip);
+  return entriesRead || (entriesRead = new AdmZip(bytes).getEntries());
+}
+/** One entry whole; the bomb check already proved it has the size it declares. */
+function inflateEntry(entry) {
+  const raw = entry.getCompressedData();
+  if (Number(entry.header.method) === 0) return raw;
+  return require('node:zlib').inflateRawSync(raw, { maxOutputLength: Math.max(1, Number(entry.header.size) || 0) });
 }
 
 /**
- * ZIP workbooks (xlsx, ods): SheetJS inflates every part WITHOUT an output
- * cap (with native zlib it ignores the declared size) and the heap limit
- * does not bound zlib's external buffers. So, before SheetJS, every entry is
- * inflated here with an output cap equal to the size it declares (the parent
- * already checked the declared total ≤ IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES):
- * one that expands past it, or to another size, is a bomb. One entry at a
- * time, its output dropped at once. Returns a failure or null.
+ * ZIP workbooks (xlsx, ods): nothing after this caps what an entry inflates
+ * to (SheetJS ignores the declared size with native zlib) and the heap limit
+ * does not bound zlib's external buffers. So every entry is first inflated
+ * here, piece by piece and dropping each one, up to the size it declares (the
+ * parent already checked the declared total ≤ IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES):
+ * one that expands past it, or to another size, is a bomb. Returns a failure or null.
  */
-function zipWorkbookBomb() {
-  if (!(bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04)) return null;
-  const AdmZip = require(paths.admZip);
-  const zlib = require('node:zlib');
+async function zipWorkbookBomb() {
+  if (!isZip()) return null;
   let entries;
   try {
-    entries = new AdmZip(bytes).getEntries();
+    entries = zipEntries();
   } catch (e) {
     return { reason: 'unreadable', message: 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.' };
   }
@@ -156,22 +175,15 @@ function zipWorkbookBomb() {
     if (entry.isDirectory) continue;
     const declared = Math.max(0, Number(entry.header.size) || 0);
     const method = Number(entry.header.method);
-    const raw = entry.getCompressedData();
-    let size;
-    if (method === 0) {
-      size = raw.length;
-      noteLastRow(entry.entryName, raw);
-    } else if (method === 8) {
-      try {
-        const xml = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, declared) });
-        size = xml.length;
-        noteLastRow(entry.entryName, xml);
-      } catch (err) {
-        if (err && err.code === 'ERR_BUFFER_TOO_LARGE') return { reason: 'zip_bomb', message: BOMB_MESSAGE };
-        return { reason: 'unreadable', message: 'No pudimos leer la hoja de cálculo: su contenido comprimido está dañado. Vuelve a guardarla.' };
+    if (method !== 0 && method !== 8) continue; // SheetJS refuses it itself as unreadable.
+    let size = 0;
+    try {
+      for await (const piece of entryStream(entry)) {
+        size += piece.length;
+        if (size > declared) break;
       }
-    } else {
-      continue; // SheetJS refuses it itself as unreadable.
+    } catch (err) {
+      return { reason: 'unreadable', message: 'No pudimos leer la hoja de cálculo: su contenido comprimido está dañado. Vuelve a guardarla.' };
     }
     if (size !== declared) return { reason: 'zip_bomb', message: BOMB_MESSAGE };
   }
@@ -179,8 +191,8 @@ function zipWorkbookBomb() {
 }
 
 /** Runs the bomb check; true when it already failed the parse. */
-function failOnBomb() {
-  const bomb = zipWorkbookBomb();
+async function failOnBomb() {
+  const bomb = await zipWorkbookBomb();
   if (!bomb) return false;
   fail(bomb.reason, bomb.message);
   return true;
@@ -210,6 +222,11 @@ function rangeOf(XLSX, ws, locator) {
     range.s.c = Math.min(range.s.c, row.findIndex(Boolean));
     range.e.c = Math.max(range.e.c, row.length - 1);
   });
+  return capColumns(range, locator);
+}
+
+/** Leaves out the columns past the cap, saying so. */
+function capColumns(range, locator) {
   if (range.e.c - range.s.c + 1 > opts.maxColumns) {
     range.e.c = range.s.c + opts.maxColumns - 1;
     warn({
@@ -292,11 +309,12 @@ function countWorkbook(XLSX, wb) {
   let total = 0;
   let truncated = false;
   const beyond = [];
+  const writtenPast = lastRowWritten() > opts.sheetRows;
   for (const s of sheetsOf(XLSX, wb)) {
     if (s.hidden) continue;
     const range = rangeOf(XLSX, s.ws, s.name);
     const counted = range ? countSheet(XLSX, s.ws, range) : { n: 0, last: -1 };
-    const goesOn = (s.ws && s.ws['!fullref']) || lastRowWritten > opts.sheetRows;
+    const goesOn = (s.ws && s.ws['!fullref']) || writtenPast;
     if (opts.sheetRows && goesOn && counted.last < opts.sheetRows - 1) beyond.push(s.index);
     const nonBlank = counted.n;
     // Cut by sheetRows only when the LAST row read still has a value: more
@@ -312,21 +330,20 @@ function countWorkbook(XLSX, wb) {
   return { tables, total, truncated, beyond };
 }
 
-/** Some of these sheets has a value past the read window. Reads them by parts, never whole, and all in one go over the file. */
+/** Some of these sheets has a value past the read window. */
 function hasRowsBeyond(XLSX, indexes) {
-  for (const sheets of longSheets(XLSX, indexes)) {
-    for (const ws of sheets) {
-      const range = ws && ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
-      if (!range) continue;
-      (ws['!data'] || []).forEach((row, r) => {
-        if (!row || !row.length) return;
-        range.e.r = Math.max(range.e.r, r);
-        range.e.c = Math.max(range.e.c, row.length - 1);
-      });
-      range.s = { r: 0, c: 0 };
-      if (countSheet(XLSX, ws, range).last >= opts.sheetRows) return true;
-      sampleHeap();
-    }
+  for (const index of indexes) {
+    const ws = longSheet(XLSX, index);
+    const range = ws && ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
+    if (!range) continue;
+    (ws['!data'] || []).forEach((row, r) => {
+      if (!row || !row.length) return;
+      range.e.r = Math.max(range.e.r, r);
+      range.e.c = Math.max(range.e.c, row.length - 1);
+    });
+    range.s = { r: 0, c: 0 };
+    if (countSheet(XLSX, ws, range).last >= opts.sheetRows) return true;
+    sampleHeap();
   }
   return false;
 }
@@ -397,24 +414,27 @@ function showWholeNumbers(XLSX, ws, range, from, to) {
  * «5.000» in the same column leaves the doubt.
  */
 const THREE_DECIMALS = /^[1-9]\d{0,2}\.\d{3}$/;
+function noteDecimals(cell, col, native, typed) {
+  if (cell.v == null) return;
+  const shown = String(cell.w == null ? cell.v : cell.w);
+  if (shown.length > 16) return;
+  const figure = shown.replace(/[^\d.,]/g, '');
+  if (!THREE_DECIMALS.test(figure)) return;
+  // The value tells a real decimal from a format that paints a dot.
+  const isNative = cell.t === 'n' && Math.abs(Math.abs(cell.v) - Number(figure)) < 0.00051;
+  (isNative ? native : typed).add(col);
+}
 function nativeDecimalsOf(XLSX, ws, range) {
   const data = ws['!data'];
-  const found = new Set();
+  const native = new Set();
   const typed = new Set();
   for (let r = range.s.r; r <= range.e.r; r++) {
     for (let c = range.s.c; c <= range.e.c; c++) {
       const cell = data ? data[r] && data[r][c] : ws[XLSX.utils.encode_cell({ r, c })];
-      if (!cell || cell.v == null) continue;
-      const shown = String(cell.w == null ? cell.v : cell.w);
-      if (shown.length > 16) continue;
-      const figure = shown.replace(/[^\d.,]/g, '');
-      if (!THREE_DECIMALS.test(figure)) continue;
-      // The value tells a real decimal from a format that paints a dot.
-      const native = cell.t === 'n' && Math.abs(Math.abs(cell.v) - Number(figure)) < 0.00051;
-      (native ? found : typed).add(c - range.s.c);
+      if (cell) noteDecimals(cell, c - range.s.c, native, typed);
     }
   }
-  return [...found].filter((c) => !typed.has(c));
+  return [...native].filter((c) => !typed.has(c));
 }
 
 /** Hands over the rows from..to of a sheet; the caller says which chunk closes it. */
@@ -440,104 +460,35 @@ async function emitRows(XLSX, s, ws, range, from, to, closing, first) {
 const SHEET_MAX_ROWS = 1048576;
 const SHEET_PART = /(^|\/)worksheets\/[^\/]+\.xml$/i;
 
-/**
- * Where to cut the XML of a sheet so that each part has at most «rows» rows,
- * or null when it is not written as every spreadsheet writes it.
- */
-function cutSheetXml(xml, rows) {
-  const open = xml.indexOf('<sheetData');
-  const start = open < 0 ? -1 : xml.indexOf('>', open) + 1;
-  const end = xml.lastIndexOf('</sheetData>');
-  if (start <= 0) return null;
-  // Without rows: <sheetData/>.
-  if (end < start) return xml[start - 2] === 0x2f ? { xml, start, end: start, cuts: [] } : null;
-  const cuts = [];
-  let count = 0;
-  let last = 0;
-  for (let at = xml.indexOf('<row', start); at >= 0 && at < end; at = xml.indexOf('<row', at + 4)) {
-    if (!isRowTag(xml, at)) continue;
-    const tag = xml.toString('latin1', at, xml.indexOf('>', at) + 1);
-    const given = /\sr\s*=\s*["'](\d+)["']/.exec(tag);
-    const number = given ? Number(given[1]) : last + 1;
-    if (number <= last) return null;
-    last = number;
-    // A row that does not say its number is told, or a part would start at 1.
-    if (count++ % rows === 0) cuts.push({ at, open: given ? '<row' : '<row r="' + number + '"' });
-  }
-  if (!count && xml.subarray(start, end).toString('latin1').trim()) return null;
-  return { xml, start, end, cuts };
-}
-
-function sheetXmlPart(sheet, n) {
-  const cut = sheet.cuts[n];
-  // Its declared size would be the one of the whole sheet.
-  const head = sheet.xml.toString('latin1', 0, sheet.start).replace(/<dimension[^>]*>/, '');
-  if (!cut) return Buffer.concat([Buffer.from(head, 'latin1'), sheet.xml.subarray(sheet.end)]);
-  const to = sheet.cuts[n + 1] ? sheet.cuts[n + 1].at : sheet.end;
-  return Buffer.concat([Buffer.from(head + cut.open, 'latin1'), sheet.xml.subarray(cut.at + 4, to), sheet.xml.subarray(sheet.end)]);
-}
-
-/**
- * The sheets «indexes» whole, past the read window, each time a part of every
- * one with consecutive rows: xlsx by parts of its XML, so a sheet of a million
- * rows never has more cells in memory than a window; the other formats give
- * one whole sheet at a time.
- */
-function* longSheets(XLSX, indexes) {
+/** One sheet whole, past the read window. */
+function longSheet(XLSX, index) {
   // Formulas and rich text are not used, and they take a third of the memory.
-  const read = { type: 'buffer', dense: true, cellNF: true, cellHTML: false, cellFormula: false, sheets: indexes };
-  let zip = null;
-  let sheets = [];
-  if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-    zip = XLSX.CFB.read(bytes, { type: 'buffer' });
-    zip.FullPaths.forEach((path, i) => {
-      if (SHEET_PART.test(path)) sheets.push({ file: zip.FileIndex[i], cut: cutSheetXml(Buffer.from(zip.FileIndex[i].content), opts.sheetRows) });
-    });
-  }
-  if (!sheets.length || sheets.some((s) => !s.cut)) {
-    zip = sheets = null;
-    for (const index of indexes) {
-      const wb = XLSX.read(bytes, { ...read, sheets: [index], sheetRows: SHEET_MAX_ROWS + 1 });
-      yield [wb.Sheets[wb.SheetNames[index]]];
-    }
-    return;
-  }
-  const parts = Math.max(...sheets.map((s) => s.cut.cuts.length));
-  for (let n = 0; n < parts; n++) {
-    for (const s of sheets) s.file.content = sheetXmlPart(s.cut, n);
-    const wb = XLSX.parse_zip(zip, { ...read });
-    yield indexes.map((index) => wb.Sheets[wb.SheetNames[index]]);
-  }
+  const wb = XLSX.read(bytes, { type: 'buffer', dense: true, cellNF: true, cellHTML: false, cellFormula: false, sheets: [index], sheetRows: SHEET_MAX_ROWS + 1 });
+  return wb.Sheets[wb.SheetNames[index]];
 }
 
 /** Every row of a hidden sheet longer than the read window; false when it goes on past what a sheet can have. */
 async function emitLongSheet(XLSX, s) {
-  let next = 0;
-  let valueRows = 0;
-  for (const [ws] of longSheets(XLSX, [s.index])) {
-    const range = rangeOf(XLSX, ws, s.name);
-    if (!range) continue;
-    range.s.c = 0;
-    range.e.c = Math.min(range.e.c, opts.maxColumns - 1);
-    const { last } = countSheet(XLSX, ws, range);
-    if (last >= SHEET_MAX_ROWS) return false;
-    if (last < 0) continue;
-    valueRows += countValueRows(XLSX, ws, range);
-    const merges = next ? [] : mergesOf(ws, { s: { r: 0, c: 0 }, e: { r: SHEET_MAX_ROWS - 1, c: opts.maxColumns - 1 } });
-    // The blank rows since the part before go with this one.
-    await emitRows(XLSX, s, ws, range, next, last, null, merges.length ? { merges } : {});
-    next = last + 1;
-    sampleHeap();
-  }
-  if (next) {
-    await emit({ table_key: s.table_key, locator: s.name, rows: [], first_row_number: next + 1, done: true, hidden: true, value_rows: valueRows });
-  }
+  const ws = longSheet(XLSX, s.index);
+  const range = rangeOf(XLSX, ws, s.name);
+  if (!range) return true;
+  range.s.c = 0;
+  range.e.c = Math.min(range.e.c, opts.maxColumns - 1);
+  const { last } = countSheet(XLSX, ws, range);
+  if (last >= SHEET_MAX_ROWS) return false;
+  if (last < 0) return true;
+  const merges = mergesOf(ws, { s: { r: 0, c: 0 }, e: { r: SHEET_MAX_ROWS - 1, c: opts.maxColumns - 1 } });
+  await emitRows(XLSX, s, ws, range, 0, last, { value_rows: countValueRows(XLSX, ws, range) }, merges.length ? { merges } : {});
   return true;
 }
 
+${XLSX_STREAM_SOURCE}
+
 async function xlsxExtract() {
-  if (failOnBomb()) return;
+  if (await failOnBomb()) return;
   const XLSX = require(paths.xlsx);
+  const book = await readStreamed(XLSX, (s) => !(s.hidden && opts.skipHidden), true);
+  if (book) return extractStreamed(XLSX, book);
   let wb = readWorkbook(XLSX, opts.sheetRows);
   if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
   sampleHeap();
@@ -571,11 +522,21 @@ async function xlsxExtract() {
   done({ tables: counted.tables, rows: counted.total });
 }
 
-function xlsxCount() {
-  if (failOnBomb()) return;
-  const XLSX = require(paths.xlsx);
+/** The count of the visible sheets and of the hidden ones, whichever way the workbook is read. */
+async function countBook(XLSX) {
+  const book = await readStreamed(XLSX, () => true, false);
+  if (book) {
+    const hidden = book.sheets.filter((s) => s.hidden);
+    return {
+      counted: countSurveyed(book),
+      hidden: { rows: hidden.reduce((sum, s) => sum + s.count.n, 0), truncated: hidden.some((s) => s.truncated || s.past) },
+    };
+  }
   let wb = readWorkbook(XLSX, opts.sheetRows);
-  if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
+  if (!wb) {
+    fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
+    return {};
+  }
   sampleHeap();
   const counted = countWorkbook(XLSX, wb);
   const hidden = countHiddenSheets(XLSX, wb);
@@ -584,6 +545,14 @@ function xlsxCount() {
     counted.truncated = true;
     counted.total = Math.max(counted.total, opts.sheetRows);
   }
+  return { counted, hidden };
+}
+
+async function xlsxCount() {
+  if (await failOnBomb()) return;
+  const XLSX = require(paths.xlsx);
+  const { counted, hidden } = await countBook(XLSX);
+  if (!counted) return;
   let fingerprint = null;
   // The C4 re-read has no sheetRows and covers hidden sheets too: they count
   // for the cap, so a small visible sheet next to a huge hidden one gets no
@@ -598,8 +567,8 @@ function xlsxCount() {
   done({ tables: counted.tables, rows: counted.total, truncated: counted.truncated, content_fingerprint: fingerprint });
 }
 
-function fingerprintOnly() {
-  if (failOnBomb()) return;
+async function fingerprintOnly() {
+  if (await failOnBomb()) return;
   const XLSX = require(paths.xlsx);
   done({ content_fingerprint: fingerprintOf(XLSX, bytes, opts.fileName) });
 }

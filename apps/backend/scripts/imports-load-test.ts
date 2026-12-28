@@ -263,7 +263,7 @@ const MONTAJES = (dist: string): string[] => [
 
 const precarga = publicar('precarga.cjs', PRECARGA);
 
-interface Muestra { actual: number; estadistica: number; anon: number; swap: number }
+interface Muestra { actual: number; estadistica: number; anon: number; swap: number; en: number }
 
 /** El worker de producción en su contenedor, con su memoria segundo a segundo. */
 class WorkerMedido {
@@ -314,7 +314,7 @@ class WorkerMedido {
       const p = l.split(/\s+/);
       const de = (k: string): number => Number(p[p.indexOf(k) + 1]) / MIB;
       const actual = Number(p[0]) / MIB;
-      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB });
+      if (p.length === 6) this.muestras.push({ actual, estadistica: actual - de('inactive_file'), anon: de('anon'), swap: Number(p[1]) / MIB, en: Date.now() });
     });
     this.muerte = new Promise((_, rechazar) => {
       this.vigia = setInterval(() => {
@@ -352,9 +352,18 @@ class WorkerMedido {
       const mayor = (t: string, k: string): number | null => eventos.filter((x) => x.t === t).reduce((a, x) => Math.max(a ?? 0, x[k]), null as number | null);
       const redondo = (x?: Muestra): number | null => (x ? Math.round(x.estadistica) : null);
       const tx = eventos.filter((x) => x.t === 'tx');
+      // De quién es el pico: cuándo cayó, qué tenía Node y si se estaban entregando filas de un libro.
+      const cima = muestras.reduce((a, x) => (!a || x.estadistica > a.estadistica ? x : a), undefined as Muestra | undefined);
+      const node = cima && eventos.filter((x) => x.t === 'memoria' && x.en <= cima.en).at(-1);
+      const enElPico = cima && {
+        a_los_s: seg(cima.en - muestras[0].en),
+        heap: node?.heap,
+        fuera_del_heap: node?.fuera,
+        leyendo: eventos.some((x) => x.t === 'lectura' && x.en >= cima.en && x.en - x.ms <= cima.en),
+      };
       const ms = tx.map((x) => x.ms).sort((a, b) => a - b);
       return {
-        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB },
+        memoria_mib: { muestras: muestras.length, inicio: redondo(muestras[0]), pico: pico('estadistica'), pico_rss_anonimo: pico('anon'), pico_con_cache: pico('actual'), fin: redondo(muestras.at(-1)), tope: TOPE_MIB, en_el_pico: enElPico },
         // Sin swap en el equipo, `--memory-swap` no actúa: un 0 no demuestra nada.
         swap_mib: this.equipoConSwap() ? pico('swap') : 'no comprobable: el equipo no tiene swap',
         transacciones: { n: ms.length, p50: ms[Math.floor(ms.length / 2)], p95: ms[Math.floor(ms.length * 0.95)], max: ms.at(-1), con_error: tx.filter((x) => x.error).map((x) => x.error) },
@@ -1218,9 +1227,12 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   // ── F6: el peor escenario único ──
 
   fase('peor', async () => {
+    // Sin una parte se sabe cuánta memoria pone: `lector`, `cargas` e `ia` (con el escáner de RUT).
+    const partes = (process.env.U515_PEOR ?? 'lector,cargas,ia').split(',');
+    const cuantas = (parte: string, total: number): number => (partes.includes(parte) ? total : 0);
     modelo.maximo = 0;
     const cargas: Importacion[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < cuantas('cargas', 4); i++) {
       const imp = await abrir(await crearTienda(e), await productos(n(3_000), `PC${i}`));
       await analizar(imp);
       await responder(imp, { column_movement: () => 'initial_stock' });
@@ -1228,7 +1240,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     }
     const pdf = { nombre: 'escaneado.pdf', contenido: await escaneado(50, 1.11 * MIB) };
     const lectores: Importacion[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < cuantas('ia', 3); i++) {
       const suya = await crearTienda(e);
       // El escáner de RUT solo lee si el plan de la tienda incluye la IA en segundo plano.
       await e.sql.query(`UPDATE store_subscriptions SET plan_id = p.id, paid_plan_id = p.id FROM (SELECT id FROM subscription_plans WHERE ai_feature_flags->'async_queue'->>'enabled' = 'true' ORDER BY id DESC LIMIT 1) p WHERE store_id = $1`, [suya.store_id]);
@@ -1236,8 +1248,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       await analizar(imp);
       lectores.push(imp);
     }
-    const hojas: Importacion[] = [await abrir(await crearTienda(e), await ancho(n(Number(process.env.U515_ANCHO ?? 100_000)), 'PEOR', 40, 8))];
-    for (let i = 0; i < 3; i++) hojas.push(await abrir(await crearTienda(e), await productos(n(50_000), `PH${i}`)));
+    const hojas: Importacion[] = [];
+    if (cuantas('lector', 1)) hojas.push(await abrir(await crearTienda(e), await ancho(n(Number(process.env.U515_ANCHO ?? 100_000)), 'PEOR', 40, 8)));
+    for (let i = 0; i < cuantas('lector', 3); i++) hojas.push(await abrir(await crearTienda(e), await productos(n(50_000), `PH${i}`)));
     // El escáner de RUT lee con IA hasta 10 páginas y 15 MiB. El S3 simulado no recibe subidas por partes: aquí va en una sola.
     const rut = await escaneado(10, 1.6 * MIB);
     S3Service.prototype.uploadFile = async function (this: S3Service, cuerpo, clave, tipo) {
@@ -1247,8 +1260,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const inicio = performance.now();
     const parar = w.marcar();
     const antes = atascados.length;
-    const t = lectores[0].tienda;
-    const escaneos = await Promise.all([0, 1, 2].map(() => RequestContextService.runIsolated(
+    const t = lectores[0]?.tienda;
+    const escaneos = await Promise.all(lectores.map(() => RequestContextService.runIsolated(
       { organization_id: t.organization_id, store_id: t.store_id, user_id: t.dueno.id, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: [] } as any,
       () => e.servicio(AiScanJobService).enqueue('rut', [{ buffer: rut, originalName: 'rut.pdf', mimeType: 'application/pdf' } as any]),
     )));
@@ -1262,7 +1275,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       ...lectores.map((l, i) => cronometrar(`ia_${i}`, l, () => leerConIa(l))),
       ...cargas.map((c, i) => cronometrar(`carga_${i}`, c, () => c.cargar({}, HORA))),
     ]);
-    anotar('peor', { pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
+    anotar('peor', { partes, pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
     const fallidos = Object.entries(fines).filter(([, x]) => typeof x === 'string');
     if (fallidos.length) throw new Error(`El escenario no corrió completo: ${JSON.stringify(fallidos)}`);
   });
