@@ -2758,6 +2758,8 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       ])('%s: no pregunta', async (_what, change, extra, said) => {
         const found = await against(kind, change, extra);
         expect([found.cards, found.said.map((i) => i.severity)]).toEqual([[], said]);
+        const why = { paid: ' y se pagó', partial: ' y tiene abonos' }[(change as Row).status as string];
+        if (why) expect(found.said[0].message).toContain(`en Cartera${why}, con vencimiento`);
       });
     });
 
@@ -2876,6 +2878,124 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await execute(store, job);
       expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
       expect(await documents(store, 'accounts_receivable')).toEqual([]);
+    });
+
+    // ── Una respuesta de otra tarjeta deja asientos por fuera (revisión 1b, M1) ──
+    //
+    // Como contador, quiero contestar las tarjetas en el orden que quiera y que
+    // lo que Revisar da por listo cargue sin volver a preguntar.
+
+    const NOVEMBER = '15/11/2026';
+    const REPEATED = 'journal_repeated';
+    const AUTOS = 'auto_entries_overlap';
+    const entry = (voucher: string, entry_date: string, debit: string, credit: string, amount: number): Row[] => [
+      { voucher, entry_date, account_code: debit, debit: amount, credit: null },
+      { voucher, entry_date, account_code: credit, debit: null, credit: amount },
+    ];
+    const loading = (card: any): string => card.options.find((o: any) => o.value.startsWith('load')).value;
+    const november = (store: SpecStore) => period(store, 'Noviembre 2026', '2026-11-01', '2026-11-30');
+    /** Something Vendix posted by itself in November. */
+    const automatic = async (store: SpecStore) => {
+      const { id: fiscal_period_id } = await db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name: 'Noviembre 2026' } });
+      await manual(store, [['510506', 5, 0], ['110505', 0, 5]], { entry_type: 'auto_expense', source_type: 'expense.paid', fiscal_period_id, entry_date: new Date('2026-11-20') });
+    };
+    /**
+     * Answers the cards of the sheet in `order`; one whose answer is no longer
+     * among its options is asked again, as «Revisar» does. Returns what was asked, in order.
+     */
+    async function inOrder(store: SpecStore, job: ImportApplyJobData, order: readonly string[], choices: Record<string, (card: any) => string>): Promise<any[]> {
+      const decisions: Record<string, string> = {};
+      const asked: any[] = [];
+      for (let pass = 0; ; pass += 1) {
+        if (pass > 8) throw new Error('the cards never end');
+        const { table, cards } = await cardsOf(store, job, 'journal_entries', decisions);
+        const open = cards.filter((c) => !c.options.some((o: any) => o.value === decisions[c.kind]));
+        const card = order.map((kind) => open.find((c) => c.kind === kind)).find(Boolean) ?? open[0];
+        if (!card) break;
+        asked.push(card);
+        decisions[card.kind] = choices[card.kind](card);
+        await db().import_decisions.deleteMany({ where: { table_id: table.id, kind: card.kind } });
+        await answer({ id: job.run_id, ...store }, table.id, card.kind, decisions[card.kind], card.details);
+      }
+      await reviewed(store, job, 'journal_entries');
+      return asked;
+    }
+    const written = async (store: SpecStore) => (await entriesOf(store, { source_type: 'import_journal', status: 'posted' })).map((e) => `${e.description.replace('Origen: ', '')}=${Number(e.total_debit)}`);
+    const figure = (card: any): string => card.details.accounts[0].entries;
+    /** 70 of the portfolio in two months, and an entry of November that has nothing to do with it. */
+    const history = () => journal([...entry('SI-1', NOVEMBER, '130505', '110505', 40), ...entry('SI-2', '15/12/2026', '130505', '110505', 30), ...entry('CE-9', NOVEMBER, '510506', '110505', 10)]);
+
+    describe.each([
+      ['A · excluir los periodos con asientos automáticos', AUTOS, async (store: SpecStore) => { await november(store); await automatic(store); }],
+      ['B · no crear el periodo', 'period', async () => undefined],
+    ] as const)('cargar la cartera y %s', (_what, other, prepare) => {
+      it.each([
+        ['primero la cartera: la vuelve a preguntar con $30', [OVERLAP, other], [OVERLAP, other, OVERLAP], ['70.00', '30.00']],
+        ['primero la otra: la cartera ya dice $30', [other, OVERLAP], [other, OVERLAP], ['30.00']],
+      ])('%s, y carga lo que se aceptó', async (_order, order, asked, figures) => {
+        const { store, customer } = await ready();
+        await prepare(store);
+        await done(store, await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]));
+        const job = await createRun(store, [history()]);
+        const seen = await inOrder(store, job, order, { [OVERLAP]: loading, [other]: () => 'exclude' });
+        expect(seen.map((c) => c.kind)).toEqual(asked);
+        expect(seen.filter((c) => c.kind === OVERLAP).map(figure)).toEqual(figures);
+        await done(store, job);
+        expect([await written(store), await booked(store, '1305')]).toEqual([['SI-2=30'], 130]);
+      });
+    });
+
+    describe('C · cargar los repetidos otra vez y excluir los periodos con asientos automáticos', () => {
+      const file = () => journal([...entry('CE-1', NOVEMBER, '510506', '110505', 40), ...entry('CE-2', '15/12/2026', '510506', '110505', 30), ...entry('CE-9', NOVEMBER, '510506', '110505', 10)]);
+      it.each([
+        ['primero los repetidos: los vuelve a preguntar, y ya es 1', [REPEATED, AUTOS], [REPEATED, AUTOS, REPEATED], [2, 1]],
+        ['primero los periodos: los repetidos ya son 1', [AUTOS, REPEATED], [AUTOS, REPEATED], [1]],
+      ])('%s, y carga lo que se aceptó', async (_order, order, asked, counts) => {
+        const { store } = await ready();
+        await november(store);
+        await loadPast(store, journal(file().rows.slice(0, 4)));
+        await automatic(store);
+        const job = await createRun(store, [file()]);
+        const seen = await inOrder(store, job, order, { [REPEATED]: loading, [AUTOS]: () => 'exclude' });
+        expect(seen.map((c) => c.kind)).toEqual(asked);
+        expect(seen.filter((c) => c.kind === REPEATED).map((c) => c.details.count)).toEqual(counts);
+        await done(store, job);
+        expect(await written(store)).toEqual(['CE-1=40', 'CE-2=30', 'CE-2=30']);
+      });
+    });
+
+    it.each([['cargarlos otra vez', loading], ['excluirlos', () => 'exclude']])('respondió «%s» y después llega otro repetido: vuelve a preguntar y no carga', async (_what, choice) => {
+      const { store } = await ready();
+      const rows = [...entry('CE-1', '15/12/2026', '510506', '110505', 40), ...entry('CE-2', '15/12/2026', '510506', '110505', 30)];
+      await loadPast(store, journal(rows.slice(0, 2)));
+      const job = await createRun(store, [journal(rows)]);
+      expect((await inOrder(store, job, [REPEATED], { [REPEATED]: choice })).map((c) => c.details.count)).toEqual([1]);
+      await loadPast(store, journal(rows.slice(2)));
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity === 'error')[0]).toMatchObject({ code: 'decision_required' });
+      expect(await written(store)).toEqual(['CE-1=40', 'CE-2=30']);
+    });
+
+    it.each([['cargarlos', loading], ['no cargarlos', () => 'exclude']])('respondió «%s» a la cartera de clientes y después carga la de proveedores: vuelve a preguntar y no carga', async (_what, choice) => {
+      const { store, customer, supplier } = await ready();
+      await done(store, await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]));
+      const job = await createRun(store, [journal([...entry('SI-1', '15/12/2026', '130505', '110505', 40), ...entry('SI-2', '15/12/2026', '110505', '220505', 30)])]);
+      expect((await inOrder(store, job, [OVERLAP], { [OVERLAP]: choice })).map((c) => c.details.accounts.map((a: any) => a.account))).toEqual([['1305']]);
+      await done(store, await createRun(store, [payables([doc('FC-1', supplier.tax_id, 30)])]));
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity === 'error')[0]).toMatchObject({ code: 'decision_required' });
+      expect(await written(store)).toEqual([]);
+    });
+
+    it('el aviso al deshacer asientos nombra la cartera solo si esos asientos mueven su cuenta', async () => {
+      const { store, customer } = await ready();
+      const moves = await loadPast(store, past('130505', 100));
+      const other = await loadPast(store, journal(entry('CE-9', '15/12/2026', '510506', '110505', 10)));
+      const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+      await decide(store, job, 'receivables_opening', { [OVERLAP]: included });
+      await done(store, job);
+      const said = async (of: ImportApplyJobData) => (await inStore(store, () => reverts.preview(of.public_id, { scope: 'all' }), { is_super_admin: true })).preview.notices.filter((n) => n.includes('Cargaste cartera'));
+      expect([await said(moves), await said(other)]).toEqual([[expect.stringContaining('por $100 sin asiento')], []]);
     });
 
     // ── La salida cuando no se puede deshacer (Q5) ──────────────────────────
