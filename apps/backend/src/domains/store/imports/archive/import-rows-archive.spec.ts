@@ -272,7 +272,7 @@ describe('la parte 2 vuelve a leer una página (u5-34)', () => {
     const source = await w.read(run, [{ pages: [1], rows: null, status: 'failed' }]);
     const table = w.mem.tables.import_tables.find((t) => t.source_id === source.id)!;
     table.row_ledger = { received: 2, first_row: 1, last_row: 2, discarded: [] };
-    await refused(w.confirm(run), 503, 'IMPORT_INFRA_UNAVAILABLE');
+    await refused(w.confirm(run), 409, 'IMPORT_RUN_STATE_CONFLICT');
     expect(w.launcher.launch).not.toHaveBeenCalled();
     // Only with rows the person added, nothing of it was read.
     table.row_ledger = { received: 0, first_row: null, last_row: null, discarded: [] };
@@ -451,7 +451,7 @@ it('una tabla de un PDF leído sin IA cuyas filas nadie guardó no se carga (u6-
   const run = w.run();
   const source = await w.read(run, [{ pages: [1], rows: [row(1)] }]);
   w.mem.insert('import_tables', { id: BigInt(9999), run_id: run.id, store_id: run.store_id, source_id: source.id, table_key: 'p2', target_key: 'products', is_manual: false, column_map: [] });
-  await refused(w.confirm(run), 503, 'IMPORT_INFRA_UNAVAILABLE');
+  await refused(w.confirm(run), 409, 'IMPORT_RUN_STATE_CONFLICT');
   expect(w.launcher.launch).not.toHaveBeenCalled();
   const dedup_id = importAiBatchDedupId(run.public_id, source.id, 2, 1);
   await writeReadBatch(w.s3, run, dedup_id, [row(1, 2, 'Texto', 'p2')]);

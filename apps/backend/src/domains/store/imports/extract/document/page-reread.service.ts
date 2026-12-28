@@ -44,9 +44,10 @@ export const IMPORT_PAGE_IMAGE_URL_SECONDS = 5 * 60;
 
 /** Whether the server ran out of memory, however deep in the causes of `error`. */
 function isOutOfMemory(error: unknown): boolean {
-  for (let at = error, depth = 0; at instanceof Error && depth < 5; at = at.cause, depth += 1) {
+  for (let at = error, depth = 0; at instanceof Error && depth < 5; at = (at as { cause?: unknown }).cause, depth += 1) {
     if ((at as NodeJS.ErrnoException).code === 'ENOMEM') return true;
-    // V8, libvips and the surface of the canvas, in that order.
+    // V8, libvips and the surface of the canvas, in that order. The sizes of a surface
+    // are checked before asking for it (`DocumentPagesService`): it only fails for memory.
     if (/out of memory|allocation failed|(?:cannot|unable to|failed to) allocate|create skia surface failed/i.test(at.message)) return true;
   }
   return false;

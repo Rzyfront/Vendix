@@ -873,11 +873,15 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
     }
   });
 
-  it('con la otra parte creada, la marca no se toca', async () => {
+  it('la otra parte se creó mientras se pedía: 409, y el archivo, sus filas y lo leído de sus páginas siguen (u5-34)', async () => {
     const { w, run, sources } = notCut([60_000, 30_000]);
     seedRun(w, { split_group_id: GROUP, split_part: 2, status: 'ready' });
-    await remove(w, run, sources[0].id);
+    const read = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/pages/${sources[0].id}-b1-a1.rows.ndjson`;
+    w.bucket.seed(read, Buffer.from('leído'));
+    await refused(remove(w, run, sources[0].id), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    expect(sourceIds(w, run)).toEqual(sources.map((s) => s.id));
     expect(runOf(w, run)).toMatchObject({ split_group_id: GROUP, split_part: 1 });
+    expect(w.bucket.liveKeys()).toContain(read);
   });
 });
 

@@ -21,6 +21,11 @@ export const IMPORT_SPLIT_PREVIOUS_DONE: readonly ImportRunStatus[] = [
   'failed',
 ];
 
+export const IMPORT_DIVIDED_MESSAGE = 'Esta importación ya se dividió en 2.';
+
+/** The parts share their files: none is added to or taken out of only one of them. */
+export const IMPORT_DIVIDED_FILES_MESSAGE = `${IMPORT_DIVIDED_MESSAGE} Para cambiar sus archivos, descarta las dos partes y crea otra importación.`;
+
 /** Copy of 409 `IMPORT_SPLIT_ORDER` (§14.9). */
 export const IMPORT_SPLIT_ORDER_MESSAGE = 'Carga primero la parte 1';
 

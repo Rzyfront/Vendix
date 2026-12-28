@@ -430,7 +430,7 @@ export class ImportRowsArchive {
       }
       if (!ai && !batches.length && run.split_group_id) continue;
       if (batches.some((b) => b.status === 'saved' && b.pages.includes(page))) continue;
-      throw new Error(`the rows read in table ${table_key} of source ${source_id} were not kept`);
+      throw new ImportReadRowsGoneError(`the rows read in table ${table_key} of source ${source_id} were not kept`);
     }
   }
 

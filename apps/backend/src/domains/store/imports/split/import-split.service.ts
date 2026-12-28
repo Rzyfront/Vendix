@@ -52,6 +52,8 @@ import {
 } from '../staging/staging.types';
 import {
   IMPORT_COUNTED_STORAGE,
+  IMPORT_DIVIDED_FILES_MESSAGE,
+  IMPORT_DIVIDED_MESSAGE,
   IMPORT_SPLIT_ORDER_MESSAGE,
   IMPORT_SPLIT_PREVIOUS_DONE,
   importFilesRowLimit,
@@ -115,7 +117,6 @@ const CUT_KEY = Prisma.sql`COALESCE(CASE WHEN s."action" = 'skip' AND s."matched
     ORDER BY k."row_number", k."id" LIMIT 1) END, s."group_key", s."row_ref")`;
 
 const SPLIT_OFF_MESSAGE = 'Dividir una importación llega en una próxima versión. Divide el archivo y súbelo por partes.';
-const DIVIDED_MESSAGE = 'Esta importación ya se dividió en 2.';
 
 /** Cards recounted by every analysis: never copied to part 2. */
 const NOT_COPIED_DECISION_KINDS: readonly string[] = ['row_limit', 'staging_capacity'];
@@ -231,7 +232,7 @@ export class ImportSplitService implements ImportSplitStage {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, SPLIT_OFF_MESSAGE, { reason: 'split_off' });
     }
     if (await this.isDivided(run)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, DIVIDED_MESSAGE);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_DIVIDED_MESSAGE);
     }
     const reviewing = run.status === 'needs_input' && run.needs_input_reason === 'decisions';
     // Asked before, and the pages for the AI were left out: nobody cut it yet.
@@ -398,7 +399,7 @@ export class ImportSplitService implements ImportSplitStage {
   async assertAnalyzeRowLimit(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
     if (await this.isDivided(run)) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `${IMPORT_DIVIDED_MESSAGE} No se puede analizar de nuevo.`);
     }
     // Past `uploaded`, only an analysis that stopped at the cap says the count
     // still holds: one asked to divide may have found that it fits.
@@ -416,10 +417,7 @@ export class ImportSplitService implements ImportSplitStage {
   /** The parts share their files: none is added to or taken out of only one of them. */
   async assertFilesEditable(publicId: string): Promise<void> {
     if (await this.isDivided(await this.access.authored(publicId))) {
-      throw new VendixHttpException(
-        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
-        `${DIVIDED_MESSAGE} Para cambiar sus archivos, descarta las dos partes y crea otra importación.`,
-      );
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_DIVIDED_FILES_MESSAGE);
     }
   }
 

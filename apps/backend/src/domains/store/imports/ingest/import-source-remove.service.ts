@@ -16,6 +16,7 @@ import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_BLOCKING_DECISION_KINDS, IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
 import { importPagesS3Prefix } from '../extract/document/page-range.preparer';
 import { importLoadRowLimit, importRowLimitOptions, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { IMPORT_DIVIDED_FILES_MESSAGE } from '../split/import-split.rules';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
@@ -170,6 +171,7 @@ export class ImportSourceRemoveService {
         const source = sources.find((s) => s.id === sourceId);
         if (!source) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
         this.assertRemovable(run, sources, revision);
+        await this.assertNotDivided(tx, run);
         await this.assertSomethingReadable(tx, run, source, sources);
 
         const rest = await this.deleteSource(tx, run, source, sources);
@@ -195,6 +197,18 @@ export class ImportSourceRemoveService {
     // An edit still writing its staging could write on what goes now.
     if (stagingEditLease(run)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, EDIT_IN_FLIGHT_TEXT);
     if (sources.length < 2) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, ONLY_FILE_TEXT);
+  }
+
+  /**
+   * Asked again under the lock (the route asks before it): a cut that ended
+   * meanwhile would leave the other part without the rows read from the file.
+   */
+  private async assertNotDivided(tx: Prisma.TransactionClient, run: StagingRunRecord): Promise<void> {
+    if (!run.split_group_id) return;
+    const others = await tx.import_runs.count({
+      where: { store_id: run.store_id, split_group_id: run.split_group_id, id: { not: run.id } },
+    });
+    if (others > 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_DIVIDED_FILES_MESSAGE);
   }
 
   /**
@@ -325,17 +339,13 @@ export class ImportSourceRemoveService {
 
   /**
    * «Dividir» asked, never cut, and what is left fits in one import: it is no
-   * longer «parte 1 de 2». With the other part alive nothing changes.
+   * longer «parte 1 de 2» (there is no other part: `assertNotDivided`).
    */
   private async unmarkSplit(
     tx: Prisma.TransactionClient,
     run: StagingRunRecord,
   ): Promise<Pick<Prisma.import_runsUncheckedUpdateManyInput, 'split_group_id' | 'split_part'>> {
     if (!run.split_group_id) return {};
-    const others = await tx.import_runs.count({
-      where: { store_id: run.store_id, split_group_id: run.split_group_id, id: { not: run.id } },
-    });
-    if (others > 0) return {};
     await tx.import_sources.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { split_group_id: null } });
     return { split_group_id: null, split_part: null };
   }

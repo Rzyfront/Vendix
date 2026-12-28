@@ -7,6 +7,7 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 }));
 
 import { randomUUID } from 'node:crypto';
+import { createCanvas } from '@napi-rs/canvas';
 import { Reflector } from '@nestjs/core';
 import { SETTLED_PAYROLL } from '../../classify/cascade/signatures';
 import { AiConsentService, IMPORT_AI_PROVIDER_NOTE_IMAGES } from '../../ai/ai-consent.service';
@@ -33,6 +34,8 @@ import {
 import { manualPageLocator } from './document-check.types';
 import { rawColumnHeaders } from './pdf-text-table.extractor';
 import { IMPORT_PAGE_NOT_DRAWN_MS, IMPORT_PAGE_DRAW_CONCURRENCY, IMPORT_PAGE_TEXT_MAX_CHARS, PageRereadService } from './page-reread.service';
+
+const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports
 
 const ORG = 10;
 const USE = 'store:imports:use';
@@ -812,6 +815,22 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         expect(await see()).not.toHaveProperty('image_url');
         expect([...w.objects.keys()].filter((k) => k.endsWith('.not-drawn'))).toEqual([]);
         expect((await see()).image_url).toBeDefined();
+      });
+
+      it('una foto que no cabe en memoria tampoco queda como imposible; una dañada sí (u5-34)', async () => {
+        const photo = createCanvas(40, 30).toBuffer('image/png');
+        for (const [failure, noted] of [['vips: out of memory', 0], ['Input buffer has corrupt header', 1]] as const) {
+          const { w, source, see } = world();
+          source.format_class = 'image';
+          w.objects.set(source.s3_key, photo);
+          const broken = jest.spyOn(sharp.prototype, 'toBuffer').mockRejectedValue(new Error(failure));
+          try {
+            expect(await see()).not.toHaveProperty('image_url');
+          } finally {
+            broken.mockRestore();
+          }
+          expect([...w.objects.keys()].filter((k) => k.endsWith('.not-drawn'))).toHaveLength(noted);
+        }
       });
 
       it.each(['downloadFile', 'putObjectEncrypted'] as const)('S3 falla un momento (%s): no queda anotada y la visita siguiente la dibuja', async (broken) => {

@@ -1825,7 +1825,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.db.rows('import_sources', { id: source.id })[0].ai_batches.map((b: any) => b.status)).toEqual(['saved', 'excluded']);
   });
 
-  it('u5-34: una fila agregada donde ya no están las leídas no toma el número de una de ellas; una tabla vaciada no se vuelve a importar', async () => {
+  it('u5-34: una tabla vaciada con su página no recibe filas ni se vuelve a importar: ahí se perderían', async () => {
     const w = build();
     const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
       table_key: 'ai-p1',
@@ -1834,8 +1834,8 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     for (const row of rowsOf(w, tableId)) row.row_ref = `${source.id}:p1:f${row.row_number}`;
     w.db.rows('import_tables', { id: tableId })[0].row_ledger = { received: 2, first_row: 1, last_row: 2, discarded: [] };
     await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [1] }));
-    await asUser(AUTHOR, () => w.staging.addRows(run.public_id, tableId, { revision: fresh(w, run).revision, count: 1 }));
-    expect(rowsOf(w, tableId).map((r) => r.row_number)).toEqual([3]);
+    await expectHttp(asUser(AUTHOR, () => w.staging.addRows(run.public_id, tableId, { revision: fresh(w, run).revision, count: 1 })), 422);
+    expect(rowsOf(w, tableId)).toEqual([]);
     await expectHttp(
       asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: fresh(w, run).revision, target_key: 'products' })),
       422,

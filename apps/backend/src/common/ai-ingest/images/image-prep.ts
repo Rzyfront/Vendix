@@ -27,6 +27,8 @@ export class ImagePrepError extends Error {
     readonly reason: ImagePrepFailure,
     /** Spanish, ready to show. */
     message: string,
+    /** What sharp said. Only for the server: a broken photo is not a server without memory. */
+    readonly cause?: unknown,
   ) {
     super(message);
     this.name = 'ImagePrepError';
@@ -220,8 +222,5 @@ function toPrepError(error: unknown, buffer: Buffer): ImagePrepError {
     // The prebuilt sharp/libvips only decodes AVIF, not HEVC (HEIC) photos.
     return new ImagePrepError('unsupported', HEIC_UNSUPPORTED_MESSAGE);
   }
-  const unreadable = new ImagePrepError('unreadable', 'No se pudo leer la imagen.');
-  // Only for the server: a broken photo is not a server without memory.
-  unreadable.cause = error;
-  return unreadable;
+  return new ImagePrepError('unreadable', 'No se pudo leer la imagen.', error);
 }

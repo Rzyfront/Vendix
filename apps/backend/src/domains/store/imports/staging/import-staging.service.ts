@@ -467,6 +467,10 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // It loads nothing and nobody can bring it back: the row would be lost there.
+    if (isEmptiedTable(table)) {
+      throw invalid('Lo que se leyó de esta página quedó por fuera: esta tabla no se carga. Agrega tus filas en una tabla escrita a mano.');
+    }
     // The analysis resumes after the last row number: a row added before those of
     // the file would take their place.
     if (!table.is_manual && !table.table_key.startsWith('ai-') && (await this.repo.maxRowNumber(this.access.tenantOf(run), run.id, tableId)) === 0) {
