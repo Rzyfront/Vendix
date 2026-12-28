@@ -1,5 +1,6 @@
 import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { IsNotAfterDate } from '@common/validators/date-range-order.validator';
 import { normalizeMultiValue } from '../../analytics/dto/payments-analytics-query.dto';
 import { BLOCKED_REASONS, BlockedReason, INSIGHT_KINDS, InsightKind } from './payment-insights.types';
 
@@ -9,6 +10,7 @@ const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 export class PaymentInsightsQueryDto {
   @IsOptional()
   @Matches(DAY)
+  @IsNotAfterDate('date_to')
   date_from?: string;
 
   @IsOptional()

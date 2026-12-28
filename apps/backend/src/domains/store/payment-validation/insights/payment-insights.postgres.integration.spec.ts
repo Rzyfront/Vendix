@@ -125,7 +125,8 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
       },
     });
 
-  async function attempt(store: number, amount: number, reason: string, extra: { ref?: string; used?: string; status?: string; check?: number; sha?: string } = {}) {
+  /** Como los guarda la consulta de pagos (QUI-1462): sin la caja, salvo que la prueba la dé. */
+  async function attempt(store: number, amount: number, reason: string, extra: { ref?: string; used?: string; status?: string; check?: number; sha?: string; session?: number | null } = {}) {
     sequence += 1;
     const text = (value: string | undefined) => (value ? `'${value}'` : 'NULL');
     await db.$executeRawUnsafe(`
@@ -133,7 +134,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
         (store_id, reason, status, channel, amount, payment_ref, conflicting_payment_ref, check_id, receipt_sha256,
          user_id, cash_session_id, occurred_at, dedup_key)
       VALUES (${store}, '${reason}', '${extra.status ?? 'open'}', 'screen', ${amount}, ${text(extra.ref)}, ${text(extra.used)},
-        ${extra.check ?? 'NULL'}, ${text(extra.sha)}, ${cashierId}, ${store === centro ? sessionId : 'NULL'}, now(), 'pp-${run}-${sequence}')`);
+        ${extra.check ?? 'NULL'}, ${text(extra.sha)}, ${cashierId}, ${extra.session ?? 'NULL'}, now(), 'pp-${run}-${sequence}')`);
   }
 
   beforeAll(async () => {
@@ -316,6 +317,36 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
     const list = await as(ownerId, centro, () => service.items({ kind: 'blocked', store_ids: [centro] }));
     expect([list.total, list.amount]).toEqual([panel.blocked.count, panel.blocked.amount]);
     expect(list.data[0]).toMatchObject({ reason: 'no_bank_notice', also: ['edit_signals'] });
+  });
+
+  it('la misma foto en tres ventas son tres intentos y la plata de las tres', async () => {
+    const before = await as(ownerId, centro, () => service.overview({ store_ids: [centro] }));
+    const reused = (panel: typeof before) => panel.reasons.find((row) => row.reason === 'already_used')!;
+    const photo = { sha: 'e'.repeat(64), used: refs.first };
+    const sales = [
+      await transfer(centro, 100_000, null, { session: counterSessionId }),
+      await transfer(centro, 100_000, null, { session: counterSessionId }),
+      await transfer(centro, 100_000, null, { session: counterSessionId }),
+    ];
+    for (const [i, ref] of sales.entries()) await attempt(centro, 100_000, 'already_used', { ...photo, ref, check: 200 + i });
+    // La misma foto, preguntada antes sin venta y después con ella.
+    await attempt(centro, 100_000, 'no_bank_notice', { sha: photo.sha, check: 199 });
+    await attempt(centro, 100_000, 'no_bank_notice', { sha: photo.sha, check: 200, ref: sales[0] });
+
+    const panel = await as(ownerId, centro, () => service.overview({ store_ids: [centro] }));
+    expect(panel.blocked).toEqual({ amount: before.blocked.amount + 300_000, count: before.blocked.count + 3 });
+    expect(reused(panel)).toMatchObject({ amount: reused(before).amount + 300_000, count: reused(before).count + 3 });
+
+    for (const reason of [undefined, 'already_used', 'no_bank_notice'] as const) {
+      const total = reason ? panel.reasons.find((row) => row.reason === reason)! : panel.blocked;
+      const list = await as(ownerId, centro, () => service.items({ kind: 'blocked', reason, store_ids: [centro], limit: 100 }));
+      expect([list.total, list.amount]).toEqual([total.count, total.amount]);
+      // La caja sale del turno en el que nació la venta.
+      if (reason === 'already_used') {
+        const mine = (list.data as BlockedItem[]).filter((item) => sales.includes(item.sale?.ref ?? ''));
+        expect(mine.map((item) => item.register)).toEqual(['Caja 3', 'Caja 3', 'Caja 3']);
+      }
+    }
   });
 
   it('lo confirmado dice cuántos pagos tuvieron devolución', async () => {

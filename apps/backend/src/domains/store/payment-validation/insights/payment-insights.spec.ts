@@ -1,9 +1,13 @@
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { createPaymentInsightsTools } from '../../../../ai-engine/tools/domains/payment-insights.tools';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { BlockedAttemptsNoticeListener, attemptsAreRising } from './blocked-attempts-notice.listener';
 import { BlockedAttemptsReader } from './blocked-attempts.reader';
 import { groupReceipts } from './blocked-receipts.util';
 import { previousDays, resolveInsightsRange } from './insights-range.util';
+import { PaymentInsightsQueryDto } from './payment-insights-query.dto';
 import { PaymentInsightsScopeService } from './payment-insights-scope.service';
 import { bankOf } from './payment-insights.service';
 
@@ -26,6 +30,13 @@ describe('Plata protegida · periodo y comparación (QUI-1463)', () => {
     expect(range.start.toISOString()).toBe('2026-12-01T05:00:00.000Z');
     expect(range.previous_start.toISOString()).toBe('2026-11-01T05:00:00.000Z');
     expect(Math.abs(range.previous_end.getTime() - Date.parse('2026-11-10T15:00:00.000Z'))).toBeLessThan(1000);
+  });
+
+  it('rechaza un rango al revés, y acepta un solo día', () => {
+    const errors = (date_from: string, date_to: string) =>
+      validateSync(plainToInstance(PaymentInsightsQueryDto, { date_from, date_to })).map((error) => error.property);
+    expect(errors('2026-12-10', '2026-12-01')).toEqual(['date_from']);
+    expect(errors('2026-12-10', '2026-12-10')).toEqual([]);
   });
 
   it('de noche sigue siendo el mismo día de la tienda', () => {
@@ -115,14 +126,14 @@ describe('Plata protegida · intentos frenados', () => {
     expect(attemptsAreRising(today, week)).toBe(rising);
   });
 
-  const listener = (admins: number[], claimed: 'OK' | null, today = 3, same: Record<string, unknown> = {}) => {
+  const listener = (admins: number[], claimed: 'OK' | null, today = 3, extra: (i: number) => Record<string, unknown> = () => ({})) => {
     const notifications = { sendToUsers: jest.fn().mockResolvedValue([]) };
     const redis = { set: jest.fn().mockResolvedValue(claimed), del: jest.fn() };
     const db = {
       store_settings: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null) },
       stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Centro' }), findFirst: jest.fn().mockResolvedValue(null) },
     };
-    const rows = Array.from({ length: today }, (_, i) => ({ id: i + 1, store_id: 1, reason: 'no_bank_notice', amount: 10_000, occurred_at: new Date(), ...same }));
+    const rows = Array.from({ length: today }, (_, i) => ({ id: i + 1, store_id: 1, reason: 'no_bank_notice', amount: 10_000, occurred_at: new Date(), ...extra(i) }));
     const service = new BlockedAttemptsNoticeListener(
       { withoutScope: () => db } as never,
       { list: jest.fn().mockResolvedValue(rows) } as never,
@@ -145,16 +156,58 @@ describe('Plata protegida · intentos frenados', () => {
   });
 
   it('tres motivos del mismo comprobante no son una subida', async () => {
-    const { service, notifications } = listener([7], 'OK', 3, { receipt_sha256: 'a' });
+    const { service, notifications } = listener([7], 'OK', 3, () => ({ receipt_sha256: 'a' }));
     await service.onAttemptBlocked({ store_id: 1 });
     expect(notifications.sendToUsers).not.toHaveBeenCalled();
   });
 
+  it('la misma foto en tres ventas sí es una subida, con la plata de las tres', async () => {
+    const { service, notifications } = listener([7], 'OK', 3, (i) => ({
+      reason: 'already_used', receipt_sha256: 'a', payment_ref: `order_payment:${i + 1}`,
+    }));
+    await service.onAttemptBlocked({ store_id: 1 });
+    expect(notifications.sendToUsers).toHaveBeenCalledTimes(1);
+    expect(notifications.sendToUsers.mock.calls[0][4]).toContain('3 pagos por transferencia hoy, por $30.000');
+  });
+
+  const row = (id: number, reason: string, extra: Record<string, unknown> = {}) => ({
+    id, store_id: 1, reason, amount: 100_000, payment_ref: null, check_id: null, receipt_sha256: null,
+    occurred_at: new Date(id * 1000), ...extra,
+  });
+
+  it('la misma foto en tres ventas son tres intentos; lo preguntado sin venta no suma otro', () => {
+    const photo = { receipt_sha256: 'a' };
+    const groups = groupReceipts([
+      row(1, 'edit_signals', { ...photo, check_id: 5 }),
+      row(2, 'already_used', { ...photo, check_id: 5, payment_ref: 'order_payment:7' }),
+      row(3, 'already_used', { ...photo, check_id: 6, payment_ref: 'order_payment:8' }),
+      // La misma consulta movida a otra venta.
+      row(4, 'already_used', { ...photo, check_id: 6, payment_ref: 'order_payment:9' }),
+      // Otra consulta de la misma foto, sin venta.
+      row(5, 'no_bank_notice', { ...photo, check_id: 8 }),
+    ] as never[]) as Array<{ id: number; amount: number; also: string[] }>;
+    expect(groups.map(({ id }) => id).sort()).toEqual([2, 3, 4]);
+    expect(groups.reduce((sum, { amount }) => sum + amount, 0)).toBe(300_000);
+    expect(groups.find(({ id }) => id === 2)?.also).toEqual(['no_bank_notice', 'edit_signals']);
+  });
+
+  it('la misma foto preguntada varias veces sin venta es un solo intento', () => {
+    const groups = groupReceipts([
+      row(1, 'edit_signals', { receipt_sha256: 'a', check_id: 5 }),
+      row(2, 'no_bank_notice', { receipt_sha256: 'a', check_id: 6 }),
+    ] as never[]);
+    expect(groups).toHaveLength(1);
+  });
+
+  it('el intento muestra su venta aunque el motivo principal se haya guardado sin ella', () => {
+    const groups = groupReceipts([
+      row(1, 'no_bank_notice', { receipt_sha256: 'a' }),
+      row(2, 'edit_signals', { receipt_sha256: 'a', payment_ref: 'order_payment:9' }),
+    ] as never[]) as unknown[];
+    expect(groups).toEqual([expect.objectContaining({ id: 1, payment_ref: 'order_payment:9', also: ['edit_signals'] })]);
+  });
+
   it('un comprobante con varios motivos cuenta una vez, por huella, consulta o pago', () => {
-    const row = (id: number, reason: string, extra: Record<string, unknown> = {}) => ({
-      id, store_id: 1, reason, amount: 100_000, payment_ref: null, check_id: null, receipt_sha256: null,
-      occurred_at: new Date(id * 1000), ...extra,
-    });
     const groups = groupReceipts([
       row(1, 'edit_signals', { check_id: 5, receipt_sha256: 'a' }),
       row(2, 'no_bank_notice', { check_id: 5, receipt_sha256: 'a', payment_ref: 'order_payment:9' }),
@@ -232,6 +285,7 @@ describe('Plata protegida · Vex', () => {
   it('exige el permiso de ver pagos y una fecha válida', async () => {
     expect(tool.requiredPermissions).toEqual(['store:payments:view']);
     expect(await ask({ date_from: 'ayer' })).toHaveProperty('error');
+    expect(await ask({ date_from: '2026-12-10', date_to: '2026-12-01' })).toHaveProperty('error');
     expect(insights.overview).not.toHaveBeenCalled();
   });
 });

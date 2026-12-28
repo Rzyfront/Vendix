@@ -71,6 +71,13 @@ interface PaymentRow {
   at: Date;
 }
 
+interface FoundSale {
+  sale: InsightSale;
+  online: boolean;
+  /** Caja del turno en el que nació la venta. */
+  register: string | null;
+}
+
 interface StoreFacts {
   store: InsightStore;
   tz: string;
@@ -176,8 +183,13 @@ export class PaymentInsightsService {
           refunded += Number(fact.refunded_count);
         }
       }
-      for (const attempt of attempts) add(reasons.get(attempt.reason)!, attempt.amount);
-      // El resto cuenta comprobantes: uno con dos motivos es una sola plata.
+      // Dentro de un motivo, lo preguntado sin venta y luego con ella es un solo intento.
+      for (const reason of BLOCKED_REASONS) {
+        for (const attempt of groupReceipts(attempts.filter((row) => row.reason === reason))) {
+          add(reasons.get(reason)!, attempt.amount);
+        }
+      }
+      // El resto cuenta intentos: uno con dos motivos es una sola plata.
       for (const attempt of groupReceipts(attempts)) {
         add(blocked, attempt.amount);
         add(row.blocked, attempt.amount);
@@ -312,11 +324,10 @@ export class PaymentInsightsService {
       const tz = await this.timezone(store.id);
       const range = resolveInsightsRange(query, tz);
       const rows = await this.attempts.list(store.id, range.start, range.end);
-      // Un motivo abre todos sus intentos; lo demás, cada comprobante una vez, como en los totales.
-      const receipts: BlockedReceipt[] =
-        query.reason === undefined
-          ? groupReceipts(rows)
-          : rows.filter((row) => row.reason === query.reason).map((row) => ({ ...row, also: [] }));
+      // Se agrupa igual que en los totales, para que la lista sume lo mismo.
+      const receipts: BlockedReceipt[] = groupReceipts(
+        query.reason === undefined ? rows : rows.filter((row) => row.reason === query.reason),
+      );
       return receipts.filter(
         (row) =>
           (query.cashier_id === undefined || (row.user_id ?? NO_CASHIER) === query.cashier_id) &&
@@ -465,7 +476,8 @@ export class PaymentInsightsService {
         reason: row.reason,
         also: row.also,
         notice_amount: row.notice_amount,
-        register: registers.get(`${row.store_id}:${row.cash_session_id}`) ?? null,
+        // Sin caja en el intento, la del turno en el que nació la venta.
+        register: registers.get(`${row.store_id}:${row.cash_session_id}`) ?? sale?.register ?? null,
         online: sale?.online ?? false,
         sale: sale?.sale ?? null,
         used_in: usedIn?.sale ?? null,
@@ -474,7 +486,7 @@ export class PaymentInsightsService {
   }
 
   /** Las ventas nombradas por los intentos, buscadas solo en la tienda de cada uno. */
-  private async sales(rows: BlockedAttemptRow[]): Promise<Map<string, { sale: InsightSale; online: boolean }>> {
+  private async sales(rows: BlockedAttemptRow[]): Promise<Map<string, FoundSale>> {
     const refs = new Map<number, { payments: Set<number>; requests: Set<number> }>();
     for (const row of rows) {
       for (const ref of [row.payment_ref, row.conflicting_payment_ref]) {
@@ -484,7 +496,7 @@ export class PaymentInsightsService {
         (match[1] === 'order_payment' ? store.payments : store.requests).add(Number(match[2]));
       }
     }
-    const found = new Map<string, { sale: InsightSale; online: boolean }>();
+    const found = new Map<string, FoundSale>();
     await mapLimited([...refs.entries()], async ([storeId, { payments, requests }]) => {
       const [orderPayments, links] = await Promise.all([
         payments.size
@@ -500,6 +512,7 @@ export class PaymentInsightsService {
                     id: true,
                     order_number: true,
                     channel: true,
+                    origin_cash_session: { select: { register: { select: { name: true } } } },
                     table_sessions: {
                       where: { store_id: storeId },
                       select: { table: { select: { name: true } } },
@@ -523,6 +536,7 @@ export class PaymentInsightsService {
         const order = payment.orders;
         found.set(`${storeId}:${ref}`, {
           online: order?.channel === 'ecommerce',
+          register: order?.origin_cash_session?.register?.name ?? null,
           sale: {
             ref,
             label: this.saleLabel({
@@ -540,6 +554,7 @@ export class PaymentInsightsService {
         const ref = `payment_request:${link.id}`;
         found.set(`${storeId}:${ref}`, {
           online: true,
+          register: null,
           sale: {
             ref,
             label: 'Enlace de pago',

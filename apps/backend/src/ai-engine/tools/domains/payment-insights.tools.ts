@@ -66,6 +66,11 @@ export function createPaymentInsightsTools(deps: {
             error: 'La fecha no es válida.',
             next_step: 'Escribe las fechas como YYYY-MM-DD.',
           });
+        if (days.date_from && days.date_to && days.date_from > days.date_to)
+          return JSON.stringify({
+            error: 'El primer día va después del último.',
+            next_step: 'Cambia el orden de las fechas.',
+          });
         const query = {
           ...(days.date_from ? { date_from: days.date_from } : {}),
           ...(days.date_to ? { date_to: days.date_to } : {}),
