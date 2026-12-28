@@ -200,12 +200,12 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
       return edited(wb, (x) => x);
     }],
   ];
-  it.each(cases)('%s: the same as the workbook read whole', async (_name, build, reason) => {
+  it.each(cases.map(([name, build, reason]) => [name, build, reason ?? null] as const))('%s: the same as the workbook read whole', async (_name, build, reason) => {
     const bytes = build();
     const cap = { sheetRows: 50, maxRows: 45 };
     const whole = await read(bytes, { ...SMALL, ...cap, ...WHOLE });
     expect(whole.chunks.length).toBeGreaterThan(0);
-    expect(await read(bytes, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason ?? null });
+    expect(await read(bytes, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason });
   });
 
   it('counts a workbook as when it is read whole', async () => {
