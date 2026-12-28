@@ -1011,7 +1011,7 @@ describe('VexiSpeechService', () => {
       expect(complete).toBe(true);
       // Every call went to the profile's provider config, never the app's.
       for (const call of aiEngine.runSpeech.mock.calls) {
-        expect(call[3]).toEqual({ configId: 20 });
+        expect(call[3]).toEqual({ configId: 20, deliver: expect.any(Function) });
         expect(call[2]).toEqual(
           expect.objectContaining({
             voice: 'Puck',
