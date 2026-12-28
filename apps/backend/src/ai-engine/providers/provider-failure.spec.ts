@@ -1,4 +1,11 @@
-import { providerFailureMetadata } from './provider-failure';
+import {
+  classifyProviderFailure,
+  failureCauseOf,
+  formatFailureCause,
+  isPlanRefusal,
+  providerFailureMetadata,
+  withFailureCause,
+} from './provider-failure';
 import { OpenAICompatibleProvider } from './openai-compatible.provider';
 import { AnthropicCompatibleProvider } from './anthropic-compatible.provider';
 
@@ -79,4 +86,39 @@ describe('D0 provider failure metadata without another retry layer', () => {
       expect(create).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe('safe cause of a failure (QUI-1478)', () => {
+  it.each([
+    [{ status: 401, message: 'sk-secret' }, 'credentials_rejected:401'],
+    [{ status: 402 }, 'credits_exhausted:402'],
+    [
+      { status: 403, error: { metadata: { limit_source: 'key' } } },
+      'credits_exhausted:403',
+    ],
+    [{ status: 403 }, 'request_rejected:403'],
+    [{ status: 429 }, 'rate_limited:429'],
+    [{ status: 503 }, 'provider_unavailable:503'],
+    [{ name: 'APIConnectionTimeoutError' }, 'provider_timeout'],
+    [{ cause: { code: 'ECONNREFUSED' } }, 'provider_unreachable'],
+    [new Error('private text sk-secret'), 'provider_error'],
+  ])('%j → %s', (error, expected) => {
+    expect(formatFailureCause(classifyProviderFailure(error))).toBe(expected);
+  });
+
+  it('survives a spread and never travels in JSON', () => {
+    const failed = withFailureCause({ success: false }, { status: 401 });
+    expect(failureCauseOf({ ...failed })).toEqual({
+      code: 'credentials_rejected',
+      status: 401,
+    });
+    expect(JSON.stringify(failed)).toBe('{"success":false}');
+  });
+
+  it('a plan limit is told apart from a failure', () => {
+    expect(isPlanRefusal('SUBSCRIPTION_005')).toBe(true);
+    expect(isPlanRefusal('AI_POOL_EXHAUSTED')).toBe(true);
+    expect(isPlanRefusal('SUBSCRIPTION_INTERNAL_ERROR')).toBe(false);
+    expect(isPlanRefusal('credentials_rejected')).toBe(false);
+  });
 });

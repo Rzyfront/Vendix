@@ -70,6 +70,7 @@ import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AILoggingService } from './ai-logging.service';
+import { failureCauseOf, withFailureCause } from './providers/provider-failure';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
@@ -163,6 +164,8 @@ export class AIEngineService implements OnModuleInit {
   private configModelTypes: Map<number, AIModelType> = new Map();
   private defaultConfigId: number | null = null;
   private readonly configFingerprints = new Map<number, string>();
+  /** Hash of the rows in memory (keys included, never stored or logged). */
+  private loadedConfigsHash = '';
   private readonly providerObserver?: ProviderAttemptObserver;
   /** Runtime evidence overrides a configured capability until configurations reload. */
   private readonly degradedAgentStreamConfigs = new Set<number>();
@@ -192,18 +195,34 @@ export class AIEngineService implements OnModuleInit {
     await this.loadConfigurations();
   }
 
-  private async loadConfigurations() {
-    this.degradedAgentStreamConfigs.clear();
-    this.providers.clear();
-    this.configSettings.clear();
-    this.configModelTypes.clear();
-    this.configFingerprints.clear();
-    this.defaultConfigId = null;
+  private readActiveConfigs() {
+    return this.prisma.ai_engine_configs.findMany({
+      where: { is_active: true },
+    });
+  }
 
+  /** What a provider is built from; test stamps and row order do not count. */
+  private hashConfigs(
+    configs: Awaited<ReturnType<AIEngineService['readActiveConfigs']>>,
+  ): string {
+    return hashTraceValue(
+      configs
+        .map(({ last_tested_at, last_test_ok, updated_at, ...config }) => config)
+        .sort((a, b) => a.id - b.id),
+    );
+  }
+
+  private async loadConfigurations() {
     try {
-      const configs = await this.prisma.ai_engine_configs.findMany({
-        where: { is_active: true },
-      });
+      // Read first: a slow or failing read must not leave the engine empty.
+      const configs = await this.readActiveConfigs();
+      this.degradedAgentStreamConfigs.clear();
+      this.providers.clear();
+      this.configSettings.clear();
+      this.configModelTypes.clear();
+      this.configFingerprints.clear();
+      this.defaultConfigId = null;
+      this.loadedConfigsHash = this.hashConfigs(configs);
 
       for (const config of configs) {
         this.initializeProvider(config);
@@ -372,6 +391,7 @@ export class AIEngineService implements OnModuleInit {
     configId: number | null,
     error: string | undefined,
     startTime: number,
+    failed?: unknown,
   ): void {
     this.logger.warn(
       `AI app "${appKey}" primary config ${configId ?? 'default'} failed; using fallback`,
@@ -390,6 +410,7 @@ export class AIEngineService implements OnModuleInit {
       latency_ms: Date.now() - startTime,
       status: 'error',
       error_message: error,
+      failure: failureCauseOf(failed),
     });
   }
 
@@ -760,6 +781,18 @@ export class AIEngineService implements OnModuleInit {
     await this.loadConfigurations();
   }
 
+  /**
+   * Picks up a key or model changed from another process. The panel reloads
+   * only the API; without this the background worker keeps calling with the
+   * old key until it restarts. `true` when something changed.
+   */
+  async refreshConfigurationsIfChanged(): Promise<boolean> {
+    const configs = await this.readActiveConfigs();
+    if (this.hashConfigs(configs) === this.loadedConfigsHash) return false;
+    await this.loadConfigurations();
+    return true;
+  }
+
   isConfigured(): boolean {
     return this.providers.size > 0;
   }
@@ -963,6 +996,9 @@ export class AIEngineService implements OnModuleInit {
                 ? importSafeErrorCode(lastResponse)
                 : lastResponse.error,
             startTime,
+            primaryMissing
+              ? { error_code: ErrorCodes.AI_CONFIG_001.code }
+              : lastResponse,
           );
           resolvedConfigId = target.configId;
         }
@@ -981,7 +1017,10 @@ export class AIEngineService implements OnModuleInit {
           } catch (error: any) {
             // Without a fallback the failure surfaces exactly as before.
             if (isFallback || !fallbackTarget) throw error;
-            lastResponse = { success: false, error: error?.message };
+            lastResponse = withFailureCause(
+              { success: false, error: error?.message },
+              error,
+            );
           }
           // Cancellation is terminal even when the application's existing retry
           // policy allows another request. Never spend a closing/retry inference.
@@ -1065,7 +1104,10 @@ export class AIEngineService implements OnModuleInit {
       noteProviderOutcome(lastResponse, appKey);
       return lastResponse;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       if (error instanceof VendixHttpException) thrownCode = error.errorCode;
       throw error;
     } finally {
@@ -1119,6 +1161,7 @@ export class AIEngineService implements OnModuleInit {
         latency_ms: latencyMs,
         status: logStatus,
         error_message: errorMessage,
+        failure: logStatus === 'error' ? failureCauseOf(logResponse) : undefined,
         input_preview: variables ? JSON.stringify(variables) : undefined,
         ...annotations,
       });
@@ -1267,10 +1310,13 @@ export class AIEngineService implements OnModuleInit {
       try {
         await this.runSubscriptionGate(appKey, app.ai_feature_category);
       } catch (err: any) {
-        lastChunk = {
-          type: 'error',
-          error: err?.message ?? 'Subscription gate denied',
-        };
+        lastChunk = withFailureCause(
+          {
+            type: 'error' as const,
+            error: err?.message ?? 'Subscription gate denied',
+          },
+          err,
+        );
         yield lastChunk;
         return;
       }
@@ -1440,7 +1486,10 @@ export class AIEngineService implements OnModuleInit {
               fallbackTarget &&
               !isAbortCode(chunk.error_code)
             )
-              throw new Error(chunk.error ?? 'Provider stream failed');
+              throw withFailureCause(
+                new Error(chunk.error ?? 'Provider stream failed'),
+                chunk,
+              );
             lastChunk =
               chunk.type === 'done' && !agentic
                 ? this.withStreamCost(chunk, resolvedConfigId)
@@ -1460,8 +1509,9 @@ export class AIEngineService implements OnModuleInit {
                 fallbackTarget &&
                 !isAbortCode(pendingTerminal.error_code)
               )
-                throw new Error(
-                  pendingTerminal.error ?? 'Provider stream failed',
+                throw withFailureCause(
+                  new Error(pendingTerminal.error ?? 'Provider stream failed'),
+                  pendingTerminal,
                 );
               lastChunk = {
                 ...pendingTerminal,
@@ -1548,6 +1598,7 @@ export class AIEngineService implements OnModuleInit {
               resolvedConfigId,
               error?.message,
               startTime,
+              error,
             );
             activeProvider = fallbackTarget.provider;
             resolvedConfigId = fallbackTarget.configId;
@@ -1578,6 +1629,8 @@ export class AIEngineService implements OnModuleInit {
                 ? agentAbortFailure(error, deadline.signal).error
                 : error.message,
           };
+          if (!(deadline && isAgentAbort(error, deadline.signal)))
+            withFailureCause(lastChunk, error);
           yield lastChunk;
         }
         break;
@@ -1603,6 +1656,7 @@ export class AIEngineService implements OnModuleInit {
         error_code: error?.errorCode ?? error?.code ?? 'AI_STREAM_FAILED',
         usage_state: 'unknown',
       };
+      withFailureCause(lastChunk, error);
       yield lastChunk;
     } finally {
       deadline?.dispose();
@@ -1680,6 +1734,11 @@ export class AIEngineService implements OnModuleInit {
               : agentic && !terminal
                 ? 'Agent stream cancelled'
                 : undefined,
+          failure:
+            status === 'error'
+              ? (failureCauseOf(lastChunk) ??
+                (agentic && !terminal ? { code: 'AGENT_CANCELLED' } : undefined))
+              : undefined,
           input_preview: variables ? JSON.stringify(variables) : undefined,
           ...(agentic && {
             cost_source: 'logical_summary' as const,
@@ -1761,10 +1820,13 @@ export class AIEngineService implements OnModuleInit {
       resolvedConfigId = configId;
 
       if (!provider.generateImage) {
-        logResponse = {
-          success: false,
-          error: 'Image generation not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Image generation not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -1786,7 +1848,10 @@ export class AIEngineService implements OnModuleInit {
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       const latencyMs = Date.now() - startTime;
@@ -1822,6 +1887,7 @@ export class AIEngineService implements OnModuleInit {
         latency_ms: latencyMs,
         status: logStatus,
         error_message: logStatus === 'error' ? logResponse.error : undefined,
+        failure: logStatus === 'error' ? failureCauseOf(logResponse) : undefined,
         input_preview: variables ? JSON.stringify(variables) : undefined,
       });
 
@@ -1870,10 +1936,13 @@ export class AIEngineService implements OnModuleInit {
       try {
         await this.runSubscriptionGate(appKey, app.ai_feature_category);
       } catch (err: any) {
-        lastChunk = {
-          type: 'error',
-          error: err?.message ?? 'Subscription gate denied',
-        };
+        lastChunk = withFailureCause(
+          {
+            type: 'error' as const,
+            error: err?.message ?? 'Subscription gate denied',
+          },
+          err,
+        );
         yield lastChunk;
         return;
       }
@@ -1915,10 +1984,13 @@ export class AIEngineService implements OnModuleInit {
         };
         const response = await provider.generateImage(prompt, options);
         if (!response.success || !response.imageBase64) {
-          lastChunk = {
-            type: 'error',
-            error: response.error || 'Image model did not return data',
-          };
+          lastChunk = withFailureCause(
+            {
+              type: 'error' as const,
+              error: response.error || 'Image model did not return data',
+            },
+            response,
+          );
           yield lastChunk;
           return;
         }
@@ -1953,7 +2025,10 @@ export class AIEngineService implements OnModuleInit {
         });
       }
     } catch (error: any) {
-      lastChunk = { type: 'error', error: error.message };
+      lastChunk = withFailureCause(
+        { type: 'error' as const, error: error.message },
+        error,
+      );
       yield lastChunk;
     } finally {
       const latencyMs = Date.now() - startTime;
@@ -1991,6 +2066,8 @@ export class AIEngineService implements OnModuleInit {
         status: lastChunk?.type === 'error' ? 'error' : 'success',
         error_message:
           lastChunk?.type === 'error' ? lastChunk.error : undefined,
+        failure:
+          lastChunk?.type === 'error' ? failureCauseOf(lastChunk) : undefined,
         input_preview: variables ? JSON.stringify(variables) : undefined,
       });
 
@@ -2133,10 +2210,13 @@ export class AIEngineService implements OnModuleInit {
       featureCategory = app.ai_feature_category;
 
       if (!provider.generateEmbedding) {
-        logResponse = {
-          success: false,
-          error: 'Embeddings not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Embeddings not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2160,7 +2240,10 @@ export class AIEngineService implements OnModuleInit {
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2197,10 +2280,13 @@ export class AIEngineService implements OnModuleInit {
       featureCategory = app.ai_feature_category;
 
       if (!provider.generateVideo) {
-        logResponse = {
-          success: false,
-          error: 'Video generation not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Video generation not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2220,7 +2306,10 @@ export class AIEngineService implements OnModuleInit {
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2278,10 +2367,13 @@ export class AIEngineService implements OnModuleInit {
       }
 
       if (!provider.generateSpeech) {
-        logResponse = {
-          success: false,
-          error: 'Speech generation not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Speech generation not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2301,7 +2393,10 @@ export class AIEngineService implements OnModuleInit {
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2338,10 +2433,13 @@ export class AIEngineService implements OnModuleInit {
       featureCategory = app.ai_feature_category;
 
       if (!provider.transcribeAudio) {
-        logResponse = {
-          success: false,
-          error: 'Audio transcription not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Audio transcription not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2363,7 +2461,10 @@ export class AIEngineService implements OnModuleInit {
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2400,10 +2501,13 @@ export class AIEngineService implements OnModuleInit {
       featureCategory = app.ai_feature_category;
 
       if (!provider.rerank) {
-        logResponse = {
-          success: false,
-          error: 'Rerank not supported by this provider',
-        };
+        logResponse = withFailureCause(
+          {
+            success: false,
+            error: 'Rerank not supported by this provider',
+          },
+          { error_code: ErrorCodes.AI_REQUEST_001.code },
+        );
         return logResponse;
       }
 
@@ -2422,7 +2526,10 @@ export class AIEngineService implements OnModuleInit {
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      logResponse = withFailureCause(
+        { success: false, error: error.message },
+        error,
+      );
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -3014,6 +3121,10 @@ export class AIEngineService implements OnModuleInit {
       status: params.status,
       error_message:
         params.status === 'error' ? params.response.error : undefined,
+      failure:
+        params.status === 'error'
+          ? failureCauseOf(params.response)
+          : undefined,
       input_preview: params.variables
         ? JSON.stringify(params.variables)
         : undefined,
