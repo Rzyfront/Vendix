@@ -467,9 +467,13 @@ const menuNotAllowedIssue = (menu: string): ImportRowIssue => ({
   severity: 'warning',
 });
 
-/** Whether who reviews has `permission`; without a list nobody can say no, and the load checks it. */
+/**
+ * Whether who reviews has `permission`. Without a list, or with the empty one
+ * of a review the system goes on with by itself, nobody can say no: the load
+ * checks it.
+ */
 const mayHave = (permission: string): boolean =>
-  !RequestContextService.getContext()?.permissions || hasBulkImportPermission(permission);
+  !RequestContextService.getContext()?.permissions?.length || hasBulkImportPermission(permission);
 
 const placementKey = (
   menu: string,
@@ -872,11 +876,20 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   /**
    * Visibility of the dishes `ids` before the page of `tableId`, kept in its
    * mark on another connection (`keepEvidence`): what an earlier attempt said
-   * wins, because it may have shown them already.
+   * wins, because it may have shown them already. `now`: as this one finds them.
    */
-  async keepVisibility(tableId: string, ids: number[], ctx: ApplyCtx): Promise<Record<number, Partial<DishVisibility>>> {
-    const now = Object.fromEntries(await this.readVisibility(ids));
-    return keepEvidence(this.prisma.withoutScope() as unknown as ExistingRawClient, tableId, DISH_VISIBILITY, now, 'first', ctx);
+  async keepVisibility(tableId: string, ids: number[], ctx: ApplyCtx) {
+    const now = Object.fromEntries([...(await this.readVisibility(ids))].map(([id, dish]) => [id, { ...dish }]));
+    const before = await keepEvidence(this.prisma.withoutScope() as unknown as ExistingRawClient, tableId, DISH_VISIBILITY, now, 'first', ctx);
+    return { before, now };
+  }
+
+  /** Turns off the `flags` of a dish that the writer turned on before failing to place it. */
+  async hideAgain(productId: number, flags: readonly VisibilityFlag[], ctx: ApplyCtx): Promise<void> {
+    await ctx.tx.products.updateMany({
+      where: { id: productId, store_id: ctx.snapshot.store_id, OR: flags.map((flag) => ({ [flag]: true })) },
+      data: { ...Object.fromEntries(flags.map((flag) => [flag, false])), updated_at: new Date() },
+    });
   }
 
   /**

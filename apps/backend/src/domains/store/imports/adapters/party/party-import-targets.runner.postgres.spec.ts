@@ -1157,6 +1157,8 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       it.each([
         ['its phone', { phone_number: '3009998877' }],
         ['its label', { label: 'Oficina' }],
+        ['its phone, emptied,', { phone_number: null }],
+        ['its label, emptied,', { label: null }],
       ])('%s changed by hand in the new address keeps the supplier blocked (u5-30)', async (_what, data) => {
         const record = await supplier({ address: { label: 'Bodega norte' } });
         const before = await photo();

@@ -337,6 +337,22 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       expect(await membersOf(vip.id)).toEqual([one.id]);
     });
 
+    it('quien subió el archivo agrega a alguien a mano mientras carga: nadie sabe a quién metió cada uno, las filas lo dicen y nadie sale', async () => {
+      const vip = await segment(`A la vez ${w.uid()}`);
+      const [one, two] = [await w.customer(a), await w.customer(a)];
+      const run = await w.preview(a, [sheet(vip, [one, two])]);
+      const real = CrmSegmentMembersService.prototype.addMany;
+      const spy = jest.spyOn(CrmSegmentMembersService.prototype, 'addMany').mockImplementation(async function (this: CrmSegmentMembersService, ...args) {
+        await members().add(one.id, vip.id);
+        return real.apply(this, args);
+      });
+      await w.load(a, run);
+      spy.mockRestore();
+      expect(await membersOf(vip.id)).toEqual([one.id, two.id]);
+      expect(await w.items(run)).toEqual([]);
+      expect((await w.codes(run)).every((codes) => codes.includes('member_author_unknown'))).toBe(true);
+    });
+
     it('varias páginas y un miembro a mano: salen solo los de la importación y el conteo queda bien', async () => {
       const vip = await segment(`Páginas ${w.uid()}`);
       const people = await Promise.all(Array.from({ length: 230 }, () => w.customer(a)));
@@ -373,6 +389,28 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
         expect(await membersOf(vip.id)).toEqual([ana.id, user.id]);
         expect(await w.undo(a, run)).toBe('reverted');
         expect(await membersOf(vip.id)).toEqual([ana.id]);
+      });
+
+      it.each([
+        ['un correo', {}],
+        ['un teléfono de dos clientes, que su ficha también trae,', { shared: true }],
+      ])('%s que no está en su ficha o no alcanza para saber quién es: manda su documento y entra (corte incluido)', async (_what, { shared = false }: { shared?: boolean }) => {
+        const vip = await segment(`Correo ${w.uid()}`);
+        const phone = `3${w.digits()}`;
+        if (shared) await Promise.all([w.customer(a, { phone }), w.customer(a, { phone })]);
+        const fresh = { first_name: 'Solo', last_name: 'Documento', document_type: 'CC', document_number: w.digits(), ...(shared ? { phone } : {}) };
+        const other = shared ? { phone } : { email: `x-${w.uid()}@harness.test` };
+        const run = await w.preview(a, [
+          { target: 'customers', rows: [fresh] },
+          { target: 'crm_segment_members', rows: [{ document: fresh.document_number, ...other, segment: vip.name }] },
+        ]);
+        expect(await last(run)).toEqual(['customer_in_import']);
+        await w.cut(a, run, 'crm_segment_members', 'after');
+        expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+        const user = await w.db().users.findFirstOrThrow({ where: { document_number: fresh.document_number } });
+        expect(await membersOf(vip.id)).toEqual([user.id]);
+        expect(await w.undo(a, run)).toBe('reverted');
+        expect(await membersOf(vip.id)).toEqual([]);
       });
 
       it('los datos apuntan a dos personas: la fila lo pregunta y no entra nadie en silencio', async () => {

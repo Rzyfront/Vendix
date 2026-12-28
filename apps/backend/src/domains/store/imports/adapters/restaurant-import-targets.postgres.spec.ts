@@ -262,7 +262,10 @@ describeDestructiveE2E('u3-22 · dishes, recipes, services and stations through 
       expect(await flags(dish.id)).toEqual({ is_sellable: true, available_for_ecommerce: false });
     });
 
-    it('se mostró y la carga se cortó antes de ponerlo en el menú: también vuelve a quedar oculto', async () => {
+    const VISIBLE = { is_sellable: true, available_for_ecommerce: true };
+    const told = async (run: any) => (await w.codes(run)).map((codes) => codes.includes('dish_visibility_unknown'));
+
+    it('se mostró y la carga se cortó antes de ponerlo en el menú: nadie puede saber quién lo mostró, y la fila lo dice', async () => {
       const { dish, run } = await placing(HIDDEN);
       // The flags are written before the item of the section.
       const spy = jest.spyOn(MenuSectionsService.prototype, 'addItem').mockImplementation(async (_menu, _section, dto) => {
@@ -274,7 +277,50 @@ describeDestructiveE2E('u3-22 · dishes, recipes, services and stations through 
       await w.cut(a, run, 'menu_items', 'after');
       spy.mockRestore();
       expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 3, errors: 0 } });
+      expect(await told(run)).toEqual([true, false, false]);
       expect(await w.undo(a, run)).toBe('reverted');
+      expect(await flags(dish.id)).toEqual(VISIBLE);
+    });
+
+    it('la persona lo mostró a mano entre el corte y «Continuar»: deshacer no lo oculta, y la fila lo dice', async () => {
+      const { dish, run } = await placing(HIDDEN);
+      const spy = diesAt(MenuSectionsService, 'addItem', 1);
+      await w.cut(a, run, 'menu_items', 'after');
+      spy.mockRestore();
+      expect(await flags(dish.id)).toEqual(HIDDEN);
+      await w.db().products.update({ where: { id: dish.id }, data: VISIBLE });
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 3, errors: 0 } });
+      expect(await told(run)).toEqual([true, false, false]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await flags(dish.id)).toEqual(VISIBLE);
+    });
+
+    it('en dos secciones y cortado tras la primera: la otra fila sabe quién lo mostró, y vuelve a quedar oculto', async () => {
+      const tag = w.uid();
+      const dish = await w.product(a, { ...HIDDEN, name: `Oculto ${tag}`, sku: `OC-${tag}` });
+      const row = { menu_name: `Carta ${tag}`, section_name: 'Fuertes', product_name: dish.name, sku: dish.sku };
+      const run = await w.preview(a, [{ target: 'menu_items', rows: [row, { ...row, section_name: 'Entradas' }] }]);
+      const spy = diesAt(MenuSectionsService, 'addItem', 2);
+      await w.cut(a, run, 'menu_items', 'after');
+      spy.mockRestore();
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+      expect(await told(run)).toEqual([false, false]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await flags(dish.id)).toEqual(HIDDEN);
+    });
+
+    it('se mostró y su fila falló sin entrar al menú: queda oculto como estaba', async () => {
+      const { dish, run } = await placing(HIDDEN);
+      const real = MenuSectionsService.prototype.addItem;
+      jest.spyOn(MenuSectionsService.prototype, 'addItem').mockImplementation(async function (this: MenuSectionsService, ...args) {
+        if (args[2].product_id !== dish.id) return real.apply(this, args);
+        await w.db().products.update({ where: { id: dish.id }, data: VISIBLE });
+        throw new Error('sin conexión');
+      });
+      await w.load(a, run);
+      expect((await w.rows(run)).map((row) => row.status === 'error')).toEqual([true, false, false]);
+      expect(await flags(dish.id)).toEqual(HIDDEN);
+      await w.undo(a, run);
       expect(await flags(dish.id)).toEqual(HIDDEN);
     });
 
@@ -468,7 +514,7 @@ describeDestructiveE2E('u3-22 · dishes, recipes, services and stations through 
     ];
 
     it.each(UPDATES.flatMap((spec) => ([null, 'before', 'after'] as const).map((cut) => ({ ...spec, cut }))))(
-      '$target (corte: $cut): cambia lo que ya había una sola vez, y deshacer lo devuelve cuando se puede',
+      '$target (corte: $cut): cambia lo que ya había una sola vez, y deshacer lo devuelve',
       async ({ target, seed, change, read, cut }) => {
         const tag = w.uid();
         const rows = await seed(tag);
@@ -484,11 +530,8 @@ describeDestructiveE2E('u3-22 · dishes, recipes, services and stations through 
         if (target === 'services') expect(changed).toEqual([[50_000, 50_000, 50_000], 3]);
         else expect(changed).toEqual(target === 'recipes' ? [7, 7, 7] : [45, 45, 45]);
         expect(await w.items(run, target)).toHaveLength(3);
-        const outcome = await w.undo(a, run);
-        if (target !== 'recipes') {
-          expect(outcome).toBe('reverted');
-          expect(await read(tag)).toEqual(before);
-        }
+        expect(await w.undo(a, run)).toBe('reverted');
+        expect(await read(tag)).toEqual(before);
       },
     );
 
@@ -516,6 +559,11 @@ describeDestructiveE2E('u3-22 · dishes, recipes, services and stations through 
     const run = await w.preview(a, [{ target: 'menu_items', rows }]);
     expect(await w.codes(run)).toEqual([['dish_will_be_created'], []]);
     const [{ id }] = await w.db().import_tables.findMany({ where: { run_id: run.id } });
+    // A review the system goes on with by itself carries no permissions: it accuses nobody.
+    await RequestContextService.runIsolated({ ...a, is_super_admin: false, is_owner: false, roles: [], permissions: [] } as any, () =>
+      w.app.get(ImportStagingValidationService, { strict: false }).revalidateTable(run, id),
+    );
+    expect(await w.codes(run)).toEqual([['dish_will_be_created'], []]);
     await RequestContextService.runIsolated({ ...a, is_super_admin: false, is_owner: false, roles: ['manager'], permissions: granted } as any, () =>
       w.app.get(ImportStagingValidationService, { strict: false }).revalidateTable(run, id),
     );

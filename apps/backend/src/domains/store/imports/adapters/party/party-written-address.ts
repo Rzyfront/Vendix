@@ -310,8 +310,8 @@ const rowsOf = (normalized: unknown): Data[] =>
  * undone (§9.3, `changed_after_import`). Its coordinates do not count: the
  * map of the routes puts them by itself. Nor the phone and the label the load
  * took from the previous address of the supplier (`moveSupplier`). One
- * somebody deleted has nothing left to keep. The link and the data of a customer go together: if its address
- * stays, both do.
+ * somebody deleted has nothing left to keep. The link and the data of a
+ * customer go together: if its address stays, both do.
  *
  * Only of tables that update: a chosen row completes the address the record
  * had, and what it wrote is not only what the file says (§18.4.3).
@@ -354,9 +354,10 @@ export async function changedAddresses(probe: PosteriorActivityProbe, items: rea
     const rows = rowsOf(address.normalized_row);
     if (rows.length === 0 || changed.has(address.entity_id)) continue;
     // The writer only makes the first address of a customer the main one.
-    const phone = address.phone_number === null || address.phone_number === address.previous_phone;
-    const label = address.label !== null && address.label === address.previous_label ? null : address.label;
-    const asWritten = phone && !address.made_primary && rows.some((data) => {
+    // Taken from the previous address, or empty when it had none: emptied by hand is a change too.
+    const copied = address.phone_number === address.previous_phone && (address.previous_label === null || address.label === address.previous_label);
+    const label = address.previous_label === null ? address.label : null;
+    const asWritten = copied && !address.made_primary && rows.some((data) => {
       const written = addressOf(data);
       return written !== null && isWritten({ ...address, label }, written);
     });

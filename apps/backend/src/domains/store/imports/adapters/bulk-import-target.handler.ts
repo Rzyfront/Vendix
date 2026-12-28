@@ -26,6 +26,7 @@ import type {
 import {
   IMPORT_TARGET_PERMISSIONS,
   type FieldSpec,
+  type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
   type ImportRunItem,
@@ -49,7 +50,7 @@ import type { ExistingRawClient } from '../match/import-existing.reader';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import type { RevertItemReference } from '../revert/posterior-activity.probe';
 import type { BulkImportTargetAdapter } from './bulk-import-target.adapter';
-import { collateralEffect, keyValue, toNumberOrNull } from './import-adapter.helpers';
+import { collateralEffect, keyValue, loadCollateralRefs, toNumberOrNull } from './import-adapter.helpers';
 import {
   DISH_VISIBILITY,
   MENU_ITEM_EFFECT_TABLES,
@@ -731,8 +732,8 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
   protected override readonly writerChunk = 4;
   /** What the failed rows of a page created and no row of their call took, for its first created dish. */
   private readonly orphans = new WeakMap<ApplyCtx, ApplyRowEffect[]>();
-  /** How the dishes the store already had were before the page, by product. */
-  private readonly hidden = new WeakMap<ApplyCtx, ImportOriginals[string]>();
+  /** How the dishes the store already had were before the page and right before this attempt, by product. */
+  private readonly visibility = new WeakMap<ApplyCtx, { before: ImportOriginals[string]; now: ImportOriginals[string] }>();
 
   revertReferences(items: ImportRunItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
     return this.adapter.revertReferences(items, ctx);
@@ -759,7 +760,7 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
    */
   protected override async beforeWriter(ready: ReadyUnit[], ctx: ApplyCtx): Promise<ReadyUnit[]> {
     const ids = [...new Set(ready.flatMap((unit) => dishOf(unit) ?? []))];
-    if (ids.length > 0) this.hidden.set(ctx, await this.adapter.keepVisibility(ready[0].rows[0].table_id, ids, ctx));
+    if (ids.length > 0) this.visibility.set(ctx, await this.adapter.keepVisibility(ready[0].rows[0].table_id, ids, ctx));
     return ready;
   }
 
@@ -778,15 +779,8 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
    */
   protected override async afterWriter(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
     const rows = ready.flatMap((unit) => unit.rows);
-    // An earlier attempt may have shown a dish before it was cut: this one found it visible.
-    for (const unit of ready) {
-      const [result] = results.get(unit.rows[0].id) ?? [];
-      const product = dishOf(unit);
-      if (result?.status !== 'created' || product === null) continue;
-      const known = new Set((result.effects ?? []).map(effectKey));
-      const shown = shownFlags(product, this.hidden.get(ctx)?.[product]).filter((effect) => !known.has(effectKey(effect)));
-      if (shown.length > 0) result.effects = [...(result.effects ?? []), ...shown];
-    }
+    await this.hideUnplaced(ready, ctx, results);
+    await this.sayShownBefore(ready, ctx, results);
     const owner = rows.map((row) => results.get(row.id)?.[0]).find((result) => result?.status === 'created');
     const orphans = this.orphans.get(ctx) ?? [];
     this.orphans.delete(ctx);
@@ -802,6 +796,65 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
     const recorded = new Set(rows.flatMap((row) => (results.get(row.id) ?? []).flatMap((result) => (result.effects ?? []).map(effectKey))));
     const left = await this.collateralOf(rows, (entity, ids) => createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, entity, ids, attempts), ctx);
     owner.effects = [...(owner.effects ?? []), ...left.effects.filter((effect) => !recorded.has(effectKey(effect)))];
+  }
+
+  /**
+   * `addItem` shows the dish and then places it, not in one go: a row that
+   * failed in between leaves nothing that could hide it again, so it is hidden
+   * here. Only what this attempt turned on, and not if another row placed it.
+   */
+  private async hideUnplaced(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
+    const now = this.visibility.get(ctx)?.now ?? {};
+    const statusOf = (unit: ReadyUnit) => results.get(unit.rows[0].id)?.[0]?.status;
+    const placed = new Set(ready.flatMap((unit) => (statusOf(unit) === 'created' ? (dishOf(unit) ?? []) : [])));
+    const failed = new Set(ready.flatMap((unit) => (statusOf(unit) === 'error' ? (dishOf(unit) ?? []) : [])));
+    for (const product of failed) {
+      const off = VISIBILITY_FLAGS.filter((flag) => now[product]?.[flag] === false);
+      if (off.length > 0 && !placed.has(product)) await this.adapter.hideAgain(product, off, ctx);
+    }
+  }
+
+  /**
+   * A dish hidden before the page and visible when this attempt began. When
+   * this import placed it on another menu, that row says so; otherwise the cut
+   * attempt may have shown it, or the person did: nobody can tell, so the undo
+   * leaves it visible and the row says so.
+   */
+  private async sayShownBefore(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
+    const { before = {}, now = {} } = this.visibility.get(ctx) ?? {};
+    const doubtful = ready.filter((unit) => {
+      const product = dishOf(unit);
+      return product !== null && VISIBILITY_FLAGS.some((flag) => before[product]?.[flag] === false && now[product]?.[flag] === true);
+    });
+    if (doubtful.length === 0) return;
+    const { run_id, store_id } = ctx.snapshot;
+    const products = [...new Set(doubtful.map((unit) => dishOf(unit) as number))];
+    const recorded = await loadCollateralRefs(ctx.tx, {
+      run_id,
+      store_id,
+      entity: this.key,
+      ref_tables: VISIBILITY_FLAGS.map((flag) => MENU_ITEM_EFFECT_TABLES[flag]),
+      ref_ids: products,
+    });
+    const mine = [...results.values()].flat().flatMap((result) => (result.status === 'created' && result.entity_id ? [result.entity_id] : []));
+    const others = await ctx.tx.menu_section_items.findMany({
+      where: { product_id: { in: products }, id: { notIn: mine }, menu_section: { store_id } },
+      select: { id: true, product_id: true },
+    });
+    const attempts = await pageAttempts(ready[0].rows[0].table_id, ctx);
+    const adopted = await createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, 'menu_items', others.map(({ id }) => id), attempts);
+    const known = new Set([...recorded.map((ref) => ref.ref_id), ...others.flatMap(({ id, product_id }) => (adopted.has(id) ? [product_id] : []))]);
+    for (const unit of doubtful) {
+      const [result] = results.get(unit.rows[0].id) ?? [];
+      if (!result || known.has(dishOf(unit) as number)) continue;
+      const { product_name, sku } = unit.rows[0].data;
+      result.notices = [
+        ...(result.notices ?? []),
+        visibilityUnknown(
+          `«${cellText(product_name).trim() || cellText(sku).trim()}» estaba oculto cuando empezó la carga y ya estaba visible al continuarla: no se pudo comprobar si lo mostraste tú o la carga.`,
+        ),
+      ];
+    }
   }
 
   protected async recognise(
@@ -828,14 +881,7 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
       const answer = created(row, id, [...(out.size === 0 ? effects : []), ...(made.has(product) ? [] : shownFlags(product, before[product]))]);
       const name = unsure.get(product);
       if (name !== undefined) {
-        answer.notices = [
-          {
-            field: 'product_name',
-            code: 'dish_visibility_unknown',
-            message: `«${name}» ya estaba en tus productos y la carga se interrumpió: no se pudo comprobar si estaba oculto. Si deshaces la importación, sale del menú pero sigue visible en la tienda; si lo tenías oculto, ocúltalo en Productos.`,
-            severity: 'warning',
-          },
-        ];
+        answer.notices = [visibilityUnknown(`«${name}» ya estaba en tus productos y la carga se interrumpió: no se pudo comprobar si estaba oculto.`)];
       }
       out.set(row.id, answer);
     }
@@ -889,6 +935,14 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
 }
 
 const effectKey = (effect: ApplyRowEffect): string => `${effect.ref_table}#${effect.ref_id}`;
+
+/** Nobody can say how the dish was: the undo does not touch its visibility. */
+const visibilityUnknown = (why: string): ImportRowIssue => ({
+  field: 'product_name',
+  code: 'dish_visibility_unknown',
+  message: `${why} Si deshaces la importación, sale del menú pero sigue visible en la tienda; si lo tenías oculto, ocúltalo en Productos.`,
+  severity: 'warning',
+});
 
 /** Dish the store already had that the writer puts on the menu; `null` when it creates it. */
 const dishOf = ({ prepared }: ReadyUnit): number | null => {

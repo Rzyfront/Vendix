@@ -5,7 +5,7 @@ import {
 } from '../../../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { CrmSegmentMembersService, MatchIdentifiersResult } from '../../../customers/crm/segments/crm-segment-members.service';
-import type { ImportApplyPageCtx } from '../../apply/import-apply.types';
+import type { ImportApplyPageCtx, ImportApplyRowResult } from '../../apply/import-apply.types';
 import {
   importScopedQueryRaw,
   importScopedSql,
@@ -89,6 +89,7 @@ export const CRM_SEGMENT_MEMBER_TEXTS = {
   alreadyMember: 'Ya estaba en el segmento',
   notLoaded: 'El cliente de esta fila viene en esta misma importación y no quedó cargado: corrige su ficha y vuelve a intentarlo. No se agregó a nadie más por el dato que comparten',
   conflict: 'Los datos de la fila son de clientes distintos; deja solo los del cliente correcto',
+  authorUnknown: 'Está en el segmento, pero alguien con tu usuario agregaba clientes al mismo tiempo y no se pudo comprobar si lo agregó la importación. Si la deshaces, este cliente sigue en el segmento',
   inImport: 'Todavía no es cliente: entra al segmento cuando se cargue su ficha, que viene en esta misma importación',
 } as const;
 
@@ -294,8 +295,12 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
     const chosen = chosenSegmentOf(decisions);
     for (const row of rows) {
       const customer = this.resolveCustomer(row, found);
-      if (loading && customer.id !== null && customer.issues.length > 0 && (row.issues ?? []).some((i) => i.code === CUSTOMER_IN_IMPORT)) {
-        out.set(row.id, { ok: false, issues: [issue(customer.issues[0].field, 'not_found', CRM_SEGMENT_MEMBER_TEXTS.notLoaded)] });
+      // The datum «Revisar» knew the person by: if it is still of nobody, their record did not load,
+      // and whoever the rest of the row finds is somebody else. Any other datum may just be missing.
+      const awaited = loading ? (row.issues ?? []).find((i) => i.code === CUSTOMER_IN_IMPORT)?.field : undefined;
+      const lost = awaited !== undefined && !found.has(datumKey(awaited as IdentifierField, cellText(row.data[awaited])));
+      if (lost && customer.issues.some((i) => i.code !== 'not_found')) {
+        out.set(row.id, { ok: false, issues: [issue(awaited, 'not_found', CRM_SEGMENT_MEMBER_TEXTS.notLoaded)] });
         continue;
       }
       const segment = this.resolveSegment(row, segments, chosen);
@@ -460,7 +465,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
   ): Promise<void> {
     const lost = rows.filter((row) => {
       const resolution = resolutions.get(row.id);
-      return resolution && (resolution.ok ? resolution.warnings : resolution.issues).some((i) => i.code === 'not_found' || i.code === 'partial_match');
+      return resolution && (resolution.ok ? resolution.warnings : resolution.issues).some((i) => ['not_found', 'partial_match', 'ambiguous'].includes(i.code));
     });
     const found = await this.findInImport(String(scope.table_id ?? ''), storeId, lost);
     if (found.size === 0) return;
@@ -665,14 +670,14 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
    * was not in the segment is `created`. `addMany` commits on its own
    * connection, one call per segment.
    */
-  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ApplyRowResult[]> {
+  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     // The writer reads the store and the author from the request context.
     const storeId = this.requestStoreId();
     if (storeId !== snapshot.store_id) {
       throw new Error(`segment members import: request context store ${storeId} is not the run store ${snapshot.store_id}`);
     }
-    const results: ApplyRowResult[] = [];
+    const results: ImportApplyRowResult[] = [];
     const fail = (row: ImportStagingRow, found: ImportRowIssue | undefined): void => {
       results.push({
         row_id: BigInt(row.id),
@@ -730,18 +735,23 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
       }
       const gone = new Set(written.not_found);
       const expected = customerIds.filter((id) => !gone.has(id));
-      // With somebody adding at the same time nobody can tell which ones it added.
-      if (written.added === expected.length) await this.keepAdded(segment, expected, stagingRows[0].table_id, ctx);
       // Somebody added some of them at the same time: those are not of the run.
       const after =
         written.added === expected.length
           ? null
           : await this.currentMembers(tx, storeId, expected.map((customer_id) => ({ customer_id, segment })));
+      const authored = after ? expected.filter((id) => after.get(memberKey(segment.id, id))?.created_by_user_id === snapshot.user_id) : expected;
+      // More than it added: the same person was adding by hand, and nothing tells which ones.
+      const proved = authored.length <= written.added;
+      if (proved) await this.keepAdded(segment, authored, stagingRows[0].table_id, ctx);
+      const own = new Set(authored);
       for (const [customerId, row] of rows) {
         if (gone.has(customerId)) {
           fail(row, issue(this.identifiersOf(row)[0]?.field, 'not_found', CRM_SEGMENT_MEMBER_TEXTS.notCustomer));
-        } else if (after && after.get(memberKey(segment.id, customerId))?.created_by_user_id !== snapshot.user_id) {
+        } else if (!own.has(customerId)) {
           skip(row);
+        } else if (!proved) {
+          results.push({ row_id: BigInt(row.id), status: 'skipped', notices: [issue(undefined, 'member_author_unknown', CRM_SEGMENT_MEMBER_TEXTS.authorUnknown, 'warning')] });
         } else {
           results.push({
             row_id: BigInt(row.id),
