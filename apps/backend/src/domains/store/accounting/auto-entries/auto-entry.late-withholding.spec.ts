@@ -31,6 +31,11 @@ describe('AutoEntryService — retención tardía en compras (R9 · DT-76)', () 
   const build = () => {
     const prisma = {
       chart_of_accounts: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+      // Sin recepciones ni cuenta por pagar de origen: la entidad vigente.
+      withoutScope: () => ({
+        accounts_payable: { findFirst: jest.fn().mockResolvedValue(null) },
+        purchase_order_receptions: { findMany: jest.fn().mockResolvedValue([]) },
+      }),
     };
     const mapping = {
       resolveForPosting: jest.fn(async (_org: number, key: string) =>

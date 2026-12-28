@@ -1210,6 +1210,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esa combinación de alcance operativo y alcance fiscal no es válida. Revisa cómo opera la organización antes de cambiar el manejo fiscal.',
   FISCAL_SCOPE_CHANGE_BLOCKED:
     'No se puede cambiar el alcance fiscal todavía: hay condiciones previas sin resolver. Revisa los motivos señalados y corrígelos antes de reintentar.',
+  FISCAL_SCOPE_SCHEDULE_UNAVAILABLE:
+    'El cambio no se puede programar todavía. Revisa lo que falta e inténtalo de nuevo.',
+  FISCAL_SCOPE_SCHEDULE_NOT_FOUND:
+    'No hay ningún cambio programado. Actualiza la página para ver el estado actual.',
   FISCAL_SCOPE_FORCE_REASON_REQUIRED:
     'Forzar el cambio de alcance fiscal exige escribir el motivo. Explícalo antes de continuar: queda registrado en la auditoría fiscal.',
   FISCAL_SCOPE_ACCOUNTING_ENTITY_NOT_FOUND:

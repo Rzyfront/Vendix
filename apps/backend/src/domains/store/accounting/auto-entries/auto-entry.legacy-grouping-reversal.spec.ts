@@ -51,6 +51,7 @@ function build() {
     depreciation_entries: [],
     expenses: [],
     invoices: [],
+    payments: [],
     refunds: [],
     return_orders: [],
     invoice_data_requests: [],
