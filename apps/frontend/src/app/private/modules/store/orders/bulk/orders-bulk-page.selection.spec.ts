@@ -25,6 +25,7 @@ describe('OrdersBulkPageComponent — selección y acciones (QUI-1412)', () => {
   function setup() {
     const selection = new Subject<OrderFilterSelection>();
     const printsTickets = signal(true);
+    const denied = signal<string[]>([]);
     const toast = jasmine.createSpyObj('ToastService', [
       'success',
       'warning',
@@ -66,7 +67,7 @@ describe('OrdersBulkPageComponent — selección y acciones (QUI-1412)', () => {
         {
           provide: AuthFacade,
           useValue: {
-            hasPermission: () => true,
+            hasPermission: (name: string) => !denied().includes(name),
             storeIndustries: () => ['restaurant'],
           },
         },
@@ -76,7 +77,7 @@ describe('OrdersBulkPageComponent — selección y acciones (QUI-1412)', () => {
       set: { template: '', imports: [], styleUrls: [], styles: [] },
     });
     const page = TestBed.createComponent(OrdersBulkPageComponent).componentInstance;
-    return { page, selection, printsTickets, toast };
+    return { page, selection, printsTickets, denied, toast };
   }
   afterEach(() => TestBed.resetTestingModule());
 
@@ -116,6 +117,16 @@ describe('OrdersBulkPageComponent — selección y acciones (QUI-1412)', () => {
     page.onFilterChange({ status: ['finished'] });
     expect(selection.observed).toBeFalse();
     expect(page.selectedCount()).toBe(0);
+  });
+
+  it('sin permiso de crear remisiones ofrece asignar mensajero y lo advierte', () => {
+    const { page, denied } = setup();
+    expect(page.canCreateNotes()).toBeTrue();
+    denied.set(['store:dispatch_notes:create']);
+    expect(page.canCreateNotes()).toBeFalse();
+    expect(
+      page.allowedActions().some((action) => action.id === 'carrier'),
+    ).toBeTrue();
   });
 
   it('las comandas solo se ofrecen si la cocina usa papel', () => {

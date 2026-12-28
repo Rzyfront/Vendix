@@ -94,8 +94,12 @@ const TITLES: Record<BulkOrderEditAction, string> = {
                 />
               </label>
               <p class="text-xs text-text-secondary">
-                Las órdenes quedan en una ruta nueva en borrador. A las que no
-                tienen remisión se les crea.
+                Las órdenes quedan en una ruta nueva en borrador.
+                {{
+                  canCreateNotes()
+                    ? 'A las que no tienen remisión se les crea.'
+                    : 'Solo entran las que ya tienen remisión: tu usuario no tiene permiso para crearlas.'
+                }}
               </p>
             } @else {
               <p class="text-sm text-text-secondary">
@@ -198,6 +202,8 @@ export class OrdersBulkEditModalComponent {
   readonly action = input<BulkOrderEditAction | null>(null);
   readonly options = input.required<BulkOrderOptions>();
   readonly count = input(0);
+  /** Sin este permiso, el mensajero solo recibe órdenes que ya tienen remisión. */
+  readonly canCreateNotes = input.required<boolean>();
 
   readonly chosen = output<BulkOrderEditChange>();
 

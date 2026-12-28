@@ -3,6 +3,7 @@ import {
   activeFilterValues,
   bulkOrderFilterConfigs,
   bulkOrderFilterQuery,
+  hasInvertedTotals,
   overfilledFilter,
   parseSavedFilters,
   withSavedFilter,
@@ -50,6 +51,12 @@ describe('filtros de la edición masiva de órdenes (QUI-1412)', () => {
         credit_balance: '',
       }),
     ).toEqual({});
+  });
+
+  it('reconoce un rango de valor al revés', () => {
+    expect(hasInvertedTotals({ min_total: '900', max_total: '100' })).toBeTrue();
+    expect(hasInvertedTotals({ min_total: '100', max_total: '100' })).toBeFalse();
+    expect(hasInvertedTotals({ min_total: '900', max_total: '' })).toBeFalse();
   });
 
   it('acepta un filtro de factura guardado con un solo valor', () => {

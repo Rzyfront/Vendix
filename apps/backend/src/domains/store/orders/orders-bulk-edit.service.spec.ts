@@ -23,17 +23,27 @@ const order = (id: number, extra: object = {}) => ({
   state: 'processing',
   store_id: 1,
   delivery_type: 'home_delivery',
+  order_items: [],
   dispatch_notes: [],
   ...extra,
 });
 
-/** Remisión que ya va en la ruta de `driver`. */
-const onRoute = (id: number, driver: number | null) => ({
+/** Remisión suelta que lleva `units` de la línea 1. */
+const looseNote = (id: number, units = 0) => ({
   id,
+  status: 'confirmed',
+  dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: units }],
+  dispatch_route_stops: [],
+});
+
+/** Remisión que ya va en la ruta de `driver`. */
+const onRoute = (id: number, driver: number | null, units = 0) => ({
+  ...looseNote(id, units),
   dispatch_route_stops: [
     {
       route: {
         route_number: `R-${id}`,
+        planned_date: new Date('2026-12-28'),
         driver_user_id: driver,
         is_primary_driver_external: false,
         external_driver_name: null,
@@ -118,7 +128,12 @@ describe('OrdersBulkEditService', () => {
   }
 
   beforeEach(() => {
-    mockRequestContext({ store_id: 1, organization_id: 5, user_id: 7 });
+    mockRequestContext({
+      store_id: 1,
+      organization_id: 5,
+      user_id: 7,
+      permissions: ['store:dispatch_notes:create'],
+    } as Parameters<typeof mockRequestContext>[0]);
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -179,7 +194,7 @@ describe('OrdersBulkEditService', () => {
     it('junta las nuevas y las remisiones sueltas en una sola ruta', async () => {
       const t = build([
         order(1),
-        order(2, { dispatch_notes: [{ id: 20, dispatch_route_stops: [] }] }),
+        order(2, { dispatch_notes: [looseNote(20)] }),
         order(3, { dispatch_notes: [onRoute(30, 9)] }),
         order(4, { dispatch_notes: [onRoute(40, 8)] }),
         order(5, { delivery_type: 'pickup' }),
@@ -211,7 +226,7 @@ describe('OrdersBulkEditService', () => {
       const t = build([
         order(1, {
           state: 'delivered',
-          dispatch_notes: [{ id: 20, dispatch_route_stops: [] }],
+          dispatch_notes: [looseNote(20)],
         }),
       ]);
       const preview = await t.service.preview(dto([1]));
@@ -221,6 +236,97 @@ describe('OrdersBulkEditService', () => {
       });
       await t.service.apply(dto([1]));
       expect(t.routes.create).not.toHaveBeenCalled();
+    });
+
+    it('avisa lo que queda sin remisión y no crea la del resto', async () => {
+      const lines = [
+        { id: 1, quantity: 5, cancelled_at: null },
+        { id: 2, quantity: 9, cancelled_at: new Date() },
+      ];
+      const t = build([
+        order(1, { order_items: lines, dispatch_notes: [looseNote(20, 3)] }),
+        order(2, { order_items: lines, dispatch_notes: [looseNote(21, 5)] }),
+        order(3, { order_items: lines, dispatch_notes: [onRoute(30, 9, 4)] }),
+        order(4, {
+          order_items: lines,
+          dispatch_notes: [
+            looseNote(22, 3),
+            { ...looseNote(23, 2), status: 'delivered' },
+          ],
+        }),
+      ]);
+      const preview = await t.service.preview(dto([1, 2, 3, 4]));
+      expect(preview.items.map((item) => item.status)).toEqual([
+        'warning',
+        'ok',
+        'skipped',
+        'ok',
+      ]);
+      expect(preview.items[0].message).toContain('Quedan 2 unidades sin remisión');
+      expect(preview.items[2].message).toContain('Queda 1 unidad sin remisión');
+
+      const result = await t.service.apply(dto([1, 2, 3, 4]));
+      expect(result).toMatchObject({ successful: 4, failed: 0 });
+      expect(t.notes.createFromOrdersBatch).not.toHaveBeenCalled();
+      const [route] = t.routes.create.mock.calls[0];
+      expect(route.stops.map((stop: any) => stop.dispatch_note_id)).toEqual([
+        20, 21, 22,
+      ]);
+      expect(result.results.find((row) => row.id === 1)?.warnings).toEqual([
+        expect.stringContaining('Quedan 2 unidades'),
+      ]);
+      expect(result.results.find((row) => row.id === 2)?.warnings).toBeUndefined();
+    });
+
+    it('sin permiso de crear remisiones solo entran las que ya la tienen', async () => {
+      mockRequestContext({
+        store_id: 1,
+        organization_id: 5,
+        user_id: 7,
+        permissions: ['store:dispatch_routes:create'],
+      } as Parameters<typeof mockRequestContext>[0]);
+      const t = build([
+        order(1),
+        order(2, { dispatch_notes: [looseNote(20)] }),
+        order(3, { dispatch_notes: [onRoute(30, 9)] }),
+      ]);
+      const preview = await t.service.preview(dto([1, 2, 3]));
+      expect(preview.items.map((item) => item.status)).toEqual([
+        'error',
+        'ok',
+        'skipped',
+      ]);
+      expect(preview.items[0]).toMatchObject({
+        code: 'AUTH_PERM_001',
+        message: expect.stringContaining('no tiene permiso para crearla'),
+      });
+
+      const result = await t.service.apply(dto([1, 2, 3]));
+      expect(result).toMatchObject({ successful: 2, failed: 1 });
+      expect(t.notes.createFromOrdersBatch).not.toHaveBeenCalled();
+      expect(t.routes.create.mock.calls[0][0].stops).toHaveLength(1);
+    });
+
+    it('si ya la lleva otro día, lo dice', async () => {
+      const t = build([order(1, { dispatch_notes: [onRoute(30, 9)] })]);
+      const same = await t.service.preview(dto([1]));
+      expect(same.items[0].message).toBe('Ya la lleva Ana Ruiz');
+      const other = await t.service.preview({
+        ...dto([1]),
+        planned_date: '2026-12-30',
+      });
+      expect(other.items[0]).toMatchObject({
+        status: 'skipped',
+        message: expect.stringContaining('en la ruta R-30 del 28/12/2026'),
+      });
+    });
+
+    it('con la ruta creada, un fallo al retirar la oferta no la da por fallida', async () => {
+      const t = build([order(1)]);
+      t.prisma.orders.updateMany.mockRejectedValue(new Error('corte'));
+      const result = await t.service.apply(dto([1]));
+      expect(result).toMatchObject({ successful: 1, failed: 0 });
+      expect(result.results[0].message).toContain('R-1');
     });
 
     it('crea las remisiones de a 100', async () => {

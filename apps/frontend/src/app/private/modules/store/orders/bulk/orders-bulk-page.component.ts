@@ -92,6 +92,7 @@ import {
   MAX_FILTER_VALUES,
   bulkOrderFilterConfigs,
   bulkOrderFilterQuery,
+  hasInvertedTotals,
   overfilledFilter,
 } from './orders-bulk-filters.util';
 import {
@@ -702,6 +703,12 @@ export class OrdersBulkPageComponent {
   );
   readonly canInvoice = computed<boolean>(() =>
     this.authFacade.hasPermission('invoicing:write'),
+  );
+  readonly invertedTotals = computed<boolean>(() =>
+    hasInvertedTotals(this.filterValues()),
+  );
+  readonly canCreateNotes = computed<boolean>(() =>
+    this.authFacade.hasPermission('store:dispatch_notes:create'),
   );
 
   /**

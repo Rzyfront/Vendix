@@ -238,6 +238,14 @@ export function overfilledFilter(
   );
 }
 
+/** «Valor desde» mayor que «Valor hasta»: ninguna orden puede cumplirlo. */
+export function hasInvertedTotals(values: FilterValues): boolean {
+  const { min_total, max_total } = bulkOrderFilterQuery(values);
+  return (
+    min_total !== undefined && max_total !== undefined && min_total > max_total
+  );
+}
+
 // ─── Filtros guardados ───────────────────────────────────────────────────────
 
 export interface SavedOrderFilter {

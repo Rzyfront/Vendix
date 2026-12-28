@@ -125,7 +125,13 @@
           <div class="flex flex-col items-center justify-center rounded-lg border border-border bg-surface p-8 text-center">
             <app-icon name="shopping-bag" [size]="32" class="text-text-secondary" />
             <p class="mt-2 text-sm font-medium text-text-primary">No se encontraron órdenes</p>
-            <p class="text-xs text-text-secondary">Ajusta los filtros o crea una orden primero.</p>
+            <p class="text-xs text-text-secondary">
+              {{
+                invertedTotals()
+                  ? '«Valor desde» es mayor que «Valor hasta»: corrígelo en los filtros.'
+                  : 'Ajusta los filtros o crea una orden primero.'
+              }}
+            </p>
           </div>
         } @else {
           <!-- Tabla de resultados con checkboxes -->
@@ -482,6 +488,7 @@
     [action]="editAction()"
     [options]="options()"
     [count]="selectedCount()"
+    [canCreateNotes]="canCreateNotes()"
     (chosen)="onEditChosen($event)"
   />
 

@@ -12,6 +12,11 @@ import {
   resolveStoreTimezone,
 } from '@common/utils/store-timezone.util';
 import { DispatchNotesService } from '../dispatch-notes/dispatch-notes.service';
+import {
+  dispatchedUnitsByLine,
+  pendingOrderLines,
+  pendingUnits,
+} from '../dispatch-notes/utils/pending-order-lines.util';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import { effectiveDriverUserId } from '../dispatch-routes/utils/carrier-route-guard';
@@ -110,10 +115,15 @@ const carrierSelect = (store_id: number) =>
     order_number: true,
     state: true,
     delivery_type: true,
+    order_items: { select: { id: true, quantity: true, cancelled_at: true } },
     dispatch_notes: {
-      where: { store_id, status: { in: ['draft', 'confirmed'] } },
+      where: { store_id, status: { not: 'voided' } },
       select: {
         id: true,
+        status: true,
+        dispatch_note_items: {
+          select: { sales_order_item_id: true, dispatched_quantity: true },
+        },
         dispatch_route_stops: {
           where: {
             ...activeStopWhere(),
@@ -123,6 +133,7 @@ const carrierSelect = (store_id: number) =>
             route: {
               select: {
                 route_number: true,
+                planned_date: true,
                 driver_user_id: true,
                 is_primary_driver_external: true,
                 external_driver_name: true,
@@ -151,6 +162,8 @@ interface CarrierPlan {
   items: BulkOrderPreviewItemDto[];
   /** Remisiones sin ruta que la orden ya tiene, por orden. */
   freeNotes: Map<number, number[]>;
+  /** Aviso de unidades que siguen sin remisión, por orden. */
+  leftovers: Map<number, string>;
 }
 
 /**
@@ -439,7 +452,7 @@ export class OrdersBulkEditService {
       case 'seller':
         return this.classifySeller(dto.ids, dto.seller_user_id!);
       case 'carrier':
-        return (await this.planCarrier(dto.ids, dto.carrier_user_id!)).items;
+        return (await this.planCarrier(dto)).items;
       case 'schedule':
         return this.classifySchedule(dto);
       case 'note':
@@ -601,12 +614,14 @@ export class OrdersBulkEditService {
 
   /**
    * Una orden que ya va en una ruta con otro mensajero no se mueve desde aquí:
-   * cambiarlo afectaría a las demás órdenes de esa ruta.
+   * cambiarlo afectaría a las demás órdenes de esa ruta. La que ya tiene
+   * remisión por una parte viaja con esa, y se avisa lo que falta.
    */
   private async planCarrier(
-    ids: number[],
-    carrierId: number,
+    dto: Pick<BulkEditOrdersDto, 'ids' | 'carrier_user_id' | 'planned_date'>,
   ): Promise<CarrierPlan> {
+    const ids = dto.ids;
+    const carrierId = dto.carrier_user_id!;
     const store_id = this.storeId();
     const carrier = await this.prisma.store_users.findFirst({
       where: { ...this.carrierWhere(store_id), user_id: carrierId },
@@ -623,18 +638,40 @@ export class OrdersBulkEditService {
       where: { id: { in: ids } },
       select: carrierSelect(store_id),
     });
+    const tz = await resolveStoreTimezone(this.prisma, store_id);
+    const plannedDay = formatStoreDate(new Date(dto.planned_date!), tz);
     const freeNotes = new Map<number, number[]>();
+    const leftovers = new Map<number, string>();
+    /** Órdenes con una remisión por entregar: no se les crea otra. */
+    const withNote = new Set<number>();
     for (const order of orders) {
-      const free = order.dispatch_notes
+      const open = order.dispatch_notes.filter(
+        (note) => note.status === 'draft' || note.status === 'confirmed',
+      );
+      if (!open.length) continue;
+      withNote.add(order.id);
+      const free = open
         .filter((note) => note.dispatch_route_stops.length === 0)
         .map((note) => note.id);
       if (free.length) freeNotes.set(order.id, free);
+      const units = pendingUnits(
+        pendingOrderLines(
+          order.order_items,
+          dispatchedUnitsByLine(order.dispatch_notes),
+        ),
+      );
+      if (units > 0) {
+        leftovers.set(
+          order.id,
+          `${units === 1 ? 'Queda 1 unidad' : `Quedan ${units} unidades`} sin remisión: créala desde la orden para enviar lo que falta`,
+        );
+      }
     }
 
     // Las que aún no tienen remisión pasan por las mismas compuertas que
     // «Crear remisiones y asignar a ruta».
     const toCreate = orders
-      .filter((order) => order.dispatch_notes.length === 0)
+      .filter((order) => !withNote.has(order.id))
       .map((order) => order.id);
     const dispatchable = new Map(
       toCreate.length
@@ -647,6 +684,7 @@ export class OrdersBulkEditService {
         : [],
     );
 
+    const canCreateNotes = this.hasNamed('store:dispatch_notes:create');
     const items = this.toItems(ids, orders, (order): Verdict => {
       const noCarrier = NO_CARRIER_DELIVERY[order.delivery_type];
       if (noCarrier) {
@@ -680,25 +718,48 @@ export class OrdersBulkEditService {
           }: cámbialo desde esa ruta`,
         };
       }
+      const leftover = leftovers.get(order.id);
+      const withLeftover = (message: string) =>
+        leftover ? `${message}. ${leftover}` : message;
       if (freeNotes.has(order.id)) {
         return {
-          status: 'ok',
-          message: `Su remisión entra a una ruta nueva de ${name}`,
+          status: leftover ? 'warning' : 'ok',
+          message: withLeftover(
+            `Su remisión entra a una ruta nueva de ${name}`,
+          ),
         };
       }
       if (routes.length) {
-        return { status: 'skipped', message: `Ya la lleva ${name}` };
+        const otherDay = routes.find(
+          (route) => formatStoreDate(route.planned_date, tz) !== plannedDay,
+        );
+        return {
+          status: 'skipped',
+          message: withLeftover(
+            otherDay
+              ? `Ya la lleva ${name} en la ruta ${otherDay.route_number} del ${formatStoreDate(otherDay.planned_date, tz)}: el día se cambia desde esa ruta`
+              : `Ya la lleva ${name}`,
+          ),
+        };
       }
       const gate = dispatchable.get(order.id);
       if (gate && gate.status !== 'ok') {
         return { status: gate.status, code: gate.code, message: gate.message };
+      }
+      if (!canCreateNotes) {
+        return {
+          status: 'error',
+          code: ErrorCodes.AUTH_PERM_001.code,
+          message:
+            'No tiene remisión y tu usuario no tiene permiso para crearla',
+        };
       }
       return {
         status: 'ok',
         message: `Se crea su remisión y entra a una ruta nueva de ${name}`,
       };
     });
-    return { items, freeNotes };
+    return { items, freeNotes, leftovers };
   }
 
   // ─── Guardado ───────────────────────────────────────────────────────
@@ -820,14 +881,14 @@ export class OrdersBulkEditService {
       }
       if (!ids.length) return results;
 
-      const { items, freeNotes } = await this.planCarrier(
+      const { items, freeNotes, leftovers } = await this.planCarrier({
+        ...dto,
         ids,
-        dto.carrier_user_id!,
-      );
+      });
       const notes: Array<{ order_id: number; note_id: number }> = [];
       const toCreate: number[] = [];
       for (const item of items) {
-        if (item.status !== 'ok') {
+        if (item.status === 'error' || item.status === 'skipped') {
           results.push(this.settled(item));
           continue;
         }
@@ -881,18 +942,16 @@ export class OrdersBulkEditService {
             stop_sequence: index + 1,
           })),
         });
-        // Igual que al agregarlas a una ruta: dejan de ofrecerse a los demás
-        // mensajeros.
-        await this.prisma.orders.updateMany({
-          where: { id: { in: orderIds }, dispatch_pool_at: { not: null } },
-          data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
-        });
         results.push(
-          ...orderIds.map((id) => ({
-            id,
-            status: 'ok' as const,
-            message: `Va en la ruta ${route.route_number}`,
-          })),
+          ...orderIds.map((id) => {
+            const leftover = leftovers.get(id);
+            return {
+              id,
+              status: 'ok' as const,
+              message: `Va en la ruta ${route.route_number}`,
+              ...(leftover && { warnings: [leftover] }),
+            };
+          }),
         );
       } catch (error) {
         const { code, message } = this.describe(error);
@@ -903,6 +962,19 @@ export class OrdersBulkEditService {
             code,
             message: `Su remisión quedó lista, pero no se pudo crear la ruta: ${message}. Puedes repetir la acción.`,
           })),
+        );
+        return results;
+      }
+      // Igual que al agregarlas a una ruta: dejan de ofrecerse a los demás
+      // mensajeros. La ruta ya existe: un fallo aquí no la da por no creada.
+      try {
+        await this.prisma.orders.updateMany({
+          where: { id: { in: orderIds }, dispatch_pool_at: { not: null } },
+          data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
+        });
+      } catch (error) {
+        this.logger.error(
+          `Edición masiva: la ruta se creó, pero sus órdenes siguen ofrecidas a los mensajeros: ${this.describe(error).message}`,
         );
       }
       return results;
@@ -960,6 +1032,14 @@ export class OrdersBulkEditService {
       !!context?.is_super_admin ||
       !!context?.is_owner ||
       !!context?.permissions?.includes(permission)
+    );
+  }
+
+  /** Por su nombre y sin excepción por dueño, igual que `PermissionsGuard`. */
+  private hasNamed(permission: string): boolean {
+    const context = RequestContextService.getContext();
+    return (
+      !!context?.is_super_admin || !!context?.permissions?.includes(permission)
     );
   }
 

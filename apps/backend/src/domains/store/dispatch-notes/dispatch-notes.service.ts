@@ -76,6 +76,12 @@ import {
   withPriceScale,
   type SentLineValue,
 } from './utils/order-line-value.util';
+import {
+  EVERY_LINE_CANCELLED_MESSAGE,
+  dispatchedUnitsByLine,
+  isEveryLineCancelled,
+  pendingOrderLines,
+} from './utils/pending-order-lines.util';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -2202,7 +2208,12 @@ export class DispatchNotesService {
         shipping_address_snapshot: true,
         shipping_address_id: true,
         order_items: {
-          select: { id: true, product_name: true, quantity: true },
+          select: {
+            id: true,
+            product_name: true,
+            quantity: true,
+            cancelled_at: true,
+          },
         },
       },
     });
@@ -2395,7 +2406,8 @@ export class DispatchNotesService {
 
     // Resolve which lines to dispatch. Two contracts:
     //  - EXPLICIT: `dto.items` provided → dispatch exactly those lines (unchanged).
-    //  - QUICK-ACCEPT: `dto.items` omitted/empty → dispatch ALL pending units.
+    //  - QUICK-ACCEPT: `dto.items` omitted/empty → dispatch ALL pending units
+    //    of the lines that are not cancelled (`pendingOrderLines`).
     //    Per order line the pending = order_item.quantity − Σ dispatched_quantity
     //    over the NON-VOIDED remisiones matched by `sales_order_item_id` (same
     //    accounting as getByOrder() and recomputeOrderFulfillment). Lines with
@@ -2420,33 +2432,23 @@ export class DispatchNotesService {
           },
         },
       });
-      const dispatchedByItem = new Map<number, number>();
-      for (const note of existingNotes) {
-        for (const it of note.dispatch_note_items) {
-          if (it.sales_order_item_id == null) continue;
-          dispatchedByItem.set(
-            it.sales_order_item_id,
-            (dispatchedByItem.get(it.sales_order_item_id) ?? 0) +
-              Number(it.dispatched_quantity ?? 0),
-          );
-        }
-      }
-      effective_items = [];
-      for (const oi of order.order_items) {
-        const already = dispatchedByItem.get(oi.id) ?? 0;
-        const pending = Number(oi.quantity) - already;
-        if (pending > 0) {
-          effective_items.push({
-            order_item_id: oi.id,
-            dispatched_quantity: pending,
-          } as CreateFromOrderItemDto);
-        }
-      }
+      effective_items = pendingOrderLines(
+        order.order_items,
+        dispatchedUnitsByLine(existingNotes),
+      ).map(
+        (line) =>
+          ({
+            order_item_id: line.id,
+            dispatched_quantity: line.pending,
+          }) as CreateFromOrderItemDto,
+      );
       if (effective_items.length === 0) {
-        // Nothing left to dispatch — order already fully remitida.
+        // Nothing left to dispatch — every line cancelled or already remitida.
         throw new VendixHttpException(
           ErrorCodes.DSP_ORDER_STATE_001,
-          `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
+          isEveryLineCancelled(order.order_items)
+            ? `La orden #${order_id} no se puede remitir. ${EVERY_LINE_CANCELLED_MESSAGE}.`
+            : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
         );
       }
     }
@@ -2937,7 +2939,11 @@ export class DispatchNotesService {
       where: { id: { in: order_ids } },
       select: {
         id: true,
-        order_items: { select: { product_id: true, quantity: true } },
+        order_items: {
+          // Lo cancelado no se despacha: tampoco pide existencias.
+          where: { cancelled_at: null },
+          select: { product_id: true, quantity: true },
+        },
       },
     });
 

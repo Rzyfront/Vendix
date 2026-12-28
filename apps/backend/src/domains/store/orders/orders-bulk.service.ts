@@ -8,6 +8,13 @@ import { ORDER_STATE_LABELS } from './utils/order-labels.util';
 import { OrdersService } from './orders.service';
 import { PRINTABLE_ORDER_INVOICE_WHERE } from '../print-formats/lib/printable-order-invoice';
 import { DispatchNotesService } from '../dispatch-notes/dispatch-notes.service';
+import {
+  EVERY_LINE_CANCELLED_MESSAGE,
+  dispatchedUnitsByLine,
+  isEveryLineCancelled,
+  pendingOrderLines,
+  pendingUnits,
+} from '../dispatch-notes/utils/pending-order-lines.util';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import {
   PRINT_FORMATS,
@@ -686,7 +693,8 @@ export class OrdersBulkService {
    *
    * 1. estado debe ser `processing` o `pending_payment`
    * 2. `direct_delivery` no pasa por el ciclo de remisión
-   * 3. si todo lo remitible ya se remitió, no hay nada que crear
+   * 3. si todo está cancelado o ya se remitió, no hay nada que crear
+   *    (`pendingOrderLines`, la misma regla)
    * 4. la cocina ya entregó todos los platos
    * 5. un envío «otro» ya tiene método de envío asignado
    * 6. sin dirección de envío no hay dónde entregar (salvo `pickup`)
@@ -748,17 +756,7 @@ export class OrdersBulkService {
         },
       },
     });
-    const dispatchedByItem = new Map<number, number>();
-    for (const note of notes) {
-      for (const it of note.dispatch_note_items) {
-        if (it.sales_order_item_id == null) continue;
-        dispatchedByItem.set(
-          it.sales_order_item_id,
-          (dispatchedByItem.get(it.sales_order_item_id) ?? 0) +
-            Number(it.dispatched_quantity ?? 0),
-        );
-      }
-    }
+    const dispatchedByItem = dispatchedUnitsByLine(notes);
 
     /** Líneas con existencias por descontar de las que pasan lo demás. */
     const toCheck: Parameters<DispatchNotesService['findStockBlockers']>[0][number][] =
@@ -801,13 +799,20 @@ export class OrdersBulkService {
         };
       }
 
-      const pendingLines = order.order_items
-        .map((line) => ({
-          ...line,
-          pending: Number(line.quantity) - (dispatchedByItem.get(line.id) ?? 0),
-        }))
-        .filter((line) => line.pending > 0);
-      const pending = pendingLines.reduce((acc, line) => acc + line.pending, 0);
+      if (isEveryLineCancelled(order.order_items)) {
+        return {
+          ...base,
+          status: 'error' as const,
+          code: 'ORD_BULK_ALL_LINES_CANCELLED',
+          message: EVERY_LINE_CANCELLED_MESSAGE,
+        };
+      }
+
+      const pendingLines = pendingOrderLines(
+        order.order_items,
+        dispatchedByItem,
+      );
+      const pending = pendingUnits(pendingLines);
       if (pending <= 0) {
         return {
           ...base,
