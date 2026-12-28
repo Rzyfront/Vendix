@@ -9351,6 +9351,8 @@ export const ErrorCodes = {
   PAYVAL_CHECK_NEEDS_REVIEW: { code: 'PAYVAL_CHECK_NEEDS_REVIEW', httpStatus: 409, devMessage: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.' },
   // QUI-1465: anuncio de pagos en voz alta.
   PAYVOICE_EVENT_NOT_FOUND: { code: 'PAYVOICE_EVENT_NOT_FOUND', httpStatus: 404, devMessage: 'Ese anuncio de pago no existe o ya venció.' },
+  // QUI-1463 — panel «Plata protegida».
+  PAYVAL_INSIGHTS_STORE_DENIED: { code: 'PAYVAL_INSIGHTS_STORE_DENIED', httpStatus: 403, devMessage: 'No tienes permiso para ver los pagos de esa sede.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

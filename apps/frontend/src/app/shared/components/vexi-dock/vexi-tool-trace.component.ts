@@ -95,6 +95,8 @@ const DATA_SUBJECTS: Record<string, string> = {
   get_subscription_status: 'tu suscripción',
   list_capabilities: 'lo que puedo hacer',
 
+  get_protected_payments: 'los pagos confirmados y frenados',
+
   get_balance_sheet: 'el balance general',
   get_income_statement: 'el estado de resultados',
   get_trial_balance: 'la balanza de comprobación',

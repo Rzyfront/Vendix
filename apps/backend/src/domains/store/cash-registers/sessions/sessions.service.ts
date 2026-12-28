@@ -57,6 +57,7 @@ import {
   linkedRefundIds,
 } from './session-refunds.util';
 import { SessionReversalsService } from './session-reversals.service';
+import { readSessionTransfers, type CashSessionTransfers } from './session-transfers.util';
 import type { MoneyOutMovement } from './cash-session-reversals.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -1391,7 +1392,9 @@ export class SessionsService {
    * sobre sesiones abiertas y cerradas: sobre una sesión cerrada devuelve el
    * mismo desglose que gobernó su arqueo.
    */
-  async getCashSummary(session_id: number): Promise<CashSummary> {
+  async getCashSummary(
+    session_id: number,
+  ): Promise<CashSummary & { transfers: CashSessionTransfers | null }> {
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { id: session_id },
     });
@@ -1403,7 +1406,25 @@ export class SessionsService {
       where: { session_id },
     });
 
-    return this.computeCashSummary(session, movements);
+    return {
+      ...this.computeCashSummary(session, movements),
+      transfers: await this.sessionTransfers(session),
+    };
+  }
+
+  /** QUI-1463 — informativo: si no se puede leer, el cierre sale igual. */
+  private async sessionTransfers(session: {
+    id: number;
+    store_id: number;
+  }): Promise<CashSessionTransfers | null> {
+    try {
+      return await readSessionTransfers(this.prisma, session);
+    } catch (error) {
+      this.logger.warn(
+        `No se leyeron las transferencias del turno ${session.id}: ${(error as Error)?.message}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -1471,6 +1492,7 @@ export class SessionsService {
       currency_code,
       products_sold,
       reversals,
+      transfers,
     ] = await Promise.all([
       snap.outflows
         ? []
@@ -1536,6 +1558,7 @@ export class SessionsService {
       ),
       // QUI-1378 — informativo: se calcula aparte y no toca ninguna cifra.
       this.session_reversals?.closeBlock(session, moneyOutMovements(movements)),
+      this.sessionTransfers(session),
     ]);
     const consolidated: CashConsolidated =
       snap.consolidated ?? summary.consolidated;
@@ -1974,6 +1997,7 @@ export class SessionsService {
         count: m.count,
         total: r2(m.total),
       })),
+      transfers,
       sales: {
         orders_count: orders.length,
         payments_count: sale_movements.length,

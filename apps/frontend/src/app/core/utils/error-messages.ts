@@ -1785,6 +1785,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ese aviso ya no está pendiente de ubicar.',
   PAYVAL_HOLD_ASSISTANT_OFF:
     'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
+  PAYVAL_INSIGHTS_STORE_DENIED: 'No tienes permiso para ver los pagos de esa sede.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

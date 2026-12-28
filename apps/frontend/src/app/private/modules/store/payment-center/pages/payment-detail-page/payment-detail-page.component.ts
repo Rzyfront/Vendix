@@ -54,7 +54,7 @@ interface CandidateView {
 const REVERT_ROLES = ['owner', 'admin', 'OWNER', 'ADMIN'];
 
 /** Tabs of the module a detail can return to. */
-const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices'];
+const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices', '/admin/payments/protected'];
 
 /** `history.state.from` set by the tab that opened the detail; anything else goes to the list. */
 export function backRouteFromState(state: unknown): string {

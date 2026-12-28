@@ -1399,6 +1399,14 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Consultar una cuenta por pagar específica',
     'Parce, mira el estado de esa cuenta por pagar',
   ],
+  get_protected_payments: [
+    '¿Cuánto entró hoy por Nequi?',
+    '¿Qué pagos se frenaron esta semana?',
+    '¿Cuánta plata confirmamos por transferencia este mes?',
+    'Muéstrame los comprobantes repetidos que frenaron',
+    '¿Cuántos pagos por transferencia faltan por revisar?',
+    '¿Cuánto nos ha protegido Vendix en transferencias falsas?',
+  ],
   get_payment_status: [
     '¿Cómo quedó ese pago, ya se aprobó?',
     'Muéstrame el estado de esa transacción.',

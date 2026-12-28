@@ -62,6 +62,7 @@ import { PaymentCheckController } from './check/payment-check.controller';
 import { PaymentCheckFollowUpProcessor } from './check/payment-check-follow-up.processor';
 import { PAYMENT_CHECK_QUEUE, PaymentCheckFollowUpQueue } from './check/payment-check-follow-up.queue';
 import { PaymentCheckService } from './check/payment-check.service';
+import { PaymentInsightsModule } from './insights/payment-insights.module';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -91,6 +92,7 @@ import { PaymentCheckService } from './check/payment-check.service';
     // El root BullMQ (Redis) es @Global vía QueueModule: aquí solo la cola local.
     BullModule.registerQueue({ name: PAYMENT_AI_QUEUE }),
     BullModule.registerQueue({ name: PAYMENT_CHECK_QUEUE }),
+    PaymentInsightsModule,
   ],
   controllers: [
     PaymentCenterController,
