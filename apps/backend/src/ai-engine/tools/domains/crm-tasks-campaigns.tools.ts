@@ -1,6 +1,7 @@
 import { AuditService } from '../../../common/audit/audit.service';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
 import { CrmCampaignsService } from '../../../domains/store/customers/crm/campaigns/crm-campaigns.service';
+import { assistantVia } from '../../../domains/store/customers/crm/campaigns/campaign-senders';
 import {
   CreateCrmCampaignDto,
   CrmCampaignLaunchAudienceDto,
@@ -1036,14 +1037,14 @@ export function createCrmTaskCampaignTools(
     const problem = sendArgsProblem(campaign, parsed);
     if (problem) throw new SendArgsError(problem);
     if (!campaign.is_prepared) {
-      return crmCampaignsService.send(parsed.id, parsed.cost);
+      return crmCampaignsService.send(parsed.id, parsed.cost, assistantVia());
     }
     return crmCampaignsService.launch(parsed.id, {
       segment_ids:
         parsed.segmentIds ?? segmentsOf(campaign).map((segment) => segment.id),
       confirm_estimated_cost: parsed.cost,
       ...(parsed.scheduledAt ? { scheduled_at: parsed.scheduledAt } : {}),
-    });
+    }, assistantVia());
   }
 
   const sendCrmCampaign: RegisteredTool = {

@@ -12407,6 +12407,26 @@ export const ErrorCodes = {
     devMessage:
       'La campaña cambió o uno de sus envíos ya empezó. Vuelve a abrirla, revísala e inténtalo de nuevo.',
   },
+  // QUI-1482: seguimiento de un envío; siguen llegando respuestas mientras se decide.
+  CRM_CAMPAIGN_012: {
+    code: 'CRM_CAMPAIGN_012',
+    httpStatus: 409,
+    devMessage:
+      'La cantidad de clientes de este grupo cambió mientras decidías. Revisa la cifra nueva y confirma otra vez.',
+  },
+  // QUI-1482: doble toque en el seguimiento.
+  CRM_CAMPAIGN_014: {
+    code: 'CRM_CAMPAIGN_014',
+    httpStatus: 409,
+    devMessage: 'Este seguimiento ya se creó hace un momento. Revísalo antes de repetirlo.',
+  },
+  // QUI-1482: una tarea u oportunidad por cliente, hasta el tope por vez.
+  CRM_CAMPAIGN_013: {
+    code: 'CRM_CAMPAIGN_013',
+    httpStatus: 422,
+    devMessage:
+      'Son demasiados clientes para crear uno por uno: el máximo es 100. Crea un segmento con ellos.',
+  },
 
   // WhatsApp propio de Vendix (QUI-1380).
   VENDIX_WHATSAPP_NOT_CONFIGURED: {

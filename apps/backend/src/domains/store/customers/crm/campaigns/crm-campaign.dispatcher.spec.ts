@@ -49,6 +49,10 @@ function setup(options: {
   const created: number[] = [];
   const prisma = {
     $transaction: jest.fn(),
+    audit_logs: { findMany: jest.fn().mockResolvedValue([]) },
+    withoutScope: () => ({
+      users: { findMany: jest.fn().mockResolvedValue([{ id: 9, first_name: 'Eva', last_name: 'Ríos' }]) },
+    }),
     // Short inbound messages of the recipients' chats (pending «BAJA»).
     $queryRaw: jest.fn().mockResolvedValue([]),
     store_users: {
@@ -143,6 +147,7 @@ function setup(options: {
     customerTokens: jest.fn().mockResolvedValue(new Map()),
   };
   const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://s3/promo.png') };
+  const notifications = { sendToUser: jest.fn().mockResolvedValue(null) };
   const dispatcher = new CrmCampaignDispatcher(
     prisma as never,
     campaigns,
@@ -154,8 +159,9 @@ function setup(options: {
     tokens as never,
     s3 as never,
     assignments as never,
+    notifications as never,
   );
-  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3, assignments, tokens };
+  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3, assignments, tokens, notifications };
 }
 
 describe('CrmCampaignDispatcher', () => {
@@ -914,6 +920,68 @@ describe('CrmCampaignDispatcher', () => {
         expect.objectContaining({ data: expect.objectContaining({ status: 'failed', recipients_failed: 1 }) }),
       );
       expect(outbound.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('al terminar avisa a quien confirmó el envío, con enlace a su resultado', async () => {
+      const { dispatcher, prisma, notifications } = setup({ row: { ...campaign(), name: 'Navidad' } as never });
+      active(prisma, NOW);
+      prisma.audit_logs.findMany.mockResolvedValue([
+        { resource_id: 30, user_id: 9, metadata: { reason: 'crm_campaign_scheduled' } },
+      ]);
+      prisma.crm_campaigns.findUnique.mockResolvedValue({ ...campaign(), id: 33, name: 'Navidad' } as never);
+      prisma.crm_messages.groupBy.mockResolvedValue([
+        { status: 'delivered', _count: { _all: 2 } },
+        { status: 'failed', _count: { _all: 1 } },
+      ]);
+      await dispatcher.run(NOW);
+      expect(notifications.sendToUser).toHaveBeenCalledTimes(1);
+      expect(notifications.sendToUser).toHaveBeenCalledWith(
+        1,
+        9,
+        'crm_campaign_finished',
+        'Terminó el envío de «Navidad»',
+        'Salió para 2 clientes y falló para 1.',
+        { url: '/admin/customers/segments?envio=33', campaign_id: 33 },
+      );
+    });
+
+    it('no avisa dos veces si otro proceso ya cerró la campaña', async () => {
+      const { dispatcher, prisma, notifications } = setup();
+      active(prisma, NOW);
+      prisma.crm_campaigns.updateMany.mockResolvedValue({ count: 0 });
+      prisma.crm_messages.groupBy.mockResolvedValue([{ status: 'sent', _count: { _all: 2 } }]);
+      await dispatcher.run(NOW);
+      expect(notifications.sendToUser).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1482 · reintentar fallidos', () => {
+    const event = { campaign_id: 30, message_ids: [100, 101], attempt: 'r1' };
+    const retried = [100, 101].map((id) => ({
+      id,
+      template_variables: null,
+      conversation: { customer_id: id, contact_address: '+573001234501' },
+    }));
+
+    it('vuelve a poner en cola los mismos mensajes, con un trabajo nuevo y sin crear otros', async () => {
+      const { dispatcher, prisma, outbound } = setup();
+      prisma.crm_messages.findMany.mockResolvedValueOnce(retried as never);
+      await dispatcher.onRetry(event);
+      expect(outbound.enqueue.mock.calls).toEqual(
+        [100, 101].map((id) => [id, { delayMs: 0, source: 'system:crm-campanas', attempt: 'r1' }]),
+      );
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
+    });
+
+    it('si la cola falla, los que siguen esperando terminan fallidos con su motivo', async () => {
+      const { dispatcher, prisma, outbound } = setup();
+      prisma.crm_messages.findMany.mockResolvedValueOnce(retried as never);
+      outbound.enqueue.mockRejectedValueOnce(new Error('redis'));
+      await dispatcher.onRetry(event);
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [100, 101] }, campaign_id: 30, status: 'queued' },
+        data: expect.objectContaining({ status: 'failed', error_code: 'ENQUEUE_FAILED' }),
+      });
     });
   });
 });

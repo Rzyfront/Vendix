@@ -34,6 +34,13 @@ import { campaignCustomerTokens, campaignStoreTokens } from './campaign-recipien
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
 import { pickCampaignTemplate } from './campaign-template-pick';
 import { applyPendingOptOuts, linkConversationToCustomer } from '../contact-link/link-conversation';
+import { NotificationsService } from '../../../notifications/notifications.service';
+import {
+  CRM_CAMPAIGN_RETRY_EVENT,
+  type CampaignRetryEvent,
+} from './crm-campaign-history.service';
+import { campaignSenders } from './campaign-senders';
+import { campaignFailureText } from './campaign-failure-text';
 
 /** Messages per second one store's campaign hands to the outbound queue. */
 export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
@@ -105,6 +112,7 @@ export class CrmCampaignDispatcher {
     private readonly tokens: TemplateTokenResolver,
     private readonly s3: S3Service,
     private readonly assignments: TemplateAssignmentsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   @OnEvent(CRM_CAMPAIGN_DISPATCH_EVENT, { async: true })
@@ -115,6 +123,27 @@ export class CrmCampaignDispatcher {
       // The cron picks it up again on its next run.
       this.logger.error(
         `Campaign ${event.campaign_id} dispatch failed: ${(error as Error)?.message}`,
+      );
+    }
+  }
+
+  /**
+   * Sends again the messages «Reintentar fallidos» put back in the queue
+   * (QUI-1482). They keep their row, address and text; only the files of the
+   * template are signed again, because their links expire.
+   */
+  @OnEvent(CRM_CAMPAIGN_RETRY_EVENT, { async: true })
+  async onRetry(event: CampaignRetryEvent): Promise<void> {
+    try {
+      await this.requeue(event, new Date());
+    } catch (error) {
+      this.logger.error(
+        `Campaign ${event.campaign_id} retry failed: ${(error as Error)?.message}`,
+      );
+      // The worker skips a message that is no longer queued, so nothing that
+      // did get its job is sent after being told as failed.
+      await this.endRetry(event, 'ENQUEUE_FAILED', 'El mensaje no alcanzó a salir').catch(
+        () => undefined,
       );
     }
   }
@@ -162,12 +191,14 @@ export class CrmCampaignDispatcher {
 
     const active = await this.prisma.crm_campaigns.findMany({
       where: { status: 'sending', recipients_total: { gt: 0 } },
-      select: { id: true, started_at: true },
+      select: { id: true, started_at: true, finished_at: true },
       orderBy: { updated_at: 'asc' },
       take: BATCH * 5,
     });
-    for (const { id, started_at } of active) {
-      if (started_at && now.getTime() - started_at.getTime() > CAMPAIGN_STUCK_MS) {
+    for (const { id, started_at, finished_at } of active) {
+      // A send reopened by a retry keeps in `finished_at` when it was reopened.
+      const since = finished_at ?? started_at;
+      if (since && now.getTime() - since.getTime() > CAMPAIGN_STUCK_MS) {
         await this.closeStuck(id, now);
       }
       await this.refresh(id, now);
@@ -237,9 +268,132 @@ export class CrmCampaignDispatcher {
       data.status = sent === 0 && failed > 0 ? 'failed' : 'sent';
       data.finished_at = now;
     }
-    await this.prisma.crm_campaigns.updateMany({
+    const saved = await this.prisma.crm_campaigns.updateMany({
       where: { id: campaignId, status: 'sending' },
       data,
+    });
+    if (open === 0 && saved.count > 0) await this.notifyFinished(campaignId, { sent, failed });
+  }
+
+  /** Tells who confirmed the send that it ended; the notice opens its result. */
+  private async notifyFinished(
+    campaignId: number,
+    result: { sent: number; failed: number } | { reason: string },
+  ): Promise<void> {
+    try {
+      const campaign = await this.prisma.crm_campaigns.findUnique({
+        where: { id: campaignId },
+        select: { id: true, store_id: true, name: true, created_by_user_id: true },
+      });
+      if (!campaign) return;
+      const senders = await campaignSenders(this.prisma, campaign.store_id, [campaign], {
+        includeRetries: true,
+      });
+      const userId = senders.get(campaignId)?.id;
+      if (!userId) return;
+      const people = (count: number) => `${count} ${count === 1 ? 'cliente' : 'clientes'}`;
+      const [title, body] =
+        'reason' in result
+          ? [`La campaña «${campaign.name}» no salió`, result.reason]
+          : result.sent === 0
+            ? [`La campaña «${campaign.name}» falló`, `No le llegó a nadie: ${people(result.failed)} con falla.`]
+            : [
+                `Terminó el envío de «${campaign.name}»`,
+                `Salió para ${people(result.sent)}${result.failed ? ` y falló para ${result.failed}` : ''}.`,
+              ];
+      await this.notifications.sendToUser(
+        campaign.store_id,
+        userId,
+        'crm_campaign_finished',
+        title,
+        body,
+        { url: `/admin/customers/segments?envio=${campaignId}`, campaign_id: campaignId },
+      );
+    } catch (error) {
+      this.logger.warn(`Campaign ${campaignId} notice not sent: ${(error as Error)?.message}`);
+    }
+  }
+
+  private async requeue(event: CampaignRetryEvent, now: Date): Promise<void> {
+    const campaign = await this.prisma.crm_campaigns.findUnique({
+      where: { id: event.campaign_id },
+    });
+    if (!campaign || campaign.status !== 'sending') return;
+    const content = this.campaigns.contentFromCampaign({
+      ...campaign,
+      // Its segments may be gone: the recipients are already its messages.
+      segment_ids: campaign.segment_ids?.length ? campaign.segment_ids : [campaign.segment_id ?? 0],
+    });
+    let messages = await this.prisma.crm_messages.findMany({
+      where: { id: { in: event.message_ids }, campaign_id: campaign.id, status: 'queued' },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        template_variables: true,
+        conversation: { select: { customer_id: true, contact_address: true } },
+      },
+    });
+    let parts: CampaignTemplateParts | null = null;
+    if (content.channel === 'whatsapp') {
+      const optedOut = await applyPendingOptOuts(
+        this.prisma,
+        campaign.store_id,
+        messages.flatMap(({ conversation }) =>
+          conversation.customer_id
+            ? [{ customer_id: conversation.customer_id, address: conversation.contact_address }]
+            : [],
+        ),
+      );
+      const out = messages.filter((row) => optedOut.has(row.conversation.customer_id ?? 0));
+      if (out.length) {
+        await this.endRetry(
+          { ...event, message_ids: out.map((row) => row.id) },
+          'OPTED_OUT',
+          'El cliente se dio de baja',
+        );
+        messages = messages.filter((row) => !out.includes(row));
+      }
+      if (content.template_name) {
+        const loaded = await this.templateParts(campaign, content);
+        if (typeof loaded === 'string') {
+          await this.endRetry(event, 'template_unavailable', TEMPLATE_PART_FAILURES[loaded]);
+          return;
+        }
+        parts = loaded;
+      }
+    }
+    const rate = this.ratePerStore();
+    for (const [index, message] of messages.entries()) {
+      const variables = withFreshFiles(message.template_variables, parts);
+      if (variables) {
+        await this.prisma.crm_messages.updateMany({
+          where: { id: message.id, status: 'queued' },
+          data: { template_variables: variables },
+        });
+      }
+      await this.outbound.enqueue(message.id, {
+        delayMs: Math.floor(index / rate) * 1000,
+        source: 'system:crm-campanas',
+        attempt: event.attempt,
+      });
+    }
+    this.logger.log(
+      `Campaign ${campaign.id}: ${messages.length} failed messages queued again at ${now.toISOString()}`,
+    );
+  }
+
+  private async endRetry(
+    event: Pick<CampaignRetryEvent, 'campaign_id' | 'message_ids'>,
+    error_code: string,
+    error_message: string,
+  ): Promise<void> {
+    await this.prisma.crm_messages.updateMany({
+      where: {
+        id: { in: event.message_ids },
+        campaign_id: event.campaign_id,
+        status: 'queued',
+      },
+      data: { status: 'failed', error_code, error_message, failed_at: new Date() },
     });
   }
 
@@ -745,7 +899,7 @@ export class CrmCampaignDispatcher {
     extra: Record<string, unknown> = {},
   ): Promise<void> {
     this.logger.warn(`Campaign ${campaign.id} not sent: ${reason}${detail ? ` (${detail})` : ''}`);
-    await this.prisma.crm_campaigns.updateMany({
+    const failed = await this.prisma.crm_campaigns.updateMany({
       where: { id: campaign.id, status: 'sending' },
       data: { status: 'failed', finished_at: new Date() },
     });
@@ -757,5 +911,32 @@ export class CrmCampaignDispatcher {
       resourceId: campaign.id,
       metadata: { reason, detail: detail ?? null, ...extra },
     });
+    if (failed.count > 0) {
+      await this.notifyFinished(campaign.id, {
+        reason: campaignFailureText({ reason, detail }) ?? 'No se envió nada.',
+      });
+    }
   }
+}
+
+/** Template parameters with their files signed now; `null` when they carry none. */
+function withFreshFiles(
+  stored: Prisma.JsonValue,
+  parts: CampaignTemplateParts | null,
+): Prisma.InputJsonValue | null {
+  if (!parts || !stored || typeof stored !== 'object' || Array.isArray(stored)) return null;
+  const cards = Array.isArray(stored.carousel) ? stored.carousel : null;
+  if (!stored.header_media && !cards) return null;
+  return {
+    ...stored,
+    ...(stored.header_media && parts.header_media ? { header_media: parts.header_media } : {}),
+    ...(cards && parts.card_media
+      ? {
+          carousel: cards.map((card, i) => ({
+            ...(card as Prisma.JsonObject),
+            header_media: parts.card_media?.[i] ?? null,
+          })),
+        }
+      : {}),
+  } as unknown as Prisma.InputJsonValue;
 }

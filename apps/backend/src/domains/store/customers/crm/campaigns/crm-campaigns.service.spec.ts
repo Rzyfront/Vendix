@@ -120,7 +120,12 @@ function setup(options: {
     },
     audit_logs: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
-    withoutScope: () => ({ stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
+    // Answers, opt-outs and recipients of a send: raw SQL, proven against Postgres.
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    withoutScope: () => ({
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) },
+      $queryRaw: prisma.$queryRaw,
+    }),
   };
   prisma.$transaction.mockImplementation((work: (tx: unknown) => Promise<unknown>) => work(prisma));
   const segments = {
@@ -814,9 +819,8 @@ describe('CrmCampaignsService', () => {
     });
   });
 
-  it('reports the funnel with delivery, reads and opt-outs since the start', async () => {
-    const started = new Date('2026-10-30T10:00:00Z');
-    const { service, prisma } = setup({ campaign: draft({ status: 'sent', started_at: started }) });
+  it('reports the funnel, and splits who got it into unread, read without answer and answered', async () => {
+    const { service, prisma } = setup({ campaign: draft({ status: 'sent', started_at: new Date() }) });
     prisma.crm_messages.groupBy
       .mockResolvedValueOnce([
         { status: 'sent', _count: { _all: 2 } },
@@ -825,12 +829,7 @@ describe('CrmCampaignsService', () => {
         { status: 'failed', _count: { _all: 1 } },
       ])
       .mockResolvedValueOnce([{ error_code: 'OPTED_OUT', _count: { _all: 1 } }]);
-    prisma.crm_messages.findMany.mockResolvedValue([
-      { conversation: { customer_id: 1 } },
-      { conversation: { customer_id: 2 } },
-    ]);
-    prisma.store_users.count.mockResolvedValue(1);
-    prisma.crm_messages.count.mockResolvedValue(3);
+    prisma.$queryRaw.mockResolvedValueOnce([{ replied: 3, replied_read: 1, opted_out: 1 }]);
 
     const result = await asStore(() => service.get(30));
 
@@ -839,18 +838,64 @@ describe('CrmCampaignsService', () => {
       sent: 9,
       delivered: 7,
       read: 4,
+      charged: null,
       replied: 3,
+      unread: 3,
+      read_no_reply: 3,
       failed: 1,
       bounced: 0,
       opted_out: 1,
       failed_by_reason: { OPTED_OUT: 1 },
+      failures: [{ reason: expect.any(String), count: 1 }],
     });
-    expect(prisma.store_users.count).toHaveBeenCalledWith({
-      where: { user_id: { in: [1, 2] }, sms_consent: 'opted_out', consent_updated_at: { gte: started } },
+    const { unread, read_no_reply, replied, sent } = result.metrics;
+    expect(unread + read_no_reply + replied).toBe(sent);
+  });
+
+  describe('recipients of a send (QUI-1482)', () => {
+    const at = new Date('2026-12-20T15:00:00Z');
+    const message = (assigned_user_id: number | null) => ({
+      id: 7,
+      status: 'read',
+      template_variables: { variables: ['Ana', 5] },
+      conversation: {
+        id: 70,
+        contact_address: '+573001234501',
+        assigned_user_id,
+        customer: { id: 1, first_name: '', last_name: null, legal_name: 'Panadería Sol' },
+      },
     });
-    // QUI-1217 (9C): replied = messages with a recorded reply.
-    expect(prisma.crm_messages.count).toHaveBeenCalledWith({
-      where: { campaign_id: 30, replied_at: { not: null } },
+    const found = { id: 7, conversation_id: 70, customer_id: 1, reply_id: 71, replied_at: at, opted_out_at: null, total: 1 };
+    const read = (permissions: string[], assigned: number | null) => {
+      const t = setup({ campaign: draft({ status: 'sent' }) });
+      t.prisma.$queryRaw.mockResolvedValueOnce([found]);
+      t.prisma.crm_messages.findMany
+        .mockResolvedValueOnce([message(assigned)])
+        .mockResolvedValueOnce([{ id: 71, body: null, media: [{ type: 'audio' }] }]);
+      return RequestContextService.runIsolated(
+        { store_id: STORE, user_id: USER, is_super_admin: false, is_owner: false, permissions },
+        () => t.service.recipients(30, { result: 'replied' }),
+      );
+    };
+
+    it('shows the first answer and the chat to whoever may open it', async () => {
+      const page = await read(['store:crm_inbox:read'], USER);
+      expect(page).toMatchObject({ total: 1, page: 1 });
+      expect(page.data[0]).toMatchObject({
+        conversation_id: 70,
+        reply_text: 'Audio',
+        replied_at: at,
+        template_variables: ['Ana', '5'],
+        customer: { id: 1, first_name: 'Panadería Sol' },
+      });
+    });
+
+    it.each([
+      ['without permission to read chats', [], USER],
+      ['when the chat is of someone else', ['store:crm_inbox:read'], 88],
+    ])('%s it says there was an answer, but neither what it says nor the chat', async (_name, permissions, assigned) => {
+      const page = await read(permissions as string[], assigned as number);
+      expect(page.data[0]).toMatchObject({ conversation_id: null, reply_text: null, replied_at: at });
     });
   });
   it('QUI-1198 r5 H1 · bounced messages count as failed, show on their own and in the failure reasons', async () => {
@@ -872,7 +917,7 @@ describe('CrmCampaignsService', () => {
       expect.objectContaining({ sent: 5, delivered: 5, failed: 3, bounced: 2, failed_by_reason: { bounce_no_email: 2, OPTED_OUT: 1 } }),
     );
     expect(prisma.crm_messages.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ by: ['error_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
+      expect.objectContaining({ by: ['error_code', 'error_message', 'status_reason_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
     );
   });
 

@@ -2,22 +2,31 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Patch,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { sendXlsxReport } from '@common/reports/report-response.util';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CrmCampaignsService } from './crm-campaigns.service';
 import { CrmCampaignEmailService } from './crm-campaign-email.service';
+import { CrmCampaignHistoryService } from './crm-campaign-history.service';
+import { CrmCampaignFollowUpService } from './crm-campaign-follow-up.service';
 import {
   CreateCrmCampaignDto,
   CrmCampaignContentDto,
+  CrmCampaignFollowUpDto,
+  CrmCampaignHistoryQueryDto,
   CrmCampaignLaunchAudienceDto,
+  CrmCampaignPageQueryDto,
   CrmCampaignRecipientsQueryDto,
   CrmCampaignTestEmailDto,
   CrmCampaignsQueryDto,
@@ -39,6 +48,8 @@ export class CrmCampaignsController {
     private readonly service: CrmCampaignsService,
     private readonly emailService: CrmCampaignEmailService,
     private readonly response: ResponseService,
+    private readonly history: CrmCampaignHistoryService,
+    private readonly followUp: CrmCampaignFollowUpService,
   ) {}
 
   @Post('estimate')
@@ -71,9 +82,57 @@ export class CrmCampaignsController {
     );
   }
 
+  /** Every confirmed send, with search and filters (QUI-1482). Before `:id`. */
+  @Get('history')
+  async listHistory(@Query() query: CrmCampaignHistoryQueryDto) {
+    const { data, total, page, limit } = await this.history.list(query);
+    return this.response.paginated(data, total, page, limit);
+  }
+
+  /** Campaigns one customer received (QUI-1482). */
+  @Get('by-customer/:customerId')
+  async listForCustomer(
+    @Param('customerId', ParseIntPipe) customerId: number,
+    @Query() query: CrmCampaignPageQueryDto,
+  ) {
+    const { data, total, page, limit } = await this.history.forCustomer(customerId, query);
+    return this.response.paginated(data, total, page, limit);
+  }
+
   @Get(':id')
   async get(@Param('id', ParseIntPipe) id: number) {
-    return this.response.success(await this.service.get(id));
+    return this.response.success(await this.history.get(id));
+  }
+
+  /** Excel of a send: summary and every recipient (QUI-1482). */
+  @Get(':id/export')
+  @Header('Cache-Control', 'no-store')
+  async export(@Param('id', ParseIntPipe) id: number, @Res() res: Response): Promise<void> {
+    const { buffer, filename } = await this.history.exportReport(id);
+    sendXlsxReport(res, buffer, filename);
+  }
+
+  /** Recipients and cost of sending again only what failed (QUI-1482). */
+  @Post(':id/retry/estimate')
+  async estimateRetry(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.history.estimateRetry(id));
+  }
+
+  @Post(':id/retry')
+  async retry(@Param('id', ParseIntPipe) id: number, @Body() dto: SendCrmCampaignDto) {
+    return this.response.success(
+      await this.history.retry(id, dto.confirm_estimated_cost),
+      'Reintento iniciado',
+    );
+  }
+
+  /** A segment, tasks or opportunities with a group of a send (QUI-1482). */
+  @Post(':id/follow-up')
+  async createFollowUp(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CrmCampaignFollowUpDto,
+  ) {
+    return this.response.success(await this.followUp.create(id, dto), 'Seguimiento creado');
   }
 
   /** Edits a draft or a prepared campaign; what was sent never changes (QUI-1482). */

@@ -420,7 +420,7 @@ describe('crm-tasks-campaigns.tools', () => {
       confirm_estimated_cost: 1.25,
     });
     expect(deps.crmCampaignsService.send).toHaveBeenCalledTimes(1);
-    expect(deps.crmCampaignsService.send).toHaveBeenCalledWith(9, 1.25);
+    expect(deps.crmCampaignsService.send).toHaveBeenCalledWith(9, 1.25, 'vex');
     expect(out.summary).toBe(
       'Campaña «VIP noviembre» en envío a 38 destinatario(s).',
     );
@@ -510,7 +510,7 @@ describe('crm-tasks-campaigns.tools', () => {
       expect(deps.crmCampaignsService.launch).toHaveBeenCalledWith(50, {
         segment_ids: [3, 4],
         confirm_estimated_cost: 1.25,
-      });
+      }, 'vex');
       expect(deps.crmCampaignsService.send).not.toHaveBeenCalled();
     });
 

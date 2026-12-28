@@ -85,7 +85,7 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
     expect(Reflect.getMetadata(PERMISSIONS_KEY, CrmCampaignsController)).toEqual([
       'store:crm_campaigns:send',
     ]);
-    for (const handler of ['estimate', 'list', 'create', 'get', 'estimateSaved', 'send', 'cancel', 'recipients']) {
+    for (const handler of ['estimate', 'list', 'create', 'get', 'estimateSaved', 'send', 'cancel', 'recipients', 'listHistory', 'listForCustomer', 'export', 'estimateRetry', 'retry', 'createFollowUp']) {
       expect(
         Reflect.getMetadata(
           PERMISSIONS_KEY,

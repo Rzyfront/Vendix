@@ -508,7 +508,8 @@ describe('notification flow catalog', () => {
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
-      expect(adminFlows).toHaveLength(132);
+      // plus the end of a campaign send (QUI-1482).
+      expect(adminFlows).toHaveLength(133);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -747,8 +748,11 @@ describe('notification flow catalog', () => {
      * email nor padlock.
      */
     const ON_BY_PLAN = ['import_needs_review', 'import_completed', 'import_undo_expiring'];
-    /** QUI-1463 asks for this notice to reach the owner without turning it on first. */
-    const ON_BY_TICKET = ['payment_attempts_rising'];
+    /**
+     * QUI-1463 asks for this notice to reach the owner without turning it on
+     * first; QUI-1482, for the end of a send to reach who confirmed it.
+     */
+    const ON_BY_TICKET = ['payment_attempts_rising', 'crm_campaign_finished'];
     const isNew = (key: string) => ![...STAFF_SENT_TODAY, ...ON_BY_PLAN, ...ON_BY_TICKET].includes(key);
 
     it('the rise of stopped payments starts on in the bell, without email nor WhatsApp (QUI-1463)', () => {
