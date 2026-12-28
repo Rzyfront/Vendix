@@ -238,13 +238,20 @@ export class PaymentValidationActionsService {
     return scored as unknown as NoticeCandidate;
   }
 
-  /** ¿La transferencia salda la orden, sin otro pago por confirmar? (misma regla que validar a mano). */
-  async coversOrder(payment: LoadedPayment, db: StorePrismaService = this.prisma): Promise<boolean> {
+  /**
+   * ¿La transferencia salda la orden (`covers`)? ¿Supera lo que se debe hoy (`exceeds`),
+   * p. ej. porque se canceló un producto después de pedirla? Con lo segundo se puede
+   * validar a mano, pero no sola.
+   */
+  async orderBalance(
+    payment: LoadedPayment,
+    db: StorePrismaService = this.prisma,
+  ): Promise<{ covers: boolean; exceeds: boolean }> {
     try {
-      await this.assertCoversOrder(payment, db);
-      return true;
+      const unpaid = await this.assertCoversOrder(payment, db);
+      return { covers: true, exceeds: unpaid !== null && payment.amount > unpaid + 0.01 };
     } catch (error) {
-      if (error instanceof VendixHttpException) return false;
+      if (error instanceof VendixHttpException) return { covers: false, exceeds: false };
       throw error;
     }
   }
@@ -574,10 +581,11 @@ export class PaymentValidationActionsService {
    * Validar confirma UN pago y lleva la orden a `processing`; eso solo
    * equivale a «Registrar pago» si esa transferencia salda la orden. Con saldo
    * restante o con otro pago manual por confirmar (pagos mixtos), se usa
-   * «Registrar pago» en la orden.
+   * «Registrar pago» en la orden. Devuelve lo que se debe; `null` si no es de una
+   * orden o si es a crédito, que ya limita el valor a su cartera.
    */
-  private async assertCoversOrder(payment: LoadedPayment, db: StorePrismaService = this.prisma): Promise<void> {
-    if (payment.source_type !== 'order_payment' || payment.order_id == null) return;
+  private async assertCoversOrder(payment: LoadedPayment, db: StorePrismaService = this.prisma): Promise<number | null> {
+    if (payment.source_type !== 'order_payment' || payment.order_id == null) return null;
     const order = await db.orders.findFirst({
       where: { id: payment.order_id, store_id: RequestContextService.getStoreId() },
       select: {
@@ -620,6 +628,7 @@ export class PaymentValidationActionsService {
       order.payments ?? [],
       payment.amount,
     );
+    return order.payment_form === '2' ? null : unpaid;
   }
 
   private async confirm(payment: LoadedPayment, guard?: (tx: any) => Promise<void>): Promise<void> {

@@ -161,11 +161,13 @@ export class PaymentAutoValidationService {
     const inventory = (store?.settings as { inventory?: { pos_stock_scope?: string } } | null)?.inventory;
     const notice = candidate ? await this.noticeFacts(db, storeId, candidate.notice_id, payment, settings) : null;
 
+    const balance = await this.actions.orderBalance(payment, db);
     const decision = decideAutoValidation({
       settings,
       payment,
       still_pending: payment.pending_basis && isPendingByRecord(record, payment.resubmitted_at) && !reserved,
-      covers_order: await this.actions.coversOrder(payment, db),
+      covers_order: balance.covers,
+      exceeds_balance: balance.exceeds,
       order_block: await this.actions.orderBlock(payment, db),
       shared_account: await this.isSharedAccount(db, storeId, payment.bank_account_id),
       register_stock: inventory?.pos_stock_scope === 'register_location',
