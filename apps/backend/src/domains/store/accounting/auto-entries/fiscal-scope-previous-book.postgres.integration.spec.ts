@@ -10,6 +10,11 @@ import {
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { AutoEntryService } from './auto-entry.service';
+import {
+  MANUAL_REFUND_DELIVERY_KEY,
+  MANUAL_REFUND_DELIVERY_SOURCE,
+  ManualRefundDeliveryService,
+} from './manual-refund-delivery.service';
 import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
 import { PayrollFlowService } from '../../payroll/payroll-runs/payroll-flow.service';
 
@@ -891,7 +896,8 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
         shop.store_id,
       );
 
-    it('usa primero lo provisionado antes: el gasto queda una sola vez y no queda deuda', async () => {
+    /** 5.000.000 provisionados antes del cambio, 300.000 después y una liquidación por 5.500.000. */
+    async function settle() {
       const { shop, old_book, switchMode } = await twoBooks(back);
       const employee_id = await employee(shop);
       const from = await old_book();
@@ -927,12 +933,17 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
         pending_salary: 0,
         indemnification: 0,
       };
-      const approve = () =>
+      const approve = (expense_date?: Date) =>
         as(
           shop,
-          () => service.onSettlementApproved({ ...event, accounting_entity_id: to }),
+          () => service.onSettlementApproved({ ...event, accounting_entity_id: to, expense_date }),
           shop.store_id,
         );
+      return { shop, from, to, event, approve };
+    }
+
+    it('usa primero lo provisionado antes: el gasto queda una sola vez y no queda deuda', async () => {
+      const { shop, from, to, event, approve } = await settle();
       await approve();
       // Repetir el evento no traslada ni registra nada más.
       await approve();
@@ -958,6 +969,166 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       expect(await balance(to, SALARIES)).toBe(0);
       expect(await pending(shop)).toEqual([]);
     });
+
+    it.each([
+      ['los dos lados del traslado quedan en ese mes', false],
+      ['con ese mes ya cerrado en el libro anterior, su lado queda hoy y no se pierde', true],
+    ])('si el gasto va al mes pasado: %s', async (_case, closed) => {
+      const { shop, from, to, approve } = await settle();
+      const today = new Date();
+      const chosen = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
+      if (closed) {
+        await db.fiscal_periods.create({
+          data: {
+            organization_id: shop.organization_id,
+            accounting_entity_id: from,
+            name: 'Mes pasado',
+            start_date: new Date(Date.UTC(chosen.getUTCFullYear(), chosen.getUTCMonth(), 1)),
+            end_date: chosen,
+            status: 'closed',
+          },
+        });
+      }
+      await approve(chosen);
+
+      const entries = await db.accounting_entries.findMany({
+        where: {
+          organization_id: shop.organization_id,
+          source_type: { in: ['settlement.carried_out', 'settlement.carried_in', 'settlement.approved'] },
+        },
+        select: { source_type: true, accounting_entity_id: true, entry_date: true },
+      });
+      const placed = Object.fromEntries(
+        entries.map((entry) => [
+          entry.source_type,
+          [entry.accounting_entity_id, entry.entry_date.getTime() === chosen.getTime()],
+        ]),
+      );
+      expect(placed).toEqual({
+        'settlement.carried_out': [from, !closed],
+        'settlement.carried_in': [to, true],
+        'settlement.approved': [to, true],
+      });
+      expect(await balances(from, [SEVERANCE, PAYABLE])).toEqual([0, -5_000_000]);
+      expect(await balances(to, [SEVERANCE, RECEIVABLE])).toEqual([0, 5_000_000]);
+      expect(await pending(shop)).toEqual([]);
+    });
+  });
+
+  describe.each(SENSES)('intereses de una venta a crédito, %s', (_name, back) => {
+    const INTEREST = '421005';
+    const CUSTOMERS = '130505';
+    const CASH = '110505';
+    const INTEREST_ENTRY = 'credit_sale.interest';
+
+    async function creditSale(shop: Company) {
+      const order = await createOrder(shop.store_id);
+      const data = {
+        order_id: order.id,
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+      };
+      const post = <T>(fn: () => Promise<T>) => as(shop, fn, shop.store_id);
+      return {
+        order,
+        sell: () =>
+          post(() =>
+            service.onCreditSaleCreated({
+              ...data,
+              subtotal_amount: 100_000,
+              tax_amount: 0,
+              total_amount: 100_000,
+            }),
+          ),
+        charge: () =>
+          post(() => service.onCreditSaleInterest({ ...data, interest_amount: 20_000 })),
+      };
+    }
+    /** La devolución le entrega en efectivo los intereses pagados, por el camino real. */
+    async function giveBack(shop: Company, order_id: number) {
+      const refund = await db.refunds.create({
+        data: { order_id, amount: 100_000, interest_refund: 20_000, state: 'completed' },
+      });
+      const { id } = await db.accounting_entry_failures.create({
+        data: {
+          organization_id: shop.organization_id,
+          store_id: shop.store_id,
+          handler_key: MANUAL_REFUND_DELIVERY_KEY,
+          source_type: MANUAL_REFUND_DELIVERY_SOURCE,
+          source_id: refund.id,
+          error_message: 'PENDING_DELIVERY',
+          event_payload: {
+            version: 1,
+            refund_id: refund.id,
+            order_id,
+            store_id: shop.store_id,
+            organization_id: shop.organization_id,
+            user_id: shop.user_id,
+            payout_channel: 'cash',
+            prior_refund_ids: [],
+            interest: {
+              refunded: 20_000,
+              payouts: [{ effective_channel: 'cash', amount: 20_000 }],
+            },
+          },
+        },
+      });
+      const delivery = new ManualRefundDeliveryService(prisma, service, failures, {
+        isAreaEnabled: async () => true,
+        isSubflowEnabled: async () => true,
+      } as any);
+      await delivery.deliver(id);
+      // Entregarla otra vez no agrega nada.
+      await delivery.deliver(id);
+    }
+
+    it('los que se devuelven después salen del libro de la venta', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const from = await old_book();
+      const { order, sell, charge } = await creditSale(shop);
+      await sell();
+      await charge();
+      expect(await balances(from, [INTEREST, CUSTOMERS])).toEqual([-20_000, 120_000]);
+
+      const to = await switchMode();
+      await giveBack(shop, order.id);
+      expect(await balances(from, [INTEREST, CUSTOMERS, CASH])).toEqual([0, 120_000, -20_000]);
+      expect(await balances(to, [INTEREST, CUSTOMERS, CASH])).toEqual([0, 0, 0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('si la venta es de antes de registrar intereses, también', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const from = await old_book();
+      const { order, sell } = await creditSale(shop);
+      await sell();
+      const to = await switchMode();
+      await giveBack(shop, order.id);
+      // Lo pagado de más seguía restando en la cartera de esa venta.
+      expect(await balances(from, [INTEREST, CUSTOMERS, CASH])).toEqual([0, 120_000, -20_000]);
+      expect(await balances(to, [INTEREST, CUSTOMERS, CASH])).toEqual([0, 0, 0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it.each(['credit_sale.created', INTEREST_ENTRY])(
+      'si %s falló y se reintenta después, queda en el libro de la otra parte',
+      async (failed) => {
+        const { shop, old_book, switchMode } = await twoBooks(back);
+        const from = await old_book();
+        const { sell, charge } = await creditSale(shop);
+        failOnce(failed);
+        if (failed === INTEREST_ENTRY) await sell();
+        await expect((failed === INTEREST_ENTRY ? charge : sell)()).rejects.toThrow(
+          'fallo de prueba',
+        );
+        if (failed !== INTEREST_ENTRY) await charge();
+        const to = await switchMode();
+        await retry(shop, failed);
+        expect(await balances(from, [INTEREST, CUSTOMERS])).toEqual([-20_000, 120_000]);
+        expect(await balances(to, [INTEREST, CUSTOMERS])).toEqual([0, 0]);
+        expect(await pending(shop)).toEqual([]);
+      },
+    );
   });
 
   describe.each(SENSES)('proveedores, %s', (_name, back) => {

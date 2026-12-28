@@ -19,6 +19,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       postAutoEntry: jest.fn(),
       reconcilePurchaseVatContributionEntry: jest.fn(),
       voidRetriedCreditSale: jest.fn(),
+      creditSaleBook: jest.fn(),
       settleSupportDocumentEntry: jest.fn(),
       carryAfterRetry: jest.fn(),
       retryIntercompanyTransfer: jest.fn(),
@@ -233,6 +234,17 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       auto_entry_service.postAutoEntry.mockResolvedValue({ id: 502 });
       await processor.process({ data: { failure_id: FAILURE_ID } } as any);
       expect(auto_entry_service.voidRetriedCreditSale).toHaveBeenCalledWith({ order_id: 70, organization_id: 3, user_id: 7 });
+    });
+
+    it('QUI-1451: va al libro donde ya está la otra parte de la venta', async () => {
+      const { processor, auto_entry_service, failure_service } = createProcessor();
+      failure_service.findOne.mockResolvedValue(saleFailure);
+      auto_entry_service.creditSaleBook.mockResolvedValue(70);
+      auto_entry_service.postAutoEntry.mockResolvedValue({ id: 503 });
+      await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+      expect(auto_entry_service.postAutoEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ accounting_entity_id: 70 }),
+      );
     });
 
     it('sin asiento de venta no reversa nada; si la reversa falla, el reintento sigue abierto', async () => {

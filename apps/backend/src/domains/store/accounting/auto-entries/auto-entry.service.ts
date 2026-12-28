@@ -8365,6 +8365,11 @@ export class AutoEntryService {
     }>;
     /** Tienda de las líneas donde entra, si el documento no es de una tienda. */
     to_line_store_id?: number;
+    /**
+     * Día del documento que usa el saldo; sin él, hoy. Un lado cuyo mes ya está
+     * cerrado en su libro se registra hoy, para que no quede sin trasladar.
+     */
+    entry_date?: Date | null;
     user_id?: number;
   }): Promise<void> {
     const { organization_id, store_id, reference, concept } = data;
@@ -8409,12 +8414,21 @@ export class AutoEntryService {
         : line('intercompany_transfer.shipped.receivable', `Por cobrar entre libros de la empresa - ${reference}`, total, true);
       const lines = await Promise.all(debits_balance ? [...own, between] : [between, ...own]);
       const line_store_id = out ? undefined : data.to_line_store_id;
+      const accounting_entity_id = out ? data.from_entity_id : data.to_entity_id;
+      const closed =
+        data.entry_date &&
+        (await findClosedPeriodCovering(this.prisma.withoutScope(), {
+          organization_id,
+          accounting_entity_id,
+          date: data.entry_date,
+        }));
       return {
         source_type: `${data.source}.${out ? 'carried_out' : 'carried_in'}`,
         source_id: data.source_id,
         organization_id,
         store_id: leg_store_id,
-        accounting_entity_id: out ? data.from_entity_id : data.to_entity_id,
+        accounting_entity_id,
+        ...(data.entry_date && !closed && { entry_date: data.entry_date }),
         description: `${concept} ${out ? 'trasladado a' : 'recibido de'} otro libro de la empresa - ${reference}`,
         lines:
           line_store_id == null
@@ -9742,6 +9756,13 @@ export class AutoEntryService {
         source_id: data.refund_id,
         organization_id,
         store_id,
+        // QUI-1451: se deshacen en el libro donde quedó la venta, como su devolución.
+        accounting_entity_id:
+          sale?.accounting_entity_id ??
+          (await orderSaleEntityId(transaction ?? this.prisma.withoutScope(), {
+            organization_id,
+            order_id,
+          })),
         description: `Intereses devueltos - Devolución #${data.refund_id}`,
         lines: [
           income
@@ -10103,6 +10124,22 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * QUI-1451 — libro de una venta a crédito, o de sus intereses, que se reintenta:
+   * el de la otra parte si ya está registrada. Los abonos bajan una sola cartera, y
+   * partida en dos libros ninguno quedaría en cero.
+   */
+  async creditSaleBook(payload: AutoEntryEventData): Promise<number | undefined> {
+    const { organization_id, source_id: order_id, accounting_entity_id } = payload;
+    if (accounting_entity_id != null || !order_id) return accounting_entity_id;
+    const db = this.prisma.withoutScope();
+    return payload.source_type === CREDIT_SALE_INTEREST_SOURCE
+      ? orderSaleEntityId(db, { organization_id, order_id })
+      : postedOriginEntityId(db, organization_id, [
+          { source_type: CREDIT_SALE_INTEREST_SOURCE, ids: [order_id] },
+        ]);
   }
 
   /**
@@ -16882,6 +16919,8 @@ export class AutoEntryService {
         reference: data.settlement_number,
         concept: 'Saldo de prestaciones',
         balances: carried,
+        // El mismo mes elegido para el gasto de la liquidación.
+        entry_date: data.expense_date,
         user_id: data.user_id,
       });
     }
@@ -18693,9 +18732,28 @@ export class AutoEntryService {
           status: 'posted',
         },
       },
-      select: { debit_amount: true },
+      select: {
+        debit_amount: true,
+        entry: { select: { accounting_entity: { select: { scope: true } } } },
+      },
       orderBy: { id: 'asc' },
     });
+    // QUI-1451: si la otra tienda ya lo registró en su propio libro, esta parte va
+    // al de la suya, aunque entretanto rija el libro de la organización.
+    const own_book =
+      payload.accounting_entity_id == null &&
+      payload.store_id != null &&
+      counterpart?.entry?.accounting_entity?.scope === 'STORE'
+        ? await db.accounting_entities.findFirst({
+            where: {
+              organization_id,
+              store_id: payload.store_id,
+              scope: 'STORE',
+              is_active: true,
+            },
+            select: { id: true },
+          })
+        : null;
     const known =
       Number(counterpart?.debit_amount ?? 0) ||
       Number(payload.lines?.find((l) => l && l.debit_amount > 0)?.debit_amount ?? 0);
@@ -18713,6 +18771,7 @@ export class AutoEntryService {
 
     const event_data: AutoEntryEventData = {
       ...payload,
+      ...(own_book && { accounting_entity_id: own_book.id }),
       lines: await this.intercompanyLines(
         payload,
         transfer.transfer_number,
