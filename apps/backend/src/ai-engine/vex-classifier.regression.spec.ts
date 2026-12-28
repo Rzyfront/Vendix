@@ -1,3 +1,4 @@
+import { AI_CONFIG_KEY_INCLUDE } from './ai-config-security';
 import {
   CHAT_COMPLETIONS_ENDPOINT,
   ClassifierHttpClient,
@@ -88,7 +89,7 @@ describe('VexClassifierService — regresión del cliente genérico', () => {
 
     expect(prisma.ai_engine_applications.findUnique).toHaveBeenCalledWith({
       where: { key: 'vex_classifier' },
-      include: { config: true },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
     });
     expect(verdict).toEqual({
       value: 'accept',
