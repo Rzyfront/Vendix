@@ -103,10 +103,12 @@ export interface CascadeRunInput {
   /**
    * EVERY table of each source being analysed: persisting marks `skipped`
    * the tables of these sources that are not in the list (re-analysis). A
-   * lane that classifies only some tables of a source (e.g. L by page
-   * batches) must pass the rest too, or call `classify` and persist itself.
+   * lane that classifies only some tables of a source (the pages the AI just
+   * read) says so with `only_these`.
    */
   tables: readonly CascadeTableInput[];
+  /** `tables` are some of the tables of their sources: the others stay as they are. */
+  only_these?: boolean;
 }
 
 /**

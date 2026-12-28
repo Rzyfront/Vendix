@@ -345,6 +345,35 @@ export class ImportStagingValidationService {
   }
 
   /**
+   * {@link revalidateTable} of several tables that changed together (the pages
+   * of one invoice, u4-09): each one, then once what depends on them. One by
+   * one, every page would validate again all the others.
+   */
+  async revalidateTables(
+    run: StagingRunRecord,
+    tableIds: readonly bigint[],
+    checkpoint?: () => Promise<void>,
+    { documents = true, regrouped = [] }: { documents?: boolean; regrouped?: readonly bigint[] } = {},
+  ): Promise<void> {
+    const tables: StagingTableRecord[] = [];
+    for (const id of new Set(tableIds)) tables.push(await this.validateTable(run, id, checkpoint));
+    /** The first table of each `key`: it speaks for the rest. */
+    const oneOf = (key: (table: StagingTableRecord) => string) =>
+      [...new Map([...tables].sort((a, b) => (a.id < b.id ? 1 : -1)).map((table) => [key(table), table])).values()];
+    const pages = new Set<bigint>([...regrouped, ...tables.map((table) => table.id)]);
+    for (const table of oneOf((t) => `${t.source_id}|${t.target_key}`)) {
+      (await this.documentTables(run, table)).forEach((id) => pages.add(id));
+    }
+    // The first ones were validated before their siblings had their columns.
+    await this.revalidateDocuments(run, [...pages], checkpoint);
+    for (const table of oneOf((t) => `${t.target_key}|${t.movement}`)) await this.revalidateStockSheets(run, table, checkpoint);
+    if (!documents) return;
+    for (const table of oneOf((t) => String(t.source_id))) {
+      if (isDocumentTable(table)) await this.validateDocuments(run, table.source_id, checkpoint);
+    }
+  }
+
+  /**
    * Tables whose document depends on `table` (u4-07). With `regroup`, the ones
    * a change of its module or header can put in another document: read before
    * the change and validated after it, because by then `table` may have left.

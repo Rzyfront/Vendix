@@ -37,6 +37,7 @@ import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
 import { dropHalfBatch } from './import-half-read';
+import { ImportAiTablesService } from './import-ai-tables.service';
 import { ImportRereadRescueService } from './import-reread-rescue.service';
 import { IMPORT_AI_FINAL_SOURCE_FAILURES } from './import-ai-lane-reader';
 import {
@@ -454,6 +455,8 @@ export class AiPauseService implements ImportAiReadPause {
     @Optional() private readonly progress?: ImportProgressPublisher,
     /** u4-06: a reread nobody finishes goes back to its preview. */
     @Optional() private readonly rereads?: ImportRereadRescueService,
+    /** u4-09: what a reader that died had read keeps its module, or its question. */
+    @Optional() private readonly aiTables?: ImportAiTablesService,
   ) {}
 
   // ─── Pause (the reader's port) ────────────────────────────────────────────
@@ -1046,6 +1049,8 @@ export class AiPauseService implements ImportAiReadPause {
     sources: readonly PauseSourceRow[],
     cutoff: Date | null,
   ): Promise<boolean> {
+    // Before the run is the person's again: «Seguir sin IA» loads what is there.
+    await this.aiTables?.settleRead(run.id);
     const pending = this.readableOf(run, sources);
     const left = new Map(pending.map((s) => [s.id, new Set(s.pages_pending ?? [])]));
     const bySource = resumeAcceptedEstimate(consent, pending, sources)

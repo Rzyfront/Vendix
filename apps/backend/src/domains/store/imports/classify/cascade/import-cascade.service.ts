@@ -222,7 +222,7 @@ export class ImportCascadeService {
     }
     const result = await this.classify(effective);
     if (this.persistence && result.k.calls > 0) await this.persistence.addKCalls(ref, result.k.calls);
-    const table_ids = this.persistence ? await this.persistence.persist(ref, result) : new Map<string, bigint>();
+    const table_ids = this.persistence ? await this.persistence.persist(ref, result, { only_these: input.only_these }) : new Map<string, bigint>();
     return { ...result, table_ids };
   }
 
