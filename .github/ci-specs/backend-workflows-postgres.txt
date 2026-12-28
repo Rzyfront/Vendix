@@ -11,6 +11,7 @@ src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.in
 src/domains/store/accounting/auto-entries/intercompany-stock-transfer.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/transfer-shortage.postgres.integration.spec.ts
 src/domains/store/analytics/services/cash-profit-returned-money.postgres.integration.spec.ts
+src/domains/store/analytics/services/matching-reports.postgres.integration.spec.ts
 src/domains/store/attendance/attendance.postgres.integration.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
 src/domains/store/cash-registers/sessions/voided-payment-reversals.postgres.integration.spec.ts

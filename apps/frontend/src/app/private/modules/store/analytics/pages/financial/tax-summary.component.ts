@@ -224,7 +224,13 @@ import {
             <div class="text-lg font-bold text-[var(--color-text-primary)]">
               {{ data()?.iva_generado | currency }}
             </div>
-            <div class="text-[10px] text-[var(--color-text-secondary)] mt-0.5">Ventas gravadas</div>
+            <div class="text-[10px] text-[var(--color-text-secondary)] mt-0.5">
+              @if (data()?.iva_devuelto) {
+                Devuelto: {{ data()?.iva_devuelto | currency }}
+              } @else {
+                Ventas gravadas
+              }
+            </div>
           </div>
           <div class="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
             <div class="text-xs font-medium text-[var(--color-text-secondary)] mb-1">INC generado</div>
