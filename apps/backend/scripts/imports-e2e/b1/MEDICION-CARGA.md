@@ -2,7 +2,7 @@
 
 > Como dueño de una tienda grande que viene de otro sistema, quiero subir mis 50.000 productos, clientes o saldos y que terminen de cargar, para no partir mis archivos ni quedarme esperando sin saber si algo falló.
 
-**Resultado vigente (28-dic): el worker ya no muere, pero el peor escenario no baja de 2.253 MiB de forma fiable.** Con el código de u5-18 llega a 2.241 y 2.251 MiB con 4 cargas a la vez, y a 2.225 y 2.272 con 2. Una de las cuatro corridas se pasa. Bajar a 2 cargas no lo arregla. Ver [Memoria después de u5-18](#memoria-después-de-u5-18).
+**Resultado vigente (28-dic): el worker ya no muere, pero el peor escenario no cumple el tope de 2.253 MiB.** Con el código final de u5-18 (`1466db9012`), seis corridas: 2.263, 2.241 y 2.283 MiB con 4 cargas a la vez; 2.249, 2.264 y 2.239 con 2. Tres se pasan, hasta por 30. Bajar a 2 cargas no lo arregla. Ver [Memoria después de u5-18](#memoria-después-de-u5-18).
 
 **Saldos y numeración:** ya se cumplen con u5-37 (27-dic). Ver [Saldos y cartera después de u5-37](#saldos-y-cartera-después-de-u5-37).
 
@@ -120,42 +120,45 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez)
 
 ## Memoria después de u5-18
 
-El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1 MB de XML. Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048). En la evidencia, las líneas llevan `"unidad": "u5-18"` y el código medido. Código final: `1976e42064`.
+El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1 MB de XML. Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048). En la evidencia, las líneas llevan `"unidad": "u5-18"` y el código medido. Código final: `1466db9012`.
 
-**El objetivo no se cumple de forma fiable.** Todas las corridas completas del peor escenario, en MiB (tope: 2.253):
+**El objetivo no se cumple.** Todas las corridas completas del peor escenario, en MiB (tope: 2.253; en negrita, las que se pasan):
 
-| Código | 4 cargas a la vez | 2 cargas a la vez |
-|---|---|---|
-| Antes de u5-18 | Worker muerto | Worker muerto |
-| `2ae82a536f`, primera versión | 2.237 y 2.231 | 2.248 |
-| `063db9cde5` y `038c245859`, corregida la revisión | **2.258** | **2.262** |
-| `1976e42064`, final: el archivo no se copia al hilo | 2.251 y 2.241 | 2.225 y **2.272** |
+| Código | El Excel y el hilo | 4 cargas a la vez | 2 cargas a la vez |
+|---|---|---|---|
+| Antes de u5-18 | Libro entero | Worker muerto | Worker muerto |
+| `f610534ff5`, partes de 4 MB | Copiado | **2.270** | **2.302** |
+| `2ae82a536f`, partes de 1 MB | Copiado | 2.237 y 2.231 | 2.248 |
+| `063db9cde5` y `038c245859`, corregida la revisión 1 | Copiado | **2.258** | **2.262** |
+| `1976e42064` | Copiado (ver abajo) | 2.251 y 2.241 | 2.225 y **2.272** |
+| `1466db9012`, **final** | **Compartido** | **2.263**, 2.241 y **2.283** | 2.249, **2.264** y 2.239 |
 
-- **La diferencia entre corridas (47 MiB con el mismo código) es mayor que el margen.** Por eso una corrida que cabe no prueba que quepa siempre, y 4 o 2 cargas dan lo mismo.
-- En las nueve corridas con cifra el worker terminó: el contenedor tiene 2.560 MiB y el tope de 2.253 deja un margen a propósito.
-- En las seis últimas: 12.000 de 12.000 productos creados en cada una, ninguno sin inventario y ningún trabajo atascado.
-- En la de 2.225 la máquina estaba muy cargada: dos transacciones vencieron (17,3 s) y se reintentaron, y una lectura tardó 91 s de los 120 permitidos. En las demás, la lectura más larga fue de 40,3 s y ninguna transacción venció.
+- **`1976e42064` no compartía el Excel, aunque se presentó así.** La condición que decidía compartirlo comparaba con un valor que ese campo nunca tiene, y el archivo se seguía copiando. Sus corridas sirven como medición del Excel copiado. `1466db9012` lo corrige y una prueba pasa por el servicio de análisis para comprobarlo.
+- **Compartir el archivo no baja el pico del escenario completo.** Ahorra en el hilo medido solo, pero aquí se pierde entre las diferencias de una corrida a otra: 42 MiB con el mismo código y las mismas cargas.
+- En las 17 corridas completas con cifra el worker terminó: el contenedor tiene 2.560 MiB y el tope de 2.253 deja un margen a propósito.
+- En las seis del código final: 12.000 de 12.000 productos creados en cada una, ninguno sin inventario, ningún trabajo atascado, ninguna transacción vencida (la mayor, 11,7 s) y ninguna lectura de más de 25 s.
+- En la de 2.225, con `1976e42064`, la máquina estaba muy cargada: dos transacciones vencieron (17,3 s) y se reintentaron, y una lectura tardó 91 s de los 120 permitidos.
 
 **De quién es la memoria.** Cada parte se corrió sola (`U515_PEOR`). Los picos no se suman, porque no caen en el mismo momento:
 
-| Parte | Pico (MiB) | Código |
+| Parte | Código final, `1466db9012` | Antes, dentro de u5-18 |
 |---|---|---|
-| Reposo | 1.329 | `04e7624f4e` |
-| Las cargas, con 4 y con 2 a la vez | 1.713 y 1.717 | `f610534ff5` |
-| Los cuatro libros (2.279 con el lector anterior) | 1.821 | `038c245859` |
-| La IA: tres PDF de 50 páginas y tres RUT | 1.904; 579 fuera del heap | `f610534ff5` |
-| Dividir el libro de 100.000 × 40, solo (2.250 con el lector anterior) | 1.610 y 1.826 | `04e7624f4e` y final |
-| Hilo lector solo, 100.000 × 40: lo que agrega (673 y 678 con el anterior) | 70 a 100; 101 a 113 si se copia el archivo | final |
+| Reposo | 1.276 | 1.328 a 1.356 |
+| Las cargas, con 4 y con 2 a la vez | 1.709 y 1.716 | 1.713 y 1.717 |
+| Los cuatro libros (2.279 con el lector anterior) | 1.825 | 1.821 y 1.851 |
+| La IA: tres PDF de 50 páginas y tres RUT | 1.830; 592 fuera del heap | 1.904; 579 fuera del heap |
+| Dividir el libro de 100.000 × 40, solo (2.250 con el lector anterior) | 1.759 | 1.610 a 1.867 |
+| Hilo lector solo, 100.000 × 40: lo que agrega (673 y 678 con el anterior) | No se repitió | 70 a 100 compartido; 101 a 113 copiado |
 
 - **Al lector le quedan unos 90 MiB propios.** Casi la mitad es el heap del hilo; cargar las librerías, sin leer nada, ya son 25. Bajar la ventana a 512 KB o limitar la generación joven no ahorra.
-- **En el pico, el heap del proceso está en unos 1.450 a 1.500 MiB, y tras limpiar usa a lo sumo unos 1.000.** El resto, unos 500, es memoria que Node todavía no recogió. Eso explica también que `dividir-ancho` varíe 216 MiB entre dos corridas. Otros 480 a 510 están fuera del heap, casi todos de la IA.
-- **Qué falta para cumplir con holgura:** bajar el reposo o la IA. No es del lector y no se tocó. `en_el_pico` dice en cada corrida a los cuántos segundos cae el pico, cuánto es heap y si se leía un libro.
+- **En el pico, el heap del proceso está en unos 1.450 a 1.500 MiB, y tras limpiar usa a lo sumo unos 1.000.** El resto, unos 500, es memoria que Node todavía no recogió. Eso explica también que `dividir-ancho` varíe unos 200 MiB entre corridas. Otros 480 a 510 están fuera del heap: sin la IA, esa cifra es de 80 a 129.
+- **Qué falta para cumplir con holgura:** bajar el reposo, la IA o la memoria que Node deja sin recoger. No es del lector y no se tocó. `en_el_pico` dice en cada corrida a los cuántos segundos cae el pico, cuánto es heap y si se leía un libro.
 - **Repetir `peor` con 4 cargas sobre la integración ya unida, antes de u6-30**, y más de una vez.
 
 **Límites conocidos del lector**
 
 - **La huella del contenido (C4) lee el libro entero.** Solo la llevan los libros de hasta 10.000 filas. Con 9.900 × 200, el heap del hilo llega a 422 MB de los 512, igual que antes de u5-18 (420); sin huella serían 114. Dueña propuesta: la unidad de la huella C4.
-- **Un xlsx escrito de forma poco usual se lee entero**, con la memoria de antes: UTF-16, hojas fuera de `worksheets/`, filas en desorden. Queda en el registro del worker: `Excel de N bytes leído entero y no por partes`.
+- **Un xlsx escrito de forma poco usual se lee entero**, con la memoria de antes: UTF-16, hojas fuera de `worksheets/`, filas en desorden, el número de un texto compartido en CDATA. Queda en el registro del worker: `Excel de N bytes leído entero y no por partes`.
 - **Leer tarda más.** Tiempos del hilo solo, en segundos:
 
 | Libro | Lector anterior | u5-18 |
@@ -171,7 +174,7 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 
 | Valor | Hoy | Propuesta |
 |---|---|---|
-| Cargas a la vez | 4 | **Se quedan 4** (u5-18): bajar a 2 no ahorra memoria; con 2 también se pasó una corrida. Las cargas solas llegan a 1.713 MiB con 4 y a 1.717 con 2 |
+| Cargas a la vez | 4 | **Se quedan 4** (u5-18): bajar a 2 no ahorra memoria; con el código final se pasan dos de tres corridas con 4 y una de tres con 2. Las cargas solas llegan a 1.709 MiB con 4 y a 1.716 con 2 |
 | Análisis a la vez / IA a la vez | 3 / 3 | Sin cambio |
 | Tope descomprimido / heap del hilo | 128 MB / 512 MB | Sin cambio: 120 MB usan 451 |
 | Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen. Con u5-18, de 13 a 18 s sin otro trabajo en esta máquina y hasta 40,3 s en el peor escenario; 91 s en una corrida con la máquina muy cargada |
