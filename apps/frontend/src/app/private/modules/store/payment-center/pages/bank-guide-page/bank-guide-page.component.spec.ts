@@ -4,6 +4,7 @@ import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angul
 import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import type { BankAccountOption } from '../../../../../../shared/components/payment-collector/payment-collector.model';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { BankConnectionStripComponent } from '../../components/bank-connection-strip/bank-connection-strip.component';
@@ -40,7 +41,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
   let fixture: ComponentFixture<BankGuidePageComponent> | null = null;
   let router: Router;
 
-  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean; permissions?: string[] } = {}) {
+  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean; permissions?: string[]; editable?: BankAccountOption[] } = {}) {
     let current = settings(opts.settings);
     let guide: BankGuideProgress = {
       bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [],
@@ -56,8 +57,10 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     api.bankGuideImages.and.returnValue(of({}));
     api.gmailCode.and.returnValue(of({ available: false, code: null, link: null, expires_at: null }));
     api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-27T13:59:00.000Z' }));
-    center = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['bankAccounts', 'createBankAccount', 'notice']);
+    center = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['bankAccounts', 'createBankAccount', 'editableBankAccounts', 'updateBankAccount', 'notice']);
     center.bankAccounts.and.returnValue(of([{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '1234' }]));
+    center.editableBankAccounts.and.returnValue(of(opts.editable ?? []));
+    center.updateBankAccount.and.returnValue(of({}));
     TestBed.configureTestingModule({
       imports: [BankGuidePageComponent],
       providers: [
@@ -68,7 +71,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
         { provide: AuthFacade, useValue: { hasPermission: (p: string) => opts.permissions?.includes(p) ?? opts.canEdit ?? true, isOwner: () => true, isAdmin: () => false } },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota', vexEnabled: () => true } },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$ ${v}` } },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         {
           provide: ActivatedRoute,
           useValue: { snapshot: { queryParamMap: convertToParamMap(opts.step ? { paso: String(opts.step) } : {}) } },
@@ -159,11 +162,11 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
 
   it('creates an account and chooses it', async () => {
     const page = await open({ step: 2 });
-    center.createBankAccount.and.returnValue(of({ id: 8 }));
-    page.accountForm.setValue({ name: '', account_number: '12' });
+    center.createBankAccount.and.returnValue(of({ id: 8, name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' }));
+    page.accountForm.setValue({ name: '', account_number: '12', bre_b_key: '' });
     await page.createAccount();
     expect(center.createBankAccount).not.toHaveBeenCalled();
-    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    page.accountForm.setValue({ name: '', account_number: '000-005678', bre_b_key: '' });
     await page.createAccount();
     expect(center.createBankAccount).toHaveBeenCalledOnceWith({ name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' });
     expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
@@ -175,6 +178,34 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
   };
   const clickButton = (label: string) =>
     Array.from((fixture?.nativeElement as HTMLElement).querySelectorAll('button')).find((b) => b.textContent?.includes(label))?.click();
+
+  it('a repeated number takes the holder and the key just written, instead of dropping them (QUI-1461)', async () => {
+    const page = await open({ step: 2 });
+    center.createBankAccount.and.returnValue(of({ id: 3, name: 'Principal', bank_name: 'Persona de Ejemplo', account_number: '000-001234' }));
+    page.accountForm.setValue({ name: 'Tienda de Ejemplo', account_number: '000-001234', bre_b_key: ' @mitienda ' });
+    await page.createAccount();
+    expect(center.createBankAccount.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ bre_b_key: '@mitienda' }));
+    expect(center.updateBankAccount).toHaveBeenCalledOnceWith(3, {
+      name: 'Tienda de Ejemplo', bank_name: 'Bancolombia', bank_code: null, bre_b_key: '@mitienda',
+    });
+  });
+
+  it('an unknown bank invites to choose it here, offers the old text as holder and corrects the same account', async () => {
+    const editable = [{ id: 3, name: 'Principal', bank_name: 'Persona de Ejemplo', bank_code: null, account_number: '000-001234', bre_b_key: '@vieja' }];
+    const page = await open({ step: 2, editable });
+    expect(text()).toContain('Elige el banco');
+    clickButton('Elige el banco');
+    await settle();
+    expect(page.editForm.getRawValue()).toEqual({ name: 'Principal', bre_b_key: '@vieja' });
+    page.chooseAccountBank({ bank_name: 'Bancolombia', bank_code: null });
+    await settle();
+    expect(page.editForm.controls.name.value).toBe('Principal');
+    clickButton('Pasarlo a Titular');
+    await page.saveAccount();
+    expect(center.updateBankAccount).toHaveBeenCalledOnceWith(3, { name: 'Persona de Ejemplo', bank_name: 'Bancolombia', bank_code: null });
+    expect(center.createBankAccount).not.toHaveBeenCalled();
+    expect(page.editing()).toBeNull();
+  });
 
   it('a closed account does not block choosing another one, and does not count as chosen', async () => {
     const page = await open({ step: 2, settings: closedAccount });
@@ -189,8 +220,8 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
 
   it('a closed account can be removed, and does not block creating a new one', async () => {
     const page = await open({ step: 2, settings: closedAccount });
-    center.createBankAccount.and.returnValue(of({ id: 8 }));
-    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    center.createBankAccount.and.returnValue(of({ id: 8, name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' }));
+    page.accountForm.setValue({ name: '', account_number: '000-005678', bre_b_key: '' });
     await page.createAccount();
     expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [8] });
     fixture?.destroy();
@@ -208,7 +239,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     expect(fixture?.nativeElement.querySelector('form')).toBeNull();
     expect(text()).not.toContain('Crea la primera aquí');
     expect(text()).toContain('Pídele que la cree');
-    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    page.accountForm.setValue({ name: '', account_number: '000-005678', bre_b_key: '' });
     await page.createAccount();
     expect(center.createBankAccount).not.toHaveBeenCalled();
   });
@@ -241,7 +272,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     expect(text()).toContain('Primero elige tu banco');
     expect(text()).not.toContain('Cuenta nueva de');
     expect(fixture?.nativeElement.querySelector('form')).toBeNull();
-    page.accountForm.setValue({ name: '', account_number: '000-005678' });
+    page.accountForm.setValue({ name: '', account_number: '000-005678', bre_b_key: '' });
     await page.createAccount();
     expect(center.createBankAccount).not.toHaveBeenCalled();
     await page.chooseBank('bancolombia');

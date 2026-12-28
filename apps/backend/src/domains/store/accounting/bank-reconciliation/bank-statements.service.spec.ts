@@ -224,6 +224,12 @@ describe('Subir el extracto en PDF o Excel (interruptor encendido)', () => {
     expect(rows()).toEqual([]);
   });
 
+  it('una cuenta con «Otro» no se marca como de otro banco (QUI-1461)', async () => {
+    account({ account_number: '12', bank_name: 'BBVA', bank_code: 'otro' });
+    expect((await look()).statement).toMatchObject({ other_bank: null });
+    expect((await look()).statement.problem).not.toBe('bank_mismatch');
+  });
+
   describe('otro banco nombrado en el archivo', () => {
     const book = (above: string, below: string) =>
       syntheticWorkbook([

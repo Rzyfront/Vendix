@@ -14,6 +14,8 @@ RUN mkdir -p apps/frontend && ln -s /app/scripts apps/frontend/scripts
 # imagen (con `WORKDIR /app`) es `/backend/...`. Sin esto el build falla con
 # TS2307 porque `../backend` no existiría en la imagen.
 COPY apps/backend/src/common/money-kernel/ /backend/src/common/money-kernel/
+# La lista de bancos (`@colombian-banks`), por lo mismo.
+COPY apps/backend/src/common/banks/ /backend/src/common/banks/
 RUN npm run build -- --configuration=production
 
 # ---- Nginx Stage ----

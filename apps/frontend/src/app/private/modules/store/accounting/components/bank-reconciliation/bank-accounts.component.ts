@@ -17,6 +17,7 @@ import {
   ToastService,
   CardComponent,
 } from '../../../../../../shared/components';
+import { needsBankChoice } from '@colombian-banks';
 import { injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
@@ -217,7 +218,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
             class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-3 bg-[var(--color-surface-secondary)] rounded-lg
                       text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1"
           >
-            <div class="col-span-3">Nombre</div>
+            <div class="col-span-3">Titular</div>
             <div class="col-span-2">Banco</div>
             <div class="col-span-2">No. Cuenta</div>
             <div class="col-span-2 text-right">Balance Actual</div>
@@ -267,9 +268,19 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                         </span>
                       </div>
                       <div class="flex items-center gap-2 mt-1 flex-wrap">
-                        <span class="text-xs text-text-secondary">{{
-                          account.bank_name
-                        }}</span>
+                        @if (needsBank(account)) {
+                          <button
+                            type="button"
+                            class="py-1 text-xs font-semibold text-warning underline"
+                            (click)="editAccount(account)"
+                          >
+                            Elige el banco
+                          </button>
+                        } @else {
+                          <span class="text-xs text-text-secondary">{{
+                            account.bank_name
+                          }}</span>
+                        }
                         <span class="text-xs font-mono text-text-secondary">{{
                           account.account_number
                         }}</span>
@@ -339,7 +350,18 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                     }
                   </div>
                   <div class="col-span-2 text-sm text-gray-600 truncate">
-                    {{ account.bank_name }}
+                    @if (needsBank(account)) {
+                      <button
+                        type="button"
+                        class="font-semibold text-warning underline"
+                        [title]="'Hoy dice «' + account.bank_name + '»'"
+                        (click)="editAccount(account)"
+                      >
+                        Elige el banco
+                      </button>
+                    } @else {
+                      {{ account.bank_name }}
+                    }
                   </div>
                   <div class="col-span-2 text-sm font-mono text-text-secondary">
                     {{ account.account_number }}
@@ -618,6 +640,11 @@ export class BankAccountsComponent {
     this.router.navigate([
       `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/unassigned-payments`,
     ]);
+  }
+
+  /** Solo a quien puede corregirla; los demás ven lo que está escrito. */
+  needsBank(account: BankAccount): boolean {
+    return account.can_edit !== false && needsBankChoice(account);
   }
 
   getStatusLabel(status: string): string {
