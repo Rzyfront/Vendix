@@ -86,6 +86,7 @@ import { buildImportReportWorkbook } from '../reports/import-report-workbook';
 import { importCanReadTarget } from '../reports/import-report-permissions';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
+  INVENTORY_ADJUSTED_SOURCE_TYPE,
   PROBE_VARIANT_ENTITY,
   PosteriorProbeShared,
   revertBlockRule,
@@ -1146,49 +1147,59 @@ export function importRevertNotices(
   soft: ImportRevertPreview['soft_dependencies'],
   withoutEntry: ReadonlySet<ImportRevertNode>,
   value = 0,
-): string[] {
+  /** The balance is asked for, but it stays: it cannot be offered as the way out. */
+  openingHeld = false,
+): { direction: ImportRevertPreview['soft_dependencies'][number]['direction']; text: string }[] {
   const portfolio = withoutEntry.has('receivables_opening') || withoutEntry.has('payables_opening');
   const directions = new Set(soft.map((s) => s.direction));
-  const out: string[] = [];
+  const out: ReturnType<typeof importRevertNotices> = [];
   if (directions.has('opening_only')) {
-    out.push(
-      'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
-    );
+    out.push({
+      direction: 'opening_only',
+      text: 'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+    });
   }
-  if (directions.has('subledger_only')) {
-    const labels = [
-      ...(withoutEntry.has('inventory_adjustments') ? ['este inventario'] : []),
-      ...(portfolio ? ['esta cartera'] : []),
-    ];
-    out.push(
-      `El balance seguirá mostrando ${labels.join(' y ')}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${labels.length > 1 ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
-        'ajústalo con un asiento o deshaz también Saldos iniciales.',
-    );
+  const labels = [
+    ...(withoutEntry.has('inventory_adjustments') ? ['este inventario'] : []),
+    ...(portfolio ? ['esta cartera'] : []),
+  ];
+  if (labels.length > 0 && (openingHeld || directions.has('subledger_only'))) {
+    out.push({
+      direction: 'subledger_only',
+      text: `El balance seguirá mostrando ${labels.join(' y ')}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${labels.length > 1 ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
+        (openingHeld ? 'ajústalo con un asiento.' : 'ajústalo con un asiento o deshaz también Saldos iniciales.'),
+    });
   }
   return out;
 }
 
-/** Entries the undo of `items` reverses: the ones they are, and the ones they wrote on their own. */
-export function importRevertEntryIds(
+/** Where the entries an undo reverses are: by id, or by the stock adjustment that booked them. */
+export interface ImportRevertEntrySources {
+  ids: number[];
+  adjustments: number[];
+}
+
+/**
+ * Entries the undo of `items` reverses: the ones they are, and the ones they
+ * wrote on their own. The entry of a stock adjustment is booked after the load
+ * commits: its effect only knows the adjustment, as the undo finds it (§9.4).
+ */
+export function importRevertEntrySources(
   items: readonly Pick<ImportRevertItem, 'id' | 'entity' | 'entity_id'>[],
   effects: readonly Pick<ImportRunEffect, 'item_id' | 'kind' | 'ref_table' | 'ref_id' | 'ref_status' | 'compensated_by_ref_id'>[],
-): number[] {
+): ImportRevertEntrySources {
   const going = new Set(items.map((i) => i.id));
-  return [
-    ...new Set([
-      ...items.flatMap((i) => (ENTRY_ENTITIES.has(i.entity) && i.entity_id !== null ? [i.entity_id] : [])),
-      ...effects.flatMap((e) =>
-        going.has(e.item_id) &&
-        e.kind === 'accounting_entry' &&
-        e.ref_table === 'accounting_entries' &&
-        e.ref_status === 'posted' &&
-        e.compensated_by_ref_id === null &&
-        e.ref_id !== null
-          ? [e.ref_id]
-          : [],
-      ),
-    ]),
-  ];
+  const written = effects.filter((e) => going.has(e.item_id) && e.kind === 'accounting_entry' && e.compensated_by_ref_id === null);
+  const refs = (of: typeof written): number[] => of.flatMap((e) => (e.ref_id !== null ? [e.ref_id] : []));
+  return {
+    ids: [
+      ...new Set([
+        ...items.flatMap((i) => (ENTRY_ENTITIES.has(i.entity) && i.entity_id !== null ? [i.entity_id] : [])),
+        ...refs(written.filter((e) => e.ref_table === 'accounting_entries' && e.ref_status === 'posted')),
+      ]),
+    ],
+    adjustments: [...new Set(refs(written.filter((e) => e.ref_table === 'inventory_adjustments')))],
+  };
 }
 
 const isBlockReason = (value: unknown): value is RevertBlockReason =>
@@ -1464,8 +1475,8 @@ export abstract class ImportRevertStore {
     run: ImportRevertRunRow,
     kinds: readonly ImportRevertDocuments['kind'][],
   ): Promise<ImportRevertDocuments[]>;
-  /** Of `entryIds` (entries of the run), the ones still posted. */
-  abstract entries(db: ImportApplyDb, run: ImportRevertRunRow, entryIds: readonly number[]): Promise<ImportRevertEntries | null>;
+  /** Of `sources` (entries and adjustments of the run), the entries still posted. */
+  abstract entries(db: ImportApplyDb, run: ImportRevertRunRow, sources: ImportRevertEntrySources): Promise<ImportRevertEntries | null>;
   /** Latest undo of the run, any status (recovery, «Listo»). */
   abstract latestRevert(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRevertRow | null>;
   /**
@@ -2460,10 +2471,18 @@ export class ImportRevertService {
     const byId = new Map(plan.scope.map((i) => [i.id, i]));
     const unavailable = unavailableOf(data, request);
     const withoutEntry = importRevertWithoutEntry(data.effects);
-    const entryIds = canRead(DOCUMENT_TARGETS.entry, caller)
-      ? importRevertEntryIds(plan.scope.filter((i) => !held.has(i.id)), data.effects)
-      : [];
-    const entries = entryIds.length > 0 ? await this.store.entries(db, run, entryIds) : null;
+    const going = plan.scope.filter((i) => !held.has(i.id));
+    const sources = canRead(DOCUMENT_TARGETS.entry, caller) ? importRevertEntrySources(going, data.effects) : null;
+    const entries = sources && sources.ids.length + sources.adjustments.length > 0 ? await this.store.entries(db, run, sources) : null;
+    const softNodes = IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances ?? [];
+    const included = softNodes.filter((node) => going.some((i) => i.node === node && withoutEntry.has(i.id)));
+    const openingHeld = blocked.some((b) => byId.get(b.item_id)?.node === 'opening_balances');
+    const d17 = importRevertNotices(
+      plan.soft_dependencies,
+      new Set(included),
+      importRevertValueWithoutEntry(data.effects, new Set(going.map((i) => i.id))),
+      openingHeld,
+    );
     const preview: ImportRevertPreview = {
       to_revert: plan.scope.length - blocks.length,
       blocked: listed.map((b) => {
@@ -2480,7 +2499,14 @@ export class ImportRevertService {
       blocked_total: blocked.length,
       already_reverted: blocks.length - blocked.length,
       dragged: plan.dragged,
-      soft_dependencies: plan.soft_dependencies,
+      soft_dependencies: plan.soft_dependencies.map((dependency) => {
+        const notice = d17.find(({ direction }) => direction === dependency.direction)?.text;
+        return {
+          ...dependency,
+          ...(dependency.direction === 'subledger_only' ? { included } : {}),
+          ...(notice ? { notice } : {}),
+        };
+      }),
       missing_permissions: (await this.engine.missingPermissions(db, run, plan.scope, caller.granted)).map((target) => ({ target })),
       ...(approval ? { approval } : {}),
       records: importRevertRecordRows(records),
@@ -2504,11 +2530,7 @@ export class ImportRevertService {
       unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + adoption.gone + (await this.interrupted.toCheck(db, run.store_id, run.id)),
       notices: [
-        ...importRevertNotices(
-          plan.soft_dependencies,
-          new Set(plan.scope.filter((i) => withoutEntry.has(i.id)).map((i) => i.node)),
-          importRevertValueWithoutEntry(data.effects, new Set(plan.scope.filter((i) => !held.has(i.id)).map((i) => i.id))),
-        ),
+        ...d17.map(({ text }) => text),
         ...(await this.engine.notices(db, run, plan.scope, held, data.live)),
         // Everything rejected: there is nothing left to ask for.
         ...(approval && approval.required > countRejected(approval) ? [APPROVAL_NOTICE] : []),
@@ -3998,22 +4020,28 @@ export class PrismaImportRevertStore extends ImportRevertStore {
     return out;
   }
 
-  async entries(db: ImportApplyDb, run: ImportRevertRunRow, entryIds: readonly number[]): Promise<ImportRevertEntries | null> {
-    const rows = await importScopedQueryRaw<{ id: unknown; number: string; total: number; same_date: boolean }[]>(
+  async entries(db: ImportApplyDb, run: ImportRevertRunRow, { ids, adjustments }: ImportRevertEntrySources): Promise<ImportRevertEntries | null> {
+    // An adjustment of the organization books in the store of its location: it counts, and only the ones of this store are named.
+    const rows = await importScopedQueryRaw<{ id: unknown; number: string; total: number; same_date: boolean; own: boolean }[]>(
       db,
       importScopedSql`
-        SELECT e."id", e."entry_number" AS number, count(*) OVER()::int AS total,
-          bool_and(COALESCE(p."status"::text = 'open', false)) OVER() AS same_date
-        FROM "accounting_entries" e
-        LEFT JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id" AND p."organization_id" = e."organization_id"
-        WHERE ${tenantSql({ organization_id: run.organization_id }, 'e')} AND (e."store_id" = ${run.store_id} OR e."store_id" IS NULL)
-          AND e."status"::text = 'posted' AND e."id" = ANY(${[...entryIds]}::int[])
-        ORDER BY e."id" LIMIT ${DOCUMENTS_SHOWN}`,
+        SELECT x.*, count(*) OVER()::int AS total, bool_and(x.open) OVER() AS same_date FROM (
+          SELECT e."id", e."entry_number" AS number, COALESCE(p."status"::text = 'open', false) AS open,
+            COALESCE(e."store_id" = ${run.store_id}, true) AS own,
+            e."id" = ANY(${ids}::int[]) AS by_id
+          FROM "accounting_entries" e
+          LEFT JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id" AND p."organization_id" = e."organization_id"
+          WHERE ${tenantSql({ organization_id: run.organization_id }, 'e')} AND e."status"::text = 'posted'
+            AND (e."id" = ANY(${ids}::int[])
+              OR (e."source_type" = ${INVENTORY_ADJUSTED_SOURCE_TYPE} AND e."source_id" = ANY(${adjustments}::int[])))
+        ) x
+        WHERE x.own OR NOT x.by_id
+        ORDER BY x.own DESC, x."id" LIMIT ${DOCUMENTS_SHOWN}`,
     );
     if (rows.length === 0) return null;
     return {
       total: Number(rows[0].total),
-      first: rows.map((r) => ({ id: Number(r.id), number: r.number })),
+      first: rows.flatMap((r) => (r.own ? [{ id: Number(r.id), number: r.number }] : [])),
       same_date: rows[0].same_date,
     };
   }

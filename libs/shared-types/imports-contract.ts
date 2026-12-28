@@ -2567,7 +2567,10 @@ export interface ImportRevertDocuments {
   first: { id: number; number: string | null }[];
 }
 
-/** Posted entries an undo would reverse (u5-06), only for who can open them. `first` = the oldest ones. */
+/**
+ * Posted entries an undo would reverse (u5-06), the ones of the stock included,
+ * only for who can open them. `first` = the oldest ones of this store.
+ */
 export interface ImportRevertEntries {
   total: number;
   first: { id: number; number: string }[];
@@ -2594,6 +2597,10 @@ export interface ImportRevertPreview {
     target: ImportRevertNode;
     count: number;
     direction: 'opening_only' | 'subledger_only';
+    /** `subledger_only`: modules of this undo the balance already included (u5-06). */
+    included?: ImportRevertNode[];
+    /** Its warning, the same text as in `notices`: who paints it here does not repeat it there. */
+    notice?: string;
   }[];
   missing_permissions: { target: ImportTargetKey }[];
   approval?: {
