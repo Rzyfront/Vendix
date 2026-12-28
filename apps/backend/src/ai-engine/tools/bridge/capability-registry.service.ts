@@ -116,6 +116,78 @@ export const IRREVERSIBLE_DOMAIN_SEGMENTS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Changes that can be undone but whose risk the screen explains first: the card says
+ * it too, whoever filled in the acceptance field. `current` is the record as it
+ * stands, `null` when it could not be read (then the warning is shown).
+ */
+const RISKY_CHANGES: Record<
+  string,
+  (
+    body: Record<string, unknown>,
+    current: Record<string, unknown> | null,
+  ) => string | undefined
+> = {
+  'PATCH store/payment-center/assistant/settings': autoValidationRisk,
+};
+
+/** Same risk as the payment assistant screen (`autoRiskText`). */
+function autoValidationRisk(
+  body: Record<string, unknown>,
+  current: Record<string, unknown> | null,
+): string | undefined {
+  // The body reaches here before the DTO: a number or a switch may come as text.
+  const has = (field: string) => body[field] !== undefined && body[field] !== null;
+  const isOff = (field: string) => has(field) && String(body[field]) === 'false';
+  if (body.mode === 'indicator' || isOff('enabled')) return undefined;
+
+  const known = (field: string) =>
+    typeof current?.[field] === 'number' ? (current[field] as number) : undefined;
+  const cap = known('auto_max_amount');
+  const threshold = known('auto_threshold');
+  const ai_on = (current?.ai as { enabled?: boolean } | undefined)?.enabled;
+  const activates = body.mode === 'auto' && current?.mode !== 'auto';
+  const widens =
+    (has('auto_max_amount') && !(Number(body.auto_max_amount) <= (cap ?? -1))) ||
+    (has('auto_threshold') &&
+      !(Number(body.auto_threshold) >= (threshold ?? Infinity))) ||
+    (isOff('ai_enabled') && ai_on !== false);
+  const is_auto = !current || current.mode === 'auto';
+  if (!activates && !(is_auto && widens)) return undefined;
+
+  const next_cap = has('auto_max_amount') ? Number(body.auto_max_amount) : cap;
+  const next_threshold = has('auto_threshold')
+    ? Number(body.auto_threshold)
+    : threshold;
+  const money = (value: number) =>
+    `$${new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(value)}`;
+  const without_ai =
+    isOff('ai_enabled') || (ai_on === false && !has('ai_enabled'));
+  return [
+    activates && current
+      ? 'Vas a activar la validación automática de pagos, que está en pruebas.'
+      : 'Este cambio afecta la validación automática de pagos, que está en pruebas.',
+    'El asistente dará por recibidas, sin que nadie las revise, las transferencias' +
+      (next_cap === undefined ? '' : ` de hasta ${money(next_cap)}`) +
+      (next_threshold === undefined
+        ? '.'
+        : ` con puntaje de ${next_threshold} o más.`),
+    'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura.',
+    ...(without_ai ? ['Con la IA apagada no se revisa el comprobante.'] : []),
+    'Al aprobar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
+  ].join(' ');
+}
+
+/** What the person must read before approving this change, if its screen warns too. */
+export function changeRiskWarning(
+  method: string,
+  path: string,
+  body: Record<string, unknown> | undefined,
+  current: Record<string, unknown> | null,
+): string | undefined {
+  return RISKY_CHANGES[`${method} ${path}`]?.(body ?? {}, current);
+}
+
+/**
  * What this user can actually do, derived rather than curated.
  *
  * Vexi used to know seven hand-written write tools, which meant its answer to

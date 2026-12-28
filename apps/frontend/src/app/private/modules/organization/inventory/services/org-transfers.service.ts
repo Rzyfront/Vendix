@@ -223,7 +223,12 @@ export class OrgTransfersService {
       error?.error?.error ||
       error?.message ||
       'Error desconocido';
-    if (Array.isArray(msg)) return new Error(msg.join('. '));
-    return new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    const text = Array.isArray(msg)
+      ? msg.join('. ')
+      : typeof msg === 'string'
+        ? msg
+        : JSON.stringify(msg);
+    // Con el estado, la pantalla distingue un cruce con otra persona (409).
+    return Object.assign(new Error(text), { status: error?.status });
   }
 }

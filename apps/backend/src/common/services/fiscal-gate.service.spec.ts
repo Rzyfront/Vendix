@@ -55,6 +55,16 @@ describe('FiscalGateService', () => {
     }),
   });
 
+  it('si no se puede leer: apagado por defecto; con «throw», la falla se propaga', async () => {
+    const service = createService({
+      resolver: { getStatusBlock: jest.fn().mockRejectedValue(new Error('base caída')) },
+    });
+    await expect(service.isSubflowEnabled(1, 77, 'stock_transfers')).resolves.toBe(false);
+    await expect(
+      service.isSubflowEnabled(1, 77, 'stock_transfers', undefined, 'throw'),
+    ).rejects.toThrow('base caída');
+  });
+
   // -----------------------------------------------------------------------
   // GRUPO A — isAreaEnabled, state materializado (source_exists=true)
   // -----------------------------------------------------------------------

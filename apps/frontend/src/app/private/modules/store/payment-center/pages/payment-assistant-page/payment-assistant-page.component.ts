@@ -194,9 +194,28 @@ export class PaymentAssistantPageComponent {
       this.aiCtrl.setValue(!value, { emitEvent: false });
       return;
     }
+    const changes: AssistantSettingsUpdate = { ai_enabled: value };
+    const s = this.settings();
+    // Without AI nobody reads the receipt: while it validates on its own, that is accepting the risk again.
+    if (!value && s?.mode === 'auto') {
+      const ok = await this.dialog.confirm({
+        title: 'Apagar la IA con la validación automática activa (en pruebas)',
+        message:
+          this.autoRiskText({ ...s, ai: { ...s.ai, enabled: false } }, s) +
+          'Al apagarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
+        confirmText: 'Apagar y asumir el riesgo',
+        cancelText: 'Cancelar',
+        confirmVariant: 'danger',
+      });
+      if (!ok || this.savingToggle()) {
+        this.aiCtrl.setValue(this.settings()?.ai.enabled ?? true, { emitEvent: false });
+        return;
+      }
+      changes.acknowledge_auto_risk = true;
+    }
     this.savingToggle.set(true);
     try {
-      const saved = await firstValueFrom(this.api.update({ ai_enabled: value }));
+      const saved = await firstValueFrom(this.api.update(changes));
       this.apply(saved, { keepForm: true });
       void this.loadAiUsage();
       this.toast.success(value ? 'IA activada' : 'IA apagada');

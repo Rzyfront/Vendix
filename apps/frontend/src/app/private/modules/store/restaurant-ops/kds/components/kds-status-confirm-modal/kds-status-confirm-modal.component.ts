@@ -168,13 +168,15 @@ export class KdsStatusConfirmModalComponent implements OnInit {
   readonly checkedCount = computed(() => this.dishes().filter((dish) => dish.checked).length);
   readonly allChecked = computed(() => this.checkedCount() === this.dishes().length);
 
+  /** Primero los desmarcados: si no, el ticket pasaría por «Listo» y avisaría al mesero. */
   private readonly changes = computed(() => {
     const marks = this.marks();
     return this.liveItems()
       .filter((item) => item.status !== 'delivered')
       .map((item) => ({ itemId: item.id, ready: marks.get(item.id) ?? isDishDone(item), item }))
       .filter(({ ready, item }) => ready !== isDishDone(item))
-      .map(({ itemId, ready }) => ({ itemId, ready }));
+      .map(({ itemId, ready }) => ({ itemId, ready }))
+      .sort((a, b) => Number(a.ready) - Number(b.ready));
   });
 
   readonly canConfirm = computed(() => {

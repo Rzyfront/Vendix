@@ -7,6 +7,7 @@ import {
   describeDestructiveE2E,
 } from '../../testing/destructive-e2e.guard';
 import { FiscalProductionReadinessService } from '../../domains/store/invoicing/providers/fiscal-production-readiness.service';
+import { declaredEntityIds } from '../../domains/fiscal-operations/services/declared-entities.util';
 import { TaxDeclarationDraftService } from '../../domains/fiscal-operations/services/tax-declaration-draft.service';
 import { resolvePaymentInvoiceBranch } from '../../domains/store/accounting/auto-entries/payment-invoice-branch.util';
 import { DocumentEmailInboxService } from '../../domains/received-documents/services/document-email-inbox.service';
@@ -417,6 +418,137 @@ describeDestructiveE2E(
         where: { organization_id: org_id, store_id: null },
       });
     };
+
+    /** Una retención practicada sin factura, como las guardan la nómina y las compras. */
+    const withhold = async (
+      side: { store: { id: number }; entity: { id: number; organization_id: number } },
+      counterparty_type: string | null,
+      accounting_entity_id: number | null = side.entity.id,
+    ) => {
+      const organization_id = side.entity.organization_id;
+      const concept = await db.withholding_concepts.create({
+        data: {
+          organization_id,
+          code: `C-${(sequence += 1)}`,
+          name: 'Salarios y pagos laborales',
+          rate: 0.01,
+          applies_to: 'other',
+        },
+      });
+      return db.withholding_calculations.create({
+        data: {
+          organization_id,
+          store_id: side.store.id,
+          accounting_entity_id,
+          concept_id: concept.id,
+          role: 'practiced',
+          counterparty_type,
+          withholding_type: 'retefuente',
+          base_amount: 5_000_000,
+          withholding_rate: 0.01,
+          withholding_amount: 50_000,
+          uvt_value_used: 0,
+          year: new Date().getUTCFullYear(),
+        },
+      });
+    };
+
+    const payrollRun = (
+      side: { store: { id: number }; entity: { id: number; organization_id: number } },
+      status: 'approved' | 'paid',
+    ) =>
+      db.payroll_runs.create({
+        data: {
+          organization_id: side.entity.organization_id,
+          store_id: side.store.id,
+          accounting_entity_id: side.entity.id,
+          payroll_number: `NOM-${run}-${(sequence += 1)}`,
+          status,
+          frequency: 'monthly',
+          period_start: new Date(Date.now() - 40 * DAY_MS),
+          period_end: new Date(Date.now() - 10 * DAY_MS),
+        },
+      });
+
+    const blockersOf = async (org_id: number, user_id: number, store_id: number) =>
+      (
+        await migration.proposeChange(org_id, 'ORGANIZATION', user_id, undefined, {
+          principal_store_id: store_id,
+        })
+      ).blockers;
+
+    describe('retenciones sin factura', () => {
+      it('la de una nómina no impide el cambio; la nómina sin pagar o con su asiento pendiente, sí', async () => {
+        const { org, user, north } = await createOrganization();
+        const payroll = await payrollRun(north, 'approved');
+        const row = await withhold(north, 'employee');
+        const codes = async () =>
+          (await blockersOf(org.id, user.id, north.store.id)).map((b) => b.code);
+
+        expect(await codes()).toEqual(['FISCAL_SCOPE_PENDING_PAYROLL_RUNS']);
+
+        await db.payroll_runs.update({ where: { id: payroll.id }, data: { status: 'paid' } });
+        const failure = await db.accounting_entry_failures.create({
+          data: {
+            organization_id: org.id,
+            store_id: north.store.id,
+            handler_key: 'payroll.approved',
+            source_type: 'payroll.approved',
+            source_id: payroll.id,
+            event_payload: {},
+            error_message: 'Mes cerrado',
+          },
+        });
+        expect(await codes()).toEqual(['FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES']);
+
+        await db.accounting_entry_failures.update({
+          where: { id: failure.id },
+          data: { resolved_at: new Date() },
+        });
+        expect(await codes()).toEqual([]);
+
+        const entity = await applyUnified(org.id, user.id, north.store.id);
+        expect(await scopeOf(org.id)).toBe('ORGANIZATION');
+        // Se queda en el libro de su tienda y la declaración de la organización la incluye.
+        expect(
+          (await db.withholding_calculations.findUniqueOrThrow({ where: { id: row.id } }))
+            .accounting_entity_id,
+        ).toBe(north.entity.id);
+        expect(
+          await declaredEntityIds(db, {
+            organization_id: org.id,
+            accounting_entity_id: entity.id,
+            fiscal_scope: 'ORGANIZATION',
+            declaration_type: 'withholding',
+            period_start: new Date(Date.now() - 30 * DAY_MS),
+            period_end: new Date(),
+          }),
+        ).toContain(north.entity.id);
+      });
+
+      it('la de una compra y la que no dice de quién es siguen contando', async () => {
+        const { org, user, north } = await createOrganization();
+        const pending = async () =>
+          (await blockersOf(org.id, user.id, north.store.id)).map((b) => [
+            b.code,
+            b.details?.count,
+          ]);
+        await withhold(north, 'employee');
+        await withhold(north, 'employee', null);
+        expect(await pending()).toEqual([]);
+
+        const purchase = await withhold(north, 'supplier');
+        expect(await pending()).toEqual([['FISCAL_SCOPE_PENDING_WITHHOLDINGS', 1]]);
+
+        await withhold(north, null);
+        expect(await pending()).toEqual([['FISCAL_SCOPE_PENDING_WITHHOLDINGS', 2]]);
+
+        await db.withholding_calculations.delete({ where: { id: purchase.id } });
+        expect(await pending()).toEqual([['FISCAL_SCOPE_PENDING_WITHHOLDINGS', 1]]);
+        await expect(applyUnified(org.id, user.id, north.store.id)).rejects.toThrow();
+        expect(await scopeOf(org.id)).toBe('STORE');
+      });
+    });
 
     describe('lo que se salda después del cambio va al libro donde quedó', () => {
       it('ventas: retención del abono, castigo de cartera y devolución', async () => {
@@ -1029,6 +1161,47 @@ describeDestructiveE2E(
           'organization.fiscal_scope_schedule_notice',
           expect.objectContaining({ kind: 'failed', organization_id: org.id }),
         );
+      });
+
+      it('con la retención de una nómina pagada se deja programado y ese día se aplica', async () => {
+        const { org, user, north } = await createOrganization();
+        await payrollRun(north, 'paid');
+        await withhold(north, 'employee');
+        const invoice = await db.invoices.create({
+          data: {
+            organization_id: org.id,
+            store_id: north.store.id,
+            accounting_entity_id: north.entity.id,
+            invoice_type: 'sales_invoice',
+            fiscal_document_type: 'sales_invoice',
+            invoice_number: 'NOR38',
+            status: 'accepted',
+            issue_date: new Date(),
+          },
+        });
+        expect(
+          (await blockersOf(org.id, user.id, north.store.id)).map((b) => b.code),
+        ).toEqual(['FISCAL_SCOPE_NOT_PERIOD_START']);
+
+        const { id } = await schedule.schedule(org.id, user.id, {
+          principal_store_id: north.store.id,
+        });
+
+        // Llega el día 1: lo facturado ya es del mes anterior.
+        await db.invoices.update({
+          where: { id: invoice.id },
+          data: { issue_date: new Date(Date.now() - 40 * DAY_MS) },
+        });
+        await db.fiscal_scope_scheduled_changes.update({
+          where: { id },
+          data: { scheduled_for: today() },
+        });
+        await schedule.applyDue();
+
+        expect(await scopeOf(org.id)).toBe('ORGANIZATION');
+        expect(
+          (await db.fiscal_scope_scheduled_changes.findUniqueOrThrow({ where: { id } })).status,
+        ).toBe('applied');
       });
 
       it('una organización no puede tener dos cambios pendientes', async () => {
