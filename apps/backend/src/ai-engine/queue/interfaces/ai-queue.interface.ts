@@ -17,10 +17,11 @@ export interface AIGenerationJob {
 
 export interface AIEmbeddingJob {
   store_id: number;
-  organization_id: number;
   entity_type: string;
   entity_id: number;
-  content: string;
+  /** Ignored since QUI-1478: read from the store and the record at run time. */
+  organization_id?: number;
+  content?: string;
 }
 
 export interface AIAgentJob {

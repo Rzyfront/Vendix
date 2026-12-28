@@ -1,0 +1,154 @@
+import { contentFingerprint } from './embedding-source.service';
+import {
+  RECONCILE_DAILY_MAX,
+  RECONCILE_STORE_MAX,
+  SearchIndexReconcilerService,
+} from './search-index-reconciler.service';
+
+/** QUI-1478: what should be in the search against what is there. */
+describe('SearchIndexReconcilerService', () => {
+  let redis: Map<string, string>;
+  let records: Record<number, Array<{ id: number; content: string }>>;
+  let stored: Record<number, Record<number, string>>;
+  let queue: { add: jest.Mock; addBulk: jest.Mock };
+  let refusalOf: jest.Mock;
+  let service: SearchIndexReconcilerService;
+
+  const many = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ id: n - i, content: `p${n - i}` }));
+  const queued = () =>
+    queue.addBulk.mock.calls.flatMap(([jobs]) =>
+      jobs.map((job: any) => [job.data.store_id, job.data.entity_id]),
+    );
+
+  beforeEach(() => {
+    redis = new Map();
+    records = {};
+    stored = {};
+    queue = { add: jest.fn(), addBulk: jest.fn() };
+    refusalOf = jest.fn(async () => null);
+    const client = {
+      get: async (k: string) => redis.get(k) ?? null,
+      set: async (k: string, v: string) => void redis.set(k, v),
+      pipeline: () => {
+        const chain = {
+          incrby: (k: string, n: number) => {
+            redis.set(k, String(Number(redis.get(k) ?? 0) + n));
+            return chain;
+          },
+          expire: () => chain,
+          exec: async () => [],
+        };
+        return chain;
+      },
+    };
+    service = new SearchIndexReconcilerService(
+      queue as any,
+      client as any,
+      {
+        stores: {
+          findMany: async () =>
+            Object.keys(records).map((id) => ({
+              id: Number(id),
+              organization_id: 1,
+            })),
+        },
+        $queryRawUnsafe: async (
+          _sql: string,
+          store: number,
+          _type: string,
+          ids: number[],
+        ) =>
+          ids
+            .filter((id) => stored[store]?.[id] !== undefined)
+            .map((id) => ({
+              entity_id: id,
+              fingerprint: contentFingerprint(stored[store][id]),
+            })),
+      } as any,
+      {
+        page: async (
+          store: { store_id: number },
+          type: string,
+          page: { before_id?: number; take: number },
+        ) =>
+          type === 'product'
+            ? records[store.store_id]
+                .filter((r) => r.id < (page.before_id ?? Infinity))
+                .slice(0, page.take)
+            : [],
+      } as any,
+      { refusalOf } as any,
+    );
+  });
+
+  it('queues only what is missing or changed', async () => {
+    records[1] = [
+      { id: 3, content: 'nuevo' },
+      { id: 2, content: 'cambiado' },
+      { id: 1, content: 'igual' },
+    ];
+    stored[1] = { 2: 'antes', 1: 'igual' };
+    const report = await service.run({ check_only: false });
+    expect(queued()).toEqual([
+      [1, 3],
+      [1, 2],
+    ]);
+    expect(report).toMatchObject({
+      records_checked: 3,
+      pending: 2,
+      queued: 2,
+      capped: false,
+    });
+    await expect(service.lastReport()).resolves.toEqual(report);
+  });
+
+  it('check only: counts everything and spends nothing', async () => {
+    records[1] = many(1_200);
+    const report = await service.run({ check_only: true });
+    expect(report).toMatchObject({ pending: 1_200, queued: 0, capped: false });
+    expect(queue.addBulk).not.toHaveBeenCalled();
+  });
+
+  it('a store whose plan does not include it is not compared nor counted as failed', async () => {
+    records[1] = many(2);
+    refusalOf.mockResolvedValue('SUBSCRIPTION_005');
+    const report = await service.run({ check_only: false });
+    expect(report).toMatchObject({
+      stores_not_included: 1,
+      stores_checked: 0,
+      queued: 0,
+    });
+  });
+
+  it('caps each store and the day, and the next run starts where it stopped', async () => {
+    for (let id = 1; id <= 7; id++)
+      records[id] = many(RECONCILE_STORE_MAX + 10);
+    const first = await service.run({ check_only: false });
+    expect(first).toMatchObject({ queued: RECONCILE_DAILY_MAX, capped: true });
+    expect(new Set(queued().map(([store]) => store))).toEqual(
+      new Set([1, 2, 3, 4, 5]),
+    );
+
+    // Same day: nothing left to spend.
+    queue.addBulk.mockClear();
+    expect((await service.run({ check_only: false })).queued).toBe(0);
+
+    // Next day: the stores left out go first.
+    [...redis.keys()]
+      .filter((k) => k.includes(':queued:'))
+      .forEach((k) => redis.delete(k));
+    await service.run({ check_only: false });
+    expect(queued()[0][0]).toBe(6);
+  });
+
+  it('one automatic run per day, even with two processes', async () => {
+    const now = new Date('2026-06-01T07:00:00Z');
+    await service.enqueue(false, 'cron:embedding-sync', now);
+    expect(queue.add).toHaveBeenCalledWith(
+      'reconcile-index',
+      expect.objectContaining({ check_only: false }),
+      expect.objectContaining({ jobId: 'reconcile-20260601' }),
+    );
+  });
+});
