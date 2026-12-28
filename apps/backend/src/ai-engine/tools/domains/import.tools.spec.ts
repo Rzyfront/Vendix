@@ -567,7 +567,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const { preview } = await w.propose('import_confirm', { public_id: run.public_id, revision: run.revision });
       expect(preview.changes.map((c: any) => [c.label, c.to])).toEqual([
         ['Clientes (crear)', '2 nuevos · 1 con error'],
-        ['IA usada', '320 tokens'],
+        ['IA usada', '320 unidades de tu saldo de IA'],
         ['Puedes deshacer hasta el', '31/12/2026'],
       ]);
       expect(preview.message).toBe('Puedes deshacer durante 7 días, salvo lo que ya tenga movimientos posteriores.');
@@ -579,7 +579,28 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const { run } = await w.ready(customers(2), {}, { status: 'ready', ai_consent: { estimate: ESTIMATE, provider_note: null } });
       const args = { public_id: run.public_id, revision: run.revision };
       const first = (await w.propose('import_confirm', args)).preview;
-      expect(first.changes).toContainEqual({ field: 'ai_estimate', label: 'IA estimada', from: null, to: '1.200 tokens (3 % de tu mes)' });
+      expect(first.changes).toContainEqual({ field: 'ai_estimate', label: 'IA estimada', from: null, to: 'Hasta 1.200 unidades de tu saldo de IA · 3 % de lo que trae tu plan al mes' });
+      await w.pool.consume(1, 90_000);
+      jest.setSystemTime(new Date('2026-12-25T18:30:00Z'));
+      expect(toolPreviewHash((await w.propose('import_confirm', args)).preview)).toBe(toolPreviewHash(first));
+    });
+
+    it.each([
+      ['con porcentaje del plan', 3, 'Hasta 1.200 unidades de tu saldo de IA · 3 % de lo que trae tu plan al mes'],
+      ['sin porcentaje del plan', null, 'Hasta 1.200 unidades de tu saldo de IA'],
+    ])('la IA se dice en saldo y nunca en tokens, %s; otro saldo y otra hora dan el mismo hash (u5-45)', async (_, plan_month_percent, estimated) => {
+      const w = world();
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'], now: new Date('2026-12-25T15:00:00Z') });
+      const { run } = await w.ready(customers(2), {}, {
+        status: 'ready', counters: { ai_tokens: 1 }, ai_consent: { estimate: { ...ESTIMATE, plan_month_percent }, provider_note: null },
+      });
+      const args = { public_id: run.public_id, revision: run.revision };
+      const first = (await w.propose('import_confirm', args)).preview;
+      expect(first.changes.filter((c) => c.field.startsWith('ai_')).map((c) => [c.label, c.to])).toEqual([
+        ['IA usada', '1 unidad de tu saldo de IA'],
+        ['IA estimada', estimated],
+      ]);
+      expect(JSON.stringify([first.label, first.message, first.changes])).not.toMatch(/token/i);
       await w.pool.consume(1, 90_000);
       jest.setSystemTime(new Date('2026-12-25T18:30:00Z'));
       expect(toolPreviewHash((await w.propose('import_confirm', args)).preview)).toBe(toolPreviewHash(first));
