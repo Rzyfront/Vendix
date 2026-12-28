@@ -133,6 +133,18 @@ export interface ImportApplyGroupPage {
 
 const store = (storeId: number): ImportTenantScope => ({ store_id: storeId });
 
+/** Reasons of a stock that may still go in: nothing is wrong with the row. */
+export const IMPORT_LATE_STOCK_REASONS = ['stock_busy', 'stock_no_time'] as const;
+
+/** Row whose notice says its stock is still waiting. */
+const isLateRow = Prisma.sql`s."errors" @> ANY(${IMPORT_LATE_STOCK_REASONS.map((reason) => JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED, reason }]))}::text[]::jsonb[])`;
+
+/** What a row left without its stock says. */
+export const stockNoticeOf = ({ reason, message, nothing_saved }: ImportStockNotLoaded): { reason: string; message: string } => ({
+  reason,
+  message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
+});
+
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -779,15 +791,9 @@ export class ImportApplyRepository {
       db,
       storeId,
       runId,
-      notices.map(({ row_id, reason, message, nothing_saved }) => ({
-        row_id,
-        issue: {
-          code: IMPORT_STOCK_NOT_LOADED,
-          reason,
-          message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
-          severity: 'warning',
-          field: STOCK_QUANTITY_FIELD,
-        },
+      notices.map((notice) => ({
+        row_id: notice.row_id,
+        issue: { code: IMPORT_STOCK_NOT_LOADED, ...stockNoticeOf(notice), severity: 'warning', field: STOCK_QUANTITY_FIELD },
       })),
     );
   }
@@ -803,6 +809,80 @@ export class ImportApplyRepository {
         ORDER BY s."id" FOR UPDATE`,
     );
     return new Set(rows.map((row) => Number(row.id)));
+  }
+
+  /** Adds to the notice of the rows whose stock still waits: what is needed to load it after a cut, or why it waits now. */
+  async updateLateNotices(db: ImportApplyDb, storeId: number, runId: number, notices: readonly { row_id: number; patch: object }[]): Promise<void> {
+    if (notices.length === 0) return;
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = (
+          SELECT jsonb_agg(
+            CASE WHEN i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND i.issue ->> 'reason' = ANY(${[...IMPORT_LATE_STOCK_REASONS]}::text[])
+              THEN i.issue || v.patch::jsonb ELSE i.issue END ORDER BY i.n)
+          FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n))
+        FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${notices.map((n) => JSON.stringify(n.patch))}::text[]) AS v(row_id, patch)
+        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')} AND ${isLateRow}`,
+    );
+  }
+
+  /** Tables of `tableIds` with some row whose stock still waits. */
+  async tablesWithLateStock(db: ImportApplyDb, storeId: number, runId: number, tableIds: readonly bigint[]): Promise<Set<string>> {
+    const found = await importScopedQueryRaw<{ table_id: string }[]>(
+      db,
+      importScopedSql`SELECT DISTINCT s."table_id"::text AS table_id FROM "import_staging_rows" s
+        WHERE s."run_id" = ${runId} AND s."table_id" = ANY(${[...tableIds]}::bigint[]) AND ${tenantSql(store(storeId), 's')} AND ${isLateRow}`,
+    );
+    return new Set(found.map((row) => row.table_id));
+  }
+
+  /**
+   * Rows of a table whose stock still waits, by ascending id, with what their
+   * notice kept to load it (`late`). A notice without it says why, no more.
+   */
+  async lateStockRows(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    { after, limit, only }: { after: number; limit: number; only?: readonly number[] },
+  ): Promise<{ row: ImportMatchRow; late: Record<string, unknown> }[]> {
+    const own = only ? Prisma.sql`AND s."id" = ANY(${only.map((id) => BigInt(id))}::bigint[])` : Prisma.empty;
+    const found = await importScopedQueryRaw<{ id: unknown; late: unknown }[]>(
+      db,
+      importScopedSql`SELECT s."id", n.late FROM "import_staging_rows" s
+        CROSS JOIN LATERAL (
+          SELECT i.issue -> 'late' AS late FROM jsonb_array_elements(s."errors") AS i(issue)
+          WHERE i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND jsonb_typeof(i.issue -> 'late') = 'object' LIMIT 1) n
+        WHERE s."run_id" = ${runId} AND s."table_id" = ${tableId} AND s."id" > ${BigInt(after)} AND ${tenantSql(store(storeId), 's')}
+          AND ${isLateRow} ${own}
+        ORDER BY s."id" LIMIT ${limit}`,
+    );
+    if (found.length === 0) return [];
+    const kept = new Map(found.map(({ id, late }) => [Number(id), late as Record<string, unknown>]));
+    const rows = await db.import_staging_rows.findMany({
+      where: tenantWhere(store(storeId), { run_id: runId, table_id: tableId, id: { in: [...kept.keys()].map((id) => BigInt(id)) } }),
+      orderBy: { id: 'asc' },
+    });
+    return rows.map((row) => ({ row: toStagingRow(row), late: kept.get(Number(row.id)) as Record<string, unknown> }));
+  }
+
+  /** Rows whose product or variant (by the SKU the load gave it) already has inventory movements. */
+  async rowsWithMovements(db: ImportApplyDb, storeId: number, rows: readonly { row_id: number; sku: string }[]): Promise<Set<number>> {
+    if (rows.length === 0) return new Set();
+    const asked = Prisma.sql`unnest(${rows.map((row) => row.row_id)}::int[], ${rows.map((row) => row.sku)}::text[]) AS a(row_id, sku)`;
+    const found = await importScopedQueryRaw<{ row_id: number }[]>(
+      db,
+      importScopedSql`SELECT a.row_id FROM ${asked}
+          JOIN "products" p ON p."sku" = a.sku AND ${tenantSql(store(storeId), 'p')}
+          JOIN "inventory_transactions" t ON t."product_id" = p."id" AND t."product_variant_id" IS NULL
+        UNION SELECT a.row_id FROM ${asked}
+          JOIN "product_variants" v ON v."sku" = a.sku
+          JOIN "products" p ON p."id" = v."product_id" AND ${tenantSql(store(storeId), 'p')}
+          JOIN "inventory_transactions" t ON t."product_id" = p."id" AND t."product_variant_id" = v."id"`,
+    );
+    return new Set(found.map((row) => Number(row.row_id)));
   }
 
   /** Takes out the notice of {@link addStockNotices}; the other issues of the row stay in their order. */
