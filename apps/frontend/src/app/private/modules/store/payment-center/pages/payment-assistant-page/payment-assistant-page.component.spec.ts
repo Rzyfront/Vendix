@@ -46,7 +46,7 @@ const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings
   ai: { available: true, enabled: false },
   mode_options: [
     { value: 'indicator', label: 'Solo indicador', available: true },
-    { value: 'auto', label: 'Automático', available: false, reason: 'Disponible en una próxima versión.' },
+    { value: 'auto', label: 'Automático', available: true, testing: true },
   ],
   limits: {
     max_amount_tolerance_abs: 100,
@@ -205,7 +205,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     expect(page.aiCtrl.disabled).toBeTrue();
     expect(page.form.controls.window_after_hours.value).toBe(72);
     expect(page.accountOptions()).toEqual([{ value: 3, label: 'Principal · Bancolombia · ••4321' }]);
-    expect(page.autoOption()?.available).toBeFalse();
+    expect(page.settings()?.mode).toBe('indicator');
     expect(api.gmailCode).not.toHaveBeenCalled();
   });
 
@@ -225,6 +225,177 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     page.startTest();
     expect(api.update).not.toHaveBeenCalled();
     expect(page.test().phase).toBe('idle');
+  });
+
+  describe('automatic validation (QUI-1449)', () => {
+    const buttons = (fixture: ReturnType<typeof setup>) => {
+      fixture.detectChanges();
+      return [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('button[aria-pressed]')];
+    };
+
+    it('shows «En pruebas» and the warning always, on or off', async () => {
+      for (const mode of ['indicator', 'auto'] as const) {
+        const fixture = setup(settings({ enabled: true, mode }));
+        await flush();
+        fixture.detectChanges();
+        const text = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ') ?? '';
+        expect(text).toContain('En pruebas');
+        expect(text).toContain(
+          'Esta función está en pruebas y puede equivocarse. Actívala solo si vas a revisar los pagos que valide.',
+        );
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('asks to accept the risk; cancelling saves nothing', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      dialog.confirm.and.resolveTo(false);
+      buttons(fixture)[1].click();
+      await flush();
+      const message = dialog.confirm.calls.mostRecent().args[0].message;
+      expect(message).toContain('Puede equivocarse');
+      expect(message).toContain('responsabilidad');
+      expect(api.update).not.toHaveBeenCalled();
+    });
+
+    it('says the receipt is not reviewed only while the AI is off', async () => {
+      const note = 'Con la IA apagada no se revisa el comprobante.';
+      for (const enabled of [false, true]) {
+        const fixture = setup(settings({ enabled: true, ai: { available: true, enabled } }));
+        await flush();
+        dialog.confirm.and.resolveTo(false);
+        const option = buttons(fixture)[1];
+        expect((option.textContent ?? '').includes(note)).toBe(!enabled);
+        option.click();
+        await flush();
+        expect((dialog.confirm.calls.mostRecent().args[0].message ?? '').includes(note)).toBe(!enabled);
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('confirming turns it on and shows who and when', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(
+        of(settings({ enabled: true, mode: 'auto', auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' } })),
+      );
+      await fixture.componentInstance.selectMode('auto');
+      expect(api.update).toHaveBeenCalledOnceWith({
+        mode: 'auto', acknowledge_auto_risk: true, auto_threshold: 80, auto_max_amount: 2_000_000,
+      });
+      expect(fixture.componentInstance.autoActiveText()).toContain('Activa desde 08/12/2026 10:04 por Ana.');
+    });
+
+    it('the confirmation shows the figures on screen, and those are the ones saved', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      page.form.controls.auto_threshold.setValue(90);
+      page.form.controls.auto_max_amount.setValue(500_000);
+      page.form.controls.auto_max_amount.markAsDirty();
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(
+        of(settings({ enabled: true, mode: 'auto', auto_threshold: 90, auto_max_amount: 500_000 })),
+      );
+      await page.selectMode('auto');
+      const message = dialog.confirm.calls.mostRecent().args[0].message;
+      expect(message).toContain('hasta $ 500000 con puntaje de 90 o más');
+      expect(api.update).toHaveBeenCalledOnceWith({
+        mode: 'auto', acknowledge_auto_risk: true, auto_threshold: 90, auto_max_amount: 500_000,
+      });
+      expect(page.pristine()).toBeTrue();
+      expect(page.form.controls.auto_max_amount.value).toBe(500_000);
+    });
+
+    it('activating keeps the other unsaved fields', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      page.form.controls.pos_window_minutes.setValue(20);
+      page.form.controls.pos_window_minutes.markAsDirty();
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(of(settings({ enabled: true, mode: 'auto' })));
+      await page.selectMode('auto');
+      expect(page.form.controls.pos_window_minutes.value).toBe(20);
+      expect(page.pristine()).toBeFalse();
+    });
+
+    it('an out-of-range threshold blocks activating, without asking', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      fixture.componentInstance.form.controls.auto_threshold.setValue(10);
+      await fixture.componentInstance.selectMode('auto');
+      expect(toast.error).toHaveBeenCalled();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).not.toHaveBeenCalled();
+    });
+
+    it('while on, raising the cap or lowering the threshold asks again; cancelling saves nothing', async () => {
+      const wider: Array<{ auto_max_amount?: number; auto_threshold?: number }> = [
+        { auto_max_amount: 50_000_000 },
+        { auto_threshold: 60 },
+      ];
+      for (const figures of wider) {
+        const fixture = setup(settings({ enabled: true, mode: 'auto' }));
+        await flush();
+        const page = fixture.componentInstance;
+        page.form.patchValue(figures);
+        page.form.markAsDirty();
+        dialog.confirm.and.resolveTo(false);
+        await page.save();
+        expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('sin que nadie las revise');
+        expect(api.update).not.toHaveBeenCalled();
+        expect(page.form.getRawValue()).toEqual(jasmine.objectContaining(figures));
+
+        dialog.confirm.and.resolveTo(true);
+        api.update.and.returnValue(of(settings({ enabled: true, mode: 'auto', ...figures })));
+        await page.save();
+        expect(api.update).toHaveBeenCalledOnceWith(jasmine.objectContaining({ ...figures, acknowledge_auto_risk: true }));
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('a stricter change while on, or any change while off, saves without asking', async () => {
+      for (const [mode, figures] of [
+        ['auto', { auto_max_amount: 500_000, auto_threshold: 90 }],
+        ['indicator', { auto_max_amount: 50_000_000, auto_threshold: 60 }],
+      ] as const) {
+        const fixture = setup(settings({ enabled: true, mode }));
+        await flush();
+        api.update.and.returnValue(of(settings({ enabled: true, mode, ...figures })));
+        fixture.componentInstance.form.patchValue(figures);
+        await fixture.componentInstance.save();
+        expect(dialog.confirm).not.toHaveBeenCalled();
+        expect(api.update.calls.mostRecent().args[0].acknowledge_auto_risk).toBeUndefined();
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('turning it off is immediate, without a question', async () => {
+      const fixture = setup(settings({ enabled: true, mode: 'auto' }));
+      await flush();
+      api.update.and.returnValue(of(settings({ enabled: true })));
+      await fixture.componentInstance.selectMode('indicator');
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).toHaveBeenCalledOnceWith({ mode: 'indicator' });
+      expect(fixture.componentInstance.settings()?.mode).toBe('indicator');
+    });
+
+    it('cannot be picked with the assistant off or without the permission', async () => {
+      let fixture = setup(settings());
+      await flush();
+      expect(buttons(fixture)[1].disabled).toBeTrue();
+      TestBed.resetTestingModule();
+      permissions = ['store:payments:view'];
+      fixture = setup(settings({ enabled: true }));
+      await flush();
+      expect(buttons(fixture)[1].disabled).toBeTrue();
+      await fixture.componentInstance.selectMode('auto');
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).not.toHaveBeenCalled();
+    });
   });
 
   it('turning the mailbox on also turns the assistant on and shows the new address', async () => {

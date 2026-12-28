@@ -116,6 +116,37 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
     expect((result as any).payment_confirmation_applied).toBe(true);
   });
 
+  describe('QUI-1449: validación automática', () => {
+    const confirmAlone = (service: OrderFlowService, guard: jest.Mock) =>
+      service.confirmPayment(ORDER_ID, { source: 'job', paymentId: 5001, manualValidation: true, automatic: { guard } });
+
+    it('no pide la caja de una persona y comprueba todo dentro de la transacción, antes de cobrar', async () => {
+      const { service } = buildHarness();
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment({ id: 5001 })]));
+      const guard = jest.fn(async () => expect(prismaMock.payments.updateMany).not.toHaveBeenCalled());
+      await confirmAlone(service, guard);
+      expect(sessionsService.assertSessionForSales).not.toHaveBeenCalled();
+      expect(guard).toHaveBeenCalledWith(prismaMock);
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la comprobación falla no se cobra nada', async () => {
+      const { service, orderHistoryService } = buildHarness();
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment({ id: 5001 })]));
+      await expect(confirmAlone(service, jest.fn().mockRejectedValue(new Error('apagada')))).rejects.toThrow('apagada');
+      expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+      expect(orderHistoryService.record).not.toHaveBeenCalled();
+    });
+
+    it('una orden que ya no está pendiente no llega a comprobarse', async () => {
+      const { service } = buildHarness();
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment({ id: 5001 })], { state: 'cancelled' }));
+      const guard = jest.fn();
+      expect(await confirmAlone(service, guard)).toMatchObject({ payment_confirmation_applied: false });
+      expect(guard).not.toHaveBeenCalled();
+    });
+  });
+
   it('ronda 3 P3-3: bajo el bloqueo, otro pago manual por confirmar o saldo sin cubrir → PAYVAL_PARTIAL_PAYMENT sin confirmar', async () => {
     const { service } = buildHarness();
     const getOrder = jest.spyOn(service as any, 'getOrder');

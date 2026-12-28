@@ -28,10 +28,15 @@ export class UpdateAssistantSettingsDto {
   @IsBoolean()
   ai_enabled?: boolean;
 
-  /** `auto` se rechaza con 409 PAYVAL_MODE_UNAVAILABLE en este PR (D12). */
+  /** Pasar a `auto` exige `acknowledge_auto_risk` y el asistente encendido (QUI-1449). */
   @IsOptional()
   @IsIn(['indicator', 'auto'])
   mode?: 'indicator' | 'auto';
+
+  /** La persona aceptó el riesgo de la validación automática (en pruebas): al activarla, subir el tope o bajar el umbral. */
+  @IsOptional()
+  @IsBoolean()
+  acknowledge_auto_risk?: boolean;
 
   @IsOptional()
   @IsInt()

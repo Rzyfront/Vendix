@@ -51,7 +51,8 @@ describe('PaymentAssistantSettingsService', () => {
       upsert: jest.fn().mockImplementation(async ({ create }: any) => ({ id: 3, ...create })),
     };
     tx = {
-      payment_assistant_settings: { upsert: settingsDb.upsert },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      payment_assistant_settings: { findFirst: settingsDb.findFirst, upsert: settingsDb.upsert },
       payment_assistant_destination_accounts: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -76,7 +77,7 @@ describe('PaymentAssistantSettingsService', () => {
   });
 
   describe('get', () => {
-    it('sin fila devuelve los defaults del ticket, todo apagado, IA disponible pero apagada y modo automático no disponible', async () => {
+    it('sin fila devuelve los defaults del ticket, todo apagado, IA y modo automático disponibles pero apagados', async () => {
       const out: any = await run(() => service.get());
       expect(out).toMatchObject({
         exists: false,
@@ -94,8 +95,9 @@ describe('PaymentAssistantSettingsService', () => {
       });
       expect(out.mode_options).toEqual([
         { value: 'indicator', label: 'Solo indicador', available: true },
-        expect.objectContaining({ value: 'auto', available: false }),
+        { value: 'auto', label: 'Automático', available: true, testing: true },
       ]);
+      expect(out.auto).toBeNull();
       expect(out.supported_banks).toEqual(expect.arrayContaining([{ key: 'bancolombia', name: 'Bancolombia', status: 'active' }]));
       expect(out.supported_banks).toContainEqual({
         key: 'nequi',
@@ -164,10 +166,91 @@ describe('PaymentAssistantSettingsService', () => {
       expect(db.$transaction).not.toHaveBeenCalled();
     });
 
-    it('rechaza el modo automático con 409 sin guardar nada (D12)', async () => {
-      await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MODE_UNAVAILABLE' });
-      expect(db.$transaction).not.toHaveBeenCalled();
-      expect(audit.log).not.toHaveBeenCalled();
+    describe('validación automática (QUI-1449)', () => {
+      const saved = () => settingsDb.upsert.mock.calls[0][0].update;
+
+      it('sin aceptar el riesgo, o con el asistente apagado, no guarda nada', async () => {
+        settingsDb.findFirst.mockResolvedValue(row());
+        await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_ACK_REQUIRED' });
+        settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
+        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+          errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
+        });
+        expect(settingsDb.upsert).not.toHaveBeenCalled();
+        expect(audit.log).not.toHaveBeenCalled();
+      });
+
+      it('al activarla guarda quién y cuándo, y la pantalla los recibe', async () => {
+        const at = new Date('2027-06-01T10:00:00Z');
+        settingsDb.findFirst
+          .mockResolvedValueOnce(row())
+          .mockResolvedValue(row({ mode: 'auto', auto_enabled_at: at, auto_enabled_by_user_id: USER_ID }));
+        db.users = { findMany: jest.fn().mockResolvedValue([{ first_name: 'Ana', last_name: 'Prueba' }]) };
+        const out: any = await run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }));
+        expect(saved()).toMatchObject({ mode: 'auto', auto_enabled_at: expect.any(Date), auto_enabled_by_user_id: USER_ID });
+        expect(saved()).not.toHaveProperty('acknowledge_auto_risk');
+        expect(out.auto).toEqual({ enabled_at: at.toISOString(), enabled_by: 'Ana Prueba' });
+        expect(audit.log).toHaveBeenCalledWith(
+          expect.objectContaining({ oldValues: expect.objectContaining({ mode: 'indicator' }), newValues: expect.objectContaining({ mode: 'auto' }) }),
+        );
+      });
+
+      it('decide el modo con lo guardado al tomar el turno, no con lo que había antes', async () => {
+        // Otra persona apagó el asistente mientras esta esperaba el bloqueo.
+        settingsDb.findFirst.mockResolvedValue(row());
+        tx.$executeRaw.mockImplementation(async () => {
+          settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
+          return 1;
+        });
+        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+          errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
+        });
+        expect(settingsDb.upsert).not.toHaveBeenCalled();
+      });
+
+      it('guardar otros ajustes con ella activa no cambia la fecha de activación', async () => {
+        settingsDb.findFirst.mockResolvedValue(row({ mode: 'auto', auto_enabled_at: new Date() }));
+        await run(() => service.update({ mode: 'auto', auto_threshold: 90 }));
+        expect(saved()).toMatchObject({ mode: 'auto', auto_threshold: 90 });
+        expect(saved()).not.toHaveProperty('auto_enabled_at');
+      });
+
+      describe('con ella activa, aceptar más pagos vuelve a pedir el riesgo', () => {
+        const active = { mode: 'auto', auto_enabled_at: new Date(), auto_threshold: 80, auto_max_amount: 2_000_000 };
+        const wider: Array<[string, Record<string, number>]> = [
+          ['subir el tope', { auto_max_amount: 50_000_000 }],
+          ['bajar el umbral', { auto_threshold: 60 }],
+        ];
+
+        it.each(wider)('%s: sin aceptarlo no guarda; al aceptarlo conserva la activación', async (_name, dto) => {
+          settingsDb.findFirst.mockResolvedValue(row(active));
+          await expect(run(() => service.update(dto))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_ACK_REQUIRED' });
+          expect(settingsDb.upsert).not.toHaveBeenCalled();
+          await run(() => service.update({ ...dto, acknowledge_auto_risk: true }));
+          expect(saved()).toMatchObject(dto);
+          expect(saved()).not.toHaveProperty('auto_enabled_at');
+        });
+
+        it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+          ['un límite más estricto', active, { auto_threshold: 90, auto_max_amount: 500_000 }],
+          ['los mismos valores', active, { auto_threshold: 80, auto_max_amount: 2_000_000 }],
+          ['subir el tope al apagarla', active, { mode: 'indicator', auto_max_amount: 50_000_000 }],
+          ['subir el tope con ella apagada', { ...active, mode: 'indicator' }, { auto_max_amount: 50_000_000 }],
+        ])('no lo pide: %s', async (_name, current, dto) => {
+          settingsDb.findFirst.mockResolvedValue(row(current));
+          await run(() => service.update(dto));
+          expect(saved()).toMatchObject(dto);
+        });
+      });
+
+      it.each([
+        ['elegir solo indicador', { mode: 'indicator' as const }],
+        ['apagar el asistente', { enabled: false }],
+      ])('se apaga sin confirmación: %s', async (_name, dto) => {
+        settingsDb.findFirst.mockResolvedValue(row({ mode: 'auto', auto_enabled_at: new Date() }));
+        await run(() => service.update(dto));
+        expect(saved()).toMatchObject({ mode: 'indicator' });
+      });
     });
 
     it('QUI-1197 F4: acepta ai_enabled true y lo guarda y audita; get() lo refleja', async () => {
@@ -282,7 +365,7 @@ describe('PaymentAssistantSettingsService', () => {
       config.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
       settingsDb.findFirst.mockResolvedValue(saved ? row(saved) : null);
       await expect(run(() => service.update({ notices_email_enabled: true }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
-      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(settingsDb.upsert).not.toHaveBeenCalled();
     });
 
     it('sin recepción se puede apagar el correo y la dirección guardada no se borra', async () => {

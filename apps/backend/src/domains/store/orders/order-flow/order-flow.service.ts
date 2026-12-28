@@ -23,6 +23,7 @@ import {
   assertNoActiveFinancialSplit,
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
+import { isCouponExhausted, isPendingDigitalCharge, isPendingOnDelivery } from '../shared/pending-charge-block.util';
 import {
   PaymentRemainder,
   RETAINED_TOLERANCE,
@@ -4801,20 +4802,28 @@ export class OrderFlowService {
    * `manualValidation` permite confirmar un pago de confirmación manual
    * (transferencia con comprobante) que una persona con
    * `store:payments:validate` ya verificó. Sin estas opciones el
-   * comportamiento es el de siempre. El resto del flujo (historial, cupón,
+   * comportamiento es el de siempre. `automatic` (QUI-1449) es esa misma
+   * validación hecha por el asistente: sin persona no hay sesión de caja propia
+   * y `guard` vuelve a comprobar todo DENTRO de la transacción, con la orden y
+   * sus pagos bloqueados; si lanza, no se confirma nada. El resto del flujo (historial, cupón,
    * saldo, `payment.received` → contabilidad/cartera/notificaciones, venta
    * POS, `order.status_changed`) es el mismo para todos los llamadores.
    */
   async confirmPayment(
     orderId: number,
-    opts?: { source?: OrderEventSource; paymentId?: number; manualValidation?: boolean },
+    opts?: {
+      source?: OrderEventSource;
+      paymentId?: number;
+      manualValidation?: boolean;
+      automatic?: { guard: (tx: Prisma.TransactionClient) => Promise<void> };
+    },
   ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
     // valida debe tener SU sesión abierta), antes de cualquier claim.
-    if (opts?.manualValidation) {
+    if (opts?.manualValidation && !opts.automatic) {
       await this.sessionsService.assertSessionForSales(RequestContextService.getUserId());
     }
     const afterCommit: Array<() => Promise<void>> = [];
@@ -4868,10 +4877,7 @@ export class OrderFlowService {
       // QUI-1360: una venta a crédito que la pasarela ya saldó no espera por los
       // cobros que quedaron pendientes (otro comensal con su pago en línea abierto).
       const settledCredit = fromGateway && order.payment_form === '2';
-      if (!settledCredit && order.payments.some((payment) =>
-        payment.state === 'pending' &&
-        payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',
-      )) {
+      if (!settledCredit && order.payments.some(isPendingOnDelivery)) {
         throw new BadRequestException(
           'El pago contra entrega aún no se ha recibido. Selecciona el método real (efectivo, transferencia o datáfono) en Registrar Pago.',
         );
@@ -4879,12 +4885,7 @@ export class OrderFlowService {
       // A reserved wallet/Wompi charge is not proof of money received.
       // Only its ledger settlement or provider webhook may change the payment
       // to succeeded; the generic staff confirmation must never bypass them.
-      if (!settledCredit && order.payments.some((payment) =>
-        payment.state === 'pending' &&
-        (payment.gateway_response as Record<string, unknown> | null)?.payment_type === 'online' &&
-        ['wallet', 'wompi'].includes(
-          payment.store_payment_method?.system_payment_method?.type ?? '',
-        ))) {
+      if (!settledCredit && order.payments.some(isPendingDigitalCharge)) {
         throw new BadRequestException(
           'Este cobro digital está pendiente de confirmación del monedero o la pasarela.',
         );
@@ -4926,6 +4927,7 @@ export class OrderFlowService {
           settledPaymentDecimal(pendingPayment).toNumber(),
         );
       }
+      if (pendingPayment && opts?.automatic) await opts.automatic.guard(tx);
       if (pendingPayment) {
         const collectorId = currentCollectorUserId();
         const flipped = await tx.payments.updateMany({
@@ -17187,11 +17189,7 @@ export class OrderFlowService {
     // QUI-650 — un cupón desactivado (o eliminado = desactivado) DESPUÉS de
     // aplicarse a esta orden no bloquea el cobro: el descuento ya está en la
     // orden. Se registra su uso igual que el de un cupón activo.
-    if (
-      coupon.max_uses !== null &&
-      coupon.max_uses !== undefined &&
-      coupon.current_uses >= coupon.max_uses
-    ) {
+    if (isCouponExhausted(coupon)) {
       throw new VendixHttpException(
         ErrorCodes.ORD_EDIT_COUPON_COMMIT_001,
         undefined,

@@ -12,6 +12,7 @@ export const BANK_ACCOUNT_CREATE_PERMISSIONS = ['store:settings:write', 'store:p
 
 export type PaymentListSource = 'order_payment' | 'payment_request' | 'layaway_payment' | 'lodging_payment';
 export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';
+export type PaymentValidator = 'manual' | 'assistant';
 export type MatchBand = 'verified' | 'review' | 'no_match' | 'alert';
 export type NoticeStatus = 'unassigned' | 'assigned' | 'untrusted' | 'discarded';
 
@@ -74,6 +75,8 @@ export interface PaymentCenterItem {
   currency: string | null;
   state: string;
   validation_state: PaymentValidationState;
+  /** Who validated it: a person or the assistant (QUI-1449). */
+  validation_source?: PaymentValidator | null;
   has_receipt: boolean;
   channel: string | null;
   created_at: string | null;
@@ -94,6 +97,12 @@ export interface PaymentHistoryItem {
   action: string;
   actor: PaymentActor | null;
   reason: string | null;
+}
+
+/** `waiting`: it may still be validated alone. `blocked`: it needs a person. */
+export interface AutoValidationView {
+  status: 'ready' | 'waiting' | 'blocked';
+  reasons: { code: string; text: string }[];
 }
 
 export interface PaymentCenterDetail extends PaymentCenterItem {
@@ -123,6 +132,8 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     score: number | null;
     explanation: string | null;
   };
+  /** Why it was not validated alone; null while the automatic validation is off. */
+  auto_validation?: AutoValidationView | null;
   matched_notice: {
     id: number;
     bank: string | null;
@@ -197,6 +208,7 @@ export interface PaymentCenterFilters {
   date_to?: string | null;
   state?: string[];
   validation_state?: string[];
+  validation_source?: string[];
   method_type?: string[];
   bank_account_id?: number[];
   source?: string[];
@@ -282,6 +294,14 @@ export const VALIDATION_LABELS: Record<PaymentValidationState, string> = {
   rejected: 'Rechazado',
 };
 
+export const VALIDATED_BY_ASSISTANT_LABEL = 'Validado por el asistente';
+
+/** Filter «Validado por» of the list. */
+export const VALIDATOR_LABELS: Record<PaymentValidator, string> = {
+  assistant: 'El asistente',
+  manual: 'Una persona',
+};
+
 export const VALIDATION_VARIANTS: Record<PaymentValidationState, BadgeVariant> = {
   not_required: 'neutral',
   pending: 'warning',
@@ -351,6 +371,7 @@ export const HISTORY_LABELS: Record<string, string> = {
   receipt_submitted: 'Comprobante enviado',
   confirmed: 'Pago confirmado',
   validated: 'Pago validado',
+  auto_validated: VALIDATED_BY_ASSISTANT_LABEL,
   rejected: 'Pago rechazado',
   validation_reverted: 'Validación revertida',
   notice_linked: 'Aviso del banco enlazado',
