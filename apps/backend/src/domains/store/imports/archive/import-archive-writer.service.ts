@@ -4,6 +4,7 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { S3Service } from '@common/services/s3.service';
 import { importRunArchivePrefix, ownsImportArchiveKey } from '../cleanup/import-archive-key';
+import { isSplitAiBatch, type ImportAiBatch } from '../contracts/imports-contract';
 import { documentTablePage } from '../extract/document/document-check.types';
 import { ImportExtractError } from '../extract/tabular/tabular-limits';
 import { buildHeaderNames } from '../normalize/layout-detection';
@@ -193,6 +194,8 @@ export class ImportArchiveWriterService {
       } catch (error) {
         // The analysis could not read it either: the archive says so, with its original.
         if (!(error instanceof ImportExtractError) || all.length > 0) throw error;
+        // A table it had already begun is not whole, and nobody goes on with it.
+        await this.repo.failOpen(run, source.id);
         await file.original();
         return;
       }
@@ -200,7 +203,7 @@ export class ImportArchiveWriterService {
     }
     // Its rows are in its copy, if somebody read it: without one, or with pages left, the original says the rest.
     const unread = parts ? parts.left_out || (parts.free_text && !hasDocumentRows(copy)) : copy.size === 0;
-    if (source.archive_key && (unread || source.pages_pending.length > 0 || hasPages(source.pages_failed_ai))) {
+    if (source.archive_key && (unread || source.pages_pending.length > 0 || hasPages(source.pages_failed_ai) || hasLeftOutPages(source.ai_batches))) {
       await file.original();
     }
   }
@@ -246,6 +249,20 @@ export class ImportArchiveWriterService {
 /** Rows the document lane read, not the ones written by hand. */
 const hasDocumentRows = (copy: ReadonlyMap<string, ImportReadRow[]>): boolean =>
   [...copy].some(([table_key, rows]) => rows.length > 0 && documentTablePage({ table_key, is_manual: false, locator: null }) !== null);
+/**
+ * Pages the person left out before or after reading them (a range, «Continuar
+ * con lo leído», «Excluir página»): their last batch was never saved. One cut
+ * in halves was read by them, and a reread that failed keeps what the page had.
+ */
+function hasLeftOutPages(value: unknown): boolean {
+  const last = new Map<number, ImportAiBatch>();
+  for (const batch of Array.isArray(value) ? (value as (ImportAiBatch | null)[]) : []) {
+    if (!batch || !Array.isArray(batch.pages) || isSplitAiBatch(batch)) continue;
+    if (batch.mode === 'reread' && batch.status !== 'saved' && batch.status !== 'excluded') continue;
+    for (const page of batch.pages) last.set(page, batch);
+  }
+  return [...last.values()].some((batch) => batch.status !== 'saved');
+}
 const hasPages = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
 
 function headOf(sourceId: number, key: string, table: ArchiveTable | null, name: string): Omit<ArchiveHead, 'columns'> {
@@ -531,6 +548,9 @@ class TableSink {
   private chunk = 0;
   private opened: { id: number; chunks: Set<number> } | null = null;
   private indexer: ImportArchiveIndexer | null = null;
+  /** Columns `indexer` knows: a JSON may bring a new one in any record. */
+  private indexed = '';
+  private sample: string[][] = [];
 
   constructor(
     private readonly file: SourceArchive,
@@ -564,10 +584,16 @@ class TableSink {
     const { rows, chunk } = this;
     this.rows = [];
     this.chunk += 1;
-    this.indexer ??= new ImportArchiveIndexer(this.names(), rows.map((r) => r.c), this.rendered, { secret, store_id: run.store_id });
+    const names = this.names();
+    if (!this.indexer || this.indexed !== JSON.stringify(names)) {
+      const cells = rows.map((r) => r.c);
+      this.indexer = new ImportArchiveIndexer(names, [...this.sample, ...cells], this.rendered, { secret, store_id: run.store_id });
+      this.indexed = JSON.stringify(names);
+      if (!this.sample.length) this.sample = cells;
+    }
     if (this.opened.chunks.has(chunk)) return;
     const first = {
-      columns: this.names(),
+      columns: names,
       ...(chunk === 0 ? { name: this.meta.name } : {}),
       ...(chunk === 0 && this.head.length ? { head: this.head } : {}),
     };

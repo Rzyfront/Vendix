@@ -123,7 +123,7 @@ const DOCUMENT_INSIDE =
 /** Shorter than this it may be a code («CC» of a cost centre). */
 const DOCUMENT_LENGTH = 5;
 
-/** Rows looked at to know how a column writes its dates and figures. */
+/** Values looked at to know how a column writes its dates and figures. */
 const SAMPLE_ROWS = 200;
 
 export interface ArchiveRowIndex {
@@ -153,7 +153,7 @@ export class ImportArchiveIndexer {
     private readonly owner: { secret: string; store_id: number },
   ) {
     const valuesOf = (at: number): string[] =>
-      sample.slice(0, SAMPLE_ROWS).map((cells) => (cells[at] ?? '').trim()).filter((v) => v !== '');
+      sample.map((cells) => (cells[at] ?? '').trim()).filter((v) => v !== '').slice(0, SAMPLE_ROWS);
     const semantics = (at: number) =>
       inferColumnSemantics(headers[at], valuesOf(at), NORMALIZER_DEFAULT_LOCALE, undefined, rendered ? { textRendering: 'sheetjs' } : {});
     const first = (...tests: ((h: string) => boolean)[]): number | null => {

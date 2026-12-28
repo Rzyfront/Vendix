@@ -17,6 +17,7 @@ import {
 import type { ImportApplyJobData } from '../apply/import-apply.types';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { importCancelKey } from '../contracts/imports-contract';
+import { ImportExtractError } from '../extract/tabular/tabular-limits';
 import { buildDocx, buildHandZip } from '../extract/tabular/tabular.fixtures-spec';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import { rowLedgerOf } from '../normalize/row-ledger';
@@ -671,6 +672,27 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
     });
   });
 
+  it('la categoría o el proveedor que la primera fila estrenó no son de esa fila; su inventario sí', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { run, source } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA\nB\nC\n'), (_k, n) => ({ outcome: 'created', entity: 'products', entity_id: n }), 'text/csv');
+      const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+      const items: [number, string, number, string][] = [
+        [2, 'products', 2, 'reverted'], [2, 'categories', 90, 'blocked'], [2, 'suppliers', 91, 'pending'],
+        [3, 'products', 3, 'reverted'], [3, 'inventory_adjustments', 92, 'blocked'],
+        [4, 'products', 4, 'reverted'], [4, 'inventory_adjustments', 93, 'reverted'],
+      ];
+      await h.tx.import_run_items.createMany({
+        data: items.map(([row, entity, entity_id, revert_status]) => ({
+          run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id, row_ref: `${source}:s1:${row}`, entity, entity_id, action: 'created', revert_status,
+        })),
+      });
+      expect(await w.write(run)).toBe('complete');
+      const [archive] = await w.archives(run);
+      expect((await w.entries(archive.id)).map((e) => [e.row_number, e.state])).toEqual([[2, 'reverted'], [3, 'loaded'], [4, 'reverted']]);
+    });
+  });
+
   it('si el worker muere 3 veces seguidas con el mismo archivo, se avisa y se sigue intentando', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
@@ -736,6 +758,75 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         expect((await w.archives(run)).map((a) => [a.table_key, a.row_count])).toEqual([['ai-p1', 620], ...(pages_pending.length ? [['original', 1]] : [])]);
         expect((await w.states(run)).loaded).toBe(620);
       }
+    });
+  });
+
+  it.each([
+    ['todas leídas', [['saved', [1, 2]]], false],
+    ['una dejada por fuera sin leerla', [['saved', [1]], ['excluded', [2]]], true],
+    ['una leída y después excluida', [['saved', [1, 2]], ['excluded', [2]]], true],
+    ['una excluida y después leída', [['excluded', [2]], ['saved', [1, 2]]], false],
+    ['un lote que se dividió y sus mitades leídas', [['excluded', [1, 2], { split: true }], ['saved', [1]], ['saved', [2]]], false],
+    ['una releída sin suerte: queda lo que tenía', [['saved', [1, 2]], ['failed', [2], { mode: 'reread' }]], false],
+  ] as [string, [string, number[], object?][], boolean][])('un PDF con %s: el original aparte solo si quedó algo sin leer', async (_what, batches, original) => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { run, source } = await w.loaded(h.a, 'productos.csv', Buffer.from('x\n1\n'), undefined, 'text/csv');
+      const own = { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+      await w.keep(run, source, 'factura.pdf', Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'), 'application/pdf');
+      await h.tx.import_row_outcomes.deleteMany({ where: { run_id: run.id, store_id: h.a.store_id } });
+      await h.tx.import_tables.deleteMany({ where: { run_id: run.id, store_id: h.a.store_id } });
+      const archive_rows_key = importRowsArchiveKey(run, source);
+      w.bucket.seed(archive_rows_key, gzipSync(`${JSON.stringify({ table_key: 'ai-p1', row_number: 1, page: 1, headers: ['Código'], cells: ['A-1'] })}\n`), 'application/gzip');
+      const ai_batches = batches.map(([status, pages, more], i) => ({ status, pages, mode: 'image', dedup_id: `b${i}`, estimate: 1, tokens_in: 0, tokens_out: 0, calls: 1, ...more }));
+      await h.tx.import_sources.updateMany({ where: { id: source, store_id: h.a.store_id }, data: { archive_rows_key, pages_total: 2, ai_batches } });
+      await h.tx.import_tables.create({
+        data: { ...own, source_id: source, table_key: 'ai-p1', locator: 'pág. 1', status: 'ready', target_key: 'products', column_map: [], row_ledger: { received: 1, first_row: 1, last_row: 1, discarded: [] } },
+      });
+      await h.tx.import_row_outcomes.create({ data: { ...own, source_id: source, table_key: 'ai-p1', row_number: 1, outcome: 'created' } });
+      expect(await w.write(run)).toBe('complete');
+      expect((await w.archives(run)).map((x) => [x.table_key, x.status])).toEqual([['ai-p1', 'complete'], ...(original ? [['original', 'complete']] : [])]);
+    });
+  });
+
+  it('un JSON cuyo NIT, fecha y total aparecen después de la fila 500: esas filas también se encuentran', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const records = Array.from({ length: 1_300 }, (_, i) => ({
+        sku: `A-${i + 1}`,
+        ...(i >= 1_100 ? { nit: '900.123.456-7', fecha: '2026-11-30', total: 1_500 + i } : {}),
+      }));
+      const { run } = await w.loaded(h.a, 'ventas.json', Buffer.from(JSON.stringify(records)), undefined, 'application/json');
+      expect(await w.write(run)).toBe('complete');
+      const [archive] = await w.archives(run);
+      const entries = await w.entries(archive.id);
+      expect(entries).toHaveLength(1_300);
+      const hmac = importDocumentHmac(importArchiveSecret()!, h.a.store_id, '900123456');
+      expect(entries.filter((e) => e.document_hmac === hmac)).toHaveLength(200);
+      const last = entries.at(-1)!;
+      expect([last.entry_date?.toISOString().slice(0, 10), Number(last.total)]).toEqual(['2026-11-30', 2_799]);
+      expect(entries[0]).toMatchObject({ document_hmac: null, entry_date: null, total: null });
+    });
+  });
+
+  it('un archivo que deja de poderse leer a mitad: su tabla no queda «escribiendo», y el original lleva a él', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { run } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA-1\n'), undefined, 'text/csv');
+      await h.tx.import_row_outcomes.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
+      await h.tx.import_tables.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
+      const writer = w.writer();
+      const rows = Array.from({ length: 600 }, (_, i) => ({ n: i + 1, c: [`A-${i}`] }));
+      jest.spyOn((writer as any).reader, 'original').mockResolvedValue({
+        left_out: false,
+        free_text: false,
+        async *[Symbol.asyncIterator]() {
+          yield { raw_key: 's1', locator: 'Hoja 1', headers: null, rendered: false, rows, done: false };
+          throw new ImportExtractError('unreadable', 'El archivo está dañado');
+        },
+      });
+      expect(await writer.execute({ id: run.id, store_id: run.store_id })).toBe('complete');
+      expect((await w.archives(run)).map((x) => [x.table_key, x.status])).toEqual([['s1', 'failed'], ['original', 'complete']]);
     });
   });
 });

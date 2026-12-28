@@ -45,6 +45,7 @@ export interface ArchiveSource {
   archive_rows_key: string | null;
   pages_pending: number[];
   pages_failed_ai: unknown;
+  ai_batches: unknown;
 }
 
 /** `retried`: the rows a retry brought, once the ones written by hand in it count too. */
@@ -94,6 +95,12 @@ const TABLE_SELECT = {
   row_ledger: true,
 } as const;
 
+/**
+ * Records a load creates for its table and not for one row (a category, the
+ * supplier of an invoice): their item names the first row that used them, but
+ * whether they stay says nothing of that row. Unless they are what the table loads.
+ */
+const SHARED_ENTITIES: readonly string[] = ['categories', 'brands', 'membership_plans', 'suppliers'];
 /** Rows whose state is written per statement. */
 const STATE_STRETCH_ROWS = 5_000;
 const SYNC_TX = { maxWait: 10_000, timeout: 60_000 } as const;
@@ -149,6 +156,7 @@ export class ImportArchiveRepository {
         archive_rows_key: true,
         pages_pending: true,
         pages_failed_ai: true,
+        ai_batches: true,
       },
       orderBy: { id: 'asc' },
     }) as Promise<ArchiveSource[]>;
@@ -278,6 +286,12 @@ export class ImportArchiveRepository {
    * reason. A record that was already gone when it was undone
    * (`not_applicable`) is undone too. A row whose personal data was erased
    * (u6-14) keeps saying so.
+   *
+   * What a row left are the items of its record and the ones of its table with
+   * its `row_ref`: the stock of a product is an `inventory_adjustments` of its
+   * own, and any of them still there keeps the row `loaded`. The `row_ref` is
+   * in the staging, which is purged: without it, the one of a sheet is made of
+   * its table and number, and a row already `reverted` stays that way.
    */
   async syncStates(run: RunRef): Promise<void> {
     const store = { store_id: run.store_id };
@@ -329,24 +343,43 @@ export class ImportArchiveRepository {
           UNION
           SELECT c."id" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs.id WHERE ${tenantSql(store, 'c')}
         ), tries AS MATERIALIZED (
-          SELECT t."run_id", t."source_id", t."table_key", ${to}::int AS last_row FROM target t
+          SELECT t."run_id", t."source_id", t."table_key", o."id" AS table_id, o."target_key", ${to}::int AS last_row
+          FROM target t
+          LEFT JOIN "import_tables" o ON o."run_id" = t."run_id" AND o."source_id" = t."source_id" AND o."table_key" = t."table_key"
+            AND ${tenantSql(store, 'o')}
           UNION ALL
-          SELECT x."run_id", x."source_id", x."table_key",
+          SELECT x."run_id", x."source_id", x."table_key", x."id", x."target_key",
             LEAST(${to}::int, COALESCE((x."row_ledger" #>> '{retried,last_row}')::int, (x."row_ledger" ->> 'last_row')::int))
           FROM target t
           JOIN runs ON runs.id <> t."run_id"
           JOIN "import_tables" x ON x."run_id" = runs.id AND x."table_key" = t."table_key" AND ${tenantSql(store, 'x')}
           JOIN "import_sources" cs ON cs."id" = x."source_id" AND cs."run_id" = x."run_id" AND cs."archive_key" = t."archive_key"
           WHERE COALESCE((x."row_ledger" ->> 'retry')::boolean, false)
+        ), row_items AS MATERIALIZED (
+          -- Without the file: a retry keeps the ref of the one of its import.
+          SELECT m."table_id", SUBSTR(m."row_ref", STRPOS(m."row_ref", ':') + 1) AS ref,
+            BOOL_OR(m."revert_status" = 'reverted') AS reverted,
+            BOOL_OR(m."revert_status" = 'not_applicable') AS gone,
+            BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')) AS live
+          FROM tries y
+          JOIN "import_run_items" m ON m."run_id" = y."run_id" AND m."table_id" = y.table_id AND ${tenantSql(store, 'm')}
+          WHERE m."row_ref" IS NOT NULL
+            AND (m."entity" <> ALL(${[...SHARED_ENTITIES]}::text[]) OR m."entity" = y."target_key")
+          GROUP BY 1, 2
         ), results AS MATERIALIZED (
           SELECT DISTINCT ON (q."row_number") q.*
           FROM (
             SELECT o."run_id", o."row_number", o."failure_code", o."outcome", o."entity", o."entity_id",
               CASE WHEN o."outcome" NOT IN ('created', 'updated', 'unchanged') THEN 'archive_only'
-                WHEN i.reverted AND NOT i.live THEN 'reverted' ELSE 'loaded' END AS state
+                WHEN (i.reverted OR ri.reverted OR (ri.gone AND o."outcome" <> 'unchanged')) AND NOT i.live AND NOT COALESCE(ri.live, false)
+                  THEN 'reverted' ELSE 'loaded' END AS state,
+              s."id" IS NULL AS purged
             FROM tries y
             JOIN "import_row_outcomes" o ON o."run_id" = y."run_id" AND o."source_id" = y."source_id" AND o."table_key" = y."table_key"
               AND o."row_number" BETWEEN ${from}::int AND y.last_row AND ${tenantSql(store, 'o')}
+            LEFT JOIN "import_staging_rows" s ON s."table_id" = y.table_id AND s."row_number" = o."row_number" AND ${tenantSql(store, 's')}
+            LEFT JOIN row_items ri ON ri."table_id" = y.table_id
+              AND ri.ref = COALESCE(SUBSTR(s."row_ref", STRPOS(s."row_ref", ':') + 1), o."table_key" || ':' || o."row_number")
             LEFT JOIN LATERAL (
               SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted' OR (m."revert_status" = 'not_applicable' AND o."outcome" <> 'unchanged')), false) AS reverted,
                 COALESCE(BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')), false) AS live
@@ -356,7 +389,8 @@ export class ImportArchiveRepository {
           ) q
           ORDER BY q."row_number", CASE q.state WHEN 'loaded' THEN 0 WHEN 'reverted' THEN 1 ELSE 2 END, q."run_id" DESC
         ), next AS (
-          SELECT e."id", COALESCE(r.state, 'archive_only') AS state,
+          SELECT e."id",
+            CASE WHEN r.state = 'loaded' AND r.purged AND e."state" = 'reverted' THEN 'reverted' ELSE COALESCE(r.state, 'archive_only') END AS state,
             CASE WHEN r."row_number" IS NULL THEN 'out_of_scope'
               WHEN r.state = 'archive_only' THEN COALESCE(r."failure_code", r."outcome") ELSE r."failure_code" END AS reason,
             r."entity", r."entity_id"
