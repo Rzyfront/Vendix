@@ -1,4 +1,6 @@
+import { ApiProperty, OmitType } from '@nestjs/swagger';
 import {
+  IsIn,
   IsNumber,
   IsString,
   IsOptional,
@@ -7,9 +9,31 @@ import {
   IsDateString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { AdvanceMoneyOriginDto } from './advance-money-origin.dto';
+import {
+  EXPENSE_PAYMENT_SOURCES,
+  ExpensePaymentSource,
+  PayExpenseDto,
+} from '../../../expenses/dto/pay-expense.dto';
 
-export class RegisterAdvancePaymentDto extends AdvanceMoneyOriginDto {
+/**
+ * Abono a un anticipo, por monto o por cuota. A diferencia de aprobar o cancelar,
+ * siempre dice a dónde entró el dinero.
+ */
+export class RegisterAdvancePaymentDto extends OmitType(PayExpenseDto, [
+  'payment_source',
+] as const) {
+  @ApiProperty({
+    enum: EXPENSE_PAYMENT_SOURCES,
+    description:
+      'A dónde entró el dinero del abono: `cash` = caja, `bank` = banco, `other` = otro medio. ' +
+      'Obligatorio; si la persona no lo dijo, pregúntaselo.',
+  })
+  @IsIn(EXPENSE_PAYMENT_SOURCES, {
+    message:
+      'Elige a dónde entró el dinero del abono: caja (cash), banco (bank) u otro medio (other).',
+  })
+  payment_source: ExpensePaymentSource;
+
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   @Type(() => Number)
