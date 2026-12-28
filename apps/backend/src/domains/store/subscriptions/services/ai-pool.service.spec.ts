@@ -502,7 +502,13 @@ describe('AiPoolService', () => {
       const service = buildWithTopup();
       const d = await service.check(STORE, now);
       expect(d.allowed).toBe(false);
-      await expect(service.assertAvailable(STORE)).rejects.toBeInstanceOf(VendixHttpException);
+      // `assertAvailable` reads the clock: pin it inside the seeded period.
+      jest.useFakeTimers().setSystemTime(now);
+      try {
+        await expect(service.assertAvailable(STORE)).rejects.toBeInstanceOf(VendixHttpException);
+      } finally {
+        jest.useRealTimers();
+      }
       expect(topupService.getActiveBalance).toHaveBeenCalledWith(STORE, expect.any(Date));
     });
 
