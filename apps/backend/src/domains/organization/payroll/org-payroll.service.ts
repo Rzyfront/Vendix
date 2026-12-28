@@ -561,16 +561,18 @@ export class OrgPayrollService {
   private withOrgNotices<T extends object>(run: { store_id: number | null }, result: T): T {
     const warnings = (result as { accounting_warnings?: string[] }).accounting_warnings;
     if (!warnings?.length) return result;
+    return {
+      ...result,
+      accounting_warnings: warnings.map((warning) => this.withOrgPlace(run, warning)),
+    };
+  }
+
+  private withOrgPlace(run: { store_id: number | null }, text: string): string {
     const place =
       run.store_id != null
         ? `${ORG_WITHHOLDING_CONCEPTS_PLACE_ES} (elige la tienda de esta nómina en «Establecimiento»)`
         : ORG_WITHHOLDING_CONCEPTS_PLACE_ES;
-    return {
-      ...result,
-      accounting_warnings: warnings.map((warning) =>
-        warning.split(WITHHOLDING_CONCEPTS_PLACE_ES).join(place),
-      ),
-    };
+    return text.split(WITHHOLDING_CONCEPTS_PLACE_ES).join(place);
   }
 
   async approve(id: number) {
@@ -609,9 +611,23 @@ export class OrgPayrollService {
    */
   async regularizeWithholdings(id: number, note?: string) {
     const run = await this.assertRun(id);
-    return this.writeInContextOf(run.store_id, () =>
-      this.flow.regularizeWithholdings(id, note),
-    );
+    try {
+      return await this.writeInContextOf(run.store_id, () =>
+        this.flow.regularizeWithholdings(id, note),
+      );
+    } catch (error) {
+      // QUI-1417: here the missing concept is an error, not a notice.
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.WHT_CONCEPT_NOT_FOUND.code
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+          this.withOrgPlace(run, error.message),
+        );
+      }
+      throw error;
+    }
   }
 
   /**

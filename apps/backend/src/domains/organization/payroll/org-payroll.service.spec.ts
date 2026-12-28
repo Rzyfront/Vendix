@@ -782,6 +782,35 @@ describe('OrgPayrollService (F7b)', () => {
       expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [SUR.id, 'Retención en la fuente (elige la tienda de esta nómina en «Establecimiento»)'],
+      [null, 'Retención en la fuente'],
+    ])('QUI-1417: without the concept, the error sends to the tab of the organization (run of store %s)', async (store_id, place) => {
+      const { service, flow } = build({ run: { ...storeRun, store_id } });
+      flow.regularizeWithholdings.mockRejectedValueOnce(
+        new VendixHttpException(
+          ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+          `No se pudo registrar la retención. Falta el concepto: créalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}. El código es libre.`,
+        ),
+      );
+      const error = await inOrg(() => service.regularizeWithholdings(50)).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      const http = error as VendixHttpException;
+      expect(http.errorCode).toBe(ErrorCodes.WHT_CONCEPT_NOT_FOUND.code);
+      expect(http.getStatus()).toBe(ErrorCodes.WHT_CONCEPT_NOT_FOUND.httpStatus);
+      expect((http.getResponse() as { message: string }).message).toBe(
+        `No se pudo registrar la retención. Falta el concepto: créalo en Contabilidad → Retenciones y declaraciones → ${place}. El código es libre.`,
+      );
+    });
+
+    it('any other error of regularizing passes unchanged', async () => {
+      const { service, flow } = build({ run: storeRun });
+      const original = new VendixHttpException(ErrorCodes.PAYROLL_WHT_REG_002);
+      flow.regularizeWithholdings.mockRejectedValueOnce(original);
+      const error = await inOrg(() => service.regularizeWithholdings(50)).catch((e: unknown) => e);
+      expect(error).toBe(original);
+    });
+
     it('a run of another organization answers 404 and books nothing', async () => {
       const { service, flow } = build({ run: null });
       await inOrg(() => expectHttp(service.regularizeWithholdings(999), 404, 'PAYROLL_FIND_002'));
