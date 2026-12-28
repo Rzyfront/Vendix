@@ -300,9 +300,12 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
     <app-industry-paywall-outlet />
 
     <!-- Avatar flotante de Vex (agentes-admin S3): no es un chat, solo
-         lleva a /admin/vex. El Vexi interno ya no existe en el admin. -->
+         lleva a /admin/vex. El Vexi interno ya no existe en el admin.
+         Trae la lectura en voz alta: se baja aparte, no con el panel. -->
     @if (showVexFloatingAvatar()) {
-      <app-vex-floating-avatar />
+      @defer (on idle) {
+        <app-vex-floating-avatar />
+      }
     }
   `,
   styleUrls: ['./store-admin-layout.component.scss'],

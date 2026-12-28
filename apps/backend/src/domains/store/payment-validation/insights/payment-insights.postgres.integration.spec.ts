@@ -25,7 +25,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
     new PaymentInsightsScopeService(prisma),
     new BlockedAttemptsReader(prisma),
   );
-  const list = new PaymentCenterQueryService(prisma, {} as never, {} as never, {} as never);
+  const list = new PaymentCenterQueryService(prisma, {} as never, {} as never, {} as never, {} as never);
   const audit = { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) };
   /** El confirmador real: el cierre se prueba con lo que de verdad deja al validar. */
   const orderFlow = new OrderFlowService(
