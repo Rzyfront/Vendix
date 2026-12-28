@@ -397,7 +397,7 @@ function build() {
     repo as never,
     { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
     { validateDocuments: jest.fn(async () => undefined) } as never,
-    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
+    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined), find: jest.fn(async () => null), asked: jest.fn(async () => new Set()) } as never,
   );
   const reader = new GenericDocumentExtractor(
     prisma,

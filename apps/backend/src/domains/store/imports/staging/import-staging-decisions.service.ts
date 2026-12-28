@@ -155,6 +155,16 @@ export class ImportStagingDecisionsService {
     return rows.find((d) => (column ?? null) === decisionColumn(d.suggested)) ?? null;
   }
 
+  /** The ones of `tableIds` with a live card of a kind. */
+  async asked(runId: number, tableIds: readonly bigint[], kind: ImportDecisionKind): Promise<Set<bigint>> {
+    if (!tableIds.length) return new Set();
+    const cards = (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, kind, status: { not: 'obsolete' }, table_id: { in: [...tableIds] } },
+      select: { table_id: true },
+    })) as Pick<StagingDecisionRecord, 'table_id'>[];
+    return new Set(cards.flatMap((card) => (card.table_id === null ? [] : [card.table_id])));
+  }
+
   /**
    * Creates the card or refreshes its options/details, keeping what the
    * person already chose when the value is still offered. A typed confirmation

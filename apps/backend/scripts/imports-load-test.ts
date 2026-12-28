@@ -10,7 +10,6 @@ import * as ExcelJS from 'exceljs';
 import { RequestContextService } from 'src/common/context/request-context.service';
 import { AiScanJobService } from 'src/common/ai-scan-jobs/ai-scan-job.service';
 import { S3Service } from 'src/common/services/s3.service';
-import { PurchaseOrdersImportTarget } from 'src/domains/store/imports/adapters/purchases/purchase-orders.import-target';
 import { anotarEvidencia, CLAVE, espera, levantar, type EntornoB1 } from './imports-e2e/b1/entorno';
 import { Base, crearTienda, Importacion, type Archivo, type Tienda } from './imports-e2e/b1/tienda';
 
@@ -1293,15 +1292,17 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     anotar('dividir-ancho', { filas: 100_000, columnas: 40, total_s: seg(performance.now() - inicio), estado: [imp.vista.status, imp.vista.error_detail?.reason], ...parar() });
   });
 
-  /** Elige el módulo de cada tabla leída que quedó sin él, como la persona: una petición por tabla. */
+  /** Elige el módulo de las tablas que quedaron sin él, como la persona: la respuesta de una vale para las demás de su documento. */
   async function elegirModulo(imp: Importacion, target_key: string, movement: string): Promise<number[]> {
     const ms: number[] = [];
-    for (const tabla of imp.vista.tables.filter((x: any) => !x.target)) {
+    const hechas = new Set<string>();
+    for (;;) {
       await imp.ver();
+      const tabla = imp.vista.tables.find((x: any) => !x.target && !hechas.has(x.table_id));
+      if (!tabla) return ms;
+      hechas.add(tabla.table_id);
       ms.push((await imp.exigir('PATCH', `/tables/${tabla.table_id}/target`, { revision: imp.vista.revision, target_key, movement })).ms);
     }
-    await imp.ver();
-    return ms;
   }
 
   async function leerConIa(imp: Importacion): Promise<void> {
@@ -1379,12 +1380,6 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   fase('factura-paginas', async () => {
     const [latencia, filas] = [modelo.latencia_ms, modelo.filas];
     modelo.latencia_ms = 300;
-    const revisiones: number[] = [];
-    const revisar = PurchaseOrdersImportTarget.prototype.validateRows;
-    PurchaseOrdersImportTarget.prototype.validateRows = async function (...args) {
-      const inicio = performance.now();
-      try { return await revisar.apply(this, args); } finally { revisiones.push(performance.now() - inicio); }
-    };
     try {
       for (const paginas of [1, 5, 10, 50]) {
         const t = await tiendaConFactura();
@@ -1400,21 +1395,19 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
         const leer_s = seg(performance.now() - inicio);
         const lotes = modelo.llamadas - llamadas;
         const lectura = m();
-        // Las tablas leídas con IA quedan sin módulo y sin tarjeta: la persona lo elige página por página,
-        // y cada una vuelve a revisar las que ya son de la misma factura. Eso corre en la API, no en el worker.
-        revisiones.length = 0;
-        const modulo_s = (await elegirModulo(imp, 'purchase_orders', 'purchase')).map(seg);
-        const revisar_al_elegir = { n: revisiones.length, total_ms: Math.round(revisiones.reduce((a, x) => a + x, 0)), max_ms: Math.round(Math.max(0, ...revisiones)) };
+        // Nadie elige el módulo a mano: cada página llega como compra, o una sola tarjeta lo pregunta para todas (u4-09).
+        const sin_modulo = imp.vista.tables.filter((x: any) => !x.target).length;
+        const preguntas = (await imp.decisiones()).filter((d: any) => d.kind === 'target' && d.status === 'open').length;
+        if (preguntas > 1 || (sin_modulo > 0 && preguntas === 0)) throw new Error(`factura-paginas: ${sin_modulo} páginas sin módulo y ${preguntas} tarjetas`);
         const tarjetas_s = await responder(imp, COMPRA);
         const tablas = imp.vista.tables.filter((x: any) => x.target === 'purchase_orders').length;
         const editar_s = await editarCelda(imp, 'purchase_orders', 'quantity', '4');
         const m2 = w.marcar();
         await imp.cargar({ ai_review_ack: true }, HORA);
         const carga = m2();
-        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, memoria_leer: lectura.memoria_mib, modulo_s, revisar_al_elegir, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
+        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, memoria_leer: lectura.memoria_mib, sin_modulo, preguntas, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
       }
     } finally {
-      PurchaseOrdersImportTarget.prototype.validateRows = revisar;
       modelo.facturar(null);
       Object.assign(modelo, { latencia_ms: latencia, filas });
     }

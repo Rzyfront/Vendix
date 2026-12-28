@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
+import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
 import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { importScopedTx } from '../common/import-tenant-sql';
@@ -18,6 +19,8 @@ import {
   isImportMovementKind,
   isImportTargetKey,
   type FieldSpec,
+  type ImportDecisionKind,
+  type ImportDecisionOption,
   type ImportDecisionView,
   type ImportRelationTarget,
   type ImportTargetKey,
@@ -38,15 +41,16 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer } from './import-staging-decisions.service';
+import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
-import { stagingRowRef } from './import-staging-writer.service';
+import { ImportStagingWriterService, stagingRowRef } from './import-staging-writer.service';
 import {
   answerFormat,
   autoMapColumns,
   columnEntry,
   compileLayout,
+  entryRef,
   fileCells,
   isStructuralOp,
   layoutRow,
@@ -94,6 +98,22 @@ const record = (value: unknown): Record<string, unknown> =>
 const withoutStock = (columns: StagingColumn[], history: boolean): StagingColumn[] =>
   history ? columns.map((c) => (c.field && IMPORT_STOCK_FIELDS.has(c.field) ? { ...c, field: null, movement: undefined } : c)) : columns;
 
+/** Questions of the cascade: one card asks them for every page of a document (u4-09). */
+const GROUP_DECISION_KINDS: readonly ImportDecisionKind[] = ['target', 'movement', 'column', 'column_movement', 'format'];
+
+/** Tables that change with one answer: they are validated once, all together. */
+interface TableBatch {
+  ids: bigint[];
+  regrouped: Set<bigint>;
+}
+
+/** A question that another page of the document asks when its own one stops asking it. */
+interface CardHeir {
+  card: StagingDecisionRecord;
+  from: bigint;
+  to: bigint;
+}
+
 /** Page of a document row (`<source>:p<n>:…`); `null` for sheet rows. */
 export function rowPage(rowRef: string): number | null {
   const m = /^\d+:p(\d+):/.exec(rowRef);
@@ -127,6 +147,8 @@ export class ImportStagingService {
     private readonly view: ImportRunViewService,
     private readonly validation: ImportStagingValidationService,
     private readonly decisions: ImportStagingDecisionsService,
+    /** u4-09: the pages of a document that an edit leaves without a module ask for it. */
+    @Optional() private readonly writer?: ImportStagingWriterService,
   ) {}
 
   /**
@@ -578,17 +600,11 @@ export class ImportStagingService {
     const target = columns.find((c) => c.ref === column);
     if (!target) throw invalid('La columna no existe en esta tabla.');
     return this.access.edit(run, body.revision, async (bumped) => {
-      const next = columns.map((c) => {
-        if (c.ref === column) return { ...c, field, decided_by: 'user' };
-        // A field goes to one column: the other one is left unmapped.
-        if (field && c.field === field) return { ...c, field: null, decided_by: 'user' };
-        return c;
-      });
-      await this.saveColumns(run.id, tableId, next);
       const card = await this.decisions.find(run.id, tableId, 'column', column);
+      // It answers the question the page asked for all of its document.
+      const answer = (each: StagingTableRecord, batch?: TableBatch) => this.applyColumn(bumped, each, column, 'column', field ?? IMPORT_IGNORE_COLUMN, batch);
+      await this.answerGroup(bumped, table, card?.status === 'open' ? card : null, answer);
       if (card) await this.decisions.choose(run.id, card.id, field ?? IMPORT_IGNORE_COLUMN);
-      await this.refreshNotices(run, tableId);
-      await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
     });
@@ -604,8 +620,16 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     const plan = await this.planMove(run, table, body.target_key, body.movement ?? null);
     return this.access.edit(run, body.revision, async (bumped) => {
-      await this.applyMove(bumped, table, plan);
-      await this.decisions.settle(bumped);
+      const asked = plan.target !== null && isUndecided(table) ? await this.questionOf(run.id, table) : null;
+      if (asked) {
+        // «Cambiar» in any page of the document answers the question of all of them.
+        await this.answerGroup(bumped, table, asked, (each, batch) => this.applyMove(bumped, each, plan, undefined, batch, each.id !== tableId));
+      } else {
+        const heirs = await this.heirsOf(run.id, table);
+        await this.applyMove(bumped, table, plan);
+        await this.handOver(bumped, heirs);
+      }
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -615,7 +639,8 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     const movement = this.assertMovement(table.target_key, body.movement);
     return this.access.edit(run, body.revision, async (bumped) => {
-      await this.applyMovement(bumped, table, movement);
+      const card = await this.decisions.find(run.id, tableId, 'movement');
+      await this.answerGroup(bumped, table, card?.status === 'open' ? card : null, (each, batch) => this.applyMovement(bumped, each, movement, batch));
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
     });
@@ -706,6 +731,7 @@ export class ImportStagingService {
     const structuralChanged = signature(previous) !== signature(ops);
 
     return this.access.edit(run, body.revision, async (bumped) => {
+      const heirs = structuralChanged ? await this.heirsOf(run.id, table) : [];
       // Parts of each split: the widest row decides.
       const layout = compileLayout(ops);
       await this.countSplitParts(run.id, tableId, layout);
@@ -762,9 +788,10 @@ export class ImportStagingService {
           where: { id: tableId, run_id: run.id },
           data: { decided_by: json({ ...record(table.decided_by), [STOCK_HISTORY_KEY]: history, notices }) },
         });
+        await this.handOver(bumped, heirs);
       }
       await this.validation.revalidateTable(bumped, tableId);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision, edits_lost };
     });
   }
@@ -816,10 +843,12 @@ export class ImportStagingService {
     if (problems.length) throw invalid('Algún dato del documento no es válido.', { problems });
     return this.access.edit(run, body.revision, async (bumped) => {
       const regrouped = await this.validation.documentTables(run, table);
+      const asking = await this.questionsOfDocument(run.id, table);
       await this.prisma.import_tables.updateMany({
         where: { id: tableId, run_id: run.id },
         data: { document_header: json({ detected, assigned }) },
       });
+      await this.askInNewDocuments(bumped, asking);
       // A handler that folds the document (header + lines) validates its rows
       // with the header: a date or total assigned here must reach them. Only
       // those handlers (`headerCoveredFields`), and only when the table is a
@@ -834,7 +863,7 @@ export class ImportStagingService {
         // The total of the header is compared with the lines (§7.5).
         await this.validation.validateDocuments(bumped, table.source_id);
       }
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -907,10 +936,12 @@ export class ImportStagingService {
       }
       let leaveAiWait = false;
       if (body.page !== undefined) {
+        const heirs = await this.heirsOfPages(run.id, source.id, new Set([body.page]));
         await this.replaceUnfinishedPage(run, source, body.page);
         leaveAiWait = await this.noAiPagesLeft(run.id);
+        await this.handOver(bumped, heirs);
       }
-      await this.decisions.settle(bumped, { leaveAiWait });
+      await this.settle(bumped, { leaveAiWait });
       return { revision: bumped.revision, table_id: id.toString() };
     });
   }
@@ -966,6 +997,7 @@ export class ImportStagingService {
     }
     return this.access.edit(run, body.revision, async (bumped) => {
       const set = new Set(pages);
+      const heirs = await this.heirsOfPages(run.id, sourceId, set);
       const tables = (await this.view.tables(run.id)).filter((t) => t.source_id === sourceId);
       let rows_removed = 0;
       for (const table of tables) {
@@ -1002,6 +1034,7 @@ export class ImportStagingService {
       await importScopedTx(this.prisma, { store_id: run.store_id }, (tx) =>
         dropUnfinishedPages(tx, { run_id: run.id, store_id: run.store_id }, source, unfinished),
       );
+      await this.handOver(bumped, heirs);
       if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
@@ -1012,7 +1045,7 @@ export class ImportStagingService {
           ai_batches: json(this.excludedBatches(run.public_id, source, batches, set)),
         },
       });
-      await this.decisions.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
+      await this.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
       return { revision: bumped.revision, rows_removed };
     });
   }
@@ -1143,38 +1176,20 @@ export class ImportStagingService {
     return this.access.edit(run, body.revision, async (bumped) => {
       await this.decisions.choose(run.id, card.id, body.value);
       if (table) {
-        if (movePlan) {
-          await this.applyMove(bumped, table, movePlan, card.id);
+        const plan = movePlan;
+        const kind = card.kind;
+        if (plan) {
+          await this.answerGroup(bumped, table, card, (each, batch) =>
+            this.applyMove(bumped, each, plan, each.id === table.id ? card.id : undefined, batch, each.id !== table.id),
+          );
         } else if (card.kind === 'movement') {
-          await this.applyMovement(bumped, table, body.value as MovementKind);
-        } else if ((card.kind === 'column' || card.kind === 'column_movement') && column !== null) {
-          const columns = await this.view.columnsOf(bumped, table);
-          const mapped = card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN ? body.value : null;
-          const next = columns.map((c) => {
-            // A field goes to one column: the other one is left unmapped (as `setColumn`).
-            if (c.ref !== column) return mapped && c.field === mapped ? { ...c, field: null, decided_by: 'user' } : c;
-            if (card.kind === 'column') return { ...c, field: body.value === IMPORT_IGNORE_COLUMN ? null : body.value, decided_by: 'user' };
-            if (isImportMovementKind(body.value)) return { ...c, movement: body.value, decided_by: 'user' };
-            // «No es stock»: the column is not imported.
-            return { ...c, movement: undefined, field: null, decided_by: 'user' };
-          });
-          await this.saveColumns(run.id, table.id, next);
-          await this.refreshNotices(run, table.id);
-          await this.validation.revalidateTable(bumped, table.id);
+          await this.answerGroup(bumped, table, card, (each, batch) => this.applyMovement(bumped, each, body.value as MovementKind, batch));
+        } else if ((kind === 'column' || kind === 'column_movement') && column !== null) {
+          await this.answerGroup(bumped, table, card, (each, batch) => this.applyColumn(bumped, each, column, kind, body.value, batch));
         } else if (card.kind === 'format' && column !== null && /^\d+$/.test(column)) {
           // Same outcome as `PATCH …/layout`: the answer changes how the column is read.
           const details = record(record(card.suggested).details);
-          const ops = answerFormat(readLayoutOps(table.layout_ops), Number(column), body.value, details);
-          await this.countSplitParts(run.id, table.id, compileLayout(ops));
-          await this.prisma.import_tables.updateMany({
-            where: { id: table.id, run_id: run.id },
-            data: { layout_ops: ops.length ? json(ops) : Prisma.DbNull },
-          });
-          const columns = await this.view.columnsOf(bumped, { ...table, layout_ops: ops });
-          const split = ops.some((op) => op.op === 'split' && op.col === Number(column));
-          await this.saveColumns(run.id, table.id, columns.filter((c) => split || c.split_of !== Number(column)));
-          await this.refreshNotices(run, table.id);
-          await this.validation.revalidateTable(bumped, table.id);
+          await this.answerGroup(bumped, table, card, (each, batch) => this.applyFormat(bumped, each, Number(column), body.value, details, batch));
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
           const columns = await this.view.columnsOf(bumped, table);
@@ -1193,7 +1208,7 @@ export class ImportStagingService {
         // D17 is of the whole run: its stock, its portfolio and its entries read it.
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
       }
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -1327,14 +1342,249 @@ export class ImportStagingService {
     });
   }
 
-  private async applyMovement(run: StagingRunRecord, table: StagingTableRecord, movement: MovementKind): Promise<void> {
+  // ─── One answer for the pages of a document (u4-09) ─────────────────────
+
+  /**
+   * Applies the answer of `card` to its table and to the pages the AI read
+   * with it (same document, same columns) that were waiting for that same
+   * answer. A page the person already answered, left out or edited is not
+   * touched: when it still needs the answer, it gets its own card.
+   */
+  private async answerGroup(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    card: StagingDecisionRecord | null,
+    apply: (table: StagingTableRecord, batch?: TableBatch) => Promise<void>,
+  ): Promise<void> {
+    const { follow, ask } = card ? await this.waitingWith(run.id, table, card) : { follow: [], ask: [] };
+    if (!follow.length) {
+      await apply(table);
+    } else {
+      const batch: TableBatch = { ids: [], regrouped: new Set() };
+      for (const each of [table, ...follow]) await apply(each, batch);
+      if (batch.ids.length) {
+        await this.validation.revalidateTables(run, batch.ids, undefined, { regrouped: [...batch.regrouped] });
+      } else {
+        await this.validation.revalidateDocuments(run, [...batch.regrouped]);
+        await this.validation.validateDocuments(run, table.source_id);
+      }
+    }
+    if (card && ask.length) await this.copyCard(run, card, ask[0].id);
+  }
+
+  /**
+   * The other pages of the document of `table` that are as it is in what
+   * `card` asks. `ask`: the ones whose rows the person edited or left out.
+   */
+  private async waitingWith(
+    runId: number,
+    table: StagingTableRecord,
+    card: Pick<StagingDecisionRecord, 'kind' | 'suggested' | 'table_id'>,
+  ): Promise<{ follow: StagingTableRecord[]; ask: StagingTableRecord[] }> {
+    const kind = card.kind as ImportDecisionKind;
+    if (!isAiTable(table) || !GROUP_DECISION_KINDS.includes(kind)) return { follow: [], ask: [] };
+    const column = decisionColumn(card.suggested);
+    const alike = aiTablePeers(await this.view.tables(runId), table).filter(
+      (t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && this.stateOf(t, kind, column) === this.stateOf(table, kind, column),
+    );
+    if (!alike.length) return { follow: [], ask: [] };
+    const answered = new Set(
+      (await this.decisions.list(runId))
+        .filter((d) => d.kind === kind && decisionColumn(d.suggested) === column && d.table_id !== card.table_id)
+        .map((d) => String(d.table_id)),
+    );
+    const mine = alike.filter((t) => !answered.has(t.id.toString()));
+    const edited = await this.editedByHand(runId, mine);
+    return { follow: mine.filter((t) => !edited.has(t.id)), ask: mine.filter((t) => edited.has(t.id)) };
+  }
+
+  /** What a table has about the question of a card: only the ones that have the same follow its answer. */
+  private stateOf(table: StagingTableRecord, kind: ImportDecisionKind, column: string | null): string {
+    const by = record(table.decided_by);
+    // Nobody said where it goes: whether the cascade looked at it or not (a
+    // page read later) makes no difference to who answers.
+    if (kind === 'target' && !table.target_key) return '';
+    const about: unknown[] = [table.target_key];
+    if (kind === 'target' || kind === 'movement') about.push(table.movement, record(by.target).decided_by, record(by.movement).decided_by);
+    if (kind === 'column' || kind === 'column_movement') {
+      const entry = readColumnMap(table.column_map).find((e) => entryRef(e) === column);
+      about.push(entry?.field, entry?.movement, entry?.relation, entry?.decided_by);
+    }
+    if (kind === 'format') about.push(readLayoutOps(table.layout_ops).filter((op) => 'col' in op && String(op.col) === column));
+    return JSON.stringify(about.map((value) => value ?? null));
+  }
+
+  /** Tables with cells, rows or a layout the person changed. */
+  private async editedByHand(runId: number, tables: readonly StagingTableRecord[]): Promise<Set<bigint>> {
+    const byHand = new Set(tables.filter((t) => readLayoutOps(t.layout_ops).some((op) => !op.suggested_by && isStructuralOp(op))).map((t) => t.id));
+    const rows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: runId, table_id: { in: tables.map((t) => t.id) }, OR: [{ edited: true }, { excluded: true }] },
+      select: { table_id: true, edited: true, raw: true },
+    })) as Pick<StagingRowRecord, 'table_id' | 'edited' | 'raw'>[];
+    // A row an adjustment of the table removed was not left out by the person.
+    for (const row of rows) if (row.edited || !readRaw(row.raw).layout_dropped) byHand.add(row.table_id);
+    return byHand;
+  }
+
+  /** «¿A qué módulo va?» of a page of its document, for a table without a module («Más adelante» leaves it without one). */
+  private async questionOf(runId: number, table: StagingTableRecord): Promise<StagingDecisionRecord | null> {
+    if (!isAiTable(table)) return null;
+    const ids = new Set([table, ...aiTablePeers(await this.view.tables(runId), table).filter(isUndecided)].map((t) => t.id.toString()));
+    const cards = (await this.decisions.list(runId)).filter((d) => d.kind === 'target' && ids.has(String(d.table_id)));
+    return cards.find((d) => d.table_id === table.id) ?? cards[0] ?? null;
+  }
+
+  /**
+   * Who asks the open questions of a page if it stops asking them: another one
+   * of its document waiting for the same. `leaving`: tables that go with it.
+   */
+  private async heirsOf(runId: number, table: StagingTableRecord, leaving: ReadonlySet<bigint> = new Set()): Promise<CardHeir[]> {
+    if (!isAiTable(table)) return [];
+    const heirs: CardHeir[] = [];
+    const asks = (d: StagingDecisionRecord) => d.status === 'open' || (d.kind === 'target' && isUndecided(table));
+    for (const card of (await this.decisions.list(runId, table.id)).filter(asks)) {
+      const { follow, ask } = await this.waitingWith(runId, table, card);
+      const next = [...follow, ...ask].find((t) => !leaving.has(t.id));
+      if (next) heirs.push({ card, from: table.id, to: next.id });
+    }
+    return heirs;
+  }
+
+  /** {@link heirsOf} of the tables of pages that leave the import. */
+  private async heirsOfPages(runId: number, sourceId: number, pages: ReadonlySet<number>): Promise<CardHeir[]> {
+    const leaving = (await this.view.tables(runId)).filter((t) => t.source_id === sourceId && isAiTable(t) && pages.has(documentTablePage(t) ?? 0));
+    const ids = new Set(leaving.map((t) => t.id));
+    const heirs: CardHeir[] = [];
+    for (const table of leaving) heirs.push(...(await this.heirsOf(runId, table, ids)));
+    return heirs;
+  }
+
+  /** The open questions of the document of `table`, with the pages waiting for each answer. */
+  private async questionsOfDocument(runId: number, table: StagingTableRecord): Promise<{ card: StagingDecisionRecord; waiting: bigint[] }[]> {
+    if (!isAiTable(table)) return [];
+    const document = new Map([table, ...aiTablePeers(await this.view.tables(runId), table)].map((t) => [t.id, t]));
+    const questions: { card: StagingDecisionRecord; waiting: bigint[] }[] = [];
+    for (const card of await this.decisions.list(runId)) {
+      const asks = card.status === 'open' && card.table_id !== null ? document.get(card.table_id) : undefined;
+      if (!asks) continue;
+      const { follow, ask } = await this.waitingWith(runId, asks, card);
+      if (follow.length || ask.length) questions.push({ card, waiting: [...follow, ...ask].map((t) => t.id) });
+    }
+    return questions;
+  }
+
+  /** Another invoice number took pages to another document: there the question is asked again, once. */
+  private async askInNewDocuments(run: StagingRunRecord, questions: Awaited<ReturnType<ImportStagingService['questionsOfDocument']>>): Promise<void> {
+    if (!questions.length) return;
+    const groups = aiTableGroups(await this.view.tables(run.id));
+    for (const { card, waiting } of questions) {
+      const column = decisionColumn(card.suggested);
+      const asked = new Set(
+        (await this.decisions.list(run.id)).filter((d) => d.kind === card.kind && decisionColumn(d.suggested) === column).map((d) => d.table_id),
+      );
+      for (const group of groups) {
+        const next = group.find((t) => waiting.includes(t.id));
+        if (next && !group.some((t) => asked.has(t.id))) await this.copyCard(run, card, next.id);
+      }
+    }
+  }
+
+  /** «Nunca queda una página sin módulo y sin explicación»: what this edit left so asks before the run settles. */
+  private async settle(run: StagingRunRecord, opts: { leaveAiWait?: boolean } = {}): Promise<void> {
+    await this.writer?.askUndecided(run);
+    await this.decisions.settle(run, opts);
+  }
+
+  /** The questions a page no longer asks for the rest: left out, without rows, or with other columns. */
+  private async handOver(run: StagingRunRecord, heirs: readonly CardHeir[]): Promise<void> {
+    if (!heirs.length) return;
+    const status = new Map((await this.decisions.list(run.id)).map((d) => [d.id, d.status]));
+    const tables = await this.view.tables(run.id);
+    for (const { card, from, to } of heirs) {
+      const table = tables.find((t) => t.id === from);
+      const empty = !table || table.row_count === 0;
+      const asks = !empty && !STAGING_IGNORED_TABLE_STATUSES.includes(table.status) && status.get(card.id) === card.status;
+      if (asks && aiTablePeers(tables, { id: from }).some((t) => t.id === to)) continue;
+      if (empty) await this.decisions.obsolete(run.id, from, card.kind as ImportDecisionKind, decisionColumn(card.suggested));
+      await this.copyCard(run, card, to);
+    }
+  }
+
+  /** The same question, asked by another page. */
+  private async copyCard(run: StagingRunRecord, card: StagingDecisionRecord, tableId: bigint): Promise<void> {
+    const { value, details } = record(card.suggested);
+    await this.decisions.ensure(run, {
+      kind: card.kind as ImportDecisionKind,
+      table_id: tableId,
+      column: decisionColumn(card.suggested),
+      impact: card.impact === 'high' ? 'high' : 'low',
+      options: (Array.isArray(card.options) ? card.options : []) as ImportDecisionOption[],
+      suggested: typeof value === 'string' ? value : null,
+      suggested_by: (card.suggested_by as ImportDecisionView['suggested_by']) ?? null,
+      ...(details ? { details: record(details) } : {}),
+    });
+  }
+
+  /** Validates a table whose module or columns changed: now, or with the rest of its document. */
+  private async revalidate(run: StagingRunRecord, tableId: bigint, batch?: TableBatch): Promise<void> {
+    if (batch) batch.ids.push(tableId);
+    else await this.validation.revalidateTable(run, tableId);
+  }
+
+  /** The answer about a column: its field, the movement of its stock, or not importing it. */
+  private async applyColumn(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    column: string,
+    kind: 'column' | 'column_movement',
+    value: string,
+    batch?: TableBatch,
+  ): Promise<void> {
+    const columns = await this.view.columnsOf(run, table);
+    const mapped = kind === 'column' && value !== IMPORT_IGNORE_COLUMN ? value : null;
+    const next = columns.map((c) => {
+      // A field goes to one column: the other one is left unmapped.
+      if (c.ref !== column) return mapped && c.field === mapped ? { ...c, field: null, decided_by: 'user' } : c;
+      if (kind === 'column') return { ...c, field: mapped, decided_by: 'user' };
+      if (isImportMovementKind(value)) return { ...c, movement: value, decided_by: 'user' };
+      // «No es stock»: the column is not imported.
+      return { ...c, movement: undefined, field: null, decided_by: 'user' };
+    });
+    await this.saveColumns(run.id, table.id, next);
+    await this.refreshNotices(run, table.id);
+    await this.revalidate(run, table.id, batch);
+  }
+
+  /** The answer about how a column is written (its date order, its decimals, its parts). */
+  private async applyFormat(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    column: number,
+    value: string,
+    details: Record<string, unknown>,
+    batch?: TableBatch,
+  ): Promise<void> {
+    const ops = answerFormat(readLayoutOps(table.layout_ops), column, value, details);
+    await this.countSplitParts(run.id, table.id, compileLayout(ops));
+    await this.prisma.import_tables.updateMany({
+      where: { id: table.id, run_id: run.id },
+      data: { layout_ops: ops.length ? json(ops) : Prisma.DbNull },
+    });
+    const columns = await this.view.columnsOf(run, { ...table, layout_ops: ops });
+    const split = ops.some((op) => op.op === 'split' && op.col === column);
+    await this.saveColumns(run.id, table.id, columns.filter((c) => split || c.split_of !== column));
+    await this.refreshNotices(run, table.id);
+    await this.revalidate(run, table.id, batch);
+  }
+
+  private async applyMovement(run: StagingRunRecord, table: StagingTableRecord, movement: MovementKind, batch?: TableBatch): Promise<void> {
     await this.prisma.import_tables.updateMany({
       where: { id: table.id, run_id: run.id },
       data: { movement, decided_by: json({ ...record(table.decided_by), movement: { kind: movement, decided_by: 'user' } }) },
     });
     const card = await this.decisions.find(run.id, table.id, 'movement');
     if (card) await this.decisions.choose(run.id, card.id, movement);
-    await this.validation.revalidateTable(run, table.id);
+    await this.revalidate(run, table.id, batch);
   }
 
   /** §18.3: the quantity of a table of history is not stock in any module. */
@@ -1372,9 +1622,18 @@ export class ImportStagingService {
     return { target: targetKey, movement: kind, explicitMovement: !!movement };
   }
 
-  private async applyMove(run: StagingRunRecord, table: StagingTableRecord, plan: MovePlan, targetCardId?: bigint): Promise<void> {
+  /** `follows`: the table goes with another page, the one that asks what is still to be decided. */
+  private async applyMove(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    plan: MovePlan,
+    targetCardId?: bigint,
+    batch?: TableBatch,
+    follows = false,
+  ): Promise<void> {
     // The other pages of its document, while the table still says which ones.
     const regrouped = await this.validation.documentTables(run, table);
+    if (batch) regrouped.forEach((id) => batch.regrouped.add(id));
     if (plan.target === null) {
       await this.prisma.import_tables.updateMany({
         where: { id: table.id, run_id: run.id },
@@ -1387,12 +1646,12 @@ export class ImportStagingService {
       }
       // The other sheets of its file were compared with its rows.
       await this.validation.revalidateHomonyms(run, table);
-      await this.validation.revalidateDocuments(run, regrouped);
+      if (!batch) await this.validation.revalidateDocuments(run, regrouped);
       await this.validation.syncFileRepeats(run, table);
       // …and the stock sheets of the run with what it was going to create.
       await this.validation.revalidateStockSheets(run, table);
       // …and its lines no longer count in the total of their document.
-      if (isDocumentTable(table)) await this.validation.validateDocuments(run, table.source_id);
+      if (!batch && isDocumentTable(table)) await this.validation.validateDocuments(run, table.source_id);
       return;
     }
     const handler = this.registry.require(plan.target);
@@ -1436,7 +1695,7 @@ export class ImportStagingService {
       const card = await this.decisions.find(run.id, table.id, 'target');
       if (card) await this.decisions.choose(run.id, card.id, plan.target);
     }
-    if (plan.movement && IMPORT_MOVEMENT_CATALOG[plan.movement].vex_handoff && !plan.explicitMovement) {
+    if (plan.movement && IMPORT_MOVEMENT_CATALOG[plan.movement].vex_handoff && !plan.explicitMovement && !follows) {
       await this.openMovementCard(run, table.id, plan.target, plan.movement);
     }
     if (STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) {
@@ -1445,7 +1704,8 @@ export class ImportStagingService {
       // waits for «Analizar» (and `can_confirm` stays false until then).
       if (staged === 0) await this.markSourcePending(run, table.source_id);
     }
-    await this.validation.revalidateTable(run, table.id, undefined, { regrouped });
+    if (batch) batch.ids.push(table.id);
+    else await this.validation.revalidateTable(run, table.id, undefined, { regrouped });
   }
 
   /**
