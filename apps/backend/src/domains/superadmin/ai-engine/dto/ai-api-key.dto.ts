@@ -76,7 +76,7 @@ export class UpdateAIApiKeyDto extends PartialType(
 export class AssignAIApiKeyDto {
   @IsArray()
   @ArrayMinSize(1, { message: 'Escoge al menos un modelo.' })
-  @ArrayMaxSize(200)
+  @ArrayMaxSize(100, { message: 'Escoge máximo 100 modelos a la vez.' })
   @ArrayUnique()
   @IsInt({ each: true })
   @Min(1, { each: true })

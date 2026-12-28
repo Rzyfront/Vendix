@@ -260,7 +260,7 @@ export class AIApiKeysService {
     }
     if (dto.is_default) data.is_default = true;
 
-    const row = await this.write(() =>
+    const row = await this.write<KeyRow>(() =>
       this.prisma.$transaction(
         async (tx: Prisma.TransactionClient): Promise<KeyRow> => {
           if (dto.is_default) {

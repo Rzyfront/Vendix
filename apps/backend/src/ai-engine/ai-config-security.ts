@@ -38,7 +38,7 @@ export const AI_KEY_PROVIDERS: ReadonlyArray<{
 ];
 
 /** `AI_KEY_PROVIDERS` plus the hosts this deployment allows (code = host). */
-export function aiKeyProviders() {
+export function aiKeyProviders(): Array<(typeof AI_KEY_PROVIDERS)[number]> {
   const known = new Set(AI_KEY_PROVIDERS.map((p) => p.host));
   return [
     ...AI_KEY_PROVIDERS,
