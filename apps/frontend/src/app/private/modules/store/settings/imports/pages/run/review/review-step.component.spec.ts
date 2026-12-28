@@ -461,6 +461,13 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(document.activeElement).toBe(strip);
   });
 
+  it('tiendas que solo comparten una cuenta: el aviso no nombra media pareja (u5-25)', async () => {
+    await open({ stock_entry: stockEntry({ entries_count: 2, total: '13001.00', debit_account: null }) });
+    const shown = text('[data-testid="stock-entry"]');
+    expect(shown).toContain('por $13.001 en total');
+    expect(shown).not.toContain('contra');
+  });
+
   it('without_location: dice cuántas filas esperan bodega y en 0 no se ve', async () => {
     await open({ stock_entry: stockEntry({ without_location: 12 }) });
     expect(text('[data-testid="without-location"]')).toBe('12 filas con inventario esperan que elijas su bodega');

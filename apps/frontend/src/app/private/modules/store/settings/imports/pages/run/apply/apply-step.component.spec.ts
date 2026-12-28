@@ -526,6 +526,19 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         expect(await entries({ unclassified: 0 })).not.toContain('Partidas por clasificar');
       });
 
+      it('stock de varias tiendas: dice en cuál falta y en cuál quedó por clasificar (u5-25)', async () => {
+        const store = { applies: true, entries_count: 2, total: '1.00', debit_account: null, credit_account: null, without_cost: 0 };
+        const shown = await entries({
+          created: 3, missing: 1, unclassified: 2,
+          by_store: [
+            { ...store, store_id: 1, store_name: 'Tienda Norte', created: 2, missing: 0, unclassified: 2 },
+            { ...store, store_id: 2, store_name: 'Tienda Sur', created: 1, missing: 1, unclassified: 0 },
+          ],
+        });
+        expect(shown).toContain('Falta 1 asiento por registrar. Tienda Sur: 1');
+        expect(shown).toContain('después de «Cargar». Tienda Norte: 2');
+      });
+
       it('una tienda que no lleva esa contabilidad no ve asientos', async () => {
         expect(await entries({ applies: false })).toBe('');
       });

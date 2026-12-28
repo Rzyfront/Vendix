@@ -465,7 +465,7 @@ export class ImportConfirmModalComponent {
   /** Stock of several stores: how many, for how much and in which accounts of each one, and the sum. */
   private entriesByStore(entry: ImportStockEntryView, stores: readonly ImportStockEntryStoreView[]): string[] {
     const texts = stores.flatMap((store) =>
-      (store.applies ? this.entriesOf(store, false) : [this.copy.stockWithoutBooks]).map((text) => this.copy.stockOfStore(store.store_name, text)),
+      this.storeEntries(store).map((text) => this.copy.stockOfStore(store.store_name, text.charAt(0).toLowerCase() + text.slice(1))),
     );
     const sides = entry.counts ? [entry.counts.surplus, entry.counts.shrinkage] : [];
     const entries = sides.reduce((sum, side) => sum + side.entries_count, entry.entries_count);
@@ -474,6 +474,13 @@ export class ImportConfirmModalComponent {
       texts.push(`${this.copy.stockAllStores(entries, this.currency.format(total))}. ${this.copy.stockEntriesStay}`);
     }
     return texts;
+  }
+
+  private storeEntries(store: ImportStockEntryStoreView): string[] {
+    if (!store.applies) return [this.copy.stockWithoutBooks];
+    // Nothing to post and nothing without cost: all of it is in the balance of the store (D17).
+    if (store.entries_count === 0 && store.without_cost === 0 && !store.counts) return [this.copy.stockInBalance];
+    return this.entriesOf(store, false);
   }
 
   /** `closes`: each line says what undoing does with its entries. */

@@ -28,8 +28,8 @@ const HEADER_NAMES: Readonly<Record<string, string>> = {
   total: 'el total',
 };
 
-/** Stock of several stores posts to the accounts of each one: together there is none to name. */
-const entryAccounts = (debit: string, credit: string): string => (debit || credit ? `: ${debit} contra ${credit}` : '');
+/** Stock of several stores posts to the accounts of each one: together, or with one side in common, there is no pair to name. */
+const entryAccounts = (debit: string, credit: string): string => (debit && credit ? `: ${debit} contra ${credit}` : '');
 
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',

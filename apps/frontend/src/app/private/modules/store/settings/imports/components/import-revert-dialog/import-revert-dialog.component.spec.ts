@@ -549,6 +549,21 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
     });
 
+    it('existencias de la organización junto con cartera: el aviso nombra las dos (u5-25)', () => {
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances');
+      answer({
+        to_revert: 450,
+        nodes: ['org_inventory_adjustments', 'receivables_opening'],
+        soft_dependencies: [
+          { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['org_inventory_adjustments', 'receivables_opening'], notice: INVERSE_TEXT },
+        ],
+        notices: [INVERSE_TEXT],
+      });
+      expect(part('soft')).toContain('Tus saldos iniciales incluyen este inventario y esta cartera');
+    });
+
     it('solo Stock inicial: aviso inverso y «Deshacer también Saldos iniciales» sin marcar, que se marca y se quita ahí mismo', () => {
       const inverse: Partial<ImportRevertPreview> = {
         to_revert: 412,
