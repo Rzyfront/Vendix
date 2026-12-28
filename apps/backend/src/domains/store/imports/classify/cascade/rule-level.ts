@@ -31,10 +31,12 @@ import {
   isListSheet,
   isPastStock,
   isSupplierDataHeader,
+  mayBeList,
   mentionsSupplier,
   offModuleSignature,
   tableNameOf,
   type HistoryEvidence,
+  type HistoryReading,
   type SignatureKind,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile, SourceProfileMatch } from './source-profiles';
@@ -120,6 +122,8 @@ export interface RuleLevelOptions {
   profiles?: ImportSourceProfileRegistry | null;
   deferredKinds: Readonly<Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>>;
   contextHint?: ImportTargetKey | null;
+  /** Today in the store (`YYYY-MM-DD`): a booking for today is not over. */
+  today?: string;
 }
 
 function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
@@ -383,7 +387,7 @@ function isUnknownTable(input: CascadeTableInput, scored: readonly RuleCandidate
       (key) => required.has(key) && !FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? ''),
     );
   };
-  if (scored.some((c) => c.required_ok || names(c))) return false;
+  if (scored.some((c) => c.required_ok || names(c)) || mayBeList(table.columns.map((c) => c.header))) return false;
   const needed = new Set(
     options.catalog.flatMap((spec) => {
       const synonyms = synonymsOf(spec);
@@ -395,11 +399,12 @@ function isUnknownTable(input: CascadeTableInput, scored: readonly RuleCandidate
 }
 
 /** How sure the headers, the name and the sampled cells of a table are about it being history. */
-function historyOf(input: CascadeTableInput): HistoryEvidence | null {
+function historyOf(input: CascadeTableInput, reading: HistoryReading = {}): HistoryEvidence | null {
   return historyEvidence(
     (input.table?.columns ?? []).map((c) => c.header),
     tableName(input),
     cellsOf(input),
+    { beyond: input.beyond_sample, ...reading },
   );
 }
 
@@ -566,16 +571,27 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // costos» stays in its module (D11: classified by its content).
   // Except the history that says it is (§18.3): it wins even over a strong
   // candidate. When it only may be, nobody decides: the person is asked.
-  const history = historyOf(input);
-  if (history?.level === 'strong') {
+  const reading: HistoryReading = { today: options.today, beyond: input.beyond_sample };
+  const off = () => bestDeferred(scored, options, table.columns, input.sheet_name);
+  let history = historyOf(input, reading);
+  let doubtful = false;
+  // What only resembles data of no module gives way to the module that
+  // explains it; without one, a product or a person in it is asked about.
+  if (history?.level === 'strong' && history.resembles) {
+    const explained = history.resembles.module !== 'archive' && (candidates.some(isStrongCandidate) || !!off());
+    if (explained && history.resembles.module === 'stays') history = historyOf(input, { ...reading, archive: false });
+    else doubtful = explained || history.resembles.nobody === 'asks';
+  }
+  if (history?.level === 'strong' && !doubtful) {
     return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}) };
   }
   const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
-  const current = currentPlanOrBooking(headers, tableName(input), cellsOf(input));
+  if (doubtful) return undecided;
+  const current = currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
   const offKind =
     offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ??
     (current && options.deferredKinds[current] ? current : null) ??
-    (history ? null : bestDeferred(scored, options, table.columns, input.sheet_name));
+    (history ? null : off());
   if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
   if (history) return undecided;
   const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);

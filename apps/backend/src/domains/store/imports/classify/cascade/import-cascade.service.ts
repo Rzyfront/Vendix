@@ -51,7 +51,16 @@ import {
   type RuleOutcome,
   stockHistoryKind,
 } from './rule-level';
-import { hasPayrollHeaders, hiddenSheetMayBePayroll, isChosenHistoryTarget, isPastStock, isSupplierDataHeader } from './signatures';
+import {
+  SETTLED_PAYROLL,
+  hasPayrollHeaders,
+  hiddenSheetMayBePayroll,
+  isChosenHistoryTarget,
+  isPastStock,
+  isSupplierDataHeader,
+  mayHoldStaffAdvances,
+  tableNameOf,
+} from './signatures';
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
@@ -290,6 +299,7 @@ export class ImportCascadeService {
           profiles: this.profiles ?? null,
           deferredKinds: this.deferredKinds,
           contextHint: input.context_hint ?? null,
+          today: input.today,
         });
       // A header shape is a guess from a few words: it leaves a resolved
       // target card so the person can move the table to a module (M1).
@@ -412,7 +422,24 @@ export class ImportCascadeService {
       results[index] = this.assemble(results[index], w, input, specs);
     }
 
-    return { tables: results, k, ...(kStopped ? { k_stopped: kStopped } : {}), ...(badAnswers ? { k_bad_answers: badAnswers } : {}) };
+    return { tables: results.map((r) => this.withPayrollMark(r, input)), k, ...(kStopped ? { k_stopped: kStopped } : {}), ...(badAnswers ? { k_bad_answers: badAnswers } : {}) };
+  }
+
+  /**
+   * `is_payroll`, for the permission of the download, when nothing else kept
+   * of the table says it: one of no module keeps no columns, and an advance to
+   * employees may only be in the name of its sheet.
+   */
+  private withPayrollMark(result: CascadeTableResult, input: CascadeRunInput): CascadeTableResult {
+    const kind = result.unsupported_kind ?? result.deferred_kind;
+    if (result.is_payroll !== undefined || kind === SETTLED_PAYROLL.kind || kind === 'employee_advances') return result;
+    const table = input.tables.find((t) => t.table_id === result.table_id);
+    if (!table?.table) return result;
+    const headers = table.table.columns.map((c) => c.header);
+    const advances = mayHoldStaffAdvances([table.sheet_name ?? tableNameOf(table.locator), ...headers]);
+    // The kind already says a list of employees; what they owe, only its columns.
+    const marked = kind ? advances || (kind !== 'employees' && hasPayrollHeaders(headers)) : advances && !mayHoldStaffAdvances(headers);
+    return marked ? { ...result, is_payroll: true } : result;
   }
 
   /**

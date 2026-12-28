@@ -1,5 +1,5 @@
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from '../classify/cascade/classifier-level';
-import { SETTLED_PAYROLL, headerSignature, isEmployeeAdvanceTable, isEmployeeHeader } from '../classify/cascade/signatures';
+import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader, mayHoldStaffAdvances } from '../classify/cascade/signatures';
 import type { ImportUnsupportedKind } from '../contracts/imports-contract';
 import { IMPORT_TARGET_READ_PERMISSIONS } from '../reports/import-report-permissions';
 
@@ -48,7 +48,7 @@ function headersOf(columnMap: unknown): string[] {
 }
 
 const isPayroll = (headers: readonly string[]): boolean =>
-  headerSignature(headers)?.kind === SETTLED_PAYROLL.kind || isEmployeeAdvanceTable(headers);
+  headerSignature(headers)?.kind === SETTLED_PAYROLL.kind || mayHoldStaffAdvances(headers);
 
 /** The modules or kinds a card names. A guess the analysis was not sure of recognizes nothing. */
 function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
@@ -60,8 +60,9 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
 /**
  * What a download of the whole file asks for besides `archive:read`: the read
  * permission of employees and/or payroll if one of its tables was recognized
- * as such; the advances of employees ask for the one of payroll. «Cambiar de módulo» erases that from the table while the salaries
- * are still in the file, so its cards and its headers count too.
+ * as such, or may be (advances of employees ask for the one of payroll).
+ * «Cambiar de módulo» erases that from the table while the salaries are still
+ * in the file, so its cards and its headers count too.
  *
  * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
  * it asks for both, unless the purge that set it wrote down which one. So does

@@ -666,7 +666,7 @@ export class TableNormalizerSession {
     checkSeparateDv(columns, row.cells);
     const last = this.out[this.out.length - 1];
     if (last && last.table_key === segment.table_key) last.rows.push(row);
-    else this.out.push({ table_key: segment.table_key, rows: [row] });
+    else this.out.push({ table_key: segment.table_key, columns, rows: [row] });
   }
 
   private drain(): NormalizedRowBatch[] {

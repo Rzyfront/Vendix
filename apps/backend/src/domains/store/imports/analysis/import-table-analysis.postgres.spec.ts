@@ -24,6 +24,7 @@ import { ClassifierClientService } from '../../../../ai-engine/classifier/classi
 import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { CustomersBulkImportHandler } from '../../bulk-import/handlers/customers-bulk-import.handler';
@@ -1320,6 +1321,32 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const kept = await db().import_archives.findMany({ where: { run_id: run.id }, include: { entries: true }, orderBy: { id: 'asc' } });
     expect(kept.map((t: Row) => [t.kind, t.status, t.entries.length])).toEqual(KINDS.map((kind, i) => [kind, 'complete', i === 2 ? 2 : 1]));
     expect(await written()).toEqual(before);
+  });
+
+  it('u6-03 · planes separe y citas de más de 200 filas: basta una vigente al final, o una para hoy, para que no sean historial', async () => {
+    const today = localDateString(new Date(), 'America/Bogota');
+    const PLAN = ['Cliente', 'Documento', 'Total', 'Estado'];
+    const AGENDA = ['Fecha', 'Hora', 'Cliente', 'Servicio'];
+    const plans = (last: string) => [PLAN, ...Array.from({ length: 200 }, (_, i) => [`Cliente ${i}`, 52000000 + i, 9000, 'Entregado']), ['Rosa Zea', 52999999, 9000, last]];
+    const agenda = (last: string) => [AGENDA, ...Array.from({ length: 200 }, (_, i) => ['2025-01-02', '10:00', `Cliente ${i}`, 'Corte']), [last, '10:00', 'Rosa Zea', 'Corte']];
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        'Planes separe': plans('Vigente'),
+        'Separes viejos': plans('Entregado'),
+        Citas: agenda('2099-01-02'),
+        'Citas de hoy': agenda(today),
+        'Citas viejas': agenda('2025-01-03'),
+      }),
+    });
+    const KINDS = ['layaway_opening', 'layaway_history', 'bookings_opening', 'bookings_opening', 'bookings_history'];
+    expect((await tablesOf(run)).map((t) => t.deferred_kind ?? t.unsupported_kind)).toEqual(KINDS);
+    expect((await review(a, run)).tables.map((t: Row) => t.deferred_kind ?? t.unsupported_kind)).toEqual(KINDS);
+  });
+
+  it('u6-03 · una hoja sin encabezados no va sola al archivo: nadie sabe qué es y se pregunta', async () => {
+    const run = await analyzed(a, { 'libro.xlsx': xlsx({ Datos: [[1, 2, 3], [4, 5, 6], [7, 8, 9]] }) });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: null, deferred_kind: null });
   });
 
   it('B1 · repetidos desde el archivo: el producto de la tienda sale «Ya existe» y la «María» de la segunda hoja, «Posible repetido»', async () => {

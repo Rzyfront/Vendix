@@ -9,6 +9,7 @@
  * its unit removes the key, `unsupported` for the unsupported list.
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { DEFAULT_STORE_TIMEZONE, localDateString } from '@common/utils/store-timezone.util';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import type {
   ImportDeferredKind,
@@ -278,10 +279,21 @@ const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: Head
 ];
 
 const STAFF = ['empleado', 'empleados', 'empleada', 'trabajador', 'trabajadores', 'colaborador', 'colaboradores', 'employee', 'employees'];
-const STAFF_ADVANCE = ['anticipo', 'anticipos', 'prestamo', 'prestamos', 'adelanto', 'adelantos'];
-const CONTACT = ['telefono', 'celular', 'correo', 'email'];
+const STAFF_ADVANCE = ['anticipo', 'anticipos', 'prestamo', 'prestamos', 'adelanto', 'adelantos', 'vale', 'vales'];
+/** What a list of employees has and an advance to one of them may have too. */
+const STAFF_DATA = ['cargo', 'puesto', 'nomina', 'sueldo', 'salario', 'eps', 'arl', 'devengado', 'devengados'];
+const PHONE = ['telefono', 'celular'];
+const EMAIL = ['correo', 'email'];
+const CONTACT = [...PHONE, ...EMAIL];
+const ID_DOCUMENT = ['documento', 'cedula', 'nit', 'identificacion'];
 /** A price of the product itself, whatever else the header says («Precio», «Precio de venta»). */
 const isPriced = (h: HeaderSet): boolean => h.is(...PRICE, ...SALE_PRICE);
+/** SKU, stock or any price («Precio 1», «Precio detal»), not the one of a delivery: a list of products. */
+const identifiesProduct = (h: HeaderSet): boolean =>
+  h.has('sku', 'existencia', 'existencias', 'stock') || h.only([...PRICE, 'pvp'], ['envio', 'envios', 'domicilio', 'domicilios', 'flete']);
+/** A document with whose it is: a customer, a supplier, an employee. */
+const identifiesPerson = (h: HeaderSet): boolean =>
+  h.has(...ID_DOCUMENT) && h.has(...CONTACT, 'nombre', 'nombres', 'apellido', 'apellidos', 'razon social');
 /** What every sale, purchase or invoice has: none of the kinds below is one. */
 const isTrade = (h: HeaderSet): boolean => h.has(...INVOICE, 'pedido') || h.is(...RECORD_TOTAL);
 const SHIPPING_ZONE = [
@@ -303,6 +315,8 @@ const ARCHIVE_SIGNATURES: readonly {
   headers?: (h: HeaderSet) => boolean;
   sheet?: RegExp;
   named?: (h: HeaderSet) => boolean;
+  /** Its rows name a customer or an employee without being their list: a module that explains them is asked, never loaded. */
+  about?: true;
 }[] = [
   {
     kind: 'payroll_history',
@@ -314,12 +328,19 @@ const ARCHIVE_SIGNATURES: readonly {
   },
   {
     kind: 'employee_advances',
-    headers: (h) => isStaffAdvance(h),
-    sheet: /\b(anticipos?|prestamos?|adelantos?)( (de|a))?( los)? (empleados?|trabajadores|colaboradores|personal|nomina)\b/,
+    about: true,
+    // Next to a salary it is one more column of the list of employees.
+    headers: (h) =>
+      h.has(...STAFF_ADVANCE) &&
+      (h.has(...STAFF) || h.both(STAFF_ADVANCE, ['nomina', 'sueldo', 'salario'])) &&
+      !h.only(['salario', 'sueldo'], STAFF_ADVANCE) &&
+      !h.has('cliente', 'proveedor', 'eps', 'arl', 'devengado', 'devengados', 'neto a pagar'),
+    sheet: /\b(anticipos?|prestamos?|adelantos?|vales?)( (de|a))?( los)? (empleados?|trabajadores|colaboradores|personal|nomina)\b/,
     named: (h) => h.has(...AMOUNT, ...TOTALS, ...STAFF_ADVANCE, 'cuotas'),
   },
   {
     kind: 'quotes',
+    about: true,
     headers: (h) =>
       h.is('cotizacion', 'no cotizacion', 'no de cotizacion', 'cotizacion no', 'codigo cotizacion', 'quote', 'quote no') &&
       h.has(...DATE, ...AMOUNT, ...TOTALS, 'cliente') &&
@@ -416,21 +437,22 @@ const ARCHIVE_SIGNATURES: readonly {
   },
 ];
 
-/** Money given in advance or lent to who works in the store: an amount of a person, never their list. */
-function isStaffAdvance(h: HeaderSet): boolean {
-  return (
-    h.has(...STAFF_ADVANCE) && h.has(...STAFF) && !h.has('cliente', 'proveedor', 'cargo', 'eps', 'arl', 'devengado', 'devengados', 'neto a pagar')
-  );
-}
-
-/** Headers of advances or loans to employees: data of employees, as a payroll (§18.2). */
-export function isEmployeeAdvanceTable(headers: readonly string[]): boolean {
-  return isStaffAdvance(new HeaderSet(headers));
+/**
+ * The headers may be of advances or loans to employees: data of employees, as
+ * a payroll (§18.2). It is not what classifies the table: it is for the
+ * permission of the download, so in doubt it says yes. A person with their
+ * document counts, unless the table says they are a customer or a supplier.
+ */
+export function mayHoldStaffAdvances(headers: readonly string[]): boolean {
+  const h = new HeaderSet(headers);
+  if (!h.has(...STAFF_ADVANCE)) return false;
+  return h.has(...STAFF, ...STAFF_DATA) || (identifiesPerson(h) && !h.has('cliente', 'clientes', ...SUPPLIER));
 }
 
 /** Cells of a plan or a booking that already ended. */
 const ENDED: Readonly<Record<'layaway' | 'booking', RegExp>> = {
-  layaway: /^(terminad|finalizad|entregad|completad|cancelad|cerrad|pagad|liquidad|anulad)/,
+  // «Pagado» is not «Entregado»: the store still has to hand it over.
+  layaway: /^(terminad|finalizad|entregad|completad|cancelad|cerrad|anulad)/,
   // «Pagada» or «Confirmada» may still be for tomorrow.
   booking: /^(terminad|finalizad|completad|cancelad|cerrad|cumplid|atendid|realizad|anulad|no asistio)/,
 };
@@ -447,34 +469,96 @@ function latestDay(value: string): number | null {
   return days.length ? Math.max(...days) : null;
 }
 
-/**
- * Layaway plans or bookings (§18.3). The ones that ended are only kept; the
- * current ones are of their own module. In doubt they are current: nobody
- * archives by itself what the store still has to deliver.
- */
-function planOrBooking(t: TableFacts, sheet: string): 'layaway' | 'booking' | null {
-  const { h } = t;
+/** What {@link historyEvidence} needs to know besides the cells it gets. */
+export interface HistoryReading {
+  /** Today in the store (`YYYY-MM-DD`): what is for today is not over. */
+  today?: string;
+  /**
+   * The table has more rows than the ones given, and what they say of a plan
+   * or a booking: `ended` only when every one was read and is over.
+   */
+  beyond?: 'ended' | 'current';
+  /** `false`: leave out {@link ARCHIVE_SIGNATURES}; a module explains the table. */
+  archive?: false;
+}
+
+/** Layaway plans or bookings (§18.3), by their headers and the name of the sheet. */
+function planOrBooking({ h, lines }: Pick<TableFacts, 'h' | 'lines'>, sheet: string): 'layaway' | 'booking' | null {
   // A plan or a booking has its total, and never the number of an invoice.
   if (LIST_SHEET_NAME.test(sheet) || h.has(...INVOICE) || isPriced(h)) return null;
   const about = h.has('cliente', 'nombre', 'documento', 'cedula');
   if ((h.has(...PLAN) || /\b(planes? separe|separes?|layaways?)\b/.test(sheet)) && about) return 'layaway';
   const dated = h.is(...BOOKING_DATE);
-  if (h.has('sku') || t.lines || !dated) return null;
+  if (h.has('sku') || lines || !dated) return null;
   const shaped = h.has('servicio', 'hora', 'profesional', 'especialista', 'cliente');
   return shaped && (h.has(...BOOKING) || /\b(citas|reservas|agenda|agendamientos?)\b/.test(sheet)) ? 'booking' : null;
 }
 
-function hasEnded(t: TableFacts, what: 'layaway' | 'booking', sheet: string, rows: readonly (readonly string[])[], today: number): boolean {
-  const cells = (index: number) => rows.map((row) => (row[index] ?? '').trim()).filter(Boolean);
-  const owed = t.columns.findIndex((column) => column.has(...BALANCE, 'pendiente'));
-  if (what === 'layaway' && owed >= 0 && cells(owed).some((value) => /[1-9]/.test(value))) return false;
-  const state = t.columns.findIndex((column) => column.is('estado', 'estado del plan', 'estado de la cita', 'estado reserva', 'status'));
-  if (state >= 0 && cells(state).length > 0) return cells(state).every((value) => ENDED[what].test(headerKey(value)));
-  if (ENDED_NAME.test(sheet)) return true;
-  if (what === 'layaway') return owed >= 0 && cells(owed).length > 0;
-  const day = t.columns.findIndex((column) => column.is(...BOOKING_DATE));
-  const days = day < 0 ? [] : cells(day).map(latestDay);
-  return days.length > 0 && days.every((value) => value !== null && value < today);
+/**
+ * Whether one row is over. Each row answers by itself, so the sample and the
+ * rest of a long table are read the same way. In doubt it is current: nobody
+ * archives by itself what the store still has to deliver.
+ */
+function rowEndedOf(what: 'layaway' | 'booking', columns: readonly HeaderSet[], sheet: string, today: string): (cells: readonly string[]) => boolean {
+  const owed = columns.flatMap((column, i) => (column.has(...BALANCE, 'pendiente') ? [i] : []));
+  const state = columns.findIndex((column) => column.is('estado', 'estado del plan', 'estado de la cita', 'estado reserva', 'status'));
+  const day = columns.findIndex((column) => column.is(...BOOKING_DATE));
+  const start = Date.parse(today);
+  const named = ENDED_NAME.test(sheet);
+  return (cells) => {
+    const cell = (index: number) => (index < 0 ? '' : (cells[index] ?? '').trim());
+    if (what === 'layaway' && owed.some((index) => /[1-9]/.test(cell(index)))) return false;
+    if (cell(state)) return ENDED[what].test(headerKey(cell(state)));
+    if (what === 'layaway') return named;
+    const date = latestDay(cell(day));
+    if (date === null) return named;
+    // «Citas anteriores» with one for next week still has one to attend.
+    return date < start || /\b(cancelad|anulad)/.test(sheet);
+  };
+}
+
+const todayOf = (reading: HistoryReading): string => reading.today ?? localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
+
+function hasEnded(t: TableFacts, what: 'layaway' | 'booking', sheet: string, rows: readonly (readonly string[])[], reading: HistoryReading): boolean {
+  if (reading.beyond === 'current') return false;
+  if (rows.length === 0) return ENDED_NAME.test(sheet);
+  return rows.every(rowEndedOf(what, t.columns, sheet, todayOf(reading)));
+}
+
+/**
+ * The rows of a table past the sample, one by one as they are read: whether
+ * all of them are plans or bookings that are over ({@link HistoryReading}).
+ */
+export class RowsBeyondSample {
+  private readonly sheet: string;
+  private width = -1;
+  private ended: ((cells: readonly string[]) => boolean) | null = null;
+  private seen: 'ended' | 'current' | undefined;
+
+  constructor(
+    sheetName: string,
+    private readonly today: string,
+  ) {
+    this.sheet = headerKey(sheetName);
+  }
+
+  /** `headers` may grow: a column that was empty until this row. */
+  add(headers: readonly { header: string }[], cells: readonly { raw: string }[]): void {
+    if (this.seen === 'current') return;
+    if (headers.length !== this.width) {
+      this.width = headers.length;
+      const names = headers.map((c) => c.header);
+      const t = tableFacts(names, []);
+      const what = planOrBooking(t, this.sheet);
+      this.ended = what && rowEndedOf(what, t.columns, this.sheet, this.today);
+    }
+    this.seen = this.ended?.(cells.map((cell) => cell.raw)) ? 'ended' : 'current';
+  }
+
+  /** `undefined`: the sample was the whole table. */
+  get beyond(): 'ended' | 'current' | undefined {
+    return this.seen;
+  }
 }
 
 /** A plan or a booking that is not over: of `layaway_opening` or `bookings_opening`, while they are off. */
@@ -482,22 +566,57 @@ export function currentPlanOrBooking(
   headers: readonly string[],
   sheetName?: string,
   rows: readonly (readonly string[])[] = [],
-  today: number = Date.now(),
+  reading: HistoryReading = {},
 ): Extract<ImportDeferredKind, 'layaway_opening' | 'bookings_opening'> | null {
   const t = tableFacts(headers, rows);
   const sheet = headerKey(sheetName ?? '');
   const what = planOrBooking(t, sheet);
-  if (!what || hasEnded(t, what, sheet, rows, today)) return null;
+  if (!what || hasEnded(t, what, sheet, rows, reading)) return null;
   return what === 'layaway' ? 'layaway_opening' : 'bookings_opening';
 }
 
 /** The kind of {@link ARCHIVE_SIGNATURES} a table is, with what said it. */
-function archiveEvidence(t: TableFacts, sheet: string, sheetName: string | undefined, rows: readonly (readonly string[])[]): HistoryEvidence | null {
-  const list = LIST_SHEET_NAME.test(sheet);
-  const found = ARCHIVE_SIGNATURES.find((sig) => sig.headers?.(t.h) || (!list && !!sheet && sig.sheet?.test(sheet) && sig.named?.(t.h)));
-  if (found) return strong(found.kind, found.headers?.(t.h) ? {} : { sheet: sheetName });
+function archiveEvidence(
+  t: TableFacts,
+  sheet: string,
+  sheetName: string | undefined,
+  rows: readonly (readonly string[])[],
+  reading: HistoryReading,
+): HistoryEvidence | null {
+  // A sheet called «Productos» or «Clientes» is what it says, whatever its columns resemble.
+  const { h } = t;
+  const found = LIST_SHEET_NAME.test(sheet)
+    ? undefined
+    : ARCHIVE_SIGNATURES.find((sig) => sig.headers?.(h) || (!!sheet && sig.sheet?.test(sheet) && sig.named?.(h)));
+  if (found) {
+    const evidence = strong(found.kind, found.headers?.(h) ? {} : { sheet: sheetName });
+    // A payroll already paid is history, as a sale: it gives way to no module.
+    if (found.kind === SETTLED_PAYROLL.kind || evidence.level !== 'strong') return evidence;
+    const product = identifiesProduct(h);
+    // A branch has a phone too, and is not a supplier; a quote, the one of who asked for it.
+    const somebody = h.has(...ID_DOCUMENT) || (!found.about && found.kind !== 'locations' && h.has(...CONTACT));
+    return {
+      ...evidence,
+      resembles: {
+        module: product || (somebody && !found.about) ? 'stays' : somebody ? 'asks' : 'archive',
+        // The person of an advance is who works in the store: nothing to ask.
+        nobody: product || (identifiesPerson(h) && found.kind !== 'employee_advances') ? 'asks' : 'archive',
+      },
+    };
+  }
   const what = planOrBooking(t, sheet);
-  return what && hasEnded(t, what, sheet, rows, Date.now()) ? strong(what === 'layaway' ? 'layaway_history' : 'bookings_history') : null;
+  return what && hasEnded(t, what, sheet, rows, reading) ? strong(what === 'layaway' ? 'layaway_history' : 'bookings_history') : null;
+}
+
+/**
+ * Signs of a list of products or of people under names no module knows
+ * («Mercancía, PVP, Existencias», «Titular, Celular, Correo»): it is asked.
+ */
+export function mayBeList(headers: readonly string[]): boolean {
+  const h = new HeaderSet(headers);
+  const priced = h.has(...PRICE, 'pvp', 'valor', 'vlr', 'publico', 'detal', 'mayorista');
+  const contacts = [PHONE, EMAIL, ['direccion']].filter((names) => h.has(...names)).length;
+  return (priced && h.has(...STOCK_QUANTITY, 'exist', 'disponible')) || (h.has('publico', 'detal') && h.has('mayorista')) || contacts > 1;
 }
 
 /** What the cells of a table say about being movements of stock. */
@@ -708,7 +827,17 @@ export interface HistoryCause {
  * - `null`: nothing says it.
  */
 export type HistoryEvidence =
-  | { level: 'strong'; kind: ImportUnsupportedKind; cause: HistoryCause }
+  | {
+      level: 'strong';
+      kind: ImportUnsupportedKind;
+      cause: HistoryCause;
+      /**
+       * Only of {@link ARCHIVE_SIGNATURES}, whose words a list of products or
+       * customers may have too: what to do when a module explains the table
+       * (`module`; `stays` there) and when none does (`nobody`).
+       */
+      resembles?: { module: 'stays' | 'asks' | 'archive'; nobody: 'asks' | 'archive' };
+    }
   | { level: 'weak' };
 
 const WEAK: HistoryEvidence = { level: 'weak' };
@@ -902,6 +1031,7 @@ export function historyEvidence(
   headers: readonly string[],
   sheetName?: string,
   rows: readonly (readonly string[])[] = [],
+  reading: HistoryReading = {},
 ): HistoryEvidence | null {
   const t = tableFacts(headers, rows);
   const { h, c } = t;
@@ -918,7 +1048,7 @@ export function historyEvidence(
   if (isInvoiceLines(h)) return unlessList(strong('historical_sales', causeOf(t, (x) => x.has(...INVOICE))));
   const other = HISTORY_SIGNATURES.find((sig) => sig.test(h));
   if (other) return strong(other.kind);
-  const archive = archiveEvidence(t, sheet, sheetName, rows);
+  const archive = reading.archive === false ? null : archiveEvidence(t, sheet, sheetName, rows, reading);
   if (archive) return archive;
 
   const named = sheetHistory(t, sheet);
@@ -1186,7 +1316,7 @@ export function hasPayrollHeaders(headers: readonly string[]): boolean {
   const set = new HeaderSet(headers);
   return (
     headerSignature(headers)?.kind === SETTLED_PAYROLL.kind ||
-    isStaffAdvance(set) ||
+    mayHoldStaffAdvances(headers) ||
     headers.some(isEmployeeHeader) ||
     STAFF_SIGNS.filter((names) => set.has(...names)).length >= 2
   );

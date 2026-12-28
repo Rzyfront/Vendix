@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
+import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
@@ -1063,13 +1064,18 @@ export class ImportRunViewService {
     const rows = (await this.prisma.import_staging_rows.findMany({
       where: { run_id: run.id, table_id: table.id },
       orderBy: { row_number: 'asc' },
-      take: IMPORT_LIMITS.validatePageSize,
+      // One more, to know whether the table goes on.
+      take: IMPORT_LIMITS.validatePageSize + 1,
     })) as StagingRowRecord[];
-    const cells = rows.flatMap((row) => {
+    const cells = rows.slice(0, IMPORT_LIMITS.validatePageSize).flatMap((row) => {
       const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
       return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
     });
-    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells);
+    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells, {
+      // As the analysis: a table with more rows than these may have some that are not over.
+      ...(rows.length > IMPORT_LIMITS.validatePageSize ? { beyond: 'current' as const } : {}),
+      today: localDateString(new Date(), await resolveStoreTimezoneOrDefault(this.prisma, run.store_id)),
+    });
   }
 
   /** The first table of history that would load, or `null`. */

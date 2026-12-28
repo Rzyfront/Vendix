@@ -182,7 +182,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     const STAFF_EN = [['Full name', 'Document number', 'Position', 'Salary', 'Hire date'], ['Ana Ruiz', '1020304050', 'Cashier', '1800000', '2024-02-01']];
 
     /** The real cascade and its real persistence: the row a download finds is the one the analysis writes. */
-    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number, hiddenName?: string) {
+    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number, name?: string) {
       const cascade = new ImportCascadeService(
         new RegistryCascadeTargetCatalog(),
         {} as any,
@@ -194,7 +194,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       );
       const tables = sheets.map((rows, i) => {
         const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: `s${i}`, locator: `Hoja${i}`, rows });
-        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: i === hidden && hiddenName ? hiddenName : `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
+        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: (hidden === undefined || i === hidden) && name ? name : `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
       });
       const { store_id, organization_id, id: run_id, public_id: run_public_id, user_id } = run;
       await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, attempt: 1, tables });
@@ -280,6 +280,35 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, PAYROLL)).toBe(200);
       await w.prisma.import_tables.updateMany({ where: { id: advances.id }, data: { target_key: 'customers', unsupported_kind: null, column_map: [] } });
       expect(await status(run, source, EMPLOYEES)).toBe(403);
+    });
+
+    it.each([
+      ['Hoja1', ['Empleado', 'Cédula', 'Cargo', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Empleado', 'Cédula', 'Cargo', 'Préstamo', 'Cuotas']],
+      ['Anticipos', ['Nombre', 'Cédula', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Nombre', 'Cedula', 'Anticipo de nomina', 'Fecha']],
+      ['Hoja1', ['Trabajador', 'Vale', 'Fecha']],
+    ])('una hoja visible con anticipos («%s»: %s), aunque se deje por fuera: 403 sin permiso de nómina, 200 con él', async (sheet, headers) => {
+      const { run, source } = await loaded();
+      await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '1020304050', 'x', '200000', '4'][i])]], undefined, sheet);
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, PAYROLL)).toBe(200);
+    });
+
+    it('empleados con lo que se les prestó: piden los dos permisos, aunque de la hoja no quede ninguna columna', async () => {
+      const { run, source } = await loaded();
+      const [staff] = await analyze(run, source, [[[...STAFF[0], 'Préstamo'], [...STAFF[1], '200000']]]);
+      expect(staff).toMatchObject({ deferred_kind: 'employees', column_map: [], is_payroll: true });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('anticipos que solo se reconocen por el nombre de la hoja: se pregunta a dónde van y el permiso se pide', async () => {
+      const { run, source } = await loaded();
+      const [advances] = await analyze(run, source, [[['Nombre', 'Cédula', 'Valor'], ['Ana Ruiz', '1020304050', '200000']]], undefined, 'Anticipos a empleados');
+      expect(advances).toMatchObject({ target_key: null, unsupported_kind: null, is_payroll: true });
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
     it('guardado sin ninguna tabla leída: no se sabe qué trae, así que 403 sin permiso de nómina', async () => {

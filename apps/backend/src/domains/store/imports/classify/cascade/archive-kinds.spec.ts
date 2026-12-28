@@ -1,9 +1,9 @@
-import { IMPORT_ARCHIVE_KINDS, type ImportDeferredKind, type ImportDeferredKindEntry, type ImportUnsupportedKind } from '../../contracts/imports-contract';
+import { IMPORT_ARCHIVE_KINDS, IMPORT_DEFERRED_KINDS, type ImportDeferredKind, type ImportDeferredKindEntry, type ImportUnsupportedKind } from '../../contracts/imports-contract';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import type { CascadeRunInput, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import { ImportCascadeService } from './import-cascade.service';
-import { historyEvidence, isEmployeeAdvanceTable } from './signatures';
+import { RowsBeyondSample, historyEvidence, mayHoldStaffAdvances } from './signatures';
 import {
   RegistryCascadeTargetCatalog,
   StaticCascadeTargetCatalog,
@@ -102,13 +102,13 @@ const KINDS: Partial<Record<ImportUnsupportedKind, Book[]>> = {
   commissions: [book('Hoja1', 'Vendedor, Mes, Ventas, Comisión', 'Ana|Enero|90000|900')],
   lodging_reservations: [book('Hoja1', 'Huésped, Habitación, Llegada, Salida', 'Ana|101|2025-01-02|2025-01-04')],
   quotes: [
-    book('Cotizaciones', 'Número, Fecha, Cliente, Documento, Teléfono, Total', '12|2025-01-02|Ana|52123456|3001112233|9000'),
-    book('Hoja1', 'N° cotización, Cliente, Documento, Teléfono, Correo', '12|Ana|52123456|3001112233|ana@correo.test'),
+    book('Cotizaciones', 'Número, Fecha, Cliente, Teléfono, Total', '12|2025-01-02|Ana|3001112233|9000'),
+    book('Hoja1', 'N° cotización, Fecha, Cliente, Total', '12|2025-01-02|Ana|9000'),
   ],
   fixed_assets: [book('Hoja1', 'Código, Nombre, Descripción, Depreciación', 'A1|Nevera|Grande|10000'), book('Activos fijos', 'Código, Nombre, Marca', 'A1|Nevera|LG')],
   bank_accounts: [book('Cuentas bancarias', 'Banco, Tipo, Número de cuenta', 'Bancolombia|Ahorros|123')],
   cost_centers: [book('Centros de costo', 'Código, Nombre', '1|Administración'), book('Hoja1', 'Código centro de costo, Nombre centro de costo', '1|Ventas')],
-  locations: [book('Bodegas', 'Código, Nombre, Dirección, Ciudad', '1|Norte|Calle 1|Cali')],
+  locations: [book('Bodegas', 'Código, Nombre, Dirección, Ciudad', '1|Norte|Calle 1|Cali'), book('Sucursales', 'Nombre, Dirección, Ciudad, Teléfono', 'Norte|Calle 1|Cali|3001112233')],
   coupons: [book('Hoja1', 'Código cupón, Nombre, Descuento, Vence', 'HOLA|Bienvenida|10|2027-01-01')],
   promotions: [book('Hoja1', 'Promoción, Descuento, Fecha inicio, Fecha fin', 'Navidad|10|2026-12-01|2026-12-31'), book('Promociones', 'Nombre, Código, Descuento', 'Navidad|N1|10')],
   crm_records: [
@@ -120,18 +120,20 @@ const KINDS: Partial<Record<ImportUnsupportedKind, Book[]>> = {
   shipping_rates: [book('Hoja1', 'Ciudad, Tarifa de envío', 'Cali|9000'), book('Domicilios', 'Barrio, Valor', 'Centro|5000')],
   employee_advances: [
     book('Hoja1', 'Empleado, Cédula, Anticipo, Fecha', 'Ana Ruiz|1020304050|200000|2025-01-02'),
-    book('Anticipos a empleados', 'Nombre, Cédula, Valor', 'Ana Ruiz|1020304050|200000'),
+    book('Hoja1', 'Trabajador, Vale, Fecha', 'Ana Ruiz|200000|2025-01-02'),
+    book('Hoja1', 'Empleado, Cédula, Cargo, Préstamo, Cuotas', 'Ana Ruiz|1020304050|Cajera|200000|4'),
+    book('Anticipos a empleados', 'Fecha, Valor', '2025-01-02|200000'),
   ],
   payroll_history: [book('Hoja1', 'Empleado, Cédula, Total devengado, Neto a pagar', 'Ana Ruiz|1020304050|2000000|1800000'), book('Nómina pagada', 'Nombre, Cédula, Valor', 'Ana|1020304050|900000')],
   layaway_history: [
     book('Planes separe', 'Cliente, Documento, Teléfono, Total, Estado', 'Ana|52123456|3001112233|9000|Entregado', 'Luis|79123456|3004445566|7000|Cancelado'),
-    book('Separes', 'Cliente, Documento, Saldo', 'Ana|52123456|0'),
+    book('Separes entregados', 'Cliente, Documento, Saldo', 'Ana|52123456|0'),
   ],
   bookings_history: [book('Citas', 'Fecha, Hora, Cliente, Teléfono, Servicio', '2025-01-02|10:00|Ana|3001112233|Corte'), book('Reservas', 'Fecha, Cliente, Servicio, Estado', '2099-01-02|Ana|Corte|Cancelada')],
   other: [book('Encuesta', 'Pregunta, Respuesta, Puntaje', '¿Volverías?|Sí|5')],
 };
 
-describe('un caso por tipo de §18.3: al archivo, sin preguntar y sin IA', () => {
+describe('un caso por tipo de §18.3: al archivo sin preguntar, y sin IA salvo la hoja que nadie reconoce (ahí va apagada)', () => {
   it('están todos los tipos, menos los adjuntos de un ZIP (u6-14) y las hojas ocultas (u6-21a)', () => {
     expect(IMPORT_ARCHIVE_KINDS.filter((kind) => !KINDS[kind])).toEqual(['attachments', 'hidden_sheet']);
   });
@@ -247,7 +249,149 @@ describe('lo que sí es de un módulo no se pierde en el archivo', () => {
   });
 });
 
-it('anticipos de empleados: se reconocen por sus encabezados, para pedir el permiso de nómina', () => {
-  expect(isEmployeeAdvanceTable(['Empleado', 'Cédula', 'Anticipo'])).toBe(true);
-  expect(isEmployeeAdvanceTable(['Cliente', 'Documento', 'Anticipo'])).toBe(false);
+describe('anticipos de empleados: qué encabezados piden el permiso de nómina (en la duda, sí)', () => {
+  it.each([
+    ['Empleado, Cédula, Anticipo, Fecha', true],
+    ['Empleado, Cédula, Cargo, Anticipo, Fecha', true],
+    ['Empleado, Cédula, Cargo, Préstamo, Cuotas', true],
+    ['Empleado, Salario, EPS, ARL, Adelanto', true],
+    ['Nombre, Cédula, Anticipo, Fecha', true],
+    ['Nombre, Cédula, Anticipo de nómina, Fecha', true],
+    ['Quien, Adelanto de sueldo', true],
+    ['Trabajador, Vale, Fecha', true],
+    ['Cliente, Documento, Anticipo', false],
+    ['Proveedor, NIT, Anticipo', false],
+    ['Servicio, Precio, Anticipo', false],
+    ['Nombre, Cédula, Teléfono', false],
+  ])('%s: %s', (headers, asks) => {
+    expect(mayHoldStaffAdvances(headers.split(', '))).toBe(asks);
+  });
+});
+
+/** The modules as they are today: some on, the rest «aún no se importa aquí». */
+const TODAY = { ...IMPORT_DEFERRED_KINDS };
+describe('un módulo encendido gana a lo que solo se parece a un tipo del archivo', () => {
+  // Over the scope of the file, which puts everything on.
+  beforeEach(() => void Object.assign(IMPORT_DEFERRED_KINDS, TODAY));
+  const real = new ImportCascadeService(new RegistryCascadeTargetCatalog(), {} as never, {} as never, undefined, undefined, IMPORT_DEFERRED_KINDS);
+  const today = async (sheet: string, headers: string): Promise<CascadeTableResult> => {
+    const value = (header: string, i: number): string => {
+      if (/correo/i.test(header)) return `p${i}@correo.test`;
+      if (/tel[eé]fono|celular/i.test(header)) return `300111223${i}`;
+      if (/documento|c[eé]dula|nit/i.test(header)) return `5212345${i}`;
+      if (/fecha/i.test(header)) return `2025-01-0${i + 1}`;
+      return /precio|valor|costo|total|salario|anticipo|pr[eé]stamo|stock|exist|cantidad|descuento|vlr|pvp|publico|mayorista|saldo/i.test(header) ? `${i + 1}000` : `${header} ${i}`;
+    };
+    const rows = [0, 1].map((i) => headers.split(', ').map((h) => value(h, i)).join('|'));
+    return (await real.classify({ ...RUN, ai_disabled: true, tables: [input(book(sheet, headers, ...rows))] })).tables[0];
+  };
+
+  it.each([
+    // Review 1a
+    ['products', 'Repuestos vehiculos', 'SKU, Nombre, Marca, Modelo, Precio detal, Stock'],
+    ['products', 'repuestos vehiculos', 'SKU, Nombre, Marca, Precio detal, Stock'],
+    ['products', 'Repuestos vehiculos', 'Codigo, Nombre, Marca, Precio 1, Precio 2, Cantidad'],
+    ['products', 'Promociones', 'SKU, Nombre, Precio detal, Descuento, Stock'],
+    ['products', 'Activos fijos', 'Codigo, Nombre, Precio, Stock'],
+    ['customers', 'Hoja1', 'Cliente, Cedula, Placa, Vehiculo'],
+    // Review 1b
+    ['products', 'Productos', 'SKU, Nombre, Precio base, Promoción, Descuento'],
+    ['products', 'Hoja1', 'SKU, Nombre, Precio unitario, Costo, Promoción, Descuento'],
+    ['products', 'Vehículos', 'SKU, Nombre, Marca, Modelo, Precio base'],
+    ['customers', 'Clientes', 'Nombres, Apellidos, Documento, Teléfono, Correo, Promoción, Descuento'],
+    ['customers', 'Clientes', 'Nombres, Apellidos, Documento, Teléfono, Correo, Cupón, Descuento'],
+    ['customers', 'Notas', 'Nombres, Apellidos, Documento, Teléfono, Correo, Notas'],
+    // Review 1c
+    ['products', 'Productos', 'SKU, Nombre, Precio 1, Promoción, Descuento'],
+    ['products', 'Hoja1', 'Código, Nombre, Precio de lista, Promoción, Descuento, Existencias'],
+    ['products', 'Hoja1', 'SKU, Nombre, Valor, Descuento, Promoción'],
+    ['products', 'Hoja1', 'SKU, Producto, Precio venta 1, Cupón, Descuento'],
+    ['customers', 'Clientes', 'Nombres, Apellidos, Documento, Dirección, Placa, Modelo'],
+    ['suppliers', 'Proveedores', 'Nombre, Banco, Número de cuenta'],
+  ])('%s · «%s»: %s', async (target, sheet, headers) => {
+    expect(await today(sheet, headers)).toMatchObject({ status: 'classified', target: { key: target } });
+  });
+
+  it('una lista de empleados con préstamos sigue siendo de Empleados, que aún no se importa', async () => {
+    expect(await today('Empleados', 'Nombre, Empleado, Cédula, Salario, Préstamo')).toMatchObject({ status: 'deferred', deferred_kind: 'employees' });
+  });
+
+  it.each([
+    ['productos sin un módulo que los explique', 'Promociones', 'Promoción, Precio detal, Desde, Hasta'],
+    ['personas con su documento', 'Vehículos', 'Placa, Marca, Conductor, Cédula, Correo, Color, SOAT, Chasis'],
+    ['una cotización con todos los datos del cliente', 'Hoja1', 'N° cotización, Cliente, Documento, Teléfono, Correo'],
+    ['cotizaciones con el documento del cliente', 'Cotizaciones', 'Número, Fecha, Cliente, Documento, Teléfono, Total'],
+    ['anticipos con el nombre y la cédula', 'Anticipos a empleados', 'Nombre, Cédula, Valor'],
+    ['precio y existencias con otro nombre', 'Hoja1', 'Mercancía, PVP, Existencias'],
+    ['precio y cantidad', 'Hoja1', 'Medicamento, Laboratorio, Precio, Cantidad'],
+    ['abreviados', 'Hoja1', 'Mercancia, Vlr, Exist'],
+    ['dos precios', 'Hoja1', 'Detalle, Publico, Mayorista'],
+    ['celular y correo', 'Hoja1', 'Titular, Celular, Correo'],
+    ['celular y dirección', 'Hoja1', 'Persona, Celular, Dirección'],
+  ])('en la duda se pregunta: %s («%s»: %s)', async (_what, sheet, headers) => {
+    const table = await today(sheet, headers);
+    expect(table).toMatchObject({ status: 'classified', target: { key: null } });
+    expect(table.decisions.filter((d) => d.status === 'open').map((d) => d.kind)).toEqual(['target']);
+  });
+
+  it.each([
+    ['coupons', 'Hoja1', 'Código cupón, Nombre, Descuento, Vence'],
+    ['promotions', 'Promociones', 'Nombre, Código, Descuento'],
+    ['vehicles', 'Hoja1', 'Placa, Marca, Modelo, Nombre'],
+    ['bank_accounts', 'Cuentas bancarias', 'Banco, Tipo, Número de cuenta'],
+    ['cost_centers', 'Centros de costo', 'Código, Nombre'],
+    ['locations', 'Sucursales', 'Código, Nombre, Dirección, Ciudad'],
+    ['fixed_assets', 'Hoja1', 'Código, Nombre, Descripción, Depreciación'],
+    ['payroll_history', 'Nómina pagada', 'Nombre, Cédula, Valor'],
+  ])('sin datos de un producto ni de una persona sigue en el archivo, sin preguntar: %s · «%s»: %s', async (kind, sheet, headers) => {
+    const table = await today(sheet, headers);
+    expect(table).toMatchObject({ status: 'unsupported', unsupported_kind: kind });
+    expect(table.decisions.filter((d) => d.status === 'open')).toEqual([]);
+  });
+});
+
+describe('planes separe y reservas: solo lo terminado va al archivo', () => {
+  const STATE = 'Cliente, Documento, Total, Estado';
+  const AGENDA = 'Fecha, Hora, Cliente, Servicio';
+  const one = async (sheet: Book, extra: Partial<CascadeTableInput> = {}, today = '2026-12-28') =>
+    (await service(NOT_YET).classify({ ...RUN, today, tables: [{ ...input(sheet), ...extra }] })).tables[0];
+
+  it.each([
+    ['pagado', book('Planes separe', STATE, 'Ana|52123456|9000|Pagado')],
+    ['con saldo 0 y sin estado', book('Planes separe', 'Cliente, Documento, Saldo', 'Ana|52123456|0')],
+    ['uno entregado y otro sin estado', book('Planes separe', STATE, 'Ana|52123456|9000|Entregado', 'Luis|79123456|7000|')],
+  ])('un separe %s aún se debe entregar', async (_what, sheet) => {
+    expect(await one(sheet)).toMatchObject({ status: 'deferred', deferred_kind: 'layaway_opening' });
+  });
+
+  it('una cita de hoy, en la tienda, sigue vigente; la de ayer ya pasó', async () => {
+    const today = book('Citas', AGENDA, '2026-12-28|23:30|Ana|Corte');
+    expect(await one(today)).toMatchObject({ deferred_kind: 'bookings_opening' });
+    expect(await one(today, {}, '2026-12-29')).toMatchObject({ unsupported_kind: 'bookings_history' });
+  });
+
+  it('una hoja «Citas anteriores» con una para la otra semana aún tiene una por atender', async () => {
+    expect(await one(book('Citas anteriores', AGENDA, '2025-01-02|10:00|Ana|Corte', '2027-01-04|10:00|Luis|Corte'))).toMatchObject({ deferred_kind: 'bookings_opening' });
+  });
+
+  it('la muestra dice que todo terminó, pero otra fila del archivo no', async () => {
+    const ended = book('Planes separe', STATE, 'Ana|52123456|9000|Entregado');
+    expect(await one(ended, { beyond_sample: 'current' })).toMatchObject({ deferred_kind: 'layaway_opening' });
+    expect(await one(ended, { beyond_sample: 'ended' })).toMatchObject({ unsupported_kind: 'layaway_history' });
+  });
+
+  it.each([
+    ['separes', 'Planes separe', STATE, ['Ana', '1', '9', 'Entregado'], ['Luis', '2', '9', 'Vigente']],
+    ['citas', 'Citas', AGENDA, ['2025-01-02', '10:00', 'Ana', 'Corte'], ['2026-12-28', '10:00', 'Luis', 'Corte']],
+  ])('%s: cada fila después de la muestra cuenta', (_what, sheet, headers, over, live) => {
+    const columns = headers.split(', ').map((header) => ({ header }));
+    const read = (...rows: string[][]) => {
+      const beyond = new RowsBeyondSample(sheet, '2026-12-28');
+      for (const row of rows) beyond.add(columns, row.map((raw) => ({ raw })));
+      return beyond.beyond;
+    };
+    expect(read()).toBeUndefined();
+    expect(read(over, over)).toBe('ended');
+    expect(read(over, live, over)).toBe('current');
+  });
 });
