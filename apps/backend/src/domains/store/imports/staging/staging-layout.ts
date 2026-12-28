@@ -1,4 +1,5 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
 import {
   cellText,
@@ -623,7 +624,9 @@ function figureText(text: string, field: FieldReading): string {
   const unit = field.unit ?? (field.type === 'number' || field.type === 'integer' ? 'und' : null);
   const figure = unit && parseQuantityCell(text)?.unit === unit ? text.replace(/[^\d]+$/, '') : text;
   const value = parseNumberCell(figure);
-  return value === null || Number(figure) === value ? figure : canonicalNumberText(value);
+  // «0.500» is a plain number, but the load would read it as thousands.
+  const plain = value === null || (Number(figure) === value && parseMoneyCell(figure) === value);
+  return plain ? figure : canonicalNumberText(value);
 }
 
 /**

@@ -776,11 +776,8 @@ describe('TableNormalizer · review 2 fixes', () => {
       rows: XLSX_RENDERED,
     });
     expect(values(plain, 'Fecha')[0]).toBe('2026-04-03');
-    expect(values(plain, 'Peso')).toEqual([
-      parseMoneyCell('0.125'),
-      parseMoneyCell('2.375'),
-      1,
-    ]);
+    // «0.125» is never thousands: it says how the rest of the column reads.
+    expect(values(plain, 'Peso')).toEqual([0.125, 2.375, 1]);
     expect(column(plain, 'Costo').decimal_separator).toBeUndefined();
 
     // Cells typed as text in the local convention: one «1.234,56» decides.

@@ -56,9 +56,10 @@ import type {
 import { computeNitDv } from '@common/utils/nit.util';
 import {
   type SeparatorUse,
-  bringsDecimalDoubt,
+  decimalReading,
   headerSemantic,
   inferColumnSemantics,
+  readsFigure,
   separatorUsesOf,
 } from './semantic-types';
 import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
@@ -674,6 +675,21 @@ export class TableNormalizerSession {
     );
   }
 
+  /** What a figure after the sample changes in how its column reads the next ones. */
+  private rereadDecimals(segment: Segment, column: NormalizedColumn, text: string): void {
+    const declared = this.meta.column_semantics?.[column.header_key]?.decimal_separator;
+    if (declared || column.decimal_ambiguous || !readsFigure(text, column)) return;
+    const seen = this.usesOf(segment, column.source_index);
+    for (const use of separatorUsesOf(text)) seen.add(use);
+    const reading = decimalReading(seen);
+    const three = seen.has('.three') || seen.has(',three');
+    // An empty column keeps the text of its cells: no separator would read it.
+    if (reading === 'ask' || (reading && three && column.semantic === 'empty')) {
+      column.decimal_ambiguous = true;
+      delete column.decimal_separator;
+    } else if (reading) column.decimal_separator = reading;
+  }
+
   private usesOf(segment: Segment, sourceIndex: number): Set<SeparatorUse> {
     const uses = segment.uses.get(sourceIndex) ?? new Set<SeparatorUse>();
     segment.uses.set(sourceIndex, uses);
@@ -694,8 +710,7 @@ export class TableNormalizerSession {
     for (const c of columns) {
       const text = line.cells[c.source_index] ?? '';
       if (text === '' || typeof line.values?.[c.source_index] === 'number') continue;
-      if (bringsDecimalDoubt(text, c, this.usesOf(segment, c.source_index)))
-        c.decimal_ambiguous = true;
+      this.rereadDecimals(segment, c, text);
     }
     const row: NormalizedRow = {
       row_number: line.row_number,
