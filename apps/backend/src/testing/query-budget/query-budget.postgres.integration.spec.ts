@@ -72,7 +72,7 @@ const BUDGET = {
   'Cobrar en POS (× 20)': 542,
   'Emitir factura de una venta (× 20)': 351,
   'Cancelar un producto de una orden': 59,
-  'Pagar una orden (× 19)': 514,
+  'Pagar una orden (× 19)': 515,
   'Entregar un producto de la orden': 74,
   'Recibir una remisión (× 20)': 154,
   'Abrir una mesa': 26,

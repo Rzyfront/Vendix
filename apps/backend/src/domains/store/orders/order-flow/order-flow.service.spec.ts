@@ -1452,6 +1452,65 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     }));
   });
 
+  describe('QUI-1440 — cancelar completa una orden con algo ya entregado', () => {
+    const CANCEL = 'store:orders:order_flow:create';
+    const CANCEL_DELIVERED = 'store:orders:order_flow:cancel_delivered';
+    const arrange = (line: Record<string, unknown>, permissions?: string[]) => {
+      const h = buildKitchenHarness('ready', [
+        { product_id: 701, product_variant_id: null, quantity_change: -2.5 },
+      ]);
+      (h.service.getOrder as unknown as jest.Mock).mockResolvedValue(buildOrder({
+        id: ORDER_ID, state: 'processing', internal_notes: null, payments: [],
+        order_items: [{ id: ITEM_ID, quantity: 1, inventory_consumed_at_fire: true, ...line }],
+      }));
+      mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7, ...(permissions ? { permissions } : {}) } as any);
+      return { ...h, cancel: () => h.service.cancelOrder(ORDER_ID, { reason, kitchenDisposition: 'waste' }) };
+    };
+
+    it('un plato entregado: sin el permiso no se cancela y no se toca nada', async () => {
+      const h = arrange({ delivered_at: new Date() }, [CANCEL]);
+      await expect(h.cancel()).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_DELIVERED_PERM_001' });
+      expect(h.prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(h.prismaMock.orders.updateMany).not.toHaveBeenCalled();
+      expect(h.prismaMock.order_items.update).not.toHaveBeenCalled();
+    });
+
+    it('se entrega mientras se cancela: tampoco', async () => {
+      const h = arrange({ delivered_at: null }, [CANCEL]);
+      const before = await h.service.getOrder(ORDER_ID);
+      (h.service.getOrder as unknown as jest.Mock)
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce({
+          ...before, order_items: before.order_items.map((line) => ({ ...line, delivered_at: new Date() })),
+        });
+      await expect(h.cancel()).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_DELIVERED_PERM_001' });
+      expect(h.prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, unknown>, string[] | undefined]>([
+      ['un plato entregado, con el permiso', { delivered_at: new Date() }, [CANCEL, CANCEL_DELIVERED]],
+      ['un plato entregado, sin una persona (tarea o pasarela)', { delivered_at: new Date() }, undefined],
+      ['nada entregado, sin el permiso', { delivered_at: null }, [CANCEL]],
+    ])('%s: se cancela como hoy', async (_label, line, permissions) => {
+      const h = arrange(line, permissions);
+      await expect(h.cancel()).resolves.toMatchObject({ state: 'cancelled' });
+      expect(h.prismaMock.orders.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('lo entregado que ya se canceló no cuenta', async () => {
+      const h = arrange({ delivered_at: null }, [CANCEL]);
+      const order = await h.service.getOrder(ORDER_ID);
+      (h.service.getOrder as unknown as jest.Mock).mockResolvedValue({
+        ...order,
+        order_items: [
+          ...order.order_items,
+          { id: ITEM_ID + 1, quantity: 1, delivered_at: new Date(), cancelled_at: new Date(), inventory_consumed_at_fire: true },
+        ],
+      });
+      await expect(h.cancel()).resolves.toMatchObject({ state: 'cancelled' });
+    });
+  });
+
   it('kitchenDisposition waste: registra el costo consumido para reclasificar sin devolver stock', async () => {
     const { service, prismaMock, stock, kds } = buildKitchenHarness('ready', [
       { product_id: 701, product_variant_id: null, quantity_change: -2.5 },

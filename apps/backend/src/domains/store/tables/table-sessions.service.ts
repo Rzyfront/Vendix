@@ -66,7 +66,10 @@ import {
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
 } from './utils/table-charge-guard.util';
-import { getPaidTowardSale } from '../payments/services/payment-validator.service';
+import {
+  getPaidTowardSale,
+  isOrderFullyPaid as isSettledInFull,
+} from '../payments/services/payment-validator.service';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import {
   applyOptionNotes,
@@ -3229,7 +3232,7 @@ export class TableSessionsService {
     return cancelled;
   }
 
-  /** True when `paymentId` is received and the order's received payments cover its total. */
+  /** True when `paymentId` is received and nothing is owed: what was given back no longer pays. */
   private async paymentSettlesOrder(
     client: Prisma.TransactionClient,
     orderId: number,
@@ -3242,13 +3245,15 @@ export class TableSessionsService {
           id: true,
           store_id: true,
           grand_total: true,
+          tip_amount: true,
           payment_form: true,
           total_paid: true,
           remaining_balance: true,
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
         },
       }),
       client.payments.findMany({
-        where: { order_id: orderId, state: { in: ['succeeded', 'captured'] } },
+        where: { order_id: orderId, state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] } },
         select: {
           id: true,
           state: true,
@@ -3259,16 +3264,15 @@ export class TableSessionsService {
         },
       }),
     ]);
-    if (!order || !received?.some((p) => p.id === paymentId)) return false;
+    const settles = received?.some(
+      (p) => p.id === paymentId && (p.state === 'succeeded' || p.state === 'captured'),
+    );
+    if (!order || !settles) return false;
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
     if (order.payment_form === '2') {
       return creditOrderBalanceDue(await withCreditReceivable(client, order), received) <= 0.01;
     }
-    const paid = received.reduce(
-      (sum, p) => sum.plus(p.amount ?? 0),
-      new Prisma.Decimal(0),
-    );
-    return paid.gte(order.grand_total ?? 0);
+    return isSettledInFull({ ...order, payments: received });
   }
 
   /**

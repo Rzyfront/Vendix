@@ -116,6 +116,7 @@ describe('OrderFlowService — emisión de factura POS al completar el pago', ()
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       coupon_uses: { findFirst: jest.fn().mockResolvedValue(null) },
       coupons: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
     eventEmitter = { emit: jest.fn() };

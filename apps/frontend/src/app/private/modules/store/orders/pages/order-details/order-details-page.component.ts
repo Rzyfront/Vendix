@@ -6160,7 +6160,8 @@ export class OrderDetailsPageComponent {
             return;
           }
           // 403 (permiso de cancelar comandas) → copy fijo, sin romper
-          // la vista: el modal queda abierto para reintentar o salir.
+          // la vista: el modal queda abierto para reintentar o salir. Con un
+          // producto ya entregado, el mensaje dice quién lo cancela (QUI-1440).
           // 422 (p. ej. decisión requerida) u otro → mensaje del backend
           // tal cual llega vía `parseApiError`.
           const wrapped = err as {
@@ -6170,8 +6171,9 @@ export class OrderDetailsPageComponent {
           const parsed = parseApiError(err);
           const code = wrapped?.errorCode ?? parsed.errorCode ?? '';
           const forbidden =
-            wrapped?.cause?.status === 403 ||
-            /forbid|permission|denied/i.test(code);
+            code !== 'ORD_ITEM_CANCEL_DELIVERED_PERM_001' &&
+            (wrapped?.cause?.status === 403 ||
+              /forbid|permission|denied/i.test(code));
           this.toastService.error(
             forbidden
               ? 'Requiere permiso de cancelar comandas (owner/admin)'

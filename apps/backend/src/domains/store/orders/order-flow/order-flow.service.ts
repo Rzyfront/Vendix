@@ -30,6 +30,7 @@ import {
   findOrderLinks,
   hasPendingRefund,
   isEmptiedOrder,
+  isLineClosed,
   remaindersByPayment,
   retainedMoney,
   returnedRefunds,
@@ -233,6 +234,7 @@ import {
 } from './services/refund-flow.service';
 import {
   forgivenByRoute,
+  getCompletedRefundAmount,
   getPaidTowardSale,
   getSettledOrderAmount,
   isOrderFullyPaid,
@@ -1312,6 +1314,22 @@ export class OrderFlowService {
       ...COMPLETED_REFUNDS_NET_SELECT,
       where: { ...COMPLETED_REFUNDS_NET_SELECT.where, order_id: order.id },
     });
+  }
+
+  /**
+   * QUI-1440 — ¿la venta quedó pagada? La misma cuenta del cobro (`isOrderFullyPaid`), para
+   * quien después la cierra o la factura: un abono con su sobrante devuelto sigue pagando lo
+   * que no se devolvió. Si se devolvió todo el dinero ya no hay venta que cerrar ni facturar.
+   */
+  private isSalePaid(order: Parameters<typeof isOrderFullyPaid>[0] & { state: string }): boolean {
+    if (order.state === 'cancelled' || order.state === 'refunded') return false;
+    const received = (order.payments ?? []).filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state));
+    if (new Prisma.Decimal(order.grand_total ?? 0).gt(0) && received.length > 0) {
+      if (received.every((payment) => payment.state === 'refunded')) return false;
+      const returned = getCompletedRefundAmount(order);
+      if (returned.gt(0) && getSettledOrderAmount(order).lte(returned)) return false;
+    }
+    return isOrderFullyPaid(order);
   }
 
   /**
@@ -5017,15 +5035,13 @@ export class OrderFlowService {
       return RequestContextService.runIsolated({ ...context!, user_id: actorUserId },
         () => this.settlePaidSource(orderId, actorUserId, requireSplit, serviceSession));
     }
-    const order = await this.getOrder(orderId);
+    const order = await this.getOrderForPayment(orderId);
     if (['cancelled', 'refunded'].includes(order.state)) return;
     if (requireSplit && !order.active_financial_split_id) return;
-    const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
-      .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     // QUI-1360: a crédito, los abonos de Cuentas por cobrar también la saldan.
     const creditSettled = order.payment_form === '2' &&
       Number(order.total_paid ?? 0) > 0 && Number(order.remaining_balance ?? 0) <= 0.01;
-    if (paid.lt(order.grand_total) && !creditSettled) return;
+    if (!this.isSalePaid(order) && !creditSettled) return;
     const table = await this.prisma.table_sessions.findFirst({ where: { order_id: orderId, store_id: order.store_id }, select: { id: true } });
     if (!requireSplit && !table && !serviceSession) return;
     if (order.state === 'draft') {
@@ -5320,22 +5336,21 @@ export class OrderFlowService {
     const settledPayments = result.order.payments.filter((payment) =>
       ['succeeded', 'captured'].includes(payment.state),
     );
-    const settledTotal = settledPayments.reduce(
-      (sum, payment) => sum.plus(settledPaymentDecimal(payment)),
-      new Prisma.Decimal(0),
-    );
     if (
       settledPayments.length > 0 &&
-      (result.order.payment_form === '2'
-        ? Number(result.order.remaining_balance ?? 0) <= 0.01
-        : settledTotal.greaterThanOrEqualTo(result.order.grand_total)) &&
       (result.applied || ['processing', 'shipped'].includes(result.order.state))
     ) {
       try {
-        const openSession = result.applied || await this.prisma.table_sessions.findFirst({
+        const paid = result.order.payment_form === '2'
+          ? Number(result.order.remaining_balance ?? 0) <= 0.01
+          : this.isSalePaid({
+              ...result.order,
+              refunds: await this.completedRefundsOf(this.prisma, result.order),
+            });
+        const openSession = paid && (result.applied || await this.prisma.table_sessions.findFirst({
           where: { order_id: orderId, store_id: result.order.store_id, closed_at: null },
           select: { id: true },
-        });
+        }));
         if (openSession) {
           const paymentId = settledPayments.reduce((latest, payment) =>
             payment.id > latest.id ? payment : latest,
@@ -8199,6 +8214,28 @@ export class OrderFlowService {
       select: { id: true },
     });
     if (reopened) throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_DELIVERED_PERM_001);
+  }
+
+  /**
+   * QUI-1440 — cancelar la orden completa pide el mismo permiso que cancelar un producto ya
+   * entregado cuando le queda alguno, platos de cocina incluidos.
+   */
+  private async assertMayCancelDeliveredLines(
+    client: Prisma.TransactionClient | StorePrismaService,
+    order: {
+      id: number;
+      order_items: ReadonlyArray<Parameters<typeof isLineClosed>[0] & { id: number; delivered_at: Date | null }>;
+    },
+  ): Promise<void> {
+    const context = RequestContextService.getContext();
+    if (!context?.permissions || context.is_super_admin) return;
+    if (context.permissions.includes(CANCEL_DELIVERED_PERMISSION)) return;
+    const active = (order.order_items ?? []).filter((line) => !isLineClosed(line));
+    if (active.length === 0) return;
+    if (active.some((line) => line.delivered_at)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_DELIVERED_PERM_001);
+    }
+    await this.assertMayCancelReopenedDelivery(client, order.id, active.map((line) => line.id));
   }
 
   /**
@@ -12064,6 +12101,12 @@ export class OrderFlowService {
       this.validateTransition(previousState, 'cancelled');
     }
 
+    // Antes de cualquier efecto; se repite con la orden bloqueada. Lo que nadie puede
+    // cancelar completo (mercancía ya entregada) conserva su propio mensaje.
+    if (!emptied && getCancellationBlocker(order) !== 'ORD_CANCEL_STOCK_COMMITTED_001') {
+      await this.assertMayCancelDeliveredLines(this.prisma, order);
+    }
+
     // KDS pre-clasificación (ANTES del claim): un 422 por decisión faltante
     // no debe dejar la orden en 'cancelled' sin decisión registrada. Espejo
     // de `cancelOrderItem` §§4-5, pero a nivel orden: solo los ítems
@@ -12226,6 +12269,7 @@ export class OrderFlowService {
       if (cancelBlocker !== null && cancelBlocker !== 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001') {
         throw new VendixHttpException(ErrorCodes[cancelBlocker]);
       }
+      if (!settlement) await this.assertMayCancelDeliveredLines(tx, freshOrder);
       // Gate DIAN (antes de mutar): factura electrónica aceptada sin su nota
       // crédito aceptada bloquea con 409 tipado — precondición, no efecto.
       // QUI-1311 — sin ítems activos no bloquea (decisión de Rafael): avisa
@@ -18633,7 +18677,7 @@ export class OrderFlowService {
    *    recogida se factura por su propio carril (checkout + webhook).
    *  - sin `active_financial_split_id`: las cuentas divididas se facturan por
    *    cuenta (`createFromFinancialAccount`); `createFromOrder` lo rechaza.
-   *  - pagada COMPLETA: Σ pagos `succeeded`/`captured` ≥ `grand_total`. Un
+   *  - pagada COMPLETA, con la misma cuenta del cobro ({@link isSalePaid}). Un
    *    abono parcial no es una venta cerrada.
    *  - sin documento ya transmitido/anulado: la última factura de venta debe
    *    no existir o estar en `draft`/`validated`/`rejected` — exactamente los
@@ -18658,8 +18702,7 @@ export class OrderFlowService {
     source: string,
     lane: 'presential' | 'booking_rental' = 'presential',
     loaded?: StoreSettings,
-    /** El llamador ya comprobó que no se debe nada: un abono con el sobrante devuelto
-     * queda `partially_refunded` y aquí no sumaría. */
+    /** El llamador ya comprobó que no se debe nada, con hasta un centavo de redondeo. */
     settled = false,
   ): Promise<void> {
     try {
@@ -18671,16 +18714,20 @@ export class OrderFlowService {
           order_number: true,
           channel: true,
           delivery_type: true,
+          state: true,
           grand_total: true,
+          tip_amount: true,
           active_financial_split_id: true,
           payments: {
             select: {
+              id: true,
               state: true,
               amount: true,
               withheld_amount: true,
               gateway_response: true,
             },
           },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
         },
       });
       // cod-auto-invoicing S2 — un domicilio se factura al ENTREGARSE y
@@ -18695,20 +18742,7 @@ export class OrderFlowService {
       if (!presential && lane !== 'booking_rental') return;
       if (order.active_financial_split_id != null) return;
 
-      const paid = (order.payments ?? [])
-        .filter((p) => p.state === 'succeeded' || p.state === 'captured')
-        // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
-        .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
-      if (
-        !settled &&
-        paid.lt(
-          new Prisma.Decimal(order.grand_total ?? 0).minus(
-            routeUndeliveredAmount(order.payments),
-          ),
-        )
-      ) {
-        return;
-      }
+      if (!settled && !this.isSalePaid(order)) return;
 
       const latestInvoice = await this.prisma.invoices.findFirst({
         where: { order_id: orderId, invoice_type: 'sales_invoice', financial_account_id: null },
@@ -18832,11 +18866,13 @@ export class OrderFlowService {
           state: true,
           payment_form: true,
           grand_total: true,
+          tip_amount: true,
           subtotal_amount: true,
           discount_amount: true,
           active_financial_split_id: true,
           payments: {
             select: {
+              id: true,
               state: true,
               amount: true,
               withheld_amount: true,
@@ -18844,6 +18880,7 @@ export class OrderFlowService {
               gateway_response: true,
             },
           },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
         },
       });
       if (!order) return;
@@ -18860,24 +18897,9 @@ export class OrderFlowService {
 
       const collected = (order.payments ?? []).filter(
         (p) =>
-          p.state === 'succeeded' || p.state === 'captured' ||
-          (settled && p.state === 'partially_refunded'),
+          p.state === 'succeeded' || p.state === 'captured' || p.state === 'partially_refunded',
       );
-      // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
-      const paid = collected.reduce(
-        (sum, p) => sum.plus(settledPaymentDecimal(p)),
-        new Prisma.Decimal(0),
-      );
-      if (
-        !settled &&
-        paid.lt(
-          new Prisma.Decimal(order.grand_total ?? 0).minus(
-            routeUndeliveredAmount(order.payments),
-          ),
-        )
-      ) {
-        return;
-      }
+      if (!settled && !this.isSalePaid(order)) return;
 
       const latestInvoice = await this.prisma.invoices.findFirst({
         where: { order_id: orderId, invoice_type: 'sales_invoice', financial_account_id: null },

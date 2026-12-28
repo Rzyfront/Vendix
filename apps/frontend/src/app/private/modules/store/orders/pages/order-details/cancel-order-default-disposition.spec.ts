@@ -206,6 +206,34 @@ describe('OrderDetailsPageComponent — cod-auto-invoicing S5 nota crédito tota
   });
 });
 
+describe('OrderDetailsPageComponent — cancelar la orden sin el permiso que pide (QUI-1440)', () => {
+  const rejectedWith = (errorCode: string, message: string): jasmine.Spy => {
+    const error = jasmine.createSpy('error');
+    const rejection = Object.assign(new Error(message), { errorCode, cause: { status: 403 } });
+    const component = Object.assign(Object.create(OrderDetailsPageComponent.prototype), {
+      orderId: '42',
+      isProcessingAction: signal(false),
+      ordersService: { flowCancelOrder: () => throwError(() => rejection) },
+      toastService: { error },
+      destroyRef: { onDestroy: () => () => undefined },
+    });
+    component.sendCancellation({ reason: 'Ya no lo quiere' });
+    expect(component.isProcessingAction()).toBeFalse();
+    return error;
+  };
+
+  it('con un producto ya entregado dice que lo cancela un encargado', () => {
+    const message = 'Este producto ya se había entregado: lo cancela un encargado.';
+    expect(rejectedWith('ORD_ITEM_CANCEL_DELIVERED_PERM_001', message)).toHaveBeenCalledOnceWith(message);
+  });
+
+  it('sin el permiso de cancelar conserva su mensaje de siempre', () => {
+    expect(rejectedWith('AUTH_PERM_001', 'Forbidden')).toHaveBeenCalledOnceWith(
+      'Requiere permiso de cancelar comandas (owner/admin)',
+    );
+  });
+});
+
 describe('OrderDetailsPageComponent — S6 disposición de producción por producto', () => {
   const items: ProductionCancelItem[] = [
     { production_order_id: 11, order_number: 'OP-11', product_name: 'Pan', suggestion: 'release' },

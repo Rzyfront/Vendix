@@ -537,6 +537,24 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
     });
   });
 
+  it('Vaciar: si la orden ya tiene un producto entregado, dice que la cancela un encargado', (done) => {
+    const toast = TestBed.inject(ToastService);
+    spyOn(toast, 'warning');
+    posApi.cancelOrder.and.returnValue(
+      throwError(() => ({ status: 403, error: { error_code: 'ORD_ITEM_CANCEL_DELIVERED_PERM_001' } })),
+    );
+    seedCart(500);
+    service.clearCart().subscribe((state) => {
+      expect(toast.warning).toHaveBeenCalledOnceWith(
+        'Este producto ya se había entregado: lo cancela un encargado.',
+        jasmine.stringContaining('sigue abierta'),
+        6000,
+      );
+      expect(state.linkedOrderId).toBeNull();
+      done();
+    });
+  });
+
   it('Vaciar sin reservas retenidas no muestra avisos', (done) => {
     const toast = TestBed.inject(ToastService);
     spyOn(toast, 'warning');

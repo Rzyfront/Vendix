@@ -15,6 +15,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { POS_SALE_COMPLETED_EVENT } from '../../../invoicing/pos/pos-sale-completed.event';
 import { ServiceSessionsService } from '../../../service-sessions/service-sessions.service';
 import { TableSessionsService } from '../../../tables/table-sessions.service';
+import { PaymentType } from '../dto';
 import { OrderFlowService } from '../order-flow.service';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
@@ -482,13 +483,25 @@ function build(sold: Sale = SALE) {
     releaseReservationQuantity: jest.fn(async () => 0),
   };
   const commit = { commitOrderDelivery: jest.fn(async () => ({ totalCost: 0 })) };
+  /** Mientras se cobra, la orden avisa de verdad a su mesa; el anticipo de la atención ya está en cero. */
+  let charging = false;
+  const whileCharging = (name: string | undefined): unknown => {
+    if (!charging) return null;
+    if (name === 'TableSessionsService') return tableService();
+    return name === 'ServiceSessionsService'
+      ? {
+          previewHeldDepositOnCharge: async () => ({ applicable: 0 }),
+          applyHeldDepositOnCharge: async () => ({ applied: 0 }),
+        }
+      : null;
+  };
   const sales = new OrderFlowService(
     prisma, { ...emitter, emitAsync: jest.fn(async () => []) },
     { getSettings: async () => ({ invoicing: { pos: { auto_emit: true } } }) } as any,
-    {} as any, {} as any, stock as any,
+    sessions as any, {} as any, stock as any,
     { computeEta: () => ({ readyAt: null, deliveredAt: null }) } as any, commit as any,
     { logCustom: jest.fn() } as any, {} as any, undefined,
-    { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? service : null) } as any,
+    { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? service : whileCharging(token?.name)) } as any,
     undefined, undefined, undefined, history as any,
   );
   jest.spyOn(sales, 'getOrder').mockImplementation(async () => snapshot() as any);
@@ -500,12 +513,15 @@ function build(sold: Sale = SALE) {
   const TABLE = 77;
   const ATTENTION = 30;
   /** «Cerrar mesa» de verdad: solo se simulan sus avisos y la vista que devuelve. */
-  const closeTable = async () => {
+  const tableService = () => {
     const none = {} as any;
-    const tables_service = new TableSessionsService(
+    return new TableSessionsService(
       prisma, none, { getSettings: async () => ({}) } as any, none, { push: jest.fn() } as any, { emit: jest.fn() } as any,
       none, none, { emitOpenDeliveryTicketsOfOrder: jest.fn(async () => undefined) } as any, none, sales, none, none, none,
     );
+  };
+  const closeTable = async () => {
+    const tables_service = tableService();
     jest.spyOn(tables_service, 'findOne').mockResolvedValue({ id: TABLE } as any);
     jest.spyOn(tables_service as any, 'emitSessionClosed').mockImplementation(() => undefined);
     await asStaff(() => tables_service.closeSession(TABLE));
@@ -524,6 +540,22 @@ function build(sold: Sale = SALE) {
       jest.spyOn(attentions as any, step).mockResolvedValue(undefined);
     }
     await asStaff(() => attentions.transition(ATTENTION, { action: 'close' } as any));
+  };
+  /** «Cobrar» desde el detalle, de verdad (`payOrder`). Su asiento tiene pruebas propias. */
+  const charge = async () => {
+    if (!list('store_payment_methods').length) {
+      list('store_payment_methods').push({
+        id: 1, system_payment_method: { type: 'cash', display_name: 'Efectivo', processing_mode: 'DIRECT' },
+      });
+    }
+    jest.spyOn(sales as any, 'emitLegPaymentReceivedEvents').mockResolvedValue(undefined);
+    charging = true;
+    try {
+      return await asStaff(() =>
+        sales.payOrder(ORDER, { store_payment_method_id: 1, payment_type: PaymentType.DIRECT } as any));
+    } finally {
+      charging = false;
+    }
   };
 
   return {
@@ -563,7 +595,9 @@ function build(sold: Sale = SALE) {
       await settled();
       return view;
     },
-    commit, closeTable, closeAttention,
+    commit, closeTable, closeAttention, charge,
+    /** «Entregar» la orden enviada. */
+    deliver: () => asStaff(() => sales.deliverOrder(ORDER, {} as any)),
     /** Lo que hace la tarea de cierres pendientes con esta orden. */
     sweep: () => asStaff(() => sales.resumeFinishPendingAfterPayment(ORDER)),
     refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
@@ -2095,6 +2129,135 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
       s.order().state = 'cancelled';
       await s.closeTable();
       stillOpen(s, 'cancelled');
+    });
+  });
+
+  /** Con parte de un abono devuelta, lo pagado es lo que quedó: el cobro que falta factura una vez. */
+  describe('se cobra desde el detalle lo que se agregó después', () => {
+    type Account = Awaited<ReturnType<typeof account>>;
+    const invoices = (s: Account) =>
+      s.emitter.emit.mock.calls.filter(([name]: [string]) => name === POS_SALE_COMPLETED_EVENT);
+    const addProduct = (s: Account) => {
+      s.rows('order_items').push({ ...line(s), id: 19, cancelled_at: null });
+      const row = s.order();
+      Object.assign(row, {
+        subtotal_amount: Number(row.subtotal_amount) + 20000,
+        grand_total: Number(row.grand_total) + 20000,
+        remaining_balance: 20000,
+      });
+    };
+    /** Abona 70.000, cancela lo entregado, se le devuelven 10.000 y pide otro de 20.000. */
+    const cancelAndAdd = async (s: Account) => {
+      await s.cancelDelivered(ITEM, cash);
+      expect(s.rows('payments')[0].state).toBe('partially_refunded');
+      addProduct(s);
+      expect(invoices(s)).toHaveLength(0);
+      expect(s.seen()).toMatchObject({ total: 80000, paid: 60000, owed: 20000 });
+    };
+    const paidAndInvoicedOnce = (s: Account) => {
+      expect(s.rows('payments').map((row) => [row.state, Number(row.amount)])).toEqual([
+        ['partially_refunded', 70000], ['succeeded', 20000],
+      ]);
+      expect(s.seen()).toMatchObject({ total: 80000, paid: 80000, owed: 0 });
+      expect(invoices(s)).toEqual([
+        [POS_SALE_COMPLETED_EVENT, expect.objectContaining({ order_id: ORDER, auto_emit: true })],
+      ]);
+    };
+
+    it('estación: cobra solo lo que falta y factura; cerrar la atención no factura otra vez', async () => {
+      const s = await account('draft', 70000);
+      s.rows('service_sessions').push({
+        id: 30, store_id: STORE, status: 'open', order_id: ORDER, rental_order_id: null,
+      });
+      await cancelAndAdd(s);
+      s.order().service_session_id = 30;
+      s.rows('service_budgets').push({ id: 1, store_id: STORE, session_id: 30, version: 1, is_system: true });
+      await s.charge();
+      paidAndInvoicedOnce(s);
+      expect(s.order().state).toBe('finished');
+      await s.closeAttention();
+      paidAndInvoicedOnce(s);
+    });
+
+    it('mesa: cobra desde el detalle, queda pagada y factura; cerrarla no factura otra vez', async () => {
+      const s = seat(await account('draft', 70000));
+      s.order().delivery_type = 'dine_in';
+      await cancelAndAdd(s);
+      await s.charge();
+      paidAndInvoicedOnce(s);
+      expect(s.rows('table_sessions')[0].paid_at).toBeInstanceOf(Date);
+      await s.closeTable();
+      paidAndInvoicedOnce(s);
+    });
+
+    it('mesa que se cerró debiendo: el cobro entra y factura', async () => {
+      const s = seat(await account('draft', 70000));
+      s.order().delivery_type = 'dine_in';
+      await cancelAndAdd(s);
+      await s.closeTable();
+      await s.charge();
+      paidAndInvoicedOnce(s);
+    });
+
+    it('se cobra y se cierra la mesa a la vez: una sola factura', async () => {
+      const s = seat(await account('draft', 70000));
+      s.order().delivery_type = 'dine_in';
+      await cancelAndAdd(s);
+      await Promise.all([s.charge(), s.closeTable()]);
+      await s.sweep();
+      paidAndInvoicedOnce(s);
+    });
+
+    describe('domicilio: factura cuando está entregado y pagado', () => {
+      const toDeliver = async () => {
+        const s = await account('processing', 70000);
+        Object.assign(s.order(), { delivery_type: 'home_delivery', shipping_method_id: 1 });
+        s.rows('order_items')[0].delivered_at = null;
+        await cancelAndAdd(s);
+        s.order().state = 'shipped';
+        return s;
+      };
+
+      it('se cobra en camino y después se entrega', async () => {
+        const s = await toDeliver();
+        await s.charge();
+        expect(invoices(s)).toHaveLength(0);
+        await s.deliver();
+        paidAndInvoicedOnce(s);
+      });
+
+      it('se entrega debiendo y después se cobra', async () => {
+        const s = await toDeliver();
+        await s.deliver();
+        expect(invoices(s)).toHaveLength(0);
+        await s.charge();
+        paidAndInvoicedOnce(s);
+      });
+    });
+
+    it('una venta sin devoluciones se cobra y factura como siempre', async () => {
+      const s = await account('draft');
+      await s.charge();
+      expect(s.order().state).toBe('finished');
+      expect(s.seen()).toMatchObject({ total: 80000, paid: 80000, owed: 0 });
+      expect(invoices(s)).toHaveLength(1);
+    });
+
+    it.each<[string, string, number, number]>([
+      ['todo: no factura', 'refunded', 80000, 0],
+      ['una parte: factura lo que el cliente conserva', 'partially_refunded', 20000, 1],
+    ])('se devuelven productos antes de facturar, %s', async (_label, state, amount, expected) => {
+      const s = await account('shipped', 80000);
+      Object.assign(s.order(), { delivery_type: 'home_delivery', shipping_method_id: 1 });
+      const [payment] = s.rows('payments');
+      payment.state = state;
+      s.rows('refunds').push({
+        id: 900, order_id: ORDER, payment_id: payment.id, state: 'completed', amount,
+        subtotal_refund: amount, tax_refund: 0, shipping_refund: 0, order_effect: null, order_discount_amount: 0,
+        refund_items: [{ order_item_id: ITEM, quantity: 1, refund_amount: amount, tax_amount: 0, order_items: { cancelled_at: null } }],
+      });
+      await s.deliver();
+      expect(invoices(s)).toHaveLength(expected);
     });
   });
 

@@ -268,8 +268,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         .mockResolvedValueOnce({ id: 76 });
       prismaMock.orders.findUnique.mockResolvedValue({ grand_total: 100 });
       prismaMock.payments.findMany.mockResolvedValue([
-        { id: 400, amount: 40 },
-        { id: paymentId, amount: 60 },
+        { id: 400, state: 'succeeded', amount: 40, withheld_amount: 0 },
+        { id: paymentId, state: 'succeeded', amount: 60, withheld_amount: 0 },
       ]);
 
       await expect(
@@ -304,13 +304,40 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ id: 76 });
       prismaMock.orders.findUnique.mockResolvedValue({ grand_total: 100 });
-      prismaMock.payments.findMany.mockResolvedValue([{ id: paymentId, amount: 60 }]);
+      prismaMock.payments.findMany.mockResolvedValue([
+        { id: paymentId, state: 'succeeded', amount: 60, withheld_amount: 0 },
+      ]);
 
       await expect(
         service.projectOrderPaymentToTableSession(orderId, paymentId),
       ).rejects.toMatchObject({
         errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
       });
+    });
+
+    it.each([
+      ['lo que falta', 20, true],
+      ['menos de lo que falta', 15, false],
+    ])('QUI-1440: mesa ya cerrada con parte de un abono devuelta, el cobro trae %s', async (_case, amount, settles) => {
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 76 });
+      // Abonó 70 y se le devolvieron 10: de 80 debía 20.
+      prismaMock.orders.findUnique.mockResolvedValue({
+        grand_total: 80, tip_amount: 0,
+        refunds: [{
+          state: 'completed', amount: 10, payment_id: 400, subtotal_refund: 10, tax_refund: 0, shipping_refund: 0,
+          order_effect: 'owed', order_discount_amount: 0, refund_items: [],
+        }],
+      });
+      prismaMock.payments.findMany.mockResolvedValue([
+        { id: 400, state: 'partially_refunded', amount: 70, withheld_amount: 0 },
+        { id: paymentId, state: 'succeeded', amount, withheld_amount: 0 },
+      ]);
+
+      const projection = service.projectOrderPaymentToTableSession(orderId, paymentId);
+      if (settles) await expect(projection).resolves.toBeNull();
+      else await expect(projection).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001' });
     });
 
     it('is idempotent on a second projection: no new paid_at or event', async () => {

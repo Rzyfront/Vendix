@@ -3344,6 +3344,11 @@ export class PosCartService {
       catchError((err) => {
         // Log only — never block the cashier on a backend release failure.
         // The order can be re-cancelled from the orders module.
+        // QUI-1440 — it still has a delivered product and stays open: say who cancels it.
+        const parsed = parseApiError(err);
+        if (parsed.errorCode === 'ORD_ITEM_CANCEL_DELIVERED_PERM_001') {
+          this.toast.warning(parsed.userMessage, `La orden ${orderNumber ?? orderId} sigue abierta`, 6000);
+        }
         // eslint-disable-next-line no-console
         console.warn('[pos-cart][releaseAdoptedOrder] cancel failed', {
           orderId,
