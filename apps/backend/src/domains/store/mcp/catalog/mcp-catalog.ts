@@ -185,6 +185,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'get_cost_center_report',
     'get_employee',
     'get_employee_fiscal_profile',
+    'get_protected_payments',
     'get_supplier',
     'get_withholding_certificate',
     'list_employee_advances',
