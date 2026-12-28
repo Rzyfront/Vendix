@@ -700,6 +700,14 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/payments/controllers/store-payment-methods.controller.ts#StorePaymentMethodsController.reorder':
     SINGLE_RECORD,
+  'domains/store/orders/orders-bulk-edit.controller.ts#OrdersBulkEditController.documents':
+    READ_ONLY,
+  'domains/store/orders/orders-bulk-edit.controller.ts#OrdersBulkEditController.edit':
+    SELECTION_ACTION,
+  'domains/store/orders/orders-bulk-edit.controller.ts#OrdersBulkEditController.export':
+    READ_ONLY,
+  'domains/store/orders/orders-bulk-edit.controller.ts#OrdersBulkEditController.previewEdit':
+    READ_ONLY,
   'domains/store/payments/controllers/system-payment-methods.controller.ts#SystemPaymentMethodsController.create':
     SINGLE_RECORD,
   'domains/store/payments/controllers/system-payment-methods.controller.ts#SystemPaymentMethodsController.update':

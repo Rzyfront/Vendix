@@ -213,6 +213,21 @@
                 [disabled]="filter.disabled || false"
                 />
             }
+            <!-- Texto o número libre -->
+            @if (filter.type === 'text' || filter.type === 'amount') {
+              <input
+                [type]="filter.type === 'amount' ? 'number' : 'text'"
+                [attr.inputmode]="filter.type === 'amount' ? 'decimal' : null"
+                [attr.min]="filter.type === 'amount' ? 0 : null"
+                [attr.maxlength]="filter.type === 'text' ? 120 : null"
+                [id]="filterControlId(filter.key)"
+                [ngModel]="getFilterValue(filter.key)"
+                (ngModelChange)="onFilterChange(filter.key, $event)"
+                class="date-filter-input"
+                [placeholder]="filter.placeholder || ''"
+                [disabled]="filter.disabled || false"
+                />
+            }
             <!-- Date Range Filter — preset + rango, proyectado desde shared.
                  Escribe TRES keys en filterValues (start / end / preset). -->
             @if (filter.type === 'date-range') {

@@ -39,6 +39,7 @@ const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
 const REVIEWED_ROUTES = new Set([
   'POST /store/orders/:orderId/flow/refund/money/preview',
   'POST /store/orders/:orderId/flow/refund/preview',
+  'POST /store/orders/bulk/export',
   'POST /store/orders/purchase-orders/cost-preview',
   'POST /store/orders/purchase-orders/new-item-conflicts',
   'POST /store/kitchen-fire/preview',

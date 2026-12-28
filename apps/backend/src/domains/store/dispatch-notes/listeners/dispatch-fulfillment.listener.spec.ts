@@ -48,4 +48,23 @@ describe('DispatchFulfillmentListener — reposición anexada a la orden origina
       order_id: 7777,
     });
   });
+
+  it('lo cancelado no cuenta: con lo vivo remitido la orden queda completa', async () => {
+    const { listener, prisma, recompute } = build(false);
+    recompute.mockRestore();
+    prisma.$queryRawUnsafe
+      .mockResolvedValueOnce([
+        { order_item_id: 1, product_id: 5, product_variant_id: null, ordered_qty: 2 },
+      ])
+      .mockResolvedValueOnce([
+        { sales_order_item_id: 1, product_id: 5, product_variant_id: null, qty: 2 },
+      ]);
+    await listener.recomputeOrderFulfillment(7777, 100);
+    expect(prisma.$queryRawUnsafe.mock.calls[0][0]).toContain(
+      'oi.cancelled_at IS NULL',
+    );
+    expect(prisma.orders.updateMany.mock.calls[0][0].data).toEqual({
+      dispatch_fulfillment: 'full',
+    });
+  });
 });

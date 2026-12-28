@@ -9,7 +9,15 @@ import { SelectorOption } from '../selector/selector.component';
  * contrato `Record<string, string | string[] | null>` siga siendo plano y el
  * padre no tenga que decodificar JSON embebido en un string.
  */
-export type FilterType = 'select' | 'multi-select' | 'date' | 'date-range';
+export type FilterType =
+  | 'select'
+  | 'multi-select'
+  | 'date'
+  | 'date-range'
+  /** Texto libre corto; se aplica al dejar de escribir. */
+  | 'text'
+  /** Número de 0 en adelante (p. ej. un valor en dinero). */
+  | 'amount';
 
 /**
  * Optional checkbox rendered under a filter control, inside the same
