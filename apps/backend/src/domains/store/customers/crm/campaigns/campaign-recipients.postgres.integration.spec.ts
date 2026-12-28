@@ -70,11 +70,11 @@ describeDestructiveE2E('Resultados de un envío de campaña (QUI-1482)', () => {
         status: status as never, provider: 'meta_cloud', sent_at, created_at: sent_at ?? T0, ...data,
       },
     });
-  const wrote = (from: Chat, at: Date, body = 'Hola') =>
+  const wrote = (from: Chat, at: Date, body: string | null = 'Hola', data: object = {}) =>
     db.crm_messages.create({
       data: {
         store_id: from.store, conversation_id: from.chat, direction: 'inbound', channel: 'whatsapp',
-        status: 'delivered', provider: 'meta_cloud', body, sent_at: at, created_at: at,
+        status: 'delivered', provider: 'meta_cloud', body, sent_at: at, created_at: at, ...data,
       },
     });
   const names = async (id: number, result?: CampaignResult, search?: string) => {
@@ -183,6 +183,43 @@ describeDestructiveE2E('Resultados de un envío de campaña (QUI-1482)', () => {
     });
     expect(await names(campaign, 'opted_out')).toEqual(['Baja', 'Historico']);
     expect((await asOwner(() => history.get(campaign))).metrics.opted_out).toBe(2);
+  });
+
+  it('pedir la baja y las respuestas automáticas no son contestar; lo que escriba después sí', async () => {
+    const campaign = await newCampaign('Sin respuesta', T0);
+    const people = ['Texto', 'Marca', 'Boton', 'Fuera', 'Despues', 'Foto', 'Frase'];
+    const [text, mark, button, away, later, photo, phrase] = await Promise.all(people.map((name) => newChat(name)));
+    for (const chat of [text, mark, button, away, later, photo, phrase]) await sent(chat, campaign, 'read', T0);
+    // Before the mark existed only the text tells it, with accents, spaces and signs.
+    await wrote(text, after(1), ' No  más. \n');
+    await wrote(text, after(1.1), 'Stop!');
+    await wrote(mark, after(1), 'BAJA', { origin_key: 'whatsapp_keyword' });
+    await wrote(button, after(1), 'Ya no quiero', { origin_key: 'whatsapp_button' });
+    await wrote(away, after(1), 'Estoy fuera de la oficina', { origin_key: 'email_auto_reply' });
+    await wrote(later, after(1), 'BAJA', { origin_key: 'whatsapp_keyword' });
+    await wrote(later, after(2), 'Perdón, ¿tienen talla M?');
+    await wrote(photo, after(1), null);
+    await wrote(phrase, after(1), 'No más rápido, por favor');
+    for (const chat of [mark, later]) {
+      await db.crm_consent_events.create({
+        data: { store_id: store, customer_id: chat.customer, consent: 'whatsapp', new_value: 'opted_out', source: 'whatsapp_keyword', created_at: after(1) },
+      });
+    }
+
+    expect(await names(campaign, 'replied')).toEqual(['Despues', 'Foto', 'Frase']);
+    const { data } = await asOwner(() => campaigns.recipients(campaign, { search: 'despues' }));
+    expect(data[0]).toMatchObject({ reply_text: 'Perdón, ¿tienen talla M?', replied_at: after(2) });
+
+    const { metrics } = await asOwner(() => history.get(campaign));
+    expect(metrics).toMatchObject({ replied: 3, read_no_reply: 4, opted_out: 2 });
+    // Who opted out is never followed up, and each figure is what gets created.
+    expect(metrics.follow_up).toEqual({ unread: 0, read_no_reply: 3, no_reply: 3, replied: 2 });
+    for (const group of ['unread', 'read_no_reply', 'no_reply', 'replied'] as const) {
+      const customers = await asOwner(() => campaigns.customersWith({ id: campaign, channel: 'whatsapp' }, group));
+      expect(customers).toHaveLength(metrics.follow_up[group]);
+      expect(customers).not.toEqual(expect.arrayContaining([mark.customer]));
+      expect(customers).not.toEqual(expect.arrayContaining([later.customer]));
+    }
   });
 
   it('un envío viejo cerrado con 0 y 0 aparece con sus cifras verdaderas', async () => {

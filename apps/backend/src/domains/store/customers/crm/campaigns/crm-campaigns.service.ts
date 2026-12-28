@@ -28,6 +28,7 @@ import {
   estimateCampaignCost,
   mergeSegmentRecipients,
   renderPlaceholders,
+  unknownConsentCount,
   unknownPlaceholders,
 } from './crm-campaign-audience';
 import {
@@ -45,11 +46,12 @@ import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 import { campaignRecipientTokens } from './campaign-recipient-tokens';
 import { sendCost } from './campaign-cost';
-import { campaignFailureText, campaignMessageFailureText } from './campaign-failure-text';
+import { campaignFailureText, campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
 import {
   campaignAnswersSql,
   campaignCustomersSql,
   campaignRecipientsSql,
+  type CampaignAnswersRow,
   type CampaignResult,
   type RecipientResultRow,
 } from './campaign-recipients.sql';
@@ -98,6 +100,7 @@ export interface ScheduledSendEstimate {
   scheduled_at: Date;
   segments: Array<{ id: number; name: string }>;
   recipients: number;
+  recipients_unknown_consent: number;
   estimated_cost: number;
   /** Cost confirmed when it was scheduled. */
   confirmed_cost: number;
@@ -135,6 +138,8 @@ export interface CampaignEstimate {
   /** Customers present in more than one segment, counted once (QUI-1133). */
   segments_overlap: number;
   recipients: number;
+  /** QUI-1482: part of `recipients` without a recorded permission. */
+  recipients_unknown_consent: number;
   excluded_no_consent: number;
   /** QUI-1217: who unsubscribed (part of `excluded_no_consent`). */
   excluded_opted_out: number;
@@ -376,16 +381,10 @@ interface CampaignCounters {
 interface StatusGroup {
   status: string;
   error_code?: string | null;
+  error_message?: string | null;
+  status_reason_code?: string | null;
   _count: { _all: number; cost_amount?: number };
   _sum?: { cost_amount: Prisma.Decimal | number | null };
-}
-
-/**
- * The provider never confirmed it. `UNKNOWN` counts only for SMS, whose monthly
- * cap keeps its price; for WhatsApp it is also a refusal Vendix has no code for.
- */
-function isUnconfirmed(channel: string, errorCode: string | null | undefined): boolean {
-  return errorCode === 'TIMEOUT' || (channel === 'sms' && errorCode === 'UNKNOWN');
 }
 
 /** `null` when the send has no messages. `read` implies delivered and sent. */
@@ -413,7 +412,7 @@ function resultsOf(channel: string, groups: StatusGroup[]): CampaignResults | nu
       .filter(
         (group) =>
           group.status === 'bounced' ||
-          (group.status === 'failed' && isUnconfirmed(channel, group.error_code)),
+          (group.status === 'failed' && isUnconfirmedFailure(channel, group)),
       )
       .reduce((sum, group) => sum + group._count._all, 0),
   };
@@ -716,6 +715,7 @@ export class CrmCampaignsService {
     return {
       sends,
       recipients: sends.reduce((sum, send) => sum + send.recipients, 0),
+      recipients_unknown_consent: sends.reduce((sum, send) => sum + send.recipients_unknown_consent, 0),
       estimated_cost: totalCost(sends),
       currency: 'USD' as const,
     };
@@ -742,6 +742,7 @@ export class CrmCampaignsService {
         scheduled_at: row.scheduled_at as Date,
         segments: row.segments,
         recipients: estimate.recipients,
+        recipients_unknown_consent: estimate.recipients_unknown_consent,
         estimated_cost: estimate.estimated_cost,
         confirmed_cost: row.estimated_cost ?? 0,
       });
@@ -1077,7 +1078,7 @@ export class CrmCampaignsService {
       .map((row) => row.id);
     const grouped = ids.length
       ? await this.prisma.crm_messages.groupBy({
-          by: ['campaign_id', 'status', 'error_code'],
+          by: ['campaign_id', 'status', 'error_code', 'error_message', 'status_reason_code'],
           where: { campaign_id: { in: ids } },
           _count: { _all: true, cost_amount: true },
           _sum: { cost_amount: true },
@@ -1139,16 +1140,16 @@ export class CrmCampaignsService {
     const sent = by('sent') + delivered;
 
     const failures = await this.prisma.crm_messages.groupBy({
-      by: ['error_code', 'error_message', 'status_reason_code'],
+      by: ['status', 'error_code', 'error_message', 'status_reason_code'],
       where: { campaign_id: campaign.id, status: { in: ['failed', 'bounced'] } },
       _count: { _all: true },
     });
 
     const answers = sent
       ? (
-          await this.prisma.withoutScope().$queryRaw<
-            Array<{ replied: number; replied_read: number; opted_out: number }>
-          >(campaignAnswersSql(this.storeId(), campaign.id, campaign.channel))
+          await this.prisma.withoutScope().$queryRaw<CampaignAnswersRow[]>(
+            campaignAnswersSql(this.storeId(), campaign.id, campaign.channel),
+          )
         )[0]
       : null;
     const replied = answers?.replied ?? 0;
@@ -1171,12 +1172,19 @@ export class CrmCampaignsService {
       read,
       charged: resultsOf(campaign.channel, grouped)?.charged ?? null,
       maybe_charged: failures
-        .filter((row) => isUnconfirmed(campaign.channel, row.error_code))
+        .filter((row) => row.status === 'failed' && isUnconfirmedFailure(campaign.channel, row))
         .reduce((sum, row) => sum + row._count._all, by('bounced')),
       replied,
       // Who to follow up: unread + read_no_reply + replied = sent.
       unread: sent - read - (replied - repliedRead),
       read_no_reply: read - repliedRead,
+      /** Customers of each group for the follow-up: without who opted out. */
+      follow_up: {
+        unread: answers?.follow_unread ?? 0,
+        read_no_reply: answers?.follow_read_no_reply ?? 0,
+        no_reply: answers?.follow_no_reply ?? 0,
+        replied: answers?.follow_replied ?? 0,
+      },
       failed: by('failed') + by('bounced'),
       bounced: by('bounced'),
       opted_out: answers?.opted_out ?? 0,
@@ -1276,7 +1284,7 @@ export class CrmCampaignsService {
     return { data, total: found[0].total };
   }
 
-  /** Customers of a follow-up group of a send (QUI-1482). */
+  /** Customers of a follow-up group of a send, without who opted out (QUI-1482). */
   async customersWith(campaign: { id: number; channel: string }, result: CampaignResult) {
     const rows = await this.prisma.withoutScope().$queryRaw<Array<{ customer_id: number }>>(
       campaignCustomersSql(this.storeId(), campaign.id, campaign.channel, result),
@@ -1338,6 +1346,7 @@ export class CrmCampaignsService {
         segment_total: totals.total,
         segments_overlap: totals.overlap,
         recipients: audience.eligible.length,
+        recipients_unknown_consent: unknownConsentCount(audience.eligible),
         excluded_no_consent: audience.excluded_no_consent,
         excluded_opted_out: audience.excluded_opted_out,
         excluded_unknown: audience.excluded_unknown,

@@ -49,6 +49,9 @@ type Choice = 'campaign' | 'segment' | 'task' | 'opportunity';
             </label>
           }
         </div>
+        @if (campaign().metrics.opted_out) {
+          <p class="text-xs text-[var(--color-text-secondary)]">Quienes se dieron de baja no se incluyen.</p>
+        }
       </fieldset>
 
       @if (group()) {
@@ -142,19 +145,20 @@ export class CampaignFollowUpComponent {
   protected readonly groups = computed(() => {
     const { channel, metrics } = this.campaign();
     const replied = metrics.replied ?? 0;
+    const follow = metrics.follow_up;
     const rows: Array<{ id: CampaignFollowUpGroup; label: string; count: number }> =
       // An SMS never says whether it was read.
       channel === 'sms'
-        ? [{ id: 'no_reply', label: 'No contestaron', count: Math.max(0, metrics.sent - replied) }]
+        ? [{ id: 'no_reply', label: 'No contestaron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
         : [
-            { id: 'unread', label: channel === 'email' ? 'No lo abrieron' : 'No la leyeron', count: metrics.unread ?? 0 },
+            { id: 'unread', label: channel === 'email' ? 'No lo abrieron' : 'No la leyeron', count: follow?.unread ?? metrics.unread ?? 0 },
             {
               id: 'read_no_reply',
               label: channel === 'email' ? 'Lo abrieron y no contestaron' : 'La leyeron y no contestaron',
-              count: metrics.read_no_reply ?? 0,
+              count: follow?.read_no_reply ?? metrics.read_no_reply ?? 0,
             },
           ];
-    rows.push({ id: 'replied', label: 'Contestaron', count: replied });
+    rows.push({ id: 'replied', label: 'Contestaron', count: follow?.replied ?? replied });
     const counted = this.counted();
     return rows.map((row) => (counted?.group === row.id ? { ...row, count: counted.customers } : row));
   });

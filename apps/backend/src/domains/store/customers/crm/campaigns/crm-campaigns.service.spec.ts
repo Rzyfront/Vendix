@@ -266,6 +266,7 @@ describe('CrmCampaignsService', () => {
       );
       expect(estimate).toMatchObject({
         recipients: 2,
+        recipients_unknown_consent: 1,
         excluded_no_consent: 1,
         excluded_opted_out: 1,
         excluded_unknown: 0,
@@ -848,17 +849,20 @@ describe('CrmCampaignsService', () => {
     prisma.crm_campaigns.findMany.mockResolvedValue([
       draft({ id: 1, channel: 'sms', status: 'sent' }),
       draft({ id: 2, channel: 'whatsapp', status: 'sent' }),
+      draft({ id: 3, channel: 'email', status: 'sent' }),
     ]);
-    const failed = (campaign_id: number, error_code: string) => ({
-      campaign_id, status: 'failed', error_code, _count: { _all: 1 },
+    const failed = (campaign_id: number, error_code: string, error_message: string | null = null) => ({
+      campaign_id, status: 'failed', error_code, error_message, _count: { _all: 1 },
     });
     prisma.crm_messages.groupBy.mockResolvedValue([
       failed(1, 'UNKNOWN'), failed(1, 'TIMEOUT'), failed(1, 'OPTED_OUT'),
-      failed(2, 'UNKNOWN'), failed(2, 'TIMEOUT'),
+      // A worker that stopped leaves no code of Meta; with one, Meta did refuse it.
+      failed(2, 'UNKNOWN'), failed(2, 'TIMEOUT'), failed(2, 'UNKNOWN', '[131000] Something went wrong'),
+      failed(3, 'PROVIDER_ERROR', 'read ECONNRESET'), failed(3, 'PROVIDER_ERROR', 'Daily quota exceeded'),
       { campaign_id: 2, status: 'bounced', error_code: null, _count: { _all: 1 } },
     ]);
     const { data } = await asStore(() => service.list({}));
-    expect(data.map((row) => row.recipients_maybe_charged)).toEqual([2, 2]);
+    expect(data.map((row) => row.recipients_maybe_charged)).toEqual([2, 3, 1]);
   });
 
   it('reports the funnel, and splits who got it into unread, read without answer and answered', async () => {
@@ -870,8 +874,10 @@ describe('CrmCampaignsService', () => {
         { status: 'read', _count: { _all: 4 } },
         { status: 'failed', _count: { _all: 1 } },
       ])
-      .mockResolvedValueOnce([{ error_code: 'OPTED_OUT', _count: { _all: 1 } }]);
-    prisma.$queryRaw.mockResolvedValueOnce([{ replied: 3, replied_read: 1, opted_out: 1 }]);
+      .mockResolvedValueOnce([{ status: 'failed', error_code: 'OPTED_OUT', _count: { _all: 1 } }]);
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { replied: 3, replied_read: 1, opted_out: 1, follow_unread: 3, follow_read_no_reply: 2, follow_no_reply: 5, follow_replied: 3 },
+    ]);
 
     const result = await asStore(() => service.get(30));
 
@@ -885,6 +891,7 @@ describe('CrmCampaignsService', () => {
       replied: 3,
       unread: 3,
       read_no_reply: 3,
+      follow_up: { unread: 3, read_no_reply: 2, no_reply: 5, replied: 3 },
       failed: 1,
       bounced: 0,
       opted_out: 1,
@@ -969,8 +976,8 @@ describe('CrmCampaignsService', () => {
         { status: 'failed', _count: { _all: 1 } },
       ])
       .mockResolvedValueOnce([
-        { error_code: 'bounce_no_email', _count: { _all: 2 } },
-        { error_code: 'OPTED_OUT', _count: { _all: 1 } },
+        { status: 'bounced', error_code: 'bounce_no_email', _count: { _all: 2 } },
+        { status: 'failed', error_code: 'OPTED_OUT', _count: { _all: 1 } },
       ]);
 
     const result = await asStore(() => service.get(30));
@@ -979,7 +986,7 @@ describe('CrmCampaignsService', () => {
       expect.objectContaining({ sent: 5, delivered: 5, failed: 3, bounced: 2, failed_by_reason: { bounce_no_email: 2, OPTED_OUT: 1 } }),
     );
     expect(prisma.crm_messages.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ by: ['error_code', 'error_message', 'status_reason_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
+      expect.objectContaining({ by: ['status', 'error_code', 'error_message', 'status_reason_code'], where: { campaign_id: 30, status: { in: ['failed', 'bounced'] } } }),
     );
   });
 

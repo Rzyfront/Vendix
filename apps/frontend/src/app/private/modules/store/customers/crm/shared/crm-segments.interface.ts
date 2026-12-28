@@ -189,10 +189,12 @@ export interface ScheduledSendsEstimate {
     scheduled_at: string;
     segments: Array<{ id: number; name: string }>;
     recipients: number;
+    recipients_unknown_consent?: number;
     estimated_cost: number;
     confirmed_cost: number;
   }>;
   recipients: number;
+  recipients_unknown_consent?: number;
   estimated_cost: number;
   currency: 'USD';
 }
@@ -214,6 +216,8 @@ export interface CampaignEstimate {
   /** Customers in more than one segment, counted once. */
   segments_overlap: number;
   recipients: number;
+  /** Of `recipients`: without a recorded permission; they receive it too. */
+  recipients_unknown_consent?: number;
   excluded_no_consent: number;
   /** Of `excluded_no_consent`: customers who unsubscribed. */
   excluded_opted_out?: number;
@@ -301,6 +305,8 @@ export interface CampaignMetrics {
   /** Follow-up groups: unread + read_no_reply + replied = sent. */
   unread?: number;
   read_no_reply?: number;
+  /** Customers of each group for the follow-up, without who opted out. */
+  follow_up?: Record<CampaignFollowUpGroup, number>;
   /** Failed plus bounced: every recipient whose email did not arrive. */
   failed: number;
   /** Of `failed`, the ones the mail server bounced (QUI-1198 r5 H1). */

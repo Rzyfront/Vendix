@@ -1,4 +1,7 @@
 import { Prisma } from '@prisma/client';
+import { OPT_OUT_KEYWORDS, OPT_OUT_MAX_LENGTH } from '../../../../../messaging/utils/opt-out-keywords.util';
+import { OPT_OUT_ORIGIN_KEYS } from '../contact-link/link-conversation';
+import { EMAIL_AUTO_REPLY_ORIGIN_KEY } from '../inbound/crm-email-reply.types';
 
 /** Days after receiving a campaign in which a message of the customer answers it. */
 export const CAMPAIGN_REPLY_DAYS = 7;
@@ -43,6 +46,20 @@ const CONSENT_COLUMN: Record<string, Prisma.Sql> = {
 const arrival = (alias: Prisma.Sql) =>
   Prisma.sql`COALESCE(${alias}."sent_at", ${alias}."delivered_at", ${alias}."read_at", ${alias}."created_at")`;
 
+/** Inbound messages that are not an answer: an opt-out or an automatic email. */
+const NOT_AN_ANSWER_KEYS = [...OPT_OUT_ORIGIN_KEYS, EMAIL_AUTO_REPLY_ORIGIN_KEY];
+
+/**
+ * Whether an inbound message answers something. Messages from before the
+ * marks existed are told by their text, normalized as `isOptOutKeyword` does.
+ */
+const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
+  COALESCE(${alias}."origin_key", '') <> ALL(${NOT_AN_ANSWER_KEYS}::text[])
+  AND (char_length(COALESCE(${alias}."body", '')) > ${OPT_OUT_MAX_LENGTH}::int
+    OR btrim(regexp_replace(
+      upper(regexp_replace(normalize(COALESCE(${alias}."body", ''), NFD), ${'[\\u0300-\\u036f]'}, '', 'g')),
+      '[^A-Z]+', ' ', 'g')) <> ALL(${[...OPT_OUT_KEYWORDS]}::text[])))`;
+
 /**
  * Recipients of a send with their first answer and their opt-out, both read
  * from what happened and not from a saved mark, so old sends are right too.
@@ -50,7 +67,8 @@ const arrival = (alias: Prisma.Sql) =>
  * Answered: the first message of the customer in the same chat (one chat per
  * channel and contact) after getting the campaign, within
  * {@link CAMPAIGN_REPLY_DAYS}, and before the next campaign got there: with
- * two campaigns, the answer counts for the last one. Opted out follows the
+ * two campaigns, the answer counts for the last one. «BAJA» and automatic
+ * emails are not answers (see {@link isAnswer}). Opted out follows the
  * same window, and only when the customer did it.
  *
  * Raw SQL: the store is filtered here, the scope of Prisma does not apply.
@@ -91,6 +109,7 @@ function recipientsCte(storeId: number, campaignId: number, channel: string): Pr
       FROM "crm_messages" i
       WHERE w."status" IN ${LEFT}
         AND i."conversation_id" = w."conversation_id" AND i."direction"::text = 'inbound'
+        AND ${isAnswer(Prisma.sql`i`)}
         AND COALESCE(i."sent_at", i."created_at") > w."since"
         AND COALESCE(i."sent_at", i."created_at") <= w."until"
       ORDER BY 2, 1 LIMIT 1
@@ -135,12 +154,34 @@ function resultCondition(result: CampaignResult | undefined): Prisma.Sql {
   }
 }
 
-/** Answers and opt-outs of a send; `replied_read` are the answers of who read it. */
+/** Who asked to stop is never followed up, whatever group they are in. */
+const FOLLOWED = Prisma.sql`r."customer_id" IS NOT NULL AND r."opted_out_at" IS NULL`;
+const followed = (group: CampaignResult) =>
+  Prisma.sql`(COUNT(DISTINCT r."customer_id") FILTER (WHERE ${FOLLOWED} AND ${resultCondition(group)}))::int`;
+
+export interface CampaignAnswersRow {
+  replied: number;
+  replied_read: number;
+  opted_out: number;
+  follow_unread: number;
+  follow_read_no_reply: number;
+  follow_no_reply: number;
+  follow_replied: number;
+}
+
+/**
+ * Answers and opt-outs of a send; `replied_read` are the answers of who read
+ * it, and `follow_*` the customers {@link campaignCustomersSql} returns.
+ */
 export function campaignAnswersSql(storeId: number, campaignId: number, channel: string): Prisma.Sql {
   return Prisma.sql`${recipientsCte(storeId, campaignId, channel)}
     SELECT COUNT(r."reply_id")::int AS "replied",
       (COUNT(r."reply_id") FILTER (WHERE r."status" = 'read'))::int AS "replied_read",
-      COUNT(r."opted_out_at")::int AS "opted_out"
+      COUNT(r."opted_out_at")::int AS "opted_out",
+      ${followed('unread')} AS "follow_unread",
+      ${followed('read_no_reply')} AS "follow_read_no_reply",
+      ${followed('no_reply')} AS "follow_no_reply",
+      ${followed('replied')} AS "follow_replied"
     FROM recipients r`;
 }
 
@@ -165,7 +206,7 @@ export function campaignRecipientsSql(
     ORDER BY r."id" LIMIT ${query.limit} OFFSET ${query.offset}`;
 }
 
-/** Customers of a follow-up group, once each. Contacts without a customer are left out. */
+/** Customers of a follow-up group, once each, without who opted out nor contacts without a customer. */
 export function campaignCustomersSql(
   storeId: number,
   campaignId: number,
@@ -174,6 +215,6 @@ export function campaignCustomersSql(
 ): Prisma.Sql {
   return Prisma.sql`${recipientsCte(storeId, campaignId, channel)}
     SELECT DISTINCT r."customer_id" FROM recipients r
-    WHERE r."customer_id" IS NOT NULL AND ${resultCondition(result)}
+    WHERE ${FOLLOWED} AND ${resultCondition(result)}
     ORDER BY 1`;
 }

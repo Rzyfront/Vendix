@@ -31,6 +31,14 @@ import { estimateBlocker, formatUsd } from './segments.utils';
               · {{ est.segments_overlap }} en más de un segmento: un solo mensaje
             }
           </p>
+          @if (est.recipients_unknown_consent !== undefined) {
+            <p class="mt-1 text-xs text-[var(--color-text-secondary)]" data-testid="campaign-unknown-consent">
+              Sin permiso registrado: <strong>{{ est.recipients_unknown_consent }}</strong>
+              @if (est.recipients_unknown_consent) {
+                · también la {{ est.recipients_unknown_consent === 1 ? 'recibe' : 'reciben' }}
+              }
+            </p>
+          }
         </div>
         <div class="rounded-2xl border border-[var(--color-border)] p-3">
           <p class="text-xs text-[var(--color-text-secondary)]">Costo estimado</p>

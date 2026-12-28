@@ -587,6 +587,16 @@ export function createCrmTaskCampaignTools(
       : { ok: false, message: checked.message };
   }
 
+  /** Decision 7C: they receive it, and whoever approves sees how many they are. */
+  function unknownConsentChange(estimate: { recipients_unknown_consent: number }) {
+    return {
+      field: 'recipients_unknown_consent',
+      label: 'Sin permiso registrado (también la reciben)',
+      from: null,
+      to: estimate.recipients_unknown_consent,
+    };
+  }
+
   /** Estimate of sending `campaign` now: a prepared one needs its segments. */
   function estimateToSend(campaign: CampaignView, segmentIds?: number[]) {
     if (!campaign.is_prepared) return crmCampaignsService.estimateSaved(campaign.id);
@@ -607,6 +617,7 @@ export function createCrmTaskCampaignTools(
       return {
         segment_ids: estimate.segment_ids,
         recipients: estimate.recipients,
+        recipients_unknown_consent: estimate.recipients_unknown_consent,
         excluded_opted_out: estimate.excluded_opted_out,
         excluded_unknown: estimate.excluded_unknown,
         excluded_no_address: estimate.excluded_no_address,
@@ -873,6 +884,7 @@ export function createCrmTaskCampaignTools(
             from: null,
             to: estimate.recipients,
           },
+          unknownConsentChange(estimate),
           {
             field: 'estimated_cost',
             label: 'Costo estimado',
@@ -950,6 +962,7 @@ export function createCrmTaskCampaignTools(
             status: created.status,
             channel: created.channel,
             recipients: estimate.recipients,
+            recipients_unknown_consent: estimate.recipients_unknown_consent,
             estimated_cost: estimate.estimated_cost,
             currency: estimate.currency,
           },
@@ -1165,6 +1178,7 @@ export function createCrmTaskCampaignTools(
               from: null,
               to: estimate.recipients,
             },
+            unknownConsentChange(estimate),
             {
               field: 'estimated_cost',
               label: 'Costo estimado',

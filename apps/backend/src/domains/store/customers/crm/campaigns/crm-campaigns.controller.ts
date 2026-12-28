@@ -171,8 +171,9 @@ export class CrmCampaignsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: RescheduleCrmCampaignDto,
   ) {
+    await this.service.reschedule(id, dto);
     return this.response.success(
-      await this.service.reschedule(id, dto),
+      await this.history.get(id),
       'Envío reprogramado',
     );
   }
@@ -187,8 +188,10 @@ export class CrmCampaignsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SendCrmCampaignDto,
   ) {
+    await this.service.send(id, dto.confirm_estimated_cost);
     return this.response.success(
-      await this.service.send(id, dto.confirm_estimated_cost),
+      // As the detail reads it: with who sent it and its cost.
+      await this.history.get(id),
       'Campaña confirmada',
     );
   }
@@ -216,8 +219,9 @@ export class CrmCampaignsController {
 
   @Post(':id/cancel')
   async cancel(@Param('id', ParseIntPipe) id: number) {
+    await this.service.cancel(id);
     return this.response.success(
-      await this.service.cancel(id),
+      await this.history.get(id),
       'Campaña cancelada',
     );
   }

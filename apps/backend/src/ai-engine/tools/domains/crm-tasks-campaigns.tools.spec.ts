@@ -42,6 +42,7 @@ describe('crm-tasks-campaigns.tools', () => {
     channel: 'whatsapp',
     segment_total: 40,
     recipients: 38,
+    recipients_unknown_consent: 12,
     excluded_no_consent: 2,
     excluded_no_address: 0,
     excluded_duplicate: 0,
@@ -287,6 +288,7 @@ describe('crm-tasks-campaigns.tools', () => {
       expect.arrayContaining([
         { field: 'segment', label: 'Segmento', from: null, to: 'VIP' },
         { field: 'recipients', label: 'Destinatarios', from: null, to: 38 },
+        { field: 'recipients_unknown_consent', label: 'Sin permiso registrado (también la reciben)', from: null, to: 12 },
         // QUI-1132 · P3-5: the owner sees the switch turned on before approving.
         { field: 'whatsapp_template_enabled', label: 'Enviar este WhatsApp', from: null, to: 'Encendido' },
         {
@@ -316,6 +318,7 @@ describe('crm-tasks-campaigns.tools', () => {
         campaign_id: 9,
         status: 'draft',
         recipients: 38,
+        recipients_unknown_consent: 12,
         estimated_cost: 1.25,
       }),
     );
@@ -381,6 +384,7 @@ describe('crm-tasks-campaigns.tools', () => {
       expect.arrayContaining([
         { field: 'status', label: 'Estado', from: 'draft', to: 'sending' },
         { field: 'recipients', label: 'Destinatarios', from: null, to: 38 },
+        { field: 'recipients_unknown_consent', label: 'Sin permiso registrado (también la reciben)', from: null, to: 12 },
         {
           field: 'estimated_cost',
           label: 'Costo estimado',

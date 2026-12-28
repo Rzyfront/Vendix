@@ -11,7 +11,12 @@ import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { chatAccess } from '../conversations/crm-inbox-viewer';
 import { resolveCrmViewer } from '../shared/crm-access';
-import { buildAudience, type CampaignAudience, type CampaignChannel } from './crm-campaign-audience';
+import {
+  buildAudience,
+  type CampaignAudience,
+  type CampaignChannel,
+  unknownConsentCount,
+} from './crm-campaign-audience';
 import { sendCost, type SendCostRow } from './campaign-cost';
 import { campaignMessageFailureText } from './campaign-failure-text';
 import { isRetryableFailure } from './campaign-retry';
@@ -439,6 +444,7 @@ export class CrmCampaignHistoryService {
         segment_total: failed.length,
         segments_overlap: 0,
         recipients: reachable.length,
+        recipients_unknown_consent: unknownConsentCount(reachable),
         excluded_no_consent: audience.excluded_no_consent,
         excluded_opted_out: audience.excluded_opted_out,
         excluded_unknown: audience.excluded_unknown,

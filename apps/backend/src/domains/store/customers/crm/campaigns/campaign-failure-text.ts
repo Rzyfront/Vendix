@@ -3,7 +3,7 @@ import {
   deliveryReasonText,
   type DeliveryReasonCode,
 } from '../../../../../email/outbound-log/delivery-reason';
-import { whatsappFailureText } from '../conversations/whatsapp-failure-text';
+import { WHATSAPP_UNCONFIRMED, whatsappFailureText } from '../conversations/whatsapp-failure-text';
 import { isUnconfirmedProviderError } from './campaign-retry';
 
 /** QUI-1482 · Why a campaign never started, by the reason its audit row keeps. */
@@ -97,4 +97,21 @@ export function campaignMessageFailureText(
       : 'El número de teléfono no es válido o no recibe SMS.';
   }
   return MESSAGE_FAILURES[code] ?? UNCONFIRMED;
+}
+
+/**
+ * The message may have left, and been charged, without the provider confirming
+ * it. Read from the reason the screen shows, so the cost and the text agree.
+ */
+export function isUnconfirmedFailure(
+  channel: string,
+  row: {
+    error_code?: string | null;
+    error_message?: string | null;
+    status_reason_code?: string | null;
+  },
+): boolean {
+  if (row.error_code === 'TIMEOUT' || row.status_reason_code === 'send_unconfirmed') return true;
+  const text = campaignMessageFailureText(channel, { ...row, error_code: row.error_code ?? null });
+  return text === UNCONFIRMED || text === WHATSAPP_UNCONFIRMED;
 }

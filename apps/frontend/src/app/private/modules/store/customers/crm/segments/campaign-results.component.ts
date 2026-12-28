@@ -76,7 +76,9 @@ interface Figure {
       <div class="flex flex-col gap-1 text-xs text-[var(--color-text-secondary)]">
         <p data-testid="campaign-reply-rule">
           «Contestaron» cuenta a quienes escribieron por este mismo canal dentro de los 7 días siguientes a recibirla. Si
-          recibieron dos campañas, cuenta para la última.
+          recibieron dos campañas, cuenta para la última. Pedir la baja («BAJA», «STOP») no cuenta como respuesta{{
+            campaign().channel === 'email' ? ', ni los correos automáticos como «fuera de la oficina»' : ''
+          }}.
         </p>
         @if (campaign().channel === 'email') {
           <p>Las aperturas son aproximadas: algunos programas de correo bloquean las imágenes y no se cuentan.</p>

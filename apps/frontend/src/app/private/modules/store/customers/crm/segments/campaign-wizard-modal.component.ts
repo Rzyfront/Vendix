@@ -166,8 +166,8 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               @case ('whatsapp') {
                 <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
                   <p class="text-xs text-[var(--color-text-secondary)]">
-                    WhatsApp solo permite plantillas de marketing aprobadas por Meta, y solo
-                    a clientes que aceptaron recibirlas. Meta cobra cada mensaje de plantilla que se envía.
+                    WhatsApp solo permite plantillas de marketing aprobadas por Meta. No le
+                    llega a quien se dio de baja; a quien no tiene permiso registrado, sí. Meta cobra cada mensaje de plantilla que se envía.
                   </p>
                   @if (waTemplatesLoading()) {
                     <div class="flex justify-center py-4"><app-spinner></app-spinner></div>
@@ -457,6 +457,9 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                 <span>
                   Confirmo <strong>{{ sends.recipients }}</strong> destinatarios y un costo estimado de
                   <strong>{{ usd(sends.estimated_cost) }}</strong> en total.
+                  @if (sends.recipients_unknown_consent) {
+                    Sin permiso registrado: <strong>{{ sends.recipients_unknown_consent }}</strong>, también la reciben.
+                  }
                 </span>
               </label>
             }
@@ -1082,16 +1085,25 @@ export class CampaignWizardModalComponent {
       this.isOpen.set(false);
     } catch (error) {
       const parsed = parseApiError(error);
-      const fresh = (parsed.details as { estimated_cost?: unknown } | null)?.estimated_cost;
-      if (parsed.errorCode === 'CRM_CAMPAIGN_003' && typeof fresh === 'number') {
-        this.estimate.update((est) => (est ? { ...est, estimated_cost: fresh } : est));
+      const id = this.draftId();
+      if (parsed.errorCode === 'CRM_CAMPAIGN_003' && id) {
         this.confirmed.set(false);
-        this.costChanged.set(true);
+        await this.readSummaryAgain(id);
       } else {
         this.error.set(parsed.userMessage);
       }
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  /** The cost moved while sending: recipients may have too, so the whole summary is read again. */
+  private async readSummaryAgain(id: number): Promise<void> {
+    try {
+      this.estimate.set(await firstValueFrom(this.api.estimateSavedCampaign(id)));
+      this.costChanged.set(true);
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
     }
   }
 

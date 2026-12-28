@@ -113,6 +113,17 @@ describe('CrmCampaignHistoryService (QUI-1482)', () => {
       });
     });
 
+    it('dice cuántos de los que la reciben no tienen permiso registrado', async () => {
+      const { service, prisma } = setup();
+      const people = prisma.store_users.findMany.getMockImplementation()!;
+      prisma.store_users.findMany.mockImplementation(async (args) =>
+        (await people(args)).map((row) => (row.user_id === 1 ? { ...row, sms_consent: 'unknown' } : row)),
+      );
+      await expect(inStore(() => service.estimateRetry(30))).resolves.toMatchObject({
+        recipients: 1, recipients_unknown_consent: 1,
+      });
+    });
+
     it('vuelve a poner en cola solo esos mensajes, en el mismo envío, y deja constancia', async () => {
       const { service, prisma, audit, events } = setup();
       await inStore(() => service.retry(30, 0.01));

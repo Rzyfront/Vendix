@@ -268,6 +268,7 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
         of({
           segment_total: 2,
           recipients: 1,
+          recipients_unknown_consent: 1,
           excluded_not_retryable: 1,
           excluded_no_address: 0,
           estimated_cost: 0.01,
@@ -278,6 +279,9 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
       api.retryCampaign.and.returnValue(of(campaign({ status: 'sending' })));
       await press('Reintentar fallidos (1)');
       expect(text()).toContain('Volverían a fallar por el mismo motivo');
+      expect(host().querySelector('[data-testid="campaign-unknown-consent"]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Sin permiso registrado: 1 · también la recibe',
+      );
       await press('Reintentar fallidos');
       expect(api.retryCampaign).not.toHaveBeenCalled();
       host().querySelector<HTMLInputElement>('[data-testid="campaign-confirm"]')!.click();
@@ -311,6 +315,18 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
         30,
         jasmine.objectContaining({ group: 'read_no_reply', action: 'task', confirm_customers: 2 }),
       );
+    });
+
+    it('el seguimiento no cuenta a quienes se dieron de baja, y lo dice', async () => {
+      const detail = campaign();
+      await open({
+        ...detail,
+        metrics: { ...detail.metrics, opted_out: 1, follow_up: { unread: 0, read_no_reply: 1, no_reply: 1, replied: 0 } },
+      });
+      await press('Hacer seguimiento');
+      const option = Array.from(host().querySelectorAll('label')).find((l) => l.textContent?.includes('Lo abrieron y no contestaron'))!;
+      expect(option.querySelector('span')?.textContent?.trim()).toBe('1');
+      expect(text()).toContain('Quienes se dieron de baja no se incluyen');
     });
   });
 });
