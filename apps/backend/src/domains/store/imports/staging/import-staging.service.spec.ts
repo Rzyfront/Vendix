@@ -8,6 +8,8 @@ import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { isRereadablePage } from '../extract/document/reread-pages';
 import { EXPENSE_DOCUMENT_ERASED_MESSAGE, ExpensesImportTarget } from '../adapters/expenses/expenses.import-target';
 import { anonymousImportColumnMap } from '../cleanup/import-retention.service';
+import { formatOptionLabels } from '../classify/cascade/format-ops';
+import { IMPORT_CASCADE_NOTICES } from '../classify/cascade/target-labels';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
@@ -1879,15 +1881,65 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(await second(w, run, tableId)).toEqual([12, 12]);
     });
 
-    it('sin pregunta, «12,000» se lee como las demás cifras del archivo; sin pistas, sigue como hoy', async () => {
+    it('una cifra con dos lecturas no se convierte con el separador del archivo: no se guarda y dice cómo escribirla', async () => {
       const w = world();
       const known = await analyzed(w, AUTHOR, [productRow(1, { price: '1,5' }), productRow(2, { price: '7,25' })]);
       expect(await cardOf(w, known.run, known.tableId, PRICE)).toBeUndefined();
-      await edit(w, known.run, known.tableId, PRICE, '12,000');
-      expect(await second(w, known.run, known.tableId)).toEqual([12, 12]);
+      const error = await expectHttp(edit(w, known.run, known.tableId, PRICE, '12,900'), 422, 'IMPORT_ROW_INVALID');
+      expect(error.message).toContain('Escríbelo sin punto de miles: «12900», o «12,9» si es con decimales.');
+      expect(await second(w, known.run, known.tableId)).toEqual([7.25, 7.25]);
+      // The other separator can only be thousands here.
+      await edit(w, known.run, known.tableId, PRICE, '12.900');
+      expect(await second(w, known.run, known.tableId)).toEqual([12_900, 12_900]);
       const plain = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
       await edit(w, plain.run, plain.tableId, PRICE, '12.000');
       expect((await second(w, plain.run, plain.tableId))[1]).toBe(12_000);
+    });
+
+    describe('archivo con punto decimal («25000.00»)', () => {
+      const COST = '3';
+      const priced = fakeHandler({
+        key: 'products',
+        fields: target.fields.map((f) => (f.key === 'category' ? { ...f, key: 'cost', label: 'Costo', type: 'money' as const } : f)),
+        matchKeys: [['sku']],
+        movements: ['create', 'upsert'],
+        rule: (row) => (row.data.sku === 'SKU-3' ? [] : [{ code: 'to_review', field: 'name', message: 'Por revisar', severity: 'error' }]),
+      });
+      const map = PRODUCT_MAP.map((c) => (c.field === 'category' ? { ...c, header: 'Costo', field: 'cost' } : c));
+      const dotFile = async () => {
+        const w = build({ handlers: [priced, accounts, customers, suppliers] });
+        const rows = [1, 2, 3].map((i) => productRow(i, { price: '25000.00', category: '18000.50' }));
+        return { w, ...(await analyzed(w, AUTHOR, rows, { column_map: map })) };
+      };
+
+      it.each([
+        ['precio', PRICE, 'price', 25_000],
+        ['costo', COST, 'cost', 18_000.5],
+      ])('«12.900» en %s no queda en 12,9', async (_name, column, key, before) => {
+        const { w, run, tableId } = await dotFile();
+        await expectHttp(edit(w, run, tableId, column, '12.900'), 422, 'IMPORT_ROW_INVALID');
+        expect(await second(w, run, tableId, column, key)).toEqual([before, before]);
+        for (const [typed, value] of [['12900', 12_900], ['12,900', 12_900], ['12,9', 12.9], ['1.200.000', 1_200_000]] as const) {
+          await edit(w, run, tableId, column, typed);
+          expect(await second(w, run, tableId, column, key)).toEqual([value, value]);
+        }
+      });
+
+      it('en varias filas a la vez tampoco: ninguna cambia', async () => {
+        const { w, run, tableId } = await dotFile();
+        const bulk = (value: string) =>
+          asUser(AUTHOR, () =>
+            w.staging.bulk(run.public_id, tableId, {
+              revision: revision(w, run),
+              filter: { error_code: 'to_review' },
+              set: { column: PRICE, value },
+            }),
+          );
+        await expectHttp(bulk('12.900'), 422, 'IMPORT_ROW_INVALID');
+        expect(rowsOf(w, tableId).map((r) => Number(r.data.price))).toEqual([25_000, 25_000, 25_000]);
+        await bulk('12900');
+        expect(rowsOf(w, tableId).map((r) => Number(r.data.price))).toEqual([12_900, 12_900, 25_000]);
+      });
     });
 
     it('un texto escrito a mano queda tal cual, aunque su columna tenga respuesta', async () => {
@@ -1941,6 +1993,56 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open' });
       await assign('supplier');
       expect(await cardOf(w, run, tableId, '4')).toBeUndefined();
+    });
+
+    describe('la pregunta que ya existe sigue al campo de su columna', () => {
+      /** La columna 4 sin campo, con la pregunta que dejó el análisis. */
+      const asked = async () => {
+        const w = world();
+        const map = PRODUCT_MAP.map((c) => (c.column_index === 4 ? { ...c, field: null } : c));
+        const { run, tableId } = await analyzed(w, AUTHOR, ['12,000', '8,000'].map((qty, i) => productRow(i + 1, { qty })), { column_map: map });
+        const ensure = async (column: string, options: any, details: any) =>
+          asUser(AUTHOR, async () => w.decisions.ensure(await w.access.reload(run), { kind: 'format', table_id: tableId, impact: 'low', column, options, details }));
+        await ensure('4', formatOptionLabels({ index: 4, header: 'Cantidad', kind: 'decimal_separator' }), { format_kind: 'decimal_separator' });
+        const table = () => w.db.rows('import_tables', { id: tableId })[0];
+        table().decided_by = { ...table().decided_by, notices: [{ key: IMPORT_CASCADE_NOTICES.doubtfulFormat }, { key: 'otro' }] };
+        const assign = (field: string) => asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '4', { revision: revision(w, run), field }));
+        return { w, run, tableId, ensure, assign, notices: () => table().decided_by.notices.map((n: any) => n.key) };
+      };
+
+      it('al llevarla a existencias pasa a frenar la carga', async () => {
+        const { w, run, tableId, assign, notices } = await asked();
+        expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open', impact: 'low' });
+        await assign('quantity');
+        expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open', impact: 'high' });
+        expect(notices()).toContain(IMPORT_CASCADE_NOTICES.doubtfulFormat);
+      });
+
+      it('si ya no es una cifra se retira con su aviso; la de otro tipo se queda', async () => {
+        const { w, run, tableId, assign, notices } = await asked();
+        await assign('supplier');
+        expect(await cardOf(w, run, tableId, '4')).toBeUndefined();
+        expect(notices()).toEqual(['otro']);
+
+        const other = await asked();
+        await other.ensure('1', [{ value: 'split', label: 'Partir' }, { value: 'keep', label: 'Dejar como está' }], { format_kind: 'split', separator: ' ' });
+        await other.assign('supplier');
+        expect(await cardOf(other.w, other.run, other.tableId, '4')).toBeUndefined();
+        expect(await cardOf(other.w, other.run, other.tableId, '1')).toMatchObject({ status: 'open' });
+        expect(other.notices()).toContain(IMPORT_CASCADE_NOTICES.doubtfulFormat);
+      });
+
+      it('una respondida no se vuelve a preguntar', async () => {
+        const { w, run, tableId, assign } = await asked();
+        await assign('quantity');
+        await answer(w, run, tableId, '4', 'comma');
+        const { status } = (await cardOf(w, run, tableId, '4'))!;
+        expect(status).not.toBe('open');
+        await assign('supplier');
+        await assign('quantity');
+        expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status });
+        expect(rowsOf(w, tableId).map((r) => Number(r.data.quantity))).toEqual([12, 8]);
+      });
     });
   });
 

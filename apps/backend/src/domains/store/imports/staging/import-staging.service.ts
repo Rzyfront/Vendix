@@ -46,6 +46,7 @@ import {
   answerFormat,
   autoMapColumns,
   columnEntry,
+  columnRef,
   compileLayout,
   fieldReadings,
   figureRefs,
@@ -90,6 +91,15 @@ export const STAGING_ADD_ROWS_MAX = 100;
 
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new VendixHttpException(ErrorCodes.IMPORT_ROW_INVALID, message, details);
+
+/** «12.900» → write «12900» or «12,9»: both are read in one way only. */
+function twoReadingsMessage(typed: string): string {
+  const [whole, decimals] = (/\d+[.,]\d{3}/.exec(typed)?.[0] ?? '').split(/[.,]/);
+  const rest = decimals.replace(/0+$/, '');
+  // Three decimals would be read in two ways again.
+  const small = rest ? `${whole},${rest.length === 3 ? `${rest}0` : rest}` : whole;
+  return `«${typed.trim()}» se puede leer de dos maneras y no se guardó. Escríbelo sin punto de miles: «${whole}${decimals}», o «${small}» si es con decimales.`;
+}
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -1174,9 +1184,10 @@ export class ImportStagingService {
 
   /**
    * What the person typed, as it is kept. An answer about the decimals is
-   * applied when the cell is read (`layoutRow`), so a later one still counts;
-   * without a question, a «12,000» is read here as the file reads the figures
-   * of that column. With neither, it stays as typed.
+   * applied when the cell is read (`layoutRow`), so a later one still counts.
+   * Without the person's answer, what the file does with its decimals never
+   * decides a «12.900»: if it would make it 12,9 the cell is not saved and the
+   * message says how to write it. The rest stays as it always read.
    */
   private async typedCells(
     run: StagingRunRecord,
@@ -1191,11 +1202,19 @@ export class ImportStagingService {
     const figures = figureRefs(columns, fieldReadings(this.fields(table)));
     const doubtful = [...figures].filter((ref) => out[ref] && separatorUsesOf(out[ref]).some((use) => use.endsWith('three')));
     const decimals = openDecimals(new Set(doubtful), layout);
-    if (decimals.size === 0) return out;
-    await this.forEachRow(run.id, table.id, async (rows) => {
-      for (const row of rows) addDecimals(decimals, row.row_ref, readRaw(row.raw), layout);
-    });
-    for (const [ref, { separator }] of decimals) if (separator) out[ref] = typedFigure(out[ref], separator);
+    if (decimals.size > 0) {
+      await this.forEachRow(run.id, table.id, async (rows) => {
+        for (const row of rows) addDecimals(decimals, row.row_ref, readRaw(row.raw), layout);
+      });
+    }
+    for (const ref of doubtful) {
+      // A separator nobody answered (`suggested_by`) is a deduction too.
+      const suggested = layout.parses.find((op) => op.decimal && op.suggested_by && columnRef(op.col) === ref)?.decimal;
+      const separator = decimals.get(ref)?.separator ?? suggested;
+      if (!separator) continue;
+      if (separatorUsesOf(out[ref]).includes(`${separator}three`)) throw invalid(twoReadingsMessage(out[ref]), { reason: 'two_readings', column: ref });
+      out[ref] = typedFigure(out[ref], separator);
+    }
     return out;
   }
 
