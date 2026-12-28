@@ -839,6 +839,16 @@ describe('AiTopupService — reversal after crediting (P2-2)', () => {
     expect(await service.reconcilePending(at(20))).toEqual({ checked: 0, settled: 0 });
   });
 
+  it('credentials that cannot be read count as Wompi not asked: the cron tries again', async () => {
+    const { service, rows, platformGw } = setup();
+    const paid = addPaid(rows, 1, T0);
+    platformGw.getActiveCredentials.mockRejectedValueOnce(new Error('decrypt failed'));
+    await expect(service.handleWebhookEvent(paid.reference, T0)).rejects.toMatchObject({
+      errorCode: 'AI_TOPUP_008',
+    });
+    expect((await service.reconcilePending(new Date(T0.getTime() + 300_000))).checked).toBe(1);
+  });
+
   it('a paid top-up that turns out fine is asked once more and keeps its tokens', async () => {
     const { service, rows, client } = setup();
     const paid = addPaid(rows, 1, T0);
@@ -1227,6 +1237,63 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     expect((await service.handleWebhookEvent(rows[0].reference, later))?.state).toBe('paid');
     expect(rows[0].metadata.extra_approvals).toEqual([]);
     expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
+  describe('credited while the bank still works on another payment of it', () => {
+    const at = (min: number) => new Date(later.getTime() + min * 60_000);
+    const both = (first: string, second: string) =>
+      ({
+        data: [...txn(first).data, ...txn(second, { id: 'txn-b' }).data],
+      }) as any;
+
+    async function credited() {
+      const ctx = setup();
+      await ctx.service.purchase(1, window(), T0);
+      ctx.client.getTransactionsByReference.mockResolvedValue(both('APPROVED', 'PENDING'));
+      const view = await ctx.service.handleWebhookEvent(ctx.rows[0].reference, at(0));
+      expect(view).toMatchObject({ state: 'paid', failure_reason: null });
+      return ctx;
+    }
+
+    it('the cron keeps asking and keeps the second approval for support', async () => {
+      const { service, client, rows } = await credited();
+      expect(await service.reconcilePending(at(5))).toEqual({ checked: 1, settled: 0 });
+      // Wompi down or without an answer: it keeps its turn.
+      client.getTransactionsByReference.mockResolvedValueOnce({ data: [] });
+      expect((await service.reconcilePending(at(10))).checked).toBe(1);
+
+      client.getTransactionsByReference.mockResolvedValue(both('APPROVED', 'APPROVED'));
+      expect((await service.reconcilePending(at(15))).checked).toBe(1);
+      expect(rows[0]).toMatchObject({
+        state: 'paid',
+        gateway_transaction_id: 'txn-w',
+        failure_reason: null,
+        metadata: { extra_approvals: ['txn-b'] },
+      });
+      expect((await service.getActiveBalance(1, at(15))).tokens).toBe(100_000_000);
+      expect((await service.reconcilePending(at(20))).checked).toBe(0);
+    });
+
+    it('stops asking once the bank rejects the other one', async () => {
+      const { service, client, rows } = await credited();
+      client.getTransactionsByReference.mockResolvedValue(both('APPROVED', 'DECLINED'));
+      expect((await service.reconcilePending(at(5))).checked).toBe(1);
+      expect(rows[0]).toMatchObject({ state: 'paid', failure_reason: null });
+      expect((await service.reconcilePending(at(10))).checked).toBe(0);
+    });
+
+    it('a payment started after crediting is followed from its first announcement', async () => {
+      const { service, client, rows } = setup();
+      await service.purchase(1, window(), T0);
+      client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+      await service.handleWebhookEvent(rows[0].reference, at(0));
+      client.getTransactionsByReference.mockResolvedValue(both('APPROVED', 'PENDING'));
+      await service.handleWebhookEvent(rows[0].reference, at(1));
+
+      client.getTransactionsByReference.mockResolvedValue(both('APPROVED', 'APPROVED'));
+      expect((await service.reconcilePending(at(5))).checked).toBe(1);
+      expect(rows[0].metadata.extra_approvals).toEqual(['txn-b']);
+    });
   });
 
   describe('a second payment approved after the first one was returned', () => {

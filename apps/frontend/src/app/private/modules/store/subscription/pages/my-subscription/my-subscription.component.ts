@@ -640,6 +640,11 @@ import { AiTopupModalComponent } from '../../components/ai-topup';
             actionButtonIcon="arrow-right"
             (actionClick)="goToPicker()"
           ></app-empty-state>
+          <div class="flex justify-center">
+            <app-button variant="ghost" size="sm" (clicked)="openTopupHistory()">
+              Historial de recargas
+            </app-button>
+          </div>
         }
       </div>
 

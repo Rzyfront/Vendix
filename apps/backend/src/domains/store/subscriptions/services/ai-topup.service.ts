@@ -58,7 +58,8 @@ const AI_TOPUP_AMOUNT_MISMATCH = 'amount_mismatch';
 
 /**
  * Internal mark on a PAID row: Wompi announced a change and could not be asked,
- * so the cron owes it a lookup. Never shown (views hide the reason of `paid`).
+ * or the bank still works on another payment of it, so the cron owes it a
+ * lookup. Never shown (views hide the reason of `paid`).
  */
 const AI_TOPUP_RECHECK_OWED = 'recheck_owed';
 
@@ -502,7 +503,7 @@ export class AiTopupService {
       return this.toView((await this.reconcile(row, now)).row, now);
     }
     if (row.state === 'paid' && row.gateway_transaction_id) {
-      return this.recheckPaid(row, now);
+      return (await this.recheckPaid(row, now)).view;
     }
     if (row.state === 'reversed') await this.recheckReversed(row, now);
     return this.toView(row, now);
@@ -511,20 +512,25 @@ export class AiTopupService {
   /**
    * Asks Wompi whether the payment of a credited top-up still stands, and takes
    * its unused tokens back when it was voided. If Wompi cannot be asked, the row
-   * is marked for the cron and it throws: nobody may take it as processed.
+   * is marked for the cron and it throws: nobody may take it as processed. The
+   * mark also stays while the bank works on another payment of the same
+   * reference (`inProcess`): its approval has to be kept for support.
    */
-  private async recheckPaid(row: TopupRow, now: Date): Promise<AiTopupView> {
+  private async recheckPaid(
+    row: TopupRow,
+    now: Date,
+  ): Promise<{ view: AiTopupView; inProcess: boolean }> {
     const txns = await this.lookupByReference(row.reference);
-    if (!txns) {
-      await this.prisma.store_ai_topups.updateMany({
-        where: { id: row.id, state: 'paid' },
-        data: { failure_reason: AI_TOPUP_RECHECK_OWED, updated_at: now },
-      });
+    // A paid top-up always has a transaction: an empty answer says nothing.
+    if (!txns?.length) {
+      await this.owePaidRecheck(row.id, now);
       throw new VendixHttpException(
         ErrorCodes.AI_TOPUP_008,
         'Wompi no respondió al revisar una recarga ya pagada. Se vuelve a consultar en unos minutos.',
       );
     }
+    const inProcess = this.hasPaymentInProcess(txns);
+    if (inProcess) await this.owePaidRecheck(row.id, now);
     const credited = txns.find(
       (t) => String(t.id) === row.gateway_transaction_id,
     );
@@ -549,16 +555,28 @@ export class AiTopupService {
             updated_at: now,
           },
         });
-        return this.toView(row, now);
+        return { view: this.toView(row, now), inProcess };
       }
-      return this.reverse(
+      const view = await this.reverse(
         row.id,
         { reason: 'voided', source: 'gateway', note: credited.status_message ?? null },
         now,
       );
+      return { view, inProcess };
     }
     await this.recordExtraApprovals(row, txns, now);
-    return this.toView(row, now);
+    return { view: this.toView(row, now), inProcess };
+  }
+
+  private async owePaidRecheck(topupId: number, now: Date): Promise<void> {
+    await this.prisma.store_ai_topups.updateMany({
+      where: { id: topupId, state: 'paid' },
+      data: { failure_reason: AI_TOPUP_RECHECK_OWED, updated_at: now },
+    });
+  }
+
+  private hasPaymentInProcess(txns: WompiTransactionData[]): boolean {
+    return txns.some((t) => t.status === WompiTransactionStatus.PENDING);
   }
 
   /**
@@ -579,7 +597,7 @@ export class AiTopupService {
     const metadata = this.metadataOf(row);
     const known = this.knownExtraApprovals(row);
     const extra = this.extraApprovals(txns, row.gateway_transaction_id);
-    const inProcess = txns.some((t) => t.status === WompiTransactionStatus.PENDING);
+    const inProcess = this.hasPaymentInProcess(txns);
     const unchanged = extra.length === known.length && extra.every((id) => known.includes(id));
     if (unchanged && !inProcess && !metadata[AI_TOPUP_RECHECK_OWED]) return;
 
@@ -618,8 +636,8 @@ export class AiTopupService {
    * modal closed is credited even if nobody opens the panel again. Window
    * payments closed in the last days are re-checked too: the bank may approve
    * them late. So are the paid ones whose change could not be verified when
-   * Wompi announced it, until Wompi answers, and the returned ones another
-   * payment may still arrive for.
+   * Wompi announced it, until Wompi answers, and the paid or returned ones
+   * another payment may still arrive for.
    */
   async reconcilePending(now: Date = new Date()): Promise<{
     checked: number;
@@ -684,8 +702,9 @@ export class AiTopupService {
           where: mark,
           data: { updated_at: now },
         });
-        const after = await this.recheckPaid(row, now);
-        if (after.state !== row.state) settled += 1;
+        const { view, inProcess } = await this.recheckPaid(row, now);
+        if (view.state !== row.state) settled += 1;
+        if (inProcess) continue;
         // A webhook that failed meanwhile wrote its own time: its mark stays.
         await this.prisma.store_ai_topups.updateMany({
           where: { ...mark, updated_at: now },
@@ -1273,11 +1292,14 @@ export class AiTopupService {
    * Applies a gateway outcome. Every write is conditional on the state it
    * leaves (`pending`; for an approval also a window payment closed before the
    * bank answered), so applying the same outcome twice is a no-op.
+   * `othersInProcess` leaves the credited row marked for the cron in the same
+   * write: another payment of it may still be approved.
    */
   private async applyOutcome(
     row: TopupRow,
     outcome: GatewayOutcome,
     now: Date,
+    othersInProcess = false,
   ): Promise<TopupRow> {
     const expectedCents = this.amountInCents(row);
     const method = outcome.method ? { gateway_payment_method: outcome.method } : {};
@@ -1318,7 +1340,7 @@ export class AiTopupService {
             expires_at: new Date(
               paidAt.getTime() + row.validity_days * DAY_MS,
             ),
-            failure_reason: null,
+            failure_reason: othersInProcess ? AI_TOPUP_RECHECK_OWED : null,
             ...method,
             updated_at: now,
           },
@@ -1401,7 +1423,12 @@ export class AiTopupService {
       }
       return row;
     }
-    const after = await this.applyOutcome(row, this.outcomeFromTransaction(txn), now);
+    const after = await this.applyOutcome(
+      row,
+      this.outcomeFromTransaction(txn),
+      now,
+      inProcess.length > 0,
+    );
     if (approvals.length > 1) {
       if (after.state === 'paid') {
         await this.recordExtraApprovals(after, txns, now);
@@ -1444,9 +1471,9 @@ export class AiTopupService {
   private async lookupByReference(
     reference: string,
   ): Promise<WompiTransactionData[] | null> {
-    const creds = await this.platformGw.getActiveCredentials('wompi');
-    if (!creds) return null;
     try {
+      const creds = await this.platformGw.getActiveCredentials('wompi');
+      if (!creds) return null;
       const client = this.wompiClientFactory.getClient(
         'platform-ai-topup',
         this.toWompiConfig(creds),
