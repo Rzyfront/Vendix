@@ -46,6 +46,77 @@ export const CORE_DISCOVERY: readonly string[] = [
 ];
 
 /**
+ * Vex (QUI-1474): discovery that leaves the always-loaded core. It stays
+ * authorized, named in the shop index with its arguments, found by
+ * search_tools and callable by name (hard rule). `call_endpoint` stays in the
+ * core: it is how a saved long result is read.
+ */
+export const VEX_ON_DEMAND: Readonly<Record<string, string>> = {
+  list_capabilities:
+    'qué puede hacer esta persona y qué datos pide un proceso; {} o {domain, action}',
+  write_endpoint:
+    'crear, cambiar o borrar en una ruta de list_endpoints cuando no hay herramienta propia; {path, method, body}',
+};
+
+/**
+ * What a lean turn takes out of the fixed core. `read_attachment` is an
+ * operational tool: the index already lists it, and it is loaded from the
+ * start when the message brings a file.
+ */
+export const LEAN_OFF_CORE: ReadonlySet<string> = new Set([
+  ...Object.keys(VEX_ON_DEMAND),
+  'read_attachment',
+]);
+
+/** Vex: how many tools one message preloads. The rest is asked for. */
+export const VEX_PREFETCH = {
+  /** The message only asks: reads and blocks, never a write. */
+  question: 5,
+  /** The message orders a change, or it is not clear that it only asks. */
+  change: 6,
+  /** Each new plan step. */
+  planStep: 3,
+  /** search_tools lists up to five and loads these; the others by name. */
+  search: 3,
+  /** Reloaded from the recent messages, with what usually comes next. */
+  history: 6,
+} as const;
+
+const ASKS =
+  /[¿?]|\b(cuant[oa]s?|cual(es)?|quien(es)?|muestra(me)?|muestrame|lista(me)?|dame|dime|analiza(me)?|compara(me|los|las)?|resumen|revisa(me)?|explica(me)?|explicame|reporte|informe|cruza)\b/;
+const ORDERS =
+  /\b(crea|crear|registr[ao]r?|sub[ei]r?|baj[ae]r?|cambi[ae]r?|ajust[ae]r?|cuadr[ae](r|lo)?|prepar[ae]r?|pon(le|me|er)?|agreg(a|ar|ue)|anad(e|ir)|quita(r|le)?|borra(r|lo)?|elimina(r|lo)?|archiva(r|lo)?|cierra|cerrar|abre|abrir|paga(r|le)?|cobra(r|le)?|manda(r|le|me)?|envia(r|le|me|lo)?|emit(e|ir)|factura(r|me|le)|anula(r|la|lo)?|cancela(r|la|lo)?|devuelve|devolver|reembolsa(r)?|mueve(la|lo)?|mover|asigna(r|le)?|aprueba(la|lo)?|aprobar|rechaza(r|la|lo)?|haz(me|le|lo)?|hacer|hagas?|guarda(r|la|lo)?|actualiza(r|lo)?|corrige|corregir|recuerda(me)?|recuerdame|anota(r|le)?|programa(r)?|activa(r)?|desactiva(r)?|configura(r)?|conecta(r)?|importa(r|me)?|carga(r|me)?|etiqueta(r)?|marca(r|la|lo)?|convierte|convertir|traslada(r)?|despacha(r)?|recib(e|ir)|quiero|necesito|puedes|podrias|ayuda(me)?|vende(r|le)?|agenda(r|me)?|reserva(r|me)?|saca(r)?|arregla(r|lo)?|completa(r|lo)?)\b/;
+
+/**
+ * Whether the message only asks for information. It decides LOADING, never
+ * permission: a wrong «yes» leaves the write out of the first list, still
+ * callable by its name in the same round. Any order word answers «no».
+ */
+export function onlyAsks(message: string): boolean {
+  const text = message
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return ASKS.test(text) && !ORDERS.test(text);
+}
+
+/**
+ * Append-only order of the offered list inside one turn: what was already
+ * offered keeps its place and the new goes last, so the part the provider has
+ * cached stays byte-identical. Names no longer offered simply drop out.
+ */
+export function keepOfferedOrder(
+  previous: readonly string[] | undefined,
+  names: readonly string[],
+): string[] {
+  if (!previous?.length) return [...names];
+  const current = new Set(names);
+  const kept = previous.filter((name) => current.has(name));
+  const known = new Set(kept);
+  return [...kept, ...names.filter((name) => !known.has(name))];
+}
+
+/**
  * F10/T61: progressive discovery switch. Off by default; with it off the core,
  * the turn tool list and the `describe_tool` registration are exactly the
  * pre-F10 ones. Read at call time so a test or a restart flips it.
