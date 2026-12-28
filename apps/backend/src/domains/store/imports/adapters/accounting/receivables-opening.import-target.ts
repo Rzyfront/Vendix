@@ -66,6 +66,7 @@ import {
   type TableInfo,
   type Tenant,
 } from './accounting-table-reader';
+import { subledgersStoresOfRun } from '../import-subledgers-answer';
 import { CHART_DECISION_VALUES } from './chart-of-accounts.import-target';
 import {
   OPENING_EQUITY_KEY,
@@ -812,13 +813,22 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     };
   }
 
+  /** D17 = «Sí», said of the books of this store: the card of a file with stock of several names whose it is. */
+  private async balanceHasThem(db: Db, store_id: number, run_id: number, decisions: Partial<Record<string, string>>): Promise<boolean> {
+    return decisions[SUBLEDGERS] === 'yes' && (await this.answeredHere(db, store_id, run_id));
+  }
+
+  private async answeredHere(db: Db, store_id: number, run_id: number): Promise<boolean> {
+    return (await subledgersStoresOfRun(db, run_id, store_id))?.has(store_id) ?? true;
+  }
+
   private async evaluate(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, rows: ImportStagingRow[], decisions: Partial<Record<string, string>>, person: Person, loading: boolean): Promise<Evaluation> {
     const info = await this.reader.tableInfo(db, tenant, table_id);
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
     const shared = await storesSharingBooks(db, this.deps.fiscalScope, tenant.organization_id);
     const cutoff = await this.cutoffOf(db, tenant, entity_id, info, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
-    const posts = decisions[SUBLEDGERS] !== 'yes';
+    const posts = !(await this.balanceHasThem(db, tenant.store_id, info.run_id, decisions));
     const own = await mappedAccount(this.deps.mappings, tenant, entity_id, this.kind.mapping_key, accounts);
     const equity = await mappedAccount(this.deps.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts);
     const parties = await this.partiesOf(db, tenant, info.run_id, rows, loading);
@@ -909,7 +919,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     control?: ImportPrepareControl,
   ): Promise<void> {
     const date = decisions.period;
-    if (!isIsoDay(date) || decisions[SUBLEDGERS] === 'yes') return;
+    if (!isIsoDay(date) || (await this.balanceHasThem(this.base(), snapshot.store_id, snapshot.run_id, decisions))) return;
     if (await this.deps.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`))) return;
     const db = this.base();
     if (!mayCreatePeriod(granted, await storesSharingBooks(db, this.deps.fiscalScope, snapshot.organization_id))) return;
@@ -971,7 +981,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // What only skips rows («no cargar las tablas contables») needs neither an answer nor a period.
     const loads = [...plan.rows.values()].some((o) => o.action !== 'skip');
     // A balance that arrived after the review: the person has not said yet whether it includes these documents.
-    if (loads && decisions[SUBLEDGERS] === undefined) {
+    if (loads && (decisions[SUBLEDGERS] === undefined || !(await this.answeredHere(tx, tenant.store_id, info.run_id)))) {
       const question = await this.deps.opening?.()?.subledgersCard(tenant, info.run_id);
       if (question) throw new ImportTableError('decision_required', question.details.message);
     }

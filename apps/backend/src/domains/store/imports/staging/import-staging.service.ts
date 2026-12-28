@@ -1108,7 +1108,7 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock'))
     ) {
       return { revision };
     }

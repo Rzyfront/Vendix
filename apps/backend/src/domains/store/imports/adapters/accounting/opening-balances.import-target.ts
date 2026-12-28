@@ -260,8 +260,21 @@ export interface SubledgersCard {
   options: ImportDecisionOption[];
   suggested: 'yes' | 'no';
   subject: string;
-  details: { message: string };
+  /** `stores`: the ones the question is about, when the stock goes to several (`id` null: central warehouse). */
+  details: { message: string; stores?: { id: number | null; name: string }[] };
 }
+
+/** Books with a balance that may already include the stock of the stores that keep them. */
+interface BooksWithBalance {
+  entity_id: number | null;
+  stores: (number | null)[];
+  subject: string;
+  codes: string[];
+}
+
+/** «Tienda Norte, Tienda Sur y Tienda Centro» */
+const namesText = (names: readonly string[]): string =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
 
 interface Evaluation {
   plan: OpeningPlan;
@@ -438,8 +451,12 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * include them, in the run or live in the books. `null`: nothing to ask,
    * they post their entries. Until its phase turns the opening balances on
    * (§16.1) nobody is asked: the initial stock keeps its entries (§18.4.2).
+   *
+   * `stock_stores`: where the stock of an organization goes. Each store has
+   * its own answer to give only when ITS books have a balance; the card names
+   * those, and the other ones post their entries.
    */
-  async subledgersCard(tenant: Tenant, run_id: number): Promise<SubledgersCard | null> {
+  async subledgersCard(tenant: Tenant, run_id: number, stock_stores?: readonly (number | null)[]): Promise<SubledgersCard | null> {
     if (!importTargetEnabled(this.key)) return null;
     const db = this.base();
     const store = { store_id: tenant.store_id };
@@ -461,43 +478,96 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     // The portfolio does not load either: only the stock is left to ask about.
     if (excluded && stock.length === 0) return null;
 
-    const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
-    let codes: string[] | null = null;
-    let subject = 'run';
-    const balance = excluded ? null : await balanceOfRun(db, this.reader, tenant.store_id, run_id);
-    if (balance) {
-      const rows = await this.reader.tableRows(db, tenant.store_id, balance.table_id);
-      codes = rows.flatMap((r) => normalizeChartCode(r.data?.account_code) ?? []);
-    }
-    if (codes === null) {
-      const live = entity_id === null ? [] : (await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
-      if (live.length === 0) return null;
-      const ids = live.map((o) => o.entry_id).sort((a, b) => a - b);
-      subject = `live:${ids.join(',')}`;
-      const found = await query<{ code: string }>(
-        db,
-        importScopedSql`SELECT DISTINCT c."code" FROM "accounting_entries" e
-          JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
-          WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')} AND e."id" = ANY(${ids}::int[])`,
-      );
-      codes = found.map((c) => c.code);
-    }
-    const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
-    const tops: string[] = [];
-    for (const key of SUBLEDGER_KEYS) {
-      const { account, configured_code } = await mappedAccount(this.mappings, tenant, entity_id, key, accounts);
-      const top = account?.code ?? configured_code;
-      if (top) tops.push(top);
-    }
-    const includes = codes.some((code) => tops.some((top) => code === top || isBelow(code, top, (c) => accounts.get(c)?.parent_code)));
+    const ofRun = portfolio.length > 0 || !stock_stores || stock.some((t) => t.target_key !== 'org_inventory_adjustments');
+    const stores = [...new Set([...(ofRun ? [tenant.store_id] : []), ...(stock_stores ?? [])])];
+    const books = await this.booksWithBalance(db, tenant, run_id, stores, excluded);
+    if (books.length === 0) return null;
+    let includes = true;
+    for (const found of books) includes &&= await this.includesSubledgers(db, tenant, found);
+    const several = stock_stores ? await this.asksAbout(db, tenant, stores, books, portfolio.length > 0) : null;
     return {
       options: [
         { value: 'yes', label: 'Sí: cargar stock y cartera sin asiento', description: 'El inventario y los documentos se crean, y contabilidad queda con lo que trae el balance.' },
         { value: 'no', label: 'No: generar sus asientos', description: 'Cada carga suma su asiento a los saldos del balance.' },
       ],
       suggested: includes ? 'yes' : 'no',
-      subject,
-      details: { message: '¿Tus saldos contables ya incluyen el inventario y la cartera?' },
+      subject: several ? books.map((b) => `${b.stores.map((id) => id ?? 'central').join('+')}=${b.subject}`).join('|') : books[0].subject,
+      details: several ?? { message: '¿Tus saldos contables ya incluyen el inventario y la cartera?' },
+    };
+  }
+
+  /**
+   * Books of `stores`, once each. The balance of the run is of the books of
+   * its store; the others only have the one they had recorded. The central
+   * warehouse keeps none when each store has its own.
+   */
+  private async booksWithBalance(db: Db, tenant: Tenant, run_id: number, stores: readonly (number | null)[], excluded: boolean): Promise<BooksWithBalance[]> {
+    const { organization_id } = tenant;
+    const shared = stores.includes(null) && (await this.fiscalScope.getFiscalScope(organization_id)) === 'ORGANIZATION';
+    const byEntity = new Map<number | null, (number | null)[]>();
+    const own = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
+    for (const store_id of stores) {
+      if (store_id === null && !shared) continue;
+      const entity_id = store_id === tenant.store_id ? own : await this.fiscalScope.findFiscalAccountingEntityId({ organization_id, store_id });
+      // Books nobody opened yet have no balance; the ones of the run may be opened by its own.
+      if (entity_id === null && store_id !== tenant.store_id) continue;
+      byEntity.set(entity_id, [...(byEntity.get(entity_id) ?? []), store_id]);
+    }
+    const out: BooksWithBalance[] = [];
+    for (const [entity_id, of] of byEntity) {
+      const balance = excluded || entity_id !== own ? null : await balanceOfRun(db, this.reader, tenant.store_id, run_id);
+      if (balance) {
+        const rows = await this.reader.tableRows(db, tenant.store_id, balance.table_id);
+        out.push({ entity_id, stores: of, subject: 'run', codes: rows.flatMap((r) => normalizeChartCode(r.data?.account_code) ?? []) });
+        continue;
+      }
+      const live = entity_id === null ? [] : (await findExistingOpenings(db, { organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
+      if (live.length === 0) continue;
+      const ids = live.map((o) => o.entry_id).sort((a, b) => a - b);
+      const found = await query<{ code: string }>(
+        db,
+        importScopedSql`SELECT DISTINCT c."code" FROM "accounting_entries" e
+          JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+          WHERE ${tenantSql({ organization_id }, 'e')} AND e."id" = ANY(${ids}::int[])`,
+      );
+      out.push({ entity_id, stores: of, subject: `live:${ids.join(',')}`, codes: found.map((c) => c.code) });
+    }
+    return out;
+  }
+
+  /** Whether a balance brings the accounts the stock and the portfolio post to in its books. */
+  private async includesSubledgers(db: Db, tenant: Tenant, { entity_id, stores, codes }: BooksWithBalance): Promise<boolean> {
+    const place = { organization_id: tenant.organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
+    const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
+    const tops: string[] = [];
+    for (const key of SUBLEDGER_KEYS) {
+      const { account, configured_code } = await mappedAccount(this.mappings, place, entity_id, key, accounts);
+      const top = account?.code ?? configured_code;
+      if (top) tops.push(top);
+    }
+    return codes.some((code) => tops.some((top) => code === top || isBelow(code, top, (c) => accounts.get(c)?.parent_code)));
+  }
+
+  /** The question of a file with stock of several stores, naming the ones it is about. */
+  private async asksAbout(
+    db: Db,
+    tenant: Tenant,
+    stores: readonly (number | null)[],
+    books: readonly BooksWithBalance[],
+    portfolio: boolean,
+  ): Promise<SubledgersCard['details']> {
+    const rows = await query<{ id: number; name: string }>(
+      db,
+      importScopedSql`SELECT st."id", st."name" FROM "stores" st
+        WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'st')} AND st."id" = ANY(${stores.filter((id) => id !== null)}::int[])`,
+    );
+    const names = new Map(rows.map((r) => [Number(r.id), r.name]));
+    const named = (ids: readonly (number | null)[]) => ids.map((id) => ({ id, name: id === null ? 'la bodega central' : (names.get(id) ?? `Tienda ${id}`) }));
+    const asked = named(books.flatMap((b) => b.stores));
+    const rest = stores.length > asked.length ? '. Las demás bodegas del archivo registran su asiento' : '';
+    return {
+      message: `¿Los saldos contables de ${namesText(asked.map((s) => s.name))} ya incluyen el inventario${portfolio ? ' y la cartera' : ''}? Tu respuesta vale solo para ${asked.length === 1 ? 'esa contabilidad' : 'esas contabilidades'}${rest}`,
+      stores: asked,
     };
   }
 
