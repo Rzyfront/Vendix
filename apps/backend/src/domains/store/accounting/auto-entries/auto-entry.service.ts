@@ -736,6 +736,8 @@ const CREDIT_SALE_LINE = {
 /** Entry of a document, posted (`entry_id`) or waiting in the tray. */
 interface DocumentEntry {
   entry_id: number | null;
+  /** Libro del asiento; en la bandeja, el que pide. Sin él, irá al vigente. */
+  accounting_entity_id?: number | null;
   source_type: string;
   source_id: number | null;
   description: string;
@@ -860,6 +862,7 @@ type ExpenseRefundData = {
 interface PendingEntry {
   source_type: string;
   source_id: number | null;
+  accounting_entity_id: number | null;
   description: string;
   lines: {
     account_code: string;
@@ -1133,6 +1136,8 @@ export interface AutoEntryEventData {
    * cada uno tiene su propia fila en la bandeja de pendientes.
    */
   one_per_store?: true;
+  /** QUI-1440 — lo mismo por libro: el documento deja un asiento en más de uno. */
+  one_per_book?: true;
   /**
    * QUI-1399: solo en la bandeja, sin líneas. El paso de un anticipo falló antes
    * de armar su asiento: el reintento lo repite entero.
@@ -2510,6 +2515,7 @@ export class AutoEntryService {
       return {
         source_type: String(row.source_type ?? ''),
         source_id: row.source_id,
+        accounting_entity_id: payload?.accounting_entity_id ?? null,
         description: String(payload?.description ?? ''),
         lines: lines
           .filter((line): line is AutoEntryLine => !!line)
@@ -3742,6 +3748,7 @@ export class AutoEntryService {
           id: true,
           source_type: true,
           source_id: true,
+          accounting_entity_id: true,
           description: true,
           accounting_entry_lines: {
             select: {
@@ -3765,6 +3772,7 @@ export class AutoEntryService {
         entry_id: entry.id as number | null,
         source_type: entry.source_type ?? '',
         source_id: entry.source_id,
+        accounting_entity_id: entry.accounting_entity_id,
         description: entry.description ?? '',
         lines: entry.accounting_entry_lines.map((line) => ({
           account_code: line.account?.code ?? '',
@@ -9592,7 +9600,7 @@ export class AutoEntryService {
     }));
     // QUI-1440: lo que se corrigió después de este cobro también se deshace.
     const corrected = AutoEntryService.recognizesSale(original)
-      ? await this.bookedCorrectionsOf(data.payment_id, data.organization_id)
+      ? await this.bookedCorrectionsOf(data.payment_id, data.organization_id, original.accounting_entity_id)
       : {};
     const undo_lines = await this.saleChangeLines(data, minus({}, corrected), description);
 
@@ -9613,6 +9621,7 @@ export class AutoEntryService {
    * partial payments, each booked with its share of the old account. Moves the difference
    * between the sale and its taxes; no money moves. Only the payments that booked the sale
    * count: the ones that settled an invoice («Recaudo factura»), or have no entry, did not.
+   * Each correction goes to the book of the payments it corrects: one entry per book.
    */
   async onBookedSaleCorrected(data: BookedSaleCorrectedEvent) {
     const { organization_id, store_id, order_id, event_id } = data;
@@ -9621,31 +9630,61 @@ export class AutoEntryService {
       [{ source_type: 'payment.received', ids: data.payments.map((row) => row.payment_id) }],
       this.prisma.withoutScope(),
     );
-    const sold = new Set(
+    const book_of = new Map(
       entries
         .filter((entry) => AutoEntryService.recognizesSale(entry))
-        .map((entry) => entry.source_id),
+        .map((entry) => [entry.source_id, entry.accounting_entity_id ?? null] as const),
     );
-    const change = data.payments
-      .filter((row) => sold.has(row.payment_id))
-      .reduce<Cents>((sum, row) => plus(sum, row.change), {});
+    const by_book = new Map<number | null, Cents>();
+    for (const row of data.payments) {
+      const book = book_of.get(row.payment_id);
+      if (book === undefined) continue;
+      by_book.set(book, plus(by_book.get(book) ?? {}, row.change));
+    }
+    // A payment still in the tray names no book: it will enter the current one.
+    const unnamed = by_book.get(null);
+    if (unnamed && by_book.size > 1) {
+      const current = await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
+        organization_id,
+        store_id,
+      });
+      by_book.delete(null);
+      by_book.set(current.id, plus(by_book.get(current.id) ?? {}, unnamed));
+    }
     const description = `Producto cancelado con abonos - Orden ${data.order_number ?? `#${order_id}`}`;
-    const lines = await this.saleChangeLines(data, change, description);
-    if (!lines.length) return null;
-    return this.createAutoEntry({
-      source_type: BOOKED_SALE_CORRECTED,
-      source_id: event_id,
-      source_document: { type: 'order', id: order_id },
-      organization_id,
-      store_id,
-      description,
-      lines,
-      user_id: data.user_id,
-    });
+    let entry: Awaited<ReturnType<AutoEntryService['createAutoEntry']>> = null;
+    let failure: unknown = null;
+    for (const [book, change] of by_book) {
+      const lines = await this.saleChangeLines(data, change, description);
+      if (!lines.length) continue;
+      try {
+        entry = await this.createAutoEntry({
+          source_type: BOOKED_SALE_CORRECTED,
+          source_id: event_id,
+          source_document: { type: 'order', id: order_id },
+          organization_id,
+          store_id,
+          ...(book !== null && { accounting_entity_id: book }),
+          ...(by_book.size > 1 && { one_per_book: true as const }),
+          description,
+          lines,
+          user_id: data.user_id,
+        });
+      } catch (error) {
+        // It waits in the tray; the other book still gets its own.
+        failure ??= error;
+      }
+    }
+    if (failure) throw failure;
+    return entry;
   }
 
-  /** Corrections of a payment that reached the books, posted or waiting in the tray. */
-  private async bookedCorrectionsOf(payment_id: number, organization_id: number): Promise<Cents> {
+  /** Corrections of a payment that reached its book, posted or waiting in the tray. */
+  private async bookedCorrectionsOf(
+    payment_id: number,
+    organization_id: number,
+    book: number | null,
+  ): Promise<Cents> {
     const db = this.prisma.withoutScope();
     const payment = await db.payments?.findFirst({
       where: { id: payment_id },
@@ -9658,7 +9697,12 @@ export class AutoEntryService {
       [{ source_type: BOOKED_SALE_CORRECTED, ids: corrections.map((row) => row.event_id) }],
       db,
     );
-    const booked = new Set(entries.map((entry) => entry.source_id));
+    // The same cancellation may leave an entry in the book of another payment.
+    const booked = new Set(
+      entries
+        .filter((entry) => !book || !entry.accounting_entity_id || entry.accounting_entity_id === book)
+        .map((entry) => entry.source_id),
+    );
     return corrections
       .filter((row) => booked.has(row.event_id))
       .reduce<Cents>((sum, row) => plus(sum, row.change), {});
