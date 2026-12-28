@@ -3,6 +3,7 @@ import { PROVIDER_OUTAGE_KEY } from '../../common/queue/provider-hold';
 import { EmbeddingQueueHoldService } from '../queue/embedding-queue-hold.service';
 import { AIEmbeddingProcessor } from '../queue/processors/ai-embedding.processor';
 import { withFailureCause } from '../providers/provider-failure';
+import { AI_CONFIG_KEY_INCLUDE } from '../ai-config-security';
 import { AiProviderHealthService } from './ai-provider-health.service';
 import { AiProviderSignalsService } from './ai-provider-signals.service';
 
@@ -120,8 +121,11 @@ describe('AI provider outage', () => {
     health = new AiProviderHealthService(
       {
         ai_engine_configs: {
-          findMany: async () =>
-            Object.entries(configKeys).map(([id, keyOf]) => ({
+          // Without the include, a model with a saved API key looks keyless.
+          findMany: async ({ include }: { include?: unknown }) =>
+            Object.entries(
+              include === AI_CONFIG_KEY_INCLUDE ? configKeys : {},
+            ).map(([id, keyOf]) => ({
               id: Number(id),
               ...config,
               label: `Modelo ${id}`,

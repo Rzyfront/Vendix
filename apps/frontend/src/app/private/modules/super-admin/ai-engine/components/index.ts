@@ -7,3 +7,4 @@ export { AICostReportPanelComponent } from './ai-cost-report-panel.component';
 export { AIEngineAgentSheetComponent } from './ai-engine-agent-sheet.component';
 export { AISkillsPanelComponent } from './skills/index';
 export { AiVoicesPanelComponent } from './voices/index';
+export { AiApiKeysPanelComponent } from './api-keys/index';

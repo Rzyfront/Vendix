@@ -2,6 +2,8 @@ import {
   Inject,
   Injectable,
   Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
@@ -74,7 +76,12 @@ import { failureCauseOf, withFailureCause } from './providers/provider-failure';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
-import { checkAiBaseUrl, resolveConfigApiKey } from './ai-config-security';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  AI_CONFIGURATIONS_RELOADED,
+  checkAiBaseUrl,
+  resolveConfigApiKey,
+} from './ai-config-security';
 import {
   DECISIONS_PATH,
   OPENROUTER_ORIGIN,
@@ -154,8 +161,13 @@ export function importSafeErrorCode(
 /** Timeout corto para la prueba de conexión de modelos de decisiones (OpenRouter). */
 export const DECISIONS_TEST_TIMEOUT_MS = 8_000;
 
+/** Redis channel that tells the other processes to re-read the models. */
+export const AI_CONFIGURATIONS_CHANNEL = 'vendix:ai:configurations';
+
 @Injectable()
-export class AIEngineService implements OnModuleInit {
+export class AIEngineService
+  implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(AIEngineService.name);
   /** Sobrescribible solo en specs. */
   protected decisionsTestTimeoutMs = DECISIONS_TEST_TIMEOUT_MS;
@@ -169,6 +181,10 @@ export class AIEngineService implements OnModuleInit {
   private readonly providerObserver?: ProviderAttemptObserver;
   /** Runtime evidence overrides a configured capability until configurations reload. */
   private readonly degradedAgentStreamConfigs = new Set<number>();
+  /** Identifies this process in `AI_CONFIGURATIONS_CHANNEL`. */
+  private readonly processId = randomUUID();
+  private reloadSubscriber: Redis | null = null;
+  private loading: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -198,6 +214,7 @@ export class AIEngineService implements OnModuleInit {
   private readActiveConfigs() {
     return this.prisma.ai_engine_configs.findMany({
       where: { is_active: true },
+      include: AI_CONFIG_KEY_INCLUDE,
     });
   }
 
@@ -212,9 +229,55 @@ export class AIEngineService implements OnModuleInit {
     );
   }
 
-  private async loadConfigurations() {
+  /**
+   * API and worker keep their providers in memory, each with its key. A change
+   * made in one is announced on Redis so the others re-read at once. Every
+   * (re)connection also re-reads: it covers what was announced while the
+   * connection was down, and secrets that were not in the environment yet when
+   * `onModuleInit` ran.
+   */
+  onApplicationBootstrap(): void {
+    // `autoResubscribe: false`: see SseBusService; `ready` subscribes instead.
+    const subscriber = this.redis.duplicate({ autoResubscribe: false });
+    this.reloadSubscriber = subscriber;
+    subscriber.on('error', (error: Error) =>
+      this.logger.debug(`AI configuration channel error: ${error.message}`),
+    );
+    subscriber.on('message', (_channel: string, origin: string) => {
+      if (origin !== this.processId) void this.reloadLocalConfigurations();
+    });
+    subscriber.on('ready', () => {
+      subscriber
+        .subscribe(AI_CONFIGURATIONS_CHANNEL)
+        .then(() => this.reloadLocalConfigurations())
+        .catch((error: Error) => {
+          this.logger.warn(
+            `AI configuration channel not subscribed, reconnecting: ${error.message}`,
+          );
+          if (this.reloadSubscriber === subscriber) subscriber.disconnect(true);
+        });
+    });
+  }
+
+  onModuleDestroy(): void {
+    const subscriber = this.reloadSubscriber;
+    this.reloadSubscriber = null;
+    if (!subscriber) return;
+    subscriber.removeAllListeners();
+    subscriber.on('error', () => undefined);
+    subscriber.disconnect();
+  }
+
+  /** One read at a time, so an older read never overwrites a newer one. */
+  private loadConfigurations(): Promise<void> {
+    this.loading = this.loading.then(() => this.readConfigurations());
+    return this.loading;
+  }
+
+  private async readConfigurations(): Promise<void> {
     try {
-      // Read first: a slow or failing read must not leave the engine empty.
+      // Read first and swap after: calls in flight never find an empty engine,
+      // and a failed read keeps the models that were working.
       const configs = await this.readActiveConfigs();
       this.degradedAgentStreamConfigs.clear();
       this.providers.clear();
@@ -345,10 +408,11 @@ export class AIEngineService implements OnModuleInit {
     return error?.message || 'Provider initialization failed';
   }
 
-  private resolveApiKey(config: any): string {
+  private resolveApiKey(config: any, destination?: string): string {
     return resolveConfigApiKey(
       config,
       (envKey) => process.env[envKey] || this.configService.get<string>(envKey),
+      destination,
     );
   }
 
@@ -539,12 +603,16 @@ export class AIEngineService implements OnModuleInit {
   ): Promise<{ success: boolean; message: string }> {
     const config = await this.prisma.ai_engine_configs.findUnique({
       where: { id: configId },
+      include: AI_CONFIG_KEY_INCLUDE,
     });
     if (!config) {
       throw new VendixHttpException(ErrorCodes.AI_CONFIG_001);
     }
 
     const result = await this.runProviderTest(configId, config);
+    // Some providers repeat the key they received in their error.
+    const key = this.resolveTestedApiKey(config);
+    if (key) result.message = result.message?.split(key).join('••••');
 
     // Recorded for every outcome, including the ones that never reach the
     // provider. A configuration the operator just tested and that failed must
@@ -560,6 +628,15 @@ export class AIEngineService implements OnModuleInit {
     return result;
   }
 
+  /** Key the connection test uses: decisions models default to OpenRouter. */
+  private resolveTestedApiKey(config: any): string {
+    const decisions = supportsDecisions(String(config.model_id ?? '').trim());
+    return this.resolveApiKey(
+      config,
+      decisions ? config.base_url?.trim() || OPENROUTER_ORIGIN : undefined,
+    ).trim();
+  }
+
   private async runProviderTest(
     configId: number,
     config: any,
@@ -569,13 +646,13 @@ export class AIEngineService implements OnModuleInit {
     // and `transcribeAudio` use raw `fetch`, so the request goes out with an
     // empty `Bearer` and the operator gets the provider's own 401: a paragraph
     // about Authorization headers for a secret that was simply never entered.
-    const apiKey = this.resolveApiKey(config).trim();
+    const modelId =
+      typeof config.model_id === 'string' ? config.model_id.trim() : '';
+    const apiKey = this.resolveTestedApiKey(config);
     if (!apiKey) {
       return { success: false, message: this.missingApiKeyMessage(config) };
     }
 
-    const modelId =
-      typeof config.model_id === 'string' ? config.model_id.trim() : '';
     if (modelId && supportsDecisions(modelId)) {
       return this.testDecisionsConnection(config, modelId, apiKey);
     }
@@ -777,19 +854,32 @@ export class AIEngineService implements OnModuleInit {
     return `This configuration has no API key. Add it to the configuration, or expose ${envKey} in the environment.`;
   }
 
+  /** Re-reads the models here and tells the other processes to do the same. */
   async reloadConfigurations(): Promise<void> {
+    await this.reloadLocalConfigurations();
+    try {
+      await this.redis.publish(AI_CONFIGURATIONS_CHANNEL, this.processId);
+    } catch (error: any) {
+      this.logger.error(
+        `AI configuration change not announced to the other processes: ${error?.message}`,
+      );
+    }
+  }
+
+  private async reloadLocalConfigurations(): Promise<void> {
     await this.loadConfigurations();
+    this.eventEmitter?.emit(AI_CONFIGURATIONS_RELOADED);
   }
 
   /**
-   * Picks up a key or model changed from another process. The panel reloads
-   * only the API; without this the background worker keeps calling with the
-   * old key until it restarts. `true` when something changed.
+   * Safety net of `AI_CONFIGURATIONS_CHANNEL`, which announces the changes made
+   * in the panel: also picks up one whose announcement was lost or that was
+   * made straight in the database. `true` when something changed.
    */
   async refreshConfigurationsIfChanged(): Promise<boolean> {
     const configs = await this.readActiveConfigs();
     if (this.hashConfigs(configs) === this.loadedConfigsHash) return false;
-    await this.loadConfigurations();
+    await this.reloadLocalConfigurations();
     return true;
   }
 

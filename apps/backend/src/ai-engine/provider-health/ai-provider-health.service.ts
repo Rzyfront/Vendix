@@ -19,7 +19,10 @@ import {
 } from '../../common/queue/provider-hold';
 import { REDIS_CLIENT } from '../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import { resolveConfigApiKey } from '../ai-config-security';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  resolveConfigApiKey,
+} from '../ai-config-security';
 import { AIEngineService } from '../ai-engine.service';
 import { EmbeddingQueueHoldService } from '../queue/embedding-queue-hold.service';
 import {
@@ -467,6 +470,7 @@ export class AiProviderHealthService
     const [configs, searchConfigId] = await Promise.all([
       this.prisma.ai_engine_configs.findMany({
         where: { is_active: true },
+        include: AI_CONFIG_KEY_INCLUDE,
         orderBy: { id: 'asc' },
       }),
       this.embeddingConfigId(),

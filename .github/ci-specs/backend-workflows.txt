@@ -4,6 +4,8 @@ src/ai-engine/ai-agent.long-tasks.spec.ts
 src/ai-engine/ai-agent.no-progress.spec.ts
 src/ai-engine/ai-agent.parallel-reads.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
+src/ai-engine/ai-config-security.spec.ts
+src/ai-engine/ai-engine.reload.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
 src/ai-engine/embeddings/embedding-events.listener.spec.ts
@@ -15,6 +17,7 @@ src/ai-engine/provider-health/ai-provider-probe.spec.ts
 src/ai-engine/provider-health/provider-outage.spec.ts
 src/ai-engine/providers/provider-failure.spec.ts
 src/ai-engine/queue/processors/ai-embedding.processor.spec.ts
+src/ai-engine/classifier/classifier-client.service.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
 src/ai-engine/sandbox/codemode-bridge.service.spec.ts
 src/ai-engine/tasks/agent-durable-session.service.spec.ts
@@ -67,6 +70,7 @@ src/ai-engine/tools/tool-page.spec.ts
 src/ai-engine/tools/tool-router.agent-core.spec.ts
 src/ai-engine/tools/tool-router.service.spec.ts
 src/ai-engine/tools/tool-sheets.spec.ts
+src/ai-engine/vex-classifier.regression.spec.ts
 src/common/access/home-panels.parity.spec.ts
 src/common/access/module-industries.parity.spec.ts
 src/common/access/store-module-gate.service.spec.ts
@@ -658,7 +662,9 @@ src/domains/store/workflows/secrets/workflow-secrets.service.spec.ts
 src/domains/store/workflows/templates/workflow-templates.catalog.spec.ts
 src/domains/store/workflows/templates/workflow-templates.service.spec.ts
 src/domains/store/workflows/workflows.controllers.spec.ts
+src/domains/superadmin/ai-engine/ai-api-keys.service.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
+src/domains/superadmin/ai-engine/ai-engine.service.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts
 src/domains/superadmin/support/support.service.stats.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-alerts.service.spec.ts
