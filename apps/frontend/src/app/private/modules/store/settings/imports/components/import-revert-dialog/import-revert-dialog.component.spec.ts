@@ -587,6 +587,45 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       expect(input.checked || box('opening_balances').checked).toBeFalse();
     });
 
+    it('quitar Saldos iniciales desde su aviso también olvida «Deshacer también Cartera» (u5-42)', () => {
+      const check = (direction: string): HTMLInputElement => el().querySelector(`[data-soft="${direction}"] input`)!;
+      const click = (direction: string): void => {
+        check(direction).click();
+        fixture.detectChanges();
+      };
+      const stockOnly: Partial<ImportRevertPreview> = {
+        to_revert: 412,
+        nodes: ['inventory_adjustments'],
+        soft_dependencies: [
+          { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice: INVERSE_TEXT },
+        ],
+      };
+      const withBalance: Partial<ImportRevertPreview> = {
+        to_revert: 413,
+        nodes: ['opening_balances', 'inventory_adjustments'],
+        soft_dependencies: [{ target: 'receivables_opening', count: 38, direction: 'opening_only', notice: OPENING_TEXT }],
+      };
+      const both = {
+        scope: 'modules',
+        modules: jasmine.arrayWithExactContents(['inventory_adjustments', 'opening_balances']),
+      };
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances', 'receivables_opening');
+      answer(stockOnly);
+      click('subledger_only');
+      expect(answer(withBalance)).toEqual(both);
+      click('opening_only');
+      expect(answer(withBalance)).toEqual({ ...both, include_soft: true });
+
+      click('subledger_only');
+      expect(answer(stockOnly)).toEqual({ scope: 'modules', modules: ['inventory_adjustments'] });
+      click('subledger_only');
+      expect(answer(withBalance)).toEqual(both);
+      expect(check('opening_only').checked).toBeFalse();
+      expect(box('receivables_opening').checked).toBeFalse();
+    });
+
     it('solo Cartera: el aviso inverso habla de la cartera', () => {
       open(booksRun());
       answer({ to_revert: 451 });

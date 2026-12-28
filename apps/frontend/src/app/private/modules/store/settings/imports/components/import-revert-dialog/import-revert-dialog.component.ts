@@ -465,7 +465,11 @@ export class ImportRevertDialogComponent {
     this.chosen.set(chosen);
     // The box of the balance is the one of the list from here on.
     this.alsoBalance.set(null);
-    // Nor does «Deshacer también» add again what the person has just taken out.
+    this.forgetAlsoStock(before, chosen);
+  }
+
+  /** «Deshacer también» does not add again, unasked, what the person has just taken out. */
+  private forgetAlsoStock(before: ReadonlySet<string>, chosen: ReadonlySet<string>): void {
     if (
       !importRevertReaches(this.modules(), chosen, 'opening_balances') ||
       importRevertDropsIncluded(this.modules(), before, chosen)
@@ -480,7 +484,8 @@ export class ImportRevertDialogComponent {
       this.alsoStock.set(!soft.checked);
       return;
     }
-    const chosen = new Set(this.chosen());
+    const before = this.chosen();
+    const chosen = new Set(before);
     if (soft.checked) chosen.delete('opening_balances');
     else chosen.add('opening_balances');
     const dependencies = this.preview()?.soft_dependencies ?? [];
@@ -489,6 +494,7 @@ export class ImportRevertDialogComponent {
       dependencies.reduce((sum, d) => sum + (d.direction === 'subledger_only' ? d.count : 0), 0);
     this.alsoBalance.set({ entries, ticked: !soft.checked });
     this.chosen.set(chosen);
+    this.forgetAlsoStock(before, chosen);
   }
 
   /** Undoes, or takes the person to what is missing for it. */
