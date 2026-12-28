@@ -59,25 +59,29 @@ export function importDocumentHmac(secret: string, storeId: number, value: strin
 /**
  * Sheet and column names go to Postgres: a sheet called like a NIT, or a file
  * without a header whose first row took its place, would leave it in clear.
+ * In doubt it is masked («12051998» may be a day or a cédula): the name as it
+ * came is in S3, in the first object of the table.
  */
 export function maskArchiveLabel(text: string): string {
-  return text.replace(/\d[\d.,\s-]*\d/g, (run) => {
-    const digits = run.replace(/\D/g, '');
-    if (digits.length < 6 || isDateLike(run.trim(), digits)) return run;
-    return '••••';
-  });
+  return text
+    .replace(/(?<![\p{L}\d])\p{L}{1,3}[\s-]?\d{5,}(?!\d)/gu, (run) => (/\s/.test(run) && isDateLike(run.replace(/^\D+/, '')) ? run : MASK))
+    .replace(/\d[\d.,/\s-]*\d/g, (run) => (run.replace(/\D/g, '').length < 6 || isDateLike(run.trim()) ? run : MASK));
 }
+const MASK = '••••';
 
 const between = (n: number, from: number, to: number): boolean => n >= from && n <= to;
-/** «2024-01-31», «31/01/2024», «20240131», «202401», «2023-2024». */
-function isDateLike(run: string, digits: string): boolean {
+/** Written like a date: «2024-01-31», «31/01/2024», «202401», «2024-01», «2023-2024». Eight digits together may be a cédula. */
+function isDateLike(run: string): boolean {
   if (/^(19|20)\d{2}\s*-\s*(19|20)\d{2}$/.test(run)) return true;
-  const year = (at: number) => between(Number(digits.slice(at, at + 4)), 1990, 2099);
-  const month = (at: number) => between(Number(digits.slice(at, at + 2)), 1, 12);
-  const day = (at: number) => between(Number(digits.slice(at, at + 2)), 1, 31);
-  if (digits.length === 6) return year(0) && month(4);
-  if (digits.length !== 8) return false;
-  return (year(0) && month(4) && day(6)) || (year(4) && day(0) && month(2));
+  const year = (text: string) => between(Number(text), 1990, 2099);
+  const month = (text: string) => between(Number(text), 1, 12);
+  const day = (text: string) => between(Number(text), 1, 31);
+  const short = /^(\d{4})[-./ ]?(\d{2})$/.exec(run);
+  if (short) return year(short[1]) && month(short[2]);
+  const parts = /^(\d{1,4})([-./ ])(\d{1,2})\2(\d{1,4})$/.exec(run);
+  if (!parts) return false;
+  const [, a, , b, c] = parts;
+  return month(b) && ((a.length === 4 && year(a) && day(c)) || (c.length === 4 && year(c) && day(a)));
 }
 
 // ─── Columns ────────────────────────────────────────────────────────────────
@@ -86,17 +90,38 @@ const words = (header: string): string => ` ${headerKey(header)} `;
 const has = (header: string, pattern: RegExp): boolean => pattern.test(words(header));
 
 /** Words that name the third party without a doubt; «documento» alone may be the one of an invoice. */
-const IDENTITY = / (nit|cc|ce|cedula|identificacion|rut|pasaporte|id tercero|documento (del? )?(cliente|tercero|proveedor|empleado|identidad)|(cliente|tercero|proveedor|empleado) documento) /;
+const IDENTITY =
+  / (nit|cc|ce|cedula|identificacion|rut|pasaporte|dni|rfc|curp|lictradnum|id tercero|tarjeta (de )?identidad|numero (de )?identidad|documento (del? )?(cliente|tercero|proveedor|empleado|identidad)|(cliente|tercero|proveedor|empleado) documento) /;
+/** `IDENTITY` words {@link headerSemantic} does not know. */
+const OTHER_IDENTITY = / (dni|rfc|curp|lictradnum|tarjeta (de )?identidad|numero (de )?identidad) /;
+/** Somebody of the row that is not its third party: the seller, the company that writes it, who answers for a minor… */
+const SOMEBODY_ELSE =
+  / (empresa|compania|emisor|empleador|sucursal|vendedor|asesor|cajero|mesero|conductor|responsable|usuario|representante|acudiente|contacto|codeudor|fiador|conyuge|autorizado) /;
+/** A header that names a person never holds the number of an invoice. */
+const PERSON = / (cliente|proveedor|tercero|empleado|titular|beneficiario|propietario|pagador|paciente|estudiante|alumno|huesped|socio|persona) /;
 const COMMERCIAL =
-  / (factura|facturas|fact|comprobante|recibo|pedido|orden|remision|consecutivo|cotizacion|tiquete|ticket|poliza|cheque|docnum|invoice|folio|nota (credito|debito)|documento (soporte|equivalente|interno|externo|contable|referencia)) /;
+  / (factura|facturas|fact|comprobante|recibo|pedido|orden|remision|consecutivo|cotizacion|tiquete|ticket|poliza|cheque|docnum|invoice|folio|nota (credito|debito)|documento (de )?(soporte|equivalente|interno|externo|contable|referencia)) /;
 /** A column about the document, not its number. */
 const NOT_A_NUMBER = / (fecha|date|valor|total|subtotal|monto|importe|saldo|estado|tipo|clase|cliente|proveedor|nombre|descripcion|observacion|observaciones|concepto|iva|impuesto|vence|vencimiento|dias|cantidad|forma|medio) /;
-const DATE = / (fecha|date|fec) /;
+const DATE = / (fecha|date|fec|docdate) /;
 const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|retiro|corte|creacion|actualizacion|modificacion|ultima|ultimo|caducidad|pago) /;
-const TOTAL = / (total|neto) /;
-const PART_OF_TOTAL = / (sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
+const TOTAL = / (total|neto|doctotal) /;
+const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
 const NOT_AN_AMOUNT = / (unitario|unidad|iva|impuesto|descuento|fecha|minimo|maximo) /;
+
+/**
+ * «FV-120», «OC 45»: under «Documento», only a known voucher prefix set apart
+ * from its number proves that it is not a person. «AB 123456» may be a
+ * passport, «RC 1012345678» a registro civil and «FV123456» a passport too.
+ */
+const VOUCHER =
+  /^(fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde|ndv|ndvs|rm|rem|oc|op|ov|nv|ped|cot|tk|tq|pos|ds|dse|setp|sett)\s*[-\s#/.]\s*\d{1,10}$/i;
+/** «FV-1 NIT 900123456», «900.123.456-7»: a number of a voucher with a document inside. */
+const DOCUMENT_INSIDE =
+  /(^|[^a-z])(nit|rut|dni|rfc|ced(ula)?|identificacion|pasaporte|n\.i\.t\.?)[^a-z\d]*\d|(^|[^a-z])(c\.?c|c\.?e|t\.?i)[\s.:#-]*\d(\D?\d){5,}|\d{1,3}(\.\d{3}){2,3}|\d{9}\s*-\s*\d(?!\d)/;
+/** Shorter than this it may be a code («CC» of a cost centre). */
+const DOCUMENT_LENGTH = 5;
 
 /** Rows looked at to know how a column writes its dates and figures. */
 const SAMPLE_ROWS = 200;
@@ -113,8 +138,12 @@ export interface ArchiveRowIndex {
 export class ImportArchiveIndexer {
   private readonly date: { at: number; order: 'dmy' | 'mdy' | 'ymd' } | null;
   private readonly total: { at: number; rendered: boolean } | null;
+  /** Columns that may hold a document, the ones of the third party first. */
   private readonly documents: number[];
+  /** «Factura», «Comprobante»… */
   private readonly number: number | null;
+  /** «Documento» with nobody's name: of an invoice only when its value says so. */
+  private readonly ambiguous: number[];
 
   constructor(
     headers: readonly string[],
@@ -148,37 +177,46 @@ export class ImportArchiveIndexer {
     this.total = total === null ? null : { at: total, rendered: semantics(total).decimal_separator === '.' };
 
     const all = headers.map((_, at) => at);
-    const named = all.filter((at) => headerSemantic(headers[at]) === 'document');
+    const named = all.filter((at) => headerSemantic(headers[at]) === 'document' || has(headers[at], OTHER_IDENTITY));
     const sure = named.filter((at) => has(headers[at], IDENTITY));
-    const commercial = all.filter((at) => has(headers[at], COMMERCIAL) && !has(headers[at], NOT_A_NUMBER) && !sure.includes(at));
-    // «Documento» next to a NIT is the number of the invoice; on its own it is the person's.
-    const ambiguous = named.filter((at) => !sure.includes(at) && !commercial.includes(at));
-    this.documents = sure.length ? sure : ambiguous;
-    this.number = commercial[0] ?? (sure.length ? (ambiguous[0] ?? null) : null);
+    const somebody = (at: number) => has(headers[at], SOMEBODY_ELSE);
+    const isNumber = (h: string) => has(h, COMMERCIAL) && ![NOT_A_NUMBER, IDENTITY, PERSON, SOMEBODY_ELSE].some((words) => has(h, words));
+    this.number = first(isNumber);
+    // «Documento» may be of a person or of an invoice, also next to a NIT: each value decides.
+    const maybe = named.filter((at) => !sure.includes(at) && !isNumber(headers[at]));
+    this.ambiguous = maybe.filter((at) => !somebody(at) && !has(headers[at], PERSON));
+    const documents = [...sure, ...maybe];
+    this.documents = [...documents.filter((at) => !somebody(at)), ...documents.filter(somebody)];
   }
 
   read(cells: readonly string[]): ArchiveRowIndex {
     const cell = (at: number): string => (cells[at] ?? '').trim();
-    const document = this.documents.map(cell).find((value) => canonicalImportDocument(value) !== null) ?? null;
-    let number = this.number === null ? null : cell(this.number) || null;
-    // The same figure in both columns is the one of the person: only its HMAC.
-    if (number !== null && this.isDocument(number, cells)) number = null;
+    const documents = this.documents
+      .map(cell)
+      .filter((value) => !VOUCHER.test(value))
+      .map((value) => ({ value, key: canonicalImportDocument(value) }))
+      .filter((d): d is { value: string; key: string } => d.key !== null);
+    const document = documents.find((d) => d.key.length >= DOCUMENT_LENGTH) ?? documents[0];
+    const number = [...(this.number === null ? [] : [cell(this.number)]), ...this.ambiguous.map(cell).filter((value) => VOUCHER.test(value))].find(
+      (value) => value !== '',
+    );
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.order) : null,
-      document_number: number === null || number.length > 64 ? null : number,
-      document_hmac: document === null ? null : importDocumentHmac(this.owner.secret, this.owner.store_id, document),
+      document_number: number !== undefined && isCommercialNumber(number, documents) ? number : null,
+      document_hmac: document ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value) : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,
     };
   }
+}
 
-  private isDocument(number: string, cells: readonly string[]): boolean {
-    const key = canonicalImportDocument(number);
-    if (key === null) return false;
-    return this.documents.some((at) => {
-      const other = canonicalImportDocument((cells[at] ?? '').trim());
-      return other !== null && other.length >= 5 && key.includes(other);
-    });
-  }
+/** Goes in clear to Postgres: in doubt it does not (the row is whole in S3). */
+function isCommercialNumber(number: string, documents: readonly { key: string }[]): boolean {
+  if (number.length > 64) return false;
+  const text = number.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  if (DOCUMENT_INSIDE.test(text)) return false;
+  // The same figure as the document of the row is the one of the person.
+  const key = canonicalImportDocument(number);
+  return key === null || !documents.some((d) => d.key.length >= DOCUMENT_LENGTH && key.includes(d.key));
 }
 
 function dateOf(text: string, order: 'dmy' | 'mdy' | 'ymd'): string | null {
