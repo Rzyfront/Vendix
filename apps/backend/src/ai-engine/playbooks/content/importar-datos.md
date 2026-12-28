@@ -48,7 +48,7 @@
         "approval": "individual"
       },
       {
-        "id": "review",
+        "id": "read",
         "section": "steps",
         "tool": "import_status",
         "instruction": "Repite si analiza",
@@ -67,7 +67,7 @@
         "approval": "individual",
         "arguments": {
           "public_id": "${steps.run.public_id}",
-          "decisions": "${steps.review}"
+          "decisions": "respuestas a ${steps.read}"
         }
       },
       {
@@ -79,7 +79,7 @@
         "approval": "individual",
         "arguments": {
           "public_id": "${steps.run.public_id}",
-          "revision": "${steps.review.revision}"
+          "revision": "${steps.read.revision}"
         }
       },
       {
@@ -203,12 +203,12 @@
 ## steps
 Existencias: aquí, nunca en lote
 requires_importer: muestra handoff.url
-Cambió la revision: repite `review`
-Sin permiso, módulo o adjunto: dilo y para
+Cambió la revision: repite `read`
+Sin permiso, módulo o adjunto: omítelo y dilo
 Sin pasos: cerrado o sin permiso; usa `carga-masiva-*`
 
 ## activation
-Cargar un archivo o lista; no un solo registro
+Archivo o lista; no un solo registro
 
 ## inputs
 - `attachment_ids` — archivos adjuntos en el chat.

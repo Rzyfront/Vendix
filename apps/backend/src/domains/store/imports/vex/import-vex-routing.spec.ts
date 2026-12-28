@@ -129,7 +129,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
       expect(loaded.section.steps.map((s) => s.tool)).toEqual(['import_start', 'import_status', 'import_resolve', 'import_confirm']);
       expect(loaded.section.body).toBe(bodyOf('importar-datos', 'steps'));
       expect(loaded.section.body).toMatch(/requires_importer: muestra .*handoff\.url/);
-      expect(loaded.section.body).toMatch(/Cambió la revision: repite `review`/);
+      expect(loaded.section.body).toMatch(/Cambió la revision: repite `read`/);
     }
     const recovery = load('importar-datos', 'recovery');
     expect(complete(recovery)).toEqual({ steps: 0, lines: 0 });
@@ -146,7 +146,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     expect(recovery).toMatchObject({ error_code: 'PLAYBOOK_BUDGET_EXHAUSTED' });
     expect(complete(steps as LoadedPlaybook)).toEqual({ steps: 0, lines: 0 });
     const body = (steps as LoadedPlaybook).section.body;
-    for (const said of [/requires_importer: .*handoff\.url/, /Cambió la revision/, /Sin permiso, módulo o adjunto: dilo y para/]) {
+    for (const said of [/requires_importer: .*handoff\.url/, /Cambió la revision/, /Sin permiso, módulo o adjunto: omítelo y dilo/]) {
       expect(body).toMatch(said);
     }
     expect(bodyOf('importar-datos', 'recovery').split('\n').filter((line) => line.startsWith('- '))).toHaveLength(5);
@@ -158,22 +158,22 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     expect(steps.section.steps.map((s) => s.tool)).toEqual(['import_start', 'import_status', 'import_resolve', 'import_confirm']);
     expect(steps.section.body).toBe(bodyOf('importar-datos', 'steps'));
     // When to use it, and when not.
-    expect(activation.section.body).toMatch(/archivo o lista.*no un solo registro/);
+    expect(activation.section.body).toMatch(/^Archivo o lista; no un solo registro$/);
   });
 
   it('importar-datos: cada dato sale del campo exacto y nada se puede copiar como respuesta (u5-42)', () => {
     const steps = documents.find((d) => d.id === 'importar-datos')!.contract.steps;
     const args = Object.fromEntries(steps.map((s) => [s.id, s.arguments ?? {}]));
-    for (const id of ['review', 'resolve', 'confirm', 'verify']) expect(args[id].public_id).toBe('${steps.run.public_id}');
-    expect(args.confirm.revision).toBe('${steps.review.revision}');
-    // `[]` would send the review without answers.
-    expect(args.resolve.decisions).toMatch(/^\$\{steps\./);
+    for (const id of ['read', 'resolve', 'confirm', 'verify']) expect(args[id].public_id).toBe('${steps.run.public_id}');
+    expect(args.confirm.revision).toBe('${steps.read.revision}');
+    // Neither `[]` (a review without answers) nor the whole result of `import_status`: the answers to it.
+    expect(args.resolve.decisions).toBe('respuestas a ${steps.read}');
   });
 
   it('importar-datos: lo que se responde lo dice la persona, no se reenvían las preguntas', () => {
     const resolve = documents.find((d) => d.id === 'importar-datos')!.contract.steps.find((s) => s.id === 'resolve')!;
     expect(resolve.instruction).toMatch(/responda? la persona|respuestas de la persona/);
-    expect(JSON.stringify(resolve.arguments ?? {})).not.toContain('steps.review.decisions');
+    expect(JSON.stringify(resolve.arguments ?? {})).not.toContain('steps.read.decisions');
   });
 
   /** `approvals` does not fit after `steps`: what the person must hear is in `steps`. */
