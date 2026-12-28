@@ -2,6 +2,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { By } from '@angular/platform-browser';
 import { Router, provideRouter } from '@angular/router';
 import { NEVER, of, throwError } from 'rxjs';
 
@@ -17,6 +18,7 @@ import {
   WompiCheckoutCallbacks,
   WompiCheckoutService,
 } from '../../../../../../core/services/wompi-checkout.service';
+import { ModalComponent } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 const offer = (code: string, name: string, millions: number, price: number): AiTopupOffer => ({
@@ -292,7 +294,9 @@ describe('AiTopupModalComponent', () => {
     const modal = create();
     choose('card');
     modal.buy();
+    fixture.detectChanges();
     expect(modal.charging()).toBeTrue();
+    expect(fixture.debugElement.query(By.directive(ModalComponent)).componentInstance.showCloseButton()).toBeFalse();
   });
 
   it('warns that both could be charged before leaving a payment the bank is working on', () => {
@@ -304,6 +308,12 @@ describe('AiTopupModalComponent', () => {
     fixture.detectChanges();
     expect(text()).toContain('te cobraría los dos');
     expect(service.abandon).not.toHaveBeenCalled();
+
+    service.abandon.and.returnValue(answer(topup('failed', { payment_method: 'checkout' })));
+    summary.topups = [];
+    modal.leavePayment();
+    expect(service.abandon).toHaveBeenCalledOnceWith(7, true);
+    expect(modal.step()).toBe('offer');
   });
 
   it('if the price changed meanwhile it charges nothing and asks to choose again', () => {

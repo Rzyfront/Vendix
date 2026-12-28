@@ -390,11 +390,14 @@ export class AiTopupService {
   /**
    * The person gives up an unfinished window payment to start another one. The
    * gateway is asked first: if it was paid, it is credited instead of closed.
-   * If the bank approves it later anyway, its tokens are still credited.
+   * If the bank approves it later anyway, its tokens are still credited; a
+   * payment the bank is already working on is only left when the person accepts
+   * that both could be charged.
    */
   async abandon(
     storeId: number,
     topupId: number,
+    input: { acceptDoubleCharge?: boolean } = {},
     now: Date = new Date(),
   ): Promise<AiTopupView> {
     const row = await this.findOwned(storeId, topupId);
@@ -408,7 +411,8 @@ export class AiTopupService {
         'No pudimos confirmar ese pago con el banco. Intenta de nuevo en un momento.',
       );
     }
-    if (current.state !== 'pending') return this.toView(current, now);
+    const working = !this.isAwaitingPayment(current) && !input.acceptDoubleCharge;
+    if (current.state !== 'pending' || working) return this.toView(current, now);
     return this.toView(await this.closeAbandoned(current, now), now);
   }
 
@@ -481,14 +485,28 @@ export class AiTopupService {
       const credited = txns?.find(
         (t) => String(t.id) === row.gateway_transaction_id,
       );
-      await this.recordExtraApprovals(row, txns ?? [], now);
       if (credited?.status === WompiTransactionStatus.VOIDED) {
+        // The same payment was approved twice and the credited one was given
+        // back: the other one still pays for these tokens.
+        const standing = txns?.find(
+          (t) =>
+            t.status === WompiTransactionStatus.APPROVED &&
+            t.amount_in_cents === this.amountInCents(row),
+        );
+        if (standing) {
+          await this.prisma.store_ai_topups.updateMany({
+            where: { id: row.id, state: 'paid' },
+            data: { gateway_transaction_id: String(standing.id), updated_at: now },
+          });
+          return this.toView(row, now);
+        }
         return this.reverse(
           row.id,
           { reason: 'voided', source: 'gateway', note: credited.status_message ?? null },
           now,
         );
       }
+      await this.recordExtraApprovals(row, txns ?? [], now);
     }
     return this.toView(row, now);
   }

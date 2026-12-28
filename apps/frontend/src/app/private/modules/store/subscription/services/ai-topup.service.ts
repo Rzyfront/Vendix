@@ -133,9 +133,14 @@ export class AiTopupService {
     });
   }
 
-  /** Leaves an unfinished PSE/Nequi payment to start another one. */
-  abandon(id: number): Observable<ApiResponse<AiTopup>> {
-    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {});
+  /**
+   * Leaves an unfinished PSE/Nequi payment to start another one. If the bank is
+   * already working on it, it stays pending unless the person accepts the risk.
+   */
+  abandon(id: number, acceptDoubleCharge: boolean): Observable<ApiResponse<AiTopup>> {
+    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {
+      accept_double_charge: acceptDoubleCharge,
+    });
   }
 
   /**

@@ -391,7 +391,7 @@ let nextModalId = 0;
           }
           @case ('history') {
             @if (initialView() !== 'history') {
-              <app-button variant="ghost" (clicked)="step.set('offer')">Volver</app-button>
+              <app-button variant="ghost" (clicked)="chooseAgain()">Volver</app-button>
             }
             <app-button variant="primary" (clicked)="close()">Cerrar</app-button>
           }
@@ -570,7 +570,7 @@ export class AiTopupModalComponent {
     if (!topup || this.busy()) return;
     this.errorMessage.set(null);
     this.ask(
-      this.topups.abandon(topup.id),
+      this.topups.abandon(topup.id, this.confirmingLeave()),
       (current) => {
         if (current.state === 'failed') this.chooseAgain();
         else this.applyResult(current);

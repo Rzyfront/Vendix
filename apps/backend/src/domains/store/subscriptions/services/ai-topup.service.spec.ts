@@ -1085,24 +1085,34 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
 
     expect(rows[0].metadata).toMatchObject({ extra_approvals: ['txn-extra'] });
     expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+
+    // Support gives one back: the other one still pays for the tokens.
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [...txn('VOIDED').data, ...txn('APPROVED', { id: 'txn-extra' }).data],
+    } as any);
+    expect((await service.handleWebhookEvent(rows[0].reference, later))?.state).toBe('paid');
+    expect(rows[0].gateway_transaction_id).toBe('txn-extra');
   });
 
   it('leaving a payment asks the bank first: approved is credited, unknown is not closed', async () => {
     const { service, client } = setup();
     const { id } = await service.purchase(1, window(), T0);
     client.getTransactionsByReference.mockRejectedValueOnce(new Error('down'));
-    await expect(service.abandon(1, id, later)).rejects.toMatchObject({
+    await expect(service.abandon(1, id, {}, later)).rejects.toMatchObject({
       errorCode: 'AI_TOPUP_008',
     });
     client.getTransactionsByReference.mockResolvedValueOnce(txn('APPROVED'));
-    expect((await service.abandon(1, id, later)).state).toBe('paid');
+    expect((await service.abandon(1, id, {}, later)).state).toBe('paid');
   });
 
   it('money that arrives after leaving is still credited, by webhook or by the cron', async () => {
     const { service, client, rows } = setup();
     const { id } = await service.purchase(1, window(), T0);
     client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING'));
-    expect((await service.abandon(1, id, later)).state).toBe('failed');
+    expect((await service.abandon(1, id, {}, later)).state).toBe('pending');
+    client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING'));
+    const left = await service.abandon(1, id, { acceptDoubleCharge: true }, later);
+    expect(left.state).toBe('failed');
 
     client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
     const run = await service.reconcilePending(new Date(T0.getTime() + DAY_MS));
