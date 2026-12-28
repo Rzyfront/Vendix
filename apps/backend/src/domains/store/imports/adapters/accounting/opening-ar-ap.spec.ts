@@ -350,7 +350,7 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
   });
 
   const issuesOf = (p: ReturnType<typeof portfolio>, id: number) => p.rows.get(id)!.issues.map((i) => [i.code, i.severity]);
-  const live = (extra: object = {}) => ({ party_id: 5, document_number: ' fv-1 ', due_date: '2026-12-01', amounts: [new Prisma.Decimal(M)], imported: false, ...extra });
+  const live = (extra: object = {}) => ({ party_id: 5, document_number: ' fv-1 ', due_date: '2026-12-01', balance: new Prisma.Decimal(M), original_amount: new Prisma.Decimal(M), imported: false, ...extra });
 
   it('el mismo documento dos veces en el archivo: pide confirmación escrita, y sin ella no carga; cuotas, solo aviso (u5-32)', () => {
     const p = portfolio([DOC, { ...DOC, document_number: 'fv-1', party_tax_id: '9001234568', balance: 1_000_000 }]);
@@ -373,8 +373,10 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
   it('contra la cartera vigente: igual pide confirmación; con otro saldo o vencimiento, aviso (u5-32)', () => {
     const same = portfolio([DOC], { existing: [live()] });
     expect(same.pending).toMatchObject({ kind: 'opening_double_count', message: expect.stringContaining('ya está en Cartera') });
-    // A payment since then: it is still the document it was for.
-    expect(portfolio([DOC], { existing: [live({ amounts: [new Prisma.Decimal(400_000), new Prisma.Decimal(M)] })] }).pending?.kind).toBe('opening_double_count');
+    // A payment since then: another balance, so it is only said (Q5), with what was left of it.
+    const paid = portfolio([DOC], { existing: [live({ balance: new Prisma.Decimal(400_000) })] });
+    expect([paid.cards, issuesOf(paid, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
+    expect(paid.rows.get(1)!.issues[0].message).toContain('saldo $400.000 de $1.000.000');
     const other = portfolio([DOC], { existing: [live({ due_date: '2027-03-01' })] });
     expect([other.cards, issuesOf(other, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
     expect(portfolio([DOC], { existing: [live({ party_id: 6 })] }).cards).toEqual([]);
@@ -389,6 +391,18 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     expect(loading([])).toBeNull();
     expect(loading([live({ document_number: 'FV-2' })])?.kind).toBe('opening_double_count');
     expect(loading([], { keys: [...accounts, 'otro'], count: 2, mark: 'x' })).toBeNull();
+    // Now also the first one is in Cartera: nobody was asked about it.
+    expect(loading([live()])?.kind).toBe('opening_double_count');
+  });
+
+  it('el cliente viene en la misma importación: la respuesta vale al cargar, cuando ya tiene id (u5-32)', () => {
+    const file = [DOC, DOC];
+    const card = portfolio(file, { parties: [{ ...ANA, id: null }] }).cards[0];
+    const { accounts, count } = card.details as { accounts: string[]; count: number };
+    const loading = (value: string) =>
+      portfolio(file, { parties: [{ ...ANA, id: 77 }], decisions: { opening_double_count: value }, answered_repeats: { keys: accounts, count, mark: card.subject! } });
+    expect([loading('exclude').pending, [...loading('exclude').rows.values()].map((r) => r.action)]).toEqual([null, ['create', 'skip']]);
+    expect([loading('load_anyway').pending, [...loading('load_anyway').rows.values()].map((r) => r.action)]).toEqual([null, ['create', 'create']]);
   });
 
   it('emitido después del corte: con asiento entra con aviso; con D17 = «Sí» no entra y dice la salida (u5-32)', () => {

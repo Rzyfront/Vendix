@@ -434,7 +434,7 @@ function draftsOf(rows: readonly Parsed[], input: JournalPlanInput): Draft[] {
     if (dates.length === 1) for (const p of group) p.date ??= dates[0];
     if (group.some((p) => p.date === null)) {
       const draft = draftOf(key, '', group, dates[0] ?? '', input);
-      draft.problem = { code: 'invalid_date', message: draft.problem?.code === 'invalid_date' ? draft.problem.message : 'una línea no trae fecha' };
+      draft.problem = { code: 'invalid_date', message: draft.problem?.code === 'invalid_date' ? draft.problem.message : dates.length > 1 ? 'una línea no trae fecha y ese número viene con varias: no se sabe de cuál es' : 'una línea no trae fecha' };
       out.push(draft);
       continue;
     }

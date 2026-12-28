@@ -16,7 +16,7 @@ import {
 import { lockArPayments, type AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
-import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult } from '../../apply/import-apply.types';
+import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
   ApplyCtx,
@@ -172,8 +172,10 @@ export interface PortfolioExisting {
   party_id: number;
   document_number: string;
   due_date: string;
-  /** Still owed, and what it was for: a payment since then does not make it another document. */
-  amounts: readonly Prisma.Decimal[];
+  /** Still owed. */
+  balance: Prisma.Decimal;
+  /** What it was for. */
+  original_amount: Prisma.Decimal;
   /** Brought by an import of opening portfolio. */
   imported: boolean;
 }
@@ -198,6 +200,8 @@ export interface PortfolioPlan {
   rows: Map<number, PortfolioOutcome>;
   cards: ImportTargetCard[];
   pending: ImportTargetCard | null;
+  /** Kinds of every card without a valid answer; `pending` is the first one. */
+  unanswered: ImportTargetCard['kind'][];
   table_errors: string[];
   total: Prisma.Decimal;
 }
@@ -275,6 +279,7 @@ export const documentNumberKey = partyNameKey;
  */
 function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: PortfolioPlanInput, partyOf: ReadonlyMap<number, string>) {
   interface Coming { id: number; outcome: PortfolioOutcome; document: PortfolioDocument }
+  const refOf = new Map(input.rows.map((row) => [row.id, row.row_ref]));
   const groups = new Map<string, Coming[]>();
   for (const [id, outcome] of rows) {
     const { document } = outcome;
@@ -295,9 +300,10 @@ function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: P
     const told = new Set<number>();
     for (const { id, document } of group) {
       const own = `${document.due_date}|${document.balance.toFixed(2)}`;
-      const twin = stored.some((e) => e.due_date === document.due_date && e.amounts.some((a) => a.eq(document.balance)));
+      const twin = stored.some((e) => e.due_date === document.due_date && e.balance.eq(document.balance));
       if (twin || seen.has(own)) {
-        equal.push({ id, key: markOf([key, own]), label: `${document.document_number} · ${document.party_name}`, stored: twin });
+        // By its row: a third party this same import creates has an id at the load and none in the preview.
+        equal.push({ id, key: markOf([refOf.get(id) ?? '', documentNumberKey(document.document_number as string), own]), label: `${document.document_number} · ${document.party_name}`, stored: twin });
         told.add(id);
       }
       seen.add(own);
@@ -305,9 +311,11 @@ function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: P
     for (const { id, outcome, document } of group) {
       if (told.has(id)) continue;
       if (stored.length > 0) {
-        const [first] = stored;
+        // The one it looks like the most: a payment since then leaves another balance.
+        const first = stored.find((e) => e.due_date === document.due_date && e.original_amount.eq(document.balance)) ?? stored[0];
+        const paid = first.balance.eq(first.original_amount) ? '' : ` de $${formatAmount(first.original_amount)}`;
         outcome.issues.push(issue('document_number', 'document_repeated',
-          `Ya tienes ${document.document_number} de «${document.party_name}» en Cartera, con vencimiento ${formatDay(first.due_date)} y saldo $${formatAmount(first.amounts[0])}${first.imported ? '' : ', registrado en Vendix'}. Si es otra cuota, está bien; si es el mismo documento, déjalo por fuera.`, 'warning'));
+          `Ya tienes ${document.document_number} de «${document.party_name}» en Cartera, con vencimiento ${formatDay(first.due_date)} y saldo $${formatAmount(first.balance)}${paid}${first.imported ? '' : ', registrado en Vendix'}. Si es otra cuota, está bien; si es el mismo documento, déjalo por fuera.`, 'warning'));
       } else if (seen.size > 1) {
         outcome.issues.push(issue('document_number', 'document_repeated',
           `${document.document_number} de «${document.party_name}» viene en ${group.length} filas con otro vencimiento u otro saldo: si son cuotas, está bien.`, 'warning'));
@@ -330,10 +338,12 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
       head.issues.push(...table_errors.map((m) => issue(undefined, 'opening_table', m)));
       head.action = 'error';
     }
+    const open = cards.filter((c) => c === unseen || !chosenIn(c, decisions[c.kind]));
     return {
       rows,
       cards,
-      pending: cards.find((c) => c === unseen || !chosenIn(c, decisions[c.kind])) ?? null,
+      pending: open[0] ?? null,
+      unanswered: open.map((c) => c.kind),
       table_errors,
       total: [...rows.values()].reduce((sum, r) => (r.action === 'create' && r.document ? sum.plus(r.document.balance) : sum), D(0)),
     };
@@ -424,7 +434,9 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     const name = text(data.party_name);
     const found = matchParty(tax_id, name, byDigits, byName);
     if (!tax_id && !name) issues.push(issue('party_tax_id', 'required', `Falta ${texts.party.the}: escribe su NIT o su nombre.`));
-    else if (found.length > 1) issues.push(issue('party_name', 'party_ambiguous', `Hay ${found.length} ${texts.party.many} con ese dato: escribe el NIT o el documento.`));
+    else if (found.length > 1) issues.push(issue('party_name', 'party_ambiguous', tax_id
+      ? `Hay ${found.length} ${texts.party.many} con ese dato: revisa en ${texts.party.where} cuál es y corrige el documento del otro.`
+      : `Hay ${found.length} ${texts.party.many} con ese dato: escribe el NIT o el documento.`));
     else if (found.length === 0) {
       const key = partyTaxId(tax_id).digits || partyNameKey(name ?? '');
       const known = missing.get(key) ?? { label: name ?? (tax_id as string), rows: [] };
@@ -492,7 +504,8 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
         { value: OPENING_VALUES.exclude, label: one ? 'No cargar el repetido' : 'No cargar los repetidos', description: `Recomendada. Lo que ya está queda como está; el resto de la tabla se carga.` },
         { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: `Entiendo que ${one ? 'ese documento quedará' : 'esos documentos quedarán'} dos veces.` },
       ],
-      details: { accounts: keys.slice(0, MAX_LISTED_REPEATS), count: keys.length },
+      // `accounts` is what `answeredRepeats` compares; here, the mark of each repeated document.
+      details: { accounts: keys.slice(0, MAX_LISTED_REPEATS), count: keys.length, documents: repeated.length },
       subject: markOf(keys),
     };
     cards.push(card);
@@ -615,6 +628,9 @@ export function groupedEvents(tx: Prisma.TransactionClient): { tx: Prisma.Transa
     },
   };
 }
+
+/** Some card but the ones the period itself settles is still unanswered. */
+const asksSomethingElse = (plan: PortfolioPlan): boolean => plan.unanswered.some((kind) => kind !== 'period' && kind !== 'fiscal_not_ready');
 
 export abstract class OpeningPortfolioImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
   private readonly logger = new Logger(this.constructor.name);
@@ -754,7 +770,8 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       party_id: Number(d.party_id),
       document_number: d.document_number,
       due_date: isoDay(new Date(d.due_date)),
-      amounts: [D(d.balance as string), D(d.original_amount as string)],
+      balance: D(d.balance as string),
+      original_amount: D(d.original_amount as string),
       imported: d.source_type === this.kind.source_type,
     }));
   }
@@ -788,7 +805,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const own = await mappedAccount(this.deps.mappings, tenant, entity_id, this.kind.mapping_key, accounts);
     const equity = await mappedAccount(this.deps.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts);
     const parties = await this.partiesOf(db, tenant, info.run_id, rows, loading);
-    const plan = planPortfolio({
+    const input: PortfolioPlanInput = {
       rows,
       parties,
       existing: await this.existingOf(db, tenant, rows, parties),
@@ -803,7 +820,12 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
         ...(equity.account ? [] : [{ label: 'Apertura: patrimonio', configured_code: equity.configured_code }]),
       ],
       texts: this.kind.texts,
-    });
+    };
+    let plan = planPortfolio(input);
+    // The period it lacks is one nobody created because another card asks again: that card is the reason.
+    if (loading && asksSomethingElse(plan) && input.not_ready.length > 0 && input.not_ready.every((m) => m.code === 'FISCAL_PERIOD')) {
+      plan = planPortfolio({ ...input, not_ready: [] });
+    }
     const idOf = (account: { code: string } | null) => (account ? accounts.get(account.code)?.id ?? null : null);
     return { plan, cutoff, posts, shared, info, accounts: { portfolio: idOf(own.account), equity: idOf(equity.account) } };
   }
@@ -866,17 +888,35 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Partial<Record<string, string>>,
     granted: Granted = [],
+    control?: ImportPrepareControl,
   ): Promise<void> {
     const date = decisions.period;
     if (!isIsoDay(date) || decisions[SUBLEDGERS] === 'yes') return;
     if (await this.deps.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`))) return;
-    if (!mayCreatePeriod(granted, await storesSharingBooks(this.base(), this.deps.fiscalScope, snapshot.organization_id))) return;
+    const db = this.base();
+    if (!mayCreatePeriod(granted, await storesSharingBooks(db, this.deps.fiscalScope, snapshot.organization_id))) return;
+    // With another card unanswered the table does not load: its period would stay open and empty.
+    if (control && (await this.asksMore(db, snapshot, control.table_id.toString(), decisions, granted))) return;
     try {
       await this.deps.periods.create(monthPeriodOf(date));
     } catch (error) {
       if (!(error instanceof ConflictException) && !refusal(error)) throw error;
       this.logger.warn(`${this.key} import ${snapshot.public_id}: period not created: ${(error as Error).message}`);
     }
+  }
+
+  private async asksMore(
+    db: Db,
+    { store_id, organization_id, user_id }: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
+    table_id: string,
+    decisions: Partial<Record<string, string>>,
+    granted: Granted,
+  ): Promise<boolean> {
+    const tenant = { store_id, organization_id };
+    const entity_id = await this.deps.fiscalScope.findFiscalAccountingEntityId(tenant);
+    const rows = await this.reader.tableRows(db, store_id, table_id);
+    const { plan } = await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, { user_id, granted }, true);
+    return asksSomethingElse(plan);
   }
 
   /** All the rows of the table in one call: one writer call, one number block. */

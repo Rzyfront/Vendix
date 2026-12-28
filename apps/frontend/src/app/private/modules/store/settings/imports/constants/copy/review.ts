@@ -710,6 +710,10 @@ const detail = (decision: Pick<ImportDecisionView, 'details'>, key: string): str
   return typeof value === 'string' ? value.trim() : '';
 };
 
+/** The card of opening portfolio about documents already in Cartera or in the file, not about balances. */
+const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
+  decision.kind === 'opening_double_count' && Number(decision.details?.['documents'] ?? 0) > 0;
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'>,
@@ -718,7 +722,7 @@ export function importDecisionText(
   const keys = Number(decision.details?.['keys'] ?? 0);
   const offers = (value: string): boolean => decision.options.some((option) => option.value === value);
   const card = MESSAGE_CARDS[decision.kind];
-  if (card) return { title: detail(decision, 'message') || card.title, name: card.name };
+  if (card) return { title: detail(decision, 'message') || card.title, name: repeatsDocuments(decision) ? 'Documentos repetidos' : card.name };
   switch (decision.kind) {
     case 'target':
       return { title: `¿Qué datos tiene «${where.sheet}»?`, name: `Datos de «${where.sheet}»` };
@@ -795,7 +799,8 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
   puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
 };
 
-export const importTypedConsequence = (kind: ImportDecisionView['kind']): string => TYPED_CONSEQUENCE[kind] ?? '';
+export const importTypedConsequence = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): string =>
+  repeatsDocuments(decision) ? 'Esos documentos quedarán dos veces en Cartera' : (TYPED_CONSEQUENCE[decision.kind] ?? '');
 
 /** The answers that load anyway: only they ask to type CARGAR (§14.5), like the server checks them. */
 export function importNeedsTyped(

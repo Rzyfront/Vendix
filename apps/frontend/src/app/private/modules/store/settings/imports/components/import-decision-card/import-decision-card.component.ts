@@ -285,7 +285,7 @@ export class ImportDecisionCardComponent {
   readonly selected = computed(() => this.marked() ?? this.decision().chosen ?? null);
   /** CARGAR is only asked for the answers that load anyway. */
   readonly needsTyped = computed(() => importNeedsTyped(this.decision(), this.selected()));
-  readonly consequence = computed(() => importTypedConsequence(this.decision().kind));
+  readonly consequence = computed(() => importTypedConsequence(this.decision()));
   readonly lasting = computed(() => importLastingText(this.decision()));
   readonly fixing = computed(() => this.selected() === FIX_VALUE);
 
