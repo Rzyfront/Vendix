@@ -2146,6 +2146,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     let asks: boolean | null = null;
     const stockStore = this.stockStoreId(storeId);
     const included = subledgersAnswer(decisions, stockStore);
+    /** Read once for the page: unread, it would be asked again for each row of its transaction. */
+    let posts: boolean | undefined;
     const unanswered = async (): Promise<boolean> => {
       if (included !== null) return false;
       asks ??= await this.asksSubledgers({ store_id: storeId, organization_id: organizationId }, toId(run.id));
@@ -2198,10 +2200,6 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         fail(first?.code ?? 'invalid', first?.message ?? 'Fila inválida', first?.field);
         continue;
       }
-      if (movement === 'initial_stock' && (await unanswered())) {
-        fail(INVENTORY_OPENING_UNANSWERED, OPENING_UNANSWERED_MESSAGE);
-        continue;
-      }
       const place = await this.resolvePlace(tx, catalog, parsed, decided('location', tableId));
       if ('issue' in place) {
         fail(place.issue.code, place.issue.message, place.issue.field);
@@ -2236,6 +2234,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         results.push({ row_id: rowId, status: 'skipped' });
         continue;
       }
+      // Asked of what is written: an initial stock that loads as a count says
+      // nothing about the balance, and «Revisar» does not ask about it.
+      if (plan.movement === 'initial_stock' && (await unanswered())) {
+        fail(INVENTORY_OPENING_UNANSWERED, OPENING_UNANSWERED_MESSAGE);
+        continue;
+      }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the
       // transaction: a governed row needs its approved request.
       const approval = await this.approvalOf(plan.dto, tx, storeId, governedStore);
@@ -2267,7 +2271,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           decision,
           mark,
           emit,
-          posts: await this.postsStock(stockStore),
+          posts: (posts ??= await this.postsStock(stockStore)),
         });
         await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
         const warnings = [...(plan.warning ? [plan.warning] : []), ...(parsed.has_batch ? [BATCH_WARNING] : [])];

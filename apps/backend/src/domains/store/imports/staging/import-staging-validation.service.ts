@@ -596,10 +596,9 @@ export class ImportStagingValidationService {
     }
     if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
     await this.revalidateSheets(run, checkpoint, (sheet) => {
-      if (sheet.target_key === ORG_STOCK_TARGET) return asked && sheet.movement === INITIAL_STOCK;
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
-    }, [ORG_STOCK_TARGET, ...PORTFOLIO_TARGETS]);
+    }, PORTFOLIO_TARGETS);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
     if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
     else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
@@ -636,7 +635,7 @@ export class ImportStagingValidationService {
     const stock = this.registry.get(ORG_STOCK_TARGET) as unknown as Partial<PlacesStock> | undefined;
     const stores = await stock?.initialStockStores?.(run);
     const tenant = { store_id: run.store_id, organization_id: run.organization_id };
-    const card = await target.subledgersCard(tenant, run.id, ...(stores?.length ? [stores] : []));
+    const card = await target.subledgersCard(tenant, run.id, stores);
     if (!card) {
       if (before) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND);
       return !!answer;

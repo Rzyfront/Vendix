@@ -111,6 +111,8 @@ interface OrgCatalog extends Catalog {
   accounts: Map<number | null, string | null>;
   /** The catalog of a page that is being written, not of a preview. */
   loading?: boolean;
+  /** Stock rows of the central warehouses, read at once (`stockPlaceKey`); absent, each row asks for its own. */
+  central_stock?: ReadonlySet<string>;
   /** What to say of the central warehouse, when some store posts its stock and it does not. */
   central_warning?: string | null;
 }
@@ -205,6 +207,8 @@ interface AccountsPlace {
 }
 const costsKey = (product: Pick<ProductRef, 'product_id' | 'variant_id'>): string =>
   `${product.product_id}:${product.variant_id ?? 'base'}`;
+const stockPlaceKey = (product: Pick<ProductRef, 'product_id' | 'variant_id'>, locationId: number): string =>
+  `${costsKey(product)}:${locationId}`;
 const accountsKey = (place: AccountsPlace): string => `${place.organization_id}:${place.store_id ?? 'central'}`;
 
 const refusal = (product: ProductRefusal): { issue: ImportRowIssue } => ({
@@ -523,7 +527,8 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     const named = location.store_id === null && store !== null;
     const here: ProductRef[] = [];
     for (const product of named ? [] : usable) {
-      if (await this.stockOf(db, org.organization_id, product.product_id, product.variant_id, location.id)) here.push(product);
+      const known = location.store_id === null ? org.central_stock?.has(stockPlaceKey(product, location.id)) : undefined;
+      if (known ?? (await this.stockOf(db, org.organization_id, product.product_id, product.variant_id, location.id))) here.push(product);
     }
     // Central warehouse with nothing there yet: the only product of the
     // organization with that SKU, unless the file named another store.
@@ -827,6 +832,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     });
     if (parsed.length === 0) return out;
     const catalog = await this.loadCatalog(db, run.store_id, parsed.map((p) => p.values.sku), null);
+    catalog.central_stock = await this.centralStock(db, catalog);
     const placed: { row_id: number; table_id: string; values: OrgParsedRow; product: ProductRef; location: OrgLocation }[] = [];
     for (const row of parsed) {
       const place = await this.resolvePlace(db, catalog, row.values);
@@ -836,7 +842,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     const shared = (await this.operatingScope.getOperatingScope(run.organization_id)) === 'ORGANIZATION';
     const seen = new Set<string>();
     for (const { row_id, table_id, values, product, location } of placed) {
-      const at = `${costsKey(product)}:${location.id}`;
+      const at = stockPlaceKey(product, location.id);
       if (seen.has(`${table_id}:${at}`)) continue;
       seen.add(`${table_id}:${at}`);
       const levels = costs.stock.get(costsKey(product)) ?? [];
@@ -857,6 +863,25 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
       costs.receive(product, location, values.quantity, unit_cost, shared);
     }
     return out;
+  }
+
+  /** What the central warehouses hold of the products of a catalog. */
+  private async centralStock(db: Db, catalog: OrgCatalog): Promise<ReadonlySet<string>> {
+    const central = catalog.locations.filter((l) => l.store_id === null).map((l) => l.id);
+    const products = [...catalog.by_store.values()].flatMap((bySku) => [...bySku.values()].flatMap((p) => ('error' in p ? [] : [p.product_id])));
+    if (central.length === 0 || products.length === 0) return new Set();
+    const found = await importScopedQueryRaw<{ product_id: number; variant_id: number | null; location_id: number }[]>(
+      db,
+      importScopedSql`SELECT s."product_id", s."product_variant_id" AS variant_id, s."location_id"
+        FROM "stock_levels" s JOIN "inventory_locations" l ON l."id" = s."location_id"
+        WHERE ${tenantSql({ organization_id: catalog.organization_id }, 'l')}
+          AND s."location_id" = ANY(${central}::int[]) AND s."product_id" = ANY(${[...new Set(products)]}::int[])`,
+    );
+    return new Set(
+      found.map((s) =>
+        stockPlaceKey({ product_id: Number(s.product_id), variant_id: s.variant_id === null ? null : Number(s.variant_id) }, Number(s.location_id)),
+      ),
+    );
   }
 
   /**

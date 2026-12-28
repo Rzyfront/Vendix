@@ -1198,7 +1198,11 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
         [inC.product.sku, inC.code, 2, 5_000.5],
         [forCentral.sku, central.code, 4, 700],
       ]);
+      const stockOf = jest.spyOn(target() as any, 'stockOf');
       const before = await see(a, run);
+      // «Revisar» reads this every time: never row by row.
+      expect(stockOf).not.toHaveBeenCalled();
+      stockOf.mockRestore();
       expect(before).toMatchObject({ can_confirm: true });
       const [ofA, ofC, ofCentral] = before.stock_entry?.by_store ?? [];
       expect(before.stock_entry?.by_store).toHaveLength(3);

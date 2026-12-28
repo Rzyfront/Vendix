@@ -452,11 +452,12 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * they post their entries. Until its phase turns the opening balances on
    * (§16.1) nobody is asked: the initial stock keeps its entries (§18.4.2).
    *
-   * `stock_stores`: where the stock of an organization goes. Each store has
+   * `places`: where the stock of an organization goes. Each store has
    * its own answer to give only when ITS books have a balance; the card names
-   * those, and the other ones post their entries.
+   * those, and the other ones post their entries. Empty: its sheets put no
+   * initial stock anywhere, so only the rest of the import can ask.
    */
-  async subledgersCard(tenant: Tenant, run_id: number, stock_stores?: readonly (number | null)[]): Promise<SubledgersCard | null> {
+  async subledgersCard(tenant: Tenant, run_id: number, places?: readonly (number | null)[]): Promise<SubledgersCard | null> {
     if (!importTargetEnabled(this.key)) return null;
     const db = this.base();
     const store = { store_id: tenant.store_id };
@@ -473,12 +474,15 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         ? stockColumnMovement(t.column_map) === 'initial_stock'
         : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock');
     if (portfolio.length + stock.length === 0) return null;
+    const ownStock = stock.some((t) => t.target_key !== 'org_inventory_adjustments');
+    if (places?.length === 0 && portfolio.length === 0 && !ownStock) return null;
+    const stock_stores = places?.length ? places : undefined;
     const { chart_tables, puc_seed } = await this.reader.tableInfo(db, tenant, (portfolio[0] ?? stock[0]).id);
     const excluded = chart_tables.length > 0 && puc_seed === CHART_DECISION_VALUES.puc_seed.exclude;
     // The portfolio does not load either: only the stock is left to ask about.
     if (excluded && stock.length === 0) return null;
 
-    const ofRun = portfolio.length > 0 || !stock_stores || stock.some((t) => t.target_key !== 'org_inventory_adjustments');
+    const ofRun = portfolio.length > 0 || !stock_stores || ownStock;
     const stores = [...new Set([...(ofRun ? [tenant.store_id] : []), ...(stock_stores ?? [])])];
     const books = await this.booksWithBalance(db, tenant, run_id, stores, excluded);
     if (books.length === 0) return null;
@@ -564,7 +568,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const names = new Map(rows.map((r) => [Number(r.id), r.name]));
     const named = (ids: readonly (number | null)[]) => ids.map((id) => ({ id, name: id === null ? 'la bodega central' : (names.get(id) ?? `Tienda ${id}`) }));
     const asked = named(books.flatMap((b) => b.stores));
-    const rest = stores.length > asked.length ? '. Las demás bodegas del archivo registran su asiento' : '';
+    const rest = stores.length > asked.length ? '. Para las demás bodegas del archivo no cambia nada' : '';
     return {
       message: `¿Los saldos contables de ${namesText(asked.map((s) => s.name))} ya incluyen el inventario${portfolio ? ' y la cartera' : ''}? Tu respuesta vale solo para ${asked.length === 1 ? 'esa contabilidad' : 'esas contabilidades'}${rest}`,
       stores: asked,

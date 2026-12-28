@@ -1768,10 +1768,8 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     });
   });
 
-  it('D17 con el stock de dos tiendas: la tarjeta nombra solo la que tiene balance, y las demás hacen su asiento', async () => {
-    const { store: a } = await ready();
-    const c = await createStore({ of: a.organization_id });
-    await december(c);
+  /** The organization stock with everything real: the target, its accounts and the engine that posts. */
+  function orgStock(): OrgInventoryAdjustmentsImportTarget {
     if (!registry.get('org_inventory_adjustments')) {
       const check = new ImportStockEntryCheck(
         prisma, registry, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true } as never,
@@ -1780,7 +1778,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         registry, prisma, module.get(InventoryAdjustmentsService), module.get(OperatingScopeService), check, module.get(ModuleRef),
       ).onModuleInit();
     }
-    const org = registry.get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
+    return registry.get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
+  }
+
+  it('D17 con el stock de dos tiendas: la tarjeta nombra solo la que tiene balance, y las demás hacen su asiento', async () => {
+    const { store: a } = await ready();
+    const c = await createStore({ of: a.organization_id });
+    await december(c);
+    const org = orgStock();
     const nameOf = async (store: SpecStore) => (await db().stores.findUniqueOrThrow({ where: { id: store.store_id } })).name as string;
     const rowOf = async (store: SpecStore) => {
       const { sku, product } = await stockable(store);
@@ -1814,6 +1819,119 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const stockEntries = (store: SpecStore) => entriesOf(store, { source_type: 'inventory.adjusted' });
     expect([(await stockEntries(a)).length, (await stockEntries(c)).length]).toEqual([1, 0]);
     expect(await booked(a, '1435')).toBe(60);
+  });
+
+  describe('D17 y lo que entra como conteo: una tienda con balance y existencias', () => {
+    /** Two stores; `shared`: one accounting for both. */
+    async function twoStores(shared: boolean) {
+      let a: SpecStore;
+      if (shared) {
+        const store = await createStore({ puc: false });
+        await db().organizations.update({ where: { id: store.organization_id }, data: { fiscal_scope: 'ORGANIZATION', tax_id: `5${Date.now() % 100_000_000}` } });
+        const books = await module.get(FiscalScopeService).resolveAccountingEntityForFiscal({ organization_id: store.organization_id, store_id: store.store_id });
+        a = { ...store, entity: books.id };
+        await inStore(a, () => module.get(DefaultChartOfAccountsSeederService).seed({ organization_id: a.organization_id, store_id: a.store_id }));
+        await december(a);
+      } else a = (await ready()).store;
+      const c = await createStore({ of: a.organization_id, puc: !shared });
+      if (!shared) await december(c);
+      return { a, c };
+    }
+    /** A sheet of the organization, reviewed as «Revisar» leaves it: one product per store, with what it already has. */
+    async function reviewed(a: SpecStore, places: { store: SpecStore; has: number }[]) {
+      const org = orgStock();
+      const products: { id: number; location_id: number }[] = [];
+      const rows: Row[] = [];
+      for (const { store, has } of places) {
+        const { sku, product } = await stockable(store);
+        const location = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id }, orderBy: { id: 'desc' } });
+        if (has > 0) {
+          await db().stock_levels.create({
+            data: { product_id: product.id, location_id: location.id, quantity_on_hand: has, quantity_reserved: 0, quantity_available: has, cost_per_unit: 10 },
+          });
+        }
+        products.push({ id: product.id, location_id: location.id });
+        rows.push({ sku, location: location.code, quantity: 15, unit_cost: 10 });
+      }
+      const job = await createRun(a, [{ target: 'org_inventory_adjustments', rows }]);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { context: { scope: 'organization' } } });
+      const { id: table_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+      const staged = await db().import_staging_rows.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+      const checked = await inStore(a, () =>
+        org.validateRows(
+          staged.map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id), issues: [] })),
+          { table_id: String(table_id), run_id: job.run_id, movement: 'initial_stock' } as never,
+        ));
+      for (const row of checked) {
+        await db().import_staging_rows.update({ where: { id: row.row_id }, data: { status: row.status, action: row.action, errors: row.issues as any } });
+      }
+      const run = { id: job.run_id, store_id: a.store_id, organization_id: a.organization_id };
+      const card = () => inStore(a, async () => target().subledgersCard(run, job.run_id, await org.initialStockStores(run)));
+      const stock = async () => {
+        const out: (number | null)[] = [];
+        for (const p of products) {
+          const level = await db().stock_levels.findFirst({ where: { product_id: p.id, location_id: p.location_id } });
+          out.push(level ? Number(level.quantity_on_hand) : null);
+        }
+        return out;
+      };
+      return { job, card, stock, codes: checked.map((r) => r.issues.map((i) => i.code)) };
+    }
+    const codesOf = async (job: { run_id: number }) => (await errorsOf(job)).filter((e) => e.severity !== 'warning').map((e) => e.code);
+
+    it('A sin balance y C con balance y existencias: no se pregunta nada, y la de C carga como conteo', async () => {
+      const { a, c } = await twoStores(false);
+      await load(c, [balance(SQUARE)]);
+      const { job, card, stock, codes } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 10 }]);
+      expect(codes).toEqual([[], ['count_fallback']]);
+      expect(await card()).toBeNull();
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual([]);
+      expect([await statusOf(job), await stock()]).toEqual(['completed', [15, 15]]);
+      expect([(await entriesOf(a, { source_type: 'inventory.adjusted' })).length, (await entriesOf(c, { source_type: 'inventory.adjusted' })).length]).toEqual([1, 1]);
+    });
+
+    it('una sola contabilidad para las dos: la tarjeta nombra a A, y la de C carga como conteo', async () => {
+      const { a, c } = await twoStores(true);
+      await manual(a, SQUARE.map((r) => [r.account_code as string, Number(r.debit ?? 0), Number(r.credit ?? 0)]), { source_type: 'import_opening' });
+      const { job, card, stock } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 10 }]);
+      const asked = await card();
+      expect(asked?.details).toMatchObject({ stores: [{ id: a.store_id }] });
+      await answer({ id: job.run_id, ...a }, null, 'opening_includes_subledgers', 'yes', asked?.details);
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual([]);
+      expect(await stock()).toEqual([15, 15]);
+      // Only the count posts: the balance already includes the stock of A.
+      expect(await entriesOf(a, { source_type: 'inventory.adjusted' })).toHaveLength(1);
+    });
+
+    it('C con balance, sin existencias y sin respuesta: la fila sigue esperando la pregunta y no escribe', async () => {
+      const { a, c } = await twoStores(false);
+      const { job, card, stock } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 0 }]);
+      expect(await card()).toBeNull();
+      // Published after the review.
+      await load(c, [balance(SQUARE)]);
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual(['opening_unanswered']);
+      expect(await stock()).toEqual([15, null]);
+      // Once the row is validated again, it is asked about.
+      await db().import_staging_rows.updateMany({ where: { run_id: job.run_id, status: 'error' }, data: { status: 'valid', errors: [] } });
+      expect((await card())?.details).toMatchObject({ stores: [{ id: c.store_id }] });
+    });
+
+    it('un archivo que solo son conteos no pregunta por los saldos de la tienda que importa', async () => {
+      const { a, c } = await twoStores(false);
+      await load(a, [balance(SQUARE)]);
+      const { job, card, stock } = await reviewed(a, [{ store: a, has: 10 }, { store: c, has: 10 }]);
+      expect(await card()).toBeNull();
+      postStockEntries();
+      await execute(a, job);
+      expect(await codesOf(job)).toEqual([]);
+      expect(await stock()).toEqual([15, 15]);
+    });
   });
 
   /** Balance, stock of a product the run created, and portfolio, in one import. */

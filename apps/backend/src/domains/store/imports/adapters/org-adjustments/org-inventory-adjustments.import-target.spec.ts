@@ -1049,6 +1049,54 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
       });
     });
 
+    it.each<['yes' | 'no' | null]>([[null], ['yes'], ['no']])(
+      'con existencias en una tienda con balance, la fila es un conteo y carga sin preguntar (tarjeta de la otra tienda: %s)',
+      async (chosen) => {
+        await withTwoStores(async (h) => {
+          const w = await world(h);
+          const [north, south] = [`CON-${uid()}`, `CON-${uid()}`];
+          await w.product(h.a, north);
+          const inC = await w.product(h.c, south);
+          await w.stock(inC, h.c.location_id, 10);
+          const [ofA, ofC] = [{ id: h.a.store_id, name: 'Tienda Norte' }, { id: h.c.store_id, name: 'Tienda Sur' }];
+          w.balances.stores = chosen ? [ofA, ofC] : [ofC];
+          const load = await w.open('initial_stock', [
+            { sku: north, location: 'Bodega Norte', quantity: 3 },
+            { sku: south, location: 'Bodega Sur', quantity: 15 },
+          ]);
+          expect((await load.validate()).map((r) => r.issues.map((i) => i.code))).toEqual([[], ['count_fallback']]);
+          if (chosen) {
+            await h.insert('import_decisions', {
+              run_id: load.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: null,
+              kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: chosen },
+              suggested: { value: 'yes', details: { message: 'x', stores: [ofA] } },
+            });
+          }
+          expect(await load.execute()).toBe('completed');
+          expect(await load.errors()).toEqual([null, null]);
+          expect(await w.onHand(inC, h.c.location_id)).toBe(15);
+          // The count keeps its entry whatever was said of the balances.
+          expect(w.events.map((e) => e.store_id)).toEqual(chosen === 'yes' ? [h.c.store_id] : [h.a.store_id, h.c.store_id]);
+        });
+      },
+    );
+
+    it('si no se pudo leer si la tienda contabiliza, se pregunta una vez por página y no por cada fila', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        w.posts.mockResolvedValue(null as never);
+        const reads = async (rows: number) => {
+          const skus = Array.from({ length: rows }, () => `LEE-${uid()}`);
+          for (const sku of skus) await w.product(h.c, sku);
+          const load = await w.open('initial_stock', skus.map((sku) => ({ sku, location: 'Bodega Sur', quantity: 4 })));
+          w.posts.mockClear();
+          expect(await load.execute()).toBe('completed');
+          return w.posts.mock.calls.length;
+        };
+        expect(await reads(4)).toBe(await reads(1));
+      });
+    });
+
     it('el aviso de la central mira todas las tiendas, y si no se pudo comprobar lo dice', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
