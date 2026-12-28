@@ -2370,6 +2370,8 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
    * They are not rows of the file. Absent when there are none.
    */
   new_references?: { categories: number; brands: number };
+  /** Undone, but an entry of it counts again (its reversal was voided in Contabilidad): it can be undone once more. */
+  counts_again?: true;
 }
 
 export interface ImportSourceView {

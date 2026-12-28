@@ -97,6 +97,8 @@ import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import type { ImportRevertHandler } from '../revert/import-revert.service';
+import type { ImportApplyDb } from '../apply/import-apply.repository';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -626,6 +628,7 @@ export class ImportRunViewService {
       ...this.loadModules(run, status, tables),
       ...(await this.loadStop(run, status, reason)),
       ...(await this.newReferences(run, tables)),
+      ...(await this.countsAgain(run, status, tables)),
       ...(await this.outcomes?.count(run)),
     };
   }
@@ -652,6 +655,16 @@ export class ImportRunViewService {
         current,
       ),
     };
+  }
+
+  /** An undone import whose entries somebody brought back in Contabilidad offers «Deshacer» again (PERLA-U311 N1). */
+  private async countsAgain(run: StagingRunRecord, status: ImportRunStatus, tables: readonly StagingTableRecord[]): Promise<Pick<ImportRunView, 'counts_again'>> {
+    if (status !== 'reverted' || !run.undo_until || run.undo_until.getTime() <= Date.now()) return {};
+    for (const target of new Set(tables.map((t) => t.target_key))) {
+      const handler = (isImportTargetKey(target) ? this.registry.get(target) : undefined) as Partial<ImportRevertHandler> | undefined;
+      if ((await handler?.countsAgain?.(run, this.prisma as unknown as ImportApplyDb))?.length) return { counts_again: true };
+    }
+    return {};
   }
 
   /** Why the load is not going on: it waits for approvals, or it stopped with nothing written. */

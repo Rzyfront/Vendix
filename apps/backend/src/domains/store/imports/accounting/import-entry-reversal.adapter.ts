@@ -63,6 +63,12 @@ export interface ImportEntryReversalInput {
    * closed month of the current year is reversed with today's date (P-FQ6.2 B).
    */
   open_period_only?: boolean;
+  /**
+   * PERLA-U311 N1: the reversal goes to the period and the date of the
+   * ORIGINAL, whatever month its chain went through, and that month has to be
+   * open (`undoPlaces` says when it is this and when the last one's).
+   */
+  at_original?: boolean;
 }
 
 /** Decision of the read-only check (also the preview of u3-13). */
@@ -620,9 +626,12 @@ export class ImportEntryReversalAdapter {
     if ((chain.kind === 'live') !== (goal === 'revert')) {
       return { kind: 'already_reverted', reversal_entry_id: chain.last_id };
     }
-    const entry =
-      chain.last_id === original.id ? original : await this.loadEntry({ ...input, entry_id: chain.last_id }, tx);
-    return entry ? { entry } : { kind: 'not_found' };
+    if (chain.last_id === original.id) return { entry: original };
+    const last_entry = await this.loadEntry({ ...input, entry_id: chain.last_id }, tx);
+    if (!last_entry) return { kind: 'not_found' };
+    // The one to void is the last; when and where, and what is checked of that month, are of the original.
+    const { entry_date, fiscal_period_id, fiscal_period } = original;
+    return { entry: input.at_original ? { ...last_entry, entry_date, fiscal_period_id, fiscal_period } : last_entry };
   }
 
   private async loadEntry(
@@ -715,7 +724,7 @@ export class ImportEntryReversalAdapter {
       };
     }
 
-    if (input.open_period_only) {
+    if (input.open_period_only || input.at_original) {
       return {
         kind: 'blocked',
         reason: 'period_closed',

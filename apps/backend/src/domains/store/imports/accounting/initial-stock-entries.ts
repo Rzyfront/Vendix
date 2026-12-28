@@ -4,13 +4,14 @@ import { PRESENTED_DECLARATION_STATUSES } from '../../accounting/journal-entries
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { RevertBlockReason } from '../contracts/imports-contract';
 import { EntryPeriodClosedError, holdEntryPeriods, type EntityScope } from './entry-periods';
-import { importRevertStockKey } from '../revert/import-revert-words';
+import { IMPORT_REVERT_ENTRY_KEYS, importRevertStockKey } from '../revert/import-revert-words';
 import { readEntryChains, type EntryChainState } from './entry-reversal-chain';
 import {
   INITIAL_STOCK_REGISTER,
   INITIAL_STOCK_REGISTER_EFFECT,
-  displacedHistoricalEntry,
+  displacedHistoricalEntries,
   liveHistoricalEntries,
+  type DisplacedEntry,
   type LiveHistoricalEntry,
 } from './initial-stock-period';
 import { inRunFamily, runFamily } from './run-family';
@@ -110,8 +111,7 @@ export interface InitialStockRegister extends InitialStockRegisterHead {
   loads: { effect_id: bigint; entry_id: number; restored_by: number | null; stock_undone: boolean; closed: boolean }[];
 }
 
-/** Historical entry voided out of its month. */
-export type DisplacedEntry = NonNullable<Awaited<ReturnType<typeof displacedHistoricalEntry>>>;
+export type { DisplacedEntry };
 
 /** How the end of a load or of an undo left what one sheet took out. */
 export interface InitialStockSheet {
@@ -142,6 +142,8 @@ export class InitialStockBlockedError extends Error {
     readonly reason: RevertBlockReason,
     readonly entry_id: number,
     message: string,
+    /** When the entry is not the load but the historical one. */
+    private readonly key?: string,
   ) {
     super(message);
     this.name = 'InitialStockBlockedError';
@@ -149,7 +151,7 @@ export class InitialStockBlockedError extends Error {
 
   /** What the undo writes down with the reason (PERLA-U311 Q5). */
   get message_key(): string | undefined {
-    return importRevertStockKey(this.reason);
+    return this.key ?? importRevertStockKey(this.reason);
   }
   get ref(): { ref_table: string; ref_id: number } {
     return { ref_table: 'accounting_entries', ref_id: this.entry_id };
@@ -446,9 +448,9 @@ export class InitialStockEntries {
     return [...out.values()].filter((o) => !o.amount.isZero()).sort((a, b) => a.run_number - b.run_number);
   }
 
-  /** A historical entry voided with the date of another month: its load may not come back yet (PERLA-U311 N1). */
-  displaced(db: Db, run: Pick<InitialStockRun, 'id' | 'organization_id'>, prefix: string): Promise<DisplacedEntry | null> {
-    return displacedHistoricalEntry(db, run, prefix);
+  /** Historical entries that went out and still leave something in some month: their load may not come back yet (PERLA-U311 N1). */
+  displaced(db: Db, run: Pick<InitialStockRun, 'id' | 'organization_id'>, prefix: string, only?: readonly number[]): Promise<DisplacedEntry[]> {
+    return displacedHistoricalEntries(db, run, prefix, { only });
   }
 
   /** Whether the entries of a sheet were ever published. */
@@ -489,11 +491,18 @@ export class InitialStockEntries {
 
   // ── Writes ─────────────────────────────────────────────────────────────────
 
-  /** {@link holdEntryPeriods} of the loads: a closed month is a reason of the load that has it. */
-  async holdPeriods(tx: Db, scope: EntityScope, entry_ids: readonly number[]): Promise<void> {
-    await holdEntryPeriods(tx, scope, entry_ids).catch((error: unknown) => {
+  /**
+   * {@link holdEntryPeriods} of the loads and, in the same call, of the
+   * historical entries that go out in their own month (PERLA-U311 Q1, N1): a
+   * closed month is a reason of the one that has it.
+   */
+  async holdPeriods(tx: Db, scope: EntityScope, entry_ids: readonly number[], historical: readonly number[] = []): Promise<void> {
+    await holdEntryPeriods(tx, scope, [...historical, ...entry_ids]).catch(async (error: unknown) => {
       if (!(error instanceof EntryPeriodClosedError)) throw error;
-      throw new InitialStockBlockedError('period_closed', error.entry_id, error.message);
+      const own = [...(await this.facts(tx, scope, historical)).values()].find((f) => f.period_id === Number(error.period.id));
+      throw own
+        ? new InitialStockBlockedError('period_closed', own.id, error.message, IMPORT_REVERT_ENTRY_KEYS.own_month)
+        : new InitialStockBlockedError('period_closed', error.entry_id, error.message);
     });
   }
 
@@ -603,7 +612,7 @@ export class InitialStockEntries {
    * undone. A load that does not fit waits by itself: the others come back.
    * Idempotent and resumable: `page` opens one transaction per page. Returns,
    * by sheet, how many loads came back and how many still wait, and the entry
-   * voided with the date of another month that holds them all (PERLA-U311 N1).
+   * voided out of its own month that holds them all (PERLA-U311 N1).
    */
   async settle(
     db: Db,
@@ -623,7 +632,7 @@ export class InitialStockEntries {
           const scope = await this.scopeOf(tx, run, register);
           const found = scope ? await this.toRestore(tx, scope, register) : { entry_ids: [], held: [] };
           const wanted = found.entry_ids.length + found.held.length;
-          const displaced = wanted > 0 ? await this.displaced(tx, run, register.prefix) : null;
+          const [displaced] = wanted > 0 ? await this.displaced(tx, run, register.prefix) : [];
           if (displaced) return { done: true, restored: 0, waiting: wanted, displaced };
           const ids = found.entry_ids.filter((id) => !refused.has(id));
           const waiting = found.held.length + (found.entry_ids.length - ids.length);

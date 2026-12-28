@@ -49,6 +49,8 @@ export const importRevertReasonText = (reason: RevertBlockReason, effect?: Effec
 export const IMPORT_REVERT_ENTRY_KEYS = {
   /** The entry only goes out in its own month, and it is closed. */
   own_month: 'imports.revert.entry.own_month_closed',
+  /** Somebody voided it with the date of another month: that voiding goes first. */
+  displaced: 'imports.revert.entry.voided_elsewhere',
   stock_period_closed: 'imports.revert.entry.stock_period_closed',
   stock_declaration_presented: 'imports.revert.entry.stock_declaration_presented',
   stock_entry_reconciled: 'imports.revert.entry.stock_entry_reconciled',
@@ -70,6 +72,8 @@ const STOCK_FIRST = 'Deshaz primero la importación del inventario y después es
 const ENTRY_TEXTS: Readonly<Record<string, (f: ImportRevertEntryFacts) => string>> = {
   [IMPORT_REVERT_ENTRY_KEYS.own_month]: (f) =>
     `El asiento ${f.entry_number} por ${f.amount} es de ${f.month}, que está cerrado. Mueve inventario: anularlo con otra fecha lo contaría dos veces. Reabre ${f.month} en Contabilidad y vuelve a deshacer`,
+  [IMPORT_REVERT_ENTRY_KEYS.displaced]: (f) =>
+    `El asiento ${f.entry_number} por ${f.amount} es de ${f.month} y se anuló en Contabilidad con fecha de otro mes: entre los dos, el inventario contaría dos veces. Reabre ${f.month} si está cerrado, anula en Contabilidad esa anulación y vuelve a deshacer este mismo mes`,
   [IMPORT_REVERT_ENTRY_KEYS.stock_period_closed]: (f) =>
     `La carga inicial de inventario (asiento ${f.entry_number} por ${f.amount}) tendría que volver a contar en ${f.month}, que está cerrado. ${STOCK_FIRST}, o reabre ${f.month} en Contabilidad`,
   [IMPORT_REVERT_ENTRY_KEYS.stock_declaration_presented]: (f) =>
@@ -92,6 +96,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'imports.revert.stock.effect_incomplete': 'Falta información de la carga para devolver este inventario; ajústalo desde Inventario',
   'imports.revert.stock.cost_changed': 'El costo cambió después de la carga',
   [IMPORT_REVERT_ENTRY_KEYS.own_month]: 'Mueve inventario y su mes está cerrado: reábrelo en Contabilidad y vuelve a deshacer',
+  [IMPORT_REVERT_ENTRY_KEYS.displaced]: 'Mueve inventario y se anuló en Contabilidad con fecha de otro mes: reabre su mes si está cerrado, anula esa anulación y vuelve a deshacer este mismo mes',
   [IMPORT_REVERT_ENTRY_KEYS.stock_period_closed]: `La carga inicial de inventario tendría que volver a contar en un mes cerrado. ${STOCK_FIRST}, o reabre ese mes en Contabilidad`,
   [IMPORT_REVERT_ENTRY_KEYS.stock_declaration_presented]: `La carga inicial de inventario ya está en una declaración presentada. ${STOCK_FIRST}`,
   [IMPORT_REVERT_ENTRY_KEYS.stock_entry_reconciled]: `La carga inicial de inventario está en una conciliación. ${STOCK_FIRST}`,
