@@ -387,7 +387,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       db,
       importScopedSql`SELECT d."kind", d."suggested" FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')}
-          AND d."kind" IN ('opening_overlap', 'auto_entries_overlap', 'period', 'journal_repeated') AND d."status" = 'resolved'
+          AND d."kind" IN ('opening_overlap', 'auto_entries_overlap', 'period') AND d."status" = 'resolved'
         ORDER BY d."id"`,
     );
     const details = (kind: string) => record(record(cards.filter((c) => c.kind === kind).at(-1)?.suggested).details);
@@ -395,9 +395,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const cutoff = details('opening_overlap').cutoff_date;
     const overlap = details('auto_entries_overlap');
     const { periods } = details('period');
-    const { mark: repeated } = details('journal_repeated');
     return {
-      repeated: typeof repeated === 'string' ? repeated : null,
       cutoff_date: typeof cutoff === 'string' ? cutoff : null,
       new_periods: Array.isArray(periods) ? periods.map(String) : [],
       periods: items(overlap.periods).map((p) => Number(p.id)),

@@ -4,6 +4,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../../common/services/data/de
 import { ENTRY_TOTAL_MAX } from '../../../accounting/journal-entries/journal-entries.service';
 import {
   readAutoEntriesChoice,
+  repeatedAgainValue,
   stockMark,
   writeAutoEntriesChoice,
   type AutoEntriesChoice,
@@ -260,7 +261,7 @@ export interface JournalPlanInput {
   /** Load only: rows the preview left out. They stay out although the reason is gone. */
   kept_out?: ReadonlySet<number>;
   /** Load only: what the cards said when the person answered them. */
-  answered?: { cutoff_date: string | null; new_periods: readonly string[]; periods: readonly number[]; groups: readonly string[]; repeated?: string | null };
+  answered?: { cutoff_date: string | null; new_periods: readonly string[]; periods: readonly number[]; groups: readonly string[] };
 }
 
 // ─── Plan ───────────────────────────────────────────────────────────────────
@@ -829,45 +830,53 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     }
   }
 
+  // The next two cards say what is going to enter: neither counts what
+  // another answer already leaves out. So the load, which starts from the rows
+  // the preview left, finds the same entries and the same figure.
+  const later = leavesLater(input, stateOf);
+  const owed_choice = decisions[PORTFOLIO_OVERLAP_KIND];
+  const leaves_owed = owed_choice === JOURNAL_VALUES.exclude ? movesPortfolio(input.portfolio ?? []) : () => false;
+  // Without an answer they show the recommended one, unless a later card was
+  // already answered over them: taking them out would change what it said.
+  const suggest = decisions.period === undefined && decisions.auto_entries_overlap === undefined;
+
   // Already in the books, from another import (N4).
   const { repeated } = input;
-  const twice = repeated?.size ? drafts.filter((d) => repeated.has(candidateOf(d).id)) : [];
+  const isRepeated = (d: Draft): boolean => !!repeated?.has(candidateOf(d).id);
+  const twice = repeated?.size ? drafts.filter((d) => isRepeated(d) && !later(d) && !leaves_owed(d)) : [];
   if (repeated && twice.length > 0) {
     const chosen = decisions.journal_repeated;
-    const mark = markOfRepeated(twice);
+    const again = repeatedAgainValue(markOfRepeated(twice));
     const known = (d: Draft): ImportedEntry => repeated.get(candidateOf(d).id) as ImportedEntry;
     const one = twice.length === 1;
-    // At load, the ones it excludes are already out: whatever is left was never asked.
-    const seen = !loading || (chosen === JOURNAL_VALUES.load_anyway && input.answered?.repeated === mark);
     add(
       {
         kind: 'journal_repeated',
         message: `${one ? 'Este asiento ya está cargado' : `Estos ${thousands(twice.length)} asientos ya están cargados`} con el mismo comprobante, fecha y total: ${list(twice.map((d) => `${d.reference} (${known(d).entry_number}, importación #${known(d).run_number})`))}`,
         options: [
           { value: JOURNAL_VALUES.exclude, label: one ? 'Excluirlo' : 'Excluirlos', description: `Recomendada: ya ${one ? 'está' : 'están'} en tu contabilidad.` },
-          { value: JOURNAL_VALUES.load_anyway, label: one ? 'Cargarlo otra vez' : 'Cargarlos otra vez', description: `Entiendo que ${one ? 'quedará contado' : 'quedarán contados'} dos veces.` },
+          { value: again, label: one ? 'Cargarlo otra vez' : 'Cargarlos otra vez', description: `Entiendo que ${one ? 'quedará contado' : 'quedarán contados'} dos veces.` },
         ],
-        details: { count: twice.length, mark, entries: twice.slice(0, MAX_REPEATED).map((d) => ({ reference: d.reference, date: d.date, total: d.debits.toFixed(2), ...known(d) })) },
-        subject: mark,
+        details: { count: twice.length, accounts: twice.slice(0, MAX_REPEATED).map((d) => candidateOf(d).id), entries: twice.slice(0, MAX_REPEATED).map((d) => ({ reference: d.reference, date: d.date, total: d.debits.toFixed(2), ...known(d) })) },
       },
-      seen && (chosen === JOURNAL_VALUES.exclude || chosen === JOURNAL_VALUES.load_anyway),
+      // At load, the ones it excludes are already out: whatever is left was never asked.
+      chosen === again || (chosen === JOURNAL_VALUES.exclude && !loading),
     );
-    if (chosen !== JOURNAL_VALUES.load_anyway) {
+    if (chosen === JOURNAL_VALUES.exclude || (chosen !== again && suggest)) {
       drop((d) => {
-        const found = repeated.get(candidateOf(d).id);
+        const found = later(d) ? undefined : repeated.get(candidateOf(d).id);
         return found ? { code: 'excluded_by_decision', message: `ya está cargado: es el asiento ${found.entry_number} de la importación #${found.run_number}` } : null;
       });
     }
   }
 
   // Already in the books as opening portfolio (PERLA-O6 c.9).
-  const owed = portfolioCard(drafts, input.portfolio ?? []);
+  const owed = portfolioCard(drafts.filter((d) => !later(d)), input.portfolio ?? []);
   if (owed) {
-    const chosen = decisions[PORTFOLIO_OVERLAP_KIND];
     // At load, the ones it excludes are already out: whatever is left was never asked.
-    add(owed.card, chosen === owed.load || (chosen === JOURNAL_VALUES.exclude && !loading));
-    if (chosen !== owed.load) {
-      drop((d) => (owed.touches(d) ? { code: 'excluded_by_decision', message: `mueve ${owed.accounts} y esa cartera ya está cargada con su asiento` } : null));
+    add(owed.card, owed_choice === owed.load || (owed_choice === JOURNAL_VALUES.exclude && !loading));
+    if (owed_choice === JOURNAL_VALUES.exclude || (owed_choice !== owed.load && suggest)) {
+      drop((d) => (owed.touches(d) && !later(d) ? { code: 'excluded_by_decision', message: `mueve ${owed.accounts} y esa cartera ya está cargada con su asiento` } : null));
     }
   }
 
@@ -999,6 +1008,19 @@ function tableNotices(entries: readonly JournalEntryPlan[], excluded: JournalPla
   ];
 }
 
+/** Whether a card further on already has the answer that leaves this entry out: no period for it, or one with automatic entries. */
+function leavesLater(input: JournalPlanInput, stateOf: (date: string) => DayState): (d: Draft) => boolean {
+  const { decisions } = input;
+  const no_periods = decisions.period === JOURNAL_VALUES.exclude;
+  const no_autos = readAutoEntriesChoice(decisions.auto_entries_overlap)?.autos === 'exclude';
+  const busy = new Set(input.autos.filter((a) => a.count > 0).map((a) => a.period_id));
+  return (d) => (no_periods && 'create' in stateOf(d.date)) || (no_autos && d.period_id !== null && busy.has(d.period_id));
+}
+
+/** Entries up to the cut-off of a portfolio of the books that move its account. */
+const movesPortfolio = (portfolio: readonly LivePortfolio[]) => (d: Draft): boolean =>
+  portfolio.some((p) => d.date <= p.until && d.lines.some((l) => l.account_code.startsWith(p.prefix)));
+
 /** Entries the card of the repeated ones lists. */
 const MAX_REPEATED = 100;
 const markOfRepeated = (drafts: readonly Draft[]): string =>
@@ -1009,7 +1031,7 @@ const markOfRepeated = (drafts: readonly Draft[]): string =>
  * loaded with its own entries: they would count it twice.
  */
 function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfolio[]) {
-  const moves = (d: Draft, p: LivePortfolio): boolean => d.date <= p.until && d.lines.some((l) => l.account_code.startsWith(p.prefix));
+  const moves = (d: Draft, p: LivePortfolio): boolean => movesPortfolio([p])(d);
   const found = portfolio
     .map((p) => {
       const own = drafts.filter((d) => moves(d, p));
@@ -1032,7 +1054,6 @@ function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfol
       { value: load, label: count === 1 ? 'Cargarlo' : 'Cargarlos', description: `Entiendo que ${accounts} suma los dos valores.` },
     ],
     details: { count, accounts: found.map((p) => ({ account: p.prefix, name: p.label, cutoff_date: p.until, portfolio: p.amount.toFixed(2), entries: p.net.toFixed(2) })) },
-    subject: load,
   };
   return { card, touches, load, accounts };
 }

@@ -942,8 +942,9 @@ export function importNeedsTyped(
       return value === 'load_anyway' || /^replace:\d+\+/.test(value);
     case 'opening_double_count':
     case 'opening_overlap':
-    case 'journal_repeated':
       return value === 'load_anyway';
+    case 'journal_repeated':
+      return value.startsWith('load_anyway:');
     case 'stock_difference':
       return true;
     case 'portfolio_overlap':

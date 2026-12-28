@@ -17,7 +17,7 @@ import { readEntryChains } from './entry-reversal-chain';
  * - of the portfolio: `included:<entries>:<documents>` (the entries already
  *   have it: the documents load without one) or `post:<entries>` (with their
  *   entry);
- * - of the entries: `exclude` or `load:<account>=<net>+…`.
+ * - of the entries: `exclude` or `load:<account>=<net>/<portfolio>+…`.
  */
 export const PORTFOLIO_OVERLAP_KIND = 'portfolio_overlap';
 export const PORTFOLIO_PREFIX_DIGITS = 4;
@@ -28,8 +28,8 @@ const LOAD = 'load:';
 
 export const portfolioIncludedValue = (entries: Prisma.Decimal, documents: Prisma.Decimal): string => `included:${entries.toFixed(2)}:${documents.toFixed(2)}`;
 export const portfolioPostValue = (entries: Prisma.Decimal): string => `post:${entries.toFixed(2)}`;
-export const portfolioLoadValue = (nets: readonly { prefix: string; net: Prisma.Decimal }[]): string =>
-  `${LOAD}${nets.map((n) => `${n.prefix}=${n.net.toFixed(2)}`).join('+')}`;
+export const portfolioLoadValue = (found: readonly { prefix: string; net: Prisma.Decimal; amount: Prisma.Decimal }[]): string =>
+  `${LOAD}${found.map((n) => `${n.prefix}=${n.net.toFixed(2)}/${n.amount.toFixed(2)}`).join('+')}`;
 
 /** Whether the answer asks to type CARGAR: it counts something twice, or leaves a difference. */
 export function isTypedPortfolioChoice(value: string): boolean {
@@ -111,12 +111,14 @@ async function liveOf<T extends { id: number | null }>(db: Db, scope: EntityScop
 /**
  * Documents of the portfolio that loaded without an entry because the
  * historical entries of these books already had them, and are still there.
- * `run_id`: only the ones of that import.
+ * `run_id`: only the ones of that import. `moved_by`: only the ones whose
+ * account is moved by these items of historical entries, in every store that
+ * keeps the same books.
  */
 export async function portfolioInsideHistory(
   db: Db,
   tenant: { store_id: number } | { organization_id: number },
-  { run_id, items }: { run_id?: number; items?: readonly number[] } = {},
+  { run_id, items, moved_by }: { run_id?: number; items?: readonly number[]; moved_by?: readonly number[] } = {},
 ): Promise<{ documents: number; amount: Prisma.Decimal }> {
   const [found] = await importScopedQueryRaw<{ documents: number; amount: Prisma.Decimal | null }[]>(
     db,
@@ -127,7 +129,13 @@ export async function portfolioInsideHistory(
         ${run_id === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" = ${run_id}`}
         ${items === undefined ? Prisma.empty : Prisma.sql`AND i."id" = ANY(${items.map(BigInt)}::bigint[])`}
         AND EXISTS (SELECT 1 FROM "import_decisions" d WHERE d."run_id" = i."run_id" AND d."table_id" = i."table_id" AND d."kind" = ${PORTFOLIO_OVERLAP_KIND}
-          AND d."status" = 'resolved' AND starts_with(COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}'), 'included:'))`,
+          AND d."status" = 'resolved' AND starts_with(COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}'), 'included:')
+          ${moved_by === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "import_run_items" h
+            JOIN "accounting_entries" e ON e."id" = h."entity_id" AND e."organization_id" = i."organization_id"
+            JOIN "accounting_entities" n ON n."id" = e."accounting_entity_id" AND (n."store_id" IS NULL OR n."store_id" = i."store_id")
+            JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+            WHERE h."id" = ANY(${moved_by.map(BigInt)}::bigint[]) AND h."organization_id" = i."organization_id" AND h."entity" = 'journal_entries'
+              AND starts_with(c."code", d."suggested" #>> '{details,account}'))`})`,
   );
   return { documents: Number(found?.documents ?? 0), amount: new Prisma.Decimal(found?.amount ?? 0) };
 }

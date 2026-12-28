@@ -347,14 +347,14 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
   describe('asientos históricos (u5-33): CARGAR solo cuando algo queda dos veces o con diferencia', () => {
     const cases: [ImportDecisionView['kind'], string, RegExp | null][] = [
       ['journal_repeated', 'exclude', null],
-      ['journal_repeated', 'load_anyway', /dos veces/],
+      ['journal_repeated', 'load_anyway:0a1b2c3d4e5f', /dos veces/],
       ['stock_difference', 'accept:300.00', /diferencia/],
       ['portfolio_overlap', 'included:100.00:100.00', null],
       ['portfolio_overlap', 'included:80.00:100.00', /sin asiento.*diferencia/],
       ['portfolio_overlap', 'post:0.00', null],
       ['portfolio_overlap', 'post:100.00', /los dos valores/],
       ['portfolio_overlap', 'exclude', null],
-      ['portfolio_overlap', 'load:1305=100.00', /los dos valores/],
+      ['portfolio_overlap', 'load:1305=100.00/80.00', /los dos valores/],
     ];
     for (const [kind, value, consequence] of cases) {
       it(`${kind} · ${value}`, () => {

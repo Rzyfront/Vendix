@@ -112,10 +112,12 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
     expect(p.pending).toMatchObject({ kind: 'journal_repeated', message: expect.stringContaining('CE-1 (AE-7, importación #3)') });
     const out = plan(file, { repeated, decisions: { journal_repeated: 'exclude' } });
     expect([out.pending, out.entries.map((e) => e.reference), messagesOf(out, 1)[0]]).toEqual([null, ['CE-2'], expect.stringContaining('AE-7')]);
-    const loading = (mark: string | null) =>
-      plan(file, { repeated, decisions: { journal_repeated: 'load_anyway' }, answered: { cutoff_date: null, new_periods: [], periods: [], groups: [], repeated: mark } });
-    const { mark } = p.pending!.details as { mark: string };
-    expect([loading(mark).pending, loading(mark).entries.length, loading('otro').pending?.kind]).toEqual([null, 2, 'journal_repeated']);
+    const loading = (value: string) => plan(file, { repeated, decisions: { journal_repeated: value }, answered: { cutoff_date: null, new_periods: [], periods: [], groups: [] } });
+    const again = p.pending!.options[1].value;
+    expect(again).toMatch(/^load_anyway:[0-9a-f]{12}$/);
+    expect([loading(again).pending, loading(again).entries.length]).toEqual([null, 2]);
+    // Neither another mark, nor none, nor «Excluirlo» for one that arrives at the load.
+    expect(['load_anyway:000000000000', 'load_anyway', 'exclude'].map((value) => loading(value).pending?.kind)).toEqual(Array(3).fill('journal_repeated'));
   });
 
   it('cartera ya cargada: pregunta por los asientos hasta su corte que mueven esa cuenta; otro valor vuelve a preguntar', () => {
@@ -123,11 +125,12 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
     const file = [...pair('SI', 100, '15/10/2026', ['130505', '310505']), ...pair('VTA', 40, '16/10/2026', ['130505', '110505']), ...pair('CE', 5)];
     const p = plan(file, { portfolio });
     expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '1305', portfolio: '100.00', entries: '100.00' }] } });
-    expect(p.pending!.options.map((o) => o.value)).toEqual(['exclude', 'load:1305=100.00']);
+    expect(p.pending!.options.map((o) => o.value)).toEqual(['exclude', 'load:1305=100.00/100.00']);
     const answered = (value: string) => plan(file, { portfolio, decisions: { portfolio_overlap: value } });
     expect([answered('exclude').pending, answered('exclude').entries.map((e) => e.reference)]).toEqual([null, ['VTA', 'CE']]);
-    expect([answered('load:1305=100.00').pending, answered('load:1305=100.00').entries.length]).toEqual([null, 3]);
-    expect(answered('load:1305=90.00').pending?.kind).toBe('portfolio_overlap');
+    expect([answered('load:1305=100.00/100.00').pending, answered('load:1305=100.00/100.00').entries.length]).toEqual([null, 3]);
+    // Another value of the entries, or of the portfolio.
+    expect(['load:1305=90.00/100.00', 'load:1305=100.00/90.00', 'load:'].map((value) => answered(value).pending?.kind)).toEqual(Array(3).fill('portfolio_overlap'));
     expect(plan(pair('CE', 5), { portfolio }).cards).toEqual([]);
   });
 });

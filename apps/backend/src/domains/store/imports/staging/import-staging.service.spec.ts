@@ -1003,7 +1003,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         const cards = (kind: string) => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === kind && c.status !== 'obsolete');
-        const decide = (card: any, value: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value } as any));
+        const decide = (card: any, value: string, typed_confirmation?: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
         const seen = () => (portfolio.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
         return { w, run, tableId, portfolioId, question, subledgersCard, decisionCards, again, cards, decide, seen };
@@ -1078,6 +1078,37 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         t.decisionCards.mockResolvedValue(all.slice(0, 2));
         await t.again();
         expect(t.cards(DOUBLE).map((c: any) => [c.suggested.details.message, c.status])).toEqual([['general', 'resolved'], ['account:1435', 'resolved']]);
+      });
+
+      it.each([
+        ['portfolio_overlap', 'load:1305=70.00/100.00', (...a: string[]) => a.map((account) => ({ account, entries: '70.00' }))],
+        ['journal_repeated', 'load_anyway:0123456789ab', (...a: string[]) => a],
+      ])('%s: lo respondido se conserva mientras la tarjeta diga lo mismo; con otra cuenta u otro asiento vuelve a preguntar', async (kind, load, accounts) => {
+        const t = await opening();
+        const card = (listed: string[], value = load) => t.decisionCards.mockResolvedValue([{ kind, impact: 'high', message: 'x', options: [option('exclude'), option(value)], details: { count: listed.length, accounts: accounts(...listed) } }]);
+        const status = () => t.cards(kind).map((c: any) => c.status);
+        for (const answer of ['exclude', load]) {
+          card(['1305', '2205']);
+          await t.again();
+          const [open] = t.cards(kind);
+          if (answer === load) await expect(t.decide(open, load)).rejects.toBeInstanceOf(VendixHttpException);
+          await t.decide(open, answer, answer === load ? 'CARGAR' : undefined);
+          await t.again();
+          expect(status()).toEqual(['resolved']);
+          // Fewer of the ones it named: «No cargarlos» still covers them.
+          card(['1305']);
+          await t.again();
+          expect(status()).toEqual(['resolved']);
+          card(['1305', '1330']);
+          await t.again();
+          expect(status()).toEqual(['open']);
+        }
+        // Another figure is another answer.
+        card(['1305', '1330']);
+        await t.decide(t.cards(kind)[0], load, 'CARGAR');
+        card(['1305', '1330'], `${load}9`);
+        await t.again();
+        expect(status()).toEqual(['open']);
       });
 
       it('«Cargar igual» en el doble conteo pide escribir CARGAR', async () => {
