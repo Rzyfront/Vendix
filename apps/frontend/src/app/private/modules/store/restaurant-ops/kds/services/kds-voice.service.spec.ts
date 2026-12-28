@@ -2,9 +2,10 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Store } from '@ngrx/store';
+import { type Action, Store } from '@ngrx/store';
 import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
 import { NotificationSoundPlayerService } from '../../../../../../core/services/notification-sound-player.service';
+import { authReducer, initialAuthState } from '../../../../../../core/store/auth/auth.reducer';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type { KitchenTicket } from '../interfaces';
 import { KdsVoicePlayerService } from './kds-voice-player.service';
@@ -83,10 +84,10 @@ describe('KdsVoiceService (QUI-1272)', () => {
   };
 
   /** Responde (o falla, sin valor) la lectura del interruptor al entrar. */
-  const answerSwitch = (enabled?: boolean) => {
+  const answerSwitch = (enabled?: boolean, mode?: string) => {
     const req = http.expectOne((r) => r.method === 'GET' && r.url.endsWith('/store/kds/voice/status'));
     if (enabled === undefined) req.flush(null, { status: 500, statusText: 'x' });
-    else req.flush({ data: { enabled } });
+    else req.flush({ data: { enabled, mode } });
   };
 
   const finish = async () => {
@@ -134,7 +135,17 @@ describe('KdsVoiceService (QUI-1272)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: StoreSettingsFacade, useValue: { settings } },
-        { provide: Store, useValue: { selectSignal: () => storeVoice } },
+        {
+          provide: Store,
+          useValue: {
+            selectSignal: () => storeVoice,
+            dispatch: (action: Action) =>
+              storeVoice.update(
+                (store_settings) =>
+                  authReducer({ ...initialAuthState, store_settings }, action).store_settings,
+              ),
+          },
+        },
         { provide: KdsVoicePlayerService, useValue: player },
         { provide: BrowserSpeechService, useValue: browserSpeech },
         { provide: NotificationSoundPlayerService, useValue: sounds },
@@ -307,6 +318,31 @@ describe('KdsVoiceService (QUI-1272)', () => {
       observe([ticket(1)]);
       await settle();
       expect(player.play).not.toHaveBeenCalled();
+    });
+
+    it('el dueño volvió a la voz gratis desde otro equipo: el tablero deja de gastar (QUI-1466)', async () => {
+      storeVoice.set({ voice: { default_mode: 'vendix' } });
+      voice.useStoreMode();
+      expect(voice.activeSource()).toBe('vendix');
+
+      voice.enter(0);
+      answerSwitch(true, 'device');
+      expect(preferences.mode()).toBe('device');
+      expect(voice.activeSource()).toBe('device');
+      observe([]);
+      observe([ticket(1)]);
+      await settle();
+      http.expectNone((r) => r.method === 'POST');
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(1);
+    });
+
+    it('la voz propia de la pantalla no cambia con la de la tienda (QUI-1466)', () => {
+      storeVoice.set({ voice: { default_mode: 'device' } });
+      voice.setMode('device');
+      voice.enter(0);
+      answerSwitch(true, 'vendix');
+      expect(preferences.storeMode()).toBe('vendix');
+      expect(preferences.mode()).toBe('device');
     });
 
     it('si la lectura falla queda lo que decía la sesión, sin avisos', () => {

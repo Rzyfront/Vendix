@@ -27,6 +27,7 @@
 **/core/guards/landing-only.guard.spec.ts
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
+**/core/guards/vex-access.guard.spec.ts
 **/core/interceptors/image-sizes.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.plan-sale.spec.ts

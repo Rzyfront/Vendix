@@ -69,6 +69,11 @@ export const vexAccessGuard: CanActivateFn = async () => {
     } catch {
       // Fail closed below.
     }
+  } else {
+    // QUI-1466: the session copy survives a reload. Without holding the view,
+    // read the settings again so this device follows the store's current voice
+    // and stops spending AI balance if the owner went back to the free one.
+    settingsService.getSettings().subscribe({ error: () => undefined });
   }
 
   if (!settingsFacade.vexEnabled()) {

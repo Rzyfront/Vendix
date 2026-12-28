@@ -10,6 +10,7 @@ import {
   type ActiveVoiceSource,
   type VoiceReadoutMode,
 } from '../../../../../../core/services/voice-readout.types';
+import { StoreVoiceModeService } from '../../../../../../core/services/store-voice-mode.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import type { KdsClosedTicketRef, KitchenTicket } from '../interfaces';
@@ -110,6 +111,7 @@ export class KdsVoiceService {
   private readonly sounds = inject(NotificationSoundPlayerService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly preferences = inject(KdsVoicePreferencesService);
+  private readonly storeVoice = inject(StoreVoiceModeService);
 
   private readonly tracker = new KdsVoiceTracker();
   private readonly phrases = new Map<string, ArrayBuffer>();
@@ -241,16 +243,17 @@ export class KdsVoiceService {
   }
 
   /**
-   * Lee el interruptor de la tienda al entrar al tablero.
+   * Lee el interruptor y la voz de la tienda al entrar al tablero.
    * Si el modo es «este equipo» no se toca ningún endpoint de síntesis; este
-   * GET solo consulta el ajuste de la tienda (no depende del plan ni del cupo).
+   * GET solo consulta los ajustes de la tienda (no depende del plan ni del cupo).
    */
   private readSwitch(): void {
     this.switchRead?.unsubscribe();
     this.switchRead = this.http
-      .get<{ data: { enabled: boolean } }>(`${environment.apiUrl}/store/kds/voice/status`)
+      .get<{ data: { enabled: boolean; mode?: VoiceReadoutMode } }>(`${environment.apiUrl}/store/kds/voice/status`)
       .subscribe({
         next: (response) => {
+          this.storeVoice.sync(response?.data?.mode);
           const enabled = response?.data?.enabled;
           if (typeof enabled !== 'boolean' || enabled === this.available()) return;
           this.storeSwitch.set(enabled);

@@ -15,8 +15,9 @@ import {
 /**
  * Desde este día la voz empieza en la del dispositivo (QUI-1466). Quien creó su
  * usuario después nunca oyó la de Vendix sin activarla: no hay cambio que avisar.
+ * Hora de Colombia. Al unir, poner el día real de la publicación.
  */
-const DEVICE_VOICE_SINCE = Date.parse('2026-12-29T00:00:00Z');
+const DEVICE_VOICE_SINCE = Date.parse('2026-12-30T00:00:00-05:00');
 
 type SavedPrefs = Partial<Record<keyof VoiceReadoutPrefs | 'moved', unknown>>;
 

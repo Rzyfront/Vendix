@@ -85,6 +85,11 @@ import {
               >
                 Activar
               </app-button>
+              @if (balanceUnread()) {
+                <app-button variant="outline" size="sm" (clicked)="retryBalance()">
+                  Reintentar
+                </app-button>
+              }
               <app-button variant="outline" size="sm" (clicked)="asking.set(null)">
                 Seguir gratis
               </app-button>
@@ -435,6 +440,7 @@ export class VoiceModeSelectorComponent {
     const usage = this.usage();
     return usage === undefined ? null : voiceBalanceMessage(usage);
   });
+  protected readonly balanceUnread = computed(() => this.usage() === null);
   protected readonly canActivate = computed(() => {
     const usage = this.usage();
     if (usage === undefined) return false;
@@ -514,6 +520,11 @@ export class VoiceModeSelectorComponent {
     this.asking.set(null);
     if (mode === 'store') this.useStoreRequested.emit();
     else if (mode) this.modeChange.emit(mode);
+  }
+
+  protected retryBalance(): void {
+    const mode = this.asking();
+    if (mode) void this.askBeforeSpending(mode);
   }
 
   private async askBeforeSpending(mode: VoiceReadoutMode | 'store'): Promise<void> {

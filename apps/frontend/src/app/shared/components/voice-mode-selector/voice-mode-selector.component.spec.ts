@@ -96,6 +96,20 @@ describe('VoiceModeSelectorComponent', () => {
     expect(button('Activar')!.disabled).toBeFalse();
   });
 
+  it('si no se pudo leer el saldo lo dice y deja volver a mirarlo', async () => {
+    usage = null;
+    await choose('vendix');
+    expect(find('voice-cost-confirm')!.textContent).toContain('No pudimos ver cuánto saldo');
+
+    usage = { enabled: true, used: 1800, cap: 1800 };
+    button('Reintentar')!.click();
+    await fixture.whenStable();
+    expect(find('voice-cost-confirm')!.textContent).toContain('Ya se gastó el saldo');
+    expect(button('Reintentar')).toBeUndefined();
+    expect(button('Activar')!.disabled).toBeTrue();
+    expect(chosen).toEqual([]);
+  });
+
   it('tocar la voz que hereda de la tienda la deja fija en este equipo', async () => {
     await choose('device');
     expect(chosen).toEqual([]);

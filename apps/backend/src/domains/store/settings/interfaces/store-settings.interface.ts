@@ -1778,6 +1778,13 @@ export interface EcommerceCrossSellSettings {
 export const VOICE_MODES = ['device', 'vendix', 'auto'] as const;
 export type VoiceMode = (typeof VOICE_MODES)[number];
 
+/** Voz de la tienda en el JSON guardado; sin elegir, la del dispositivo (gratis). */
+export function storeVoiceMode(settings: unknown): VoiceMode {
+  const saved = (settings as { voice?: { default_mode?: unknown } } | null | undefined)?.voice
+    ?.default_mode;
+  return VOICE_MODES.find((mode) => mode === saved) ?? 'device';
+}
+
 /** QUI-1466 · Voz de los equipos que no eligieron la suya. */
 export interface VoiceSettings {
   default_mode?: VoiceMode;
