@@ -59,7 +59,7 @@ export class PaymentAssistantSettingsService {
       include: {
         destination_accounts: {
           include: {
-            bank_account: { select: { id: true, name: true, bank_name: true, account_number: true } },
+            bank_account: { select: { id: true, name: true, bank_name: true, bank_code: true, account_number: true } },
           },
           orderBy: { id: 'asc' },
         },
@@ -114,6 +114,7 @@ export class PaymentAssistantSettingsService {
         id: d.bank_account.id,
         name: d.bank_account.name,
         bank_name: d.bank_account.bank_name,
+        bank_code: d.bank_account.bank_code ?? null,
         last4: lastDigits(d.bank_account.account_number),
         // Se cerró o la tienda ya no la usa: sigue elegida hasta que la quiten.
         available: usable.has(d.bank_account_id),

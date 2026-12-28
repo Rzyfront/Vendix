@@ -1,4 +1,4 @@
-import { findColombianBank } from '../../../../../common/banks/colombian-banks';
+import { OTHER_BANK_CODE, findColombianBank } from '../../../../../common/banks/colombian-banks';
 
 /**
  * QUI-1330 — `tested`: su lectura se comprobó con un extracto real; los demás
@@ -18,6 +18,19 @@ export function findBank(text: string): StatementBank | null {
   if (!found) return null;
   const { code, name } = found;
   return { code, name, tested: TESTED_BANKS.includes(code) };
+}
+
+/**
+ * El banco de una cuenta de la tienda. Con «Otro» es `null` aunque el texto
+ * nombre a un banco conocido: la persona dijo que no es ninguno (QUI-1461).
+ */
+export function findAccountBank(account: {
+  bank_name?: string | null;
+  bank_code?: string | null;
+}): StatementBank | null {
+  return account.bank_code === OTHER_BANK_CODE
+    ? null
+    : findBank(account.bank_name ?? '');
 }
 
 /** Los únicos que se buscan entre los movimientos de un extracto. */

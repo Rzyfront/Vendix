@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1461 llave Bre-B de la cuenta (20270614100000) ---
+  // Prisma la nombra en cada lectura de cuentas: sin la migración, cobrar por transferencia da 500.
+  'bank_accounts.bre_b_key',
   // --- QUI-1398 intereses decididos en cada devolución (20270610110000) ---
   // Prisma las nombra en cada lectura de reembolsos: sin la migración dan 500.
   'refunds.interest_refund',

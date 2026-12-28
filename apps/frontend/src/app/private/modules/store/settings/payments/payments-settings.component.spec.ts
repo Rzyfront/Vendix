@@ -330,4 +330,53 @@ describe('PaymentsSettingsComponent · banco de las cuentas de transferencia', (
       jasmine.objectContaining({ id: 7, bank_name: 'Nequi' }),
     );
   });
+
+  it('si el número ya existía, también queda con el titular y la llave recién escritos; lo vacío no borra', async () => {
+    edit([], []);
+    http.post.and.returnValue(of({ data: { ...SAVED, bank_name: 'Nequi', bre_b_key: '@vieja' } }));
+    component.addBankConfigAccount();
+    component.chooseBankConfigAccountBank(0, { bank_name: 'Nequi', bank_code: null });
+    component.setBankConfigAccountField(0, 'name', 'Tienda de Ejemplo');
+    await save();
+    expect(http.patch).toHaveBeenCalledTimes(1);
+    expect(http.patch.calls.mostRecent().args[1]).toEqual({ name: 'Tienda de Ejemplo' });
+  });
+
+  it('si ya existía y la administra la organización, queda como estaba y se avisa', async () => {
+    edit([], []);
+    http.patch.and.returnValue(throwError(() => ({ status: 403, error: { error_code: 'BANK_ACCOUNT_ORG_MANAGED' } })));
+    component.addBankConfigAccount();
+    component.chooseBankConfigAccountBank(0, { bank_name: 'Nequi', bank_code: null });
+    await save();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(api.updateStorePaymentMethod).toHaveBeenCalledTimes(1);
+  });
+
+  it('la llave Bre-B se lee de la cuenta real y se guarda en ella, sin tocar el número', async () => {
+    edit([SAVED], [{ ...SAVED, bre_b_key: '@vieja', can_edit: true }]);
+    expect(component.bankConfigAccounts()[0].bre_b_key).toBe('@vieja');
+    component.setBankConfigAccountField(0, 'bre_b_key', ' @nueva ');
+    await save();
+    expect(http.patch.calls.mostRecent().args[1]).toEqual({ bre_b_key: '@nueva' });
+  });
+
+  it('la cuenta que administra la organización no se corrige ni bloquea el guardado', async () => {
+    edit([{ ...SAVED, name: 'Copia vieja' }], [{ ...SAVED, bank_name: 'Nequi', can_edit: false }]);
+    expect(component.bankConfigAccounts()[0]).toEqual(jasmine.objectContaining({ can_edit: false, bank_name: 'Nequi' }));
+    await save();
+    expect(http.patch).not.toHaveBeenCalled();
+    const [, dto] = api.updateStorePaymentMethod.calls.mostRecent().args;
+    const [ref] = (dto as { custom_config: { accounts: object[] } }).custom_config.accounts;
+    expect('can_edit' in ref || 'previous_bank_name' in ref).toBeFalse();
+  });
+
+  it('al elegir el banco recuerda el texto anterior para ofrecerlo como titular, sin cambiarlo', () => {
+    edit([{ ...SAVED, name: 'Cuenta principal' }], []);
+    component.chooseBankConfigAccountBank(0, { bank_name: 'Bancolombia', bank_code: null });
+    component.chooseBankConfigAccountBank(0, { bank_name: 'Nequi', bank_code: null });
+    expect(component.bankConfigAccounts()[0]).toEqual(
+      jasmine.objectContaining({ name: 'Cuenta principal', bank_name: 'Nequi', previous_bank_name: 'Persona de Ejemplo' }),
+    );
+  });
 });

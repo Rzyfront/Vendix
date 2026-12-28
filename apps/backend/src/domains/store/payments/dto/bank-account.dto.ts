@@ -28,6 +28,10 @@ export class BankAccountOptionDto {
   /** `otro` si el banco se escribió a mano (QUI-1461). */
   bank_code?: string | null;
   account_number: string;
+  /** Llave Bre-B, si la cuenta tiene (QUI-1461). */
+  bre_b_key?: string | null;
+  /** `false`: la administra la organización; desde la tienda solo se usa. */
+  can_edit?: boolean;
   image_url?: string | null;
 }
 
@@ -61,6 +65,12 @@ export class CreateBankAccountDto {
   @IsString()
   @MaxLength(20)
   bank_code?: string;
+
+  /** Llave Bre-B, aparte del número (QUI-1461). Vacía = sin llave. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  bre_b_key?: string | null;
 
   /**
    * QUI-728 — S3 key del logo/imagen 21:9 de la cuenta. Opcional; validado
@@ -107,6 +117,12 @@ export class UpdateBankAccountDto {
   @IsString()
   @MaxLength(20)
   bank_code?: string | null;
+
+  /** Llave Bre-B, aparte del número (QUI-1461). Vacía = sin llave. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  bre_b_key?: string | null;
 
   /**
    * QUI-728 — S3 key del logo/imagen 21:9. Aceptado tanto en create como en

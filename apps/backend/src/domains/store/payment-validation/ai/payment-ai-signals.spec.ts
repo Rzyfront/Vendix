@@ -297,6 +297,12 @@ describe('T154: el banco del comprobante es el de quien paga', () => {
     );
   });
 
+  it('«Otro» es neutro aunque el texto nombre un banco conocido, también al volver a leer lo guardado', () => {
+    const { rows } = compareReceipt(nequi(), payment({ bank: 'Davivienda Miami', bank_code: 'otro' }), real());
+    expect(row(rows, 'bank')).toMatchObject({ match: 'unknown', note: 'Pagó desde Nequi' });
+    expect(row(annotateRows(rows), 'bank')).toMatchObject({ match: 'unknown', note: 'Pagó desde Nequi' });
+  });
+
   it('aviso de un banco y cuenta de otro: eso sí difiere', () => {
     expect(row(compareReceipt(nequi(), payment({ bank: 'BBVA' }), real()).rows, 'bank').match).toBe('diff');
   });

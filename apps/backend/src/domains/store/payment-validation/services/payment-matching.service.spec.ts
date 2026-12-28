@@ -827,4 +827,14 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
     const [candidate] = await best(setup({ notice: nequiNotice({ status: 'untrusted' }) }));
     expect(candidate).toMatchObject({ band: 'review', trusted: false });
   });
+
+  it('una cuenta con «Otro» no se compara: no se cruza sola con Nequi, pero una persona la puede enlazar (QUI-1461)', async () => {
+    const other = { id: 8, account_number: '3005550000', bank_name: 'Nequi del exterior', bank_code: 'otro' };
+    const notice = nequiNotice({ destination_account_last4: null });
+    const service = setup({ accounts: [other], notice, payment: { bank_account_id: 8 } });
+    expect(await best(service)).toEqual([]);
+    const payment = await service.loadMatchablePayment('order_payment:10');
+    await expect(service.noticeFitsPayment(payment, { amount: '100000', destination_account_last4: null, bank: 'nequi' })).resolves.toBe(true);
+    await expect(service.declaredAccount(payment)).resolves.toMatchObject({ bank_code: 'otro' });
+  });
 });

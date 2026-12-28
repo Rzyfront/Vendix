@@ -30,6 +30,12 @@ export class CreateBankAccountDto {
   @MaxLength(20)
   bank_code?: string;
 
+  /** Llave Bre-B, aparte del número (QUI-1461). Vacía = sin llave. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  bre_b_key?: string | null;
+
   @IsOptional()
   @IsString()
   @MaxLength(10)

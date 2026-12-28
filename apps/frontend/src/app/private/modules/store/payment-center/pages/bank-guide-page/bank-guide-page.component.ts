@@ -6,6 +6,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { Subscription, firstValueFrom, timer } from 'rxjs';
 import {
   AlertBannerComponent,
+  BankPickerComponent,
   ButtonComponent,
   CardComponent,
   EmptyStateComponent,
@@ -15,6 +16,11 @@ import {
   StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import type { BankChoice } from '../../../../../../shared/components';
+import type { BankAccountOption } from '../../../../../../shared/components/payment-collector/payment-collector.model';
+import { bankAccountChanges, withTypedData } from '../../../../../../shared/utils/bank-account-changes.util';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { needsBankChoice } from '@colombian-banks';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -96,6 +102,7 @@ interface Listening {
     NgTemplateOutlet,
     ReactiveFormsModule,
     AlertBannerComponent,
+    BankPickerComponent,
     BankGuideImageComponent,
     ButtonComponent,
     CardComponent,
@@ -135,6 +142,10 @@ export class BankGuidePageComponent {
   readonly guide = signal<BankGuideProgress>(EMPTY_GUIDE);
   readonly images = signal<Record<string, string>>({});
   readonly accounts = signal<StoreBankAccount[]>([]);
+  /** Accounts this person can correct, by id: the list of the guide hides the number and the key. */
+  readonly editableAccounts = signal<ReadonlyMap<number, BankAccountOption>>(new Map());
+  /** The account being corrected, with the bank as chosen so far. */
+  readonly editing = signal<(BankAccountOption & { id: number }) | null>(null);
   readonly step = signal<number>(GUIDE_STEP.bank);
 
   readonly gmailCode = signal<AssistantGmailCode | null>(null);
@@ -227,6 +238,11 @@ export class BankGuidePageComponent {
       nonNullable: true,
       validators: [Validators.required, Validators.maxLength(50), Validators.pattern(/^(?:\D*\d){4,}\D*$/)],
     }),
+    bre_b_key: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(100)] }),
+  });
+  readonly editForm = new FormGroup({
+    name: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(100)] }),
+    bre_b_key: new FormControl('', { nonNullable: true, validators: [Validators.maxLength(100)] }),
   });
   readonly emailCtrl = new FormControl('', {
     nonNullable: true,
@@ -387,7 +403,8 @@ export class BankGuidePageComponent {
     this.accountForm.markAllAsTouched();
     const bank = this.chosenBankName();
     if (!bank || !this.canCreateAccount() || this.saving() || this.accountForm.invalid) return;
-    const { name, account_number } = this.accountForm.getRawValue();
+    const { name, account_number, bre_b_key } = this.accountForm.getRawValue();
+    const key = bre_b_key.trim();
     this.saving.set(true);
     let id: number;
     try {
@@ -396,9 +413,11 @@ export class BankGuidePageComponent {
           name: name.trim() || bank,
           bank_name: bank,
           account_number: account_number.trim(),
+          ...(key && { bre_b_key: key }),
         }),
       );
       id = created.id;
+      await this.correctExisting(created, { name, bank_name: bank, bank_code: null, bre_b_key: key });
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error) || 'No se pudo crear la cuenta.');
       return;
@@ -407,8 +426,68 @@ export class BankGuidePageComponent {
     }
     await this.loadAccounts();
     if (!this.isChosen(id)) await this.toggleAccount(id);
-    this.accountForm.reset({ name: '', account_number: '' });
+    this.accountForm.reset({ name: '', account_number: '', bre_b_key: '' });
     this.addingAccount.set(false);
+  }
+
+  /** The number was already saved: that same account takes what was just written. */
+  private async correctExisting(existing: BankAccountOption & { id: number }, typed: BankAccountOption): Promise<void> {
+    const changes = bankAccountChanges(existing, withTypedData(existing, typed));
+    if (!Object.keys(changes).length) return;
+    try {
+      await firstValueFrom(this.center.updateBankAccount(existing.id, changes));
+    } catch (error) {
+      if (parseApiError(error).errorCode !== 'BANK_ACCOUNT_ORG_MANAGED') throw error;
+      this.toast.warning('Esa cuenta ya existía y la administra tu organización: quedó con los datos que tenía.');
+    }
+  }
+
+  /** Only for who can correct it; the others see what is written. */
+  needsBankChoice(id: number): boolean {
+    const account = this.editableAccounts().get(id);
+    return !!account && needsBankChoice(account);
+  }
+
+  /** What the bank says today, when it is not recognized: it may be the holder. */
+  unknownBank(id: number): string | null {
+    return this.needsBankChoice(id) ? (this.editableAccounts().get(id)?.bank_name ?? null) : null;
+  }
+
+  editAccount(id: number): void {
+    const account = this.editableAccounts().get(id);
+    if (!account) return;
+    this.editing.set({ ...account, id });
+    this.editForm.reset({ name: account.name ?? '', bre_b_key: account.bre_b_key ?? '' });
+  }
+
+  chooseAccountBank(choice: BankChoice): void {
+    this.editing.update((account) => account && { ...account, ...choice });
+  }
+
+  async saveAccount(): Promise<void> {
+    const account = this.editing();
+    const saved = account && this.editableAccounts().get(account.id);
+    if (!account || !saved || this.saving() || this.editForm.invalid) return;
+    if (!account.bank_name?.trim()) {
+      this.toast.error('Elige el banco de la cuenta.');
+      return;
+    }
+    const changes = bankAccountChanges(saved, { ...account, ...this.editForm.getRawValue() });
+    if (Object.keys(changes).length) {
+      this.saving.set(true);
+      try {
+        await firstValueFrom(this.center.updateBankAccount(account.id, changes));
+        // The chosen accounts carry their bank: the steps are read again with it.
+        this.settings.set(await firstValueFrom(this.api.settings()));
+      } catch (error) {
+        this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar la cuenta.');
+        return;
+      } finally {
+        this.saving.set(false);
+      }
+      await this.loadAccounts();
+    }
+    this.editing.set(null);
   }
 
   // ---------- 3 · alerts ----------
@@ -628,6 +707,13 @@ export class BankGuidePageComponent {
       this.accounts.set(await firstValueFrom(this.center.bankAccounts()));
     } catch {
       this.toast.error('No pudimos cargar tus cuentas. Vuelve a abrir esta pantalla.');
+    }
+    if (!this.canCreateAccount()) return;
+    try {
+      const editable = await firstValueFrom(this.center.editableBankAccounts());
+      this.editableAccounts.set(new Map(editable.flatMap((a) => (a.id ? [[a.id, a] as const] : []))));
+    } catch {
+      // Without them the accounts can still be chosen; they are corrected in the settings.
     }
   }
 

@@ -49,6 +49,14 @@ import {
   ImageSourceModalComponent} from '../../../../../../app/shared/components/index';
 import { ImageUploadService } from '../../../../../../app/shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util';
+import { bankAccountChanges, withTypedData } from '../../../../../../app/shared/utils/bank-account-changes.util';
+import { needsBankChoice } from '@colombian-banks';
+
+/** Una cuenta mientras se edita. */
+interface BankConfigAccount extends BankAccountOption {
+  /** Lo que decía el banco antes de elegirlo de la lista: se ofrece pasarlo a Titular. */
+  previous_bank_name?: string;
+}
 
 @Component({
   selector: 'app-payments-settings',
@@ -385,6 +393,14 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
 
             @for (acc of bankConfigAccounts(); track $index) {
               <div class="cfg-bank-row">
+                @if (acc.can_edit === false) {
+                  <div class="cfg-bank-readonly" data-testid="bank-account-readonly">
+                    <strong>{{ acc.bank_name }} · {{ acc.account_number }}</strong>
+                    @if (acc.name) { <span>Titular: {{ acc.name }}</span> }
+                    @if (acc.bre_b_key) { <span>Llave Bre-B: {{ acc.bre_b_key }}</span> }
+                    <span>La administra tu organización: aquí puedes usarla o quitarla.</span>
+                  </div>
+                } @else {
                 <!-- Cada campo lleva su rótulo encima: el placeholder
                      desaparece al escribir y la fila se quedaba sin decir
                      qué es cada casilla. La fila es flex-wrap, no grid, así
@@ -396,7 +412,10 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
                     size="sm"
                     [bankName]="acc.bank_name"
                     [bankCode]="acc.bank_code"
+                    [previousName]="acc.previous_bank_name"
+                    [holder]="acc.name"
                     (bankChange)="chooseBankConfigAccountBank($index, $event)"
+                    (holderChange)="setBankConfigAccountField($index, 'name', $event)"
                   />
                 </div>
                 <label class="cfg-bank-field">
@@ -415,6 +434,16 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
                     placeholder="Como aparece en el banco"
                     [value]="acc.name ?? ''"
                     (input)="bankConfigAccountInput($event, $index, 'name')"
+                  />
+                </label>
+                <label class="cfg-bank-field">
+                  <span class="cfg-bank-field-label">Llave Bre-B (opcional)</span>
+                  <input
+                    class="cfg-bank-in"
+                    maxlength="100"
+                    placeholder="Celular, correo, cédula o @llave"
+                    [value]="acc.bre_b_key ?? ''"
+                    (input)="bankConfigAccountInput($event, $index, 'bre_b_key')"
                   />
                 </label>
                 <div class="cfg-bank-field cfg-bank-field--image">
@@ -442,6 +471,7 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
                   </button>
                   </div>
                 </div>
+                }
                 <button
                   type="button"
                   class="cfg-bank-remove"
@@ -600,6 +630,19 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
       .cfg-bank-field--bank {
         flex-basis: 220px;
       }
+      .cfg-bank-readonly {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        flex: 1 1 220px;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--color-text-secondary, #6b7280);
+        overflow-wrap: anywhere;
+      }
+      .cfg-bank-readonly strong {
+        color: var(--color-text-primary);
+      }
       .cfg-bank-field--image {
         flex: 0 0 auto;
       }
@@ -724,7 +767,7 @@ export class PaymentsSettingsComponent implements OnInit {
 
   // QUI-728 — editor multi-cuenta para transferencia bancaria (settings).
   // Lista de cuentas de destino en el `custom_config.accounts` del método.
-  bankConfigAccounts = signal<BankAccountOption[]>([]);
+  bankConfigAccounts = signal<BankConfigAccount[]>([]);
   // QUI-1061 — cuentas ya activas y disponibles para esta tienda (propias o
   // asignadas por la organización), para seleccionarlas sin redigitar.
   availableStoreBankAccounts = signal<BankAccountOption[]>([]);
@@ -1231,6 +1274,8 @@ onSearchChange(term: string): void {
         const current = acc.id ? byId.get(acc.id) : undefined;
         const saved = acc.id ? this.savedBankAccounts.get(acc.id) : undefined;
         if (!current || !saved) return acc;
+        // Lo que administra la organización no se corrige desde la tienda.
+        if (current.can_edit === false) return { ...acc, ...current, previous_bank_name: undefined };
         const bankEdited = acc.bank_name !== saved.bank_name || acc.bank_code !== saved.bank_code;
         return {
           ...acc,
@@ -1239,6 +1284,8 @@ onSearchChange(term: string): void {
             acc.account_number === saved.account_number ? current.account_number : acc.account_number,
           bank_name: bankEdited ? acc.bank_name : current.bank_name,
           bank_code: bankEdited ? acc.bank_code : current.bank_code,
+          bre_b_key: (acc.bre_b_key ?? '') === (saved.bre_b_key ?? '') ? current.bre_b_key : acc.bre_b_key,
+          can_edit: current.can_edit,
         };
       }),
     );
@@ -1287,21 +1334,25 @@ onSearchChange(term: string): void {
   bankConfigAccountInput(
     event: Event,
     index: number,
-    field: 'name' | 'account_number',
+    field: 'name' | 'account_number' | 'bre_b_key',
   ): void {
-    const value = (event.target as HTMLInputElement).value;
+    this.setBankConfigAccountField(index, field, (event.target as HTMLInputElement).value);
+  }
+
+  setBankConfigAccountField(index: number, field: 'name' | 'account_number' | 'bre_b_key', value: string): void {
     this.bankConfigAccounts.update((list) =>
-      list.map((acc, i) => {
-        if (i !== index) return acc;
-        if (field === 'name') return { ...acc, name: value };
-        return { ...acc, account_number: value };
-      }),
+      list.map((acc, i) => (i === index ? { ...acc, [field]: value } : acc)),
     );
   }
 
   chooseBankConfigAccountBank(index: number, choice: BankChoice): void {
     this.bankConfigAccounts.update((list) =>
-      list.map((acc, i) => (i === index ? { ...acc, ...choice } : acc)),
+      list.map((acc, i) => {
+        if (i !== index) return acc;
+        const previous_bank_name =
+          acc.bank_name?.trim() && needsBankChoice(acc) ? acc.bank_name : acc.previous_bank_name;
+        return { ...acc, ...choice, previous_bank_name };
+      }),
     );
   }
 
@@ -1425,17 +1476,18 @@ onSearchChange(term: string): void {
     for (const acc of accounts) {
       if (acc.id && acc.id > 0) {
         await this.saveBankAccountChanges(acc);
-        resolved.push(acc);
+        resolved.push(this.bankAccountRef(acc));
         continue;
       }
       const created = await firstValueFrom(
         this.http.post<{ data: BankAccountOption }>(
           `${environment.apiUrl}/store/payments/bank-accounts`,
           {
-            name: acc.name || acc.bank_name || 'Cuenta de transferencia',
+            name: acc.name?.trim() || acc.bank_name || 'Cuenta de transferencia',
             bank_name: acc.bank_name,
             ...(acc.bank_code && { bank_code: acc.bank_code }),
             account_number: acc.account_number,
+            ...(acc.bre_b_key?.trim() && { bre_b_key: acc.bre_b_key.trim() }),
             ...(acc.image_s3_key && { image_s3_key: acc.image_s3_key }),
           },
         ),
@@ -1446,9 +1498,15 @@ onSearchChange(term: string): void {
           `No se pudo registrar la cuenta "${acc.name || acc.bank_name || acc.account_number}". Revisa los datos e inténtalo de nuevo.`,
         );
       }
-      resolved.push(await this.correctExistingBank(persisted, acc));
+      resolved.push(this.bankAccountRef(await this.correctExistingAccount(persisted, acc)));
     }
     return resolved;
+  }
+
+  /** Lo que se guarda en el método de pago: sin lo que solo sirve en pantalla. */
+  private bankAccountRef(account: BankConfigAccount): BankAccountOption {
+    const { can_edit: _canEdit, previous_bank_name: _previous, ...ref } = account;
+    return ref;
   }
 
   /**
@@ -1458,15 +1516,8 @@ onSearchChange(term: string): void {
    */
   private async saveBankAccountChanges(acc: BankAccountOption): Promise<void> {
     const saved = this.savedBankAccounts.get(acc.id!);
-    if (!saved) return;
-    const changes = {
-      ...(acc.name !== saved.name && { name: acc.name?.trim() || acc.bank_name }),
-      ...((acc.bank_name !== saved.bank_name || (acc.bank_code ?? null) !== (saved.bank_code ?? null)) && {
-        bank_name: acc.bank_name,
-        bank_code: acc.bank_code ?? null,
-      }),
-      ...(acc.account_number !== saved.account_number && { account_number: acc.account_number }),
-    };
+    if (!saved || acc.can_edit === false) return;
+    const changes = bankAccountChanges(saved, acc);
     if (Object.keys(changes).length === 0) return;
     await firstValueFrom(
       this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${acc.id}`, changes),
@@ -1475,24 +1526,28 @@ onSearchChange(term: string): void {
   }
 
   /**
-   * El alta devuelve la cuenta que ya existía con ese número, con su banco de
-   * antes: se deja el que la persona acaba de elegir. Si la administra la
-   * organización, queda como está.
+   * El alta devuelve la cuenta que ya existía con ese número, con sus datos de
+   * antes: se deja con lo que la persona acaba de escribir. Si la administra la
+   * organización, queda como está y se avisa.
    */
-  private async correctExistingBank(
+  private async correctExistingAccount(
     persisted: BankAccountOption,
     typed: BankAccountOption,
   ): Promise<BankAccountOption> {
-    if (persisted.bank_name === typed.bank_name) return persisted;
-    const bank = { bank_name: typed.bank_name, bank_code: typed.bank_code ?? null };
+    const corrected = withTypedData(persisted, typed);
+    const changes = bankAccountChanges(persisted, corrected);
+    if (Object.keys(changes).length === 0) return persisted;
     try {
       await firstValueFrom(
-        this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${persisted.id}`, bank),
+        this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${persisted.id}`, changes),
       );
-      return { ...persisted, ...bank };
+      return corrected;
     } catch (error) {
-      if (parseApiError(error).errorCode === 'BANK_ACCOUNT_ORG_MANAGED') return persisted;
-      throw error;
+      if (parseApiError(error).errorCode !== 'BANK_ACCOUNT_ORG_MANAGED') throw error;
+      this.toast_service.warning(
+        `La cuenta ${persisted.account_number} ya existía y la administra tu organización: quedó con los datos que tenía.`,
+      );
+      return persisted;
     }
   }
 

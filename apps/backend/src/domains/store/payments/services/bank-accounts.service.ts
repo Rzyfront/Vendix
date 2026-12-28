@@ -88,13 +88,17 @@ export class BankAccountsService {
         bank_name: true,
         bank_code: true,
         account_number: true,
+        bre_b_key: true,
+        store_id: true,
         image_s3_key: true,
       },
     });
+    const policy = await this.resolvePolicy(store.organization_id, storeId);
 
     return Promise.all(
-      accounts.map(async (a) => ({
+      accounts.map(async ({ store_id, ...a }) => ({
         ...a,
+        can_edit: canModifyBankAccount({ store_id }, policy),
         image_url: await this.signImageUrl(a.image_s3_key),
       })),
     );
@@ -144,6 +148,7 @@ export class BankAccountsService {
         bank_name: true,
         bank_code: true,
         account_number: true,
+        bre_b_key: true,
         status: true,
         store_id: true,
         image_s3_key: true,
@@ -174,6 +179,7 @@ export class BankAccountsService {
             bank_name: true,
             bank_code: true,
             account_number: true,
+            bre_b_key: true,
             image_s3_key: true,
           },
         });
@@ -220,6 +226,7 @@ export class BankAccountsService {
         bank_name: dto.bank_name,
         account_number: dto.account_number,
         bank_code: dto.bank_code ?? null,
+        bre_b_key: dto.bre_b_key?.trim() || null,
         currency: dto.currency ?? 'COP',
         // Sin esto la imagen 21:9 de una cuenta NUEVA se perdía en silencio: el
         // DTO la acepta y el editor la manda en el POST inicial (la cuenta aún
@@ -235,6 +242,7 @@ export class BankAccountsService {
         bank_name: true,
         bank_code: true,
         account_number: true,
+        bre_b_key: true,
         image_s3_key: true,
       },
     });
@@ -271,6 +279,7 @@ export class BankAccountsService {
         ...(dto.bank_name !== undefined && { bank_name: dto.bank_name }),
         ...(dto.account_number !== undefined && { account_number: dto.account_number }),
         ...(dto.bank_code !== undefined && { bank_code: dto.bank_code }),
+        ...(dto.bre_b_key !== undefined && { bre_b_key: dto.bre_b_key?.trim() || null }),
         ...(dto.image_s3_key !== undefined && { image_s3_key: dto.image_s3_key }),
       },
       select: {
@@ -279,6 +288,7 @@ export class BankAccountsService {
         bank_name: true,
         bank_code: true,
         account_number: true,
+        bre_b_key: true,
         image_s3_key: true,
       },
     });
@@ -306,6 +316,7 @@ export class BankAccountsService {
         bank_name: true,
         bank_code: true,
         account_number: true,
+        bre_b_key: true,
         image_s3_key: true,
       },
     });

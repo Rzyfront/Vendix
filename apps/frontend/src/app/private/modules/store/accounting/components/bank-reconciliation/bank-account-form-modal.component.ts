@@ -20,7 +20,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import type { BankChoice, SelectorOption } from '../../../../../../shared/components';
-import { OTHER_BANK_CODE } from '@colombian-banks';
+import { OTHER_BANK_CODE, needsBankChoice } from '@colombian-banks';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import { AccountingService } from '../../services/accounting.service';
@@ -67,7 +67,10 @@ import {
             [required]="true"
             [bankName]="form['bank_name']"
             [bankCode]="form['bank_code']"
+            [previousName]="unknownBank()"
+            [holder]="form['name']"
             (bankChange)="chooseBank($event)"
+            (holderChange)="useAsHolder($event)"
           />
           @if (form['bank_code'] !== otherBank) {
             <app-input
@@ -92,6 +95,14 @@ import {
             [(ngModel)]="form['currency']"
           ></app-selector>
         </div>
+
+        <app-input
+          label="Llave Bre-B (opcional)"
+          placeholder="Celular, correo, cédula o @llave"
+          helperText="Tus clientes la verán junto al número de cuenta."
+          [maxlength]="100"
+          [(ngModel)]="form['bre_b_key']"
+        ></app-input>
 
         <!-- Opening Balance -->
         @if (editAccount()?.opening_balance !== null) {
@@ -222,10 +233,17 @@ export class BankAccountFormModalComponent {
     return !acct || acct.store_id === null || acct.store_id === undefined;
   });
 
+  /** Lo que dice hoy el banco, si no se reconoce: puede ser el titular. */
+  readonly unknownBank = computed(() => {
+    const account = this.editAccount();
+    return account && needsBankChoice(account) ? account.bank_name : null;
+  });
+
   form: Record<string, any> = {
     name: '',
     bank_name: '',
     bank_code: '',
+    bre_b_key: '',
     account_number: '',
     currency: 'COP',
     opening_balance: 0,
@@ -247,6 +265,7 @@ export class BankAccountFormModalComponent {
             name: acct.name || '',
             bank_name: acct.bank_name || '',
             bank_code: acct.bank_code || '',
+            bre_b_key: acct.bre_b_key || '',
             account_number: acct.account_number || '',
             currency: acct.currency || 'COP',
             opening_balance: acct.opening_balance || 0,
@@ -268,6 +287,10 @@ export class BankAccountFormModalComponent {
 
   chooseBank(choice: BankChoice): void {
     this.form = { ...this.form, ...choice, bank_code: choice.bank_code ?? '' };
+  }
+
+  useAsHolder(name: string): void {
+    this.form = { ...this.form, name };
   }
 
   setAvailabilityMode(allStores: boolean): void {
@@ -346,6 +369,7 @@ export class BankAccountFormModalComponent {
       if (this.editAccount()?.bank_code) dto.bank_code = null;
       else delete dto.bank_code;
     }
+    dto.bre_b_key = dto.bre_b_key?.trim() || null;
     // Un saldo que no se envió a esta persona no se guarda como cero.
     if (this.editAccount()?.opening_balance === null) delete dto.opening_balance;
 
@@ -387,6 +411,7 @@ export class BankAccountFormModalComponent {
       name: '',
       bank_name: '',
       bank_code: '',
+      bre_b_key: '',
       account_number: '',
       currency: 'COP',
       opening_balance: 0,

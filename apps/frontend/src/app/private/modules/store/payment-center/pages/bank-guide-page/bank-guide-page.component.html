@@ -252,6 +252,51 @@
                           </span>
                         </span>
                       </button>
+                      @if (editing()?.id === account.id) {
+                        <form
+                          [formGroup]="editForm"
+                          (ngSubmit)="saveAccount()"
+                          class="space-y-3 rounded-xl border border-border p-4"
+                          data-testid="edit-account"
+                        >
+                          <app-bank-picker
+                            label="Banco"
+                            [required]="true"
+                            [bankName]="editing()?.bank_name"
+                            [bankCode]="editing()?.bank_code"
+                            [previousName]="unknownBank(account.id)"
+                            [holder]="editForm.controls.name.value"
+                            (bankChange)="chooseAccountBank($event)"
+                            (holderChange)="editForm.controls.name.setValue($event)"
+                          />
+                          <app-input
+                            label="Titular"
+                            helperText="Como aparece en el banco"
+                            formControlName="name"
+                            [control]="editForm.controls.name"
+                          />
+                          <app-input
+                            label="Llave Bre-B (opcional)"
+                            placeholder="Celular, correo, cédula o @llave"
+                            formControlName="bre_b_key"
+                            [control]="editForm.controls.bre_b_key"
+                          />
+                          <div class="flex flex-wrap gap-2">
+                            <app-button type="submit" variant="outline" [loading]="saving()">Guardar cuenta</app-button>
+                            <app-button variant="ghost" [disabled]="saving()" (clicked)="editing.set(null)">Cancelar</app-button>
+                          </div>
+                        </form>
+                      } @else if (editableAccounts().has(account.id)) {
+                        <button
+                          type="button"
+                          class="min-h-11 px-4 text-left text-xs font-semibold underline"
+                          [class]="needsBankChoice(account.id) ? 'text-warning' : 'text-primary'"
+                          [disabled]="saving()"
+                          (click)="editAccount(account.id)"
+                        >
+                          {{ needsBankChoice(account.id) ? 'Elige el banco' : 'Editar datos' }}
+                        </button>
+                      }
                     } @empty {
                       <p class="text-sm text-text-secondary">Aún no tienes cuentas activas en Vendix.@if (canCreateAccount()) { Crea la primera aquí.}</p>
                     }
@@ -278,6 +323,13 @@
                           helperText="Como aparece en el banco"
                           formControlName="name"
                           [control]="accountForm.controls.name"
+                        />
+                        <app-input
+                          label="Llave Bre-B (opcional)"
+                          placeholder="Celular, correo, cédula o @llave"
+                          helperText="Tus clientes la verán junto al número de cuenta."
+                          formControlName="bre_b_key"
+                          [control]="accountForm.controls.bre_b_key"
                         />
                         <app-button type="submit" variant="outline" [loading]="saving()">Crear y elegir</app-button>
                       </form>

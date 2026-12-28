@@ -380,6 +380,12 @@ describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', (
     expect(item(result, 'account').text).toContain('elige el banco de la cuenta');
   });
 
+  it.each(['Davivienda Miami', 'Banco del Exterior'])('«Otro» (%s) es neutro: no resta ni invita a elegir el banco', (bank) => {
+    const result = run({ destination_account: { last4: '1234', bank, bank_code: 'otro' } });
+    expect(result.score).toBe(100);
+    expect(item(result, 'account')).toMatchObject({ state: 'ok', points: 25, text: 'El dinero llegó a tu cuenta de destino' });
+  });
+
   it('nombre o referencia en ambos lados y distintos: se muestra, sin restar', () => {
     const result = run({ customer_name: 'Luis Mora', receipt_reference: 'A1' }, { reference: 'B2' });
     expect(result.score).toBe(100);

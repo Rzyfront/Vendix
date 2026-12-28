@@ -62,6 +62,18 @@ const BANK_OPTIONS: SelectorOption[] = [
         Hoy dice «{{ name }}». Elige el banco.
       </p>
     }
+    @if (holderOffer(); as name) {
+      <p class="mt-1 break-words text-xs text-text-secondary" data-testid="bank-holder-offer">
+        Antes decía «{{ name }}». ¿Es el titular?
+        <button
+          type="button"
+          class="inline-flex min-h-11 items-center font-semibold text-primary underline"
+          (click)="holderChange.emit(name)"
+        >
+          Pasarlo a Titular
+        </button>
+      </p>
+    }
     @if (selected() === other) {
       <app-input
         class="mt-2 block"
@@ -81,7 +93,12 @@ export class BankPickerComponent {
   readonly label = input('');
   readonly required = input(false);
   readonly size = input<SelectorSize>('md');
+  /** Lo que decía el banco cuando no se reconocía: muchas veces es el titular. */
+  readonly previousName = input<string | null | undefined>(null);
+  readonly holder = input<string | null | undefined>('');
   readonly bankChange = output<BankChoice>();
+  /** La persona aceptó pasar ese texto a Titular. */
+  readonly holderChange = output<string>();
 
   protected readonly other = OTHER_BANK_CODE;
   protected readonly options: SelectorOption[] = [
@@ -96,6 +113,12 @@ export class BankPickerComponent {
   readonly unknownName = computed(() => {
     const name = this.bankName()?.trim();
     return name && needsBankChoice({ bank_name: name, bank_code: this.bankCode() }) ? name : null;
+  });
+
+  /** Al elegir el banco, el texto anterior se pierde: se ofrece pasarlo a Titular, sin hacerlo solo. */
+  readonly holderOffer = computed(() => {
+    const name = this.previousName()?.trim();
+    return name && name !== this.bankName()?.trim() && name !== this.holder()?.trim() ? name : null;
   });
 
   choose(code: string | number | null): void {

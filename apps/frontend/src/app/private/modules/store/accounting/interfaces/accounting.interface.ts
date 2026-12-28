@@ -446,6 +446,7 @@ export interface BankAccount {
   account_number: string;
   bank_name: string;
   bank_code?: string | null;
+  bre_b_key?: string | null;
   currency: string;
   /** `null`: cuenta compartida cuyos saldos solo ve su responsable. */
   opening_balance: number | null;

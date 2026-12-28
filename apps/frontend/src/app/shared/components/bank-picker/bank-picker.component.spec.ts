@@ -59,4 +59,26 @@ describe('BankPickerComponent (QUI-1461)', () => {
     fixture.componentInstance.choose('nequi');
     expect(choices).toEqual([{ bank_name: 'Nequi', bank_code: null }]);
   });
+
+  it('al elegir el banco ofrece pasar el texto anterior a Titular, y solo lo pasa si la persona acepta', () => {
+    open('Persona de Ejemplo');
+    fixture.componentRef.setInput('previousName', 'Persona de Ejemplo');
+    fixture.componentRef.setInput('holder', 'Cuenta principal');
+    const holders: string[] = [];
+    fixture.componentInstance.holderChange.subscribe((name) => holders.push(name));
+    fixture.detectChanges();
+    const offer = (): HTMLElement | null => fixture.nativeElement.querySelector('[data-testid="bank-holder-offer"]');
+    expect(offer()).toBeNull();
+
+    fixture.componentRef.setInput('bankName', 'Bancolombia');
+    fixture.detectChanges();
+    expect(offer()?.textContent).toContain('Persona de Ejemplo');
+    expect(holders).toEqual([]);
+    offer()!.querySelector('button')!.click();
+    expect(holders).toEqual(['Persona de Ejemplo']);
+
+    fixture.componentRef.setInput('holder', 'Persona de Ejemplo');
+    fixture.detectChanges();
+    expect(offer()).toBeNull();
+  });
 });
