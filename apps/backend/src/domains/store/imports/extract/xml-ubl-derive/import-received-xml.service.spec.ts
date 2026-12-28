@@ -13,6 +13,7 @@ import {
   type TwoStoreHarness,
 } from '../../../../../../test/imports/two-store.harness';
 import { PERMISSIONS_KEY } from '../../../../auth/decorators/permissions.decorator';
+import { LOAD_END_TX } from '../../apply/import-apply.repository';
 import { buildArchiveWorld, sha, uuid, versionedS3 } from '../../archive/import-archive.world-spec';
 import { ImportSourceDisposalService } from '../../cleanup/import-source-disposal.service';
 import { IMPORT_PERMISSIONS, importSourceS3Key } from '../../contracts/imports-contract';
@@ -331,6 +332,33 @@ describe('ImportReceivedXmlService · registrar', () => {
     await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
     expect(registered).toBe(true);
     expect(w.workingCopy()).toBe(true);
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'completed' } });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
+  it('el cierre tiene el mismo tiempo que el de una carga: una hoja grande por fuera no lo corta (u5-34)', async () => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const start = client.$transaction;
+    const given: unknown[] = [];
+    client.$transaction = (fn: unknown, options?: unknown) => {
+      given.push(options);
+      return start(fn);
+    };
+    await w.register();
+    expect(given).toContainEqual(LOAD_END_TX);
+  });
+
+  it('si algo falla al cerrar, responde bien, el documento queda registrado una vez y la acción lo termina (u5-34)', async () => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const read = client.import_decisions.findMany;
+    client.import_decisions.findMany = jest.fn(async () => {
+      throw new Error('statement timeout');
+    });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(w.state()).toMatchObject({ status: 'registered', document_id: 90 });
+    client.import_decisions.findMany = read;
     await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'completed' } });
     expect(w.documents.importXml).toHaveBeenCalledTimes(1);
   });
