@@ -867,7 +867,7 @@ export function createImportHandoffBlockTool({
   return {
     name: HANDOFF_TOOL,
     version: '1',
-    domain: 'vex_blocks',
+    domain: 'imports',
     requiredPermissions: [IMPORT_PERMISSIONS.use],
     permissionCheck: mayUseImporter,
     readOnly: true,

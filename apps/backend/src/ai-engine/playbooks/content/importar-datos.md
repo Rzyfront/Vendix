@@ -43,7 +43,7 @@
         "id": "start",
         "section": "steps",
         "tool": "import_start",
-        "instruction": "O lo pegado tal cual en text.",
+        "instruction": "O lo pegado tal cual en text",
         "depends_on": [],
         "approval": "individual"
       },
@@ -51,31 +51,42 @@
         "id": "review",
         "section": "steps",
         "tool": "import_status",
-        "instruction": "Repite si analiza.",
+        "instruction": "Repite si analiza",
         "depends_on": [
           "start"
         ],
-        "approval": "none"
+        "approval": "none",
+        "arguments": {
+          "public_id": "${steps.start}"
+        }
       },
       {
         "id": "resolve",
         "section": "steps",
         "tool": "import_resolve",
-        "instruction": "Lo que responda la persona.",
+        "instruction": "Lo que responda la persona",
         "depends_on": [
           "review"
         ],
-        "approval": "individual"
+        "approval": "individual",
+        "arguments": {
+          "public_id": "${steps.start}",
+          "decisions": []
+        }
       },
       {
         "id": "confirm",
         "section": "steps",
         "tool": "import_confirm",
-        "instruction": "Di los conteos antes.",
+        "instruction": "Di los conteos antes",
         "depends_on": [
           "review"
         ],
-        "approval": "individual"
+        "approval": "individual",
+        "arguments": {
+          "public_id": "${steps.start}",
+          "revision": "${steps.review}"
+        }
       },
       {
         "id": "verify",
@@ -85,7 +96,10 @@
         "depends_on": [
           "confirm"
         ],
-        "approval": "none"
+        "approval": "none",
+        "arguments": {
+          "public_id": "${steps.start.public_id}"
+        }
       }
     ],
     "examples": [
@@ -194,13 +208,12 @@
 
 ## steps
 Conteos y ajustes de existencias: por aquí, nunca en lote.
-requires_importer: muestra handoff.url y para.
+requires_importer: muestra handoff.url.
 Cambió la revision: repite `review`.
-`blocked_by_permission`: no confirmes.
-Sin pasos: aún no está disponible o falta permiso; usa `carga-masiva-*`.
+Sin pasos: aún no disponible o sin permiso; usa `carga-masiva-*`.
 
 ## activation
-Archivo, lista o conteo: sigue `steps`.
+Sigue `steps`.
 
 ## inputs
 - `attachment_ids` — archivos adjuntos en el chat.

@@ -146,10 +146,10 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     expect(recovery).toMatchObject({ error_code: 'PLAYBOOK_BUDGET_EXHAUSTED' });
     expect(complete(steps as LoadedPlaybook)).toEqual({ steps: 0, lines: 0 });
     const body = (steps as LoadedPlaybook).section.body;
-    for (const said of [/requires_importer: .*handoff\.url/, /Cambió la revision/, /`blocked_by_permission`: .*no confirmes/]) {
+    for (const said of [/requires_importer: .*handoff\.url/, /Cambió la revision/]) {
       expect(body).toMatch(said);
     }
-    // The other two (a lost attachment, a module not loaded here) arrive in the answer of the tool itself.
+    // The rest (permission, a lost attachment, a module not loaded here) arrives in the answer of the tool itself.
     expect(bodyOf('importar-datos', 'recovery').split('\n').filter((line) => line.startsWith('- '))).toHaveLength(5);
   });
 
@@ -233,7 +233,7 @@ describe('u5-14 · mientras Vex no importe (antes de O5)', () => {
     const loaded = load('importar-datos');
     expect(loaded.mode).toBe('preparation_only');
     expect(loaded.section.steps).toEqual([]);
-    expect(loaded.section.body).toMatch(/Sin pasos: aún no está disponible o falta permiso; usa `carga-masiva-\*`/);
+    expect(loaded.section.body).toMatch(/Sin pasos: aún no disponible o sin permiso; usa `carga-masiva-\*`/);
 
     const alternative = load('importar-datos', 'alternative');
     expect(alternative.section.body).toBe(bodyOf('importar-datos', 'alternative'));

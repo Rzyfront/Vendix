@@ -56,7 +56,7 @@ import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.servi
 import { agentImportRowsKey, AgentImportCounterService } from './agent-import-counter.service';
 import { AgentImportRowsSource } from './agent-import-rows.interceptor';
 import { ImportVexEligibility } from './import-vex-eligibility';
-import { importRouteCard } from './import-tools.registrar';
+import { importRouteApproval, importRouteCard } from './import-tools.registrar';
 import { ANA, customers, LOAD, world } from './testing/import-tools-world';
 
 /**
@@ -89,8 +89,9 @@ function serviceDouble(): any {
 const CONTROLLERS = [
   BulkImportController, InventoryAdjustmentsController, InventorySerialNumbersController, BankTransactionsController,
   ProductsBulkController, ProductsBulkImageController, EmployeesBulkController, CustomersBulkController,
-  CustomerAiImportController, MemberBulkScannerController, ImportAiController, ImportRevertsController, ImportsController,
-  CrmSegmentsController, ImportHistoryController, ImportRowOutcomesController,
+  CustomerAiImportController, MemberBulkScannerController, ImportAiController, ImportRevertsController,
+  // Before `ImportsController`, as in the module: `history` is not a `:public_id`.
+  ImportHistoryController, ImportsController, CrmSegmentsController, ImportRowOutcomesController,
 ];
 
 type Token = abstract new (...args: any[]) => unknown;
@@ -185,7 +186,8 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
     process.env.PORT = String((app.getHttpServer().address() as AddressInfo).port);
     delete process.env.API_PREFIX;
     catalog = app.get(ApiCatalogService);
-    catalog.registerAgentImportCheck('chat', importRouteCard(w.tools));
+    const routeCard = importRouteCard(w.tools);
+    catalog.registerAgentImportCheck('chat', routeCard, importRouteApproval(routeCard));
     registry = w.toolRegistry;
     registry.registerMany(
       createApiBridgeTools({
@@ -367,7 +369,7 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
           );
         });
       const out = await without(async () =>
-        JSON.parse(await registry.executeTool('write_endpoint', { path: 'store/customers/bulk/upload', method: 'POST', body: { customers: [] }, attachment_id: 'att_41' }, {
+        JSON.parse(await registry.executeTool('write_endpoint', { path: 'store/customers/ai-import/async', method: 'POST', body: {}, attachment_id: 'att_41' }, {
           confirmationToken: 'token-viejo', conversationId: 77, invokingAgentKey: 'vex',
         })),
       );
