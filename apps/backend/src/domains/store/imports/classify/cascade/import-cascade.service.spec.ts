@@ -417,6 +417,17 @@ describe('ImportCascadeService · contexto como pista y varias entidades (D11)',
       expect.arrayContaining(['products', 'customers', 'suppliers', 'inventory_adjustments']),
     );
   });
+
+  it('K ve Bodegas una sola vez, como hasta ahora, y los demás destinos de O6 como apagados (u6-01b)', async () => {
+    const h = harness({ respond: oddResponder, deferredKinds: IMPORT_DEFERRED_KINDS });
+    await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    const choices = Object.keys(h.bodies()[0].questions.target.criteria);
+    expect(choices.filter((c) => c.endsWith('locations'))).toEqual(['unsupported:locations']);
+    expect(choices).toEqual(
+      expect.arrayContaining(['deferred:inventory_batches', 'deferred:wallets_opening', 'deferred:layaway_opening', 'deferred:bookings_opening', 'unsupported:other']),
+    );
+    expect(choices.length).toBeLessThanOrEqual(99);
+  });
 });
 
 describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', () => {

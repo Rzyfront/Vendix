@@ -12,12 +12,12 @@ import {
   importMovementEnabled,
 } from './import-decisions';
 import {
+  IMPORT_ARCHIVE_KINDS,
   IMPORT_DEFERRED_KINDS,
   IMPORT_MOVEMENT_KINDS,
   IMPORT_ROW_OUTCOMES,
   IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
-  IMPORT_UNSUPPORTED_KINDS,
   importTargetEnabled,
 } from './imports-contract';
 
@@ -57,6 +57,14 @@ describe('IMPORT_ENABLED_SCOPE (O2)', () => {
     ]);
   });
 
+  it('keeps the five targets of O6 off (u6-01b)', () => {
+    for (const key of ['locations', 'inventory_batches', 'wallets_opening', 'layaway_opening', 'bookings_opening'] as const) {
+      expect(IMPORT_TARGET_KEYS).toContain(key);
+      expect(importTargetEnabled(key)).toBe(false);
+      expect(IMPORT_ENABLED_SCOPE.launch_targets).not.toContain(key);
+    }
+  });
+
   it('lets change what the store has; with only «keep» it only creates', () => {
     IMPORT_EXISTING_MOVEMENTS.forEach((m) => expect(IMPORT_MOVEMENT_KINDS).toContain(m));
     const on = (target: 'products' | 'customers' | 'suppliers' | 'inventory_adjustments', scope = IMPORT_ENABLED_SCOPE) =>
@@ -83,13 +91,13 @@ describe('IMPORT_ENABLED_SCOPE (O2)', () => {
   });
 
   it('lists the historical data of §18.3 and the hidden sheet as data without a module', () => {
-    expect(IMPORT_UNSUPPORTED_KINDS).toEqual(
+    expect(IMPORT_ARCHIVE_KINDS).toEqual(
       expect.arrayContaining([
         'historical_sales', 'purchases_history', 'payments_history', 'credit_notes', 'inventory_movements',
         'cash_sessions', 'lodging_reservations', 'commissions', 'settled_receivables', 'hidden_sheet',
       ]),
     );
-    expect(new Set(IMPORT_UNSUPPORTED_KINDS).size).toBe(IMPORT_UNSUPPORTED_KINDS.length);
+    expect(new Set(IMPORT_ARCHIVE_KINDS).size).toBe(IMPORT_ARCHIVE_KINDS.length);
   });
 
   it('closes the outcomes of a row', () => {

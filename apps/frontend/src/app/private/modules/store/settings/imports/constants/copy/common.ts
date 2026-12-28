@@ -102,6 +102,7 @@ export const IMPORT_SCREEN_PRIMARY = {
 /** Module names («Desde: Productos», «Volver a Productos»). */
 export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   chart_of_accounts: 'Plan de cuentas',
+  locations: 'Bodegas',
   suppliers: 'Proveedores',
   customers: 'Clientes',
   memberships: 'Socios',
@@ -116,6 +117,7 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   serial_numbers: 'Seriales',
   product_images_zip: 'Imágenes de productos',
   rooms: 'Habitaciones',
+  inventory_batches: 'Lotes y vencimientos',
   inventory_adjustments: 'Ajustes de inventario',
   org_inventory_adjustments: 'Ajustes de inventario de la organización',
   purchase_orders: 'Compras',
@@ -124,6 +126,9 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   receivables_opening: 'Cuentas por cobrar',
   payables_opening: 'Cuentas por pagar',
   opening_balances: 'Saldos iniciales',
+  wallets_opening: 'Saldos a favor',
+  layaway_opening: 'Planes separe vigentes',
+  bookings_opening: 'Reservas futuras',
   journal_entries: 'Asientos',
   document_lines: 'Remisiones y POP',
   received_documents_xml: 'Documentos recibidos',

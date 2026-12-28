@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { randomUUID } from 'crypto';
 import { VendixHttpException } from '@common/errors';
-import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-contract';
+import { IMPORT_DEFERRED_KINDS, IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-contract';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
@@ -2116,6 +2116,32 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(view.relations).toEqual([
       expect.objectContaining({ from_table_id: tableId.toString(), to_target: 'suppliers', new_count: 1, matched_count: 0, derived_preview: expect.any(Array) }),
     ]);
+  });
+
+  it('la bodega de una fila no se muestra como módulo relacionado mientras Bodegas esté apagado (u6-01b)', async () => {
+    // This file runs with every target on (`useImportScope`): warehouses go back off, and its afterEach restores the list.
+    Object.assign(IMPORT_DEFERRED_KINDS, { locations: { label_key: 'imports.deferred.locations', phase: 'O6' } });
+    const adjustments = fakeHandler({
+      key: 'inventory_adjustments',
+      fields: [field('sku', 'SKU', true, ['sku']), field('location', 'Bodega', false, ['bodega'])],
+      matchKeys: [['sku']],
+      movements: ['initial_stock'],
+      relations: [
+        { field: 'sku', target: 'products', target_field: 'sku', cardinality: 'many_to_one', on_missing: 'error' },
+        { field: 'location', target: 'locations', target_field: 'name', cardinality: 'many_to_one', on_missing: 'error' },
+      ],
+    });
+    const w = build({ handlers: [products, adjustments] });
+    const { run } = await analyzed(w, AUTHOR, [['A1', 'Principal']], {
+      target_key: 'inventory_adjustments',
+      movement: 'initial_stock',
+      column_map: [
+        { column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' },
+        { column_index: 1, header: 'Bodega', field: 'location', decided_by: 'rule' },
+      ],
+    });
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.relations.map((r) => r.to_target)).toEqual(['products']);
   });
 
   it('cada archivo dice si su original está guardado, se eliminó o no tiene copia (u5-04a)', async () => {

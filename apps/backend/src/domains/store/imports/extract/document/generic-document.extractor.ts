@@ -292,7 +292,7 @@ const CONFIG_ERROR_CODES = new Set([
 
 /**
  * `document_kind` → importer kind for the type cut. Only kinds whose module
- * is in `IMPORT_DEFERRED_KINDS` or `IMPORT_UNSUPPORTED_KINDS` cut anything;
+ * is in `IMPORT_DEFERRED_KINDS` or `IMPORT_ARCHIVE_KINDS` cut anything;
  * `invoice`, `delivery_note`, `list`, `statement` and `other` always go to
  * the cascade (they have a destination in E1). `other` is NOT the
  * unsupported kind `other` («Vendix aún no los importa»): a generic document

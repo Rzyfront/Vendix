@@ -10,6 +10,7 @@ import type { ImportTargetKey } from '../contracts/imports-contract';
  */
 export const IMPORT_TARGET_READ_PERMISSIONS: Readonly<Record<ImportTargetKey, readonly string[]>> = {
   chart_of_accounts: ['store:accounting:chart_of_accounts:read'],
+  locations: ['store:inventory:locations:read'],
   suppliers: ['store:inventory:suppliers:read'],
   customers: ['store:customers:read'],
   memberships: ['store:memberships:read'],
@@ -25,6 +26,7 @@ export const IMPORT_TARGET_READ_PERMISSIONS: Readonly<Record<ImportTargetKey, re
   serial_numbers: ['store:inventory:serial_numbers:read'],
   product_images_zip: ['store:products:read'],
   rooms: ['store:lodging:inventory:read'],
+  inventory_batches: ['store:inventory:adjustments:read'],
   inventory_adjustments: ['store:inventory:adjustments:read'],
   org_inventory_adjustments: ['organization:inventory:adjustments:read'],
   purchase_orders: ['store:orders:purchase_orders:read'],
@@ -33,6 +35,9 @@ export const IMPORT_TARGET_READ_PERMISSIONS: Readonly<Record<ImportTargetKey, re
   receivables_opening: ['store:accounts_receivable:read'],
   payables_opening: ['store:accounts_payable:read'],
   opening_balances: ['store:accounting:journal_entries:read'],
+  wallets_opening: ['store:wallets:read'],
+  layaway_opening: ['store:layaway:read'],
+  bookings_opening: ['store:reservations:read'],
   journal_entries: ['store:accounting:journal_entries:read'],
   document_lines: ['store:orders:purchase_orders:read', 'store:dispatch_notes:read'],
   received_documents_xml: ['invoicing:received:read'],
