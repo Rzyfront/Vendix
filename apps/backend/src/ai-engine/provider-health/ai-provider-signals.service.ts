@@ -113,7 +113,18 @@ export class AiProviderSignalsService {
     };
   }
 
-  /** The key changed or was proven good: older refusals no longer apply. */
+  /** The key changed: neither what worked nor what was refused applies. */
+  async forget(configIds: number[]): Promise<void> {
+    if (configIds.length === 0) return;
+    await this.redis.del(
+      ...configIds.flatMap((id) => [
+        `${REFUSAL_KEY}${id}`,
+        `${SUCCESS_KEY}${id}`,
+      ]),
+    );
+  }
+
+  /** The key was proven good: older refusals no longer apply. */
   async forgetRefusals(configIds: number[]): Promise<void> {
     if (configIds.length === 0) return;
     await this.redis.del(...configIds.map((id) => `${REFUSAL_KEY}${id}`));

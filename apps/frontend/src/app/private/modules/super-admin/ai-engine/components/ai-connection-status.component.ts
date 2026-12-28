@@ -52,7 +52,7 @@ import {
         </p>
       } @else if (health(); as state) {
         <ul class="mt-3 divide-y divide-border">
-          @for (connection of state.connections; track connection.label) {
+          @for (connection of state.connections; track $index) {
             <li
               class="flex flex-col gap-1 py-2 md:flex-row md:items-center md:gap-3"
             >

@@ -57,7 +57,7 @@ Agentic transport (Anthropic history contract, H streaming selection, cache hint
 
 ## Provider health (QUI-1478)
 
-`provider-health/`: `AiProviderHealthService` (worker, every minute) reads the refusals seen in real traffic and every 5 minutes asks OpenRouter about the key (`GET /key`, free). One platform alert per problem (`ai_provider`), closed when it ends; holds and resumes `ai-embedding`. Every process reloads a changed key within a minute (`refreshConfigurationsIfChanged`). Super admin → Motor de IA → Salud: `GET superadmin/ai-engine/provider-health`, `POST superadmin/ai-engine/search-index/reconcile` (`check_only` true by default).
+`provider-health/`: `AiProviderHealthService` (worker, every minute) reads the refusals seen in real traffic and every 5 minutes asks OpenRouter about each key (`GET /key`, free). State and alerts are per KEY, never per provider: only the default configuration's key means «La IA de Vendix está caída», and only the key the smart search uses holds and resumes `ai-embedding`; any other bad key opens its own alert naming its configurations. One platform alert per problem (`ai_provider`), closed when it ends. Every process reloads a changed key within a minute (`refreshConfigurationsIfChanged`). Super admin → Motor de IA → Salud: `GET superadmin/ai-engine/provider-health`, `POST superadmin/ai-engine/search-index/reconcile` (`check_only` true by default).
 
 ## Standard autonomy operation (canonical for all agent skills)
 

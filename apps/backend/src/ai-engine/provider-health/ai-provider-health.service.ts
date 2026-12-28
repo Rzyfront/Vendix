@@ -49,11 +49,17 @@ const CONFIG_REFRESH_MS = 60_000;
 export const PROBE_EVERY_MS = 5 * 60_000;
 
 export interface ProviderHealthState {
+  /** Provider, plus its configurations when it is used with several keys. */
   label: string;
-  /** The default connection: without it no AI works. */
+  /** Those configurations, or `null` when one key serves them all. */
+  config_names: string | null;
+  config_ids: number[];
+  /** The key of the default configuration: without it no AI works. */
   main: boolean;
-  /** Fingerprint of the keys in use: a new key starts with a clean slate. */
-  keys: string;
+  /** The key the smart search uses: without it indexing waits. */
+  search: boolean;
+  /** Fingerprint of the key in use: a new key starts with a clean slate. */
+  key: string;
   probe: ProviderProbe;
   probe_at: number;
   unreachable_streak: number;
@@ -63,18 +69,22 @@ export interface ProviderHealthState {
   balance: BalanceProblem | null;
 }
 
+/** One key of one provider: a bad key says nothing about the others. */
 interface Connection {
+  /** The host; with several keys, the others add one of their configurations. */
+  id: string;
   host: string;
   label: string;
-  main: boolean;
-  keys: string[];
+  configNames: string | null;
   configIds: number[];
-  /** Key of each configuration, to share what one proves with the others. */
-  keyOf: Map<number, string>;
+  main: boolean;
+  search: boolean;
+  apiKey: string;
+  key: string;
 }
 
 /**
- * QUI-1478: watches the connection with each AI provider.
+ * QUI-1478: watches the connection with each AI provider, key by key.
  *
  * Every minute (worker only, like every `@Cron`) it reads what real traffic
  * reported and, every 5 minutes, asks OpenRouter about the key without running
@@ -130,17 +140,15 @@ export class AiProviderHealthService
   async check(now: number): Promise<void> {
     const connections = await this.loadConnections();
     const states = await this.readStates();
+    await this.forgetReplacedKeys(connections, states);
     for (const connection of connections) {
-      const previous = states.get(connection.host) ?? null;
+      const { id } = connection;
+      const previous = states.get(id) ?? null;
       const state = await this.evaluate(connection, previous, now);
-      states.set(connection.host, state);
+      states.set(id, state);
       try {
-        await this.announce(connection.host, state, previous);
-        await this.redis.hset(
-          STATE_KEY,
-          connection.host,
-          JSON.stringify(state),
-        );
+        await this.announce(id, state, previous);
+        await this.redis.hset(STATE_KEY, id, JSON.stringify(state));
       } catch (error) {
         // State not saved on purpose: the next check announces it again.
         this.logger.error(
@@ -148,16 +156,31 @@ export class AiProviderHealthService
         );
       }
     }
-    const inUse = new Set(connections.map((c) => c.host));
-    for (const [host, state] of states) {
-      if (inUse.has(host)) continue;
-      // Nobody uses this provider any more: its problems end with it.
-      await this.announce(host, { ...state, link: null, balance: null }, state);
-      await this.redis.hdel(STATE_KEY, host);
-      states.delete(host);
+    const inUse = new Set(connections.map((c) => c.id));
+    for (const [id, state] of states) {
+      if (inUse.has(id)) continue;
+      // Nobody uses this key any more: its problems end with it.
+      await this.announce(id, { ...state, link: null, balance: null }, state);
+      await this.redis.hdel(STATE_KEY, id);
+      states.delete(id);
     }
     await this.markOutage(states);
-    await this.controlQueue(connections, states, now);
+    await this.controlQueue(states, now);
+  }
+
+  /** What a configuration did with its old key says nothing about the new one. */
+  private async forgetReplacedKeys(
+    connections: Connection[],
+    states: Map<string, ProviderHealthState>,
+  ): Promise<void> {
+    const keyBefore = new Map<number, string>();
+    for (const { config_ids, key } of states.values())
+      for (const id of config_ids ?? []) keyBefore.set(id, key);
+    await this.signals.forget(
+      connections.flatMap(({ configIds, key }) =>
+        configIds.filter((id) => (keyBefore.get(id) ?? key) !== key),
+      ),
+    );
   }
 
   /** While the main provider is down, other AI failures join its alert. */
@@ -166,13 +189,13 @@ export class AiProviderHealthService
   ): Promise<void> {
     // Without alerts there is nothing to join: the other failures speak alone.
     if (!this.alerts.settings.enabled) return;
-    for (const [host, state] of states) {
+    for (const [id, state] of states) {
       const problem = state.link === 'rejected' ? state.link : state.balance;
       if (!state.main || (problem !== 'rejected' && problem !== 'no_balance'))
         continue;
       await this.redis.set(
         PROVIDER_OUTAGE_KEY,
-        groupKeyOf(host, problem),
+        groupKeyOf(id, problem),
         'EX',
         PROVIDER_OUTAGE_TTL_SECONDS,
       );
@@ -228,13 +251,7 @@ export class AiProviderHealthService
     previous: ProviderHealthState | null,
     now: number,
   ): Promise<ProviderHealthState> {
-    const keys = createHash('sha256')
-      .update(JSON.stringify([...connection.keys].sort()))
-      .digest('hex');
-    // Refusals of the old key say nothing about the new one.
-    const newKey = previous !== null && previous.keys !== keys;
-    if (newKey) await this.signals.forgetRefusals(connection.configIds);
-
+    const newKey = previous !== null && previous.key !== connection.key;
     let signals = await this.readSignals(connection, now);
     const lastRefusal = Math.max(0, ...signals.map((s) => s.refusal?.at ?? 0));
     let probe = previous?.probe;
@@ -246,7 +263,10 @@ export class AiProviderHealthService
       now - probeAt >= PROBE_EVERY_MS ||
       lastRefusal > probeAt
     ) {
-      probe = await this.probe(connection);
+      probe =
+        connection.host === OPENROUTER_HOST
+          ? await probeOpenRouterKey(connection.apiKey)
+          : { kind: 'unsupported' };
       probeAt = now;
       streak = probe.kind === 'unreachable' ? streak + 1 : 0;
       // Refused by the check before and accepted now, with the same key.
@@ -281,8 +301,11 @@ export class AiProviderHealthService
     };
     return {
       label: connection.label,
+      config_names: connection.configNames,
+      config_ids: connection.configIds,
       main: connection.main,
-      keys,
+      search: connection.search,
+      key: connection.key,
       probe,
       probe_at: probeAt,
       unreachable_streak: streak,
@@ -294,26 +317,19 @@ export class AiProviderHealthService
 
   /**
    * What traffic says of each configuration. The key and the balance belong to
-   * the key: once any configuration with the same key works again, the refusals
-   * of the others are over too, even if nobody uses those again. They are
-   * forgotten so that a later stray refusal does not continue an old streak.
+   * the key: once any configuration with it works again, the refusals of the
+   * others are over too, even if nobody uses those again. They are forgotten so
+   * that a later stray refusal does not continue an old streak.
    */
   private async readSignals(
     connection: Connection,
     now: number,
   ): Promise<ProviderSignals[]> {
-    const { configIds, keyOf } = connection;
-    const own = await Promise.all(configIds.map((id) => this.signals.read(id)));
-    const provenAt = new Map<string, number>();
-    own.forEach(({ success_at }, i) => {
-      const key = keyOf.get(configIds[i])!;
-      if (success_at !== null)
-        provenAt.set(key, Math.max(success_at, provenAt.get(key) ?? 0));
-    });
-    const shared = own.map((signal, i) => ({
-      ...signal,
-      success_at: provenAt.get(keyOf.get(configIds[i])!) ?? null,
-    }));
+    const own = await Promise.all(
+      connection.configIds.map((id) => this.signals.read(id)),
+    );
+    const provenAt = Math.max(0, ...own.map((s) => s.success_at ?? 0)) || null;
+    const shared = own.map((signal) => ({ ...signal, success_at: provenAt }));
     return this.forgetWhere(
       connection,
       shared,
@@ -333,31 +349,16 @@ export class AiProviderHealthService
     return signals.map((s) => (isOver(s) ? { ...s, refusal: null } : s));
   }
 
-  /** The worst answer when one provider is configured with several keys. */
-  private async probe(connection: Connection): Promise<ProviderProbe> {
-    if (connection.host !== OPENROUTER_HOST) return { kind: 'unsupported' };
-    const probes: ProviderProbe[] = [];
-    for (const key of connection.keys)
-      probes.push(await probeOpenRouterKey(key));
-    return mergeProbes(probes);
-  }
-
   /** Opens and closes alerts. A failure here leaves the state for the next check. */
   private async announce(
-    host: string,
+    id: string,
     state: ProviderHealthState,
     previous: ProviderHealthState | null,
   ): Promise<void> {
     if (!this.alerts.settings.enabled) return;
+    await this.transition(id, state, LINK_PROBLEMS, state.link, previous?.link);
     await this.transition(
-      host,
-      state,
-      LINK_PROBLEMS,
-      state.link,
-      previous?.link,
-    );
-    await this.transition(
-      host,
+      id,
       state,
       BALANCE_PROBLEMS,
       state.balance,
@@ -366,7 +367,7 @@ export class AiProviderHealthService
   }
 
   private async transition(
-    host: string,
+    id: string,
     state: ProviderHealthState,
     family: readonly ProviderProblem[],
     next: ProviderProblem | null,
@@ -374,7 +375,7 @@ export class AiProviderHealthService
     previous: ProviderProblem | null | undefined,
   ): Promise<void> {
     if (previous === next) return;
-    if (next) await this.alerts.recordNow(this.alertOf(host, state, next));
+    if (next) await this.alerts.recordNow(this.alertOf(id, state, next));
     const toClose =
       previous === undefined
         ? family.filter((problem) => problem !== next)
@@ -385,14 +386,14 @@ export class AiProviderHealthService
       const replaced =
         next !== null && family.indexOf(next) < family.indexOf(problem);
       await this.alerts.resolveGroup(
-        groupKeyOf(host, problem),
+        groupKeyOf(id, problem),
         replaced ? 'superseded' : 'recovered',
       );
     }
   }
 
   private alertOf(
-    host: string,
+    id: string,
     state: ProviderHealthState,
     problem: ProviderProblem,
   ): PlatformAlertEvent {
@@ -404,32 +405,30 @@ export class AiProviderHealthService
       severity: problem.endsWith('_7d') ? 'warning' : 'critical',
       title,
       message,
-      details: { Proveedor: state.label },
+      details: {
+        Proveedor: state.label,
+        ...(state.config_names && { Configuraciones: state.config_names }),
+      },
       context: {
         module: 'Motor de IA',
         action: 'usar la inteligencia artificial',
         origin: 'cron:ai-provider-health',
       },
-      groupKey: groupKeyOf(host, problem),
+      groupKey: groupKeyOf(id, problem),
       alreadyCounted: true,
     };
   }
 
   /**
-   * Holds the indexing queue while its provider refuses. When only traffic
+   * Holds the indexing queue while the key it uses is refused. When only traffic
    * says so (the check cannot confirm it), one job is let through every 5
    * minutes: if it is refused again, the queue goes back on hold.
    */
   private async controlQueue(
-    connections: Connection[],
     states: Map<string, ProviderHealthState>,
     now: number,
   ): Promise<void> {
-    const configId = await this.embeddingConfigId();
-    const host = connections.find(
-      (c) => configId !== null && c.configIds.includes(configId),
-    )?.host;
-    const state = host ? states.get(host) : undefined;
+    const state = [...states.values()].find(({ search }) => search);
     const refuses =
       state?.link === 'rejected'
         ? 'credentials_rejected'
@@ -465,33 +464,50 @@ export class AiProviderHealthService
   }
 
   private async loadConnections(): Promise<Connection[]> {
-    const configs = await this.prisma.ai_engine_configs.findMany({
-      where: { is_active: true },
-      orderBy: { id: 'asc' },
-    });
-    const byHost = new Map<string, Connection>();
+    const [configs, searchConfigId] = await Promise.all([
+      this.prisma.ai_engine_configs.findMany({
+        where: { is_active: true },
+        orderBy: { id: 'asc' },
+      }),
+      this.embeddingConfigId(),
+    ]);
+    const hosts = new Map<string, Map<string, typeof configs>>();
     for (const row of configs) {
-      const key = resolveConfigApiKey(
+      const apiKey = resolveConfigApiKey(
         row,
         (name) => process.env[name] || this.config.get<string>(name),
       );
-      if (!key) continue;
+      if (!apiKey) continue;
       const host = hostOf(row);
-      const connection = byHost.get(host) ?? {
-        host,
-        label: host === OPENROUTER_HOST ? 'OpenRouter' : row.provider,
-        main: false,
-        keys: [],
-        configIds: [],
-        keyOf: new Map<number, string>(),
-      };
-      if (!connection.keys.includes(key)) connection.keys.push(key);
-      connection.configIds.push(row.id);
-      connection.keyOf.set(row.id, key);
-      connection.main ||= row.is_default;
-      byHost.set(host, connection);
+      const byKey = hosts.get(host) ?? new Map<string, typeof configs>();
+      byKey.set(apiKey, [...(byKey.get(apiKey) ?? []), row]);
+      hosts.set(host, byKey);
     }
-    const connections = [...byHost.values()];
+    const connections = [...hosts].flatMap(([host, byKey]) => {
+      const groups = [...byKey];
+      // The one that keeps the plain host as its id: the default one, if here.
+      const first =
+        groups.find(([, rows]) => rows.some((row) => row.is_default)) ??
+        groups[0];
+      return groups.map((group): Connection => {
+        const [apiKey, rows] = group;
+        const provider =
+          host === OPENROUTER_HOST ? 'OpenRouter' : rows[0].provider;
+        const names =
+          groups.length > 1 ? rows.map((row) => `«${row.label}»`) : null;
+        return {
+          id: group === first ? host : `${host}#${rows[0].id}`,
+          host,
+          label: names ? `${provider} (${shortList(names)})` : provider,
+          configNames: names?.join(', ') ?? null,
+          configIds: rows.map((row) => row.id),
+          main: rows.some((row) => row.is_default),
+          search: rows.some((row) => row.id === searchConfigId),
+          apiKey,
+          key: createHash('sha256').update(apiKey).digest('hex'),
+        };
+      });
+    });
     if (connections.length === 1) connections[0].main = true;
     return connections;
   }
@@ -499,8 +515,8 @@ export class AiProviderHealthService
   private async readStates(): Promise<Map<string, ProviderHealthState>> {
     const raw = await this.redis.hgetall(STATE_KEY);
     return new Map(
-      Object.entries(raw ?? {}).map(([host, state]) => [
-        host,
+      Object.entries(raw ?? {}).map(([id, state]) => [
+        id,
         JSON.parse(state) as ProviderHealthState,
       ]),
     );
@@ -518,29 +534,14 @@ function hostOf(row: { provider: string; base_url: string | null }): string {
     : row.provider.trim().toLowerCase();
 }
 
-export function mergeProbes(probes: ProviderProbe[]): ProviderProbe {
-  const bad =
-    probes.find((p) => p.kind === 'rejected') ??
-    probes.find((p) => p.kind === 'unreachable');
-  if (bad) return bad;
-  const ok = probes.filter(
-    (p): p is Extract<ProviderProbe, { kind: 'ok' }> => p.kind === 'ok',
-  );
-  if (ok.length === 0) return { kind: 'unsupported' };
-  const lowest = (values: Array<number | null>): number | null => {
-    const known = values.filter((v): v is number => v !== null);
-    return known.length ? Math.min(...known) : null;
-  };
-  return {
-    kind: 'ok',
-    expires_at: lowest(ok.map((p) => p.expires_at)),
-    balance: lowest(ok.map((p) => p.balance)),
-    days_left: lowest(ok.map((p) => p.days_left)),
-  };
+/** Short on purpose: it goes in the title of the alert. */
+function shortList(names: string[]): string {
+  const shown = names.slice(0, 2).join(', ');
+  return names.length > 2 ? `${shown} y ${names.length - 2} más` : shown;
 }
 
-function groupKeyOf(host: string, problem: ProviderProblem): string {
-  return ['ai_provider', host, problem].join('|');
+function groupKeyOf(id: string, problem: ProviderProblem): string {
+  return ['ai_provider', id, problem].join('|');
 }
 
 function problemText(
@@ -556,16 +557,19 @@ function problemText(
           timeStyle: 'short',
         })
       : null;
-  const renew =
-    'Crea una clave nueva y cámbiala en Superadmin → Motor de IA. No hay que reiniciar nada.';
+  const where = state.config_names
+    ? `, en la configuración ${state.config_names}`
+    : '';
+  const renew = `Crea una clave nueva y cámbiala en Superadmin → Motor de IA${where}. No hay que reiniciar nada.`;
   const down = state.main
     ? 'La IA de Vendix está caída'
     : `La conexión de IA con ${label} está caída`;
   const affects = state.main
-    ? 'Afecta a todas las tiendas: Vex, textos, lectura de documentos y búsqueda inteligente.'
-    : `Afecta a las funciones de IA que usan ${label}.`;
-  const waits =
-    'Lo pendiente de la búsqueda inteligente espera y se completa solo.';
+    ? `Afecta a todas las tiendas: Vex, textos${state.search ? ', lectura de documentos y búsqueda inteligente' : ' y lectura de documentos'}.`
+    : `Afecta a ${state.search ? 'la búsqueda inteligente y a ' : ''}las funciones de IA que usan ${label}.`;
+  const waits = state.search
+    ? ' Lo pendiente de la búsqueda inteligente espera y se completa solo.'
+    : '';
   switch (problem) {
     case 'rejected': {
       const expired =
@@ -574,7 +578,7 @@ function problemText(
           : probe.kind === 'ok' && probe.expires_at !== null;
       return {
         title: `${down}: ${expired ? 'la clave del proveedor venció' : 'el proveedor rechaza la clave'}`,
-        message: `${affects} Qué hacer: ${renew} ${waits}`,
+        message: `${affects} Qué hacer: ${renew}${waits}`,
       };
     }
     case 'unreachable':
@@ -586,7 +590,7 @@ function problemText(
     case 'expires_1d':
       return {
         title: `La clave de ${label} vence en menos de 1 día`,
-        message: `Vence el ${expires ?? 'día de hoy'}. Ese día toda la IA deja de funcionar. ${renew}`,
+        message: `Vence el ${expires ?? 'día de hoy'}. Ese día ${state.main ? 'toda la IA deja' : 'las funciones que la usan dejan'} de funcionar. ${renew}`,
       };
     case 'expires_7d':
       return {
@@ -596,7 +600,7 @@ function problemText(
     case 'no_balance':
       return {
         title: `${down}: el proveedor no tiene saldo`,
-        message: `${affects} Qué hacer: recarga la cuenta de ${label} o sube el tope de la clave. ${waits}`,
+        message: `${affects} Qué hacer: recarga la cuenta de ${label} o sube el tope de la clave.${waits}`,
       };
     case 'low_balance_1d':
       return {

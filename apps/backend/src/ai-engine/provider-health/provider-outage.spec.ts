@@ -58,6 +58,7 @@ describe('AI provider outage', () => {
   let config: { provider: string; base_url: string };
   /** Configurations (one model each) with the key each one uses. */
   let configKeys: Record<number, () => string>;
+  let searchConfigId: number;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -72,6 +73,7 @@ describe('AI provider outage', () => {
       base_url: 'https://openrouter.ai/api/v1',
     };
     configKeys = { 1: () => key };
+    searchConfigId = 1;
     fetchSpy = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (url, init) => {
@@ -122,11 +124,15 @@ describe('AI provider outage', () => {
             Object.entries(configKeys).map(([id, keyOf]) => ({
               id: Number(id),
               ...config,
+              label: `Modelo ${id}`,
+              is_default: id === '1',
               api_key_ref: SECRETS[keyOf()],
             })),
           findFirst: async () => ({ id: 1 }),
         },
-        ai_engine_applications: { findUnique: async () => ({ config_id: 1 }) },
+        ai_engine_applications: {
+          findUnique: async () => ({ config_id: searchConfigId }),
+        },
       } as any,
       { get: () => undefined } as any,
       redis as any,
@@ -313,8 +319,14 @@ describe('AI provider outage', () => {
       await health.check(START);
       await signals.note(1, 'success', undefined, START + 5 * MIN);
       await health.check(START + 11 * MIN);
-      expect(alerts.resolveGroup).not.toHaveBeenCalledWith(...closed);
-      expect((await health.snapshot()).connections[0].ok).toBe(false);
+      expect(alerts.resolveGroup).not.toHaveBeenCalledWith(
+        'ai_provider|openrouter.ai#2|no_balance',
+        'recovered',
+      );
+      expect((await health.snapshot()).connections).toMatchObject([
+        { label: 'OpenRouter («Modelo 1»)', ok: true },
+        { label: 'OpenRouter («Modelo 2»)', ok: false },
+      ]);
     });
 
     it.each([0, 0.02])(
@@ -348,6 +360,76 @@ describe('AI provider outage', () => {
       await health.check(START + 5 * MIN);
       expect(opened()).toEqual(['ai_provider_no_balance']);
       expect(alerts.resolveGroup).not.toHaveBeenCalledWith(...closed);
+    });
+  });
+
+  describe('several keys of the same provider', () => {
+    const titles = () => alerts.recordNow.mock.calls.map(([e]) => e.title);
+    beforeEach(() => {
+      configKeys = { 1: () => 'NEW_KEY', 2: () => key };
+      provider.OLD_KEY = 'rejected';
+    });
+
+    it('an old key in another configuration neither stops the search nor says the AI is down', async () => {
+      await health.check(START);
+      expect(paused).toBe(false);
+      expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(false);
+      expect(titles()).toEqual([
+        'La conexión de IA con OpenRouter («Modelo 2») está caída: la clave del proveedor venció',
+      ]);
+      const [[alert]] = alerts.recordNow.mock.calls;
+      expect(alert.groupKey).toBe('ai_provider|openrouter.ai#2|rejected');
+      expect(alert.message).toContain('en la configuración «Modelo 2»');
+      expect(alert.message).not.toContain('búsqueda inteligente');
+      expect((await health.snapshot()).connections).toMatchObject([
+        { label: 'OpenRouter («Modelo 1»)', ok: true },
+        { label: 'OpenRouter («Modelo 2»)', ok: false },
+      ]);
+
+      // Fixed with the good key: its alert closes and nothing else opens.
+      key = 'NEW_KEY';
+      await health.check(START + MIN);
+      expect(alerts.resolveGroup).toHaveBeenLastCalledWith(
+        'ai_provider|openrouter.ai#2|rejected',
+        'recovered',
+      );
+      expect(alerts.recordNow).toHaveBeenCalledTimes(1);
+      expect((await health.snapshot()).connections).toMatchObject([
+        { label: 'OpenRouter', ok: true },
+      ]);
+    });
+
+    it('the search waits for its own key, though the main one works', async () => {
+      searchConfigId = 2;
+      await health.check(START);
+      expect(paused).toBe(true);
+      expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(false);
+      expect(alerts.recordNow.mock.calls[0][0].message).toContain(
+        'Afecta a la búsqueda inteligente',
+      );
+    });
+
+    it('the main key down does not stop a search that uses another one', async () => {
+      configKeys = { 1: () => key, 2: () => 'NEW_KEY' };
+      searchConfigId = 2;
+      await health.check(START);
+      expect(paused).toBe(false);
+      expect(titles()).toEqual([
+        'La IA de Vendix está caída: la clave del proveedor venció',
+      ]);
+      expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(true);
+    });
+
+    it('what was refused with the old key does not count against the good one', async () => {
+      const refused = { code: 'credentials_rejected', status: 401 };
+      await signals.note(2, 'error', refused, START - 10 * MIN);
+      await signals.note(2, 'error', refused, START);
+      await health.check(START);
+      key = 'NEW_KEY';
+      await health.check(START + MIN);
+      expect(alerts.recordNow).toHaveBeenCalledTimes(1);
+      expect((await signals.read(2)).refusal).toBeNull();
+      expect(paused).toBe(false);
     });
   });
 
