@@ -15,8 +15,9 @@ import {
 } from './opening-balances.plan';
 import { PAYABLES_OPENING_FIELDS } from './payables-opening.import-target';
 import { recordTriggerEvent } from '../../../workflows/engine/workflow-trigger.outbox';
+import { isTypedPortfolioChoice } from '../../accounting/portfolio-overlap';
 import { partyTaxId } from './accounting-table-reader';
-import { RECEIVABLES_OPENING_FIELDS, groupedEvents, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
+import { RECEIVABLES_OPENING_FIELDS, groupedEvents, planPortfolio, portfolioOverlapCard, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
 
 /**
  * u3-12 · cartera de apertura y doble conteo, sin base de datos
@@ -373,13 +374,45 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
   it('contra la cartera vigente: igual pide confirmación; con otro saldo o vencimiento, aviso (u5-32)', () => {
     const same = portfolio([DOC], { existing: [live()] });
     expect(same.pending).toMatchObject({ kind: 'opening_double_count', message: expect.stringContaining('ya está en Cartera') });
-    // A payment since then: another balance, so it is only said (Q5), with what was left of it.
-    const paid = portfolio([DOC], { existing: [live({ balance: new Prisma.Decimal(400_000) })] });
+    // Neither the balance it has nor the one it had: it is only said (Q5), with what was left of it.
+    const paid = portfolio([{ ...DOC, balance: 700_000 }], { existing: [live({ balance: new Prisma.Decimal(400_000), since: 'partial' })] });
     expect([paid.cards, issuesOf(paid, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
     expect(paid.rows.get(1)!.issues[0].message).toContain('saldo $400.000 de $1.000.000');
     const other = portfolio([DOC], { existing: [live({ due_date: '2027-03-01' })] });
     expect([other.cards, issuesOf(other, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
     expect(portfolio([DOC], { existing: [live({ party_id: 6 })] }).cards).toEqual([]);
+  });
+
+  it.each([
+    ['paid', 0, 'se pagó'],
+    ['partial', 400_000, 'tiene abonos'],
+    ['written_off', 0, 'se castigó'],
+  ])('un documento que ya se movió (%s) y vuelve por su valor original pide CARGAR y dice por qué (PERLA-U532 C)', (since, left, why) => {
+    const p = portfolio([DOC], { existing: [live({ balance: new Prisma.Decimal(left), since })] });
+    expect(p.pending).toMatchObject({ kind: 'opening_double_count', message: expect.stringContaining(`(${why})`) });
+    expect(p.rows.get(1)!.issues[0].message).toContain(`ya está en Cartera y ${why}`);
+    const out = portfolio([DOC], { existing: [live({ balance: new Prisma.Decimal(left), since })], decisions: { opening_double_count: 'exclude' } });
+    expect([out.rows.get(1)!.action, out.rows.get(1)!.issues[0].message]).toEqual(['skip', expect.stringContaining(why)]);
+    // The one still open says it better: it is the debt that would be twice.
+    const two = portfolio([DOC], { existing: [live({ balance: new Prisma.Decimal(left), since }), live()] });
+    expect(two.rows.get(1)!.issues[0].message).not.toContain(why);
+  });
+
+  it('cartera contra asientos históricos: «Sí» solo si hay saldo, y recomendada solo si coinciden (PERLA-O6)', () => {
+    const texts = { account: 'Cuentas por cobrar' };
+    const ask = (history: number, documents: number) => portfolioOverlapCard(D(history), D(documents), '1305', '2026-12-31', texts);
+    const same = ask(100, 100);
+    expect(same.options.map((o) => o.value)).toEqual(['included:100.00:100.00', 'post:100.00']);
+    expect(same.options[0].description).toContain('Recomendada');
+    expect(same.options.map((o) => isTypedPortfolioChoice(o.value))).toEqual([false, true]);
+    const short = ask(80, 100);
+    expect(short.options[0].description).toContain('A tus asientos les faltan $20');
+    expect(short.options[0].description).not.toContain('Recomendada');
+    expect(isTypedPortfolioChoice(short.options[0].value)).toBe(true);
+    expect(ask(130, 100).options[0].description).toContain('traen de más $30');
+    const none = ask(0, 100);
+    expect(none.options.map((o) => [o.value, isTypedPortfolioChoice(o.value)])).toEqual([['post:0.00', false]]);
+    expect(['exclude', 'load:1305=5.00'].map(isTypedPortfolioChoice)).toEqual([false, true]);
   });
 
   it('al cargar, un repetido que la tarjeta no mostró vuelve a preguntar; uno menos, no (u5-32)', () => {

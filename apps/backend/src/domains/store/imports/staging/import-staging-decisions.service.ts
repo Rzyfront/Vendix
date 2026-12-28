@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { isTypedPortfolioChoice } from '../accounting/portfolio-overlap';
 import { isPickedInitialStock, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
@@ -83,6 +84,10 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   result_accounts: ['load_december'],
   puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
+  journal_repeated: ['load_anyway'],
+  // Its value carries the amount: whichever it is, the inventory of the books stays different.
+  stock_difference: [],
+  portfolio_overlap: [],
 };
 
 /** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
@@ -91,7 +96,9 @@ const REPLACE_BESIDE = /^replace:\d+\+/;
 const isTypedConfirmation = (kind: string, value: string): boolean =>
   !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
   (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
-  (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value));
+  (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
+  kind === 'stock_difference' ||
+  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value));
 
 /** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */
 export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>

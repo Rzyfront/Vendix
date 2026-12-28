@@ -496,10 +496,13 @@ export class FiscalPeriodLifecycleService {
 
       // An import took the initial stock of this month out and has not
       // published the entries that replace it (importer §6.5.1).
-      if (await periodWaitsForInitialStock(tx, period.organization_id, periodId)) {
+      const waits = await periodWaitsForInitialStock(tx, period.organization_id, periodId);
+      if (waits) {
         throw new VendixHttpException(
           ErrorCodes.ACC_CONFLICT_001,
-          'Inventario inicial revertido, falta publicar los asientos: espera a que termine la importación para cerrar el mes. Si ya terminó y anulaste sus asientos a mano, deshaz la importación en el Importador o, en Contabilidad, anula la reversión de la carga inicial.',
+          waits.kind === 'incomplete'
+            ? `Inventario inicial revertido, falta publicar los asientos: a la importación #${waits.run_number} le ${waits.missing.isNegative() ? 'sobran' : 'faltan'} $${waits.missing.abs().toNumber().toLocaleString('es-CO', { maximumFractionDigits: 2 })} de inventario. En el Importador, usa «Reintentar filas con error» para cargar la hoja que falta o para aceptar la diferencia, o deshaz la importación.`
+            : 'Inventario inicial revertido, falta publicar los asientos: espera a que termine la importación para cerrar el mes. Si ya terminó y anulaste sus asientos a mano, deshaz la importación en el Importador o, en Contabilidad, anula la reversión de la carga inicial.',
         );
       }
 

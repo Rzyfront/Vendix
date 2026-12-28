@@ -2675,6 +2675,18 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.view.canConfirm(record, tables, sources, [], counts(52_000, 2_000))).toBe(true);
   });
 
+  it('una hoja con todo por fuera que solo acepta la diferencia de inventario se carga, no se guarda (PERLA-U311 Q2)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const record = await asUser(AUTHOR, () => w.access.reload(run));
+    const [tables, sources] = [await w.view.tables(run.id), await w.view.sources(run.id)];
+    const out = new Map([[tableId.toString(), { total: 1, create: 0, update: 0, skip: 0, error: 0, warning: 0, excluded: 1 }]]);
+    const accepting = new Set([tableId.toString()]);
+    const mode = (ids?: Set<string>) => w.view.confirmMode(record, tables, [], out, ids);
+    expect([mode(), mode(accepting)]).toEqual(['save_only', 'load']);
+    expect(w.view.canConfirm(record, tables, sources, [], out, accepting)).toBe(true);
+  });
+
   it('GET …/decisions y la vista sirven las tarjetas con id y opciones; relations[] lleva decision_id', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [[...productRow(1), 'Proveedor A']], {

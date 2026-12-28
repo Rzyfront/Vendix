@@ -6,8 +6,10 @@ import { DecideDto } from '../../dto/import-staging.dto';
 import { AUTO_ENTRIES_CHOICE_MAX, readAutoEntriesChoice, writeAutoEntriesChoice, isPickedInitialStock, isTypedAutoEntriesChoice } from '../../accounting/auto-entries-choice';
 import {
   JOURNAL_MAX_LINES,
+  acceptedStockDifference,
   compareInitialStock,
   endOfNextMonth,
+  journalCandidates,
   journalGroupKey,
   planJournalEntries,
   summaryOf,
@@ -73,6 +75,63 @@ const kinds = (p: JournalPlan) => p.cards.map((c) => c.kind);
 const card = (p: JournalPlan, kind: string) => p.cards.find((c) => c.kind === kind)!;
 const messagesOf = (p: JournalPlan, row: number) => p.rows.get(row)!.issues.map((i) => i.message);
 
+describe('condiciones de Perla antes de encender (u5-33)', () => {
+  const PURCHASE = ['143505', '220505'];
+  const notice = (p: JournalPlan, key: string) => p.notices.filter((n) => n.key === `imports.notice.${key}`).map((n) => n.params?.message);
+
+  it('Q2: lo que falta por cargar pregunta con su valor; la hoja completa no pregunta', () => {
+    const gap = { missing: D(300), run_number: 12, siblings: D(0) };
+    const short = plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gap });
+    expect(short.pending).toMatchObject({ kind: 'stock_difference', details: { missing: '100.00', run_number: 12 }, message: expect.stringContaining('$100 menos') });
+    expect(short.pending!.options.map((o) => o.value)).toEqual(['accept:100.00']);
+    const accepted = (value: string) => plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gap, decisions: { stock_difference: value } }).pending;
+    expect([accepted('accept:100.00'), accepted('accept:300.00')?.kind]).toEqual([null, 'stock_difference']);
+    expect(plan(pair('FC-1', 300, '15/10/2026', PURCHASE), { gap }).cards).toEqual([]);
+    expect([acceptedStockDifference('accept:-5.00')?.toNumber(), acceptedStockDifference('load')]).toEqual([-5, null]);
+  });
+
+  it('Q3 y N3: los avisos salen sin tarjeta, con cuentas y valor', () => {
+    const elsewhere = { count: 2, accounts: [{ code: '199505', name: 'Partidas por clasificar', amount: D(400) }] };
+    const p = plan(pair('CE-1', 10), { elsewhere });
+    expect(p.cards).toEqual([]);
+    expect(notice(p, 'initial_stock_elsewhere')).toEqual([expect.stringMatching(/2 cargas iniciales.*\$400.*199505 Partidas por clasificar.*Contabilidad/)]);
+    const other = pair('FC-1', 90, '15/10/2026', ['140505', '220505']);
+    const accounts = new Map([...PLAN, account('140505', { name: 'Materias primas' })].map((a) => [a.code, a]));
+    expect(notice(plan(other, { accounts, counted_prefix: '1435' }), 'inventory_other_accounts')).toEqual([expect.stringContaining('140505 Materias primas ($90)')]);
+    // Without an initial stock in the books there is nothing to count twice.
+    expect(notice(plan(other, { accounts, counted_prefix: null }), 'inventory_other_accounts')).toEqual([]);
+  });
+
+  it('N4: nombra los repetidos; «Excluirlos» los deja por fuera y «Cargarlos otra vez» vale solo para los que nombró', () => {
+    const file = [...pair('CE-1', 100), ...pair('CE-2', 200)];
+    const input = { rows: rows(file), accounts: new Map(PLAN.map((a) => [a.code, a])), decisions: {}, stock: NO_STOCK, not_ready: [] } as unknown as JournalPlanInput;
+    const [first] = journalCandidates(input);
+    expect(first).toMatchObject({ voucher: expect.any(String), date: '2026-10-15', total: '100.00' });
+    const repeated = new Map([[first.id, { entry_number: 'AE-7', run_number: 3 }]]);
+    const p = plan(file, { repeated });
+    expect(p.pending).toMatchObject({ kind: 'journal_repeated', message: expect.stringContaining('CE-1 (AE-7, importación #3)') });
+    const out = plan(file, { repeated, decisions: { journal_repeated: 'exclude' } });
+    expect([out.pending, out.entries.map((e) => e.reference), messagesOf(out, 1)[0]]).toEqual([null, ['CE-2'], expect.stringContaining('AE-7')]);
+    const loading = (mark: string | null) =>
+      plan(file, { repeated, decisions: { journal_repeated: 'load_anyway' }, answered: { cutoff_date: null, new_periods: [], periods: [], groups: [], repeated: mark } });
+    const { mark } = p.pending!.details as { mark: string };
+    expect([loading(mark).pending, loading(mark).entries.length, loading('otro').pending?.kind]).toEqual([null, 2, 'journal_repeated']);
+  });
+
+  it('cartera ya cargada: pregunta por los asientos hasta su corte que mueven esa cuenta; otro valor vuelve a preguntar', () => {
+    const portfolio = [{ prefix: '1305', label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const }];
+    const file = [...pair('SI', 100, '15/10/2026', ['130505', '310505']), ...pair('VTA', 40, '16/10/2026', ['130505', '110505']), ...pair('CE', 5)];
+    const p = plan(file, { portfolio });
+    expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '1305', portfolio: '100.00', entries: '100.00' }] } });
+    expect(p.pending!.options.map((o) => o.value)).toEqual(['exclude', 'load:1305=100.00']);
+    const answered = (value: string) => plan(file, { portfolio, decisions: { portfolio_overlap: value } });
+    expect([answered('exclude').pending, answered('exclude').entries.map((e) => e.reference)]).toEqual([null, ['VTA', 'CE']]);
+    expect([answered('load:1305=100.00').pending, answered('load:1305=100.00').entries.length]).toEqual([null, 3]);
+    expect(answered('load:1305=90.00').pending?.kind).toBe('portfolio_overlap');
+    expect(plan(pair('CE', 5), { portfolio }).cards).toEqual([]);
+  });
+});
+
 describe('u3-11 · asientos históricos, reglas de §6.5', () => {
   describe('agrupar y cuadrar', () => {
     it('«Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados»: los 3 quedan completos con su motivo', () => {
@@ -134,6 +193,12 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       // One that crosses the year and only balances as a whole is still one, with one reason.
       const crossing = plan([line('CE-2', '510506', 10, null, '31/12/2025'), line('CE-2', '110505', null, 10, '01/01/2026')]);
       expect(crossing.excluded).toEqual([expect.objectContaining({ code: 'unbalanced', message: 'trae 2 fechas y no cuadra en cada una' })]);
+    });
+
+    it('una línea sin fecha en un número de 2025 y 2026 deja por fuera los dos, y lo dice en las filas de ambos (u5-33)', () => {
+      const p = plan([...pair('CE-1', 100, '15/10/2025'), ...pair('CE-1', 50), line('CE-1', '510506', 5, null, ''), ...pair('CE-2', 7)]);
+      expect([...p.rows.values()].map((r) => r.action)).toEqual([...Array(5).fill('skip'), 'create', 'create']);
+      for (const row of [1, 2, 3, 4, 5]) expect(messagesOf(p, row)).toEqual([expect.stringContaining('viene en 2025 y 2026')]);
     });
 
     it('sin filas sueltas que la persona excluyó, el comprobante sigue cuadrando: lo dice y carga (u5-32)', () => {

@@ -1,0 +1,133 @@
+import { Prisma } from '@prisma/client';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import type { EntityScope } from './entry-periods';
+import { readEntryChains } from './entry-reversal-chain';
+
+/**
+ * Opening portfolio against historical entries (PERLA-O6 c.9, PERLA-CARTERA
+ * Q4; u5-33): both may bring what customers owe, or what is owed to suppliers,
+ * up to the cut-off. The one that arrives second asks, with the balance of the
+ * first in sight; nothing is reverted by itself. The account is compared by
+ * its 4 digits: 130505 in the entries and 130510 in the mapping are the same
+ * portfolio.
+ *
+ * Answers of the `portfolio_overlap` card. The amounts go in the value, so
+ * with others the card asks again:
+ *
+ * - of the portfolio: `included:<entries>:<documents>` (the entries already
+ *   have it: the documents load without one) or `post:<entries>` (with their
+ *   entry);
+ * - of the entries: `exclude` or `load:<account>=<net>+…`.
+ */
+export const PORTFOLIO_OVERLAP_KIND = 'portfolio_overlap';
+export const PORTFOLIO_PREFIX_DIGITS = 4;
+
+const INCLUDED = /^included:(-?\d+\.\d{2}):(\d+\.\d{2})$/;
+const POST = /^post:(-?\d+\.\d{2})$/;
+const LOAD = 'load:';
+
+export const portfolioIncludedValue = (entries: Prisma.Decimal, documents: Prisma.Decimal): string => `included:${entries.toFixed(2)}:${documents.toFixed(2)}`;
+export const portfolioPostValue = (entries: Prisma.Decimal): string => `post:${entries.toFixed(2)}`;
+export const portfolioLoadValue = (nets: readonly { prefix: string; net: Prisma.Decimal }[]): string =>
+  `${LOAD}${nets.map((n) => `${n.prefix}=${n.net.toFixed(2)}`).join('+')}`;
+
+/** Whether the answer asks to type CARGAR: it counts something twice, or leaves a difference. */
+export function isTypedPortfolioChoice(value: string): boolean {
+  if (value.startsWith(LOAD)) return true;
+  const [, entries, documents] = INCLUDED.exec(value) ?? [];
+  if (entries !== undefined) return entries !== documents;
+  const [, posted] = POST.exec(value) ?? [];
+  return posted !== undefined && new Prisma.Decimal(posted).gt(0);
+}
+
+type Db = Prisma.TransactionClient;
+export const HISTORICAL_SOURCE = 'import_journal';
+type PortfolioSource = 'import_opening_receivable' | 'import_opening_payable';
+
+/** Net (debit − credit) that the live historical entries leave in the accounts of `prefix` up to `until`. `null` = none of them moves it. */
+export async function historyOfPortfolio(db: Db, scope: EntityScope, prefix: string, until: string): Promise<Prisma.Decimal | null> {
+  const rows = await importScopedQueryRaw<{ id: number | null; net: Prisma.Decimal }[]>(
+    db,
+    // The posted ones in one figure; of a voided one, only its chain says whether it counts.
+    importScopedSql`SELECT CASE WHEN e."status"::text = 'voided' THEN e."id" END AS id, SUM(l."debit_amount" - l."credit_amount") AS net
+      FROM "accounting_entries" e JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+      WHERE ${tenantSql({ organization_id: scope.organization_id }, 'e')} AND e."accounting_entity_id" = ${scope.accounting_entity_id}
+        AND e."source_type" = ${HISTORICAL_SOURCE} AND e."status"::text IN ('posted', 'voided')
+        AND e."entry_date" < ${until}::date + 1 AND starts_with(c."code", ${prefix})
+      GROUP BY 1`,
+  );
+  const live = await liveOf(db, scope, rows);
+  return live.length === 0 ? null : live.reduce((total, r) => total.plus(r.net), new Prisma.Decimal(0));
+}
+
+/** Opening portfolio in the books with its own entries. */
+export interface LivePortfolio {
+  prefix: string;
+  /** «Cuentas por cobrar» / «Cuentas por pagar». */
+  label: string;
+  /** Latest cut-off, AAAA-MM-DD. */
+  until: string;
+  /** What it opened, on its own side. */
+  amount: Prisma.Decimal;
+  /** Side of the account: what the entries leave there is read the same way. */
+  side: 'debit' | 'credit';
+}
+
+/** Portfolio that other imports loaded with its entry and still counts, by account. */
+export async function livePortfolio(db: Db, scope: EntityScope): Promise<LivePortfolio[]> {
+  const rows = await importScopedQueryRaw<{ id: number | null; source: PortfolioSource; prefix: string; until: string; net: Prisma.Decimal }[]>(
+    db,
+    // The other line of each entry is the opening equity.
+    importScopedSql`SELECT CASE WHEN e."status"::text = 'voided' THEN e."id" END AS id, e."source_type" AS source, left(c."code", ${PORTFOLIO_PREFIX_DIGITS}::int) AS prefix,
+        to_char(MAX(e."entry_date"), 'YYYY-MM-DD') AS until, SUM(l."debit_amount" + l."credit_amount") AS net
+      FROM "accounting_entries" e JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+      WHERE ${tenantSql({ organization_id: scope.organization_id }, 'e')} AND e."accounting_entity_id" = ${scope.accounting_entity_id}
+        AND e."status"::text IN ('posted', 'voided')
+        AND ((e."source_type" = 'import_opening_receivable' AND l."debit_amount" > 0) OR (e."source_type" = 'import_opening_payable' AND l."credit_amount" > 0))
+      GROUP BY 1, 2, 3`,
+  );
+  const out = new Map<string, LivePortfolio>();
+  for (const r of await liveOf(db, scope, rows)) {
+    const receivable = r.source === 'import_opening_receivable';
+    const key = `${r.source}|${r.prefix}`;
+    const own = out.get(key);
+    out.set(key, {
+      prefix: r.prefix,
+      label: receivable ? 'Cuentas por cobrar' : 'Cuentas por pagar',
+      side: receivable ? 'debit' : 'credit',
+      until: own && own.until > r.until ? own.until : r.until,
+      amount: new Prisma.Decimal(r.net).plus(own?.amount ?? 0),
+    });
+  }
+  return [...out.values()].sort((a, b) => a.prefix.localeCompare(b.prefix));
+}
+
+/** Rows without `id` are posted; the others count by the end of their chain. */
+async function liveOf<T extends { id: number | null }>(db: Db, scope: EntityScope, rows: readonly T[]): Promise<T[]> {
+  const chains = await readEntryChains(db, scope, rows.flatMap((r) => (r.id === null ? [] : [Number(r.id)])));
+  return rows.filter((r) => r.id === null || chains.get(Number(r.id))?.kind === 'live');
+}
+
+/**
+ * Documents of the portfolio that loaded without an entry because the
+ * historical entries of these books already had them, and are still there.
+ * `run_id`: only the ones of that import.
+ */
+export async function portfolioInsideHistory(
+  db: Db,
+  tenant: { store_id: number } | { organization_id: number },
+  { run_id, items }: { run_id?: number; items?: readonly number[] } = {},
+): Promise<{ documents: number; amount: Prisma.Decimal }> {
+  const [found] = await importScopedQueryRaw<{ documents: number; amount: Prisma.Decimal | null }[]>(
+    db,
+    importScopedSql`SELECT COUNT(*)::int AS documents, SUM(f."amount") AS amount
+      FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
+      WHERE ${tenantSql(tenant, 'i')} AND i."entity" IN ('receivables_opening', 'payables_opening') AND i."revert_status" <> 'reverted'
+        AND f."kind" = 'accounting_entry' AND f."ref_status" = 'skipped_by_decision'
+        ${run_id === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" = ${run_id}`}
+        ${items === undefined ? Prisma.empty : Prisma.sql`AND i."id" = ANY(${items.map(BigInt)}::bigint[])`}
+        AND EXISTS (SELECT 1 FROM "import_decisions" d WHERE d."run_id" = i."run_id" AND d."table_id" = i."table_id" AND d."kind" = ${PORTFOLIO_OVERLAP_KIND}
+          AND d."status" = 'resolved' AND starts_with(COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}'), 'included:'))`,
+  );
+  return { documents: Number(found?.documents ?? 0), amount: new Prisma.Decimal(found?.amount ?? 0) };
+}

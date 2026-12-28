@@ -241,6 +241,11 @@ class MemoryRevertStore extends ImportRevertStore {
   closed: Record<number, { by: string | null; reason: string | null }> = {};
   written: { kind: 'adjustment' | 'entry'; total: number; first: { id: number; number: string | null }[] }[] = [];
 
+  readonly facts = new Map<number, { entry_number: string; month: string; amount: string }>();
+  async entryFacts(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    return new Map(ids.flatMap((id) => (this.facts.has(id) ? [[id, this.facts.get(id)!] as const] : [])));
+  }
+
   async names(_db: ImportApplyDb, _run: ImportRevertRunRow, products: readonly number[], sizes: readonly number[]) {
     const pick = (from: Record<number, string>, ids: readonly number[]) =>
       new Map(ids.flatMap((id): [number, string][] => (from[id] ? [[id, from[id]]] : [])));
@@ -2028,6 +2033,25 @@ describe('job: transactions, retries and pages', () => {
     expect(h.statuses([1, 2])).toEqual(['1:blocked/stock_moved_after', '2:reverted']);
     // Rolled back: the record the adapter deleted before throwing is back.
     expect(h.store.state.alive.has('inventory_adjustments:600')).toBe(true);
+  });
+
+  it('a block about an entry says month, entry, value and the way out: in the preview and in what the undo leaves (PERLA-U311 Q5)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    h.store.facts.set(77, { entry_number: 'AE-77', month: 'Octubre 2026', amount: '$1.000' });
+    const handler = h.handler('journal_entries');
+    const ref = { ref_table: 'accounting_entries', ref_id: 77 };
+    handler.blocked.set(1, { reason: 'period_closed', message_key: 'imports.revert.entry.stock_period_closed', ref });
+    const said = async () => (await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.blocked_records.map((b) => b.message);
+    expect(await said()).toEqual([expect.stringMatching(/AE-77 por \$1\.000.*Octubre 2026.*Deshaz primero la importación del inventario y después estos asientos, o reabre Octubre 2026/)]);
+    // Found by the writer: the error carries the same key and entry.
+    handler.errors.set(2, [Object.assign(new Error('x'), { name: 'InitialStockBlockedError', reason: 'period_closed', message_key: 'imports.revert.entry.own_month_closed', ref })]);
+    await h.undo({ scope: 'all' });
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/period_closed', '2:blocked/period_closed']);
+    expect(h.store.state.items.get(2)).toMatchObject({ revert_message: 'imports.revert.entry.own_month_closed', revert_ref: ref });
   });
 
   it('undo in parts twice: completed → partially_reverted → reverted', async () => {

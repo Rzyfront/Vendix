@@ -203,6 +203,24 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 
+    it('a sheet of the import did not load -> says which import and how much inventory is missing (importer, PERLA-U311 Q2)', async () => {
+      const { service, tx } = build();
+      tx.$queryRaw
+        .mockResolvedValueOnce([{ run_id: 3, number: 12, status: 'partial', prefix: '1435', entry_id: 5, entity_id: 77 }])
+        // An entry of the import counts; it said 1.000 and brought 700.
+        .mockResolvedValueOnce([{ item_id: 1n, entry_id: 9, table_id: 1n, entity_id: 77 }])
+        .mockResolvedValueOnce([{ expected: '1000.00', accepted: null }])
+        .mockResolvedValueOnce([{ net: '700.00' }]);
+      tx.accounting_entries.findMany = jest.fn()
+        .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
+        .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }]);
+      const error: any = await run(manager, () => service.closePeriod(6, { source: 'accounting' })).catch((e) => e);
+      expect(error.errorCode).toBe('ACC_CONFLICT_001');
+      expect(error.message).toContain('a la importación #12 le faltan $300');
+      expect(error.message).toContain('Reintentar filas con error');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
     it('takes the entity+year advisory lock inside the transaction (H17)', async () => {
       const { service, tx } = build();
       await run(manager, () => service.closePeriod(6, { source: 'accounting' }));

@@ -439,6 +439,13 @@ export function sourceFailuresOf(errorDetail: unknown): Map<number, ImportSource
   return out;
 }
 
+/**
+ * «Aceptar la diferencia» of a sheet of entries (PERLA-U311 Q2): the load
+ * writes it down although no row of the sheet loads, so the month may close.
+ */
+const acceptsStockDifference = (d: { kind: string; status: string; table_id: bigint | null }): boolean =>
+  d.kind === 'stock_difference' && d.status === 'resolved' && d.table_id !== null;
+
 /** The load is still to come, or going on. */
 const LOAD_AHEAD_STATUSES: readonly ImportRunStatus[] = ['ready', 'needs_input', 'queued', 'applying'];
 
@@ -517,13 +524,14 @@ export class ImportRunViewService {
       const received_rows = received.get(t.id.toString());
       return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
-    const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
+    const accepting = new Set(decisions.flatMap((d) => (acceptsStockDifference(d) ? [String(d.table_id)] : [])));
+    const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable, accepting);
     const stockEntry = await this.stockEntryOf(run, tables);
     // §18.3, the accounts of the stock (§18.4.2) and its warehouse (§5.3.2):
     // the same refusal `confirm` gives, before the person tries.
     const canConfirm =
       !(confirmMode === 'load' && (stockEntry?.block || (stockEntry?.without_location ?? 0) > 0)) &&
-      this.canConfirm(run, tables, sources, openDecisions, countsByTable) &&
+      this.canConfirm(run, tables, sources, openDecisions, countsByTable, accepting) &&
       !(confirmMode === 'load' && (await this.historyToLoad(run, tables)));
     // §5.5: what the person asking cannot load blocks their «Importar».
     // Saving the file writes in no module, so it asks for no permission (§18.2).
@@ -1112,6 +1120,8 @@ export class ImportRunViewService {
     sources: StagingSourceRecord[],
     open: { table_id: bigint | null }[],
     counts: Map<string, ImportTableCounts>,
+    /** Tables whose only news may be a difference the person accepted ({@link acceptsStockDifference}). */
+    accepting: ReadonlySet<string> = new Set(),
   ): boolean {
     if (run.status !== 'ready') return false;
     // A file added or corrected after the analysis waits for «Analizar».
@@ -1122,7 +1132,7 @@ export class ImportRunViewService {
     const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
     if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
     const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables, true).length > 0).map((s) => s.id));
-    if (this.confirmMode(run, tables, open, counts) === 'save_only') {
+    if (this.confirmMode(run, tables, open, counts, accepting) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
       return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
     }
@@ -1139,7 +1149,7 @@ export class ImportRunViewService {
       const covered = this.headerCovered(table);
       if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key) && !covered.has(f.key))) return false;
       const c = counts.get(table.id.toString());
-      loadable += (c?.create ?? 0) + (c?.update ?? 0);
+      loadable += (c?.create ?? 0) + (c?.update ?? 0) + (accepting.has(table.id.toString()) ? 1 : 0);
     }
     // The cap again at confirm time: it holds whatever card was answered.
     if (this.loadRowLimit(tables, counts)) return false;
@@ -1157,6 +1167,7 @@ export class ImportRunViewService {
     tables: StagingTableRecord[],
     open: { table_id: bigint | null }[],
     counts: Map<string, ImportTableCounts>,
+    accepting: ReadonlySet<string> = new Set(),
   ): ImportRunView['confirm_mode'] {
     const reviewing = this.access.isEditable(run) || run.status === 'uploaded' || run.status === 'analyzing';
     const confirmed = reviewing ? null : record(record(run.context).confirm).mode;
@@ -1166,7 +1177,7 @@ export class ImportRunViewService {
     const asks = open.some((d) => d.table_id === null || live.some((t) => t.id.toString() === d.table_id?.toString()));
     const loads = live.some((t) => {
       const c = this.isIncluded(t) ? counts.get(t.id.toString()) : undefined;
-      return (c?.create ?? 0) + (c?.update ?? 0) > 0;
+      return (c?.create ?? 0) + (c?.update ?? 0) > 0 || (this.isIncluded(t) && accepting.has(t.id.toString()));
     });
     return asks || loads ? 'load' : 'save_only';
   }

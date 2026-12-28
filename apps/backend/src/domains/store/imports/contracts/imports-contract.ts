@@ -1588,6 +1588,12 @@ export const IMPORT_DECISION_KINDS = [
   'opening_exists',
   'opening_overlap',
   'auto_entries_overlap',
+  /** Historical entries another import already loaded (§6.5, u5-33). */
+  'journal_repeated',
+  /** The entries of an import do not bring the initial stock it took out whole (§6.5.1, u5-33). */
+  'stock_difference',
+  /** Opening portfolio and historical entries that move the same account (§6.4, u5-33). */
+  'portfolio_overlap',
   /** Historical entries without a voucher number: how their rows are grouped (§6.5, u3-11). */
   'journal_grouping',
   'puc_seed',
@@ -2663,6 +2669,8 @@ export interface LaterActivity {
   /** e.g. `{ref_table: 'orders', ref_id: 123}` → «Vendido en la orden #123». */
   ref?: { ref_table: string; ref_id: number };
   effect_kind?: EffectKind;
+  /** Copy key that says more than the reason: the way out of an entry of a closed month (PERLA-U311 Q5). */
+  message_key?: string;
 }
 
 /** Outcome of reverting one item (there is no `skipped`). */

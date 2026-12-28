@@ -109,7 +109,10 @@ import {
 } from './import-revert-records';
 import {
   IMPORT_REVERT_NODE_LABELS,
+  importRevertEntryText,
   importRevertMessageText,
+  importRevertNamesEntry,
+  type ImportRevertEntryFacts,
   importRevertReasonText,
   importRevertRejectedText,
   importRevertSizeName,
@@ -1242,7 +1245,7 @@ export function importRevertBlockMark(block: LaterActivity): ImportRevertItemMar
     item_id: block.item_id,
     status: block.reason === 'not_found' ? 'not_applicable' : 'blocked',
     reason: block.reason,
-    message: importRevertBlockMessageKey(block.reason),
+    message: clip(block.message_key) ?? importRevertBlockMessageKey(block.reason),
     ref: block.ref ?? null,
   };
 }
@@ -1470,6 +1473,8 @@ export abstract class ImportRevertStore {
     productIds: readonly number[],
     sizeIds: readonly number[],
   ): Promise<ImportRevertNames>;
+  /** Number, month and value of entries, by id. */
+  abstract entryFacts(db: ImportApplyDb, run: ImportRevertRunRow, entryIds: readonly number[]): Promise<Map<number, ImportRevertEntryFacts>>;
   /** Who closed each approval request and why, by gate id. */
   abstract rejections(db: ImportApplyDb, run: ImportRevertRunRow, gateIds: readonly number[]): Promise<Map<number, ImportRevertRejected>>;
   /** Compensating adjustments and reversal entries the undos of the run wrote in its store. */
@@ -2109,11 +2114,12 @@ export class ImportRevertEngine {
     const { target, cause } = unwrapHandlerError(error);
     const reason = rollbackReason(cause);
     if (reason) {
+      const { message_key, ref } = cause as Partial<Pick<LaterActivity, 'message_key' | 'ref'>>;
       const own = unit.items.filter((i) => target === null || i.target === target);
       const first = own[0] ?? unit.items[0];
       return unit.items.map((item) =>
         own.includes(item)
-          ? importRevertBlockMark({ item_id: item.id, reason })
+          ? importRevertBlockMark({ item_id: item.id, reason, ...(message_key ? { message_key } : {}), ...(ref ? { ref } : {}) })
           : importRevertBlockMark({
               item_id: item.id,
               reason: 'used_downstream',
@@ -2574,19 +2580,29 @@ export class ImportRevertService {
     );
     const ids = (key: 'product' | 'size') => [...new Set(ofCatalog.flatMap((c) => c[key] ?? []))];
     const names = await this.store.names(db, run, ids('product'), ids('size'));
+    const holderOf = ({ item, held_by }: ImportRevertRecord) => full.get(held_by?.id ?? item.id) ?? full.get(item.id) ?? item;
+    /** What the probe says now, before what an earlier undo left written. */
+    const keyOf = (record: ImportRevertRecord): string | null => {
+      const holder = holderOf(record);
+      return record.block?.message_key ?? (record.block && holder.revert_reason === record.block.reason ? holder.revert_message : null);
+    };
+    const entryOf = (record: ImportRevertRecord): number | null => {
+      const ref = record.block?.ref ?? holderOf(record).revert_ref;
+      return importRevertNamesEntry(keyOf(record)) && ref?.ref_table === 'accounting_entries' ? ref.ref_id : null;
+    };
+    const entries = await this.store.entryFacts(db, run, [...new Set(records.flatMap((r) => entryOf(r) ?? []))]);
     return records.map((record, index) => {
       const { item, block } = record;
       const row = full.get(item.id) ?? item;
-      const holder = full.get(record.held_by?.id ?? item.id) ?? row;
       const named = full.get(record.named.id) ?? record.named;
       const { product, size: sizeId } = ofCatalog[index];
       const own = isVariant(named) ? importRevertSizeName(named.after ?? named.before) : null;
       const size = canRead(record.named.target, caller) ? (own ?? names.sizes.get(sizeId ?? 0) ?? null) : null;
+      const key = keyOf(record);
+      const facts = entries.get(entryOf(record) ?? 0);
       const message = block?.rejected
         ? importRevertRejectedText(block.rejected)
-        : block && holder.revert_reason === block.reason
-          ? importRevertMessageText(holder.revert_message, size)
-          : undefined;
+        : (facts && importRevertEntryText(key as string, facts)) || importRevertMessageText(key, size);
       return {
         target: record.target,
         place: placeOf(item, tables),
@@ -3978,6 +3994,18 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       select: REVERT_SELECT,
     });
     return row ? toRevert(row as unknown as Record<string, unknown>) : null;
+  }
+
+  async entryFacts(db: ImportApplyDb, run: ImportRevertRunRow, entryIds: readonly number[]): Promise<Map<number, ImportRevertEntryFacts>> {
+    if (entryIds.length === 0) return new Map();
+    const found = await importScopedQueryRaw<{ id: unknown; entry_number: string; month: string; amount: unknown }[]>(
+      db,
+      importScopedSql`
+        SELECT e."id", e."entry_number", p."name" AS month, e."total_debit" AS amount
+        FROM "accounting_entries" e JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id"
+        WHERE e."id" = ANY(${[...entryIds]}::int[]) AND ${tenantSql({ organization_id: run.organization_id }, 'e')}`,
+    );
+    return new Map(found.map((e) => [Number(e.id), { entry_number: e.entry_number, month: e.month, amount: formatMoney(Number(e.amount)) }]));
   }
 
   async names(
