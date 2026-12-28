@@ -430,6 +430,7 @@ export class DianConfigController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: RunSupportTestSetDto,
   ) {
+    await this.assertStoreOwned(id);
     const { resolution_id, ...support_composition } = dto;
     const result = await this.dian_test_service.enqueueTestSet(
       id,
@@ -446,8 +447,19 @@ export class DianConfigController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateSupportTestNumberingDto,
   ) {
+    await this.assertStoreOwned(id);
     const result = await this.dian_test_service.createTestNumbering(id, dto);
     return this.response_service.success(result);
+  }
+
+  /** Como en nómina: la configuración que lleva la organización no se cambia desde una tienda. */
+  private async assertStoreOwned(id: number): Promise<void> {
+    const config = await this.dian_config_service.getConfigById(id);
+    if (config.store_id !== null) return;
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'El NIT de esta tienda lo lleva la organización. El documento soporte se administra desde el panel de la organización.',
+    );
   }
 
   @Get(':id/test-results')
