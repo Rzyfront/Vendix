@@ -1,0 +1,304 @@
+import { DelayedError } from 'bullmq';
+import { PROVIDER_OUTAGE_KEY } from '../../common/queue/provider-hold';
+import { EmbeddingQueueHoldService } from '../queue/embedding-queue-hold.service';
+import { AIEmbeddingProcessor } from '../queue/processors/ai-embedding.processor';
+import { withFailureCause } from '../providers/provider-failure';
+import { AiProviderHealthService } from './ai-provider-health.service';
+import { AiProviderSignalsService } from './ai-provider-signals.service';
+
+const MIN = 60_000;
+const SECRETS: Record<string, string> = {
+  OLD_KEY: 'old-secret',
+  NEW_KEY: 'new-secret',
+};
+const START = Date.UTC(2026, 5, 1, 12);
+
+class FakeRedis {
+  readonly data = new Map<string, string>();
+  readonly hashes = new Map<string, Map<string, string>>();
+  get = async (k: string) => this.data.get(k) ?? null;
+  set = async (k: string, v: string, ...options: unknown[]) => {
+    if (options.includes('NX') && this.data.has(k)) return null;
+    this.data.set(k, v);
+    return 'OK';
+  };
+  del = async (...keys: string[]) => keys.forEach((k) => this.data.delete(k));
+  hgetall = async (k: string) => Object.fromEntries(this.hashes.get(k) ?? []);
+  hset = async (k: string, f: string, v: string) => {
+    this.hashes.set(k, (this.hashes.get(k) ?? new Map()).set(f, v));
+  };
+  hdel = async (k: string, f: string) => void this.hashes.get(k)?.delete(f);
+}
+
+/**
+ * QUI-1478, end to end with only the outside faked: the provider refuses for
+ * an hour, nothing is lost or repeated, and there is one alert and one close.
+ */
+describe('AI provider outage', () => {
+  let redis: FakeRedis;
+  let paused: boolean;
+  let key: string;
+  /** What each key gets from the provider. */
+  let provider: Record<string, 'ok' | 'rejected' | 'down'>;
+  let balance: number | null;
+  let expiresAt: string | null;
+  let alerts: {
+    settings: { enabled: boolean };
+    recordNow: jest.Mock;
+    resolveGroup: jest.Mock;
+  };
+  let engine: { refreshConfigurationsIfChanged: jest.Mock };
+  let hold: EmbeddingQueueHoldService;
+  let signals: AiProviderSignalsService;
+  let health: AiProviderHealthService;
+  let queue: Record<
+    'pause' | 'resume' | 'isPaused' | 'getJobCounts',
+    jest.Mock
+  >;
+  let config: { provider: string; base_url: string };
+  let fetchSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    redis = new FakeRedis();
+    paused = false;
+    key = 'OLD_KEY';
+    provider = { OLD_KEY: 'ok', NEW_KEY: 'ok' };
+    balance = null;
+    expiresAt = null;
+    config = {
+      provider: 'openrouter',
+      base_url: 'https://openrouter.ai/api/v1',
+    };
+    fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/credits'))
+          return { status: 403, ok: false } as Response;
+        const used = String(
+          (init?.headers as Record<string, string>).Authorization,
+        ).includes('old-secret')
+          ? 'OLD_KEY'
+          : 'NEW_KEY';
+        if (provider[used] === 'down') throw new Error('no route');
+        if (provider[used] === 'rejected')
+          return {
+            status: 401,
+            ok: false,
+            json: async () => ({ error: { message: 'API key expired' } }),
+          } as Response;
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            data: {
+              limit_remaining: balance,
+              expires_at: expiresAt,
+              usage_weekly: 0,
+            },
+          }),
+        } as Response;
+      });
+    queue = {
+      pause: jest.fn(async () => void (paused = true)),
+      resume: jest.fn(async () => void (paused = false)),
+      isPaused: jest.fn(async () => paused),
+      getJobCounts: jest.fn(async () => ({ wait: 1, paused: 2, delayed: 3 })),
+    };
+    alerts = {
+      settings: { enabled: true },
+      recordNow: jest.fn(),
+      resolveGroup: jest.fn(),
+    };
+    engine = { refreshConfigurationsIfChanged: jest.fn(async () => false) };
+    hold = new EmbeddingQueueHoldService(queue as any, redis as any);
+    signals = new AiProviderSignalsService(redis as any);
+    health = new AiProviderHealthService(
+      {
+        ai_engine_configs: {
+          findMany: async () => [
+            { id: 1, ...config, api_key_ref: `env:${key}` },
+          ],
+          findFirst: async () => ({ id: 1 }),
+        },
+        ai_engine_applications: { findUnique: async () => ({ config_id: 1 }) },
+      } as any,
+      { get: () => undefined } as any,
+      redis as any,
+      engine as any,
+      signals,
+      hold,
+      alerts as any,
+    );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const opened = () => alerts.recordNow.mock.calls.map(([e]) => e.errorType);
+
+  it('an hour refused: everything pending completes after, once, with its tries intact', async () => {
+    jest.useFakeTimers({ now: START, doNotFake: ['nextTick', 'setImmediate'] });
+    const stored: number[] = [];
+    const embeddingService = {
+      storeEmbedding: jest.fn(async ({ entity_id }: { entity_id: number }) => {
+        if (provider[key] === 'rejected') {
+          const cause = { code: 'credentials_rejected', status: 401 };
+          await signals.note(1, 'error', cause);
+          throw withFailureCause(new Error('refused'), { status: 401 });
+        }
+        await signals.note(1, 'success');
+        stored.push(entity_id);
+      }),
+    };
+    const processor = new AIEmbeddingProcessor(
+      embeddingService as any,
+      {
+        storeOf: async () => ({ store_id: 7, organization_id: 3 }),
+        contentOf: async () => 'texto',
+      } as any,
+      { refusalOf: async () => null } as any,
+      hold,
+      {} as any,
+    );
+    const jobs = [101, 102, 103].map((id) => ({
+      id: String(id),
+      name: 'embed',
+      data: { store_id: 7, entity_type: 'product', entity_id: id },
+      opts: { attempts: 5 },
+      attemptsMade: 0,
+      timestamp: START,
+      runAt: START,
+      done: false,
+      moveToDelayed: jest.fn(async function (this: any, at: number) {
+        this.runAt = at;
+      }),
+    }));
+    provider.OLD_KEY = 'rejected';
+
+    for (let minute = 0; minute <= 65; minute++) {
+      jest.setSystemTime(START + minute * MIN);
+      if (minute === 60) key = 'NEW_KEY';
+      for (const job of jobs) {
+        if (paused || job.done || job.runAt > Date.now()) continue;
+        try {
+          await processor.process(job as any, 'token');
+          job.done = true;
+        } catch (error) {
+          expect(error).toBeInstanceOf(DelayedError);
+        }
+      }
+      await health.tick();
+      redis.data.delete('ai:provider-health:lock'); // It expires in 50 s.
+    }
+    jest.useRealTimers();
+
+    expect(stored.sort()).toEqual([101, 102, 103]);
+    expect(jobs.every((job) => job.done && job.attemptsMade === 0)).toBe(true);
+    // Refused once, then the queue waited: no call was spent on the others.
+    expect(embeddingService.storeEmbedding).toHaveBeenCalledTimes(1 + 3);
+    expect(opened()).toEqual(['ai_provider_rejected']);
+    expect(
+      alerts.resolveGroup.mock.calls.filter(([group]) =>
+        group.endsWith('|rejected'),
+      ),
+    ).toEqual([['ai_provider|openrouter.ai|rejected', 'recovered']]);
+    expect(paused).toBe(false);
+  });
+
+  it('warns at 7 days and at 1 day, and the urgent one replaces the other', async () => {
+    const day = 24 * 60 * MIN;
+    expiresAt = new Date(START + 6 * day).toISOString();
+    await health.check(START);
+    await health.check(START + 10 * MIN);
+    expect(opened()).toEqual(['ai_provider_expires_7d']);
+    alerts.resolveGroup.mockClear();
+
+    await health.check(START + 5.5 * day);
+    expect(opened()).toEqual([
+      'ai_provider_expires_7d',
+      'ai_provider_expires_1d',
+    ]);
+    expect(alerts.resolveGroup.mock.calls).toEqual([
+      ['ai_provider|openrouter.ai|expires_7d', 'superseded'],
+    ]);
+  });
+
+  it('no balance holds the queue and it resumes when there is again', async () => {
+    balance = 0;
+    await health.check(START);
+    expect(opened()).toEqual(['ai_provider_no_balance']);
+    expect(paused).toBe(true);
+    balance = 10;
+    await health.check(START + 5 * MIN);
+    expect(paused).toBe(false);
+    expect(alerts.resolveGroup).toHaveBeenLastCalledWith(
+      'ai_provider|openrouter.ai|no_balance',
+      'recovered',
+    );
+  });
+
+  it('without a free check, lets work through every 5 minutes to find out', async () => {
+    config = { provider: 'other', base_url: 'https://ai.example.test/v1' };
+    await signals.note(
+      1,
+      'error',
+      { code: 'credentials_rejected', status: 401 },
+      START,
+    );
+    await hold.hold('credentials_rejected', START);
+    await health.check(START + MIN);
+    expect(paused).toBe(true);
+    await health.check(START + 5 * MIN);
+    expect(paused).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(opened()).toEqual(['ai_provider_rejected']);
+  });
+
+  it('a queue paused by hand is never resumed', async () => {
+    paused = true;
+    await hold.hold('credentials_rejected', START);
+    await hold.release();
+    expect(paused).toBe(true);
+    expect(queue.resume).not.toHaveBeenCalled();
+  });
+
+  it('an alert that could not be sent is tried again', async () => {
+    provider.OLD_KEY = 'rejected';
+    alerts.recordNow.mockRejectedValueOnce(new Error('db'));
+    await health.check(START);
+    await health.check(START + MIN);
+    await health.check(START + 2 * MIN);
+    expect(alerts.recordNow).toHaveBeenCalledTimes(2);
+  });
+
+  it('one alert says the whole AI is down, whom it affects and what to do', async () => {
+    provider.OLD_KEY = 'rejected';
+    await health.check(START);
+    const [[alert]] = alerts.recordNow.mock.calls;
+    expect(alert.title).toBe(
+      'La IA de Vendix está caída: la clave del proveedor venció',
+    );
+    expect(alert.message).toContain('Afecta a todas las tiendas');
+    expect(alert.message).toContain('Crea una clave nueva');
+    // While it lasts, the other AI failures join this alert.
+    expect(redis.data.get(PROVIDER_OUTAGE_KEY)).toBe(alert.groupKey);
+    provider.OLD_KEY = 'ok';
+    await health.check(START + 5 * MIN);
+    expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(false);
+  });
+
+  it('neither the alerts nor the screen carry the key', async () => {
+    provider.OLD_KEY = 'rejected';
+    await health.check(START);
+    const shown = JSON.stringify([
+      alerts.recordNow.mock.calls,
+      await health.snapshot(),
+    ]);
+    expect(shown).not.toMatch(/old-secret|OLD_KEY/);
+    expect(await health.snapshot()).toMatchObject({
+      connections: [{ label: 'OpenRouter', ok: false }],
+      queue: { on_hold: true, waiting: 6 },
+    });
+  });
+});

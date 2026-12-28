@@ -19,6 +19,7 @@ import {
   PLATFORM_INCIDENT_REPORTED_EVENT,
   type PlatformIncidentReportedEvent,
 } from '../incidents/platform-incident.types';
+import { PROVIDER_OUTAGE_KEY } from '../queue/provider-hold';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { PlatformOrgService } from '../services/platform-org.service';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -36,6 +37,7 @@ import {
   severityOf,
 } from './platform-alert-format';
 import {
+  isAiFailure,
   PLAN_LIMIT_CODES,
   canEscalate,
   classifyPlanLimit,
@@ -89,9 +91,9 @@ const PLAN_LIMIT_ERROR_TYPES = Object.keys(PLAN_LIMIT_CODES);
  * avisa de una venta pagada sin factura o de una entidad fiscal inconsistente;
  * eso no se arregla solo porque deje de repetirse. Mientras siga la condición
  * queda una sola alerta y un solo ticket; se cierra a mano o al cerrar el
- * ticket.
+ * ticket. `ai_provider` (QUI-1478) la cierra su propia revisión.
  */
-const PERSISTENT_CONDITION_SOURCES = ['fiscal'];
+const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider'];
 
 const SEVERITY_RANK: Record<PlatformAlertSeverity, number> = {
   info: 0,
@@ -488,7 +490,13 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     if (alert.ticket_number && alert.source !== 'incident') {
       await this.syncTicketRepetitions(alert);
     }
-    if (alert.severity === 'critical' || resolution === 'manual') {
+    // QUI-1478: un aviso del proveedor de IA siempre dice cuándo terminó, salvo
+    // que lo reemplace uno más urgente del mismo problema.
+    const announces =
+      alert.severity === 'critical' ||
+      resolution === 'manual' ||
+      alert.source === 'ai_provider';
+    if (announces && resolution !== 'superseded') {
       await this.telegram.send(
         formatResolutionMessage(alert, resolution, this.settings.envLabel),
         { replyToMessageId: alert.telegram_message_id },
@@ -655,10 +663,50 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     current.lastAt = next.lastAt;
   }
 
+  /**
+   * QUI-1478: con el proveedor de IA caído, las demás fallas de IA suman
+   * repeticiones y tiendas afectadas a ESE aviso, que ya dice la causa y qué
+   * hacer, en vez de abrir uno por trabajo.
+   */
+  private async groupUnderOutage(
+    observation: Observation,
+  ): Promise<PlatformAlertRow | null> {
+    if (!isAiFailure(observation.event)) return null;
+    try {
+      const outage = await this.redis.get(PROVIDER_OUTAGE_KEY);
+      const open = outage ? await this.findOpen(fingerprintOf(outage)) : null;
+      if (!open) return null;
+      const stores = new Set([
+        ...open.affected_store_ids,
+        ...observation.storeIds,
+      ]);
+      const alert = await this.prisma.platform_alerts.update({
+        where: { id: open.id },
+        data: {
+          occurrences: { increment: observation.count },
+          last_seen_at:
+            observation.lastAt > open.last_seen_at
+              ? observation.lastAt
+              : open.last_seen_at,
+          affected_store_ids: [...stores].slice(0, MAX_AFFECTED_STORES),
+        },
+      });
+      await this.syncTelegram(alert);
+      return alert;
+    } catch (error) {
+      this.logger.warn(
+        `Falla de IA sin agrupar: ${(error as Error)?.message}`,
+      );
+      return null;
+    }
+  }
+
   /** Inserta o suma al episodio abierto y dispara los avisos que tocan. */
   private async persist(
     observation: Observation,
   ): Promise<PlatformAlertRecordResult> {
+    const grouped = await this.groupUnderOutage(observation);
+    if (grouped) return { alert: grouped, opened: false };
     const { fingerprint, event, count, lastAt } = observation;
     const details: Prisma.InputJsonObject = {
       ...(event.details as Record<string, string | number | boolean>),

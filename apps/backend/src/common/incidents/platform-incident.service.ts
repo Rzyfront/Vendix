@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
+import { PROVIDER_OUTAGE_KEY } from '@common/queue/provider-hold';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { EmailService } from '../../email/email.service';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -55,7 +56,9 @@ export class PlatformIncidentService {
    * repetitions.
    */
   async report(input: PlatformIncidentInput): Promise<PlatformIncidentResult> {
-    const result = await this.reportOnce(input);
+    const result = (await this.coveredByAiOutage(input))
+      ? { ticketNumber: null, created: false, emailed: 0 }
+      : await this.reportOnce(input);
     try {
       this.events?.emit(PLATFORM_INCIDENT_REPORTED_EVENT, { input, result });
     } catch (error) {
@@ -64,6 +67,22 @@ export class PlatformIncidentService {
       );
     }
     return result;
+  }
+
+  /**
+   * QUI-1478: with the AI provider down there is already one ticket and one
+   * e-mail with the cause; the bot adds this failure to that alert.
+   */
+  private async coveredByAiOutage(
+    input: PlatformIncidentInput,
+  ): Promise<boolean> {
+    if (input.source !== 'ai_job' || input.tags?.includes('stalled'))
+      return false;
+    try {
+      return Boolean(await this.redis.get(PROVIDER_OUTAGE_KEY));
+    } catch {
+      return false;
+    }
   }
 
   private async reportOnce(
