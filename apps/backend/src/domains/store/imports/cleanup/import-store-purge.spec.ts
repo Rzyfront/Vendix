@@ -69,6 +69,8 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
   let seq = 0;
 
   const TABLES = [
+    'import_archive_entries',
+    'import_archives',
     'import_run_effects',
     'import_run_items',
     'import_reverts',
@@ -164,6 +166,11 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
       data: { ...of, table_id: table.id, entity: 'product', action: 'created', revert_id: revert.id },
     });
     await db.import_run_effects.create({ data: { ...of, item_id: item.id, kind: 'stock', ref_table: 'stock_levels' } });
+    // Its historical archive (u6-02).
+    const archive = await db.import_archives.create({
+      data: { ...of, source_id: source.id, table_key: 's1', kind: 'products', name: 'Hoja1', status: 'complete', row_count: 1 },
+    });
+    await db.import_archive_entries.create({ data: { ...own, archive_id: archive.id, row_number: 2, chunk: 0, state: 'loaded' } });
     return { id: run.id, archive_key };
   }
 
