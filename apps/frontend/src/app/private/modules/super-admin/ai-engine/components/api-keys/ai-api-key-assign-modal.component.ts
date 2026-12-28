@@ -66,6 +66,14 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
               Esta clave está vacía. Mientras no le pongas valor, cada modelo
               sigue con la clave que tenga escrita.
             </p>
+          } @else if (apiKey()?.status === 'unreadable') {
+            <p
+              class="rounded-lg border border-border bg-background p-3 text-sm text-destructive"
+              role="alert"
+            >
+              El servidor no puede leer esta clave. Pégala de nuevo con «Cambiar
+              clave»; mientras tanto, cada modelo sigue con la que tenga escrita.
+            </p>
           }
           <ul
             class="divide-y divide-border rounded-lg border border-border max-h-[50vh] overflow-y-auto"

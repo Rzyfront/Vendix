@@ -51,13 +51,25 @@ export function aiKeyProviders(): Array<(typeof AI_KEY_PROVIDERS)[number]> {
 /**
  * Provider code of the address a model calls, or `null` when the address is
  * not one a saved key may be sent to.
+ *
+ * Without address, an `openai_compatible` model labelled OpenRouter calls two
+ * hosts: text goes to OpenAI (SDK default) and images, voice and video to
+ * OpenRouter (`OpenAICompatibleProvider.getApiRootBaseUrl`). No saved key fits
+ * both, so it gets none until its address is written.
  */
 export function aiKeyProviderOf(target: {
+  provider?: string | null;
   base_url?: string | null;
   sdk_type?: string | null;
 }): string | null {
   const baseUrl = target.base_url?.trim();
   if (!baseUrl) {
+    if (
+      target.sdk_type === 'openai_compatible' &&
+      target.provider?.toLowerCase().includes('openrouter')
+    ) {
+      return null;
+    }
     return AI_KEY_PROVIDERS.find((p) => p.sdk && p.sdk === target.sdk_type)?.code ?? null;
   }
   const check = checkAiBaseUrl(baseUrl, aiEngineAllowedHosts());

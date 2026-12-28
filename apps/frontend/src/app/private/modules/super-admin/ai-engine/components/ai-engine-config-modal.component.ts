@@ -288,6 +288,12 @@ export function applyPricingPerMillion(
                   Esta clave está vacía. Mientras no le pongas valor en la
                   pestaña API Keys, el modelo sigue con la que tenga escrita.
                 </p>
+              } @else if (selectedKey()?.status === 'unreadable') {
+                <p class="text-xs text-destructive" role="alert">
+                  El servidor no puede leer esta clave. Mientras no la pegues de
+                  nuevo en la pestaña API Keys, el modelo sigue con la que tenga
+                  escrita.
+                </p>
               } @else if (writtenKey()) {
                 <p class="text-xs text-text-secondary" role="status">
                   Este modelo tiene una clave escrita ({{ writtenKey() }}). Se
@@ -528,8 +534,9 @@ export class AIEngineConfigModalComponent implements OnChanges {
   private readonly savedKeys = signal<AiApiKey[]>([]);
   private readonly keyProviders = signal<AiApiKeyProvider[]>([]);
   private readonly savedKeyId = signal('');
-  /** Dirección, SDK y modelo del formulario: deciden el proveedor. */
+  /** Dirección, SDK, modelo y etiqueta del formulario: deciden el proveedor. */
   private readonly target = signal<{
+    provider?: string;
     base_url?: string;
     sdk_type?: string;
     model_id?: string;
@@ -679,14 +686,15 @@ export class AIEngineConfigModalComponent implements OnChanges {
           this.chosenKeyId = this.savedKeyId();
           this.chosenSource = 'saved';
         }
-        const { base_url, sdk_type, model_id } = value;
+        const { provider, base_url, sdk_type, model_id } = value;
         const before = this.target();
         if (
+          provider !== before.provider ||
           base_url !== before.base_url ||
           sdk_type !== before.sdk_type ||
           model_id !== before.model_id
         ) {
-          this.target.set({ base_url, sdk_type, model_id });
+          this.target.set({ provider, base_url, sdk_type, model_id });
           this.syncSavedKey();
         }
       });

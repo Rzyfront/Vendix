@@ -65,6 +65,20 @@ describe('resolveConfigApiKey (QUI-1479)', () => {
     }
   });
 
+  it('gives no saved key to a model labelled OpenRouter without address', () => {
+    // Its text goes to OpenAI and its images and voice to OpenRouter.
+    const value = seal('saved-key');
+    for (const provider of ['openai', 'openrouter']) {
+      const row = model({
+        ...saved(value, provider),
+        provider: 'OpenRouter',
+        base_url: null,
+      });
+      expect(resolveConfigApiKey(row, none)).toBe('written-key');
+      expect(aiKeyProviderOf(row)).toBeNull();
+    }
+  });
+
   it('decides by the address really called when the caller names it', () => {
     const row = model({ ...saved(seal('saved-key')), base_url: null });
     expect(resolveConfigApiKey(row, none, 'https://openrouter.ai')).toBe(

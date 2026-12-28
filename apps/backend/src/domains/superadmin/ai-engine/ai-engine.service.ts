@@ -247,6 +247,7 @@ export class AIEngineConfigService {
     if (apiKeyId) {
       await this.assertSavedKeyFits(apiKeyId, {
         label: dto.label ?? existing.label,
+        provider: dto.provider ?? existing.provider,
         model_id: dto.model_id ?? existing.model_id,
         sdk_type: dto.sdk_type ?? existing.sdk_type,
         base_url: dto.base_url !== undefined ? dto.base_url : existing.base_url,

@@ -40,6 +40,7 @@ const STATUS: Record<
   failed: { label: 'No funciona', variant: 'error' },
   untested: { label: 'Sin probar', variant: 'neutral' },
   empty: { label: 'Vacía', variant: 'warning' },
+  unreadable: { label: 'No se puede leer', variant: 'error' },
 };
 
 /** Pestaña «API Keys» (QUI-1479): claves guardadas una vez para varios modelos. */
@@ -117,6 +118,13 @@ const STATUS: Record<
                     }}</app-badge>
                   </div>
                 </div>
+
+                @if (key.status === 'unreadable') {
+                  <p class="text-sm text-destructive">
+                    El servidor no puede leer esta clave, así que ningún modelo
+                    la está usando. Pégala de nuevo con «Cambiar clave».
+                  </p>
+                }
 
                 <dl class="text-sm space-y-1">
                   <div class="flex flex-wrap gap-x-2">

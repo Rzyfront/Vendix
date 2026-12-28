@@ -27,6 +27,7 @@ import {
 import { AiApiKeysService } from '../../services/ai-api-keys.service';
 import {
   ButtonComponent,
+  DialogService,
   InputComponent,
   ModalComponent,
   SelectorComponent,
@@ -175,6 +176,7 @@ export type AiApiKeyModalMode = 'create' | 'value' | 'edit';
 export class AiApiKeyModalComponent {
   private readonly api = inject(AiApiKeysService);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly isOpen = input<boolean>(false);
@@ -271,8 +273,22 @@ export class AiApiKeyModalComponent {
     this.send(dto);
   }
 
-  protected clear(): void {
-    if (!this.saving()) this.send({ api_key: null, expires_at: null });
+  protected async clear(): Promise<void> {
+    const key = this.apiKey();
+    if (!key || this.saving()) return;
+    const effect = key.models.length
+      ? `Cada modelo vuelve a su clave escrita; el que no tenga una vigente deja de funcionar. La usan: ${this.modelNames()}.`
+      : 'Ningún modelo la usa.';
+    const confirmed = await this.dialog.confirm({
+      title: 'Vaciar API Key',
+      message: `Se borrará el valor de «${key.name}» y no se puede recuperar. ${effect}`,
+      confirmText: 'Vaciar',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed && !this.saving() && this.apiKey()?.id === key.id) {
+      this.send({ api_key: null, expires_at: null });
+    }
   }
 
   private send(dto: AiApiKeyWriteDto): void {

@@ -180,6 +180,21 @@ describe('AIEngineConfigModalComponent · clave guardada o escrita (QUI-1479)', 
     expect(sent['api_key_ref']).toBe('clave-inventada');
   });
 
+  it('un modelo «OpenRouter» sin dirección no recibe la clave de OpenAI', () => {
+    list = () =>
+      of({
+        keys: [...KEYS, savedKey({ id: 3, name: 'OpenAI', provider: 'openai' })],
+        providers: PROVIDERS,
+      });
+    const modal = open(
+      model({ api_key_id: null, provider: 'OpenRouter', base_url: undefined }),
+    );
+    modal.chooseKeySource('saved');
+    modal.onSubmit();
+
+    expect(sent['api_key_id']).toBeNull();
+  });
+
   it('no ofrece claves para una dirección que imita a OpenRouter', () => {
     const modal = open(
       model({ api_key_id: null, base_url: 'https://openrouter.ai.evil.com' }),

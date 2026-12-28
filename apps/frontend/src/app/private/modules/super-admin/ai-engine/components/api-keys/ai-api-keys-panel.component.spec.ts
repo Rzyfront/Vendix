@@ -78,6 +78,20 @@ describe('AiApiKeysPanelComponent (QUI-1479)', () => {
     }
   });
 
+  it('una clave que el servidor no puede leer no dice «Funciona»', async () => {
+    api.list.and.returnValue(
+      of({ keys: [{ ...KEY, status: 'unreadable' as const }], providers: [] }),
+    );
+    fixture.componentInstance.load();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+    expect(text).toContain('No se puede leer');
+    expect(text).toContain('Pégala de nuevo');
+    expect(text).not.toContain('Funciona');
+  });
+
   it('no deja eliminar una clave en uso y dice en qué modelos', async () => {
     await fixture.componentInstance.remove(KEY);
 
