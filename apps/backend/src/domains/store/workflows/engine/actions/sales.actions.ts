@@ -354,9 +354,11 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * its message; it never opens a session). `record_id` is the payment row.
    *
    * The catalog requires the method, so the editor asks for it before a flow
-   * is published. A version published before that still runs: nobody chose a
-   * method, so none is made up; the payment is saved without it and both the
-   * request history and the accounting tray say so.
+   * is published. A version published before that, whose map has no method,
+   * still runs: nobody chose one, so none is made up; the payment is saved
+   * without it and both the request history and the accounting tray say so.
+   * A map that does name the method but resolves to nothing (an empty field)
+   * or to something unclear («caja») stops before saving.
    */
   private async registerReceivablePayment(
     ctx: WorkflowActionContext,
@@ -370,7 +372,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       );
     }
     const said = String(ctx.map['payment_method'] ?? '').trim().slice(0, 100);
-    const paymentMethod = receivablePaymentMethod(said) ?? said;
+    const paymentMethod = receivablePaymentMethod(said);
+    if (!paymentMethod && 'payment_method' in ctx.map) {
+      throw new WorkflowActionInputError(
+        `El abono no se registró: el medio de pago ${said ? `«${said}» no es claro` : 'llegó vacío'}. Debe decir efectivo, transferencia o cheque.`,
+      );
+    }
     const reference = input.text('reference', 200);
     const dto: RegisterArPaymentInput = {
       amount,

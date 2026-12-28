@@ -2,6 +2,7 @@ import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { WORKFLOW_VENDIX_ACTION_MAP_KEYS } from '@common/workflows/contract';
 import { createReceivablesPayablesTools } from '../../../ai-engine/tools/domains/receivables-payables.tools';
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
+import { SettleStopDto } from '../dispatch-routes/dto/settle-stop.dto';
 import { WorkflowSalesActions } from '../workflows/engine/actions/sales.actions';
 import {
   AR_PAYMENT_METHODS,
@@ -104,11 +105,50 @@ describe('abono de Cartera · el medio de pago en cada puerta', () => {
       ).toContain('payment_method');
     });
 
-    it.each([{}, { payment_method: '' }])('un flujo viejo sin medio (%j) sigue, sin inventarlo y con aviso', async (map) => {
-      const result = await run(map);
+    it.each(['', 'caja', 'como siempre'])('con el medio puesto pero sin quedar claro (%p) se detiene y no registra', async (payment_method) => {
+      await expect(run({ payment_method })).rejects.toThrow('El abono no se registró');
+      expect(registerPayment).not.toHaveBeenCalled();
+    });
+
+    it('un flujo viejo sin medio sigue, sin inventarlo y con aviso', async () => {
+      const result = await run({});
       expect(result.record_id).toBe(77);
       expect(result.warnings?.[0]).toContain('no dice el medio de pago');
       expect(registerPayment.mock.calls[0][1]).not.toHaveProperty('payment_method');
+    });
+  });
+
+  describe('recaudo de una parada de ruta (POST …/stops/:stopId/settle)', () => {
+    const settle = (body: Record<string, unknown>) =>
+      new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transformOptions: { enableImplicitConversion: true },
+      }).transform(body, { type: 'body', metatype: SettleStopDto });
+
+    it.each([
+      ['transfer', BANK],
+      ['card', BANK],
+      ['cash', CASH],
+    ])('%s queda donde entró', async (payment_method, account) => {
+      const dto = await settle({ result: 'delivered', collected_amount: 80000, payment_method });
+      expect(accountOf(dto.payment_method)).toBe(account);
+    });
+
+    it.each([undefined, null, '', ' '])('con recaudo y sin medio (%p) responde 400', async (payment_method) => {
+      const error = await settle({ result: 'delivered', collected_amount: 80000, payment_method }).catch((e) => e);
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(JSON.stringify(error.getResponse())).toContain('Falta el medio de pago');
+    });
+
+    it.each([
+      { result: 'delivered' },
+      { result: 'delivered', collected_amount: 0, payment_method: 'prepaid' },
+      { result: 'rejected', reason: 'No estaba' },
+      { result: 'delivered', collected_amount: 80000, payment_breakdown: { cash: 30000, transfer: 50000 } },
+    ])('sin dinero, o con el desglose por medio, no lo pide (%j)', async (body) => {
+      await expect(settle(body)).resolves.toMatchObject({ result: body.result });
     });
   });
 

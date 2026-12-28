@@ -19171,18 +19171,51 @@ export class AutoEntryService {
 
   // ===== WALLET =====
 
+  /**
+   * Cuenta que recibe el dinero de una recarga. La que la tienda eligió para las
+   * recargas manda siempre. Con la de fábrica (Caja), lo que no entró en
+   * efectivo va a la cuenta de su medio. Sin medio: la de recargas.
+   */
+  private async walletTopUpCashKey(data: {
+    wallet_id: number;
+    organization_id: number;
+    store_id: number;
+    payment_method?: string;
+  }): Promise<string> {
+    const topup_key = 'wallet.topup.cash_bank';
+    const method = data.payment_method?.trim();
+    const canonical = this.normalizePaymentMethodCode(method);
+    if (!method || canonical === 'cash' || canonical === 'wallet') {
+      return topup_key;
+    }
+    const configured = await this.account_mapping_service.configuredMapping(
+      data.organization_id,
+      topup_key,
+      data.store_id,
+    );
+    if (configured?.origin === 'user') return topup_key;
+    return this.resolveCashBankKey(method, {
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      source_type: 'wallet.credited',
+      source_id: data.wallet_id,
+    });
+  }
+
   async onWalletCredited(data: {
     wallet_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
     reference_type: string;
+    payment_method?: string;
     user_id?: number;
   }) {
+    const cash_bank_key = await this.walletTopUpCashKey(data);
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
-        'wallet.topup.cash_bank',
+        cash_bank_key,
         'Caja/Banco (recarga wallet)',
         data.amount,
         0,

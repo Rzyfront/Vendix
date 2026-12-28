@@ -17,6 +17,7 @@ import {
   missingMethodRefusal,
   typedToolRefusal,
 } from './capability-registry.service';
+import { AR_PAYMENT_METHOD_LABELS } from '../../../domains/store/accounts-receivable/dto/register-ar-payment.dto';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
 import {
@@ -76,6 +77,9 @@ function requestPath(rawPath: unknown): string {
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
 }
+
+/** Campos con el número interno de un medio de pago de la tienda. */
+const METHOD_ID_FIELDS = ['store_payment_method_id', 'down_payment_method_id'];
 
 const ARCHIVE_CONSEQUENCE =
   'Dejará de aparecer en listados. Esta acción no se puede deshacer. La información histórica se conserva.';
@@ -465,6 +469,26 @@ export function createApiBridgeTools({
       if (isAgentAbort(error)) throw error;
       return null;
     }
+  }
+
+  /** El medio de pago como lo ve la persona: el nombre, no el número ni el código. */
+  async function methodName(field: string, value: unknown): Promise<unknown> {
+    if (field === 'payment_method') {
+      return (
+        AR_PAYMENT_METHOD_LABELS[value as keyof typeof AR_PAYMENT_METHOD_LABELS] ??
+        value
+      );
+    }
+    if (!METHOD_ID_FIELDS.includes(field) || !(Number(value) > 0)) return value;
+    const method = await readCurrentState(
+      `store/payment-methods/${Number(value)}`,
+    );
+    const system = method?.['system_payment_method'] as
+      | { display_name?: unknown }
+      | null
+      | undefined;
+    const name = method?.['display_name'] || system?.display_name;
+    return name ? String(name) : `n.º ${value} (no pude leer su nombre)`;
   }
 
   return [
@@ -956,6 +980,11 @@ export function createApiBridgeTools({
                 to: typeof value === 'object' ? JSON.stringify(value) : value,
               }))
           : undefined;
+
+        for (const change of changes ?? []) {
+          change.from = await methodName(change.field, change.from);
+          change.to = await methodName(change.field, change.to);
+        }
 
         // A DELETE has no body, so the card would be empty. Naming the record
         // being archived is the whole content of that decision.
