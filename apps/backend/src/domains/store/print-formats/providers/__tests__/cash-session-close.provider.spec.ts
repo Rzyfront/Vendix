@@ -220,6 +220,7 @@ describe('CashSessionCloseDataProvider', () => {
       expect(html).toContain('Transferencias');
       expect(html).toMatch(/Confirmadas \(2\)<\/td><td class="csr-amt">\$150\.000/);
       expect(html).toMatch(/Faltan por confirmar \(1\)<\/td><td class="csr-amt">\$30\.000/);
+      expect(html).toContain('Así estaban al generar este reporte. Solo ventas de este turno.');
     });
 
     it('sin products_sold el cierre no cambia (sin «Productos vendidos»)', async () => {

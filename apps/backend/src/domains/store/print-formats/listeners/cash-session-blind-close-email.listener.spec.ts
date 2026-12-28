@@ -220,7 +220,7 @@ describe('buildBlindCloseEmail — canceladas y devueltas (QUI-1378)', () => {
     const body = buildBlindCloseEmail({
       report: { ...REPORT, transfers }, storeName: 'T', openedAt: 'a', closedAt: 'b',
     }).text;
-    expect(body).toContain('TRANSFERENCIAS\nConfirmadas (2): $150.000\nFaltan por confirmar (1): $30.000');
+    expect(body).toContain('TRANSFERENCIAS\nConfirmadas (2): $150.000\nFaltan por confirmar (1): $30.000\nAsí estaban al generar este reporte. Solo ventas de este turno.');
     expect(text()).not.toContain('TRANSFERENCIAS');
   });
 

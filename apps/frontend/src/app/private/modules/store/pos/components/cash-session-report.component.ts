@@ -330,6 +330,7 @@ export function cashDiffLabel(diff: number | null | undefined): string {
             <span>Faltan por confirmar ({{ transfers.missing.count }})</span>
             <span class="csr-num">{{ transfers.missing.total | currency }}</span>
           </div>
+          <p class="csr-notes">Así estaban al generar este reporte. Solo ventas de este turno.</p>
         </section>
       }
 

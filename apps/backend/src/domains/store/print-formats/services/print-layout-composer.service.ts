@@ -2842,7 +2842,7 @@ export class PrintLayoutComposerService {
               table(
                 row(`Confirmadas (${r.transfers.confirmed.count})`, fmt(r.transfers.confirmed.total)) +
                   row(`Faltan por confirmar (${r.transfers.missing.count})`, fmt(r.transfers.missing.total)),
-              ),
+              ) + '<div class="csr-notes">Así estaban al generar este reporte. Solo ventas de este turno.</div>',
             )
           : '') +
         block('Ventas', sales);

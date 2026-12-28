@@ -253,6 +253,7 @@ export function buildBlindCloseEmail(
           'TRANSFERENCIAS',
           `Confirmadas (${r.transfers.confirmed.count}): ${money(r.transfers.confirmed.total)}`,
           `Faltan por confirmar (${r.transfers.missing.count}): ${money(r.transfers.missing.total)}`,
+          'Así estaban al generar este reporte. Solo ventas de este turno.',
           '',
         ]
       : []),
