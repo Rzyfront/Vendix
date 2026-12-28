@@ -2882,6 +2882,7 @@ export class OrdersService {
             Number(item.total_price ?? 0) + resolveOrderLineTaxTotal(item),
           ),
         creditSaleWithAbono: isCreditSaleWithAbono(order as any),
+        lodging_folio: order.lodging_folio,
         kitchen_mode: kitchenMode,
         invoiceLocked,
       }),

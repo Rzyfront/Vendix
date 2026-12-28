@@ -3455,7 +3455,7 @@ export async function seedPermissionsAndRoles(
     {
       name: 'store:orders:order_flow:cancel_delivered',
       description:
-        'Reversar entrega de ítem entregado (restock a inventario o merma auditada) — solo cashier/admin/owner',
+        'Cancelar un producto ya entregado (vuelve al inventario o queda como merma auditada) — solo cashier/admin/owner',
       path: '/api/store/orders/:orderId/flow/items/:orderItemId/cancel-delivered',
       method: 'POST',
     },

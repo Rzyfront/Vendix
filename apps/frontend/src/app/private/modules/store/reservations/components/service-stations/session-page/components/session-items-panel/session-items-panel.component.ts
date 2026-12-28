@@ -517,14 +517,17 @@ export class SessionItemsPanelComponent {
     const orderId = this.orderId();
     if (!orderId || !this.mayCancelDelivered() || !this.deliveredCancellable(item)) return;
     const account = this.account();
+    const maxUnits = partialCancelMaxUnits(item, account);
     this.deliveredCancellation.set({
       orderId,
       itemId: item.id,
       itemName: item.product_name,
       quantity: Number(item.quantity) || 1,
-      maxUnits: partialCancelMaxUnits(item, account),
+      maxUnits,
       partialNotice: partialCancelPromoNotice(item, account),
       currentTotal: Number(account?.grand_total ?? 0),
+      // The server previews the whole line only: with units to choose, that total could be wrong.
+      serverPreview: maxUnits === 1,
     });
   }
 

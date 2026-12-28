@@ -1253,6 +1253,9 @@ export interface OrderItemActionSnapshot {
    * sale with an abono is neither cancelled nor has its delivery reversed
    * (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
   creditSaleWithAbono?: boolean;
+  /** QUI-1440 — open account of a hotel guest: its delivered lines are managed
+   * from Hotelería (`assertNotLodgingFolioOrder`). */
+  lodging_folio?: { id: number } | null;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -1396,6 +1399,9 @@ export const ROUTE_WRITE_OFF_WHERE = {
 export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (['cancelled', 'refunded', 'finished'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
+  }
+  if (item.lodging_folio && item.order_state === 'draft') {
+    return { enabled: false, reason: 'ORD_RESERVATION_LOCKED_001' };
   }
   if (item.cancelled_at) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };

@@ -9510,6 +9510,7 @@ export class OrderFlowService {
     //    venta cobrada ni una orden terminal antes de abrir la transacción.
     const order = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(order);
+    assertNotLodgingFolioOrder(order);
 
     // Una orden reembolsada/cancelada ya es terminal: su estado debe explicar
     // el rechazo aunque conserve el pago histórico (incluido refunded).
@@ -10150,6 +10151,7 @@ export class OrderFlowService {
    */
   async previewDeliveredCancel(orderId: number, orderItemId: number): Promise<CancelDeliveredPreview> {
     const order = await this.getOrder(orderId);
+    assertNotLodgingFolioOrder(order);
     try {
       await this.prisma.$transaction(async (tx) => {
         await this.assertUnsplitOrderAfterLock(tx, orderId, order.store_id);

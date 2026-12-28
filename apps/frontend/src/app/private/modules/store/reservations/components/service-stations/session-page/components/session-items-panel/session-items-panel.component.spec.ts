@@ -221,7 +221,13 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(q(el, 'cancel-delivered-9')!.querySelector('button')!.disabled).toBeFalse();
     fixture.componentInstance.requestCancelDelivered(delivered);
     expect(fixture.componentInstance.deliveredCancellation()).toEqual(
-      jasmine.objectContaining({ orderId: 200, itemId: 9, maxUnits: 3, currentTotal: 80000 }),
+      jasmine.objectContaining({ orderId: 200, itemId: 9, maxUnits: 3, currentTotal: 80000, serverPreview: false }),
+    );
+    fixture.componentInstance.deliveredCancellation.set(null);
+    // One unit: the window asks the server how the account ends up before confirming.
+    fixture.componentInstance.requestCancelDelivered({ ...delivered, quantity: 1 });
+    expect(fixture.componentInstance.deliveredCancellation()).toEqual(
+      jasmine.objectContaining({ itemId: 9, maxUnits: 1, serverPreview: true }),
     );
     fixture.componentInstance.deliveredCancellation.set(null);
 

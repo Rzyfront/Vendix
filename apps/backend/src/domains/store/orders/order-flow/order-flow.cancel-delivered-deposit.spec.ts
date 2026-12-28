@@ -191,6 +191,20 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     expect(ctx.money.refund).not.toHaveBeenCalled();
   });
 
+  it('la cuenta abierta de un huésped de hotel no se cancela desde aquí: ni reembolso ni cambio de total', async () => {
+    const ctx = build({ payments: [{ id: 1, state: 'succeeded', amount: 70000 }] });
+    const order = { ...(await ctx.service.getOrder(ORDER)), state: 'draft', lodging_folio: { id: 40 } };
+    jest.spyOn(ctx.service, 'getOrder').mockResolvedValue(order as any);
+    const blocked = { errorCode: 'ORD_STATUS_001' };
+    await expect(ctx.cancel()).rejects.toMatchObject(blocked);
+    await expect(ctx.cancel({ surplus: { method: 'cash', amount: 10000 } })).rejects.toMatchObject(blocked);
+    await expect(ctx.service.previewDeliveredCancel(ORDER, ITEM)).rejects.toMatchObject(blocked);
+    expect(ctx.money.refund).not.toHaveBeenCalled();
+    expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+    expect(ctx.line.cancelled_at).toBeNull();
+    expect(ctx.header.grand_total).toBe(80000);
+  });
+
   it('un anticipo sin consumir no cobra los productos, aunque supere el total', async () => {
     const ctx = build({ payments: [advance], other: 10000 });
     await ctx.cancel({}, 'waste');
