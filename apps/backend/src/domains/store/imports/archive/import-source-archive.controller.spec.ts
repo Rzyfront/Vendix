@@ -227,6 +227,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['empleados', STAFF],
       ['empleados sin «Salario»', STAFF_BASIC],
       ['nómina liquidada', [['Empleado', 'Total devengado', 'Neto a pagar'], ['Ana Ruiz', '2000000', '1800000']]],
+      ['anticipos de empleados', [['Empleado', 'Anticipo', 'Fecha'], ['Ana Ruiz', '200000', '2026-01-02']]],
       ['empleados sin salario ni seguridad social', [['Código empleado', 'Nombres', 'Apellidos', 'Número documento', 'Cargo'], ['E-1', 'Ana', 'Ruiz', '1020304050', 'Cajera']]],
     ])('una hoja oculta con encabezados de %s: 403 sin permiso de nómina; con él, 200', async (_what, rows) => {
       const { run, source } = await loaded();
@@ -269,6 +270,16 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       const [, hidden] = await analyze(run, source, [PRODUCTS, PRODUCTS], 1, 'Productos viejos');
       expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: false });
       expect(await status(run, source)).toBe(200);
+    });
+
+    it('anticipos de empleados reconocidos al analizar y luego pasados a Clientes: el permiso de nómina se sigue pidiendo (u6-03)', async () => {
+      const { run, source } = await loaded();
+      const [advances] = await analyze(run, source, [[['Empleado', 'Cédula', 'Anticipo', 'Fecha'], ['Ana Ruiz', '1020304050', '200000', '2026-01-02']]]);
+      expect(advances).toMatchObject({ unsupported_kind: 'employee_advances', target_key: null });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, PAYROLL)).toBe(200);
+      await w.prisma.import_tables.updateMany({ where: { id: advances.id }, data: { target_key: 'customers', unsupported_kind: null, column_map: [] } });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
     });
 
     it('guardado sin ninguna tabla leída: no se sabe qué trae, así que 403 sin permiso de nómina', async () => {
@@ -318,6 +329,13 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     it.each([
       ['Empleados ya encendido (O5)', { target_key: 'employees' }, EMPLOYEES],
       ['nómina liquidada', { unsupported_kind: SETTLED_PAYROLL.kind }, PAYROLL],
+      // u6-03 · how much an employee owes is as private as what they earn.
+      ['anticipos de empleados', { unsupported_kind: 'employee_advances' }, PAYROLL],
+      [
+        'anticipos pasados a Clientes',
+        { target_key: 'customers', column_map: [{ header: 'Empleado' }, { header: 'Cédula' }, { header: 'Anticipo' }] },
+        PAYROLL,
+      ],
       // Moved before there was a card: only its columns say what it was.
       ['empleados pasados a Clientes', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Básico' }] }, EMPLOYEES],
       ['pensión', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'AFP' }] }, EMPLOYEES],
