@@ -518,6 +518,37 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
     });
 
+    it('con «Deshacer también» marcada por la cartera, quitar Stock no lo vuelve a sumar (u5-42)', () => {
+      const PORTFOLIO: Partial<ImportRevertPreview> = {
+        soft_dependencies: [{ target: 'receivables_opening', count: 38, direction: 'opening_only', notice: OPENING_TEXT }],
+        notices: [OPENING_TEXT],
+      };
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('receivables_opening');
+      answer({ to_revert: 413, ...PORTFOLIO });
+      expect(el().querySelector('[data-testid="soft"] app-icon')).not.toBeNull();
+      soft()!.click();
+      fixture.detectChanges();
+      expect(answer({ to_revert: 451, ...PORTFOLIO })).toEqual({
+        scope: 'modules',
+        modules: jasmine.arrayWithExactContents(['opening_balances', 'inventory_adjustments']),
+        include_soft: true,
+      });
+      // Accepted: nothing is left to warn about.
+      expect(el().querySelector('[data-testid="soft"] app-icon')).toBeNull();
+
+      pick('inventory_adjustments');
+      expect(answer({ to_revert: 1, ...STOCK_AND_PORTFOLIO })).toEqual({ scope: 'modules', modules: ['opening_balances'] });
+      expect(soft()!.checked).toBeFalse();
+      expect(box('inventory_adjustments').checked || box('inventory_adjustments').disabled).toBeFalse();
+
+      confirmButton().click();
+      const start = http.expectOne(`${RUN}/revert`);
+      expect(start.request.body).toEqual({ scope: 'modules', modules: ['opening_balances'] });
+      start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
+    });
+
     it('solo Stock inicial: aviso inverso y «Deshacer también Saldos iniciales» sin marcar, que se marca y se quita ahí mismo', () => {
       const inverse: Partial<ImportRevertPreview> = {
         to_revert: 412,
