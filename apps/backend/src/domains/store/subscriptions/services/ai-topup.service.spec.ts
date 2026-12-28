@@ -1,11 +1,31 @@
 import { AiTopupService } from './ai-topup.service';
-import { AI_TOPUP_OFFER } from '../config/ai-topup.config';
+import { AiTopupOffersService } from './ai-topup-offers.service';
+import type { AiTopupPurchaseInput } from './ai-topup.service';
 
 /**
- * Cuotas de IA T7 — money invariants of the paid AI top-up.
+ * Cuotas de IA T7 / QUI-1475 — money invariants of the paid AI top-up.
  * In-memory fake of the only table the service writes (`store_ai_topups`),
  * enforcing the same unique indexes and CHECK as the migration.
  */
+
+/** Sizes the migration 20270621100000 creates. */
+const OFFERS = [
+  { id: 1, code: 'small', name: 'Pequeña', tokens: 40_000_000, price: 12_000, sort_order: 1 },
+  { id: 2, code: 'medium', name: 'Mediana', tokens: 100_000_000, price: 25_000, sort_order: 2 },
+  { id: 3, code: 'large', name: 'Grande', tokens: 250_000_000, price: 55_000, sort_order: 3 },
+].map((o) => ({ ...o, currency: 'COP', validity_days: 30, is_active: true, version: 1 }));
+const MEDIUM = OFFERS[1];
+
+const buy = (
+  idempotencyKey: string,
+  extra: Partial<AiTopupPurchaseInput> = {},
+): AiTopupPurchaseInput => ({
+  idempotencyKey,
+  offerCode: 'medium',
+  offerVersion: 1,
+  paymentMethod: 'card',
+  ...extra,
+});
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const T0 = new Date('2026-12-02T12:00:00.000Z');
@@ -29,6 +49,10 @@ type Row = {
   created_at: Date;
   updated_at: Date;
   metadata?: any;
+  offer_code: string | null;
+  validity_days: number;
+  payment_method: string;
+  gateway_payment_method: string | null;
 };
 
 function matches(row: Row, where: any): boolean {
@@ -49,6 +73,10 @@ function matches(row: Row, where: any): boolean {
       const c = cond as any;
       if ('gt' in c && !(value && value > c.gt)) return false;
       if ('lte' in c && !(value && value <= c.lte)) return false;
+      if ('gte' in c && !(value && value >= c.gte)) return false;
+      if ('in' in c && !c.in.includes(value)) return false;
+      // SQL: NULL <> 'x' is not true.
+      if ('not' in c && (value === null || value === c.not)) return false;
       continue;
     }
     if (value !== cond) return false;
@@ -78,13 +106,15 @@ const STATES = ['pending', 'paid', 'failed', 'reversed'];
 
 function makeDb() {
   const rows: Row[] = [];
+  const offers = OFFERS.map((o) => ({ ...o }));
   let nextId = 1;
   const uniqueViolation = () => Object.assign(new Error('unique'), { code: 'P2002' });
 
   const table = {
-    findMany: jest.fn(async ({ where, orderBy, take }: any = {}) =>
+    count: jest.fn(async ({ where }: any = {}) => rows.filter((r) => matches(r, where)).length),
+    findMany: jest.fn(async ({ where, orderBy, take, skip = 0 }: any = {}) =>
       sortRows(rows.filter((r) => matches(r, where)), orderBy)
-        .slice(0, take ?? undefined)
+        .slice(skip, take ? skip + take : undefined)
         .map((r) => ({ ...r })),
     ),
     findFirst: jest.fn(async ({ where, orderBy }: any = {}) => {
@@ -115,6 +145,10 @@ function makeDb() {
         expires_at: null,
         store_subscription_id: null,
         payment_method_id: null,
+        offer_code: null,
+        validity_days: 30,
+        payment_method: 'card',
+        gateway_payment_method: null,
         ...data,
         amount: Number(data.amount),
         id: nextId++,
@@ -138,6 +172,13 @@ function makeDb() {
     }),
     updateMany: jest.fn(async ({ where, data }: any) => {
       const hit = rows.filter((x) => matches(x, where));
+      if (
+        data.state === 'pending' &&
+        hit.some((h) =>
+          rows.some((x) => x !== h && x.store_id === h.store_id && x.state === 'pending'),
+        )
+      )
+        throw uniqueViolation();
       hit.forEach((r) => Object.assign(r, data));
       return { count: hit.length };
     }),
@@ -167,6 +208,16 @@ function makeDb() {
   let chain: Promise<unknown> = Promise.resolve();
   const prisma: any = {
     store_ai_topups: table,
+    ai_topup_offers: {
+      findMany: jest.fn(async ({ where }: any = {}) =>
+        offers.filter((o) => where?.is_active === undefined || o.is_active === where.is_active),
+      ),
+      findUnique: jest.fn(async ({ where }: any) => {
+        const offer = offers.find((o) => o.code === where.code);
+        return offer ? { ...offer } : null;
+      }),
+    },
+    users: { findUnique: jest.fn(async () => ({ email: 'dueno@example.com' })) },
     store_subscriptions: {
       // Stores 1 and 2 are active; store 3 is cancelled (P3-3).
       findUnique: jest.fn(async ({ where }: any) =>
@@ -190,6 +241,8 @@ function makeDb() {
           expiry_year: '2099',
           consecutive_failures: 0,
           is_default: true,
+          brand: 'VISA',
+          last4: '4242',
           created_at: T0,
         },
       ]),
@@ -200,7 +253,7 @@ function makeDb() {
       return run;
     }),
   };
-  return { prisma, rows, table, queryRaw };
+  return { prisma, rows, table, queryRaw, offers };
 }
 
 function addPaid(
@@ -208,7 +261,7 @@ function addPaid(
   storeId: number,
   purchasedAt: Date,
   used = 0,
-  tokens = AI_TOPUP_OFFER.tokens,
+  tokens = MEDIUM.tokens,
 ): Row {
   const row: Row = {
     id: rows.length + 100,
@@ -216,13 +269,17 @@ function addPaid(
     store_subscription_id: storeId * 10,
     tokens_purchased: tokens,
     tokens_used: used,
-    amount: AI_TOPUP_OFFER.price,
+    amount: MEDIUM.price,
     currency: 'COP',
     state: 'paid',
     idempotency_key: `seed-${rows.length}`,
     reference: `seed_ref_${rows.length}`,
     gateway_transaction_id: `txn-seed-${rows.length}`,
     payment_method_id: 77,
+    offer_code: null,
+    validity_days: 30,
+    payment_method: 'card',
+    gateway_payment_method: null,
     failure_reason: null,
     purchased_at: purchasedAt,
     expires_at: new Date(purchasedAt.getTime() + 30 * DAY_MS),
@@ -233,7 +290,7 @@ function addPaid(
   return row;
 }
 
-function approved(id = 'txn-1', cents = AI_TOPUP_OFFER.price * 100) {
+function approved(id = 'txn-1', cents = MEDIUM.price * 100) {
   return {
     success: true,
     status: 'succeeded',
@@ -257,33 +314,27 @@ function setup() {
   const client = { getTransactionsByReference: jest.fn(async () => ({ data: [] })) };
   const factory = { getClient: jest.fn(() => client) };
   (client as any).validateWebhookSignature = jest.fn(() => true);
+  (client as any).generateIntegritySignature = jest.fn(
+    (reference: string, cents: number, currency: string) => `${reference}|${cents}|${currency}`,
+  );
+  const planAdvice = { forOffers: jest.fn(async () => ({})) };
   const service = new AiTopupService(
     db.prisma,
     platformGw as any,
     wompiProcessor as any,
     factory as any,
+    new AiTopupOffersService(db.prisma),
+    planAdvice as any,
   );
-  return { ...db, service, wompiProcessor, client, platformGw, factory };
+  return { ...db, service, wompiProcessor, client, platformGw, factory, planAdvice };
 }
-
-describe('AiTopupService — offer (R10, R18)', () => {
-  it('is 100.000.000 tokens for $25.000 COP valid 30 days', () => {
-    const { service } = setup();
-    expect(service.getOffer()).toEqual({
-      tokens: 100_000_000,
-      price: 25_000,
-      currency: 'COP',
-      validity_days: 30,
-    });
-  });
-});
 
 describe('AiTopupService.purchase — charge and credit', () => {
   it('charges the subscription saved card (COF) for the offer price and credits on APPROVED', async () => {
     const { service, wompiProcessor, rows } = setup();
     wompiProcessor.processPayment.mockResolvedValue(approved());
 
-    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const view = await service.purchase(1, buy('key-00000001'), T0);
 
     expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(1);
     const call = wompiProcessor.processPayment.mock.calls[0][0];
@@ -307,8 +358,8 @@ describe('AiTopupService.purchase — charge and credit', () => {
     const { service, wompiProcessor, rows } = setup();
     wompiProcessor.processPayment.mockResolvedValue(approved());
 
-    const a = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
-    const b = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const a = await service.purchase(1, buy('key-00000001'), T0);
+    const b = await service.purchase(1, buy('key-00000001'), T0);
 
     expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(1);
     expect(b.id).toBe(a.id);
@@ -325,8 +376,8 @@ describe('AiTopupService.purchase — charge and credit', () => {
       gatewayResponse: { id: 'txn-p', status: 'PENDING' },
     });
 
-    const a = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
-    const b = await service.purchase(1, { idempotencyKey: 'key-00000002' }, T0);
+    const a = await service.purchase(1, buy('key-00000001'), T0);
+    const b = await service.purchase(1, buy('key-00000002'), T0);
 
     expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(1);
     expect(b.id).toBe(a.id);
@@ -338,8 +389,8 @@ describe('AiTopupService.purchase — charge and credit', () => {
     wompiProcessor.processPayment.mockResolvedValue(approved());
 
     const [a, b] = await Promise.all([
-      service.purchase(1, { idempotencyKey: 'key-00000001' }, T0),
-      service.purchase(1, { idempotencyKey: 'key-00000002' }, T0),
+      service.purchase(1, buy('key-00000001'), T0),
+      service.purchase(1, buy('key-00000002'), T0),
     ]);
 
     expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(1);
@@ -355,7 +406,7 @@ describe('AiTopupService.purchase — charge and credit', () => {
     const { service, wompiProcessor } = setup();
     wompiProcessor.processPayment.mockResolvedValue(result);
 
-    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const view = await service.purchase(1, buy('key-00000001'), T0);
 
     expect(view.state).not.toBe('paid');
     expect(view.tokens_remaining).toBe(0);
@@ -370,12 +421,12 @@ describe('AiTopupService.purchase — charge and credit', () => {
       transactionId: 'txn-d',
       message: 'DECLINED',
     });
-    const declined = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const declined = await service.purchase(1, buy('key-00000001'), T0);
     expect(declined.state).toBe('failed');
     expect(declined.failure_reason).toBe('DECLINED');
 
     wompiProcessor.processPayment.mockRejectedValueOnce(new Error('timeout'));
-    const unknown = await service.purchase(1, { idempotencyKey: 'key-00000002' }, T0);
+    const unknown = await service.purchase(1, buy('key-00000002'), T0);
     expect(unknown.state).toBe('pending');
   });
 
@@ -383,7 +434,7 @@ describe('AiTopupService.purchase — charge and credit', () => {
     const { service, wompiProcessor } = setup();
     wompiProcessor.processPayment.mockResolvedValue(approved('txn-x', 100));
 
-    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const view = await service.purchase(1, buy('key-00000001'), T0);
 
     expect(view.state).toBe('failed');
     expect(view.failure_reason).toBe('amount_mismatch');
@@ -395,7 +446,7 @@ describe('AiTopupService.purchase — charge and credit', () => {
     prisma.subscription_payment_methods.findMany.mockResolvedValue([]);
 
     await expect(
-      service.purchase(1, { idempotencyKey: 'key-00000001' }, T0),
+      service.purchase(1, buy('key-00000001'), T0),
     ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_001' });
     expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
   });
@@ -403,7 +454,7 @@ describe('AiTopupService.purchase — charge and credit', () => {
   it('refuses a store without subscription', async () => {
     const { service, wompiProcessor } = setup();
     await expect(
-      service.purchase(9, { idempotencyKey: 'key-00000001' }, T0),
+      service.purchase(9, buy('key-00000001'), T0),
     ).rejects.toBeDefined();
     expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
   });
@@ -417,7 +468,7 @@ describe('AiTopupService — confirmation of a pending charge', () => {
       status: 'pending',
       transactionId: 'txn-p',
     });
-    const pending = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const pending = await service.purchase(1, buy('key-00000001'), T0);
     expect(pending.state).toBe('pending');
 
     client.getTransactionsByReference.mockResolvedValue({
@@ -431,8 +482,8 @@ describe('AiTopupService — confirmation of a pending charge', () => {
       ],
     } as any);
     const later = new Date(T0.getTime() + 60_000);
-    const a = await service.confirm(1, pending.id, later);
-    const b = await service.confirm(1, pending.id, later);
+    const a = await service.confirm(1, pending.id, {}, later);
+    const b = await service.confirm(1, pending.id, {}, later);
 
     expect(a.state).toBe('paid');
     expect(b.state).toBe('paid');
@@ -445,24 +496,24 @@ describe('AiTopupService — confirmation of a pending charge', () => {
   it('keeps pending when the gateway lookup fails; closes an orphan only after 1 h with a successful empty lookup', async () => {
     const { service, wompiProcessor, client } = setup();
     wompiProcessor.processPayment.mockRejectedValue(new Error('timeout'));
-    const pending = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const pending = await service.purchase(1, buy('key-00000001'), T0);
 
     client.getTransactionsByReference.mockRejectedValueOnce(new Error('down'));
-    expect((await service.confirm(1, pending.id, new Date(T0.getTime() + 2 * 3600_000))).state).toBe('pending');
+    expect((await service.confirm(1, pending.id, {}, new Date(T0.getTime() + 2 * 3600_000))).state).toBe('pending');
 
     client.getTransactionsByReference.mockResolvedValueOnce({ data: [] });
-    expect((await service.confirm(1, pending.id, new Date(T0.getTime() + 60_000))).state).toBe('pending');
+    expect((await service.confirm(1, pending.id, {}, new Date(T0.getTime() + 60_000))).state).toBe('pending');
 
     client.getTransactionsByReference.mockResolvedValueOnce({ data: [] });
-    expect((await service.confirm(1, pending.id, new Date(T0.getTime() + 3600_000))).state).toBe('failed');
+    expect((await service.confirm(1, pending.id, {}, new Date(T0.getTime() + 3600_000))).state).toBe('failed');
   });
 
   it('rejects confirming a top-up of another store', async () => {
     const { service, wompiProcessor } = setup();
     wompiProcessor.processPayment.mockResolvedValue({ success: true, status: 'pending', transactionId: 'p' });
-    const mine = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const mine = await service.purchase(1, buy('key-00000001'), T0);
 
-    await expect(service.confirm(2, mine.id, T0)).rejects.toMatchObject({
+    await expect(service.confirm(2, mine.id, {}, T0)).rejects.toMatchObject({
       errorCode: 'AI_TOPUP_002',
     });
   });
@@ -543,7 +594,12 @@ describe('AiTopupService.listForStore', () => {
 
     const res = await service.listForStore(1, T0);
 
-    expect(res.offer.tokens).toBe(100_000_000);
+    expect(res.offers.map((o) => [o.code, o.tokens, o.price])).toEqual([
+      ['small', 40_000_000, 12_000],
+      ['medium', 100_000_000, 25_000],
+      ['large', 250_000_000, 55_000],
+    ]);
+    expect(res.saved_card).toEqual({ brand: 'VISA', last4: '4242' });
     expect(res.balance.tokens).toBe(100_000_000);
     expect(res.topups).toHaveLength(1);
   });
@@ -567,7 +623,7 @@ describe('AiTopupService — definitive rejection closes at once (P2-3)', () => 
       errorCode: 'PAYMENT_SOURCE_REVOKED',
     });
 
-    const first = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const first = await service.purchase(1, buy('key-00000001'), T0);
     expect(first.state).toBe('failed');
     expect(first.failure_reason).toBe('payment_source_revoked');
     expect(first.tokens_remaining).toBe(0);
@@ -577,7 +633,7 @@ describe('AiTopupService — definitive rejection closes at once (P2-3)', () => 
     wompiProcessor.processPayment.mockResolvedValueOnce(approved('txn-2'));
     const second = await service.purchase(
       1,
-      { idempotencyKey: 'key-00000002' },
+      buy('key-00000002'),
       new Date(T0.getTime() + 60_000),
     );
     expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(2);
@@ -594,7 +650,7 @@ describe('AiTopupService — definitive rejection closes at once (P2-3)', () => 
     wompiProcessor.processPayment.mockRejectedValue(
       new VendixHttpException(ErrorCodes.PAYMENT_SOURCE_NOT_FOUND),
     );
-    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const view = await service.purchase(1, buy('key-00000001'), T0);
     expect(view.state).toBe('failed');
     expect(view.failure_reason).toBe('charge_not_attempted');
   });
@@ -602,7 +658,7 @@ describe('AiTopupService — definitive rejection closes at once (P2-3)', () => 
   it('a timeout (charge may exist) still stays pending — never closed blind', async () => {
     const { service, wompiProcessor } = setup();
     wompiProcessor.processPayment.mockRejectedValue(new Error('socket hang up'));
-    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const view = await service.purchase(1, buy('key-00000001'), T0);
     expect(view.state).toBe('pending');
   });
 });
@@ -611,7 +667,7 @@ describe('AiTopupService — subscription state (P3-3)', () => {
   it('refuses to sell a top-up to a cancelled subscription, before charging', async () => {
     const { service, wompiProcessor, rows } = setup();
     await expect(
-      service.purchase(3, { idempotencyKey: 'key-00000001' }, T0),
+      service.purchase(3, buy('key-00000001'), T0),
     ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_003' });
     expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
     expect(rows).toHaveLength(0);
@@ -635,7 +691,7 @@ describe('AiTopupService — asynchronous confirmation without the panel (P2-1)'
     });
     const view = await service.purchase(
       1,
-      { idempotencyKey: 'key-00000001' },
+      buy('key-00000001'),
       T0,
     );
     expect(view.purchased_at).toEqual(T0);
@@ -645,7 +701,7 @@ describe('AiTopupService — asynchronous confirmation without the panel (P2-1)'
   it('the cron credits an approved pending charge with the payment time, even days later', async () => {
     const { service, wompiProcessor, client } = setup();
     wompiProcessor.processPayment.mockResolvedValue(pendingResult());
-    await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    await service.purchase(1, buy('key-00000001'), T0);
     const paidAt = new Date(T0.getTime() + 2 * 60_000);
     client.getTransactionsByReference.mockResolvedValue({
       data: [
@@ -671,7 +727,7 @@ describe('AiTopupService — asynchronous confirmation without the panel (P2-1)'
   it('the cron leaves a charge that is still in flight (< 2 min) alone', async () => {
     const { service, wompiProcessor, client } = setup();
     wompiProcessor.processPayment.mockResolvedValue(pendingResult());
-    await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    await service.purchase(1, buy('key-00000001'), T0);
 
     const run = await service.reconcilePending(new Date(T0.getTime() + 30_000));
 
@@ -706,7 +762,7 @@ describe('AiTopupService — asynchronous confirmation without the panel (P2-1)'
   it('a webhook credits the pending top-up by re-reading Wompi; an unknown reference is a no-op', async () => {
     const { service, wompiProcessor, client, rows } = setup();
     wompiProcessor.processPayment.mockResolvedValue(pendingResult());
-    await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    await service.purchase(1, buy('key-00000001'), T0);
     client.getTransactionsByReference.mockResolvedValue({
       data: [
         { id: 'txn-p', status: 'APPROVED', amount_in_cents: 2_500_000, created_at: T0.toISOString() },
@@ -788,7 +844,7 @@ describe('AiTopupService — reversal after crediting (P2-2)', () => {
   it('only a paid top-up can be reversed', async () => {
     const { service, wompiProcessor } = setup();
     wompiProcessor.processPayment.mockResolvedValue(pendingResult());
-    const pending = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const pending = await service.purchase(1, buy('key-00000001'), T0);
     await expect(
       service.reverse(pending.id, { reason: 'chargeback', source: 'superadmin' }, T0),
     ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_004' });
@@ -823,5 +879,262 @@ describe('AiTopupService — real DB contract behind the fakes (P3-1)', () => {
     const reversed = read('20270119110000_store_ai_topups_reversed_state');
     expect(reversed).toMatch(/CHECK \("state" IN \('pending', 'paid', 'failed', 'reversed'\)\)/);
     expect(reversed).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|DROP TABLE)\b/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// QUI-1475 — three sizes, PSE/Nequi and what each purchase was sold with
+// ---------------------------------------------------------------------------
+
+describe('AiTopupService — sizes decided by the server (QUI-1475)', () => {
+  it.each([
+    ['small', 40_000_000, 12_000],
+    ['medium', 100_000_000, 25_000],
+    ['large', 250_000_000, 55_000],
+  ])('%s charges its exact price and credits its tokens', async (code, tokens, price) => {
+    const { service, wompiProcessor, rows } = setup();
+    wompiProcessor.processPayment.mockResolvedValue(approved('txn-1', price * 100));
+
+    const view = await service.purchase(1, buy('key-00000001', { offerCode: code }), T0);
+
+    expect(wompiProcessor.processPayment.mock.calls[0][0].amount).toBe(price);
+    expect(view).toMatchObject({ state: 'paid', tokens_remaining: tokens, amount: price });
+    expect(rows[0]).toMatchObject({ offer_code: code, validity_days: 30, payment_method: 'card' });
+  });
+
+  it('refuses a size that is off or changed after the screen loaded, before charging', async () => {
+    const { service, wompiProcessor, rows, offers } = setup();
+    offers[0].is_active = false;
+    offers[1].version = 2;
+    offers[1].price = 30_000;
+
+    await expect(
+      service.purchase(1, buy('key-00000001', { offerCode: 'small' }), T0),
+    ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_005' });
+    await expect(service.purchase(1, buy('key-00000002'), T0)).rejects.toMatchObject({
+      errorCode: 'AI_TOPUP_006',
+    });
+    expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a change of the size does not touch what was already sold', async () => {
+    const { service, offers, client } = setup();
+    const sold = await service.purchase(1, buy('key-00000001', { paymentMethod: 'checkout' }), T0);
+    Object.assign(offers[1], { tokens: 5_000_000, price: 90_000, validity_days: 5, version: 2 });
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [{ id: 't', status: 'APPROVED', amount_in_cents: 2_500_000, created_at: T0.toISOString() }],
+    } as any);
+
+    const paid = await service.confirm(1, sold.id, {}, T0);
+
+    expect(paid).toMatchObject({ state: 'paid', tokens_remaining: 100_000_000 });
+    expect(paid.expires_at).toEqual(new Date(T0.getTime() + 30 * DAY_MS));
+  });
+
+  it('the validity sold is the one that counts', async () => {
+    const { service, wompiProcessor, offers } = setup();
+    offers[1].validity_days = 60;
+    wompiProcessor.processPayment.mockResolvedValue(approved());
+    const view = await service.purchase(1, buy('key-00000001'), T0);
+    expect(view.expires_at).toEqual(new Date(T0.getTime() + 60 * DAY_MS));
+  });
+
+  it('one key never stands for two different purchases', async () => {
+    const { service, wompiProcessor } = setup();
+    wompiProcessor.processPayment.mockResolvedValue(approved());
+    await service.purchase(1, buy('key-00000001'), T0);
+    await expect(
+      service.purchase(1, buy('key-00000001', { offerCode: 'large' }), T0),
+    ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_007' });
+    expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () => {
+  const window = (extra: Partial<AiTopupPurchaseInput> = {}) =>
+    buy('key-00000001', {
+      paymentMethod: 'checkout',
+      userId: 7,
+      returnUrl: 'https://tienda.example.com/admin/subscription',
+      ...extra,
+    });
+  const txn = (status: string, extra: Record<string, unknown> = {}) =>
+    ({
+      data: [
+        {
+          id: 'txn-w',
+          status,
+          amount_in_cents: 2_500_000,
+          payment_method_type: 'PSE',
+          created_at: T0.toISOString(),
+          ...extra,
+        },
+      ],
+    }) as any;
+  const later = new Date(T0.getTime() + 10 * 60_000);
+
+  it('a store without a saved card gets the window signed for the exact amount', async () => {
+    const { service, wompiProcessor, prisma, rows } = setup();
+    prisma.subscription_payment_methods.findMany.mockResolvedValue([]);
+
+    const view = await service.purchase(1, window({ offerCode: 'small' }), T0);
+
+    expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+    expect(view).toMatchObject({ state: 'pending', awaiting_payment: true, tokens_remaining: 0 });
+    expect(view.checkout).toEqual({
+      public_key: 'pub_test',
+      currency: 'COP',
+      amount_in_cents: 1_200_000,
+      reference: rows[0].reference,
+      signature_integrity: `${rows[0].reference}|1200000|COP`,
+      redirect_url: `https://tienda.example.com/admin/subscription?recarga=${view.id}`,
+      customer_email: 'dueno@example.com',
+    });
+    expect((await service.getActiveBalance(1, T0)).tokens).toBe(0);
+  });
+
+  it('a double tap opens one payment only: same row, same reference', async () => {
+    const { service, rows } = setup();
+    const [a, b] = await Promise.all([
+      service.purchase(1, window(), T0),
+      service.purchase(1, window(), T0),
+    ]);
+    const c = await service.purchase(1, window({ idempotencyKey: 'key-00000002' }), T0);
+    expect(rows).toHaveLength(1);
+    expect(new Set([a, b, c].map((v) => v.checkout?.reference)).size).toBe(1);
+  });
+
+  it('credits once when approved and keeps how it was paid', async () => {
+    const { service, client, rows } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+
+    await service.handleWebhookEvent(rows[0].reference, later);
+    const view = await service.confirm(1, id, {}, later);
+
+    expect(view).toMatchObject({ state: 'paid', gateway_payment_method: 'PSE' });
+    expect(view.checkout).toBeUndefined();
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
+  it.each(['DECLINED', 'ERROR'])('%s adds no tokens and lets the store try again', async (status) => {
+    const { service, client, rows } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValueOnce(txn(status));
+
+    expect((await service.confirm(1, id, {}, later)).state).toBe('failed');
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(0);
+
+    const again = await service.purchase(1, window({ idempotencyKey: 'key-00000002' }), later);
+    expect(again.id).not.toBe(id);
+    expect(again.checkout?.reference).not.toBe(rows[0].reference);
+  });
+
+  it('an unpaid window does not block another size nor the card', async () => {
+    const { service, wompiProcessor, rows } = setup();
+    await service.purchase(1, window(), T0);
+    const large = await service.purchase(
+      1,
+      window({ idempotencyKey: 'key-00000002', offerCode: 'large' }),
+      later,
+    );
+    expect(large.checkout?.amount_in_cents).toBe(5_500_000);
+    expect(rows[0]).toMatchObject({ state: 'failed', failure_reason: 'abandoned' });
+
+    wompiProcessor.processPayment.mockResolvedValue(approved());
+    const card = await service.purchase(1, buy('key-00000003'), later);
+    expect(card.state).toBe('paid');
+  });
+
+  it('while the bank works on it, or cannot be asked, nothing new is opened', async () => {
+    const { service, client, rows, wompiProcessor } = setup();
+    const first = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockRejectedValueOnce(new Error('down'));
+    const blind = await service.purchase(1, buy('key-00000002'), later);
+    client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING'));
+    const busy = await service.purchase(1, buy('key-00000003'), later);
+
+    expect([blind.id, busy.id]).toEqual([first.id, first.id]);
+    expect(busy.awaiting_payment).toBe(false);
+    expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(1);
+  });
+
+  it('leaving a payment asks the bank first: approved is credited, unknown is not closed', async () => {
+    const { service, client } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockRejectedValueOnce(new Error('down'));
+    await expect(service.abandon(1, id, later)).rejects.toMatchObject({
+      errorCode: 'AI_TOPUP_008',
+    });
+    client.getTransactionsByReference.mockResolvedValueOnce(txn('APPROVED'));
+    expect((await service.abandon(1, id, later)).state).toBe('paid');
+  });
+
+  it('money that arrives after leaving is still credited, by webhook or by the cron', async () => {
+    const { service, client, rows } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING'));
+    expect((await service.abandon(1, id, later)).state).toBe('failed');
+
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+    const run = await service.reconcilePending(new Date(T0.getTime() + DAY_MS));
+
+    expect(run).toEqual({ checked: 1, settled: 1 });
+    expect(rows[0]).toMatchObject({ state: 'paid', failure_reason: null });
+    await service.handleWebhookEvent(rows[0].reference, later);
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
+  it('a late approval for another amount is never credited', async () => {
+    const { service, client, rows } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED', { amount_in_cents: 100 }));
+    expect((await service.confirm(1, id, {}, later)).failure_reason).toBe('amount_mismatch');
+    client.getTransactionsByReference.mockClear();
+    await service.reconcilePending(new Date(T0.getTime() + DAY_MS));
+    expect(client.getTransactionsByReference).not.toHaveBeenCalled();
+    expect(rows[0].state).toBe('failed');
+  });
+
+  it('rejected and tried again in the same window goes back to pending', async () => {
+    const { service, client } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValueOnce(txn('DECLINED'));
+    expect((await service.confirm(1, id, {}, later)).state).toBe('failed');
+    client.getTransactionsByReference.mockResolvedValueOnce(txn('PENDING', { id: 'txn-w2' }));
+    expect(await service.confirm(1, id, {}, later)).toMatchObject({
+      state: 'pending',
+      awaiting_payment: false,
+      failure_reason: null,
+    });
+  });
+
+  it('a returned payment takes back the unused tokens', async () => {
+    const { service, client, rows } = setup();
+    await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+    await service.handleWebhookEvent(rows[0].reference, later);
+    client.getTransactionsByReference.mockResolvedValue(txn('VOIDED'));
+    expect((await service.handleWebhookEvent(rows[0].reference, later))?.state).toBe('reversed');
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(0);
+  });
+});
+
+describe('AiTopupService.listHistory (QUI-1475)', () => {
+  it('lists paid, expired and returned top-ups of the store, newest first, without failed tries', async () => {
+    const { service, rows } = setup();
+    const old = addPaid(rows, 1, new Date(T0.getTime() - 40 * DAY_MS), 10);
+    const live = addPaid(rows, 1, T0);
+    addPaid(rows, 2, T0);
+    addPaid(rows, 1, T0).state = 'failed';
+
+    const { items, total } = await service.listHistory(1, { page: 1, limit: 10 }, T0);
+
+    expect(total).toBe(2);
+    expect(items.map((i) => i.id)).toEqual([live.id, old.id]);
+    expect(items[1]).toMatchObject({ expired: true, tokens_remaining: 0, amount: 25_000 });
+    expect((await service.listHistory(1, { page: 2, limit: 1 }, T0)).items[0].id).toBe(old.id);
   });
 });

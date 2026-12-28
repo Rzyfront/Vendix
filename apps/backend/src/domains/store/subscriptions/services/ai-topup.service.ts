@@ -23,13 +23,20 @@ import {
 } from '../renewal-eligibility.contract';
 import {
   AI_TOPUP_ALLOWED_SUBSCRIPTION_STATES,
-  AI_TOPUP_OFFER,
+  AI_TOPUP_LATE_APPROVAL_BATCH,
+  AI_TOPUP_LATE_APPROVAL_MS,
   AI_TOPUP_PENDING_ORPHAN_MS,
   AI_TOPUP_RECONCILE_BATCH,
   AI_TOPUP_RECONCILE_MIN_AGE_MS,
   AI_TOPUP_REFERENCE_PREFIX,
+  AiTopupPaymentMethod,
   AiTopupReversalReason,
 } from '../config/ai-topup.config';
+import { AiTopupOffer, AiTopupOffersService } from './ai-topup-offers.service';
+import {
+  AiTopupBetterPlan,
+  AiTopupPlanAdviceService,
+} from './ai-topup-plan-advice.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -42,6 +49,11 @@ export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
 
 /** Stable failure reason when the saved card is gone / revoked (P2-3). */
 export const AI_TOPUP_PAYMENT_SOURCE_REVOKED = 'payment_source_revoked';
+
+/** The person left a window payment to start another one (QUI-1475). */
+export const AI_TOPUP_ABANDONED = 'abandoned';
+
+const AI_TOPUP_AMOUNT_MISMATCH = 'amount_mismatch';
 
 /** Result of checking a platform webhook that carries a top-up reference. */
 export type AiTopupWebhookCheck =
@@ -64,6 +76,43 @@ export interface AiTopupView {
   expires_at: Date | null;
   created_at: Date;
   failure_reason: string | null;
+  validity_days: number;
+  payment_method: AiTopupPaymentMethod;
+  /** What Wompi says was used: CARD, PSE, NEQUI... (null until known). */
+  gateway_payment_method: string | null;
+  /** Credited, but its time is over: what was left is worth zero. */
+  expired: boolean;
+  /** Window payment the person has not finished: nothing was charged. */
+  awaiting_payment: boolean;
+}
+
+/**
+ * What the panel feeds Wompi's window with. Signed by the server for the exact
+ * amount: the window rejects any other value.
+ */
+export interface AiTopupCheckout {
+  public_key: string;
+  currency: string;
+  amount_in_cents: number;
+  reference: string;
+  signature_integrity: string;
+  redirect_url: string;
+  customer_email: string;
+}
+
+/** A purchase; `checkout` only while a window payment is left to finish. */
+export type AiTopupPurchaseView = AiTopupView & { checkout?: AiTopupCheckout };
+
+export type AiTopupOfferView = AiTopupOffer & { better_plan: AiTopupBetterPlan | null };
+
+export interface AiTopupPurchaseInput {
+  idempotencyKey: string;
+  offerCode: string;
+  offerVersion: number;
+  paymentMethod: AiTopupPaymentMethod;
+  /** Who pays (email of Wompi's receipt). */
+  userId?: number | null;
+  returnUrl?: string;
 }
 
 export interface AiTopupBalance {
@@ -94,11 +143,15 @@ type TopupRow = {
   expires_at: Date | null;
   created_at: Date;
   failure_reason: string | null;
+  offer_code: string | null;
+  validity_days: number;
+  payment_method: string;
+  gateway_payment_method: string | null;
   metadata?: Prisma.JsonValue | null;
 };
 
 /** What the gateway says about one charge, normalized. */
-type GatewayOutcome =
+type GatewayOutcome = { method?: string | null } & (
   | {
       kind: 'approved';
       transactionId: string;
@@ -108,7 +161,8 @@ type GatewayOutcome =
     }
   | { kind: 'rejected'; transactionId: string | null; reason: string }
   | { kind: 'pending'; transactionId: string | null }
-  | { kind: 'unknown'; reason: string };
+  | { kind: 'unknown'; reason: string }
+);
 
 /**
  * Cuotas de IA T7 — paid AI token top-ups (R10, R18, R23, R28).
@@ -122,6 +176,9 @@ type GatewayOutcome =
  *    the exact amount. Pending, unknown or failed charges credit nothing.
  *  - Crediting is a conditional `pending → paid` update, so a repeated
  *    confirmation cannot credit twice.
+ *  - Size, price and validity come from the offer in the database, never from
+ *    the client; each row keeps what was sold, so a later change of the offer
+ *    does not touch it (QUI-1475).
  *  - Each top-up expires `validity_days` after its own confirmed purchase;
  *    expired leftovers simply stop counting (they are worth zero).
  *  - Consumption locks the store's live rows (`FOR UPDATE`), draws from the
@@ -135,10 +192,15 @@ type GatewayOutcome =
  *    `reversed`: its unused tokens stop counting, spent ones stay recorded
  *    (never negative), and the case is logged for support.
  *
- * The charge reuses the subscription's own saved card (same eligibility
- * predicate as the renewal charge) and the platform Wompi credentials, but
- * NOT the subscription invoice pipeline: a top-up never touches invoices,
- * subscription state, periods or commissions.
+ * Two ways to pay, both with the platform Wompi credentials (QUI-1475):
+ *  - `card`: the subscription's own saved card (same eligibility predicate as
+ *    the renewal charge), charged by the server.
+ *  - `checkout`: Wompi's window (PSE, Nequi...), the same one subscriptions
+ *    use. The window may retry or be paid late, even after the person left:
+ *    whatever closed that row, an approval for its exact amount credits it.
+ *    Money that came in is never lost.
+ * Neither uses the subscription invoice pipeline: a top-up never touches
+ * invoices, subscription state, periods or commissions.
  *
  * R23 (when to draw from top-ups) is decided by the AI pool, not here: the
  * pool calls `getActiveBalance` / `consume` only while the plan window is at
@@ -153,11 +215,9 @@ export class AiTopupService {
     private readonly platformGw: PlatformGatewayService,
     private readonly wompiProcessor: WompiProcessor,
     private readonly wompiClientFactory: WompiClientFactory,
+    private readonly offers: AiTopupOffersService,
+    private readonly planAdvice: AiTopupPlanAdviceService,
   ) {}
-
-  getOffer() {
-    return { ...AI_TOPUP_OFFER };
-  }
 
   // ------------------------------------------------------------------
   // Balance and consumption (contract for AiPoolService)
@@ -239,7 +299,8 @@ export class AiTopupService {
     storeId: number,
     now: Date = new Date(),
   ): Promise<{
-    offer: ReturnType<AiTopupService['getOffer']>;
+    offers: AiTopupOfferView[];
+    saved_card: { brand: string | null; last4: string | null } | null;
     balance: AiTopupBalance;
     topups: AiTopupView[];
   }> {
@@ -247,7 +308,7 @@ export class AiTopupService {
       where: { store_id: storeId, state: 'pending' },
     });
     for (const row of pending) {
-      await this.reconcileRow(row as TopupRow, now);
+      await this.reconcile(row as TopupRow, now);
     }
 
     const rows = await this.prisma.store_ai_topups.findMany({
@@ -261,24 +322,91 @@ export class AiTopupService {
       orderBy: [{ expires_at: 'asc' }, { id: 'asc' }],
     });
 
+    const offers = await this.offers.listOnSale();
+    const [betterPlans, subscription] = await Promise.all([
+      this.planAdvice.forOffers(storeId, offers),
+      this.prisma.store_subscriptions.findUnique({
+        where: { store_id: storeId },
+        select: { id: true },
+      }),
+    ]);
+    const card = subscription ? await this.findSavedCard(subscription.id, now) : null;
+
     return {
-      offer: this.getOffer(),
+      offers: offers.map((o) => ({ ...o, better_plan: betterPlans[o.code] ?? null })),
+      saved_card: card ? { brand: card.brand, last4: card.last4 } : null,
       balance: await this.getActiveBalance(storeId, now),
       topups: rows
-        .map((r) => this.toView(r as TopupRow))
+        .map((r) => this.toView(r as TopupRow, now))
         .filter((v) => v.state === 'pending' || v.tokens_remaining > 0),
     };
   }
 
-  /** Re-checks one top-up of THIS store against the gateway. */
+  /**
+   * Every top-up the store paid for (also expired or returned) plus the one in
+   * flight, newest first. Attempts that charged nothing are not listed.
+   */
+  async listHistory(
+    storeId: number,
+    query: { page: number; limit: number },
+    now: Date = new Date(),
+  ): Promise<{ items: AiTopupView[]; total: number }> {
+    const where = {
+      store_id: storeId,
+      state: { in: ['pending', 'paid', 'reversed'] },
+    };
+    const [rows, total] = await Promise.all([
+      this.prisma.store_ai_topups.findMany({
+        where,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+      }),
+      this.prisma.store_ai_topups.count({ where }),
+    ]);
+    return { items: rows.map((r) => this.toView(r as TopupRow, now)), total };
+  }
+
+  /**
+   * Re-checks one top-up of THIS store against the gateway. When a window
+   * payment is still unfinished it also returns the window, to go on with it.
+   */
   async confirm(
+    storeId: number,
+    topupId: number,
+    input: { userId?: number | null; returnUrl?: string } = {},
+    now: Date = new Date(),
+  ): Promise<AiTopupPurchaseView> {
+    const row = await this.findOwned(storeId, topupId);
+    const { row: current, verified } = await this.reconcile(row, now);
+    return verified
+      ? this.withCheckout(current, input, now)
+      : this.toView(current, now);
+  }
+
+  /**
+   * The person gives up an unfinished window payment to start another one. The
+   * gateway is asked first: if it was paid, it is credited instead of closed.
+   * If the bank approves it later anyway, its tokens are still credited.
+   */
+  async abandon(
     storeId: number,
     topupId: number,
     now: Date = new Date(),
   ): Promise<AiTopupView> {
     const row = await this.findOwned(storeId, topupId);
-    if (row.state !== 'pending') return this.toView(row);
-    return this.toView(await this.reconcileRow(row, now));
+    if (row.state !== 'pending' || row.payment_method !== 'checkout') {
+      return this.toView(row, now);
+    }
+    const { row: current, verified } = await this.reconcile(row, now);
+    if (!verified) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_TOPUP_008,
+        'No pudimos confirmar ese pago con el banco. Intenta de nuevo en un momento.',
+      );
+    }
+    if (current.state !== 'pending') return this.toView(current, now);
+    return this.toView(await this.closeAbandoned(current, now), now);
   }
 
   // ------------------------------------------------------------------
@@ -342,8 +470,8 @@ export class AiTopupService {
       this.logger.warn(`AI_TOPUP_WEBHOOK_UNKNOWN_REFERENCE reference=${reference}`);
       return null;
     }
-    if (row.state === 'pending') {
-      return this.toView(await this.reconcileRow(row, now));
+    if (this.canStillBePaid(row)) {
+      return this.toView((await this.reconcile(row, now)).row, now);
     }
     if (row.state === 'paid' && row.gateway_transaction_id) {
       const txns = await this.lookupByReference(row.reference);
@@ -358,13 +486,15 @@ export class AiTopupService {
         );
       }
     }
-    return this.toView(row);
+    return this.toView(row, now);
   }
 
   /**
    * Cron entry point: re-checks every pending top-up (any store) old enough
    * not to race its own in-flight charge, so a charge approved after the
-   * modal closed is credited even if nobody opens the panel again.
+   * modal closed is credited even if nobody opens the panel again. Window
+   * payments closed in the last days are re-checked too: the bank may approve
+   * them late.
    */
   async reconcilePending(now: Date = new Date()): Promise<{
     checked: number;
@@ -378,19 +508,36 @@ export class AiTopupService {
       orderBy: { id: 'asc' },
       take: AI_TOPUP_RECONCILE_BATCH,
     })) as TopupRow[];
+    const closed = (await this.prisma.store_ai_topups.findMany({
+      where: {
+        state: 'failed',
+        payment_method: 'checkout',
+        failure_reason: { not: AI_TOPUP_AMOUNT_MISMATCH },
+        created_at: { gte: new Date(now.getTime() - AI_TOPUP_LATE_APPROVAL_MS) },
+      },
+      orderBy: [{ updated_at: 'asc' }, { id: 'asc' }],
+      take: AI_TOPUP_LATE_APPROVAL_BATCH,
+    })) as TopupRow[];
+    // Marks the turn, so a busy day never leaves the same ones waiting.
+    if (closed.length) {
+      await this.prisma.store_ai_topups.updateMany({
+        where: { id: { in: closed.map((r) => r.id) }, state: 'failed' },
+        data: { updated_at: now },
+      });
+    }
 
     let settled = 0;
-    for (const row of rows) {
+    for (const row of [...rows, ...closed]) {
       try {
-        const after = await this.reconcileRow(row, now);
-        if (after.state !== 'pending') settled += 1;
+        const { row: after } = await this.reconcile(row, now);
+        if (after.state !== row.state) settled += 1;
       } catch (err) {
         this.logger.error(
           `AI_TOPUP_RECONCILE_FAILED topupId=${row.id}: ${err instanceof Error ? err.message : err}`,
         );
       }
     }
-    return { checked: rows.length, settled };
+    return { checked: rows.length + closed.length, settled };
   }
 
   // ------------------------------------------------------------------
@@ -477,7 +624,7 @@ export class AiTopupService {
         this.logger.warn(`AI_TOPUP_REVERSED ${msg}`);
       }
     }
-    return this.toView(row);
+    return this.toView(row, now);
   }
 
   // ------------------------------------------------------------------
@@ -486,32 +633,45 @@ export class AiTopupService {
 
   async purchase(
     storeId: number,
-    input: { idempotencyKey: string },
+    input: AiTopupPurchaseInput,
     now: Date = new Date(),
-  ): Promise<AiTopupView> {
-    const idempotencyKey = input.idempotencyKey;
+  ): Promise<AiTopupPurchaseView> {
+    const { idempotencyKey, paymentMethod } = input;
 
     // 1. Same request again → same top-up, no new charge.
-    const repeated = await this.prisma.store_ai_topups.findUnique({
+    const repeated = (await this.prisma.store_ai_topups.findUnique({
       where: {
         store_id_idempotency_key: {
           store_id: storeId,
           idempotency_key: idempotencyKey,
         },
       },
-    });
-    if (repeated) return this.toView(repeated as TopupRow);
+    })) as TopupRow | null;
+    if (repeated) return this.repeatedPurchase(repeated, input, now);
 
-    // 2. A charge already in flight for this store → refresh and return it.
-    const inFlight = await this.prisma.store_ai_topups.findFirst({
+    // 2. What is being sold, read from the server and as the person saw it.
+    const offer = await this.offers.requireOnSale(input.offerCode, input.offerVersion);
+
+    // 3. A payment already in flight for this store → refresh and return it. A
+    //    window the person left before paying does not block another choice.
+    const inFlight = (await this.prisma.store_ai_topups.findFirst({
       where: { store_id: storeId, state: 'pending' },
-    });
+    })) as TopupRow | null;
     if (inFlight) {
-      const refreshed = await this.reconcileRow(inFlight as TopupRow, now);
-      if (refreshed.state === 'pending') return this.toView(refreshed);
+      const { row: current, verified } = await this.reconcile(inFlight, now);
+      if (current.state === 'pending') {
+        if (!verified || !this.isAwaitingPayment(current)) {
+          return this.toView(current, now);
+        }
+        if (paymentMethod === 'checkout' && this.isSameSale(current, offer)) {
+          return this.withCheckout(current, input, now);
+        }
+        const closed = await this.closeAbandoned(current, now);
+        // Paid in the meantime: show it instead of charging again.
+        if (closed.state !== 'failed') return this.toView(closed, now);
+      }
     }
 
-    // 3. Same payment method as the subscription.
     const subscription = await this.prisma.store_subscriptions.findUnique({
       where: { store_id: storeId },
       select: { id: true, state: true },
@@ -529,24 +689,14 @@ export class AiTopupService {
       );
     }
 
-    const candidates = await this.prisma.subscription_payment_methods.findMany({
-      where: renewalEligiblePmWhere(subscription.id, now),
-      orderBy: [
-        { is_default: 'desc' },
-        { cof_registered_at: 'desc' },
-        { created_at: 'desc' },
-      ],
-    });
-    const pm = pickRenewalEligiblePaymentMethod(
-      candidates.filter((c) => !!c.provider_payment_source_id),
-      now,
-    );
-    if (!pm || !pm.provider_payment_source_id) {
+    const card =
+      paymentMethod === 'card' ? await this.findSavedCard(subscription.id, now) : null;
+    if (paymentMethod === 'card' && !card) {
       throw new VendixHttpException(ErrorCodes.AI_TOPUP_001);
     }
 
     const creds = await this.platformGw.getActiveCredentials('wompi');
-    if (!creds) {
+    if (!creds || (paymentMethod === 'checkout' && !creds.integrity_secret)) {
       throw new VendixHttpException(
         ErrorCodes.SUBSCRIPTION_GATEWAY_003,
         'Credenciales de pasarela de plataforma no configuradas',
@@ -563,31 +713,38 @@ export class AiTopupService {
         data: {
           store_id: storeId,
           store_subscription_id: subscription.id,
-          tokens_purchased: AI_TOPUP_OFFER.tokens,
+          offer_code: offer.code,
+          tokens_purchased: offer.tokens,
           tokens_used: 0,
-          amount: new Prisma.Decimal(AI_TOPUP_OFFER.price),
-          currency: AI_TOPUP_OFFER.currency,
+          amount: new Prisma.Decimal(offer.price),
+          currency: offer.currency,
+          validity_days: offer.validity_days,
           state: 'pending',
           idempotency_key: idempotencyKey,
           reference,
-          payment_method_id: pm.id,
+          payment_method: paymentMethod,
+          payment_method_id: card?.id ?? null,
           created_at: now,
           updated_at: now,
         },
       })) as TopupRow;
     } catch (err) {
       if (this.isUniqueViolation(err)) {
-        const winner = await this.prisma.store_ai_topups.findFirst({
+        const winner = (await this.prisma.store_ai_topups.findFirst({
           where: {
             store_id: storeId,
             OR: [{ idempotency_key: idempotencyKey }, { state: 'pending' }],
           },
           orderBy: { id: 'desc' },
-        });
-        if (winner) return this.toView(winner as TopupRow);
+        })) as TopupRow | null;
+        if (winner) return this.withCheckout(winner, input, now);
       }
       throw err;
     }
+
+    // The person pays in Wompi's window; the webhook, the panel or the cron
+    // settles the row.
+    if (!card) return this.withCheckout(row, input, now);
 
     // 5. Charge. The idempotency key is bound to the row, so a gateway retry
     //    of this same request can never create a second transaction.
@@ -595,8 +752,8 @@ export class AiTopupService {
     try {
       const result = await this.wompiProcessor.processPayment({
         orderId: row.id,
-        amount: AI_TOPUP_OFFER.price,
-        currency: AI_TOPUP_OFFER.currency,
+        amount: offer.price,
+        currency: offer.currency,
         storeId,
         idempotencyKey: `ai_topup_${row.id}`,
         metadata: {
@@ -604,9 +761,9 @@ export class AiTopupService {
           ai_topup_id: row.id,
           reference,
           wompiConfig: this.toWompiConfig(creds),
-          payment_source_id: pm.provider_payment_source_id,
+          payment_source_id: card.provider_payment_source_id,
           customerEmail: `saas-${storeId}@vendix.app`,
-          saved_payment_method_id: pm.id,
+          saved_payment_method_id: card.id,
         },
       });
       outcome = this.outcomeFromChargeResult(result);
@@ -629,12 +786,168 @@ export class AiTopupService {
       }
     }
 
-    return this.toView(await this.applyOutcome(row, outcome, now));
+    return this.toView(await this.applyOutcome(row, outcome, now), now);
   }
 
   // ------------------------------------------------------------------
   // Internals
   // ------------------------------------------------------------------
+
+  /** The same key only ever stands for the same size paid the same way. */
+  private repeatedPurchase(
+    row: TopupRow,
+    input: AiTopupPurchaseInput,
+    now: Date,
+  ): Promise<AiTopupPurchaseView> {
+    if (
+      row.offer_code !== null &&
+      (row.offer_code !== input.offerCode || row.payment_method !== input.paymentMethod)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_TOPUP_007,
+        'Ese pago ya se había iniciado con otra recarga. No se cobró nada nuevo: cierra la ventana y vuelve a intentarlo.',
+      );
+    }
+    return this.withCheckout(row, input, now);
+  }
+
+  /** The subscription's card that can be charged now, or null. */
+  private async findSavedCard(subscriptionId: number, now: Date) {
+    const candidates = await this.prisma.subscription_payment_methods.findMany({
+      where: renewalEligiblePmWhere(subscriptionId, now),
+      orderBy: [
+        { is_default: 'desc' },
+        { cof_registered_at: 'desc' },
+        { created_at: 'desc' },
+      ],
+    });
+    const picked = pickRenewalEligiblePaymentMethod(
+      candidates.filter((c) => !!c.provider_payment_source_id),
+      now,
+    );
+    return candidates.find((c) => c.id === picked?.id) ?? null;
+  }
+
+  /** A window payment nobody has started in the gateway yet. */
+  private isAwaitingPayment(row: TopupRow): boolean {
+    return (
+      row.state === 'pending' &&
+      row.payment_method === 'checkout' &&
+      !row.gateway_transaction_id
+    );
+  }
+
+  /**
+   * An approval can still credit this row: it is pending, or it is a window
+   * payment that was closed (rejected, left or expired) before the bank
+   * answered.
+   */
+  private canStillBePaid(row: TopupRow): boolean {
+    return (
+      row.state === 'pending' ||
+      (row.state === 'failed' &&
+        row.payment_method === 'checkout' &&
+        row.failure_reason !== AI_TOPUP_AMOUNT_MISMATCH)
+    );
+  }
+
+  private isSameSale(row: TopupRow, offer: AiTopupOffer): boolean {
+    return (
+      row.offer_code === offer.code &&
+      row.tokens_purchased === offer.tokens &&
+      row.validity_days === offer.validity_days &&
+      new Prisma.Decimal(row.amount).equals(offer.price)
+    );
+  }
+
+  private async closeAbandoned(row: TopupRow, now: Date): Promise<TopupRow> {
+    await this.prisma.store_ai_topups.updateMany({
+      where: { id: row.id, state: 'pending' },
+      data: { state: 'failed', failure_reason: AI_TOPUP_ABANDONED, updated_at: now },
+    });
+    return (await this.prisma.store_ai_topups.findUnique({
+      where: { id: row.id },
+    })) as TopupRow;
+  }
+
+  /**
+   * Rejected and tried again inside the same window: the bank is working on
+   * it, so the row is pending again. If the store already has another payment
+   * in flight it stays closed; an approval credits it all the same.
+   */
+  private async reopen(
+    row: TopupRow,
+    transactionId: string,
+    method: { gateway_payment_method?: string },
+    now: Date,
+  ): Promise<void> {
+    try {
+      await this.prisma.store_ai_topups.updateMany({
+        where: { id: row.id, state: 'failed' },
+        data: {
+          state: 'pending',
+          gateway_transaction_id: transactionId,
+          failure_reason: null,
+          ...method,
+          updated_at: now,
+        },
+      });
+    } catch (err) {
+      if (!this.isUniqueViolation(err)) throw err;
+    }
+  }
+
+  /** The view, plus Wompi's window while the payment is left to finish. */
+  private async withCheckout(
+    row: TopupRow,
+    input: { userId?: number | null; returnUrl?: string },
+    now: Date,
+  ): Promise<AiTopupPurchaseView> {
+    const view = this.toView(row, now);
+    if (!view.awaiting_payment) return view;
+    const creds = await this.platformGw.getActiveCredentials('wompi');
+    if (!creds?.integrity_secret) return view;
+
+    const client = this.wompiClientFactory.getClient(
+      'platform-ai-topup',
+      this.toWompiConfig(creds),
+    );
+    const amountInCents = this.amountInCents(row);
+    const user = input.userId
+      ? await this.prisma.users.findUnique({
+          where: { id: input.userId },
+          select: { email: true },
+        })
+      : null;
+    return {
+      ...view,
+      checkout: {
+        public_key: creds.public_key,
+        currency: row.currency,
+        amount_in_cents: amountInCents,
+        reference: row.reference,
+        signature_integrity: client.generateIntegritySignature(
+          row.reference,
+          amountInCents,
+          row.currency,
+        ),
+        redirect_url: this.returnUrl(input.returnUrl, row.id),
+        customer_email: user?.email ?? `saas-${row.store_id}@vendix.app`,
+      },
+    };
+  }
+
+  /** Panel page of the bank's way back, marked with the top-up to show. */
+  private returnUrl(raw: string | undefined, topupId: number): string {
+    if (!raw) return '';
+    const url = new URL(raw);
+    url.searchParams.set('recarga', String(topupId));
+    return url.toString();
+  }
+
+  private amountInCents(row: TopupRow): number {
+    return new Prisma.Decimal(row.amount).times(100).round().toNumber();
+  }
 
   private outcomeFromChargeResult(result: {
     success: boolean;
@@ -654,6 +967,7 @@ export class AiTopupService {
         amountInCents:
           typeof txn?.amount_in_cents === 'number' ? txn.amount_in_cents : null,
         paidAt: this.gatewayPaidAt(txn),
+        method: 'CARD',
       };
     }
     if (result.status === 'pending') {
@@ -683,6 +997,9 @@ export class AiTopupService {
   }
 
   private outcomeFromTransaction(txn: WompiTransactionData): GatewayOutcome {
+    const method = txn.payment_method_type
+      ? String(txn.payment_method_type).slice(0, 32)
+      : null;
     switch (txn.status) {
       case WompiTransactionStatus.APPROVED:
         return {
@@ -691,28 +1008,36 @@ export class AiTopupService {
           amountInCents:
             typeof txn.amount_in_cents === 'number' ? txn.amount_in_cents : null,
           paidAt: this.gatewayPaidAt(txn),
+          method,
         };
       case WompiTransactionStatus.PENDING:
-        return { kind: 'pending', transactionId: String(txn.id) };
+        return { kind: 'pending', transactionId: String(txn.id), method };
       default:
         return {
           kind: 'rejected',
           transactionId: String(txn.id),
           reason: txn.status_message || `Wompi ${txn.status}`,
+          method,
         };
     }
   }
 
   /**
-   * Applies a gateway outcome to a pending row. Every write is conditional on
-   * `state = 'pending'`, so applying the same outcome twice is a no-op.
+   * Applies a gateway outcome. Every write is conditional on the state it
+   * leaves (`pending`; for an approval also a window payment closed before the
+   * bank answered), so applying the same outcome twice is a no-op.
    */
   private async applyOutcome(
     row: TopupRow,
     outcome: GatewayOutcome,
     now: Date,
   ): Promise<TopupRow> {
-    const expectedCents = Math.round(Number(row.amount) * 100);
+    const expectedCents = this.amountInCents(row);
+    const method = outcome.method ? { gateway_payment_method: outcome.method } : {};
+    const creditable =
+      row.payment_method === 'checkout'
+        ? { id: row.id, state: { in: ['pending', 'failed'] } }
+        : { id: row.id, state: 'pending' };
 
     if (outcome.kind === 'approved') {
       if (
@@ -724,28 +1049,30 @@ export class AiTopupService {
             `expected=${expectedCents} got=${outcome.amountInCents} txn=${outcome.transactionId}`,
         );
         await this.prisma.store_ai_topups.updateMany({
-          where: { id: row.id, state: 'pending' },
+          where: creditable,
           data: {
             state: 'failed',
             gateway_transaction_id: outcome.transactionId,
-            failure_reason: 'amount_mismatch',
+            failure_reason: AI_TOPUP_AMOUNT_MISMATCH,
+            ...method,
             updated_at: now,
           },
         });
       } else {
-        // R28: the 30 days run from the moment Wompi took the money, not from
+        // R28: the days sold run from the moment Wompi took the money, not from
         // when we happened to notice it. Clamped to [row creation, now].
         const paidAt = this.clampPaidAt(outcome.paidAt, row.created_at, now);
         const credited = await this.prisma.store_ai_topups.updateMany({
-          where: { id: row.id, state: 'pending' },
+          where: creditable,
           data: {
             state: 'paid',
             gateway_transaction_id: outcome.transactionId,
             purchased_at: paidAt,
             expires_at: new Date(
-              paidAt.getTime() + AI_TOPUP_OFFER.validity_days * DAY_MS,
+              paidAt.getTime() + row.validity_days * DAY_MS,
             ),
             failure_reason: null,
+            ...method,
             updated_at: now,
           },
         });
@@ -762,14 +1089,22 @@ export class AiTopupService {
           state: 'failed',
           gateway_transaction_id: outcome.transactionId,
           failure_reason: outcome.reason.slice(0, 500),
+          ...method,
           updated_at: now,
         },
       });
     } else if (outcome.kind === 'pending' && outcome.transactionId) {
       await this.prisma.store_ai_topups.updateMany({
         where: { id: row.id, state: 'pending', gateway_transaction_id: null },
-        data: { gateway_transaction_id: outcome.transactionId, updated_at: now },
+        data: {
+          gateway_transaction_id: outcome.transactionId,
+          ...method,
+          updated_at: now,
+        },
       });
+      if (row.state === 'failed' && row.failure_reason !== AI_TOPUP_ABANDONED) {
+        await this.reopen(row, outcome.transactionId, method, now);
+      }
     } else if (outcome.kind === 'unknown') {
       this.logger.warn(
         `AI_TOPUP_OUTCOME_UNKNOWN topupId=${row.id} storeId=${row.store_id} reason=${outcome.reason}`,
@@ -782,17 +1117,35 @@ export class AiTopupService {
   }
 
   /**
-   * Asks the gateway about a pending row by its reference. A pending row with
-   * no transaction at all, older than the orphan window, was never charged
-   * and is closed as failed — only when the lookup itself succeeded.
+   * Asks the gateway about a row by its reference. A pending row with no
+   * transaction at all, older than the orphan window, was never charged and is
+   * closed as failed — only when the lookup itself succeeded. `verified` is
+   * false when the gateway could not be asked: nothing may be decided on it.
    */
-  private async reconcileRow(row: TopupRow, now: Date): Promise<TopupRow> {
-    if (row.state !== 'pending') return row;
+  private async reconcile(
+    row: TopupRow,
+    now: Date,
+  ): Promise<{ row: TopupRow; verified: boolean }> {
+    if (!this.canStillBePaid(row)) return { row, verified: true };
 
     const txns = await this.lookupByReference(row.reference);
-    if (!txns) return row;
+    if (!txns) return { row, verified: false };
+    return { row: await this.applyTransactions(row, txns, now), verified: true };
+  }
 
-    const approved = txns.find((t) => t.status === WompiTransactionStatus.APPROVED);
+  private async applyTransactions(
+    row: TopupRow,
+    txns: WompiTransactionData[],
+    now: Date,
+  ): Promise<TopupRow> {
+    const approvals = txns.filter((t) => t.status === WompiTransactionStatus.APPROVED);
+    if (approvals.length > 1) {
+      this.logger.error(
+        `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} ` +
+          `txns=${approvals.map((t) => t.id).join(',')}`,
+      );
+    }
+    const approved = approvals[0];
     const latest = txns.reduce<WompiTransactionData | null>(
       (acc, t) =>
         !acc || new Date(t.created_at) > new Date(acc.created_at) ? t : acc,
@@ -859,9 +1212,11 @@ export class AiTopupService {
     return row as TopupRow;
   }
 
-  private toView(row: TopupRow): AiTopupView {
+  private toView(row: TopupRow, now: Date): AiTopupView {
+    const expired =
+      row.state === 'paid' && !!row.expires_at && row.expires_at.getTime() <= now.getTime();
     const remaining =
-      row.state === 'paid'
+      row.state === 'paid' && !expired
         ? Math.max(0, row.tokens_purchased - row.tokens_used)
         : 0;
     return {
@@ -879,6 +1234,11 @@ export class AiTopupService {
         row.state === 'failed' || row.state === 'reversed'
           ? row.failure_reason
           : null,
+      validity_days: row.validity_days,
+      payment_method: row.payment_method as AiTopupPaymentMethod,
+      gateway_payment_method: row.gateway_payment_method,
+      expired,
+      awaiting_payment: this.isAwaitingPayment(row),
     };
   }
 
