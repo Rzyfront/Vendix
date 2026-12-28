@@ -601,6 +601,13 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       const payload = (name: string) =>
         events.emit.mock.calls.find(([event]) => event === name)![1];
       const auto: any = Object.create(AutoEntryService.prototype);
+      // Organización que nunca cambió de modo: no hay libros anteriores (QUI-1451).
+      auto.prisma = {
+        withoutScope: () => ({
+          fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+        }),
+      };
       auto.getProvisionAvailableBalance = jest.fn().mockResolvedValue(500_000);
       auto.resolveAccountLine = jest.fn(
         async (
