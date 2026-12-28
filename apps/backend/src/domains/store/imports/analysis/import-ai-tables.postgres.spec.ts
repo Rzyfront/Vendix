@@ -385,7 +385,11 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
   /** Every row was projected and validated with the columns of its table. */
   const expectValidated = async (run: Row) => {
     const counted = await tablesOf(run);
-    for (const t of counted) expect(t.row_count).toBe((await rowsOf(run, t.id)).length);
+    for (const t of counted) {
+      const rows = await rowsOf(run, t.id);
+      expect(t.row_count).toBe(rows.length);
+      if (t.target_key) expect(rows.filter((r) => r.status === 'pending')).toEqual([]);
+    }
   };
 
   beforeAll(async () => {
@@ -525,6 +529,140 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       await answer(a, run, left[0], 'products');
       expect(await targetsOf(run)).toEqual(['purchase_orders', null, 'products', 'purchase_orders']);
       expect((await cards(run)).length).toBe(0);
+    });
+
+    it('páginas ya leídas que no coinciden y otras que se leen después: la pregunta que queda abierta vale para ellas', async () => {
+      printed = unclear;
+      poolBatches = 2;
+      const run = await upload(a, { 'factura.pdf': scanned(6) });
+      expect(await slow(await accept(a, run))).toEqual({ outcome: 'paused' });
+      const [second, fourth] = [await table(run, 'ai-p2'), await table(run, 'ai-p4')];
+      const [row] = await rowsOf(run, second.id);
+      await edit(a, run, (s, revision) => s.editRow(run.public_id, second.id, row.row_ref, { revision, cells: { '1': 'Corregido' } }));
+      await answer(a, run, (await cards(run))[0], 'purchase_orders');
+      expect(await targetsOf(run)).toEqual(['purchase_orders', null, 'purchase_orders', 'purchase_orders']);
+      await edit(a, run, (s, revision) => s.moveTable(run.public_id, fourth.id, { revision, target_key: 'products' }));
+
+      poolBatches = Infinity;
+      const paused = await runOf(run);
+      await inStore(a, () => app.get(AiPauseService).resumeNow(paused as never, paused.revision));
+      await finish(lastJob(IMPORT_ANALYZE_AI_QUEUE));
+
+      expect((await targetsOf(run)).slice(4)).toEqual([null, null]);
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      const [card, ...more] = await cards(run);
+      expect(more.length).toBe(0);
+      await answer(a, run, card, 'purchase_orders');
+
+      const all = await targetsOf(run);
+      expect(all).toEqual(['purchase_orders', 'purchase_orders', 'purchase_orders', 'products', 'purchase_orders', 'purchase_orders']);
+      expect((await cards(run)).length).toBe(0);
+      await expectValidated(run);
+    });
+
+    it('cambiar el número de factura de una página: lo que pasa a otra factura vuelve a preguntar, nada queda callado', async () => {
+      printed = (page) => ({ headers: UNCLEAR, header: page === 1 ? invoice('FE-100') : [] });
+      const run = await imported(a, { 'factura.pdf': scanned(4) });
+      expect((await cards(run)).length).toBe(1);
+      const third = await table(run, 'ai-p3');
+
+      await edit(a, run, (s, revision) => s.setHeader(run.public_id, third.id, { revision, fields: { invoice_number: { value: 'FE-200' } } }));
+
+      const open = await cards(run);
+      expect(open.map((c) => String(c.table_id))).toEqual([String((await table(run, 'ai-p1')).id), String(third.id)]);
+      await answer(a, run, open[0], 'purchase_orders');
+      expect(await targetsOf(run)).toEqual(['purchase_orders', 'purchase_orders', null, null]);
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      await answer(a, run, open[1], 'products');
+      expect(await targetsOf(run)).toEqual(['purchase_orders', 'purchase_orders', 'products', 'products']);
+    });
+
+    it('«No importar» en la tarjeta deja por fuera todo el documento con una sola respuesta', async () => {
+      printed = unclear;
+      const run = await imported(a, { 'factura.pdf': scanned(4) });
+      const [card] = await cards(run);
+      expect(card.options.map((o: Row) => o.value)).toContain('skip');
+
+      await answer(a, run, card, 'skip');
+
+      expect((await tablesOf(run)).map((t) => t.status)).toEqual(Array(4).fill('skipped'));
+      expect((await cards(run)).length).toBe(0);
+    });
+
+    it('la tarjeta de una columna también vale para todas las páginas', async () => {
+      printed = () => ({ headers: ['Código', 'Descripción', 'Cantidad', 'Zeta equis'], header: invoice('FE-100') });
+      const run = await imported(a, { 'factura.pdf': scanned(3) }, 'purchase_orders');
+      const [card, ...more] = await cards(run, 'column');
+      expect(card).toBeDefined();
+      expect(more.length).toBe(0);
+
+      await answer(a, run, card, 'unit_cost');
+
+      for (const t of await tablesOf(run)) expect(fieldsOf(t)).toMatchObject({ Cantidad: 'quantity', 'Zeta equis': 'unit_cost' });
+      expect((await cards(run, 'column')).length).toBe(0);
+      await expectValidated(run);
+    });
+
+    it('«Escribir a mano» la página que tenía la tarjeta: otra página hace la pregunta', async () => {
+      printed = unclear;
+      const run = await imported(a, { 'factura.pdf': scanned(3) });
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      const first = await table(run, 'ai-p1');
+      await edit(a, run, (s, revision) => s.createManualTable(run.public_id, { revision, target_key: 'purchase_orders', source_id: source.id, page: 1 }));
+      const open = await cards(run);
+      expect(open.length).toBe(1);
+      const left = (await rowsOf(run, first.id)).length ? ['ai-p1', 'ai-p2', 'ai-p3'] : ['ai-p2', 'ai-p3'];
+      await answer(a, run, open[0], 'purchase_orders');
+      for (const key of left) expect((await table(run, key)).target_key).toBe('purchase_orders');
+      expect((await cards(run)).length).toBe(0);
+    });
+
+    it('páginas que no repiten los títulos preguntan aparte: por su posición nadie sabe que son las mismas columnas', async () => {
+      printed = (page) => ({ headers: page === 1 ? UNCLEAR : ['', '', '', ''], header: page === 1 ? invoice('FE-100') : [] });
+      const run = await imported(a, { 'factura.pdf': scanned(3) });
+      const open = await cards(run);
+      expect(open.length).toBe(2);
+      await answer(a, run, open[0], 'purchase_orders');
+      expect(await targetsOf(run)).toEqual(['purchase_orders', null, null]);
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      await answer(a, run, open[1], 'purchase_orders');
+      expect(await targetsOf(run)).toEqual(Array(3).fill('purchase_orders'));
+    });
+
+    it('la lectura para por el tope de gasto aceptado: lo leído ya tiene módulo', async () => {
+      const run = await upload(a, { 'factura.pdf': scanned(6) }, 'purchase_orders');
+      const job = await accept(a, run);
+      const { ai_consent } = await runOf(run);
+      const pages: Row[] = ai_consent.estimate.by_source[0].pages;
+      const two = pages.slice(0, 2).reduce((sum, p) => sum + p.tokens, 0);
+      await db().import_runs.update({
+        where: { id: run.id },
+        data: { ai_consent: { ...ai_consent, accepted_estimate: { ...ai_consent.accepted_estimate, tokens_with_margin: two } } },
+      });
+
+      expect(await slow(job)).toEqual({ outcome: 'paused' });
+
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(await targetsOf(run)).toEqual(['purchase_orders', 'purchase_orders']);
+      await expectValidated(run);
+    });
+
+    it('si clasificar falla, la pausa queda registrada y lo leído pregunta; al terminar, igual', async () => {
+      jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      poolBatches = 1;
+      const run = await upload(a, { 'factura.pdf': scanned(4) }, 'purchase_orders');
+      expect(await slow(await accept(a, run))).toEqual({ outcome: 'paused' });
+      expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+      expect((await cards(run)).length).toBe(1);
+
+      poolBatches = Infinity;
+      const whole = await imported(b, { 'factura.pdf': scanned(4) }, 'purchase_orders');
+      expect(await runOf(whole)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      const [card, ...more] = await cards(whole);
+      expect(more.length).toBe(0);
+      await answer(b, whole, card, 'purchase_orders');
+      expect(await targetsOf(whole)).toEqual(Array(4).fill('purchase_orders'));
+      await expectValidated(whole);
     });
 
     it('dejar por fuera la página que tenía la tarjeta: la pregunta pasa a otra, no se pierde', async () => {
@@ -711,14 +849,56 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
     it('un grupo de 5 páginas se pregunta una sola vez y sale enmascarado', async () => {
       printed = () => ({
         headers: ['Desc art', 'Ref int', 'Vlr pub'],
-        rows: () => [['Llamar a ana@correo.test', 'CAM-1', '25000'], ['Pantalón', 'PAN-2', '60000']],
+        rows: () => [
+          ['Llamar a ana@correo.test', 'CAM-1', '25000'],
+          ['Cel 3001234567', 'PAN-2', '60000'],
+          ['CC 1020304050', 'PAN-3', '60000'],
+        ],
         kind: 'list',
       });
       const run = await imported(a, { 'lista.pdf': scanned(5) });
 
       expect(askPayload).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(askPayload.mock.calls[0])).not.toContain('ana@correo.test');
+      const sent = JSON.stringify(askPayload.mock.calls[0]);
+      for (const personal of ['ana@correo.test', '3001234567', '1020304050']) expect(sent).not.toContain(personal);
       expect(charges.filter((id) => id.includes(':k:'))).toHaveLength(1);
+      expect((await cards(run)).length).toBe(1);
+    });
+
+    it('dos respuestas inservibles seguidas y no se le pregunta más, aunque cada factura se clasifique aparte', async () => {
+      printed = (page) => ({ headers: ['Desc art', 'Ref int', 'Vlr pub'], rows: () => [['Camiseta', 'CAM-1', '25000']], header: invoice(`FE-${100 + page}`) });
+      const run = await imported(a, { 'facturas.pdf': scanned(6) });
+
+      expect(askPayload).toHaveBeenCalledTimes(2);
+      expect(charges.filter((id) => id.includes(':k:'))).toHaveLength(2);
+      expect((await cards(run)).length).toBe(6);
+    });
+
+    it('el proceso muere leyendo y el barrido clasifica: la importación vuelve a la persona en esa misma pasada', async () => {
+      printed = () => ({ headers: ['Desc art', 'Ref int', 'Vlr pub'], rows: () => [['Camiseta', 'CAM-1', '25000']], kind: 'list' });
+      const run = await upload(a, { 'lista.pdf': scanned(4) });
+      const job = await accept(a, run);
+      let dead!: () => void;
+      const died = new Promise<void>((resolve) => (dead = resolve));
+      let calls = 0;
+      jest.spyOn(app.get(AiExtractionService) as any, 'extractWithUsage').mockImplementation(((o: Row) => {
+        if (++calls === 1) return extract(o);
+        dead();
+        return new Promise(() => undefined);
+      }) as never);
+      void slow(job).catch(() => undefined);
+      await died;
+      // With the clock of the sweep, not one moved ahead: classifying writes in the run.
+      const silent = new Date(Date.now() - 3 * 3_600_000);
+      await db().$executeRaw`UPDATE import_runs SET updated_at = ${silent} WHERE id = ${run.id}`;
+
+      const swept = await app.get(AiPauseService).sweepOrphans();
+
+      expect(swept.asked).toBe(1);
+      expect(askPayload).toHaveBeenCalledTimes(1);
+      const back = await runOf(run);
+      expect(back).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(back.ai_usage.classifier_calls).toBe(1);
       expect((await cards(run)).length).toBe(1);
     });
 

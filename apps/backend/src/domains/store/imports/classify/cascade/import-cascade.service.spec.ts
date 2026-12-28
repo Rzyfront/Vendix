@@ -518,6 +518,18 @@ describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', 
     expect(h.pool.consume).toHaveBeenCalledTimes(2);
   });
 
+  it('un carril que manda sus tablas una por una se detiene igual: la cuenta de respuestas malas sigue', async () => {
+    const h = harness({ respond: oddResponder, invalidCalls: [0, 1] });
+    const first = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(first).toMatchObject({ k_bad_answers: 1 });
+    expect(first.k_stopped).toBeUndefined();
+    const second = await h.service.classify({ ...RUN, k_previous: first, tables: [sheet('s2', ODD_PRODUCTS)] });
+    expect(second).toMatchObject({ k_bad_answers: 2, k_stopped: 'unusable_answer' });
+    const third = await h.service.classify({ ...RUN, k_previous: second, tables: [sheet('s3', ODD_PRODUCTS)] });
+    expect(table(third, 's3').target).toMatchObject({ key: null, reason: 'unusable_answer' });
+    expect(h.http).toHaveBeenCalledTimes(2);
+  });
+
   it('K sugiere «No importar esta columna» con confianza 0,3 → tarjeta abierta con la sugerencia; la columna no se descarta sola', async () => {
     const h = harness({
       respond: (id) =>

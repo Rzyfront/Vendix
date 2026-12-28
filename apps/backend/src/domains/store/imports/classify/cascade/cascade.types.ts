@@ -109,6 +109,12 @@ export interface CascadeRunInput {
   tables: readonly CascadeTableInput[];
   /** `tables` are some of the tables of their sources: the others stay as they are. */
   only_these?: boolean;
+  /**
+   * How the previous call of the SAME pass ended (`k_bad_answers`,
+   * `k_stopped`): a lane that sends its tables one by one stops K as if they
+   * had come together.
+   */
+  k_previous?: Pick<CascadeRunResult, 'k_bad_answers' | 'k_stopped'>;
 }
 
 /**
@@ -281,6 +287,8 @@ export interface CascadeRunResult {
   k: CascadeKUsage;
   /** First reason that stopped K for the rest of the run, if any. */
   k_stopped?: CascadeUserReason;
+  /** Unusable answers in a row at the end, when there are any. */
+  k_bad_answers?: number;
 }
 
 /** Ceiling of K calls per run (§3.3: «techo de 20 llamadas K por run»). */

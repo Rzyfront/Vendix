@@ -230,6 +230,9 @@ export class StaticCascadeTargetCatalog extends CascadeTargetCatalog {
   }
 }
 
+/** «¿A qué módulo va esta tabla?»: to none. */
+export const IMPORT_SKIP_CHOICE = { value: 'skip', label: 'No importar' } as const;
+
 /** Answers of «¿A qué módulo va esta tabla?» when the cascade does not ask it: every module that is on, or leaving it out. */
 export function importTargetChoices(catalog: Pick<CascadeTargetCatalog, 'list'>): { value: string; label: string }[] {
   return [
@@ -237,6 +240,6 @@ export function importTargetChoices(catalog: Pick<CascadeTargetCatalog, 'list'>)
       .list()
       .filter((spec) => importTargetEnabled(spec.key) && !IMPORT_FORMAT_TARGETS.has(spec.key))
       .map((spec) => ({ value: spec.key as string, label: IMPORT_TARGET_LABELS[spec.key] })),
-    { value: 'skip', label: 'No importar' },
+    IMPORT_SKIP_CHOICE,
   ];
 }

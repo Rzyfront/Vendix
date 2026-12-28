@@ -1,5 +1,6 @@
 import { documentTablePage, isDocumentTable } from '../extract/document/document-check.types';
 import { groupDocuments } from '../extract/document/document-totals';
+import { positionalHeader } from '../normalize/layout-detection';
 import { normalizeHeader, readColumnMap } from '../staging/staging-layout';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced, type StagingTableRecord } from '../staging/staging.types';
 import { isEmptiedTable } from './import-half-read';
@@ -11,7 +12,9 @@ import { isEmptiedTable } from './import-half-read';
  * quiero decir una sola vez a qué módulo va, para no repetirlo por página.
  *
  * One group = the tables of ONE document of ONE file with the same columns in
- * the same order. Two invoices of a PDF are two groups. Nothing is stored: the
+ * the same order. Two invoices of a PDF are two groups, and so are the pages
+ * that do not repeat the names of the first one: by their position alone
+ * nobody knows they are the same columns (§7.6). Nothing is stored: the
  * group is worked out from the tables each time.
  */
 export type AiGroupTable = Pick<
@@ -53,15 +56,16 @@ export const aiTableHeaders = (table: Pick<AiGroupTable, 'column_map'>): string[
 
 /**
  * The name as the file wrote it: the cascade numbers a repeated one («Precio
- * (2)») and gives a position to one without a name («Columna C»).
+ * (2)») and gives a position to one without a name («Columna C» the third,
+ * «Columna 3»). «Columna SKU» is a name.
  */
-const nameOf = (header: string): string => {
+const nameOf = (header: string, at: number): string => {
   const name = normalizeHeader(header.replace(/\s*\(\d+\)\s*$/, ''));
-  return /^columna (?:[a-z]{1,3}|\d+)$/.test(name) ? '' : name;
+  return name === normalizeHeader(positionalHeader(at)) || /^columna \d+$/.test(name) ? '' : name;
 };
 
 /** The file named none of its columns: only their position is known. */
-export const hasNamedColumns = (table: Pick<AiGroupTable, 'column_map'>): boolean => aiTableHeaders(table).some((h) => nameOf(h) !== '');
+export const hasNamedColumns = (table: Pick<AiGroupTable, 'column_map'>): boolean => aiTableHeaders(table).some((h, at) => nameOf(h, at) !== '');
 
 const columnsKey = (table: AiGroupTable): string =>
   hasNamedColumns(table) ? JSON.stringify(aiTableHeaders(table).map(nameOf)) : '';

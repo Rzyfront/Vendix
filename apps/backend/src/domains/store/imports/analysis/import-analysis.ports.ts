@@ -61,7 +61,7 @@ export abstract class ImportStagingWriterPort {
     options?: { value: string; label: string }[],
     again?: boolean,
   ): Promise<void>;
-  /** One «¿A qué módulo va?» per group of pages with neither a module nor a question; `skip`: tables still being read. */
+  /** One «¿A qué módulo va?» per group of pages with neither a module nor a question; `skip`: tables still being read (by default, the ones of the pages waiting for the AI). */
   abstract askUndecided(run: StagingRunRecord, skip?: ReadonlySet<bigint>): Promise<void>;
   /** Checks and recounts what the AI read; `true` when a `row_limit` card took the run to review. */
   abstract closeAiRead(run: StagingRunRecord): Promise<boolean>;

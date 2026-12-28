@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import type { CascadeTableInput, CascadeUserReason } from '../classify/cascade/cascade.types';
+import type { CascadeRunResult, CascadeTableInput, CascadeUserReason } from '../classify/cascade/cascade.types';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { documentTablePage } from '../extract/document/document-check.types';
+import { IMPORT_SKIP_CHOICE } from '../classify/cascade/target-catalog';
 import type { NormalizedColumn, NormalizedTable } from '../normalize/normalize.types';
 import { NORMALIZER_DEFAULT_LOCALE, NORMALIZER_SAMPLE_ROWS, TableNormalizer } from '../normalize/table-normalizer';
 import { toImportRunContext } from '../runs/import-run.view';
@@ -53,6 +54,8 @@ const choiceOf = (t: AiTable): string => JSON.stringify([isIgnored(t) ? t.status
  */
 @Injectable()
 export class ImportAiTablesService {
+  private readonly logger = new Logger(ImportAiTablesService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly cascade: ImportCascadePort,
@@ -77,7 +80,7 @@ export class ImportAiTablesService {
     const loose = (t: AiTable) => waits(t) || failedPages(sources.get(t.source_id)?.pages_failed_ai).includes(documentTablePage(t) ?? 0);
     const skip = new Set(reading ? tables.filter(waits).map((t) => t.id) : []);
 
-    let stopped = false;
+    let previous: Pick<CascadeRunResult, 'k_bad_answers' | 'k_stopped'> = {};
     for (const group of aiTableGroups(tables)) {
       const pages = group.filter((t) => !skip.has(t.id));
       const fresh = pages
@@ -96,8 +99,14 @@ export class ImportAiTablesService {
       // The person left out the ones there were, or is already being asked.
       if (group.some(isLeftOutByPerson) || (await this.cards.asked(run.id, group.filter(isUndecided).map((t) => t.id), 'target')).size) continue;
       const [first, ...rest] = fresh;
-      const reason = await this.runCascade(run, first, fresh, sources.get(first.source_id), stopped);
-      stopped ||= !!reason && STOPS_THE_PASS.includes(reason);
+      try {
+        const { k_bad_answers, k_stopped } = await this.runCascade(run, first, fresh, sources.get(first.source_id), previous);
+        previous = { k_bad_answers, ...(k_stopped && STOPS_THE_PASS.includes(k_stopped) ? { k_stopped } : {}) };
+      } catch (error) {
+        // What was read is already paid: without the cascade, the person says where it goes.
+        this.logger.error(`[AiTables] run=${run.public_id} table=${first.id} not classified: ${(error as Error)?.message ?? error}`);
+        continue;
+      }
       const answered = (await this.tablesOf(run.id, [first.id]))[0];
       if (answered) await this.follow(run, answered, rest);
     }
@@ -106,11 +115,26 @@ export class ImportAiTablesService {
     await this.validate(run, skip, checkpoint);
   }
 
+  /**
+   * The read stopped half way (balance, spend cap, a reader that died). Never
+   * throws: classifying cannot take from the person the pause of what they
+   * already paid. What could not be classified asks, and the rest is done when
+   * the read goes on.
+   */
+  async classifyStopped(run: StagingRunRecord): Promise<void> {
+    try {
+      await this.classify(run, { reading: true });
+    } catch (error) {
+      this.logger.error(`[AiTables] run=${run.public_id} stopped without classifying: ${(error as Error)?.message ?? error}`);
+      await this.staging.askUndecided(run).catch(() => undefined);
+    }
+  }
+
   /** A read that ended without its reader: what it left is classified and checked, as when it stops by itself. */
   async settleRead(runId: number): Promise<void> {
     const run = (await this.prisma.import_runs.findFirst({ where: { id: runId, status: 'analyzing' } })) as StagingRunRecord | null;
     if (!run) return;
-    await this.classify(run, { reading: true });
+    await this.classifyStopped(run);
     await this.staging.checkDocuments(run);
   }
 
@@ -120,9 +144,9 @@ export class ImportAiTablesService {
     table: AiTable,
     group: readonly AiTable[],
     source: AiSource | undefined,
-    aiStopped: boolean,
-  ): Promise<CascadeUserReason | undefined> {
-    const result = await this.cascade.run({
+    previous: Pick<CascadeRunResult, 'k_bad_answers' | 'k_stopped'>,
+  ): Promise<CascadeRunResult> {
+    return this.cascade.run({
       run_id: run.id,
       run_public_id: run.public_id,
       revision: run.revision,
@@ -132,7 +156,8 @@ export class ImportAiTablesService {
       organization_id: run.organization_id,
       user_id: run.user_id,
       context_hint: toImportRunContext(run.context)?.module ?? null,
-      ai_disabled: aiStopped || !IMPORT_ENABLED_SCOPE.classifier,
+      ai_disabled: !IMPORT_ENABLED_SCOPE.classifier,
+      k_previous: previous,
       only_these: true,
       tables: [
         {
@@ -145,7 +170,6 @@ export class ImportAiTablesService {
         },
       ],
     });
-    return result.k_stopped;
   }
 
   /**
@@ -248,6 +272,20 @@ export class ImportAiTablesService {
       where: { run_id: run.id, kind: 'target', status: 'open', impact: 'low', table_id: { in: undecided.map((t) => t.id) } },
       data: { impact: 'high' },
     });
+    // The card of the cascade only lists modules: leaving out a document of
+    // ten pages is one answer too, as in the card nobody could suggest for.
+    const cards = (await this.prisma.import_decisions.findMany({
+      where: { run_id: run.id, kind: 'target', status: 'open', table_id: { in: undecided.map((t) => t.id) } },
+      select: { id: true, options: true },
+    })) as { id: bigint; options: unknown }[];
+    for (const card of cards) {
+      const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
+      if (options.some((o) => o.value === IMPORT_SKIP_CHOICE.value)) continue;
+      await this.prisma.import_decisions.updateMany({
+        where: { id: card.id, run_id: run.id, status: 'open' },
+        data: { options: json([...options, IMPORT_SKIP_CHOICE]) },
+      });
+    }
   }
 
   /** Rows read by the AI and not yet seen with the columns of their table. */

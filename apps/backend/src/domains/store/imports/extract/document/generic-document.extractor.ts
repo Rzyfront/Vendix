@@ -2516,7 +2516,7 @@ class ReadJob {
   private async classifyRead(): Promise<void> {
     if (!this.d.aiTables) return;
     await this.persistAll();
-    await this.d.aiTables.classify(this.runRow as unknown as StagingRunRecord, { reading: true });
+    await this.d.aiTables.classifyStopped(this.runRow as unknown as StagingRunRecord);
   }
 
   /** Estimate of every pending page, from the observed average per page. */

@@ -1,11 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
-import { aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
+import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
 import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { importScopedTx } from '../common/import-tenant-sql';
@@ -44,7 +44,7 @@ import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingS
 import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
-import { stagingRowRef } from './import-staging-writer.service';
+import { ImportStagingWriterService, stagingRowRef } from './import-staging-writer.service';
 import {
   answerFormat,
   autoMapColumns,
@@ -147,6 +147,8 @@ export class ImportStagingService {
     private readonly view: ImportRunViewService,
     private readonly validation: ImportStagingValidationService,
     private readonly decisions: ImportStagingDecisionsService,
+    /** u4-09: the pages of a document that an edit leaves without a module ask for it. */
+    @Optional() private readonly writer?: ImportStagingWriterService,
   ) {}
 
   /**
@@ -627,7 +629,7 @@ export class ImportStagingService {
         await this.applyMove(bumped, table, plan);
         await this.handOver(bumped, heirs);
       }
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -789,7 +791,7 @@ export class ImportStagingService {
         await this.handOver(bumped, heirs);
       }
       await this.validation.revalidateTable(bumped, tableId);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision, edits_lost };
     });
   }
@@ -841,10 +843,12 @@ export class ImportStagingService {
     if (problems.length) throw invalid('Algún dato del documento no es válido.', { problems });
     return this.access.edit(run, body.revision, async (bumped) => {
       const regrouped = await this.validation.documentTables(run, table);
+      const asking = await this.questionsOfDocument(run.id, table);
       await this.prisma.import_tables.updateMany({
         where: { id: tableId, run_id: run.id },
         data: { document_header: json({ detected, assigned }) },
       });
+      await this.askInNewDocuments(bumped, asking);
       // A handler that folds the document (header + lines) validates its rows
       // with the header: a date or total assigned here must reach them. Only
       // those handlers (`headerCoveredFields`), and only when the table is a
@@ -859,7 +863,7 @@ export class ImportStagingService {
         // The total of the header is compared with the lines (§7.5).
         await this.validation.validateDocuments(bumped, table.source_id);
       }
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -937,7 +941,7 @@ export class ImportStagingService {
         leaveAiWait = await this.noAiPagesLeft(run.id);
         await this.handOver(bumped, heirs);
       }
-      await this.decisions.settle(bumped, { leaveAiWait });
+      await this.settle(bumped, { leaveAiWait });
       return { revision: bumped.revision, table_id: id.toString() };
     });
   }
@@ -1041,7 +1045,7 @@ export class ImportStagingService {
           ai_batches: json(this.excludedBatches(run.public_id, source, batches, set)),
         },
       });
-      await this.decisions.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
+      await this.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
       return { revision: bumped.revision, rows_removed };
     });
   }
@@ -1204,7 +1208,7 @@ export class ImportStagingService {
         // D17 is of the whole run: its stock, its portfolio and its entries read it.
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
       }
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -1397,6 +1401,9 @@ export class ImportStagingService {
   /** What a table has about the question of a card: only the ones that have the same follow its answer. */
   private stateOf(table: StagingTableRecord, kind: ImportDecisionKind, column: string | null): string {
     const by = record(table.decided_by);
+    // Nobody said where it goes: whether the cascade looked at it or not (a
+    // page read later) makes no difference to who answers.
+    if (kind === 'target' && !table.target_key) return '';
     const about: unknown[] = [table.target_key];
     if (kind === 'target' || kind === 'movement') about.push(table.movement, record(by.target).decided_by, record(by.movement).decided_by);
     if (kind === 'column' || kind === 'column_movement') {
@@ -1450,6 +1457,42 @@ export class ImportStagingService {
     const heirs: CardHeir[] = [];
     for (const table of leaving) heirs.push(...(await this.heirsOf(runId, table, ids)));
     return heirs;
+  }
+
+  /** The open questions of the document of `table`, with the pages waiting for each answer. */
+  private async questionsOfDocument(runId: number, table: StagingTableRecord): Promise<{ card: StagingDecisionRecord; waiting: bigint[] }[]> {
+    if (!isAiTable(table)) return [];
+    const document = new Map([table, ...aiTablePeers(await this.view.tables(runId), table)].map((t) => [t.id, t]));
+    const questions: { card: StagingDecisionRecord; waiting: bigint[] }[] = [];
+    for (const card of await this.decisions.list(runId)) {
+      const asks = card.status === 'open' && card.table_id !== null ? document.get(card.table_id) : undefined;
+      if (!asks) continue;
+      const { follow, ask } = await this.waitingWith(runId, asks, card);
+      if (follow.length || ask.length) questions.push({ card, waiting: [...follow, ...ask].map((t) => t.id) });
+    }
+    return questions;
+  }
+
+  /** Another invoice number took pages to another document: there the question is asked again, once. */
+  private async askInNewDocuments(run: StagingRunRecord, questions: Awaited<ReturnType<ImportStagingService['questionsOfDocument']>>): Promise<void> {
+    if (!questions.length) return;
+    const groups = aiTableGroups(await this.view.tables(run.id));
+    for (const { card, waiting } of questions) {
+      const column = decisionColumn(card.suggested);
+      const asked = new Set(
+        (await this.decisions.list(run.id)).filter((d) => d.kind === card.kind && decisionColumn(d.suggested) === column).map((d) => d.table_id),
+      );
+      for (const group of groups) {
+        const next = group.find((t) => waiting.includes(t.id));
+        if (next && !group.some((t) => asked.has(t.id))) await this.copyCard(run, card, next.id);
+      }
+    }
+  }
+
+  /** «Nunca queda una página sin módulo y sin explicación»: what this edit left so asks before the run settles. */
+  private async settle(run: StagingRunRecord, opts: { leaveAiWait?: boolean } = {}): Promise<void> {
+    await this.writer?.askUndecided(run);
+    await this.decisions.settle(run, opts);
   }
 
   /** The questions a page no longer asks for the rest: left out, without rows, or with other columns. */

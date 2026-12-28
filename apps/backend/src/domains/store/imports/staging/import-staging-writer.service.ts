@@ -15,6 +15,7 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
+import { documentTablePage } from '../extract/document/document-check.types';
 import { CascadeTargetCatalog, importTargetChoices } from '../classify/cascade/target-catalog';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
@@ -294,13 +295,26 @@ export class ImportStagingWriterService {
    * «Nunca queda una página sin módulo y sin explicación» (u4-09): the groups
    * the AI read with neither a module nor a live question get ONE card. No AI
    * and no classification: it is what holds when nobody could decide. `skip`:
-   * tables still being read.
+   * tables still being read; by default, the ones of the pages waiting for the
+   * AI, whose rows leave if nobody reads the rest.
    */
-  async askUndecided(run: StagingRunRecord, skip: ReadonlySet<bigint> = new Set()): Promise<void> {
-    for (const group of await this.unasked(run.id)) {
-      const first = group.find((t) => !skip.has(t.id));
+  async askUndecided(run: StagingRunRecord, skip?: ReadonlySet<bigint>): Promise<void> {
+    const groups = await this.unasked(run.id);
+    if (!groups.length) return;
+    const reading = skip ?? (await this.waitingForAi(run.id, groups.flat()));
+    for (const group of groups) {
+      const first = group.find((t) => !reading.has(t.id));
       if (first) await this.askTarget(run, first.id);
     }
+  }
+
+  private async waitingForAi(runId: number, tables: readonly StagingTableRecord[]): Promise<Set<bigint>> {
+    const sources = (await this.prisma.import_sources.findMany({
+      where: { run_id: runId },
+      select: { id: true, pages_pending: true },
+    })) as { id: number; pages_pending: number[] | null }[];
+    const pending = new Map(sources.map((s) => [s.id, new Set(s.pages_pending ?? [])]));
+    return new Set(tables.filter((t) => pending.get(t.source_id)?.has(documentTablePage(t) ?? 0)).map((t) => t.id));
   }
 
   /** Tables without a module of the groups where no card asks for it. */
@@ -334,7 +348,7 @@ export class ImportStagingWriterService {
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
-    await this.askUndecided(run);
+    await this.askUndecided(run, new Set());
     await this.checkDocuments(run);
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
     const limit = importLoadRowLimit(rows);
