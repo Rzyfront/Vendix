@@ -262,7 +262,7 @@ export const CRM_CASES: ReadBackCase[] = [
           send: ok({ id: 9, name: 'C', status: 'sending' }),
         },
       } as any),
-    before: [],
+    before: [{ id: 9, name: 'C', status: 'draft' }],
     saved: { id: 9, name: 'C', status: 'estado-leido' },
     truth: 'estado-leido',
   },

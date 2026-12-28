@@ -138,12 +138,42 @@ export class CreateCrmCampaignDto extends CrmCampaignContentDto {
   scheduled_at?: string;
 
   /**
-   * Saves the content ready to launch later, without recipients (QUI-1133):
-   * segments and schedule are chosen on each launch.
+   * Saves the content ready to launch later (QUI-1133). `segment_ids` are only
+   * the suggested ones (QUI-1482); each launch chooses its segments and date.
    */
   @IsOptional()
   @IsBoolean()
   prepared?: boolean;
+}
+
+/**
+ * New content of a draft or a prepared campaign (QUI-1482); it replaces the
+ * saved one. `prepared: true` turns a draft into a prepared campaign.
+ */
+export class UpdateCrmCampaignDto extends CreateCrmCampaignDto {
+  /** Prepared campaign: also apply it to its sends still scheduled. */
+  @IsOptional()
+  @IsBoolean()
+  update_scheduled?: boolean;
+
+  /** With `update_scheduled`: the total cost of those sends the person saw. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  confirm_scheduled_cost?: number;
+}
+
+/** New date of a scheduled send, confirming its current cost (QUI-1482). */
+export class RescheduleCrmCampaignDto {
+  @IsDateString()
+  scheduled_at!: string;
+
+  /** Must equal the current estimate (USD, 4 decimals). */
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  confirm_estimated_cost!: number;
 }
 
 /** Segments of one launch of a prepared campaign (QUI-1133). */

@@ -43,6 +43,12 @@ export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
  */
 export const CAMPAIGN_COST_DRIFT = 0.1;
 const LOCK_TTL_SECONDS = 15 * 60;
+/**
+ * QUI-1482: the queue finishes a campaign (pacing and retries included) long
+ * before this. A message still open after it lost its job (worker killed,
+ * queue emptied): it ends failed with its reason and is never sent late.
+ */
+export const CAMPAIGN_STUCK_MS = 6 * 60 * 60 * 1000;
 const BATCH = 20;
 /** The queue sends within minutes; a week covers retries and backoff. */
 const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -156,10 +162,16 @@ export class CrmCampaignDispatcher {
 
     const active = await this.prisma.crm_campaigns.findMany({
       where: { status: 'sending', recipients_total: { gt: 0 } },
-      select: { id: true },
+      select: { id: true, started_at: true },
+      orderBy: { updated_at: 'asc' },
       take: BATCH * 5,
     });
-    for (const { id } of active) await this.refresh(id, now);
+    for (const { id, started_at } of active) {
+      if (started_at && now.getTime() - started_at.getTime() > CAMPAIGN_STUCK_MS) {
+        await this.closeStuck(id, now);
+      }
+      await this.refresh(id, now);
+    }
   }
 
   /** Returns how many messages were enqueued. */
@@ -174,7 +186,33 @@ export class CrmCampaignDispatcher {
     }
   }
 
-  /** Recounts the funnel and closes the campaign once nothing is queued. */
+  /** Ends the messages whose job was lost, so the campaign can close with every reason. */
+  private async closeStuck(campaignId: number, now: Date): Promise<void> {
+    await this.prisma.crm_messages.updateMany({
+      where: { campaign_id: campaignId, status: 'queued' },
+      data: {
+        status: 'failed',
+        error_code: 'ENQUEUE_FAILED',
+        error_message: 'El mensaje no alcanzó a salir',
+        failed_at: now,
+      },
+    });
+    await this.prisma.crm_messages.updateMany({
+      where: { campaign_id: campaignId, status: 'sending' },
+      data: {
+        status: 'failed',
+        error_code: 'UNKNOWN',
+        error_message: 'El proveedor no confirmó si lo recibió; no se reenvía',
+        failed_at: now,
+      },
+    });
+  }
+
+  /**
+   * Recounts the funnel and closes the campaign once no message is open. A
+   * message the worker already claimed (`sending`) is still open: closing with
+   * it left the campaign «Enviada» with 0 sent and 0 failed (QUI-1482).
+   */
   async refresh(campaignId: number, now: Date): Promise<void> {
     const grouped = await this.prisma.crm_messages.groupBy({
       by: ['status'],
@@ -185,7 +223,7 @@ export class CrmCampaignDispatcher {
       grouped
         .filter((row) => statuses.includes(row.status))
         .reduce((sum, row) => sum + row._count._all, 0);
-    const queued = count(['queued']);
+    const open = count(['queued', 'sending']);
     const sent = count(['sent', 'delivered', 'read']);
     // A bounce (QUI-1198 delivery events) left the provider but never reached
     // the recipient: it counts as failed, never silently drops off both totals.
@@ -195,7 +233,7 @@ export class CrmCampaignDispatcher {
       recipients_sent: sent,
       recipients_failed: failed,
     };
-    if (queued === 0) {
+    if (open === 0) {
       data.status = sent === 0 && failed > 0 ? 'failed' : 'sent';
       data.finished_at = now;
     }
@@ -260,10 +298,9 @@ export class CrmCampaignDispatcher {
       audience.eligible.length === 0 &&
       (await this.prisma.crm_messages.count({ where: { campaign_id: campaignId } })) === 0
     ) {
-      await this.prisma.crm_campaigns.updateMany({
-        where: { id: campaignId, status: 'sending' },
-        data: { status: 'sent', finished_at: now },
-      });
+      // Everybody opted out since the confirmation: nothing went out, so it is
+      // not «Enviada» (QUI-1482); the campaign says why.
+      await this.fail(campaign, 'crm_campaign_no_recipients');
       return 0;
     }
 

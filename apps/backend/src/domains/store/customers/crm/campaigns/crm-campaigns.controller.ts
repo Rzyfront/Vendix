@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -21,7 +22,9 @@ import {
   CrmCampaignTestEmailDto,
   CrmCampaignsQueryDto,
   LaunchCrmCampaignDto,
+  RescheduleCrmCampaignDto,
   SendCrmCampaignDto,
+  UpdateCrmCampaignDto,
 } from './dto/crm-campaigns.dto';
 
 /**
@@ -71,6 +74,48 @@ export class CrmCampaignsController {
   @Get(':id')
   async get(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.get(id));
+  }
+
+  /** Edits a draft or a prepared campaign; what was sent never changes (QUI-1482). */
+  @Patch(':id')
+  async update(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateCrmCampaignDto,
+  ) {
+    return this.response.success(
+      await this.service.update(id, dto),
+      'Campaña actualizada',
+    );
+  }
+
+  /** Recipients and cost of the scheduled sends with this new content (QUI-1482). */
+  @Post(':id/scheduled/estimate')
+  async estimateScheduled(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CrmCampaignContentDto,
+  ) {
+    return this.response.success(await this.service.estimateScheduled(id, dto));
+  }
+
+  /** A new prepared campaign with the same content (QUI-1482). */
+  @Post(':id/duplicate')
+  async duplicate(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(
+      await this.service.duplicate(id),
+      'Campaña duplicada',
+    );
+  }
+
+  /** Moves a scheduled send that has not started (QUI-1482). */
+  @Post(':id/reschedule')
+  async reschedule(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RescheduleCrmCampaignDto,
+  ) {
+    return this.response.success(
+      await this.service.reschedule(id, dto),
+      'Envío reprogramado',
+    );
   }
 
   @Post(':id/estimate')

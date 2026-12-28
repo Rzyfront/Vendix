@@ -438,6 +438,7 @@ describe('crm-tasks-campaigns.tools', () => {
   it('CRM_CAMPAIGN_003 del servicio se vuelve {error} sin lanzar', async () => {
     const { byName } = buildTools({
       crmCampaignsService: {
+        get: jest.fn().mockResolvedValue(DRAFT),
         send: jest
           .fn()
           .mockRejectedValue(
@@ -465,5 +466,81 @@ describe('crm-tasks-campaigns.tools', () => {
     );
     expect(JSON.parse(raw).error).toContain('Sin tienda en contexto');
     expect(deps.crmCampaignsService.send).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1482 · campañas prediseñadas', () => {
+    const PREPARED = {
+      ...DRAFT,
+      id: 50,
+      name: 'Cumpleaños',
+      is_prepared: true,
+      segments: [{ id: 3, name: 'VIP' }, { id: 4, name: 'Frecuentes' }],
+    };
+    const build = (campaign: Record<string, unknown> = PREPARED) =>
+      buildTools({
+        crmCampaignsService: {
+          get: jest.fn().mockResolvedValue(campaign),
+          estimateLaunch: jest.fn().mockResolvedValue(ESTIMATE),
+          estimateSaved: jest.fn().mockResolvedValue(ESTIMATE),
+          launch: jest.fn().mockResolvedValue({ ...DRAFT, id: 61, name: 'Cumpleaños', status: 'sending' }),
+          send: jest.fn(),
+          createPrepared: jest.fn().mockResolvedValue(PREPARED),
+        },
+      });
+
+    it('lee el costo vigente para los segmentos guardados o los pedidos', async () => {
+      const { deps, byName } = build();
+      const out = await run(byName.list_crm_campaigns, { campaign_id: 50 });
+      expect(out.data.current_estimate.estimated_cost).toBe(1.25);
+      expect(out.data.campaign).toMatchObject({ is_prepared: true, segment: 'VIP, Frecuentes' });
+      expect(deps.crmCampaignsService.estimateLaunch).toHaveBeenLastCalledWith(50, { segment_ids: [3, 4] });
+      await run(byName.list_crm_campaigns, { campaign_id: 50, segment_ids: [9] });
+      expect(deps.crmCampaignsService.estimateLaunch).toHaveBeenLastCalledWith(50, { segment_ids: [9] });
+    });
+
+    it('la envía a sus segmentos guardados con el costo confirmado, como un envío nuevo', async () => {
+      const { deps, byName } = build();
+      const args = { campaign_id: 50, confirm_estimated_cost: 1.25 };
+      const prev = await preview(byName.send_crm_campaign, args);
+      expect(prev.status).toBe('warning');
+      expect(prev.changes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ field: 'segment', to: 'VIP, Frecuentes' })]),
+      );
+      await run(byName.send_crm_campaign, args);
+      expect(deps.crmCampaignsService.launch).toHaveBeenCalledWith(50, {
+        segment_ids: [3, 4],
+        confirm_estimated_cost: 1.25,
+      });
+      expect(deps.crmCampaignsService.send).not.toHaveBeenCalled();
+    });
+
+    it('sin segmentos guardados pregunta a cuáles, y no envía', async () => {
+      const { deps, byName } = build({ ...PREPARED, segment: null, segments: [] });
+      const args = { campaign_id: 50, confirm_estimated_cost: 1.25 };
+      expect((await preview(byName.send_crm_campaign, args)).message).toContain('no tiene segmentos guardados');
+      expect((await run(byName.send_crm_campaign, args)).error).toContain('no tiene segmentos guardados');
+      expect(deps.crmCampaignsService.launch).not.toHaveBeenCalled();
+    });
+
+    it('a un borrador no le cambia los segmentos al enviarlo', async () => {
+      const { deps, byName } = build({ ...DRAFT });
+      const out = await run(byName.send_crm_campaign, {
+        campaign_id: 9,
+        confirm_estimated_cost: 1.25,
+        segment_ids: [8],
+      });
+      expect(out.error).toContain('solo aplican a una campaña prediseñada');
+      expect(deps.crmCampaignsService.send).not.toHaveBeenCalled();
+    });
+
+    it('guarda una prediseñada sin segmentos', async () => {
+      const { deps, byName } = build();
+      const args = { name: 'Cumpleaños', channel: 'sms', body: 'Hola', prepared: true };
+      expect((await preview(byName.create_crm_campaign_draft, args)).message).toContain('PREDISEÑADA');
+      await run(byName.create_crm_campaign_draft, args);
+      expect(deps.crmCampaignsService.createPrepared).toHaveBeenCalledWith(
+        expect.objectContaining({ prepared: true, name: 'Cumpleaños' }),
+      );
+    });
   });
 });

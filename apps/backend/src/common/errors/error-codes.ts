@@ -12393,6 +12393,20 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Elige al menos un segmento para la campaña.',
   },
+  // QUI-1482: doble toque o reintento del mismo envío.
+  CRM_CAMPAIGN_010: {
+    code: 'CRM_CAMPAIGN_010',
+    httpStatus: 409,
+    devMessage:
+      'Este mismo envío ya se confirmó hace un momento. Míralo en el historial de la campaña antes de repetirlo.',
+  },
+  // QUI-1482: otra persona la cambió, o un envío programado ya empezó.
+  CRM_CAMPAIGN_011: {
+    code: 'CRM_CAMPAIGN_011',
+    httpStatus: 409,
+    devMessage:
+      'La campaña cambió o uno de sus envíos ya empezó. Vuelve a abrirla, revísala e inténtalo de nuevo.',
+  },
 
   // WhatsApp propio de Vendix (QUI-1380).
   VENDIX_WHATSAPP_NOT_CONFIGURED: {

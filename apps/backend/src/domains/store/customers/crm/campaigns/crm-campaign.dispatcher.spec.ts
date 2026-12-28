@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
-import { CrmCampaignDispatcher } from './crm-campaign.dispatcher';
+import { CAMPAIGN_STUCK_MS, CrmCampaignDispatcher } from './crm-campaign.dispatcher';
 import { CrmCampaignsService } from './crm-campaigns.service';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
 
@@ -110,7 +110,7 @@ function setup(options: {
   };
   const realCampaigns = new CrmCampaignsService(
     {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
-    {} as never,
+    {} as never, {} as never,
   );
   const evaluate = jest.fn().mockResolvedValue({
     store_name: 'Tienda Sol',
@@ -655,12 +655,16 @@ describe('CrmCampaignDispatcher', () => {
   });
 
   it('closes a campaign whose audience opted out entirely since it was confirmed', async () => {
-    const { dispatcher, prisma, outbound } = setup({ recipients: [] });
+    const { dispatcher, prisma, outbound, audit } = setup({ recipients: [] });
     await dispatcher.dispatch(30, NOW);
     expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
       where: { id: 30, status: 'sending' },
-      data: { status: 'sent', finished_at: NOW },
+      data: { status: 'failed', finished_at: expect.any(Date) },
     });
+    // QUI-1482: nothing went out, so it is not «Enviada», and it says why.
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_no_recipients' }) }),
+    );
     expect(outbound.enqueue).not.toHaveBeenCalled();
   });
 
@@ -795,7 +799,7 @@ describe('CrmCampaignDispatcher', () => {
       expect(outbound.enqueue).not.toHaveBeenCalled();
       expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
         where: { id: 30, status: 'sending' },
-        data: { status: 'sent', finished_at: NOW },
+        data: { status: 'failed', finished_at: expect.any(Date) },
       });
     });
 
@@ -873,6 +877,43 @@ describe('CrmCampaignDispatcher', () => {
     expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
       where: { id: 34, status: 'sending' },
       data: { recipients_sent: 2, recipients_failed: 2, status: 'sent', finished_at: NOW },
+    });
+  });
+
+  describe('QUI-1482 · cierre de la campaña', () => {
+    const active = (prisma: ReturnType<typeof setup>['prisma'], started_at: Date) =>
+      prisma.crm_campaigns.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 33, started_at }]);
+
+    it('no cierra mientras un mensaje está en manos del proveedor (antes: «enviada» con 0 y 0)', async () => {
+      const { dispatcher, prisma } = setup({ row: null });
+      active(prisma, NOW);
+      prisma.crm_messages.groupBy.mockResolvedValue([{ status: 'sending', _count: { _all: 1 } }]);
+      await dispatcher.run(NOW);
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: { id: 33, status: 'sending' },
+        data: { recipients_sent: 0, recipients_failed: 0 },
+      });
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('un mensaje cuyo trabajo se perdió termina fallido con su motivo, sin reenviarse', async () => {
+      const { dispatcher, prisma, outbound } = setup({ row: null });
+      active(prisma, new Date(NOW.getTime() - CAMPAIGN_STUCK_MS - 1));
+      prisma.crm_messages.groupBy.mockResolvedValue([{ status: 'failed', _count: { _all: 1 } }]);
+      await dispatcher.run(NOW);
+      for (const [status, error_code] of [['queued', 'ENQUEUE_FAILED'], ['sending', 'UNKNOWN']]) {
+        expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+          where: { campaign_id: 33, status },
+          data: expect.objectContaining({ status: 'failed', error_code, error_message: expect.any(String) }),
+        });
+      }
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'failed', recipients_failed: 1 }) }),
+      );
+      expect(outbound.enqueue).not.toHaveBeenCalled();
     });
   });
 });
