@@ -4,6 +4,8 @@ import type {
 } from '../../orders/shared/refund-restock-cost.event';
 import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
 import type { CostExit, ExitRef } from '../../orders/shared/cost-exit';
+import { AuditResource } from '@common/audit/audit.service';
+import { PARTIAL_DISPOSITION_ACTION } from '../../kitchen-fire/partial-disposition.util';
 import { findProductionOrderForLine } from '../../production/production-order-pairing.util';
 import {
   REFUND_INTEREST_SELECT,
@@ -747,6 +749,19 @@ const RETURNED_COST_SOURCES: readonly string[] = [
   'dispatch_note.received',
   'dispatch_note.void',
 ];
+
+/**
+ * QUI-1419 — destino de un plato que se cancela o se devuelve: con una fila por línea, por
+ * unidades canceladas (el id de su auditoría) o por reembolso (el de su `refund_items`).
+ */
+const DISH_SOURCE = {
+  line: 'order_item.prepared_disposition',
+  cancelled_units: PARTIAL_DISPOSITION_ACTION,
+  refund: 'order_item.refund_dish_disposition',
+} as const;
+const DISH_SOURCES: readonly string[] = Object.values(DISH_SOURCE);
+/** Así empieza la descripción de lo que se desechó: va a pérdida, no regresa al inventario. */
+const DISH_WASTE = 'Merma';
 
 /** De qué venta es un costo devuelto: su pedido o, si no tiene, la remisión que la entregó. */
 interface ReturnedCostSale {
@@ -2468,7 +2483,7 @@ export class AutoEntryService {
   private async returnedCostSale(event: AutoEntryEventData): Promise<ReturnedCostSale | null> {
     const { source_type, source_id, organization_id } = event;
     // Un plato reembolsado o reversado dice de qué salidas es; uno cancelado en cocina, no.
-    const is_dish = source_type === 'order_item.prepared_disposition' && !!event.cost_exits;
+    const is_dish = DISH_SOURCES.includes(source_type) && !!event.cost_exits;
     if (!source_id || !(is_dish || RETURNED_COST_SOURCES.includes(source_type ?? ''))) return null;
     const db = this.prisma.withoutScope();
     if (source_type === 'dispatch_note.received' || source_type === 'dispatch_note.void') {
@@ -2498,6 +2513,13 @@ export class AutoEntryService {
       }
       // Sin pedido ni remisión de origen no se sabe de qué venta es: sigue como antes.
       return order_id || sale_note_id ? { order_id, sale_note_id } : null;
+    }
+    if (source_type === DISH_SOURCE.refund) {
+      const row = await db.refund_items.findFirst({
+        where: { id: source_id },
+        select: { refunds: { select: { order_id: true } } },
+      });
+      return { order_id: row?.refunds.order_id ?? null, sale_note_id: null };
     }
     const query = { where: { id: source_id }, select: { order_id: true } } as const;
     const returned =
@@ -5542,6 +5564,7 @@ export class AutoEntryService {
       'return_decision.returned': 'auto_inventory',
       'refund.restocked': 'auto_inventory',
       'order_item.restocked': 'auto_inventory',
+      [DISH_SOURCE.refund]: 'auto_inventory',
       'dispatch_note.void': 'adjustment',
       cash_register_opened: 'adjustment',
       cash_register_closed: 'adjustment',
@@ -12182,7 +12205,7 @@ export class AutoEntryService {
   /**
    * QUI-1419 — un reembolso repuso mercancía: DR inventario / CR costo, por el costo con
    * el que salió. Uno por reembolso. Va aparte de `refund.completed`, que solo mueve la
-   * venta. Los platos no llegan aquí: su costo lo mueve `order_item.prepared_disposition`.
+   * venta. Los platos no llegan aquí: su costo lo mueve `order_item.refund_dish_disposition`.
    */
   async onRefundRestocked(data: RefundRestockCostEvent) {
     return this.postRestockedCost(data, 'refund.restocked', data.refund_id);
@@ -12248,8 +12271,11 @@ export class AutoEntryService {
       return upTo(received >= entered - 0.01 ? Infinity : (total * received) / entered);
     }
 
-    const { exitSources, charges, returns } = await this.costEntriesOfSale(event, sale);
-    const amounts = await this.costEntryAmounts(organization_id, [...charges, ...returns]);
+    const { exitSources, charges, returns, kitchen, cancelled_dishes } =
+      await this.costEntriesOfSale(event, sale);
+    const amounts = await this.costEntryAmounts(organization_id, [
+      ...charges, ...returns, ...cancelled_dishes,
+    ]);
     // El propio asiento, si ya espera en la bandeja, no gasta su tope.
     amounts.delete(`${source_type}#${source_id}`);
     const amountOf = (keys: Iterable<string>) =>
@@ -12276,6 +12302,10 @@ export class AutoEntryService {
       // Anular una devolución libera el costo que ella había regresado.
       if (Number.isFinite(amount)) returned += returns.voided.has(key) ? -amount : amount;
     }
+    // Un plato cancelado entra sin este tope: descuenta hasta lo que cargó la cocina, nunca
+    // el costo de otro producto del pedido.
+    const from_kitchen = amountOf(cancelled_dishes);
+    if (Number.isFinite(from_kitchen)) returned += Math.min(from_kitchen, amountOf(kitchen));
     return upTo(Math.min(covered, amountOf(charges) - returned));
   }
 
@@ -12325,10 +12355,14 @@ export class AutoEntryService {
         where: of_order,
         select: {
           id: true, product_id: true, product_variant_id: true, inventory_consumed_at_fire: true,
+          cancelled_at: true,
         },
       }),
       db.order_return_decisions.findMany({ where: of_order, select: { id: true } }),
-      db.refunds.findMany({ where: of_order, select: { id: true } }),
+      db.refunds.findMany({
+        where: of_order,
+        select: { id: true, refund_items: { select: { id: true } } },
+      }),
       db.production_orders.findMany({
         where: { ...of_order, store },
         select: { id: true, product_id: true, product_variant_id: true },
@@ -12353,8 +12387,29 @@ export class AutoEntryService {
       }
       returns.add(`return_decision.returned#${id}`);
     }
-    for (const { id } of refunds) returns.add(`refund.restocked#${id}`);
-    for (const { id } of lines) returns.add(`order_item.restocked#${id}`);
+    for (const { id, refund_items } of refunds) {
+      returns.add(`refund.restocked#${id}`);
+      for (const item of refund_items) returns.add(`${DISH_SOURCE.refund}#${item.id}`);
+    }
+    // Lo que se desechó no cuenta: `costEntryAmounts` lo deja fuera.
+    const cancelled_dishes = new Set<string>();
+    for (const { id, cancelled_at, inventory_consumed_at_fire } of lines) {
+      returns.add(`order_item.restocked#${id}`);
+      (cancelled_at && inventory_consumed_at_fire ? cancelled_dishes : returns).add(`${DISH_SOURCE.line}#${id}`);
+    }
+    if (order_id && dishes.length > 0) {
+      const cancelled_units = await db.audit_logs.findMany({
+        where: {
+          resource: AuditResource.ORDERS,
+          resource_id: order_id,
+          action: PARTIAL_DISPOSITION_ACTION,
+        },
+        select: { id: true },
+      });
+      for (const { id } of cancelled_units) {
+        cancelled_dishes.add(`${DISH_SOURCE.cancelled_units}#${id}`);
+      }
+    }
 
     const exitSources = (exit: ExitRef): string[] => {
       if (exit.decision_id != null) return [`return_decision.delivered#${exit.decision_id}`];
@@ -12365,7 +12420,7 @@ export class AutoEntryService {
       const production = line && exit.by_production && findProductionOrderForLine(productions, line);
       return production ? [`production.sale_cogs#${production.id}`] : sale_entry;
     };
-    return { exitSources, charges, returns };
+    return { exitSources, charges, returns, kitchen, cancelled_dishes };
   }
 
   /**
@@ -12405,7 +12460,8 @@ export class AutoEntryService {
 
   /**
    * Valor de estos asientos (`origen#id`): los de los libros y los que esperan en la bandeja.
-   * Uno que espera sin líneas guardadas cuenta sin tope: entra al reintentarlo.
+   * Uno que espera sin líneas guardadas cuenta sin tope: entra al reintentarlo. Un plato que se
+   * desechó no aparece: su costo pasó a pérdida, no regresó.
    */
   private async costEntryAmounts(
     organization_id: number,
@@ -12422,9 +12478,12 @@ export class AutoEntryService {
       source_type,
       source_id: { in: ids },
     }));
-    for (const { source_type, source_id, lines } of await this.pendingEntries(organization_id, {
-      OR: sources,
-    })) {
+    const is_waste = (source_type: string | null, description: string | null) =>
+      DISH_SOURCES.includes(source_type ?? '') && !!description?.startsWith(DISH_WASTE);
+    for (const { source_type, source_id, description, lines } of await this.pendingEntries(
+      organization_id, { OR: sources },
+    )) {
+      if (is_waste(source_type, description)) continue;
       amounts.set(
         `${source_type}#${source_id}`,
         lines.length > 0 ? lines.reduce((sum, line) => sum + line.debit_amount, 0) : Infinity,
@@ -12432,9 +12491,10 @@ export class AutoEntryService {
     }
     const booked = await this.prisma.withoutScope().accounting_entries.findMany({
       where: { organization_id, status: { not: 'voided' }, OR: sources },
-      select: { source_type: true, source_id: true, total_debit: true },
+      select: { source_type: true, source_id: true, total_debit: true, description: true },
     });
-    for (const { source_type, source_id, total_debit } of booked) {
+    for (const { source_type, source_id, total_debit, description } of booked) {
+      if (is_waste(source_type, description)) continue;
       amounts.set(`${source_type}#${source_id}`, Number(total_debit));
     }
     return amounts;
@@ -12937,18 +12997,28 @@ export class AutoEntryService {
      * `(source_type, source_id)` y la línea puede reclasificarse varias veces.
      */
     partial_disposition_id?: number;
+    /** QUI-1419: reembolso; cada uno asienta su parte de la línea, con su `refund_items.id`. */
+    refund_item_id?: number;
+    /** QUI-1419: cuándo volvió o se desechó. Sin él, ahora: se avisa apenas ocurre. */
+    disposed_at?: Date;
     /** QUI-1419: un plato entregado que vuelve (`reuse`), de qué salidas es ese costo. */
     cost_exits?: CostExit[];
   }) {
     const amount = Number(data.total_cost || 0);
     if (amount <= 0) return null;
+    const is_refund = data.refund_item_id != null;
+    // Antes la línea entera se asentaba al completarse: lo que ya entró así no se repite.
+    if (is_refund && (await this.dishLineBooked(data.organization_id, data.order_item_id))) {
+      return null;
+    }
+    const action = data.disposition === 'waste' ? DISH_WASTE : 'Reuso';
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         data.disposition === 'waste'
           ? 'order_item.prepared_waste.shrinkage'
           : 'order_item.prepared_reuse.inventory',
-        `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato cancelado (orden #${data.order_id}, ítem #${data.order_item_id})`,
+        `${action} plato ${is_refund ? 'devuelto' : 'cancelado'} (orden #${data.order_id}, ítem #${data.order_item_id})`,
         amount, 0, data.store_id,
       ),
       this.resolveAccountLine(
@@ -12959,14 +13029,16 @@ export class AutoEntryService {
       ),
     ]);
     const entryData: AutoEntryEventData = {
-      source_type:
-        data.partial_disposition_id != null
-          ? 'order_item.prepared_disposition_partial'
-          : 'order_item.prepared_disposition',
-      source_id: data.partial_disposition_id ?? data.order_item_id,
+      source_type: is_refund
+        ? DISH_SOURCE.refund
+        : data.partial_disposition_id != null
+          ? DISH_SOURCE.cancelled_units
+          : DISH_SOURCE.line,
+      source_id: data.refund_item_id ?? data.partial_disposition_id ?? data.order_item_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      description: `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato preparado — orden #${data.order_id}, ítem #${data.order_item_id}`,
+      entry_date: await this.instantEntryDate(data.disposed_at ?? new Date(), data.store_id),
+      description: `${action} plato ${is_refund ? 'devuelto' : 'preparado'} — orden #${data.order_id}, ítem #${data.order_item_id}`,
       lines,
       user_id: data.user_id,
       ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
@@ -12974,6 +13046,21 @@ export class AutoEntryService {
     return data.cost_exits
       ? this.createReturnedCostEntry(entryData, data.order_id)
       : this.createAutoEntry(entryData);
+  }
+
+  /** ¿La línea ya tiene su asiento completo, en los libros o esperando en la bandeja? */
+  private async dishLineBooked(organization_id: number, order_item_id: number): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const query = {
+      where: { organization_id, source_type: DISH_SOURCE.line, source_id: order_item_id },
+      select: { id: true },
+    } as const;
+    return !!(
+      (await db.accounting_entries.findFirst(query)) ??
+      (await db.accounting_entry_failures.findFirst({
+        ...query, where: { ...query.where, resolved_at: null },
+      }))
+    );
   }
 
   /** {@link postRefundCompleted}, one return of the order at a time. */

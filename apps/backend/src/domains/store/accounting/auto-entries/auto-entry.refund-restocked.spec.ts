@@ -56,7 +56,7 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       production_orders: { findMany: jest.fn().mockResolvedValue(books.productions ?? []) },
       refunds: {
         findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
-        findMany: jest.fn().mockResolvedValue([{ id: 30 }, { id: 31 }]),
+        findMany: jest.fn().mockResolvedValue([{ id: 30, refund_items: [] }, { id: 31, refund_items: [] }]),
       },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue([{ id: 55 }, { id: 56 }]) },
       accounting_entries: { findMany: rows(books.entries ?? SALE) },

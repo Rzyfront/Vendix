@@ -218,6 +218,18 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     }
   });
 
+  it('con las dos fechas manda la elegida, no el día de la aprobación', async () => {
+    const approved_at = new Date('2026-12-16T15:00:00.000Z');
+    const post = async (expense_date?: Date) => {
+      const { service, create } = build({ 2: 500000, 4: 60000 });
+      (service as any).store_tz_cache.set(3, 'America/Bogota');
+      await service.onSettlementApproved({ ...settlement, approved_at, expense_date });
+      return (create.mock.calls[0][0] as any).entry_date;
+    };
+    expect(await post(new Date('2026-11-28'))).toEqual(new Date('2026-11-28'));
+    expect(await post()).toEqual(new Date('2026-12-16'));
+  });
+
   it('drains the provision on the account the payroll accrual credited when the merchant remapped it', async () => {
     // Payroll accrued severance on 251095 (merchant row on
     // `payroll.approved.severance_payable`); the settlement must drain that

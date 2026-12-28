@@ -701,6 +701,105 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       },
     );
 
+    /**
+     * Como dueño de un restaurante, quiero que devolver en dinero un plato de varios mueva
+     * solo su costo, para que el inventario contable coincida con la bodega.
+     */
+    it.each([
+      ['restock', 'write_off'],
+      ['write_off', 'restock'],
+    ] as const)('QUI-1419: dos platos en dos reembolsos (%s y %s): cada uno mueve su costo', async (...actions) => {
+      const shop = await openShop();
+      const books = await openBooks(shop);
+      const rice = await addProduct(shop, 1000);
+      const dish = await addProduct(shop, 0, { product_type: 'prepared', track_inventory: false });
+      const kds = await db.kds.create({
+        data: { store_id: shop.storeId, name: 'Cocina', code: `K-${run}-${++sequence}` },
+      });
+      const sale = await sell(
+        shop,
+        [{ product_id: dish, quantity: 2, extra: { inventory_consumed_at_fire: true } }],
+        { deliver: false },
+      );
+      await as(shop, () =>
+        prisma.$transaction((tx: any) =>
+          stock.updateStock(
+            {
+              product_id: rice, location_id: shop.locationId, quantity_change: -20,
+              movement_type: 'consumption' as any, reason: 'Cocina', create_movement: true,
+              order_item_id: sale.items[0], user_id: user.id,
+            },
+            tx,
+          ),
+        ),
+      );
+      const ticket = await db.kitchen_tickets.create({
+        data: {
+          store_id: shop.storeId, order_id: sale.id, kds_id: kds.id,
+          items: { create: [{ order_item_id: sale.items[0], product_id: dish, quantity: 2 }] },
+        },
+      });
+      await as(shop, () =>
+        books.onKitchenFired({
+          order_id: sale.id, organization_id: organizationId, store_id: shop.storeId,
+          total_cost: 12000, consumed_line_count: 1, kitchen_ticket_id: ticket.id,
+        }),
+      );
+
+      const dish_entries = () =>
+        db.accounting_entries.findMany({
+          where: { store_id: shop.storeId, source_type: 'order_item.refund_dish_disposition' },
+          orderBy: { id: 'asc' },
+        });
+      const flow = refundFlow as any;
+      flow.kitchenFireService = {
+        cancelTicketItemsForRefund: async () => ({ cancelledTicketIds: [], updatedTicketIds: [] }),
+      };
+      flow.autoEntryService = books;
+      try {
+        for (const [index, action] of actions.entries()) {
+          await decide(sale, [line(sale.items[0], 'refund', action)], { money: cash });
+          // El primero ya mueve lo suyo, sin esperar a que la línea se devuelva completa.
+          expect((await dish_entries()).map((entry) => Number(entry.total_debit))).toEqual(
+            Array(index + 1).fill(6000),
+          );
+        }
+      } finally {
+        flow.kitchenFireService = undefined;
+        flow.autoEntryService = undefined;
+      }
+
+      const refund_items = await db.refund_items.findMany({
+        where: { order_item_id: sale.items[0] }, orderBy: { id: 'asc' },
+      });
+      expect((await dish_entries()).map((entry) => entry.source_id)).toEqual(
+        refund_items.map((row) => row.id),
+      );
+      // Vuelve a la bodega el arroz de un plato y los libros dicen lo mismo.
+      expect(await onHand(shop, rice)).toBe(990);
+      const balance: Record<string, number> = {};
+      const rows = await db.accounting_entry_lines.findMany({
+        where: { entry: { store_id: shop.storeId } },
+        include: { account: { select: { code: true } } },
+      });
+      for (const row of rows) {
+        const group = row.account.code.slice(0, 2);
+        balance[group] =
+          (balance[group] ?? 0) + Number(row.debit_amount) - Number(row.credit_amount);
+      }
+      expect(balance).toEqual({ '14': -6000, '52': 6000, '61': 0 });
+
+      // El mismo reembolso avisado otra vez no agrega otro asiento.
+      await as(shop, () =>
+        books.onPreparedDishDisposition({
+          order_id: sale.id, order_item_id: sale.items[0], refund_item_id: refund_items[0].id,
+          organization_id: organizationId, store_id: shop.storeId, disposition: 'waste', total_cost: 6000,
+        }),
+      );
+      expect(await dish_entries()).toHaveLength(2);
+      expect(await db.accounting_entry_failures.count({ where: { store_id: shop.storeId } })).toBe(0);
+    });
+
     it('QUI-1419: anular una entrega solo resta el costo que ella cargó', async () => {
       const shop = await openShop();
       const books = await openBooks(shop);
