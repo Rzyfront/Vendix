@@ -10,13 +10,17 @@ import { ApiResponse } from '../interfaces/store-subscription.interface';
  * Mirrors `apps/backend/src/domains/store/subscriptions/services/ai-topup.service.ts`.
  */
 
-/** A plan that gives more tokens for less money than the top-up. */
+/** A plan whose cycle costs a bit more and gives more tokens than the top-up. */
 export interface AiTopupBetterPlan {
   plan_code: string;
   plan_name: string;
   billing_cycle: string;
+  /** Paid the day of the change; a new cycle starts that day. */
+  today_price: number;
+  /** From the next cycle on, on top of today's plan. */
   extra_price: number;
   extra_tokens: number;
+  /** Kept today against the top-up; 0 when changing costs the same or more. */
   price_saved: number;
   tokens_gained: number;
 }
@@ -56,6 +60,8 @@ export interface AiTopup {
   expired: boolean;
   /** Window payment not finished yet: nothing was charged. */
   awaiting_payment: boolean;
+  /** Wompi could not be asked: it may already be paid. */
+  payment_unverified: boolean;
   idempotency_key: string;
   /** Wompi's window, only while the payment is left to finish. */
   checkout?: WompiWidgetConfig;

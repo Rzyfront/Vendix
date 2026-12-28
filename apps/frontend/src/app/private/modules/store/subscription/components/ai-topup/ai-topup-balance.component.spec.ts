@@ -33,6 +33,7 @@ describe('AiTopupBalanceComponent', () => {
         gateway_payment_method: null,
         expired: false,
         awaiting_payment: false,
+        payment_unverified: false,
         idempotency_key: 'aitopup_prueba',
       },
       {
@@ -52,6 +53,7 @@ describe('AiTopupBalanceComponent', () => {
         gateway_payment_method: null,
         expired: false,
         awaiting_payment: false,
+        payment_unverified: false,
         idempotency_key: 'aitopup_prueba',
       },
     ],

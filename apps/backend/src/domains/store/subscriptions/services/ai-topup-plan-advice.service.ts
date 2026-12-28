@@ -4,35 +4,47 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { listedPlansWhere } from '../contracts/listed-plans.contract';
 import { aiPoolLimitsFromPlan } from '../types/ai-pool';
 import { AiTopupOffer } from './ai-topup-offers.service';
-import { SubscriptionBillingService } from './subscription-billing.service';
+import { SubscriptionProrationService } from './subscription-proration.service';
 import { SubscriptionResolverService } from './subscription-resolver.service';
 
-/** A plan that gives more tokens for less money than one top-up. */
+/** A plan whose cycle costs a bit more and gives more tokens than one top-up. */
 export interface AiTopupBetterPlan {
   plan_code: string;
   plan_name: string;
   billing_cycle: string;
-  /** What the store would pay on top of its plan, per billing cycle. */
+  /**
+   * What the store pays the day it changes: the new plan minus the unused part
+   * of the current one, and a new cycle starts. Often more than `extra_price`.
+   */
+  today_price: number;
+  /** From the next cycle on, what it pays on top of today's plan. */
   extra_price: number;
   /** Monthly tokens it would get on top of the ones it has today. */
   extra_tokens: number;
-  /** Pesos kept by changing plan instead of buying this top-up. */
+  /** Pesos kept TODAY by changing plan instead; 0 when it costs the same or more. */
   price_saved: number;
   /** Tokens gained over the ones of this top-up. */
   tokens_gained: number;
 }
 
-type Candidate = { code: string; name: string; price: Prisma.Decimal; tokens: number };
+type Candidate = {
+  code: string;
+  name: string;
+  todayPrice: Prisma.Decimal;
+  extraPrice: Prisma.Decimal;
+  extraTokens: number;
+};
 
 /** States with a plan in force and nothing pending to pay. */
 const ADVICE_STATES = new Set(['active', 'trial']);
 
 /**
  * QUI-1475 — «te conviene más subir de plan». Compares each top-up with the
- * plans in the store's own catalog, at today's prices and in the SAME billing
- * cycle, counting the whole cycle the store would pay: the notice never calls
- * cheaper something that costs more today. It only informs; it changes nothing
- * and a failure here never blocks a purchase.
+ * plans in the store's own catalog, in the SAME billing cycle. Prices come from
+ * the same quote the checkout charges (`SubscriptionProrationService.preview`),
+ * so the notice tells what is paid today apart from what is paid per cycle, and
+ * only claims savings (`price_saved`) when today's payment is really lower than
+ * the top-up. It only informs; a failure here never blocks a purchase.
  */
 @Injectable()
 export class AiTopupPlanAdviceService {
@@ -40,7 +52,7 @@ export class AiTopupPlanAdviceService {
 
   constructor(
     private readonly prisma: GlobalPrismaService,
-    private readonly billing: SubscriptionBillingService,
+    private readonly proration: SubscriptionProrationService,
     private readonly resolver: SubscriptionResolverService,
   ) {}
 
@@ -67,13 +79,13 @@ export class AiTopupPlanAdviceService {
     const sub = await this.prisma.store_subscriptions.findUnique({
       where: { store_id: storeId },
       select: {
+        id: true,
         state: true,
         pending_plan_id: true,
         scheduled_plan_id: true,
         scheduled_cancel_at: true,
         paid_plan: true,
         plan: true,
-        partner_override: { include: { base_plan: true } },
         store: {
           select: {
             organization_id: true,
@@ -89,19 +101,15 @@ export class AiTopupPlanAdviceService {
     if (!sub || !plan || leaving || !ADVICE_STATES.has(String(sub.state))) {
       return {};
     }
+    // Paid only once: there is no «después» to compare per cycle.
+    if (plan.billing_cycle === 'lifetime') return {};
 
     // Tokens in force today, promotions included.
     const resolved = await this.resolver.resolveSubscription(storeId);
     const currentTokens =
       resolved.aiPool?.monthly_tokens ?? aiPoolLimitsFromPlan(plan).monthly_tokens;
-    // A trial or unpaid plan costs nothing yet: the change costs the full price.
-    const currentPrice = sub.paid_plan
-      ? this.priceOf(sub.paid_plan, sub.partner_override)
-      : new Prisma.Decimal(0);
-
     const overrides = await this.prisma.partner_plan_overrides.findMany({
       where: { organization_id: sub.store.organization_id, is_active: true },
-      include: { base_plan: true },
     });
     const listed = await this.prisma.subscription_plans.findMany({
       where: {
@@ -115,26 +123,36 @@ export class AiTopupPlanAdviceService {
         ],
       },
     });
-    const candidates: Candidate[] = listed.map((p) => {
-      const override = overrides.find((o) => o.base_plan_id === p.id) ?? null;
-      return {
-        code: override?.custom_code ?? p.code,
-        name: override?.custom_name ?? p.name,
-        price: this.priceOf(p, override),
-        tokens: aiPoolLimitsFromPlan(p).monthly_tokens,
-      };
-    });
+    const currentTaxRate = sub.paid_plan?.tax_rate_pct;
+    const fewestTokens = Math.min(...offers.map((o) => o.tokens));
+    const candidates: Candidate[] = await Promise.all(
+      listed
+        .map((p) => ({
+          p,
+          extraTokens: aiPoolLimitsFromPlan(p).monthly_tokens - currentTokens,
+        }))
+        .filter(({ extraTokens }) => extraTokens > fewestTokens)
+        .map(async ({ p, extraTokens }) => {
+          const override = overrides.find((o) => o.base_plan_id === p.id);
+          const quote = await this.proration.preview(sub.id, p.id);
+          return {
+            code: override?.custom_code ?? p.code,
+            name: override?.custom_name ?? p.name,
+            todayPrice: this.withTax(quote.proration_amount, p.tax_rate_pct),
+            // A trial or unpaid plan costs nothing yet: old price is zero.
+            extraPrice: this.withTax(quote.new_effective_price, p.tax_rate_pct).minus(
+              this.withTax(quote.old_effective_price, currentTaxRate),
+            ),
+            extraTokens,
+          };
+        }),
+    );
 
     const better: Record<string, AiTopupBetterPlan> = {};
     for (const offer of offers) {
       const best = candidates
-        .map((c) => ({
-          ...c,
-          extraPrice: c.price.minus(currentPrice),
-          extraTokens: c.tokens - currentTokens,
-        }))
-        // An upgrade (it costs more than today's plan), for less than the
-        // top-up and with more tokens than it.
+        // An upgrade (it costs more than today's plan) that adds to each cycle
+        // less than the top-up and gives more tokens than it.
         .filter(
           (c) =>
             c.extraPrice.greaterThan(0) &&
@@ -149,31 +167,26 @@ export class AiTopupPlanAdviceService {
         plan_code: best.code,
         plan_name: best.name,
         billing_cycle: plan.billing_cycle,
+        today_price: best.todayPrice.toNumber(),
         extra_price: best.extraPrice.toNumber(),
         extra_tokens: best.extraTokens,
-        price_saved: new Prisma.Decimal(offer.price).minus(best.extraPrice).toNumber(),
+        price_saved: Prisma.Decimal.max(
+          new Prisma.Decimal(offer.price).minus(best.todayPrice),
+          0,
+        ).toNumber(),
         tokens_gained: best.extraTokens - offer.tokens,
       };
     }
     return better;
   }
 
-  /** What the store really pays per cycle: partner margin and tax included. */
-  private priceOf(
-    plan: {
-      id: number;
-      base_price: Prisma.Decimal;
-      max_partner_margin_pct: Prisma.Decimal | null;
-      tax_rate_pct: Prisma.Decimal;
-    },
-    override: Parameters<SubscriptionBillingService['computePricing']>[0]['partner_override'],
+  /** Invoices add the plan's tax on top of the quoted price. */
+  private withTax(
+    price: string,
+    taxRatePct: Prisma.Decimal | null | undefined,
   ): Prisma.Decimal {
-    const { effective_price } = this.billing.computePricing({
-      plan,
-      partner_override: override,
-    });
-    return effective_price
-      .times(new Prisma.Decimal(plan.tax_rate_pct ?? 0).dividedBy(100).plus(1))
+    return new Prisma.Decimal(price)
+      .times(new Prisma.Decimal(taxRatePct ?? 0).dividedBy(100).plus(1))
       .toDecimalPlaces(2);
   }
 }

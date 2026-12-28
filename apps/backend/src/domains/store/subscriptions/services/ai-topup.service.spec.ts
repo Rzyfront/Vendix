@@ -1056,9 +1056,28 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     const busy = await service.purchase(1, buy('key-00000003'), later);
 
     expect([blind.id, busy.id]).toEqual([first.id, first.id]);
+    expect([blind.payment_unverified, busy.payment_unverified]).toEqual([true, false]);
     expect(busy.awaiting_payment).toBe(false);
     expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
     expect(rows).toHaveLength(1);
+  });
+
+  it('says when the bank could not be asked, so nobody reads that nothing was charged', async () => {
+    const { service, client } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+
+    client.getTransactionsByReference.mockRejectedValue(new Error('down'));
+    const blind = await service.confirm(1, id, {}, later);
+    expect(blind).toMatchObject({ awaiting_payment: true, payment_unverified: true });
+    expect(blind.checkout).toBeUndefined();
+    expect((await service.listForStore(1, later)).topups[0].payment_unverified).toBe(true);
+
+    client.getTransactionsByReference.mockResolvedValue({ data: [] } as any);
+    expect(await service.confirm(1, id, {}, later)).toMatchObject({
+      awaiting_payment: true,
+      payment_unverified: false,
+    });
+    expect((await service.listForStore(1, later)).topups[0].payment_unverified).toBe(false);
   });
 
   it('a payment that turns out approved is shown instead of charging another one', async () => {

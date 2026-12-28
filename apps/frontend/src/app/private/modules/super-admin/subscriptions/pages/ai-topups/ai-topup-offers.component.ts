@@ -204,7 +204,7 @@ export class AiTopupOffersComponent {
         next: () => {
           this.savingId.set(null);
           this.toast.success(`Recarga ${card.offer.name} guardada.`);
-          this.refresh(card.offer.id);
+          this.refresh(card.offer.id, true);
         },
         error: (err) => {
           this.savingId.set(null);
@@ -238,9 +238,9 @@ export class AiTopupOffersComponent {
 
   /**
    * Reads everything again. With `onlyId`, what is being typed in the other
-   * sizes is kept.
+   * sizes is kept. `saved` says if this follows a change that was saved.
    */
-  private refresh(onlyId?: number): void {
+  private refresh(onlyId?: number, saved = false): void {
     this.api
       .list()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -261,7 +261,13 @@ export class AiTopupOffersComponent {
         error: (err) => {
           this.loading.set(false);
           if (onlyId === undefined) this.error.set(extractApiErrorMessage(err));
-          else this.toast.error('Se guardó, pero no pudimos actualizar la lista. Recarga la página.');
+          else {
+            this.toast.error(
+              saved
+                ? 'Se guardó, pero no pudimos actualizar la lista. Recarga la página.'
+                : 'No se guardó y no pudimos traer los valores actuales. Recarga la página.',
+            );
+          }
         },
       });
   }

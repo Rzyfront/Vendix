@@ -66,6 +66,7 @@ describe('AiTopupModalComponent', () => {
     gateway_payment_method: null,
     expired: false,
     awaiting_payment: false,
+    payment_unverified: false,
     idempotency_key: 'aitopup_prueba1',
     ...extra,
   });
@@ -335,9 +336,10 @@ describe('AiTopupModalComponent', () => {
       plan_code: 'pro',
       plan_name: 'Pro',
       billing_cycle: 'monthly',
+      today_price: 24_660,
       extra_price: 20_000,
       extra_tokens: 150_000_000,
-      price_saved: 5_000,
+      price_saved: 340,
       tokens_gained: 50_000_000,
     };
     const modal = create();
@@ -345,8 +347,9 @@ describe('AiTopupModalComponent', () => {
 
     choose('card');
     expect(text()).toContain('Te conviene más el plan Pro');
-    expect(text()).toContain('$5000 menos');
-    expect(text()).toContain('50 M tokens más');
+    expect(text()).toMatch(/Hoy pagas \$24660 y empieza\s+un mes nuevo; después, \$20000 más\s+al mes que ahora/);
+    expect(text()).toContain('$340 menos que la recarga');
+    expect(text()).toMatch(/50 M más que con esta\s+recarga/);
     expect(payButton().disabled).toBeFalse();
 
     const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
@@ -354,6 +357,53 @@ describe('AiTopupModalComponent', () => {
     expect(navigate).toHaveBeenCalledWith(['/admin/subscription/plans'], {
       queryParams: { plan: 'pro', cycle: 'monthly' },
     });
+  });
+
+  it('never says the plan costs less when today it costs more than the top-up', () => {
+    summary.offers[1].better_plan = {
+      plan_code: 'pro',
+      plan_name: 'Pro',
+      billing_cycle: 'monthly',
+      today_price: 54_950,
+      extra_price: 20_000,
+      extra_tokens: 200_000_000,
+      price_saved: 0,
+      tokens_gained: 100_000_000,
+    };
+    create();
+    choose('card');
+
+    expect(text()).toContain('También puedes subir al plan Pro');
+    expect(text()).toContain('Hoy pagas $54950');
+    expect(text()).not.toContain('Te conviene más');
+    expect(text()).not.toContain('menos que la recarga');
+  });
+
+  it('if Wompi cannot be asked it does not say that nothing was charged', () => {
+    const modal = create();
+    const window = buyInWindow();
+    service.confirm.and.returnValue(throwError(() => ({ status: 0 })));
+    window.onPending!({ status: '' });
+    fixture.detectChanges();
+
+    expect(modal.step()).toBe('unverified');
+    expect(text()).toContain('No pudimos confirmar el pago');
+    expect(text()).not.toContain('No se ha cobrado nada');
+
+    service.confirm.and.returnValue(
+      answer(unfinished({ payment_unverified: true, checkout: undefined })),
+    );
+    modal.checkAgain();
+    expect(modal.step()).toBe('unverified');
+
+    service.confirm.and.returnValue(answer(unfinished()));
+    modal.checkAgain();
+    expect(modal.step()).toBe('unfinished');
+    expect(wompi.openWidget).toHaveBeenCalledTimes(1);
+
+    service.confirm.and.returnValue(answer(topup('paid', { payment_method: 'checkout' })));
+    modal.checkAgain();
+    expect(modal.step()).toBe('paid');
   });
 
   it('a card lost meanwhile asks to add one or pay another way', () => {

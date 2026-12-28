@@ -112,5 +112,9 @@ describe('AiTopupOffersComponent (QUI-1475)', () => {
     page.save(small);
     expect(toast.error).toHaveBeenCalledTimes(2);
     expect(api.list).toHaveBeenCalledTimes(2);
+
+    api.list.and.returnValue(throwError(() => ({ status: 0 })));
+    page.save(page.cards()[0]);
+    expect(toast.error.calls.mostRecent().args[0]).toContain('No se guardó');
   });
 });

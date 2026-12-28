@@ -1,8 +1,15 @@
 import { AiTopupOffer } from './ai-topup-offers.service';
 import { AiTopupPlanAdviceService } from './ai-topup-plan-advice.service';
 import { SubscriptionBillingService } from './subscription-billing.service';
+import { SubscriptionProrationService } from './subscription-proration.service';
 
-/** QUI-1475 — «subir de plan te da más tokens por menos plata». */
+const DAY_MS = 24 * 60 * 60 * 1000;
+const NOW = new Date('2026-12-28T12:00:00.000Z');
+
+/**
+ * QUI-1475 — «subir de plan te da más tokens». The real proration service runs
+ * here: what the notice says is what the checkout would charge.
+ */
 describe('AiTopupPlanAdviceService', () => {
   const offer = (code: string, tokens: number, price: number): AiTopupOffer => ({
     code,
@@ -33,25 +40,37 @@ describe('AiTopupPlanAdviceService', () => {
   });
   const CURRENT = plan(1, 60_000, 50_000_000);
 
+  beforeEach(() => jest.useFakeTimers({ now: NOW }));
+  afterEach(() => jest.useRealTimers());
+
   function setup(
     plans: any[],
     sub: Record<string, unknown> = {},
-    opts: { tokens?: number; partner?: boolean; overrides?: any[] } = {},
+    opts: { tokens?: number; partner?: boolean; overrides?: any[]; daysLeft?: number } = {},
   ) {
+    const daysLeft = opts.daysLeft ?? 28;
+    const row: Record<string, any> = {
+      id: 9,
+      state: 'active',
+      pending_plan_id: null,
+      trial_ends_at: null,
+      current_period_end: new Date(NOW.getTime() + daysLeft * DAY_MS),
+      paid_plan: CURRENT,
+      plan: CURRENT,
+      partner_override: null,
+      store: { organization_id: 5, organizations: { is_partner: !!opts.partner } },
+      ...sub,
+    };
+    row.plan_id = row.plan?.id ?? null;
+    row.paid_plan_id = row.paid_plan?.id ?? null;
+    const known = [CURRENT, row.plan, row.paid_plan, ...plans].filter(Boolean);
     const prisma: any = {
-      store_subscriptions: {
-        findUnique: jest.fn(async () => ({
-          state: 'active',
-          pending_plan_id: null,
-          paid_plan: CURRENT,
-          plan: CURRENT,
-          partner_override: null,
-          store: { organization_id: 5, organizations: { is_partner: !!opts.partner } },
-          ...sub,
-        })),
-      },
+      store_subscriptions: { findUnique: jest.fn(async () => row) },
       partner_plan_overrides: { findMany: jest.fn(async () => opts.overrides ?? []) },
-      subscription_plans: { findMany: jest.fn(async () => plans) },
+      subscription_plans: {
+        findMany: jest.fn(async () => plans),
+        findUnique: jest.fn(async ({ where }: any) => known.find((p) => p.id === where.id) ?? null),
+      },
     };
     const resolver = {
       resolveSubscription: jest.fn(async () => ({
@@ -60,25 +79,63 @@ describe('AiTopupPlanAdviceService', () => {
     };
     const service = new AiTopupPlanAdviceService(
       prisma,
-      new SubscriptionBillingService(prisma),
+      new SubscriptionProrationService(
+        prisma,
+        new SubscriptionBillingService(prisma),
+        {} as any,
+        {} as any,
+        {} as any,
+      ),
       resolver as any,
     );
     return { service, prisma };
   }
 
-  it('shows the difference in pesos and tokens only where the plan gives more for less', async () => {
+  it('shows what is paid today, later and in tokens, only where the plan gives more', async () => {
     // +$20.000 and +200 M: beats the medium size, not the small nor the large.
+    // Today: 80.000 minus 28 of the 30 days of the 60.000 already paid.
     const { service } = setup([plan(2, 80_000, 250_000_000)]);
     expect(await service.forOffers(1, OFFERS)).toEqual({
       medium: {
         plan_code: 'plan-2',
         plan_name: 'Plan 2',
         billing_cycle: 'monthly',
+        today_price: 24_000,
         extra_price: 20_000,
         extra_tokens: 200_000_000,
-        price_saved: 5_000,
+        price_saved: 1_000,
         tokens_gained: 100_000_000,
       },
+    });
+  });
+
+  // Emprendedor -> Empresarial Pro against the medium size ($25.000).
+  it.each([
+    ['at the start of the cycle', 28, 24_660, 340],
+    ['one day later', 27, 26_990, 0],
+    ['halfway', 15, 54_950, 0],
+    ['at the end', 3, 82_910, 0],
+    ['on the last day', 0, 89_900, 0],
+  ])('%s it says what the checkout charges that day', async (_label, daysLeft, today, saved) => {
+    const starter = plan(1, 69_900, 50_000_000);
+    const { service } = setup(
+      [plan(2, 89_900, 250_000_000)],
+      { plan: starter, paid_plan: starter },
+      { daysLeft },
+    );
+    expect((await service.forOffers(1, [OFFERS[1]])).medium).toMatchObject({
+      today_price: today,
+      extra_price: 20_000,
+      price_saved: saved,
+    });
+  });
+
+  it('adds the tax of the plan to what is paid today', async () => {
+    const { service } = setup([plan(2, 70_000, 250_000_000, { tax_rate_pct: 19 })]);
+    // (70.000 - 56.000) + 19 %; later 83.300 against 60.000.
+    expect((await service.forOffers(1, [OFFERS[1]])).medium).toMatchObject({
+      today_price: 16_660,
+      extra_price: 23_300,
     });
   });
 
@@ -110,11 +167,21 @@ describe('AiTopupPlanAdviceService', () => {
   });
 
   it('a trial pays the full price of the plan, not a difference', async () => {
-    const { service } = setup([plan(2, 80_000, 250_000_000)], { state: 'trial', paid_plan: null });
-    expect(await service.forOffers(1, OFFERS)).toEqual({});
+    const trial = {
+      state: 'trial',
+      paid_plan: null,
+      trial_ends_at: new Date(NOW.getTime() + 5 * DAY_MS),
+    };
+    const expensive = setup([plan(2, 80_000, 250_000_000)], trial);
+    expect(await expensive.service.forOffers(1, OFFERS)).toEqual({});
+    const cheap = setup([plan(2, 20_000, 250_000_000)], trial);
+    expect((await cheap.service.forOffers(1, [OFFERS[1]])).medium).toMatchObject({
+      today_price: 20_000,
+      extra_price: 20_000,
+    });
   });
 
-  it('a partner store sees the price and name its partner sells', async () => {
+  it('a partner store sees the name its partner sells and the price its checkout charges', async () => {
     const overrides = [
       {
         base_plan_id: 2,
@@ -129,13 +196,15 @@ describe('AiTopupPlanAdviceService', () => {
     ];
     const { service, prisma } = setup(
       [plan(2, 80_000, 250_000_000)],
-      {},
+      { partner_override: { ...overrides[0], base_plan_id: 1 } },
       { partner: true, overrides },
     );
     expect((await service.forOffers(1, [OFFERS[1]])).medium).toMatchObject({
       plan_code: 'aliado-2',
       plan_name: 'Plan del aliado',
-      extra_price: 23_000,
+      // 83.000 minus 28 of the 30 days of the 63.000 already paid.
+      today_price: 24_200,
+      extra_price: 20_000,
     });
     expect(prisma.subscription_plans.findMany.mock.calls[0][0].where.AND[0].id).toEqual({ in: [2] });
   });
@@ -145,6 +214,7 @@ describe('AiTopupPlanAdviceService', () => {
     ['a plan change at the end of the period', { scheduled_plan_id: 2 }],
     ['a cancellation on its way', { scheduled_cancel_at: new Date() }],
     ['an overdue subscription', { state: 'grace_soft' }],
+    ['a plan paid only once', { plan: plan(1, 60_000, 50_000_000, { billing_cycle: 'lifetime' }), paid_plan: null }],
     ['no plan', { paid_plan: null, plan: null }],
   ])('says nothing with %s', async (_label, sub) => {
     const { service } = setup([plan(2, 80_000, 250_000_000)], sub);

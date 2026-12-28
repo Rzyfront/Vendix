@@ -52,7 +52,13 @@ const CYCLE_LABELS: Record<string, string> = {
   quarterly: 'al trimestre',
   semiannual: 'al semestre',
   annual: 'al año',
-  lifetime: 'en un solo pago',
+};
+
+const NEW_CYCLE_LABELS: Record<string, string> = {
+  monthly: 'un mes nuevo',
+  quarterly: 'un trimestre nuevo',
+  semiannual: 'un semestre nuevo',
+  annual: 'un año nuevo',
 };
 
 type Step =
@@ -61,6 +67,7 @@ type Step =
   | 'paid'
   | 'pending'
   | 'unfinished'
+  | 'unverified'
   | 'failed'
   | 'no_card'
   | 'history';
@@ -163,6 +170,22 @@ let nextModalId = 0;
               }
             </div>
           }
+          @case ('unverified') {
+            <div class="flex flex-col items-center text-center gap-3 py-4" role="status">
+              <div class="p-4 bg-amber-100 rounded-full">
+                <app-icon name="clock" [size]="32" class="text-amber-600"></app-icon>
+              </div>
+              <h3 class="text-lg font-bold text-text-primary">No pudimos confirmar el pago</h3>
+              <p class="text-sm text-text-secondary max-w-xs">
+                Aún no sabemos si se pagó la recarga de {{ resultTokens() }} tokens por
+                {{ result()?.amount | currency: 0 }}. Consulta de nuevo en un momento y no
+                vuelvas a comprar mientras tanto. Si ya pagaste, los tokens se suman solos.
+              </p>
+              @if (errorMessage(); as message) {
+                <p class="text-sm text-red-600 max-w-xs" role="alert">{{ message }}</p>
+              }
+            </div>
+          }
           @case ('failed') {
             <div class="flex flex-col items-center text-center gap-3 py-4" role="alert">
               <div class="p-4 bg-red-100 rounded-full">
@@ -258,11 +281,19 @@ let nextModalId = 0;
                   <div class="flex items-start gap-2">
                     <app-icon name="trending-up" [size]="18" class="mt-0.5 shrink-0 text-primary"></app-icon>
                     <p class="min-w-0 text-sm text-text-primary">
-                      <strong>Te conviene más el plan {{ plan.plan_name }}.</strong>
-                      Pagas {{ plan.extra_price | currency: 0 }} más {{ cycle(plan) }} y
-                      recibes {{ tokens(plan.extra_tokens) }} tokens más cada mes: son
-                      {{ plan.price_saved | currency: 0 }} menos y
-                      {{ tokens(plan.tokens_gained) }} tokens más que esta recarga.
+                      @if (plan.price_saved > 0) {
+                        <strong>Te conviene más el plan {{ plan.plan_name }}.</strong>
+                      } @else {
+                        <strong>También puedes subir al plan {{ plan.plan_name }}.</strong>
+                      }
+                      Hoy pagas {{ plan.today_price | currency: 0 }} y empieza
+                      {{ newCycle(plan) }}; después, {{ plan.extra_price | currency: 0 }} más
+                      {{ cycle(plan) }} que ahora. Recibes {{ tokens(plan.extra_tokens) }}
+                      tokens más cada mes, {{ tokens(plan.tokens_gained) }} más que con esta
+                      recarga.
+                      @if (plan.price_saved > 0) {
+                        Hoy son {{ plan.price_saved | currency: 0 }} menos que la recarga.
+                      }
                     </p>
                   </div>
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -368,6 +399,12 @@ let nextModalId = 0;
             <app-button variant="ghost" [disabled]="busy()" (clicked)="leavePayment()">Escoger otra</app-button>
             <app-button variant="primary" [loading]="busy()" [disabled]="busy()" (clicked)="resumePayment()">
               Terminar el pago
+            </app-button>
+          }
+          @case ('unverified') {
+            <app-button variant="ghost" [disabled]="busy()" (clicked)="close()">Cerrar</app-button>
+            <app-button variant="primary" [loading]="busy()" [disabled]="busy()" (clicked)="checkAgain()">
+              Consultar de nuevo
             </app-button>
           }
           @case ('pending') {
@@ -513,6 +550,10 @@ export class AiTopupModalComponent {
     return CYCLE_LABELS[plan.billing_cycle] ?? 'por periodo';
   }
 
+  newCycle(plan: AiTopupBetterPlan): string {
+    return NEW_CYCLE_LABELS[plan.billing_cycle] ?? 'un periodo nuevo';
+  }
+
   // ── Paying ────────────────────────────────────────────────────────
 
   buy(): void {
@@ -560,6 +601,18 @@ export class AiTopupModalComponent {
         if (current.awaiting_payment && current.checkout) this.openWindow(current);
         else this.applyResult(current);
       },
+      (err) => this.errorMessage.set(extractApiErrorMessage(err)),
+    );
+  }
+
+  /** Asks again about a payment Wompi could not confirm; opens nothing. */
+  checkAgain(): void {
+    const topup = this.result();
+    if (!topup || this.busy()) return;
+    this.errorMessage.set(null);
+    this.ask(
+      this.topups.confirm(topup.id),
+      (current) => this.applyResult(current),
       (err) => this.errorMessage.set(extractApiErrorMessage(err)),
     );
   }
@@ -685,7 +738,8 @@ export class AiTopupModalComponent {
     this.ask(
       this.topups.confirm(topup.id),
       settle,
-      () => settle(topup),
+      // Not asked: it may be paid even if the window answered nothing.
+      () => settle({ ...topup, payment_unverified: true }),
     );
   }
 
@@ -697,7 +751,7 @@ export class AiTopupModalComponent {
     if (topup.state === 'pending') {
       if (topup.awaiting_payment) {
         this.stopPolling();
-        this.step.set('unfinished');
+        this.step.set(topup.payment_unverified ? 'unverified' : 'unfinished');
       } else {
         this.step.set('pending');
         this.startPolling(topup.id);

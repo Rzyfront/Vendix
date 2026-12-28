@@ -84,6 +84,11 @@ export interface AiTopupView {
   expired: boolean;
   /** Window payment the person has not finished: nothing was charged. */
   awaiting_payment: boolean;
+  /**
+   * Pending, and the gateway could not be asked just now: it may already be
+   * paid, so nobody can say that nothing was charged.
+   */
+  payment_unverified: boolean;
   /** Lets the panel recognize a purchase whose answer it never got. */
   idempotency_key: string;
 }
@@ -310,8 +315,10 @@ export class AiTopupService {
     const pending = await this.prisma.store_ai_topups.findMany({
       where: { store_id: storeId, state: 'pending' },
     });
+    const unverified = new Set<number>();
     for (const row of pending) {
-      await this.reconcile(row as TopupRow, now);
+      const { verified } = await this.reconcile(row as TopupRow, now);
+      if (!verified) unverified.add(row.id);
     }
 
     const rows = await this.prisma.store_ai_topups.findMany({
@@ -340,7 +347,7 @@ export class AiTopupService {
       saved_card: card ? { brand: card.brand, last4: card.last4 } : null,
       balance: await this.getActiveBalance(storeId, now),
       topups: rows
-        .map((r) => this.toView(r as TopupRow, now))
+        .map((r) => this.toView(r as TopupRow, now, !unverified.has(r.id)))
         .filter((v) => v.state === 'pending' || v.tokens_remaining > 0),
     };
   }
@@ -384,7 +391,7 @@ export class AiTopupService {
     const { row: current, verified } = await this.reconcile(row, now);
     return verified
       ? this.withCheckout(current, input, now)
-      : this.toView(current, now);
+      : this.toView(current, now, false);
   }
 
   /**
@@ -691,7 +698,7 @@ export class AiTopupService {
       const { row: current, verified } = await this.reconcile(inFlight, now);
       if (current.state === 'pending') {
         if (!verified || !this.isAwaitingPayment(current)) {
-          return this.toView(current, now);
+          return this.toView(current, now, verified);
         }
         if (paymentMethod === 'checkout' && this.isSameSale(current, offer)) {
           return this.withCheckout(current, input, now);
@@ -1289,7 +1296,8 @@ export class AiTopupService {
     return row as TopupRow;
   }
 
-  private toView(row: TopupRow, now: Date): AiTopupView {
+  /** `verified` is false when the gateway was asked and did not answer. */
+  private toView(row: TopupRow, now: Date, verified = true): AiTopupView {
     const expired =
       row.state === 'paid' && !!row.expires_at && row.expires_at.getTime() <= now.getTime();
     const remaining =
@@ -1316,6 +1324,7 @@ export class AiTopupService {
       gateway_payment_method: row.gateway_payment_method,
       expired,
       awaiting_payment: this.isAwaitingPayment(row),
+      payment_unverified: row.state === 'pending' && !verified,
       idempotency_key: row.idempotency_key,
     };
   }
