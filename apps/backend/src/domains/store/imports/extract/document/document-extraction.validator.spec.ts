@@ -105,6 +105,18 @@ describe('u4-03 · validateDocumentExtraction', () => {
     expect(check(t).total()).toMatchObject({ balanced: true, expected: 130_900, difference: 0 });
   });
 
+  it('el cuadro que el módulo aparta no suma líneas, pero sus cifras cuentan; una copia no cuenta en nada (u5-26)', () => {
+    const lines = () => table(LINES, [['Camisa', '1', '100', '100']], { header: header({ Total: '90' }) });
+    const box = (over: Partial<DocumentCheckTable>) => table(['Tarifa', 'Costo', 'Total'], [['Gravado', '100', '19'], ['Descuento', '', '10']], over);
+    expect(check(lines(), box({})).total()).toMatchObject({ balanced: false });
+    expect(check(lines(), box({ included: false })).total()).toMatchObject({ balanced: true, lines: 100, printed: 90 });
+    const copy = table(LINES, [['Camisa', '1', '100', '100']], { header: header({ Total: '900' }), included: false, copy: true });
+    const plain = table(LINES, [['Camisa', '1', '100', '100']], { header: header({ Total: '100' }) });
+    const result = check(plain, copy);
+    expect(result.totals.map((t) => t.table_ids)).toEqual([[plain.id]]);
+    expect([result.total()?.balanced, result.total(copy)]).toEqual([true, undefined]);
+  });
+
   describe('números y fechas locales', () => {
     it('lee las cifras como las imprime un documento colombiano', () => {
       expect(documentAmount('$ 1.250.000')).toBe(1_250_000);

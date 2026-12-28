@@ -194,7 +194,7 @@ export function validateDocumentExtraction(tables: readonly DocumentCheckTable[]
     return { table, roles, summaries };
   });
   const byTable = new Map(read.map((entry) => [entry.table, entry]));
-  for (const group of groupDocuments(tables)) {
+  for (const group of [...groupDocuments(tables.filter((t) => !t.copy)), ...tables.filter((t) => t.copy).map((t) => [t])]) {
     // Only what somebody wrote: there is no reading to check.
     if (group.every((table) => table.manual)) continue;
     const documents = group.map((table) => byTable.get(table)!);
