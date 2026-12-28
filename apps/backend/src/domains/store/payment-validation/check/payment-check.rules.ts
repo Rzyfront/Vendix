@@ -81,22 +81,6 @@ const sameReference = (reading: ReceiptHandoffReading | null, notice: CheckNotic
 };
 
 /**
- * Hora con la que se ofrece cada opción. Dos avisos iguales en el mismo instante
- * se distinguen por milisegundos: la persona elige uno y ese mismo vuelve.
- */
-function choiceTimes(notices: CheckNotice[]): Map<number, string> {
-  const taken = new Map<number, number>();
-  const out = new Map<number, string>();
-  for (const notice of [...notices].sort((a, b) => a.id - b.id)) {
-    const at = notice.occurred_at.getTime();
-    const n = taken.get(at) ?? 0;
-    taken.set(at, n + 1);
-    out.set(notice.id, new Date(at + n).toISOString());
-  }
-  return out;
-}
-
-/**
  * Decide con los avisos de la tienda dentro de la ventana. No adivina: con dos
  * avisos posibles devuelve las opciones, y nunca dice que hay otra transferencia
  * parecida sin la misma referencia o el mismo pagador.
@@ -104,15 +88,12 @@ function choiceTimes(notices: CheckNotice[]): Map<number, string> {
 export function decideCheck(question: CheckQuestion, notices: CheckNotice[], accounts: CheckAccount[]): CheckDecision {
   const { reading, asked_at } = question;
   let same = notices.filter((n) => Math.abs(n.amount - question.amount) < 0.01);
-  const times = choiceTimes(same);
 
-  // La persona eligió una opción (o dio la misma hora del aviso).
+  // La persona dio la misma hora del aviso.
   if (!reading && asked_at) {
-    const picked = same.filter((n) => times.get(n.id) === asked_at.toISOString());
     const minute = Math.floor(asked_at.getTime() / 60_000);
     const sameMinute = same.filter((n) => Math.floor(n.occurred_at.getTime() / 60_000) === minute);
-    if (picked.length === 1) same = picked;
-    else if (sameMinute.length === 1) same = sameMinute;
+    if (sameMinute.length === 1) same = sameMinute;
   }
   const byReference = same.filter((n) => sameReference(reading, n));
   if (byReference.length) same = byReference;
@@ -135,18 +116,14 @@ export function decideCheck(question: CheckQuestion, notices: CheckNotice[], acc
   const nearestUsed = byNearest[0];
 
   if (!free.length && nearestUsed) return { status: 'already_used', notice: nearestUsed };
-  // Una foto sin hora puede ser la del pago ya usado: se muestran todos.
-  if (reading && !asked_at && nearestUsed) return several([...free, ...byNearest].slice(0, MAX_MATCHES), times);
-  if (free.length === 1) {
-    // Con foto, el aviso ya usado puede ser justo el de ESTA transferencia.
-    if (reading && asked_at && nearestUsed) {
-      const gap = distance(nearestUsed) - distance(free[0]);
-      if (gap < 0) return { status: 'already_used', notice: nearestUsed };
-      if (gap === 0) return several([free[0], nearestUsed], times);
-    }
-    return { status: 'confirmed', notice: free[0] };
+  // Con foto, un aviso usado puede ser justo el de ESTA transferencia, y también el libre: elige la persona.
+  if (reading && free.length && nearestUsed) {
+    const nearestFree = Math.min(...free.map(distance));
+    const candidates = byNearest.filter((n) => distance(n) <= nearestFree);
+    if (candidates.length) return several([...free, ...candidates].sort((a, b) => distance(a) - distance(b)).slice(0, MAX_MATCHES));
   }
-  if (free.length > 1) return several(free, times);
+  if (free.length === 1) return { status: 'confirmed', notice: free[0] };
+  if (free.length > 1) return several(free);
 
   const other = reading ? otherAmount(question, notices) : null;
   if (other) {
@@ -159,16 +136,18 @@ export function decideCheck(question: CheckQuestion, notices: CheckNotice[], acc
   return { status: 'pending', untrusted: same.length > 0 };
 }
 
-function several(notices: CheckNotice[], times: Map<number, string>): CheckDecision {
+function several(notices: CheckNotice[]): CheckDecision {
   return {
     status: 'several_matches',
     matches: [...notices]
       .sort((a, b) => a.occurred_at.getTime() - b.occurred_at.getTime() || a.id - b.id)
       .slice(0, MAX_MATCHES)
       .map((n) => ({
-        occurred_at: times.get(n.id) ?? n.occurred_at.toISOString(),
+        notice_id: n.id,
+        occurred_at: n.occurred_at.toISOString(),
         payer_name: n.payer_name,
         bank: bankLabel(n.bank),
+        used: !!n.use,
       })),
   };
 }

@@ -254,9 +254,74 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     if (result.outcome === 'answered') throw new Error('Adivinó');
     expect(result).toMatchObject({ reason: 'several_matches' });
     expect(result.matches.map((match) => match.payer_name)).toEqual(['Luis Prueba', 'Rosa Prueba']);
-    // La opción elegida vuelve con su hora y ya no hay duda.
-    const picked = await as(ana, () => server().check({ channel: 'vex', amount, around: result.matches[0].occurred_at }));
-    expect(answered(picked)).toMatchObject({ status: 'confirmed', bank_notice: { payer_name: 'Luis Prueba' } });
+    // La opción elegida sigue en la misma consulta y ya no hay duda.
+    const { check_id, matches } = result;
+    const picked = await as(ana, () => server().pick(check_id as number, matches[0].notice_id));
+    expect(answered(picked)).toMatchObject({ check_id, status: 'confirmed', bank_notice: { payer_name: 'Luis Prueba' } });
+    // Se puede corregir mientras no se aplique, pero solo con un pago igual y de quien preguntó.
+    const fixed = await as(ana, () => server().pick(check_id as number, matches[1].notice_id));
+    expect(answered(fixed)).toMatchObject({ bank_notice: { payer_name: 'Rosa Prueba' } });
+    const strange = await notice(amount + 500);
+    await expect(as(ana, () => server().pick(check_id as number, strange.id))).rejects.toMatchObject({ errorCode: 'PAYVAL_CHECK_NOT_CONFIRMED' });
+    await expect(as(beto, () => server().pick(check_id as number, matches[0].notice_id))).rejects.toMatchObject({ errorCode: 'PAYVAL_CHECK_NOT_FOUND' });
+  });
+
+  it('dos pagos iguales: el comprobante del elegido queda en su venta y no cobra otra', async () => {
+    const amount = nextAmount();
+    const at = Date.now() - 4 * 60_000;
+    const [first, second] = [await sale(amount), await sale(amount)];
+    const deAna = await notice(amount, { payer_name: 'Ana Cliente', occurred_at: new Date(at) });
+    await notice(amount, { payer_name: 'Beto Cliente' });
+    // La hora de la foto queda más cerca del pago de Beto.
+    reads(amount, { payer_name: null });
+    const content = `iguales-${run}`;
+    const file = await photo(ana, content);
+    const asked = await as(ana, () => server().check({ channel: 'vex', attachment_id: file }));
+    if (asked.outcome === 'answered') throw new Error('Adivinó');
+    const id = asked.check_id as number;
+    expect(answered(await as(ana, () => server().pick(id, deAna.id)))).toMatchObject({
+      check_id: id, status: 'confirmed', bank_notice: { payer_name: 'Ana Cliente' },
+    });
+    expect(await as(ana, () => server().apply(id, first.ref))).toMatchObject({ applied_to: { payment_ref: first.ref } });
+
+    // La misma foto otra vez, de otra persona: ya se usó, aunque el pago de Beto siga libre.
+    const again = answered(await as(beto, async () => server().check({ channel: 'vex', attachment_id: await photo(beto, content) })));
+    expect(again).toMatchObject({ status: 'already_used', can_apply: false, used_in: { payment_ref: first.ref } });
+    await expect(as(beto, () => server().apply(again.check_id, second.ref))).rejects.toMatchObject({ errorCode: 'PAYVAL_CHECK_NOT_CONFIRMED' });
+    // Al reabrir la tarjeta sigue aplicada, y elegir otra vez no la cambia.
+    for (const reopen of [() => server().get(id), () => server().pick(id, deAna.id)]) {
+      expect(await as(ana, reopen)).toMatchObject({ status: 'confirmed', applied_to: { payment_ref: first.ref } });
+    }
+    expect(await paymentState(second.paymentId)).toBe('pending');
+  });
+
+  it('si el pago elegido se usó en otra venta, la consulta no se pasa sola al de otro cliente', async () => {
+    const amount = nextAmount();
+    const [first, second] = [await sale(amount), await sale(amount)];
+    const chosen = await notice(amount, { payer_name: 'Ana Cliente' });
+    await notice(amount, { payer_name: 'Beto Cliente', occurred_at: new Date(Date.now() - 60_000) });
+    const asked = await as(ana, () => server().check({ channel: 'vex', amount }));
+    if (asked.outcome === 'answered') throw new Error('Adivinó');
+    const id = asked.check_id as number;
+    await as(ana, () => server().pick(id, chosen.id));
+    await as(beto, () => actionsOf(server()).validate(first.ref, { notice_id: chosen.id }));
+    for (let i = 0; i < 2; i++) {
+      expect(answered(await as(ana, () => server().get(id)))).toMatchObject({ status: 'already_used', used_in: { payment_ref: first.ref } });
+    }
+    await expect(as(ana, () => server().apply(id, second.ref))).rejects.toBeDefined();
+    expect(await paymentState(second.paymentId)).toBe('pending');
+  });
+
+  it('cobrada con un paso posterior fallido: queda aplicada y avisa que revise la venta', async () => {
+    const amount = nextAmount();
+    await notice(amount);
+    const { ref } = await sale(amount);
+    const { check_id } = await byAmount(ana, amount);
+    const service = server();
+    const real = actionsOf(service).validate.bind(actionsOf(service));
+    jest.spyOn(actionsOf(service), 'validate').mockImplementation(async (...args) => ({ ...(await real(...args)), warning: 'POST_COMMIT_EFFECT_FAILED' }));
+    expect(await as(ana, () => service.apply(check_id, ref))).toMatchObject({ applied_to: { payment_ref: ref }, warning: true });
+    expect(await as(ana, () => server().get(check_id))).toMatchObject({ warning: true });
   });
 
   it('solo con permiso de consultar ve la respuesta, pero no puede aplicar', async () => {

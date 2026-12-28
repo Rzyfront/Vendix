@@ -1,6 +1,7 @@
 import type { VexBlockService } from '../../../domains/store/vex/services/vex-block.service';
 import type { PaymentCheckInput } from '../../../domains/store/payment-validation/contracts/payment-check.contract';
 import type { PaymentCheckService } from '../../../domains/store/payment-validation/check/payment-check.service';
+import { APPLIED_WARNING } from '../../../domains/store/payment-validation/check/payment-check.text';
 import {
   RegisteredTool,
   ToolPreview,
@@ -13,14 +14,15 @@ export const CHECK_PAYMENT = 'check_payment';
 export const APPLY_PAYMENT_CHECK = 'apply_payment_check';
 
 export interface PaymentCheckToolDeps {
-  checks: Pick<PaymentCheckService, 'check' | 'get' | 'apply' | 'describe'>;
+  checks: Pick<PaymentCheckService, 'check' | 'pick' | 'get' | 'apply' | 'describe'>;
   blocks: Pick<VexBlockService, 'create' | 'toUiBlock'>;
   /** Por dónde escribe la persona: en WhatsApp no hay tarjetas. */
   channelOf(conversation_id: number | undefined): Promise<'vex' | 'whatsapp'>;
 }
 
 /** Lo único que se puede preguntar. Tienda, persona y lectura los pone el servidor. */
-const CHECK_ARGS = new Set(['attachment_id', 'amount', 'around', 'payment_ref']);
+const CHECK_ARGS = new Set(['attachment_id', 'amount', 'around', 'payment_ref', 'check_id', 'notice_id']);
+const PICK_ARGS = new Set(['check_id', 'notice_id']);
 const APPLY_ARGS = new Set(['check_id', 'payment_ref']);
 
 /**
@@ -61,11 +63,19 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
           around: {
             type: 'string',
             description:
-              'Hora aproximada del pago, en ISO y UTC (2027-01-05T20:40:00Z). Solo con amount y si la persona la dijo; sin ella se miran los últimos 30 minutos. Si eligió entre varios pagos, el occurred_at exacto de ese.',
+              'Hora aproximada del pago, en ISO y UTC (2027-01-05T20:40:00Z). Solo con amount y si la persona la dijo; sin ella se miran los últimos 30 minutos.',
           },
           payment_ref: {
             type: 'string',
             description: 'Solo si preguntó por una venta concreta: order_payment:123.',
+          },
+          check_id: {
+            type: 'number',
+            description: 'Solo si la persona ya eligió uno de varios pagos (several_matches): el check_id de esa respuesta, con notice_id y nada más.',
+          },
+          notice_id: {
+            type: 'number',
+            description: 'El notice_id del pago que eligió la persona en matches. Nunca lo elijas tú.',
           },
         },
       },
@@ -75,7 +85,14 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
         if (extra) return failure(CHECK_PAYMENT, extra);
         try {
           const channel = await channelOf(context.conversation_id);
-          const result = await checks.check({ ...given, channel } as PaymentCheckInput);
+          const picking = 'check_id' in given || 'notice_id' in given;
+          const complete = Object.keys(given).length === 2 && Object.keys(given).every((key) => PICK_ARGS.has(key));
+          if (picking && !(complete && Object.values(given).every((id) => Number.isInteger(id) && Number(id) > 0))) {
+            return failure(CHECK_PAYMENT, 'Para elegir un pago envía solo check_id y notice_id.');
+          }
+          const result = picking
+            ? await checks.pick(Number(given.check_id), Number(given.notice_id))
+            : await checks.check({ ...given, channel } as PaymentCheckInput);
           const on_card = channel === 'vex' && result.outcome === 'answered' && !!context.conversation_id;
           const message = await checks.describe(result, channel === 'vex');
           const data = {
@@ -87,10 +104,12 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
                   can_apply: channel === 'vex' && result.can_apply,
                   sale_options: channel === 'vex' ? result.sale_options : [],
                 }
-              : { status: result.reason, matches: result.matches, asked_amount: result.asked_amount }),
+              : { status: result.reason, check_id: result.check_id, matches: result.matches, asked_amount: result.asked_amount }),
             next_step: on_card
               ? 'La respuesta y los botones ya están en una tarjeta que se actualiza sola: di solo una frase con el resultado. No vuelvas a consultar mientras espera.'
-              : 'Repite message tal cual.',
+              : result.outcome === 'needs_input' && result.reason === 'several_matches'
+                ? 'Repite message tal cual. Cuando la persona elija, llama otra vez solo con check_id y el notice_id de ese pago: así queda el mismo comprobante.'
+                : 'Repite message tal cual.',
           };
           if (!on_card) return JSON.stringify(buildToolSuccessEnvelope(CHECK_PAYMENT, data));
           const block = await blocks.toUiBlock(
@@ -137,7 +156,7 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
             buildToolSuccessEnvelope(APPLY_PAYMENT_CHECK, {
               applied_to: answer.applied_to,
               amount: answer.bank_notice?.amount ?? answer.asked_amount,
-              message: `✅ Pago aplicado a ${answer.applied_to?.order_label ?? 'la venta'}.`,
+              message: `✅ Pago aplicado a ${answer.applied_to?.order_label ?? 'la venta'}.${answer.warning ? ` ⚠️ ${APPLIED_WARNING}` : ''}`,
             }),
           );
         } catch (error) {

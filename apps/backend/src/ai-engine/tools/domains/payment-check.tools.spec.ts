@@ -10,6 +10,7 @@ const CONFIRMED = {
 function build(result: unknown = CONFIRMED, channel: 'vex' | 'whatsapp' = 'vex') {
   const checks = {
     check: jest.fn().mockResolvedValue(result),
+    pick: jest.fn().mockResolvedValue(CONFIRMED),
     get: jest.fn().mockResolvedValue(result),
     apply: jest.fn().mockResolvedValue({ ...CONFIRMED, applied_to: MESA }),
     describe: jest.fn().mockResolvedValue('✅ Confirmado'),
@@ -49,10 +50,22 @@ describe('check_payment', () => {
   });
 
   it('si falta algo, lo pide en texto', async () => {
-    const t = build({ outcome: 'needs_input', reason: 'several_matches', matches: [{ occurred_at: 'x' }], asked_amount: 45000, missing: [] });
+    const t = build({ outcome: 'needs_input', reason: 'several_matches', check_id: 9, matches: [{ notice_id: 3, occurred_at: 'x' }], asked_amount: 45000, missing: [] });
     const out = await t.call({ amount: 45000 });
-    expect(out.data).toMatchObject({ status: 'several_matches', matches: [{ occurred_at: 'x' }] });
+    expect(out.data).toMatchObject({ status: 'several_matches', check_id: 9, matches: [{ notice_id: 3, occurred_at: 'x' }] });
     expect(t.blocks.create).not.toHaveBeenCalled();
+  });
+
+  it('el pago elegido sigue la misma consulta: no abre otra sin el comprobante', async () => {
+    const t = build();
+    const out = await t.call({ check_id: 9, notice_id: 3 });
+    expect(t.checks.pick).toHaveBeenCalledWith(9, 3);
+    expect(t.checks.check).not.toHaveBeenCalled();
+    expect(out.data).toMatchObject({ kind: 'payment_check', check_id: 9 });
+    for (const args of [{ check_id: 9 }, { notice_id: 3, amount: 45000 }, { check_id: 9, notice_id: 3, amount: 45000 }, { check_id: 'x', notice_id: 3 }]) {
+      expect((await t.call(args)).error).toContain('solo check_id y notice_id');
+    }
+    expect(t.checks.pick).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -75,6 +88,13 @@ describe('apply_payment_check', () => {
   ])('no propone aplicar un pago %s', async (_name, result) => {
     const preview = await build(result).apply.preview!({ check_id: 9, payment_ref: MESA.payment_ref }, {});
     expect(preview.status).toBe('error');
+  });
+
+  it('si quedó cobrada pero falló un paso posterior, lo dice', async () => {
+    const t = build();
+    t.checks.apply.mockResolvedValue({ ...CONFIRMED, applied_to: MESA, warning: true });
+    const out = JSON.parse(await t.apply.handler!({ check_id: 9, payment_ref: MESA.payment_ref }, {}));
+    expect(out.data.message).toContain('Revisa la mesa o la orden');
   });
 
   it('si otro lo usó antes, lo dice y no lo da por hecho', async () => {

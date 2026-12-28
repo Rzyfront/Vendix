@@ -1273,6 +1273,14 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
         expect((await tap(button(asked, 'Aprobar'))).body).toBe('Ese cambio ya se aplicó.');
       });
 
+      it('si quedó cobrada pero falló un paso posterior, avisa que revise la venta', async () => {
+        checked.apply.mockResolvedValue({ applied_to: { payment_ref: ref, order_label: 'Mesa 12' }, warning: true });
+        await tap(button(await tap(CHOICE.applyPayment(9, ref)), 'Aprobar'));
+        const { body } = await say('45000');
+        expect(body).toContain('aplicado a la Mesa 12');
+        expect(body).toContain('Revisa la mesa o la orden');
+      });
+
       it('si entre el resumen y el valor lo usaron en otra venta, no se aplica', async () => {
         await tap(button(await tap(CHOICE.applyPayment(9, ref)), 'Aprobar'));
         checked.get.mockResolvedValue(confirmed({ status: 'already_used', sale_options: [] }));

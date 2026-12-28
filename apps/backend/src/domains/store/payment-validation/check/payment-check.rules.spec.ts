@@ -63,9 +63,18 @@ describe('decideCheck', () => {
   it('un aviso ya usado se dice; con otro libre igual, no se adivina', () => {
     expect(decideCheck(ask(), [used(1)], ACCOUNTS)).toMatchObject({ status: 'already_used' });
     const both = [used(1), notice({ id: 2, occurred_at: min(4) })];
-    expect(decideCheck(ask({ asked_at: AT, reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'already_used', notice: { id: 1 } });
+    expect(decideCheck(ask({ asked_at: AT, reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'several_matches' });
     expect(decideCheck(ask({ asked_at: min(4), reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
     expect(decideCheck(ask({ asked_at: min(2), reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'several_matches' });
+    // La foto de Beto cae más cerca del aviso ya usado de Ana: se ven los dos, y cuál ya se usó.
+    expect(decideCheck(ask({ asked_at: min(1), reading: reading() }), both, ACCOUNTS)).toMatchObject({
+      status: 'several_matches', matches: [{ notice_id: 1, used: true }, { notice_id: 2, used: false }],
+    });
+    // Con dos libres también se muestra el usado que quedó más cerca.
+    const three = [...both, notice({ id: 3, occurred_at: min(5) })];
+    expect(decideCheck(ask({ asked_at: AT, reading: reading() }), three, ACCOUNTS)).toMatchObject({
+      matches: [{ notice_id: 1, used: true }, { notice_id: 2 }, { notice_id: 3 }],
+    });
   });
 
   it('una foto sin hora, con un aviso usado y otro libre, muestra los dos', () => {
@@ -80,9 +89,7 @@ describe('decideCheck', () => {
     const twins = [notice({ id: 1, payer_name: 'Ana' }), notice({ id: 2, payer_name: 'Luis' })];
     const decision = decideCheck(ask(), twins, ACCOUNTS);
     if (decision.status !== 'several_matches') throw new Error(decision.status);
-    expect(new Set(decision.matches.map((m) => m.occurred_at)).size).toBe(2);
-    const picked = decideCheck(ask({ asked_at: new Date(decision.matches[1].occurred_at) }), twins, ACCOUNTS);
-    expect(picked).toMatchObject({ status: 'confirmed', notice: { payer_name: decision.matches[1].payer_name } });
+    expect(decision.matches).toMatchObject([{ notice_id: 1, payer_name: 'Ana' }, { notice_id: 2, payer_name: 'Luis' }]);
   });
 
   it('la referencia ayuda a escoger, pero su falta no frena', () => {

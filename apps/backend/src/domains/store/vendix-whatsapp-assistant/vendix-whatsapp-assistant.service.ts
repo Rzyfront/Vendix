@@ -242,7 +242,7 @@ export class VendixWhatsappAssistantService {
       case 'payment':
         return this.payments ? this.payments.byAmount(store, command.amount) : menu(store, stores, context);
       case 'payment_pick':
-        return this.payments ? this.payments.byAmount(store, command.amount, command.around) : menu(store, stores, context);
+        return this.payments ? this.payments.byPick(store, command.check_id, command.notice_id) : menu(store, stores, context);
       case 'payment_apply':
         return approval(await this.approvals.proposePaymentCheck(who, store, command.check_id, command.payment_ref));
       case 'help':

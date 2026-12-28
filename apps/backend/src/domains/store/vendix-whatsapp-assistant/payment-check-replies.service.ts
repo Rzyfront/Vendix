@@ -15,7 +15,6 @@ import { checkWhen, plainName } from '../payment-validation/check/payment-check.
 import {
   PAYMENT_CHECK_PERMISSION,
   PAYMENT_CHECK_SETTLED_EVENT,
-  PaymentCheckInput,
   PaymentCheckResult,
   PaymentCheckSettledEvent,
 } from '../payment-validation/contracts/payment-check.contract';
@@ -47,11 +46,16 @@ export class PaymentCheckReplies {
   ) {}
 
   /** `amount: null`: dijo «confírmame este pago» sin la foto ni el valor. */
-  async byAmount(store: AssistantStore, amount: number | null, around?: string): Promise<Reply> {
+  async byAmount(store: AssistantStore, amount: number | null): Promise<Reply> {
     const denied = this.denied(store);
     if (denied) return denied;
     if (amount === null) return this.say(store, 'Envíame la foto del comprobante o escríbeme el valor, por ejemplo «¿entraron 45 mil?».');
-    return this.check(store, { channel: 'whatsapp', amount, ...(around ? { around } : {}) });
+    return this.answer(store, () => this.checks.check({ channel: 'whatsapp', amount }));
+  }
+
+  /** Uno de varios pagos iguales: sigue la misma consulta, con su comprobante. */
+  async byPick(store: AssistantStore, check_id: number, notice_id: number): Promise<Reply> {
+    return this.denied(store) ?? this.answer(store, () => this.checks.pick(check_id, notice_id));
   }
 
   async byPhoto(store: AssistantStore, media_id: string): Promise<Reply> {
@@ -73,7 +77,7 @@ export class PaymentCheckReplies {
       if (!(error instanceof VendixHttpException) || error.getStatus() >= 500) throw error;
       return this.say(store, 'No puedo abrir ese archivo. Envíame otra foto o escríbeme el valor.');
     }
-    return this.check(store, { channel: 'whatsapp', attachment_id });
+    return this.answer(store, () => this.checks.check({ channel: 'whatsapp', attachment_id }));
   }
 
   /** Terminó la espera: llegó, o se venció el tiempo. La referencia evita repetir el mensaje. */
@@ -105,9 +109,9 @@ export class PaymentCheckReplies {
     }
   }
 
-  private async check(store: AssistantStore, input: PaymentCheckInput): Promise<Reply> {
+  private async answer(store: AssistantStore, ask: () => Promise<PaymentCheckResult>): Promise<Reply> {
     try {
-      return await this.toReply(store, await this.checks.check(input));
+      return await this.toReply(store, await ask());
     } catch (error) {
       if (error instanceof VendixHttpException && error.getStatus() < 500) return this.say(store, safeReply(error.message));
       throw error;
@@ -123,15 +127,15 @@ export class PaymentCheckReplies {
   private async options(store: AssistantStore, result: PaymentCheckResult, can_offer: boolean): Promise<OutboundInteractive> {
     const tz = await resolveStoreTimezoneOrDefault(this.store_prisma, store.id);
     if (result.outcome === 'needs_input') {
-      const amount = result.asked_amount;
-      if (result.reason !== 'several_matches' || !amount) return buttons(MENU_BUTTON);
+      const { check_id } = result;
+      if (result.reason !== 'several_matches' || !check_id) return buttons(MENU_BUTTON);
       return {
         type: 'list',
         button: 'Elegir pago',
         rows: result.matches.map((match) => ({
-          id: CHOICE.pickPayment(amount, match.occurred_at),
+          id: CHOICE.pickPayment(check_id, match.notice_id),
           title: cut(checkWhen(match.occurred_at, tz), ROW_TITLE),
-          description: cut([plainName(match.payer_name), plainName(match.bank)].filter(Boolean).join(' · ') || 'Sin nombre', ROW_DESCRIPTION),
+          description: cut([match.used && 'Ya se usó', plainName(match.payer_name), plainName(match.bank)].filter(Boolean).join(' · ') || 'Sin nombre', ROW_DESCRIPTION),
         })),
       };
     }

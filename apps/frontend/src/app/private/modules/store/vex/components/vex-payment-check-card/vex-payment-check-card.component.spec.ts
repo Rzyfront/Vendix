@@ -28,6 +28,7 @@ function answer(over: Partial<Extract<VexPaymentCheck, { outcome: 'answered' }>>
 describe('VexPaymentCheckCardComponent', () => {
   let fixture: ComponentFixture<VexPaymentCheckCardComponent>;
   let api: jasmine.SpyObj<VexApiService>;
+  let toast: jasmine.SpyObj<ToastService>;
 
   beforeEach(() => {
     jasmine.clock().install();
@@ -37,13 +38,14 @@ describe('VexPaymentCheckCardComponent', () => {
       'applyPaymentCheck',
       'pickPaymentCheck',
     ]);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'warning']);
     TestBed.configureTestingModule({
       imports: [VexPaymentCheckCardComponent],
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: VexApiService, useValue: api },
-        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
+        { provide: ToastService, useValue: toast },
       ],
     });
   });
@@ -109,26 +111,28 @@ describe('VexPaymentCheckCardComponent', () => {
     expect(api.getPaymentCheckQuietly).toHaveBeenCalledTimes(2);
   });
 
-  it('si llegan dos pagos iguales, deja elegir cuál es y sigue con ese', () => {
-    const at = '2027-01-05T20:42:00.001Z';
+  it('si llegan dos pagos iguales, deja elegir cuál es y sigue con la misma consulta', () => {
+    const at = '2027-01-05T20:42:00.000Z';
     const el = render({
       outcome: 'needs_input',
       reason: 'several_matches',
       message: 'Llegaron 2 pagos. ¿Cuál es?',
       asked_amount: 45000,
       matches: [
-        { occurred_at: '2027-01-05T20:42:00.000Z', payer_name: 'Ana', bank: 'Nequi' },
-        { occurred_at: at, payer_name: null, bank: 'Bancolombia' },
+        { notice_id: 3, occurred_at: at, payer_name: 'Ana', bank: 'Nequi', used: true },
+        { notice_id: 4, occurred_at: at, payer_name: null, bank: 'Bancolombia', used: false },
       ],
     });
-    expect(el.textContent).toContain('Ana');
-    api.pickPaymentCheck.and.returnValue(of(answer({ check_id: 10 })));
+    expect(el.textContent).toContain('Ana · Ya se usó');
+    api.pickPaymentCheck.and.returnValue(of(answer()));
     tap(el, 'Bancolombia');
-    expect(api.pickPaymentCheck).toHaveBeenCalledOnceWith(45000, at);
+    expect(api.pickPaymentCheck).toHaveBeenCalledOnceWith(9, 4);
     tap(el, 'Mesa 12');
-    api.applyPaymentCheck.and.returnValue(of(answer({ check_id: 10, sale_options: [], can_apply: false, applied_to: MESA })));
+    api.applyPaymentCheck.and.returnValue(of(answer({ sale_options: [], can_apply: false, applied_to: MESA, warning: true })));
     tap(el, 'Aplicar');
-    expect(api.applyPaymentCheck).toHaveBeenCalledOnceWith(10, 'order_payment:5');
+    expect(api.applyPaymentCheck).toHaveBeenCalledOnceWith(9, 'order_payment:5');
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('si otra persona lo usó, dice por qué y muestra cómo quedó', () => {

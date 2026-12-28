@@ -1,4 +1,4 @@
-import { IsISO8601, IsNumber, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { IsInt, IsISO8601, IsNumber, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
 
 const PAYMENT_REF = /^(order_payment|payment_request):[1-9]\d{0,9}$/;
 
@@ -26,6 +26,14 @@ export class CreatePaymentCheckDto {
   @IsOptional()
   @Matches(PAYMENT_REF)
   payment_ref?: string;
+}
+
+/** Uno de los pagos iguales que mostró la consulta. */
+export class PickPaymentCheckDto {
+  @IsInt()
+  @Min(1)
+  @Max(2_147_483_647)
+  notice_id!: number;
 }
 
 export class ApplyPaymentCheckDto {

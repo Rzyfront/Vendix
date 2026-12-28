@@ -107,8 +107,9 @@ function readInput(message: Json, text: string): AssistantInput | null {
   const media_id = str(record(message.audio).id);
   if (media_id) return { type: 'audio', media_id };
   // El texto que acompaña la foto no se usa: la foto ya es la pregunta.
+  // Una imagen adjuntada como documento también sirve; al bajarla se miran sus bytes.
   const document = record(message.document);
-  const photo = str(record(message.image).id) ?? (str(document.mime_type) === 'application/pdf' ? str(document.id) : null);
+  const photo = str(record(message.image).id) ?? (/^(application\/pdf|image\/)/.test(str(document.mime_type) ?? '') ? str(document.id) : null);
   if (photo) return { type: 'image', media_id: photo };
   return text ? { type: 'text', text: text.slice(0, MAX_QUESTION) } : null;
 }

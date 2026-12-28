@@ -3,7 +3,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import type { PaymentCheckInput, PaymentCheckResult, PaymentCheckView } from '../contracts/payment-check.contract';
-import { ApplyPaymentCheckDto, CreatePaymentCheckDto } from './payment-check.dto';
+import { ApplyPaymentCheckDto, CreatePaymentCheckDto, PickPaymentCheckDto } from './payment-check.dto';
 import { PaymentCheckService } from './payment-check.service';
 
 /** QUI-1462 — «¿entró este pago?». Preguntar y validar son permisos distintos. */
@@ -27,6 +27,13 @@ export class PaymentCheckController {
   @Permissions('store:payments:check')
   async get(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(await this.view(await this.checks.get(id)), 'Consulta de pago');
+  }
+
+  @Post(':id/pick')
+  @Permissions('store:payments:check')
+  @HttpCode(HttpStatus.OK)
+  async pick(@Param('id', ParseIntPipe) id: number, @Body() dto: PickPaymentCheckDto) {
+    return this.responseService.success(await this.view(await this.checks.pick(id, dto.notice_id)), 'Consulta de pago');
   }
 
   @Post(':id/apply')

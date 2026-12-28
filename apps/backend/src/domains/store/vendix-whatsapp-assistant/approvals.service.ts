@@ -20,7 +20,7 @@ import {
   PreparedChange,
 } from '../change-approvals/change-engine';
 import { OrdersService } from '../orders/orders.service';
-import { toSale } from '../payment-validation/check/payment-check.text';
+import { APPLIED_WARNING, toSale } from '../payment-validation/check/payment-check.text';
 import { PaymentCheckService, VALIDATE_PERMISSION } from '../payment-validation/check/payment-check.service';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
 import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
@@ -536,9 +536,9 @@ export class VendixWhatsappApprovalsService {
     if (!checked || !this.checks || toolPreviewHash(checked.preview) !== row.preview_hash) return CHANGED;
     progress.started = true;
     try {
-      const { applied_to } = await this.checks.apply(check_id, payment_ref);
+      const { applied_to, warning } = await this.checks.apply(check_id, payment_ref);
       const money = (await this.queries.exactMoney())(checked.amount);
-      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.` };
+      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.${warning ? `\n⚠️ ${APPLIED_WARNING}` : ''}` };
     } catch (error) {
       if (error instanceof VendixHttpException && error.getStatus() < 500) {
         return { status: 'failed', text: `No se aplicó el pago. ${this.plain(error.message)}` };

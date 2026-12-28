@@ -12,7 +12,7 @@ const answer = (over: Partial<PaymentCheckAnswer> = {}): PaymentCheckAnswer => (
   sale_options: [MESA], can_apply: true, follow_up_until: null, untrusted_notice: false, receipt_state: null, applied_to: null, ...over,
 });
 const none = (over: Partial<PaymentCheckNoAnswer>): PaymentCheckNoAnswer => ({
-  outcome: 'needs_input', reason: 'unreadable', matches: [], asked_amount: null, missing: [], ...over,
+  outcome: 'needs_input', reason: 'unreadable', check_id: null, matches: [], asked_amount: null, missing: [], ...over,
 });
 const say = (result: PaymentCheckAnswer | PaymentCheckNoAnswer, over = {}) => describeCheck(result, { ...options, ...over });
 
@@ -21,6 +21,10 @@ describe('describeCheck', () => {
     expect(say(answer())).toMatch(/^✅ Confirmado: entraron \$45\.000 a las 0?3:42.*, de Rosa Prueba\. Banco: Nequi\.\n¿Lo aplico a la Mesa 12\?$/);
     expect(say(answer({ sale_options: [MESA, { ...MESA, order_label: 'Mesa 3' }] }))).toContain('¿A cuál venta lo aplico?');
     expect(say(answer({ sale_options: [] }))).toContain('por asignar en Pagos');
+    expect(say(answer({ bank_notice: { ...NOTICE, payer_bank: 'Daviplata' } }))).toContain('Banco: Nequi. Pagó desde Daviplata.');
+    const applied = { sale_options: [], can_apply: false, applied_to: MESA };
+    expect(say(answer({ ...applied, warning: true }))).toContain('un paso posterior no se completó. Revisa la mesa o la orden.');
+    expect(say(answer(applied))).not.toContain('Revisa la mesa');
     expect(say(answer({ sale_options: [] }), { can_validate: false })).toContain('pídeselo a quien valida');
     expect(say(answer(), { offer_apply: false })).toContain('Aplícalo a su venta en Vendix');
   });
@@ -54,9 +58,12 @@ describe('describeCheck', () => {
     expect(say(none({ reason: 'assistant_off' }))).toContain('Asistente de validación');
     const several = none({
       reason: 'several_matches', asked_amount: 45000,
-      matches: [{ occurred_at: '2027-01-05T20:42:00Z', payer_name: 'Ana', bank: 'Nequi' }, { occurred_at: '2027-01-05T20:45:00Z', payer_name: null, bank: 'Nequi' }],
+      matches: [
+        { notice_id: 1, occurred_at: '2027-01-05T20:42:00Z', payer_name: 'Ana', bank: 'Nequi', used: false },
+        { notice_id: 2, occurred_at: '2027-01-05T20:45:00Z', payer_name: null, bank: 'Nequi', used: true },
+      ],
     });
-    expect(say(several)).toMatch(/Llegaron 2 pagos de \$45\.000\. ¿Cuál es\?\n1\. .*, de Ana \(Nequi\)\n2\. /);
+    expect(say(several)).toMatch(/Llegaron 2 pagos de \$45\.000\. ¿Cuál es\?\n1\. .*, de Ana \(Nequi\)\n2\. .*\(Nequi\), ya se usó$/);
   });
 
   it('un nombre del aviso es un dato: sin saltos, enlaces ni formato', () => {

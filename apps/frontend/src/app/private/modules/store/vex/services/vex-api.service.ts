@@ -431,10 +431,10 @@ export class VexApiService {
     return this.getPaymentCheck(checkId).pipe(catchError(() => of(null)));
   }
 
-  /** Uno de varios pagos iguales: es otra consulta, con el valor y la hora exacta de ese. */
-  pickPaymentCheck(amount: number, around: string): Observable<VexPaymentCheck> {
+  /** Uno de varios pagos iguales: sigue la misma consulta, con su comprobante. */
+  pickPaymentCheck(checkId: number, noticeId: number): Observable<VexPaymentCheck> {
     return this.http
-      .post<{ data: VexPaymentCheck }>(this.paymentChecksBase, { amount, around })
+      .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/pick`, { notice_id: noticeId })
       .pipe(map((res) => res.data));
   }
 

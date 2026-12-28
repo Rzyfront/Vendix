@@ -71,13 +71,19 @@ export interface PaymentCheckAnswer {
   receipt_state: null | 'scheduled' | 'rejected';
   /** Venta a la que se aplicó desde esta consulta. */
   applied_to: null | { payment_ref: string; order_label: string };
+  /** De varios pagos iguales, el aviso que eligió la persona: esta consulta ya no mira otro. */
+  picked_notice_id?: number;
+  /** El cobro quedó hecho, pero falló un paso posterior: hay que revisar la mesa o la orden. */
+  warning?: boolean;
 }
 
 export interface PaymentCheckNoAnswer {
   outcome: 'needs_input';
   reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'several_matches' | 'reading';
-  /** Solo en several_matches; solo avisos con ese mismo valor. */
-  matches: Array<{ occurred_at: string; payer_name: string | null; bank: string }>;
+  /** Solo en several_matches: la consulta donde se elige, para que conserve su comprobante. */
+  check_id: number | null;
+  /** Solo en several_matches; solo avisos con ese mismo valor. `used`: ya respalda otra venta. */
+  matches: Array<{ notice_id: number; occurred_at: string; payer_name: string | null; bank: string; used: boolean }>;
   /** El valor preguntado o leído, si se supo. */
   asked_amount: number | null;
   /** Lo que no se alcanzó a leer en la foto. */

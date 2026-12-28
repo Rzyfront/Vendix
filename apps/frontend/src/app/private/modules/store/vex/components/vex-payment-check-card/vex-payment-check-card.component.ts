@@ -71,9 +71,9 @@ const POLL_MS = 5000;
           </div>
         } @else if (matches().length > 0) {
           <div class="flex flex-col gap-2">
-            @for (match of matches(); track match.occurred_at; let i = $index) {
+            @for (match of matches(); track match.notice_id; let i = $index) {
               <app-button variant="outline" size="sm" [fullWidth]="true" [disabled]="busy()" (clicked)="pick(match)">
-                {{ copy.pick(i + 1, hour(match.occurred_at), match.payer_name || match.bank) }}
+                {{ copy.pick(i + 1, hour(match.occurred_at), match.payer_name || match.bank, match.used) }}
               </app-button>
             }
           </div>
@@ -114,10 +114,7 @@ export class VexPaymentCheckCardComponent {
   private readonly review_ref = signal<string | null>(null);
 
   private readonly stop_polling = new Subject<void>();
-  private readonly block_check_id = computed(() => Number(this.block().data['check_id']) || 0);
-  /** Al elegir uno de varios pagos iguales, la tarjeta sigue con esa consulta. */
-  private readonly picked_id = signal<number | null>(null);
-  private readonly check_id = computed(() => this.picked_id() ?? this.block_check_id());
+  private readonly check_id = computed(() => Number(this.block().data['check_id']) || 0);
 
   protected readonly sales = computed(() => {
     const c = this.check();
@@ -126,7 +123,7 @@ export class VexPaymentCheckCardComponent {
 
   protected readonly matches = computed(() => {
     const c = this.check();
-    return c?.outcome === 'needs_input' && c.reason === 'several_matches' && c.asked_amount ? c.matches : [];
+    return c?.outcome === 'needs_input' && c.reason === 'several_matches' ? c.matches : [];
   });
 
   protected readonly link = computed<{ route: string[]; label: string } | null>(() => {
@@ -141,11 +138,8 @@ export class VexPaymentCheckCardComponent {
 
   constructor() {
     effect(() => {
-      this.block_check_id();
-      untracked(() => {
-        this.picked_id.set(null);
-        this.load();
-      });
+      this.check_id();
+      untracked(() => this.load());
     });
   }
 
@@ -175,20 +169,17 @@ export class VexPaymentCheckCardComponent {
   }
 
   protected pick(match: VexPaymentCheckMatch): void {
-    const c = this.check();
-    if (this.busy() || c?.outcome !== 'needs_input' || !c.asked_amount) return;
+    if (this.busy()) return;
     this.busy.set(true);
     this.error.set('');
     this.api
-      .pickPaymentCheck(c.asked_amount, match.occurred_at)
+      .pickPaymentCheck(this.check_id(), match.notice_id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (check) => {
           this.busy.set(false);
           this.show(check);
-          if (check.outcome !== 'answered') return;
-          this.picked_id.set(check.check_id);
-          if (this.isWaiting(check)) this.poll(check.check_id);
+          if (this.isWaiting(check)) this.poll(this.check_id());
         },
         error: (failure: unknown) => {
           this.busy.set(false);
@@ -208,7 +199,8 @@ export class VexPaymentCheckCardComponent {
         next: (check) => {
           this.busy.set(false);
           this.show(check);
-          this.toast.success(this.copy.applied(sale.order_label));
+          if (check.outcome === 'answered' && check.warning) this.toast.warning(this.copy.applied_warning(sale.order_label));
+          else this.toast.success(this.copy.applied(sale.order_label));
         },
         error: (failure: unknown) => {
           const parsed = parseApiError(failure);

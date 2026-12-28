@@ -17,7 +17,7 @@ export type AssistantCommand =
   /** «¿Entraron 45 mil?». `amount: null`: falta la foto o el valor. */
   | { kind: 'payment'; amount: number | null }
   /** Uno de varios pagos iguales. */
-  | { kind: 'payment_pick'; amount: number; around: string }
+  | { kind: 'payment_pick'; check_id: number; notice_id: number }
   | { kind: 'payment_apply'; check_id: number; payment_ref: string }
   | { kind: 'ask'; question: string };
 
@@ -32,8 +32,7 @@ export const CHOICE = {
   transfer: (id: number) => `wa:transfer:${id}`,
   approveMcp: (id: number) => `wa:mcp-approve:${id}`,
   discardMcp: (id: number) => `wa:mcp-discard:${id}`,
-  pickPayment: (amount: number, occurred_at: string) =>
-    `wa:pay-pick:${Math.round(amount * 100)}_${new Date(occurred_at).getTime()}`,
+  pickPayment: (check_id: number, notice_id: number) => `wa:pay-pick:${check_id}_${notice_id}`,
   applyPayment: (check_id: number, payment_ref: string) => {
     const [type, id] = payment_ref.split(':');
     return `wa:pay-apply:${check_id}_${type === 'payment_request' ? 'r' : 'o'}${id}`;
@@ -144,8 +143,8 @@ export const looksLikeAmount = (text: string): boolean => /^\s*\$?[\s\d.,']*\d[\
 export function readChoice(id: string): AssistantCommand | null {
   if (id === CHOICE.menu) return { kind: 'menu' };
   if (id === CHOICE.support) return { kind: 'support' };
-  const pick = /^wa:pay-pick:(\d{1,13})_(\d{13})$/.exec(id);
-  if (pick) return { kind: 'payment_pick', amount: Number(pick[1]) / 100, around: new Date(Number(pick[2])).toISOString() };
+  const pick = /^wa:pay-pick:([1-9]\d{0,8})_([1-9]\d{0,8})$/.exec(id);
+  if (pick) return { kind: 'payment_pick', check_id: Number(pick[1]), notice_id: Number(pick[2]) };
   const apply = /^wa:pay-apply:([1-9]\d{0,8})_([or])([1-9]\d{0,9})$/.exec(id);
   if (apply) {
     return {

@@ -26,9 +26,12 @@ export interface VexPaymentCheckSale {
 }
 
 export interface VexPaymentCheckMatch {
+  notice_id: number;
   occurred_at: string;
   payer_name: string | null;
   bank: string;
+  /** Ya respalda otra venta. */
+  used: boolean;
 }
 
 /** Lo que la tarjeta usa de `GET store/payment-checks/:id`. `message` ya viene en palabras. */
@@ -41,6 +44,8 @@ export type VexPaymentCheck = { message: string } & (
       can_apply: boolean;
       follow_up_until: string | null;
       applied_to: { payment_ref: string; order_label: string } | null;
+      /** Cobrada, pero hay que revisar la mesa o la orden. */
+      warning?: boolean;
     }
   | {
       outcome: 'needs_input';

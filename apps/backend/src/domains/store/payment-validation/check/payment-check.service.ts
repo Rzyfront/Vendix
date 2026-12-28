@@ -82,6 +82,8 @@ interface Subject {
   payment_ref: string | null;
   /** Aviso ya confirmado en esta consulta: se vuelve a mirar ESE, no otro igual. */
   pinned: number | null;
+  /** El que eligió la persona entre varios iguales: nunca se cambia por otro. */
+  picked: number | null;
   follow_up_until: Date | null;
 }
 
@@ -201,6 +203,32 @@ export class PaymentCheckService {
     return this.refresh(row);
   }
 
+  /**
+   * De varios pagos iguales, la persona dice cuál es. Es la MISMA consulta: conserva
+   * su comprobante, que al aplicar se revisa y queda en la venta. Puede corregirse
+   * mientras no se haya aplicado.
+   */
+  async pick(id: number, noticeId: number): Promise<PaymentCheckResult> {
+    this.assertPermission(PAYMENT_CHECK_PERMISSION);
+    const row = await this.ownRow(id);
+    if (row.applied_payment_ref) return row.answer as unknown as PaymentCheckResult;
+    const settings = await this.matching.getSettings();
+    if (!settings.enabled || !settings.notices_email_enabled || !settings.destination_bank_account_ids.length) {
+      return noAnswer('assistant_off');
+    }
+    const offered = row.status === 'several_matches' || !!pickedIn(row);
+    const [notice] =
+      offered && row.amount != null && row.window_from && row.window_to
+        ? await this.loadNotices(
+            { id: noticeId, amount: row.amount, occurred_at: { gte: row.window_from, lte: row.window_to } },
+            settings,
+            await this.accounts(settings),
+          )
+        : [];
+    if (!notice || !isAuthentic(notice)) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
+    return this.evaluate(row, await this.readingOf(row), settings, noticeId);
+  }
+
   /** La respuesta en palabras, con la hora de la tienda. */
   async describe(result: PaymentCheckResult, offer_apply = true): Promise<string> {
     const { storeId } = this.context();
@@ -266,9 +294,10 @@ export class PaymentCheckService {
     }
 
     // Reservar no es cobrar: solo se responde «aplicado» si la venta quedó cobrada.
+    let warning = false;
     if (!(own && (await this.isCharged(paymentRef)))) {
       await this.assertReceiptUnused(row, paymentRef, notice, origin);
-      await this.charge(paymentRef, notice.id, origin);
+      warning = await this.charge(paymentRef, notice.id, origin);
     }
 
     const label = (await this.saleLabels([payment])).get(paymentRef) ?? paymentRef;
@@ -277,6 +306,7 @@ export class PaymentCheckService {
       sale_options: [],
       can_apply: false,
       applied_to: { payment_ref: paymentRef, order_label: label },
+      ...(warning ? { warning } : {}),
     };
     // El cobro ya quedó: lo que sigue no puede deshacerlo ni esconderlo.
     try {
@@ -291,19 +321,23 @@ export class PaymentCheckService {
     return answer;
   }
 
-  /** La validación de Pagos. Si otra solicitud ya cobró esta venta con este aviso, también es éxito. */
+  /**
+   * La validación de Pagos. Si otra solicitud ya cobró esta venta con este aviso, también es éxito.
+   * `true`: cobrada, pero un paso posterior falló y hay que revisar la venta.
+   */
   private async charge(
     paymentRef: string,
     noticeId: number,
     check: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null },
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
-      await this.actions.validate(paymentRef, { notice_id: noticeId, check });
+      const { warning } = await this.actions.validate(paymentRef, { notice_id: noticeId, check });
+      return !!warning;
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       const use = await this.prisma.bank_payment_notice_uses.findFirst({ where: { notice_id: noticeId } });
       const own = !!use && `${use.source_type}:${use.source_id}` === paymentRef;
-      if (own && (await this.isCharged(paymentRef))) return;
+      if (own && (await this.isCharged(paymentRef))) return false;
       if (error.errorCode === ErrorCodes.PAYVAL_NOTICE_ALREADY_USED.code) {
         const { details } = error.getResponse() as { details?: { payment_ref?: string } };
         if (details?.payment_ref === paymentRef) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);
@@ -360,6 +394,7 @@ export class PaymentCheckService {
     row: Row,
     reading: ReceiptHandoffReading | null,
     settings: ResolvedAssistantSettings,
+    picked: number | null = pickedIn(row),
   ): Promise<PaymentCheckResult> {
     const subject: Subject = {
       id: row.id,
@@ -371,7 +406,8 @@ export class PaymentCheckService {
       sha256: row.receipt_sha256,
       reading,
       payment_ref: row.payment_ref,
-      pinned: row.status === 'confirmed' ? row.notice_id : null,
+      pinned: picked ?? (row.status === 'confirmed' ? row.notice_id : null),
+      picked,
       follow_up_until: row.follow_up_until,
     };
     const accounts = await this.accounts(settings);
@@ -399,7 +435,7 @@ export class PaymentCheckService {
       }
     }
     if (decision.status === 'several_matches') {
-      const several = noAnswer('several_matches', { matches: decision.matches, asked_amount: subject.amount });
+      const several = noAnswer('several_matches', { check_id: row.id, matches: decision.matches, asked_amount: subject.amount });
       await this.save(row, several, { status: 'several_matches', notice_id: null, follow_up_until: null });
       return several;
     }
@@ -429,6 +465,8 @@ export class PaymentCheckService {
       const [notice] = await this.loadNotices({ id: subject.pinned }, settings, accounts);
       if (notice?.use && isAuthentic(notice)) return { status: 'already_used', notice };
       if (notice && isFree(notice)) return { status: 'confirmed', notice };
+      // El que eligió la persona ya no sirve: no se cambia solo por el de otro cliente.
+      if (subject.picked) return { status: 'pending', untrusted: true };
     }
     const notices = await this.loadNotices(
       {
@@ -482,6 +520,7 @@ export class PaymentCheckService {
       untrusted_notice: untrusted,
       receipt_state,
       applied_to: null,
+      ...(subject.picked ? { picked_notice_id: subject.picked } : {}),
     };
   }
 
@@ -853,11 +892,14 @@ export class PaymentCheckService {
   }
 }
 
+/** El pago que la persona ya eligió en esta consulta. */
+const pickedIn = (row: Row): number | null => (row.answer as { picked_notice_id?: number } | null)?.picked_notice_id ?? null;
+
 const answerCode = (result: PaymentCheckResult): string => (result.outcome === 'answered' ? result.status : result.reason);
 
 function noAnswer(
   reason: PaymentCheckNoAnswer['reason'],
   extra: Partial<Omit<PaymentCheckNoAnswer, 'outcome' | 'reason'>> = {},
 ): PaymentCheckNoAnswer {
-  return { outcome: 'needs_input', reason, matches: [], asked_amount: null, missing: [], ...extra };
+  return { outcome: 'needs_input', reason, check_id: null, matches: [], asked_amount: null, missing: [], ...extra };
 }

@@ -13,6 +13,7 @@ function build(options: { result?: unknown; permissions?: string[]; approvals_on
   const { result = CONFIRMED, permissions = ALL, approvals_on = true, linked = true, stores = [NORTE] } = options;
   const checks = {
     check: jest.fn().mockResolvedValue(result),
+    pick: jest.fn().mockResolvedValue(CONFIRMED),
     get: jest.fn().mockResolvedValue(result),
     describe: jest.fn().mockResolvedValue('✅ Confirmado'),
   };
@@ -36,7 +37,8 @@ function build(options: { result?: unknown; permissions?: string[]; approvals_on
   return {
     checks, media, attachments, sender,
     photo: () => inside(() => service.byPhoto(NORTE, '987')),
-    amount: (value: number | null, around?: string) => inside(() => service.byAmount(NORTE, value, around)),
+    amount: (value: number | null) => inside(() => service.byAmount(NORTE, value)),
+    pick: () => inside(() => service.byPick(NORTE, 9, 3)),
     settle: (channel = 'whatsapp') => service.onSettled({ check_id: 9, store_id: 1, user_id: 9, channel, answer: {} } as never),
   };
 }
@@ -64,11 +66,10 @@ describe('preguntar por un pago con palabras', () => {
   });
 
   it('los botones vuelven con lo que se eligió', () => {
-    const at = '2027-01-05T20:42:00.001Z';
-    expect(readChoice(CHOICE.pickPayment(45000, at))).toEqual({ kind: 'payment_pick', amount: 45000, around: at });
+    expect(readChoice(CHOICE.pickPayment(9, 3))).toEqual({ kind: 'payment_pick', check_id: 9, notice_id: 3 });
     expect(readChoice(CHOICE.applyPayment(9, 'order_payment:5'))).toEqual({ kind: 'payment_apply', check_id: 9, payment_ref: 'order_payment:5' });
     expect(readChoice(CHOICE.applyPayment(9, 'payment_request:6'))).toEqual({ kind: 'payment_apply', check_id: 9, payment_ref: 'payment_request:6' });
-    for (const id of ['wa:pay-apply:0_o5', 'wa:pay-apply:9_x5', 'wa:pay-pick:abc_1']) expect(readChoice(id)).toBeNull();
+    for (const id of ['wa:pay-apply:0_o5', 'wa:pay-apply:9_x5', 'wa:pay-pick:abc_1', 'wa:pay-pick:0_1']) expect(readChoice(id)).toBeNull();
   });
 });
 
@@ -92,17 +93,32 @@ describe('PaymentCheckReplies', () => {
     expect(off.checks.describe).toHaveBeenCalledWith(result, false);
   });
 
-  it('dos pagos iguales se eligen de una lista', async () => {
+  it('dos pagos iguales se eligen de una lista, y sigue la misma consulta', async () => {
     const at = '2027-01-05T20:42:00.000Z';
-    const result = { outcome: 'needs_input', reason: 'several_matches', asked_amount: 45000, matches: [{ occurred_at: at, payer_name: 'Ana', bank: 'Nequi' }] };
-    const { interactive } = await build({ result }).amount(45000);
-    expect(interactive).toMatchObject({ rows: [{ id: CHOICE.pickPayment(45000, at), description: 'Ana · Nequi' }] });
+    const result = { outcome: 'needs_input', reason: 'several_matches', asked_amount: 45000, check_id: 9, matches: [
+      { notice_id: 3, occurred_at: at, payer_name: 'Ana', bank: 'Nequi', used: false },
+      { notice_id: 4, occurred_at: at, payer_name: 'Beto', bank: 'Nequi', used: true },
+    ] };
+    const t = build({ result });
+    const { interactive } = await t.photo();
+    expect(interactive).toMatchObject({
+      rows: [
+        { id: CHOICE.pickPayment(9, 3), description: 'Ana · Nequi' },
+        { id: CHOICE.pickPayment(9, 4), description: 'Ya se usó · Beto · Nequi' },
+      ],
+    });
+    t.checks.check.mockClear();
+    expect((await t.pick()).interactive).toMatchObject({ buttons: [{ id: CHOICE.applyPayment(9, MESA.payment_ref) }, {}] });
+    expect(t.checks.pick).toHaveBeenCalledWith(9, 3);
+    expect(t.checks.check).not.toHaveBeenCalled();
   });
 
   it('sin permiso no descarga ni consulta nada', async () => {
     const t = build({ permissions: ['store:orders:read'] });
     expect((await t.photo()).kind).toBe('ask_denied');
     expect((await t.amount(45000)).kind).toBe('ask_denied');
+    expect((await t.pick()).kind).toBe('ask_denied');
+    expect(t.checks.pick).not.toHaveBeenCalled();
     expect(t.media.downloadReceipt).not.toHaveBeenCalled();
     expect(t.checks.check).not.toHaveBeenCalled();
   });

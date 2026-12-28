@@ -16,6 +16,7 @@ export interface CheckTextOptions {
 }
 
 const MAX_NAME = 60;
+export const APPLIED_WARNING = 'El cobro quedó hecho, pero un paso posterior no se completó. Revisa la mesa o la orden.';
 const ASSISTANT = 'Pagos › Asistente de validación';
 const MISSING_LABEL = { amount: 'el valor', occurred_at: 'la hora', confidence: 'los datos con claridad' } as const;
 
@@ -55,12 +56,13 @@ function answered(answer: PaymentCheckAnswer, options: CheckTextOptions): string
   const { tz, now } = options;
   const notice = answer.bank_notice;
   const payer = plainName(notice?.payer_name);
+  const payerBank = plainName(notice?.payer_bank);
   const detail = notice
-    ? `${checkMoney(notice.amount)} ${checkWhen(notice.occurred_at, tz, now)}${payer ? `, de ${payer}` : ''}. Banco: ${plainName(notice.bank) ?? 'sin dato'}.`
+    ? `${checkMoney(notice.amount)} ${checkWhen(notice.occurred_at, tz, now)}${payer ? `, de ${payer}` : ''}. Banco: ${plainName(notice.bank) ?? 'sin dato'}.${payerBank ? ` Pagó desde ${payerBank}.` : ''}`
     : '';
   switch (answer.status) {
     case 'confirmed':
-      return [`✅ Confirmado: entraron ${detail}`, applyLine(answer, options)];
+      return [`✅ Confirmado: entraron ${detail}`, applyLine(answer, options), answer.warning ? `⚠️ ${APPLIED_WARNING}` : ''];
     case 'already_used': {
       const used = answer.used_in;
       if (used?.same_payment) {
@@ -159,7 +161,7 @@ function unanswered(result: PaymentCheckNoAnswer, { tz, now }: CheckTextOptions)
         `Llegaron ${result.matches.length} pagos${asked}. ¿Cuál es?`,
         ...result.matches.map((match, i) => {
           const payer = plainName(match.payer_name);
-          return `${i + 1}. ${checkWhen(match.occurred_at, tz, now)}${payer ? `, de ${payer}` : ''} (${plainName(match.bank) ?? 'sin banco'})`;
+          return `${i + 1}. ${checkWhen(match.occurred_at, tz, now)}${payer ? `, de ${payer}` : ''} (${plainName(match.bank) ?? 'sin banco'})${match.used ? ', ya se usó' : ''}`;
         }),
       ];
     }

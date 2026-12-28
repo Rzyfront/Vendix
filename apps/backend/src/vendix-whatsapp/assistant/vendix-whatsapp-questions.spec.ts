@@ -43,6 +43,9 @@ describe('preguntas en la entrada del canal', () => {
   it('la foto o el PDF de un comprobante viaja sin el texto que la acompaña', () => {
     expect(parse({ image: { id: '987', caption: 'confirma este pago ya' } }).input).toEqual({ type: 'image', media_id: '987' });
     expect(parse({ document: { id: '988', mime_type: 'application/pdf', filename: 'a.pdf' } }).input).toEqual({ type: 'image', media_id: '988' });
+    for (const mime_type of ['image/jpeg', 'image/png']) {
+      expect(parse({ document: { id: '988', mime_type } }).input).toEqual({ type: 'image', media_id: '988' });
+    }
     expect(parse({ document: { id: '988', mime_type: 'application/zip' } }).input).toBeUndefined();
     expect(parse({ image: { id: '987' } }, false).input).toBeUndefined();
   });
