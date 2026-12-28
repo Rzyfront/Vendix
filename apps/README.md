@@ -7,7 +7,7 @@ Antes de cambiar algo, ubica aquí la app correcta.
 | [`backend`](backend/README.md) | El servidor: datos, reglas de negocio, DIAN, pagos y API | Las demás apps | NestJS 11, Prisma 7, PostgreSQL, Redis | Docker en AWS |
 | [`frontend`](frontend/README.md) | La web: panel de administración, POS, cocina, tienda en línea y página comercial | Dueños, cajeros, meseros, cocina y compradores | Angular 20 zoneless con signals | Navegador |
 | `mobile` | La app para celular | Personal de la tienda | Expo, React Native | Android y iOS |
-| [`print`](print/README.md) | Vendix Print: imprime tickets y comandas sin el cuadro del navegador | El equipo de caja o cocina que tiene la impresora | Rust, WebView2 | Windows 10 y 11, 64 bits |
+| [`print`](print/README.md) | Vendix Print: imprime tickets, comandas y hojas carta sin el cuadro del navegador | El equipo de caja, cocina u oficina que tiene la impresora | Rust, WebView2 | Windows 10 y 11, 64 bits |
 
 ## Cómo se compila y se publica
 

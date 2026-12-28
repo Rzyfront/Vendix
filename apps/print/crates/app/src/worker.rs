@@ -227,17 +227,13 @@ impl Worker {
         self.suspect = true;
         self.open_engine()?;
         let engine = self.engine.as_ref().expect("se acaba de abrir");
-        let load = |placed: sheet::Placed| {
-            engine.load(&s.html, placed.short_mm, &html::sheet_js(placed.margins, &document))
-        };
+        let load =
+            |placed: sheet::Placed| engine.load(&s.html, placed.short_mm, &html::sheet_js(placed.margins, &document));
         load(plan.first)?;
         let copies = copies(s);
         let mut done = 0;
         while done < copies {
-            match engine
-                .print_sheet(name, &plan)
-                .map_err(|f| partial(f, done, copies))?
-            {
+            match engine.print_sheet(name, &plan).map_err(|f| partial(f, done, copies))? {
                 // Rechazó la medida sin imprimir: sale en el papel que tiene.
                 Some(own) => {
                     plan = sheet::Plan {

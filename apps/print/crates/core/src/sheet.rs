@@ -150,9 +150,7 @@ impl SheetPage {
         if usual.is_some_and(|u| same(u, asked)) {
             return Ok(only(self.placed(true)));
         }
-        let own = usual
-            .filter(|u| u.0 > f64::from(MAX_ROLL_MM))
-            .and_then(|u| self.on(u));
+        let own = usual.filter(|u| u.0 > f64::from(MAX_ROLL_MM)).and_then(|u| self.on(u));
         match accepted.map(paper_of) {
             Some(a) if same(a, asked) => Ok(only(self.placed(false))),
             Some(a) => own.map(only).ok_or_else(|| self.no_paper(usual.unwrap_or(a))),
@@ -245,10 +243,7 @@ mod tests {
         for sheet in [page(215.9, 279.4, 12.0), page(279.4, 215.9, 12.0)] {
             let p = sheet.plan(driver(210.0, 297.0), driver(210.0, 297.0)).unwrap().first;
             assert_eq!(p.landscape, sheet.width_mm > sheet.height_mm);
-            assert!(
-                close(room(p), (sheet.width_mm - 24.0, sheet.height_mm - 24.0)),
-                "{p:?}"
-            );
+            assert!(close(room(p), (sheet.width_mm - 24.0, sheet.height_mm - 24.0)), "{p:?}");
         }
         // A4 en carta: el mismo ancho, algo menos por página y con su borde de abajo.
         let p = page(210.0, 297.0, 15.0)
