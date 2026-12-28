@@ -480,7 +480,7 @@ export class ImportConfirmModalComponent {
     if (!store.applies) return [this.copy.stockWithoutBooks];
     // Nothing to post and nothing without cost: all of it is in the balance of the store (D17).
     if (store.entries_count === 0 && store.without_cost === 0 && !store.counts) return [this.copy.stockInBalance];
-    return this.entriesOf(store, false);
+    return [...(store.in_balance ? [this.copy.stockPartInBalance(store.in_balance)] : []), ...this.entriesOf(store, false)];
   }
 
   /** `closes`: each line says what undoing does with its entries. */

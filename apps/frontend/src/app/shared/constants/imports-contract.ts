@@ -2171,6 +2171,8 @@ export interface ImportStockEntryStoreView
   > {
   store_id: number | null;
   store_name: string;
+  /** Before loading: rows of initial stock without an entry, because the balance of the store already includes them (D17). */
+  in_balance?: number;
 }
 
 /**

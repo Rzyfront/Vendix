@@ -10,6 +10,7 @@ import type { Cache } from 'cache-manager';
 import { canonicalMappingKey } from '@common/services/data/default-account-mappings.data';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import type { FiscalGateService } from '@common/services/fiscal-gate.service';
+import type { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -20,6 +21,7 @@ import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.servi
 import { ModuleRef } from '@nestjs/core';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { CENTRAL_NOT_CHECKED_WARNING, CENTRAL_WITHOUT_ENTRY_WARNING } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../adapters/org-adjustments/org-adjustments-import-targets.registrar';
 import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
@@ -1285,6 +1287,117 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       ]);
       expect(await entriesOf(a)).toHaveLength(1);
       expect(await failures(a)).toBe(0);
+    });
+
+    /** Whether a store keeps accounting cannot be read, as when the pool gives no connection; the gate and the check are the real ones. */
+    const breakReading = () => {
+      const { fiscalGate } = app.get(ImportStockEntryCheck, { strict: false }) as unknown as { fiscalGate: FiscalGateService };
+      const { resolver } = fiscalGate as unknown as { resolver: FiscalStatusResolverService };
+      return jest.spyOn(resolver, 'getStatusBlock').mockRejectedValue(Object.assign(new Error('Timed out fetching a new connection'), { code: 'P2024' }));
+    };
+    const codeOf = async (store: SpecStore): Promise<string> => (await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } })).code;
+    const statusOf = async (run: Run): Promise<string[]> =>
+      (await db().import_run_effects.findMany({ where: { run_id: run.id, kind: 'accounting_entry' }, orderBy: { id: 'asc' } })).map((e: any) => e.ref_status);
+
+    it('si no se puede leer si la tienda contabiliza, no se toma como que no: Confirmar espera y la central dice que no se pudo comprobar', async () => {
+      const { a, c, central, inA, inC, forCentral } = await places();
+      const check = app.get(ImportStockEntryCheck, { strict: false });
+      const posts = (store_id: number | null) => inStore(a, () => check.posts({ organization_id: a.organization_id, store_id }));
+      const messages = async (run: Run) => ((await rowsOf(run))[0].errors as any[]).map((e) => e.message);
+      // Without a cost: its accounts are not asked, only whether it posts.
+      const ofCentral = () => reviewOrg(a, [[forCentral.sku, central.code, 4, '']]);
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+
+      const reading = breakReading();
+      expect([await posts(a.store_id), await posts(c.store_id), await posts(null)]).toEqual([null, null, null]);
+      expect(await messages(await ofCentral())).toEqual([CENTRAL_NOT_CHECKED_WARNING]);
+      expect(await see(a, run)).toMatchObject({
+        can_confirm: false,
+        stock_entry: { block: { mapping_keys: [], message: expect.stringMatching(/^No pudimos comprobar/) } },
+      });
+      const refusal: any = await confirm(a, run).catch((e) => e);
+      expect(JSON.stringify(refusal.getResponse())).toContain('stock_not_checked');
+
+      reading.mockRestore();
+      // Read, «no» is still «no»: the central warehouse has no store, which is not a failure.
+      expect([await posts(a.store_id), await posts(c.store_id), await posts(null)]).toEqual([true, true, false]);
+      expect(await messages(await ofCentral())).toEqual([CENTRAL_WITHOUT_ENTRY_WARNING]);
+      expect(await see(a, run)).toMatchObject({ can_confirm: true, stock_entry: { block: null } });
+    });
+
+    it('la lectura falla durante la carga: el asiento se pide al motor y, si no lo hace, el resultado dice que falta', async () => {
+      const { a, c } = await places();
+      const old = await product(c, 7);
+      const run = await reviewOrg(a, [[old.sku, await codeOf(c), 12, '']]);
+      await confirm(a, run);
+      const reading = breakReading();
+      expect(await execute(a, run)).toBe('completed');
+      reading.mockRestore();
+      expect(await statusOf(run)).not.toContain('none');
+      expect((await see(a, run)).stock_entry).toMatchObject({
+        counts: { surplus: { created: 0, in_process: 0, missing: 1 } }, missing_products: [{ product_id: old.id, amount: '2000.00' }],
+      });
+    });
+
+    it('la contabilidad de C se enciende entre dos cargas seguidas: la segunda ya hace su asiento', async () => {
+      const { a, c } = await places();
+      const [first, second] = [await product(c, 7), await product(c, 7)];
+      const code = await codeOf(c);
+      await setInventoryBooks(c, false);
+      const before = await reviewOrg(a, [[first.sku, code, 12, '']]);
+      expect(await load(a, before)).toBe('completed');
+      expect(await statusOf(before)).toEqual(['none']);
+      await setInventoryBooks(c, true);
+      const after = await reviewOrg(a, [[second.sku, code, 12, '']]);
+      expect(await load(a, after)).toBe('completed');
+      expect(await statusOf(after)).toEqual(['pending']);
+      expect((await see(a, after)).stock_entry).toMatchObject({ counts: { surplus: { created: 1, in_process: 0, missing: 0 } } });
+      expect((await entriesOf(a)).map((e) => e.store_id)).toEqual([c.store_id]);
+    });
+
+    it('un producto de A que quedó en la bodega de C se ubica sin una consulta por fila', async () => {
+      const { a, c, inA, inC } = await places();
+      const location = await db().inventory_locations.findFirstOrThrow({ where: { store_id: c.store_id } });
+      await db().stock_levels.create({
+        data: { product_id: inA.product.id, location_id: location.id, quantity_on_hand: 0, quantity_available: 0, quantity_reserved: 0 },
+      });
+      const run = await reviewOrg(a, [[inA.product.sku, inC.code, 3, 1_000]]);
+      const stockOf = jest.spyOn(target() as any, 'stockOf');
+      expect((await see(a, run)).stock_entry?.by_store).toMatchObject([{ store_id: c.store_id, entries_count: 1, total: '3000.00' }]);
+      expect(stockOf).not.toHaveBeenCalled();
+    });
+
+    it('con saldos que ya incluyen el inventario, la tienda que además trae conteos dice cuántas filas entran sin asiento', async () => {
+      const { a, c, inC } = await places();
+      const old = await product(c, 7);
+      const run = await reviewOrg(a, [[inC.product.sku, inC.code, 2, 5_000], [old.sku, inC.code, 12, '']]);
+      await db().import_decisions.create({
+        data: {
+          run_id: run.id, store_id: a.store_id, organization_id: a.organization_id, table_id: null,
+          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes' },
+          suggested: { value: 'yes', details: { message: 'x', stores: [{ id: c.store_id, name: inC.name }] } },
+        },
+      });
+      const plan = await inStore(a, async () => app.get(ImportStockEntryCheck, { strict: false }).preview(await current(run)));
+      expect(plan?.by_store).toMatchObject([
+        { store_id: c.store_id, entries_count: 0, in_balance: 1, counts: { surplus: { entries_count: 1, total: '2000.00' } } },
+      ]);
+    });
+
+    it('con cuentas rotas en dos tiendas, el bloqueo las nombra a las dos, en Confirmar y al continuar', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await confirm(a, run);
+      await breakMapping(a, DEBIT_KEY);
+      await breakMapping(c, CREDIT_KEY);
+      const check = app.get(ImportStockEntryCheck, { strict: false });
+      const seen = await inStore(a, async () => check.preview(await current(run)));
+      const { block } = await inStore(a, async () => check.onContinue(await current(run)));
+      for (const said of [seen?.block, block]) {
+        expect(said?.mapping_keys).toEqual([DEBIT_KEY, CREDIT_KEY]);
+        expect(said?.message).toContain(`${inA.name}: `);
+        expect(said?.message).toContain(`${inC.name}: `);
+      }
     });
 
     it('una cuenta rota de C detiene la confirmación y dice de qué tienda es', async () => {

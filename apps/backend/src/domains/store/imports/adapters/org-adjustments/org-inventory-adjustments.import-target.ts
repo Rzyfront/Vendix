@@ -111,8 +111,8 @@ interface OrgCatalog extends Catalog {
   accounts: Map<number | null, string | null>;
   /** The catalog of a page that is being written, not of a preview. */
   loading?: boolean;
-  /** Stock rows of the central warehouses, read at once (`stockPlaceKey`); absent, each row asks for its own. */
-  central_stock?: ReadonlySet<string>;
+  /** Stock rows of the products of the catalog, read at once (`stockPlaceKey`); absent, each row asks for its own. */
+  stocked?: ReadonlySet<string>;
   /** What to say of the central warehouse, when some store posts its stock and it does not. */
   central_warning?: string | null;
 }
@@ -295,10 +295,14 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return (await this.postsOf({ organization_id: Number(RequestContextService.getOrganizationId()), store_id: storeId })) !== false;
   }
 
-  /** Read outside the pages and kept for a while: a page is a transaction. */
-  private async postsOf(place: AccountsPlace): Promise<boolean | null> {
+  /**
+   * Read outside the pages and kept for a while: a page is a transaction.
+   * `fresh`: a «no» from before is asked again, because trusted by mistake it
+   * leaves the stock without its entry and without a trace.
+   */
+  private async postsOf(place: AccountsPlace, fresh = false): Promise<boolean | null> {
     const known = this.posting.get(accountsKey(place));
-    if (known && known.until > Date.now()) return known.posts;
+    if (known && known.until > Date.now() && (known.posts || !fresh)) return known.posts;
     const posts = await this.stockEntry.posts(place);
     if (posts === null) this.posting.delete(accountsKey(place));
     else this.posting.set(accountsKey(place), { posts, until: Date.now() + ACCOUNTS_OK_MS });
@@ -527,7 +531,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     const named = location.store_id === null && store !== null;
     const here: ProductRef[] = [];
     for (const product of named ? [] : usable) {
-      const known = location.store_id === null ? org.central_stock?.has(stockPlaceKey(product, location.id)) : undefined;
+      const known = org.stocked?.has(stockPlaceKey(product, location.id));
       if (known ?? (await this.stockOf(db, org.organization_id, product.product_id, product.variant_id, location.id))) here.push(product);
     }
     // Central warehouse with nothing there yet: the only product of the
@@ -832,7 +836,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     });
     if (parsed.length === 0) return out;
     const catalog = await this.loadCatalog(db, run.store_id, parsed.map((p) => p.values.sku), null);
-    catalog.central_stock = await this.centralStock(db, catalog);
+    catalog.stocked = await this.stockedPlaces(db, catalog);
     const placed: { row_id: number; table_id: string; values: OrgParsedRow; product: ProductRef; location: OrgLocation }[] = [];
     for (const row of parsed) {
       const place = await this.resolvePlace(db, catalog, row.values);
@@ -865,17 +869,16 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return out;
   }
 
-  /** What the central warehouses hold of the products of a catalog. */
-  private async centralStock(db: Db, catalog: OrgCatalog): Promise<ReadonlySet<string>> {
-    const central = catalog.locations.filter((l) => l.store_id === null).map((l) => l.id);
+  /** Where the organization holds stock of the products of a catalog. */
+  private async stockedPlaces(db: Db, catalog: OrgCatalog): Promise<ReadonlySet<string>> {
     const products = [...catalog.by_store.values()].flatMap((bySku) => [...bySku.values()].flatMap((p) => ('error' in p ? [] : [p.product_id])));
-    if (central.length === 0 || products.length === 0) return new Set();
+    if (products.length === 0) return new Set();
     const found = await importScopedQueryRaw<{ product_id: number; variant_id: number | null; location_id: number }[]>(
       db,
       importScopedSql`SELECT s."product_id", s."product_variant_id" AS variant_id, s."location_id"
         FROM "stock_levels" s JOIN "inventory_locations" l ON l."id" = s."location_id"
         WHERE ${tenantSql({ organization_id: catalog.organization_id }, 'l')}
-          AND s."location_id" = ANY(${central}::int[]) AND s."product_id" = ANY(${[...new Set(products)]}::int[])`,
+          AND s."product_id" = ANY(${[...new Set(products)]}::int[])`,
     );
     return new Set(
       found.map((s) =>
@@ -1005,7 +1008,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     // The runner calls this before the first page of a table: the accounts are
     // read now, and not while its transactions are open.
     const organization_id = Number(RequestContextService.getOrganizationId());
-    for (const store_id of groups.keys()) await this.postsOf({ organization_id, store_id });
+    for (const store_id of groups.keys()) await this.postsOf({ organization_id, store_id }, true);
     if (scope.movement === 'initial_stock') {
       for (const store_id of groups.keys()) {
         const place = { organization_id, store_id };

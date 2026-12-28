@@ -111,6 +111,9 @@ export const IMPORT_CONFIRM_COPY = {
   stockWithoutBooks: 'No registra asientos de inventario: solo cambia la existencia',
   /** D17 = «Sí» for this store: its line says why it has no entries. */
   stockInBalance: 'Entra sin asiento, porque dijiste que sus saldos ya incluyen este inventario',
+  /** The same, of a store whose other rows do make entries (counts). */
+  stockPartInBalance: (n: number): string =>
+    `El inventario inicial de ${plural(n, 'producto o variante entra', 'productos o variantes entra')} sin asiento, porque dijiste que sus saldos ya lo incluyen`,
   stockWithoutLocation: (n: number): string =>
     `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
   /** `until`: «15 dic.» */

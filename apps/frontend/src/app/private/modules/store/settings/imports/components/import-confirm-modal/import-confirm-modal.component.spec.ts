@@ -185,6 +185,24 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     expect(line('stock:2')).toBe('Tienda Sur: entra sin asiento, porque dijiste que sus saldos ya incluyen este inventario');
   });
 
+  it('si esa tienda además trae conteos, dice las dos cosas: lo que entra sin asiento y el asiento del conteo (u5-25)', () => {
+    const account = { code: 'D-1', name: 'Mercancías' };
+    const none = { entries_count: 0, total: '0.00', debit_account: null, credit_account: null };
+    const counts = { surplus: { ...none, entries_count: 1, total: '2000.00', debit_account: account, credit_account: account }, shrinkage: none, without_cost: 0 };
+    render(
+      file412({
+        stock_entry: stockEntry({
+          ...none, counts,
+          by_store: [{ store_id: 2, store_name: 'Tienda Sur', applies: true, ...none, without_cost: 0, in_balance: 2, counts }],
+        }),
+      }),
+    );
+    expect(line('stock:1')).toBe(
+      'Tienda Sur: el inventario inicial de 2 productos o variantes entra sin asiento, porque dijiste que sus saldos ya lo incluyen',
+    );
+    expect(text()).toContain('1 asiento por $2.000');
+  });
+
   it('dice cuántas filas quedan sin inventario por no tener bodega; en 0 no se ve', () => {
     render(file412({ stock_entry: stockEntry({ without_location: 12 }) }));
     expect(line('stock:2')).toBe('12 filas no tienen bodega: su inventario no se cargará');

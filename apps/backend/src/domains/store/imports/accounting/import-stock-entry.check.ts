@@ -252,11 +252,11 @@ export class ImportStockEntryCheck {
     const total = this.sumOf(stores);
     if (!by_store) return { ...total, without_location, block: stores[0].block ?? place, ...before };
     const names = await this.storeNames(run.organization_id, stores.map((store) => store.store_id));
-    const blocked = stores.find((store) => store.block);
+    const blocked = stores.flatMap((store) => (store.block ? [this.blockOfStore(store.block, names.get(store.store_id) ?? '')] : []));
     return {
       ...total,
       without_location,
-      block: blocked?.block ? this.blockOfStore(blocked.block, names.get(blocked.store_id) ?? '') : place,
+      block: this.blockOfStores(blocked) ?? place,
       ...before,
       by_store: stores.map(({ block: _block, ...store }) => ({ ...store, store_name: names.get(store.store_id) ?? '' })),
     };
@@ -273,6 +273,7 @@ export class ImportStockEntryCheck {
       };
     }
     const amounts = lines.filter((line) => line.emits && line.location_id !== null).map(amountOf);
+    const in_balance = lines.filter((line) => !line.emits && line.location_id !== null).length;
     const posted = amounts.filter((amount) => amount.gt(0));
     const counted = changes.map((line) => ({ side: sideOf(line.change), amount: countAmountOf(line) }));
     const valued = counted.filter(({ amount }) => amount.gt(0));
@@ -297,6 +298,7 @@ export class ImportStockEntryCheck {
       credit_account: posted.length > 0 ? (accounts?.of(CREDIT_KEY) ?? null) : null,
       without_cost: amounts.length - posted.length,
       block: accounts?.block ?? null,
+      ...(in_balance > 0 ? { in_balance } : {}),
       ...(counted.length > 0
         ? { counts: { surplus: entriesOf('surplus'), shrinkage: entriesOf('shrinkage'), without_cost: counted.length - valued.length } }
         : {}),
@@ -345,6 +347,16 @@ export class ImportStockEntryCheck {
   private blockOfStore(block: ImportStockEntryBlock, name: string): ImportStockEntryBlock {
     const own = block.mapping_keys.length > 0 ? (blockOf(block.mapping_keys, '') as ImportStockEntryBlock) : STOCK_NOT_CHECKED;
     return { ...own, message: `${name}: ${own.message}` };
+  }
+
+  /** Every store with something to fix, in one block; `null` = none. */
+  private blockOfStores(blocks: readonly ImportStockEntryBlock[]): ImportStockEntryBlock | null {
+    if (blocks.length < 2) return blocks[0] ?? null;
+    return {
+      message: blocks.map((block) => block.message).join(' '),
+      mapping_keys: [...new Set(blocks.flatMap((block) => block.mapping_keys))],
+      path: blocks.find((block) => block.path)?.path ?? null,
+    };
   }
 
   private async storeNames(organization_id: number, stores: readonly StoreKey[]): Promise<Map<StoreKey, string>> {
@@ -537,16 +549,23 @@ export class ImportStockEntryCheck {
     if (!confirmed) return { block: null };
     try {
       const { by_store, stores } = await this.keysLeft(run);
+      const blocked = new Map<StoreKey, ImportStockEntryBlock>();
       let turned_on = false;
       for (const [store_id, keys] of stores) {
         const place = { organization_id: run.organization_id, store_id, public_id: run.public_id };
         if (keys.length === 0 || !(await this.applies(place))) continue;
         const { block } = await this.accounts(place, keys);
         if (block) {
-          return { block: by_store ? this.blockOfStore(block, (await this.storeNames(run.organization_id, [store_id])).get(store_id) ?? '') : block };
+          blocked.set(store_id, block);
+          continue;
         }
         const before = by_store ? confirmed.by_store?.find((store) => store.store_id === store_id) : confirmed;
         turned_on ||= !before?.applies;
+      }
+      if (blocked.size > 0) {
+        if (!by_store) return { block: [...blocked.values()][0] };
+        const names = await this.storeNames(run.organization_id, [...blocked.keys()]);
+        return { block: this.blockOfStores([...blocked].map(([store_id, block]) => this.blockOfStore(block, names.get(store_id) ?? ''))) };
       }
       if (!turned_on) return { block: null };
       const now = await this.planned(run);
@@ -632,9 +651,13 @@ export class ImportStockEntryCheck {
     };
   }
 
-  /** The two gates of the engine: the subflow of the store and its plan. */
+  /**
+   * The two gates of the engine: the subflow of the store and its plan. A
+   * subflow that could not be read throws: answered as «off», the stock would
+   * enter without its entry and nobody would say it.
+   */
   private async applies(run: AccountingPlace): Promise<boolean> {
-    if (!(await this.fiscalGate.isSubflowEnabled(run.organization_id, run.store_id, 'inventory'))) return false;
+    if (!(await this.fiscalGate.isSubflowEnabled(run.organization_id, run.store_id, 'inventory', undefined, 'throw'))) return false;
     if (!this.planFeatures) return true;
     return run.store_id === null
       ? this.planFeatures.isEnabledForOrganization('auto_accounting', run.organization_id)
