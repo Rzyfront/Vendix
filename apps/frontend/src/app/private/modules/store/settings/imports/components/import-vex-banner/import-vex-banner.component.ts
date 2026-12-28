@@ -13,8 +13,9 @@ import { IMPORT_VEX_COPY } from '../../constants/copy/vex';
 
 /**
  * «Viene de tu conversación con Vex» under the header of an import (ODD §10.4,
- * §14.9). «Volver a Vex» only appears when the conversation of the link is the
- * person's: the server answers it, never the URL.
+ * §14.9), with «Volver a Vex», only when the conversation of the link is the
+ * person's: the server answers it, never the URL. Otherwise the text is
+ * neutral: `origin: 'vex'` is also what Vexi starts and what somebody else did.
  */
 @Component({
   selector: 'app-import-vex-banner',
@@ -23,14 +24,14 @@ import { IMPORT_VEX_COPY } from '../../constants/copy/vex';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block empty:hidden' },
   template: `
-    @if (visible()) {
+    @if (text(); as said) {
       <div
         role="status"
         class="mb-3 flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-border bg-surface px-3 py-1 text-sm text-text-secondary"
       >
         <span class="flex items-center gap-2">
           <app-icon name="bot" [size]="16" aria-hidden="true" />
-          {{ copy.bannerText }}
+          {{ said }}
         </span>
         @if (back(); as id) {
           <app-button variant="ghost" size="sm" (clicked)="goBack(id)">
@@ -62,25 +63,34 @@ export class ImportVexBannerComponent {
     return this.visible() && id && /^[1-9]\d{0,14}$/.test(id) ? id : null;
   });
 
-  /** The conversation, once the server said it is of this person. */
-  readonly back = toSignal(
+  /** `undefined` while the server answers; `null` when it is not of this person. */
+  private readonly answer = toSignal(
     toObservable(this.asked).pipe(
       switchMap((id) =>
         id === null
-          ? of(null)
+          ? of<string | null | undefined>(null)
           : this.http
               .get(`${environment.apiUrl}/store/ai-chat/conversations/${id}`, {
                 context: new HttpContext().set(SKIP_ERROR_SAFETY, true),
               })
               .pipe(
-                map(() => id),
+                map((): string | null | undefined => id),
                 catchError(() => of(null)),
-                startWith(null),
+                startWith(undefined),
               ),
       ),
     ),
-    { initialValue: null },
+    { initialValue: undefined },
   );
+
+  /** The conversation, once the server said it is of this person. */
+  readonly back = computed(() => this.answer() ?? null);
+
+  /** Nothing is claimed until the server answers. */
+  readonly text = computed(() => {
+    if (!this.visible() || (this.asked() && this.answer() === undefined)) return '';
+    return this.back() ? this.copy.bannerText : this.copy.bannerNeutral;
+  });
 
   goBack(id: string): void {
     void this.router.navigate(['/admin/vex/c', id]);

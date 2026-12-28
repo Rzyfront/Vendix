@@ -2,6 +2,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../shared/constants/import-decisions';
 import {
   IMPORT_REVERT_DEPENDENCIES,
+  IMPORT_REVERT_SOFT_DEPENDENCIES,
   IMPORT_TARGET_KEYS,
   type ImportRevertNode,
   type ImportRevertPreview,
@@ -186,6 +187,17 @@ export function importRevertReaches(
 ): boolean {
   const nodes = modules.filter(({ key }) => chosen.has(key)).flatMap((module) => [...module.nodes]);
   return nodes.includes(node) || dependentsOf(nodes).has(node);
+}
+
+/** Whether going from `before` to `after` takes out something «Deshacer también» would add again. */
+export function importRevertDropsIncluded(
+  modules: readonly ImportRevertModule[],
+  before: ReadonlySet<string>,
+  after: ReadonlySet<string>,
+): boolean {
+  return (IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances ?? []).some(
+    (node) => importRevertReaches(modules, before, node) && !importRevertReaches(modules, after, node),
+  );
 }
 
 type SoftDependency = ImportRevertPreview['soft_dependencies'][number];

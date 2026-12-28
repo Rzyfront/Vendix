@@ -1,5 +1,6 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { HttpException, Injectable, OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { isAgentAbort } from '../../../../ai-engine/tasks/agent-deadline';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { ApiCatalogService, type AgentImportApproval, type AgentImportCheck } from '../../../../ai-engine/tools/bridge/api-catalog.service';
 import { createImportTools, REPEATED_FILE_FIELD, runHandoff, toImporter } from '../../../../ai-engine/tools/domains/import.tools';
@@ -102,7 +103,12 @@ export function importRouteApproval(card: AgentImportCheck): AgentImportApproval
     async stale(call, approvedState, context) {
       if (!CONFIRM.test(call.path)) return null;
       // What the run refuses by itself (revision, permission, state) is said by its own route.
-      const now = await card(call, context).catch(() => null);
+      const now = await card(call, context).catch((error: unknown) => {
+        if (isAgentAbort(error, context.signal)) throw error;
+        if (error instanceof HttpException && error.getStatus() < 500) return null;
+        return 'unread' as const;
+      });
+      if (now === 'unread') return 'No pudimos comprobar si este archivo ya se había cargado, así que no se cargó nada. Intenta de nuevo.';
       if (!now?.approvedState || JSON.stringify(now.approvedState) === JSON.stringify(approvedState)) return null;
       return `${now.changes.filter((c) => c.field.startsWith(REPEATED_FILE_FIELD)).map((c) => c.to).join('. ')}.`;
     },
