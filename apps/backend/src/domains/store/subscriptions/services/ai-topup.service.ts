@@ -420,7 +420,10 @@ export class AiTopupService {
     }
     const working = !this.isAwaitingPayment(current) && !input.acceptDoubleCharge;
     if (current.state !== 'pending' || working) return this.toView(current, now);
-    return this.toView(await this.closeAbandoned(current, now), now);
+    return this.toView(
+      await this.closeAbandoned(current, now, input.acceptDoubleCharge),
+      now,
+    );
   }
 
   // ------------------------------------------------------------------
@@ -704,7 +707,8 @@ export class AiTopupService {
           return this.withCheckout(current, input, now);
         }
         const closed = await this.closeAbandoned(current, now);
-        // Paid in the meantime: show it instead of charging again.
+        // Paid, or taken by the bank, in the meantime: show it instead of
+        // charging again.
         if (closed.state !== 'failed') return this.toView(closed, now);
       } else if (current.state === 'paid') {
         // This request is what found out it was approved: the person did not
@@ -944,9 +948,22 @@ export class AiTopupService {
       : {};
   }
 
-  private async closeAbandoned(row: TopupRow, now: Date): Promise<TopupRow> {
+  /**
+   * Closes a window payment nobody started. If another request learned in the
+   * meantime that the bank is working on it, it stays pending, unless the
+   * person accepted that both could be charged.
+   */
+  private async closeAbandoned(
+    row: TopupRow,
+    now: Date,
+    acceptDoubleCharge = false,
+  ): Promise<TopupRow> {
     await this.prisma.store_ai_topups.updateMany({
-      where: { id: row.id, state: 'pending' },
+      where: {
+        id: row.id,
+        state: 'pending',
+        ...(acceptDoubleCharge ? {} : { gateway_transaction_id: null }),
+      },
       data: { state: 'failed', failure_reason: AI_TOPUP_ABANDONED, updated_at: now },
     });
     return (await this.prisma.store_ai_topups.findUnique({

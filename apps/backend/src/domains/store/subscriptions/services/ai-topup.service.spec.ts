@@ -1128,6 +1128,28 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     expect((await service.abandon(1, id, {}, later)).state).toBe('paid');
   });
 
+  it('the bank takes the payment right before it is closed: it stays open and nothing else is charged', async () => {
+    const { service, prisma, rows, wompiProcessor } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    const { updateMany } = prisma.store_ai_topups;
+    const write = updateMany.getMockImplementation();
+    // The webhook saves the transaction between the lookup and the close.
+    const webhookFirst = async (args: any) => {
+      if (args.data.failure_reason === 'abandoned') rows[0].gateway_transaction_id = 'txn-late';
+      return write(args);
+    };
+
+    updateMany.mockImplementation(webhookFirst);
+    const other = await service.purchase(1, buy('key-00000002'), later);
+    expect(other).toMatchObject({ id, state: 'pending', awaiting_payment: false });
+    rows[0].gateway_transaction_id = null;
+    const left = await service.abandon(1, id, {}, later);
+    expect(left).toMatchObject({ id, state: 'pending', awaiting_payment: false });
+
+    expect(rows).toHaveLength(1);
+    expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+  });
+
   it('money that arrives after leaving is still credited, by webhook or by the cron', async () => {
     const { service, client, rows } = setup();
     const { id } = await service.purchase(1, window(), T0);

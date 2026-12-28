@@ -124,6 +124,10 @@ export class AiTopupPlanAdviceService {
       },
     });
     const currentTaxRate = sub.paid_plan?.tax_rate_pct;
+    // The checkout invoices a change before switching the plan, so today's
+    // payment carries the tax of the current one. A trial moves to the new plan
+    // first and is invoiced with its tax.
+    const invoicedPlan = sub.state === 'trial' ? null : sub.plan;
     const fewestTokens = Math.min(...offers.map((o) => o.tokens));
     const candidates: Candidate[] = await Promise.all(
       listed
@@ -138,7 +142,10 @@ export class AiTopupPlanAdviceService {
           return {
             code: override?.custom_code ?? p.code,
             name: override?.custom_name ?? p.name,
-            todayPrice: this.withTax(quote.proration_amount, p.tax_rate_pct),
+            todayPrice: this.withTax(
+              quote.proration_amount,
+              (invoicedPlan ?? p).tax_rate_pct,
+            ),
             // A trial or unpaid plan costs nothing yet: old price is zero.
             extraPrice: this.withTax(quote.new_effective_price, p.tax_rate_pct).minus(
               this.withTax(quote.old_effective_price, currentTaxRate),
@@ -180,7 +187,7 @@ export class AiTopupPlanAdviceService {
     return better;
   }
 
-  /** Invoices add the plan's tax on top of the quoted price. */
+  /** Invoices add the tax on top of the quoted price. */
   private withTax(
     price: string,
     taxRatePct: Prisma.Decimal | null | undefined,

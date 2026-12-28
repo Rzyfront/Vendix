@@ -63,7 +63,8 @@ describe('AiTopupPlanAdviceService', () => {
     };
     row.plan_id = row.plan?.id ?? null;
     row.paid_plan_id = row.paid_plan?.id ?? null;
-    const known = [CURRENT, row.plan, row.paid_plan, ...plans].filter(Boolean);
+    // Ids are unique in the catalog: the plans of the row win over CURRENT.
+    const known = [row.plan, row.paid_plan, CURRENT, ...plans].filter(Boolean);
     const prisma: any = {
       store_subscriptions: { findUnique: jest.fn(async () => row) },
       partner_plan_overrides: { findMany: jest.fn(async () => opts.overrides ?? []) },
@@ -130,12 +131,33 @@ describe('AiTopupPlanAdviceService', () => {
     });
   });
 
-  it('adds the tax of the plan to what is paid today', async () => {
-    const { service } = setup([plan(2, 70_000, 250_000_000, { tax_rate_pct: 19 })]);
-    // (70.000 - 56.000) + 19 %; later 83.300 against 60.000.
+  // The invoice of the change is issued before the plan changes: the 14.000 of
+  // the difference (70.000 - 56.000) carry the tax of the CURRENT plan.
+  it.each([
+    ['only the new plan has tax', 0, 19, 14_000, 23_300],
+    ['both plans have the same tax', 19, 19, 16_660, 11_900],
+    ['the current plan has more tax', 19, 5, 16_660, 2_100],
+  ])('when %s it says what the invoice charges', async (_label, now, next, today, later) => {
+    const current = plan(1, 60_000, 50_000_000, { tax_rate_pct: now });
+    const { service } = setup([plan(2, 70_000, 250_000_000, { tax_rate_pct: next })], {
+      plan: current,
+      paid_plan: current,
+    });
     expect((await service.forOffers(1, [OFFERS[1]])).medium).toMatchObject({
-      today_price: 16_660,
-      extra_price: 23_300,
+      today_price: today,
+      extra_price: later,
+    });
+  });
+
+  it('a trial is invoiced on the new plan, with its tax', async () => {
+    const { service } = setup([plan(2, 20_000, 250_000_000, { tax_rate_pct: 19 })], {
+      state: 'trial',
+      paid_plan: null,
+      trial_ends_at: new Date(NOW.getTime() + 5 * DAY_MS),
+    });
+    expect((await service.forOffers(1, [OFFERS[1]])).medium).toMatchObject({
+      today_price: 23_800,
+      extra_price: 23_800,
     });
   });
 
