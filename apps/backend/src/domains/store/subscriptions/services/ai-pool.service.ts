@@ -71,13 +71,16 @@ const BALANCE_FLOW_OFF_MEMO_MS = 60 * 1000;
  * ARGV[4] month expire-at (s), ARGV[5] week expire-at (s), ARGV[6] window ms,
  * ARGV[7] dedup expire-at (s), ARGV[8] pace bucket life (ms),
  * ARGV[9] kind, ARGV[10] quantity ('' = count ARGV[11] once), ARGV[11] message
- * id, ARGV[12] day, ARGV[13] person, ARGV[14] '1' when the day counts messages
+ * id, ARGV[12] day, ARGV[13] person, ARGV[14] '1' when the day counts messages,
+ * ARGV[15] mark of the same id paid by a top-up ('' = this charge is the rest
+ * of that top-up)
  *
  * The 5-hour hash opens on the first use after the previous one expired: it
  * records `start` and expires exactly five hours later, on every replica.
  */
 const CONSUME_LUA = `
   if redis.call('SISMEMBER', KEYS[4], ARGV[1]) == 1 then return 0 end
+  if ARGV[15] ~= '' and redis.call('SISMEMBER', KEYS[4], ARGV[15]) == 1 then return 0 end
   redis.call('SADD', KEYS[4], ARGV[1])
   redis.call('EXPIREAT', KEYS[4], ARGV[7])
   local t = tonumber(ARGV[2])
@@ -108,13 +111,23 @@ const CONSUME_LUA = `
   return 1
 `;
 
-/** Dedup of a top-up charge: 1 the first time an id is seen, 0 after. */
+/**
+ * Dedup of a top-up charge: 1 the first time an id is seen, 0 after. ARGV[3]
+ * is the same id paid by the plan: a retry that arrives when the plan is
+ * already full never charges the top-up too (QUI-1477).
+ */
 const TOPUP_DEDUP_LUA = `
   if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end
+  if redis.call('SISMEMBER', KEYS[1], ARGV[3]) == 1 then return 0 end
   redis.call('SADD', KEYS[1], ARGV[1])
   redis.call('EXPIREAT', KEYS[1], ARGV[2])
   return 1
 `;
+
+/** Mark of a charge paid by a top-up, next to the plan ones. */
+function topupDedupId(dedupId: string): string {
+  return `topup:${dedupId}`;
+}
 
 /** Where the tokens of an allowed request are charged (R23). */
 export type AiPoolSource = 'plan' | 'topup';
@@ -465,19 +478,23 @@ export class AiPoolService {
         periods,
       );
       const blocking = aiPoolBlockingWindow(status);
+      let topupMark = topupDedupId(dedupId);
       // A plan without AI (cap 0, R33) never spends a top-up.
       if (blocking && blocking.tokens_cap > 0) {
         // The request was let through by the top-up (or raced the pause):
         // the plan windows stay as they are until they renew.
-        const remainder = await this.chargeTopup(
+        const topup = await this.chargeTopup(
           storeId,
           amount,
           dedupId,
           periods,
           now,
         );
-        if (remainder === null) return;
-        amount = remainder;
+        if (topup === 'already_charged') return;
+        if (topup !== 'no_balance') {
+          amount = topup.unconsumed;
+          topupMark = '';
+        }
         if (amount === 0) return;
       }
       const keys = this.keys(storeId, periods);
@@ -506,6 +523,7 @@ export class AiPoolService {
         aiPoolDay(now),
         aiPoolWho(detail.kind, detail.userId),
         detail.kind === 'chat' || detail.kind === 'storefront' ? '1' : '0',
+        topupMark,
       );
       if (Number(applied) === 1) {
         const month = status.windows.find((w) => w.key === 'month');
@@ -611,9 +629,9 @@ export class AiPoolService {
 
   /**
    * Charges a finished call to the top-ups while the plan is full (R23).
-   * Returns the tokens the top-up did not cover (the full amount when there
-   * is no balance), which go to the plan counters; `null` when this dedup id
-   * was already charged (a retry never charges twice).
+   * `unconsumed` = tokens the top-up did not cover, which go to the plan
+   * counters; `no_balance` = no top-up to charge; `already_charged` = this
+   * dedup id was paid before, by the top-up or by the plan.
    */
   private async chargeTopup(
     storeId: number,
@@ -621,17 +639,18 @@ export class AiPoolService {
     dedupId: string,
     periods: AiPoolPeriods,
     now: Date,
-  ): Promise<number | null> {
-    if (!this.topups) return amount;
-    if ((await this.topupBalance(storeId, now)).tokens <= 0) return amount;
+  ): Promise<{ unconsumed: number } | 'no_balance' | 'already_charged'> {
+    if (!this.topups) return 'no_balance';
+    if ((await this.topupBalance(storeId, now)).tokens <= 0) return 'no_balance';
     const fresh = await this.redis.eval(
       TOPUP_DEDUP_LUA,
       1,
       this.keys(storeId, periods).dedup,
-      `topup:${dedupId}`,
+      topupDedupId(dedupId),
       Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+      dedupId,
     );
-    if (Number(fresh) !== 1) return null;
+    if (Number(fresh) !== 1) return 'already_charged';
     const res = await this.topups.consume(storeId, amount, now);
     if (res.unconsumed > 0) {
       this.logger.warn(
@@ -643,7 +662,7 @@ export class AiPoolService {
         }),
       );
     }
-    return res.unconsumed;
+    return { unconsumed: res.unconsumed };
   }
 
   private warningOf(status: AiPoolStatus, now: Date): string | null {

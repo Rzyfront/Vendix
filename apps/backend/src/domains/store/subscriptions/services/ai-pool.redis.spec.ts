@@ -85,6 +85,79 @@ onRedis('AiPoolService on a real Redis (QUI-1477)', () => {
     expect((await service.readMonth(STORE, now))!.tokens).toBe(350_000);
   });
 
+  describe('a retry when the payer changed (plan ↔ top-up)', () => {
+    const CAP = 50_000_000;
+    let balance: number;
+    let spent: number;
+    let pool: AiPoolService;
+
+    const used = async () => (await pool.readMonth(STORE, now))!.tokens;
+    const closeWindows = async () => {
+      const keys = await redis.keys(`ai:pool:${STORE}:*`);
+      if (keys.length) await redis.del(...keys);
+    };
+
+    beforeEach(() => {
+      spent = 0;
+      const topups = {
+        getActiveBalance: jest.fn(async () => ({ tokens: balance - spent })),
+        consume: jest.fn(async (_store: number, tokens: number) => {
+          const consumed = Math.min(tokens, balance - spent);
+          spent += consumed;
+          return { consumed, unconsumed: tokens - consumed };
+        }),
+      };
+      const resolver = {
+        resolveSubscription: jest.fn().mockResolvedValue({
+          found: true,
+          aiPool: deriveAiPoolLimits('esencial', CAP),
+          currentPeriodStart: anchor,
+        }),
+      };
+      pool = new AiPoolService(
+        resolver as never,
+        redis,
+        { emit: jest.fn() } as never,
+        topups as never,
+      );
+    });
+
+    it('paid by the plan, which it filled: the top-up does not pay it again', async () => {
+      balance = 1_000_000;
+      await pool.consume(STORE, CAP - 100_000, 'before', now);
+      // `before` filled the 5 hours and the week; only the month matters here.
+      await redis.del(`ai:pool:${STORE}:s`);
+      await redis.del(...(await redis.keys(`ai:pool:${STORE}:w:*`)));
+      await pool.consumeUse(STORE, 'image', 1, 'job-3', {}, now);
+      expect(await used()).toBe(CAP + 250_000);
+
+      await pool.consumeUse(STORE, 'image', 1, 'job-3', {}, now);
+      expect(spent).toBe(0);
+      expect(await used()).toBe(CAP + 250_000);
+    });
+
+    it('paid by the top-up and the plan has room again: the plan does not pay it', async () => {
+      balance = 1_000_000;
+      await pool.consume(STORE, CAP, 'before', now);
+      await pool.consumeUse(STORE, 'image', 1, 'job-4', {}, now);
+      expect(spent).toBe(350_000);
+
+      await closeWindows();
+      await pool.consumeUse(STORE, 'image', 1, 'job-4', {}, now);
+      expect(spent).toBe(350_000);
+      expect(await used()).toBe(0);
+    });
+
+    it('paid in part by each one: the rest goes to the plan, once', async () => {
+      balance = 100_000;
+      await pool.consume(STORE, CAP, 'before', now);
+      await pool.consumeUse(STORE, 'image', 1, 'job-5', {}, now);
+      await pool.consumeUse(STORE, 'image', 1, 'job-5', {}, now);
+      expect(spent).toBe(100_000);
+      expect(await used()).toBe(CAP + 250_000);
+    });
+  });
+
   it('the breakdown expires with its month', async () => {
     await service.consume(STORE, 10, 'x', now);
     const [key] = await redis.keys(`ai:pool:${STORE}:d:*`);
