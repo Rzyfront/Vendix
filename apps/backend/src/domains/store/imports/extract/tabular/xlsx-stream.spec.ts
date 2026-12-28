@@ -3,7 +3,7 @@ import * as AdmZip from 'adm-zip';
 import * as XLSX from 'xlsx';
 import { ImportParseSemaphore } from './parse-semaphore';
 import type { TabularChunk, TabularExtractWarning } from './tabular-extract.types';
-import { TabularWorkerJob, TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd } from './tabular-worker';
+import { TabularWorkerJob, TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd, sharedBytes, threadBytes } from './tabular-worker';
 
 const WHOLE = { windowBytes: 0 };
 /** A window per block of rows: every formula, string and size crosses windows. */
@@ -206,6 +206,11 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     const whole = await read(bytes, { ...SMALL, ...cap, ...WHOLE });
     expect(whole.chunks.length).toBeGreaterThan(0);
     expect(await read(bytes, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason });
+    // As the analysis hands it over: the same file for both threads, untouched.
+    const shared = sharedBytes(bytes);
+    expect(threadBytes(shared).buffer).toBe(shared.buffer);
+    expect(await read(shared, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason });
+    expect(shared.equals(bytes)).toBe(true);
   });
 
   it('counts a workbook as when it is read whole', async () => {

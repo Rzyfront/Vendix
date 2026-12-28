@@ -79,11 +79,26 @@ const OUT_OF_MEMORY_MESSAGE =
  * whole ArrayBuffer behind a Buffer, so a view over a bigger buffer (a stored
  * ZIP entry is a slice of the whole ZIP) would copy all of it. A fresh,
  * unpooled copy of the view is transferred instead (one copy, exact size).
+ * Bytes from `sharedBytes` are not copied: the thread reads the same ones.
  */
-export function threadBytes(view: Uint8Array): Uint8Array<ArrayBuffer> {
+export function threadBytes(view: Uint8Array): Uint8Array {
+  if (view.buffer instanceof SharedArrayBuffer) {
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
   const copy = new Uint8Array(view.byteLength);
   copy.set(view);
   return copy;
+}
+
+/**
+ * A workbook in memory that the thread can read too. Whoever keeps the file
+ * while its rows come out would otherwise hold it twice (u5-18). Nobody writes
+ * on it after this copy, and the one given can be let go.
+ */
+export function sharedBytes(file: Buffer): Buffer {
+  const shared = Buffer.from(new SharedArrayBuffer(file.length));
+  shared.set(file);
+  return shared;
 }
 
 /**
@@ -159,7 +174,7 @@ export async function* runTabularWorker(
     enforceThreadHeapCap();
     worker = new Worker(TABULAR_WORKER_SOURCE, {
       eval: true,
-      transferList: [bytes.buffer],
+      transferList: bytes.buffer instanceof ArrayBuffer ? [bytes.buffer] : [],
       workerData: {
         mode: job.mode,
         bytes,
