@@ -56,6 +56,8 @@ describe('AI provider outage', () => {
     jest.Mock
   >;
   let config: { provider: string; base_url: string };
+  /** Configurations (one model each) with the key each one uses. */
+  let configKeys: Record<number, () => string>;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -69,6 +71,7 @@ describe('AI provider outage', () => {
       provider: 'openrouter',
       base_url: 'https://openrouter.ai/api/v1',
     };
+    configKeys = { 1: () => key };
     fetchSpy = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (url, init) => {
@@ -115,9 +118,12 @@ describe('AI provider outage', () => {
     health = new AiProviderHealthService(
       {
         ai_engine_configs: {
-          findMany: async () => [
-            { id: 1, ...config, api_key_ref: SECRETS[key] },
-          ],
+          findMany: async () =>
+            Object.entries(configKeys).map(([id, keyOf]) => ({
+              id: Number(id),
+              ...config,
+              api_key_ref: SECRETS[keyOf()],
+            })),
           findFirst: async () => ({ id: 1 }),
         },
         ai_engine_applications: { findUnique: async () => ({ config_id: 1 }) },
@@ -275,6 +281,74 @@ describe('AI provider outage', () => {
       'ai_provider|openrouter.ai|no_balance',
       'recovered',
     );
+  });
+
+  describe('a function that nobody uses again after the top-up', () => {
+    const noFunds = { code: 'credits_exhausted', status: 402 };
+    const closed = ['ai_provider|openrouter.ai|no_balance', 'recovered'];
+    beforeEach(() => {
+      configKeys = { 1: () => key, 2: () => key };
+    });
+
+    it('another one working with the same key closes the alert', async () => {
+      await signals.note(2, 'error', noFunds, START);
+      await health.check(START);
+      expect(opened()).toEqual(['ai_provider_no_balance']);
+
+      await signals.note(1, 'success', undefined, START + 5 * MIN);
+      await health.check(START + 11 * MIN);
+      expect(alerts.resolveGroup).toHaveBeenLastCalledWith(...closed);
+      expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(false);
+      expect((await health.snapshot()).connections[0].ok).toBe(true);
+
+      // The old refusal is gone: a new one starts from zero.
+      await signals.note(2, 'error', noFunds, START + 60 * MIN);
+      const { refusal } = await signals.read(2);
+      expect(refusal?.first_at).toBe(START + 60 * MIN);
+    });
+
+    it('one working with ANOTHER key does not close it', async () => {
+      configKeys[1] = () => 'NEW_KEY';
+      await signals.note(2, 'error', noFunds, START);
+      await health.check(START);
+      await signals.note(1, 'success', undefined, START + 5 * MIN);
+      await health.check(START + 11 * MIN);
+      expect(alerts.resolveGroup).not.toHaveBeenCalledWith(...closed);
+      expect((await health.snapshot()).connections[0].ok).toBe(false);
+    });
+
+    it.each([0, 0.02])(
+      'the reported balance going up from %s closes it, even through a check without answer',
+      async (before) => {
+        balance = before;
+        await signals.note(2, 'error', noFunds, START - 6 * MIN);
+        await signals.note(2, 'error', noFunds, START);
+        await health.check(START);
+        expect(opened()).toEqual(['ai_provider_no_balance']);
+
+        provider.OLD_KEY = 'down';
+        await health.check(START + 5 * MIN);
+        expect(alerts.resolveGroup).not.toHaveBeenCalledWith(...closed);
+
+        provider.OLD_KEY = 'ok';
+        balance = 50;
+        await health.check(START + 10 * MIN);
+        expect(alerts.resolveGroup).toHaveBeenLastCalledWith(...closed);
+        expect((await health.snapshot()).connections[0].ok).toBe(true);
+      },
+    );
+
+    it('with the balance still, refusals that last keep it open', async () => {
+      balance = 5;
+      await health.check(START - 10 * MIN);
+      alerts.resolveGroup.mockClear(); // The first check tidies old alerts.
+      await signals.note(2, 'error', noFunds, START - 6 * MIN);
+      await signals.note(2, 'error', noFunds, START);
+      await health.check(START);
+      await health.check(START + 5 * MIN);
+      expect(opened()).toEqual(['ai_provider_no_balance']);
+      expect(alerts.resolveGroup).not.toHaveBeenCalledWith(...closed);
+    });
   });
 
   it('without a free check, lets work through every 5 minutes to find out', async () => {

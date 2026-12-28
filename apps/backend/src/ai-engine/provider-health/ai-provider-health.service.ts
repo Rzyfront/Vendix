@@ -36,7 +36,11 @@ import {
   probeOpenRouterKey,
   type ProviderProbe,
 } from './ai-provider-probe';
-import { AiProviderSignalsService } from './ai-provider-signals.service';
+import {
+  AiProviderSignalsService,
+  isRefusalOver,
+  type ProviderSignals,
+} from './ai-provider-signals.service';
 
 const STATE_KEY = 'ai:provider-health:state';
 const LOCK_KEY = 'ai:provider-health:lock';
@@ -53,6 +57,8 @@ export interface ProviderHealthState {
   probe: ProviderProbe;
   probe_at: number;
   unreachable_streak: number;
+  /** Last balance the provider reported, kept while it does not answer. */
+  last_balance: number | null;
   link: LinkProblem | null;
   balance: BalanceProblem | null;
 }
@@ -63,6 +69,8 @@ interface Connection {
   main: boolean;
   keys: string[];
   configIds: number[];
+  /** Key of each configuration, to share what one proves with the others. */
+  keyOf: Map<number, string>;
 }
 
 /**
@@ -227,9 +235,7 @@ export class AiProviderHealthService
     const newKey = previous !== null && previous.keys !== keys;
     if (newKey) await this.signals.forgetRefusals(connection.configIds);
 
-    let signals = await Promise.all(
-      connection.configIds.map((id) => this.signals.read(id)),
-    );
+    let signals = await this.readSignals(connection, now);
     const lastRefusal = Math.max(0, ...signals.map((s) => s.refusal?.at ?? 0));
     let probe = previous?.probe;
     let probeAt = previous?.probe_at ?? 0;
@@ -249,6 +255,22 @@ export class AiProviderHealthService
         signals = signals.map((s) => ({ ...s, refusal: null }));
       }
     }
+    // A balance only goes up when someone tops it up or the cap renews: what
+    // was refused for lack of it no longer counts.
+    const lastBalance = previous?.last_balance ?? null;
+    const balance = probe.kind === 'ok' ? probe.balance : null;
+    if (
+      !newKey &&
+      balance !== null &&
+      balance > 0 &&
+      lastBalance !== null &&
+      balance > lastBalance
+    )
+      signals = await this.forgetWhere(
+        connection,
+        signals,
+        ({ refusal }) => refusal?.code === 'credits_exhausted',
+      );
     const evidence = {
       now,
       probe,
@@ -264,9 +286,51 @@ export class AiProviderHealthService
       probe,
       probe_at: probeAt,
       unreachable_streak: streak,
+      last_balance: balance ?? (newKey ? null : lastBalance),
       link: evaluateLink(evidence),
       balance: evaluateBalance(evidence),
     };
+  }
+
+  /**
+   * What traffic says of each configuration. The key and the balance belong to
+   * the key: once any configuration with the same key works again, the refusals
+   * of the others are over too, even if nobody uses those again. They are
+   * forgotten so that a later stray refusal does not continue an old streak.
+   */
+  private async readSignals(
+    connection: Connection,
+    now: number,
+  ): Promise<ProviderSignals[]> {
+    const { configIds, keyOf } = connection;
+    const own = await Promise.all(configIds.map((id) => this.signals.read(id)));
+    const provenAt = new Map<string, number>();
+    own.forEach(({ success_at }, i) => {
+      const key = keyOf.get(configIds[i])!;
+      if (success_at !== null)
+        provenAt.set(key, Math.max(success_at, provenAt.get(key) ?? 0));
+    });
+    const shared = own.map((signal, i) => ({
+      ...signal,
+      success_at: provenAt.get(keyOf.get(configIds[i])!) ?? null,
+    }));
+    return this.forgetWhere(
+      connection,
+      shared,
+      ({ refusal, success_at }) =>
+        refusal !== null && isRefusalOver(refusal, success_at, now),
+    );
+  }
+
+  private async forgetWhere(
+    connection: Connection,
+    signals: ProviderSignals[],
+    isOver: (signal: ProviderSignals) => boolean,
+  ): Promise<ProviderSignals[]> {
+    await this.signals.forgetRefusals(
+      connection.configIds.filter((_, i) => isOver(signals[i])),
+    );
+    return signals.map((s) => (isOver(s) ? { ...s, refusal: null } : s));
   }
 
   /** The worst answer when one provider is configured with several keys. */
@@ -419,9 +483,11 @@ export class AiProviderHealthService
         main: false,
         keys: [],
         configIds: [],
+        keyOf: new Map<number, string>(),
       };
       if (!connection.keys.includes(key)) connection.keys.push(key);
       connection.configIds.push(row.id);
+      connection.keyOf.set(row.id, key);
       connection.main ||= row.is_default;
       byHost.set(host, connection);
     }
