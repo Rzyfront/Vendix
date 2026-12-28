@@ -400,6 +400,7 @@ src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
+src/domains/store/payment-validation/disclaimer/payment-disclaimer.service.spec.ts
 src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts

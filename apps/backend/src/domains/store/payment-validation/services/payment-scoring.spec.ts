@@ -66,7 +66,7 @@ describe('scoreCandidate (tickets 31-33)', () => {
     ['24 h suma 0', { customer_name: null }, { occurred_at: at(24 * 60) }, false, 50, 'review', '24 horas de diferencia'],
     ['> 24 h suma 0', { customer_name: null }, { occurred_at: at(24 * 60 + 1) }, false, 50, 'review', '24 horas de diferencia'],
     ['aviso 5 min antes del pago cuenta por distancia absoluta', { customer_name: null }, { occurred_at: at(-5) }, false, 75, 'review', '5 minutos de diferencia'],
-    ['referencia igual suma 20 (ignora mayúsculas y signos)', { receipt_reference: 'ab-123' }, { reference: 'AB 123' }, false, 100, 'verified', 'referencia coincide'],
+    ['referencia igual suma (tope 100) (ignora mayúsculas y signos)', { receipt_reference: 'ab-123' }, { reference: 'AB 123' }, false, 100, 'verified', 'referencia coincide'],
     ['referencia distinta no suma', { receipt_reference: 'AB123' }, { reference: 'ZZ999' }, false, 90, 'verified', 'nombre coincide'],
     ['sin referencia en el comprobante no suma', { receipt_reference: null }, { reference: 'AB123' }, false, 90, 'verified', 'nombre coincide'],
     ['nombre distinto no suma', { customer_name: 'María López' }, {}, false, 75, 'review', 'Valor exacto, 3 minutos de diferencia'],
@@ -251,10 +251,10 @@ describe('scoreCandidate con señales de IA (QUI-1197 F4, H4)', () => {
     expect(result.explanation).toContain('comprobante coherente');
   });
 
-  it('la referencia del comprobante suma 20 solo si el pago no trae una escrita por el cliente', () => {
+  it('la referencia del comprobante suma 10 solo si el pago no trae una escrita por el cliente', () => {
     const base = run(undefined, { customer_name: null }, { reference: 'AB123' });
     const viaAi = run({ receipt_reference: 'ab-123' }, { customer_name: null }, { reference: 'AB123' });
-    expect(viaAi.score).toBe(base.score + 20);
+    expect(viaAi.score).toBe(base.score + 10);
     expect(viaAi.ai_signals).toEqual(['referencia del comprobante coincide']);
     // El cliente escribió otra referencia: manda la del pago, la de la IA no suma.
     const paymentWins = run({ receipt_reference: 'AB123' }, { customer_name: null, receipt_reference: 'ZZ9' }, { reference: 'AB123' });
@@ -262,7 +262,7 @@ describe('scoreCandidate con señales de IA (QUI-1197 F4, H4)', () => {
     expect(paymentWins.ai_signals).toBeUndefined();
     // Y si la del pago coincide, suma una sola vez.
     const both = run({ receipt_reference: 'AB123' }, { customer_name: null, receipt_reference: 'AB123' }, { reference: 'AB123' });
-    expect(both.score).toBe(base.score + 20);
+    expect(both.score).toBe(base.score + 10);
   });
 
   it('señales de fraude restan 30 y nunca dejan la banda en verificado', () => {
@@ -329,7 +329,8 @@ describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', (
     expect(item(result, 'payer_name')).toMatchObject({
       state: 'missing', optional: true, points: 0, max: 15, text: 'El cliente solo tiene un nombre; no alcanza para comprobarlo',
     });
-    expect(item(result, 'reference')).toMatchObject({ state: 'neutral', optional: true, text: 'Referencia: Bancolombia no la envía' });
+    // Bancolombia nunca la envía: ni siquiera se nombra (QUI-1464).
+    expect(item(result, 'reference')).toBeUndefined();
     expect(run({}, { payer_name: null }).breakdown!.conclusion).toBe('Coincide el valor, la hora y la cuenta.');
   });
 
@@ -376,10 +377,10 @@ describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', (
   });
 
   it.each([
-    ['menos, con referencia', 995_000, { reference: 'R1' }, undefined, 95],
-    ['menos, con referencia y sin nombre', 995_000, { reference: 'R1', payer_name: null }, undefined, 80],
+    ['menos, con referencia', 995_000, { reference: 'R1' }, undefined, 85],
+    ['menos, con referencia y sin nombre', 995_000, { reference: 'R1', payer_name: null }, undefined, 70],
     ['menos, con nombre y comprobante', 995_000, {}, { receipt_coherent: true }, 85],
-    ['más, con referencia', 1_005_000, { reference: 'R1' }, undefined, 95],
+    ['más, con referencia', 1_005_000, { reference: 'R1' }, undefined, 85],
   ])('valor parecido dentro de la tolerancia (%s): nunca queda Verificado', (_n, amount, n, ai, score) => {
     const result = scoreCandidate({
       payment: payment({ ...STRONG, amount: 1_000_000, destination_account: ACCOUNT }),
@@ -390,6 +391,39 @@ describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', (
     });
     expect(result).toMatchObject({ score, band: 'review' });
     expect(result.breakdown!.conclusion).toContain('El valor es parecido, pero no exacto.');
+  });
+
+  it('la referencia ayuda poco: a más de una hora, 75 sin ella y 85 con ella (QUI-1464)', () => {
+    const late = { occurred_at: at(61) };
+    expect(run({ receipt_reference: 'R1' }, late)).toMatchObject({ score: 75, band: 'review' });
+    expect(run({ receipt_reference: 'R1' }, { ...late, reference: 'R1' })).toMatchObject({ score: 85, band: 'verified' });
+  });
+
+  it('la referencia que falta solo se nombra si ese banco la puede enviar', () => {
+    expect(item(run({}, { bank: 'davivienda', destination_account_last4: '1234' }), 'reference')).toMatchObject({
+      state: 'neutral', text: 'Referencia: No viene en el aviso', max: 10,
+    });
+  });
+
+  it('el comprobante dice otro valor: nunca Verificado, y muestra los dos (QUI-1464)', () => {
+    const result = run({}, {}, false, { receipt_read: true, receipt_amount: 10_000 });
+    expect(result).toMatchObject({ score: 100, band: 'review' });
+    const text = 'El comprobante dice $10.000 y el aviso del banco $100.000';
+    expect(item(result, 'receipt')).toMatchObject({ state: 'against', text, points: 0 });
+    expect(result.breakdown!.conclusion).toContain(`${text}.`);
+    expect(result.explanation).toContain('el comprobante dice $10.000');
+    // Con el mismo valor, o sin poder leerlo, no estorba.
+    for (const receipt_amount of [100_000, null]) {
+      expect(run({}, {}, false, { receipt_read: true, receipt_amount })).toMatchObject({ score: 100, band: 'verified' });
+    }
+  });
+
+  it('Nequi nunca envía la cuenta: no sale como faltante, pero la confirma una persona', () => {
+    const result = run({ destination_account: { last4: '1234', bank: 'Nequi' } }, { bank: 'nequi', destination_account_last4: null });
+    expect(result.band).toBe('review');
+    expect(item(result, 'account')).toMatchObject({ state: 'neutral', points: 0 });
+    expect(result.breakdown!.conclusion).toContain('Confirma tú la cuenta: Nequi no la envía.');
+    expect(result.breakdown!.conclusion).not.toContain('Falta comprobar la cuenta');
   });
 
   it('banco de la cuenta sin reconocer (nombre del titular): la cuenta basta y sugiere escribir el banco', () => {

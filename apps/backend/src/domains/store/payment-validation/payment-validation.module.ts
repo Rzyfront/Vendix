@@ -50,6 +50,8 @@ import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
 import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
 import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
 import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service';
+import { PaymentDisclaimerController } from './disclaimer/payment-disclaimer.controller';
+import { PaymentDisclaimerService } from './disclaimer/payment-disclaimer.service';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -88,6 +90,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentBankGuideController,
     PaymentAiController,
     PaymentReceiptUploadController,
+    PaymentDisclaimerController,
   ],
   providers: [
     EncryptionService,
@@ -123,6 +126,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     // QUI-1449: validación automática (en pruebas, apagada por defecto).
     PaymentAutoValidationService,
     PaymentAutoValidationJob,
+    PaymentDisclaimerService,
   ],
   exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService, PaymentReceiptUploadService],
 })

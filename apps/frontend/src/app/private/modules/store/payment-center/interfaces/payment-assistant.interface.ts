@@ -77,6 +77,8 @@ export type AssistantSettingsUpdate = Partial<{
   mode: AssistantMode;
   /** Required to turn the automatic validation on. */
   acknowledge_auto_risk: boolean;
+  /** Version of the disclaimer the person read; also required to turn it on (QUI-1464). */
+  disclaimer_version: number;
   window_before_minutes: number;
   window_after_minutes: number;
   pos_window_minutes: number;

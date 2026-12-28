@@ -18,6 +18,7 @@ import {
   signerPending,
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { lastDigits } from './payment-matching.service';
 
 const STALE_AFTER_DAYS = 7;
@@ -44,6 +45,7 @@ export class PaymentAssistantSettingsService {
     private readonly encryption: EncryptionService,
     private readonly audit: AuditService,
     private readonly config: ConfigService,
+    private readonly disclaimer: PaymentDisclaimerService,
   ) {}
 
   private getStoreId(): number {
@@ -165,8 +167,8 @@ export class PaymentAssistantSettingsService {
   // ==================== UPDATE ====================
 
   /**
-   * QUI-1449 — cambio de modo. Activar exige el asistente encendido y aceptar
-   * el riesgo; la fecha marca desde qué pagos aplica. Apagar el asistente
+   * QUI-1449 — cambio de modo. Activar exige el asistente encendido, aceptar
+   * el riesgo y el aviso de responsabilidad vigente (QUI-1464); la fecha marca desde qué pagos aplica. Apagar el asistente
    * también apaga el modo automático: volver a encenderlo pide confirmar otra vez.
    * Con el modo activo, subir el tope, bajar el umbral o apagar la IA (deja de
    * revisarse el comprobante) también pide aceptar el riesgo; la fecha y quién la
@@ -181,6 +183,7 @@ export class PaymentAssistantSettingsService {
       if (dto.acknowledge_auto_risk !== true) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_ACK_REQUIRED);
       }
+      this.disclaimer.assertCurrent(dto.disclaimer_version);
       return {
         mode: 'auto',
         auto_enabled_at: new Date(),
@@ -354,6 +357,7 @@ export class PaymentAssistantSettingsService {
         create: { store_id: storeId, ...data },
         update: data,
       });
+      if (data.auto_enabled_at) await this.disclaimer.record(tx, storeId);
       if (ids) {
         await tx.payment_assistant_destination_accounts.deleteMany({
           where: { store_id: storeId, settings_id: row.id },
@@ -387,7 +391,10 @@ export class PaymentAssistantSettingsService {
       resourceId: saved.id,
       oldValues: this.auditSnapshot(before),
       newValues: this.auditSnapshot(after),
-      metadata: { mailbox_generated: mailboxGenerated },
+      metadata: {
+        mailbox_generated: mailboxGenerated,
+        ...(before.mode !== 'auto' && after.mode === 'auto' ? { disclaimer_version: dto.disclaimer_version } : {}),
+      },
     });
     return this.get();
   }

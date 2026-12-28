@@ -1601,6 +1601,7 @@ model stores {
   // QUI-1197 — módulo Pagos / asistente de validación
   payment_assistant_settings             payment_assistant_settings?
   payment_assistant_destination_accounts payment_assistant_destination_accounts[]
+  payment_disclaimer_acceptances         payment_disclaimer_acceptances[]
   bank_payment_notices                   bank_payment_notices[]
   bank_payment_notice_uses               bank_payment_notice_uses[]
   payment_validation_records             payment_validation_records[]
@@ -21906,6 +21907,23 @@ model payment_assistant_destination_accounts {
   @@unique([store_id, bank_account_id])
   @@index([settings_id])
   @@map("payment_assistant_destination_accounts")
+}
+
+/// QUI-1464: quién aceptó el aviso de responsabilidad del asistente, cuándo y
+/// qué versión. La primera aceptación de cada versión; no se edita ni se borra.
+model payment_disclaimer_acceptances {
+  id                  Int      @id @default(autoincrement())
+  store_id            Int
+  version             Int
+  /// Texto tal como se aceptó.
+  text                String   @db.Text
+  accepted_by_user_id Int
+  accepted_at         DateTime @default(now()) @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, version])
+  @@map("payment_disclaimer_acceptances")
 }
 
 /// Aviso bancario recibido (o descartado) por el buzón del asistente.

@@ -6,6 +6,8 @@ import { PaymentAssistantSettingsService } from '../services/payment-assistant-s
 import { PaymentMatchingService } from '../services/payment-matching.service';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { PaymentValidationRevertService } from '../services/payment-validation-revert.service';
+import { PAYMENT_DISCLAIMER, PAYMENT_DISCLAIMER_TEXT } from '../disclaimer/payment-disclaimer';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentAutoValidationService } from './payment-auto-validation.service';
 
 /**
@@ -53,7 +55,9 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
   /** Otra instancia, como otro servidor. */
   const server = () => new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
   const revert = new PaymentValidationRevertService(prisma, orderFlow, audit as any);
-  const settings = new PaymentAssistantSettingsService(prisma, {} as any, audit as any, { get: () => undefined } as any);
+  const disclaimer = new PaymentDisclaimerService(prisma, audit as any, notifications as any);
+  const settings = new PaymentAssistantSettingsService(prisma, {} as any, audit as any, { get: () => undefined } as any, disclaimer);
+  const accepted = { acknowledge_auto_risk: true, disclaimer_version: PAYMENT_DISCLAIMER.version };
 
   const asOwner = <T>(fn: () => Promise<T>): Promise<T> =>
     RequestContextService.runIsolated(
@@ -493,11 +497,43 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     expect(await asOwner(() => server().validateOne(ref))).toBe(true);
   });
 
+  it('QUI-1464: con la automática en pausa, aceptar el aviso guarda una sola aceptación y cuenta desde ahora', async () => {
+    await db.payment_disclaimer_acceptances.deleteMany({ where: { store_id: storeId } });
+    const old = new Date(Date.now() - 3600_000);
+    await db.payment_assistant_settings.update({
+      where: { store_id: storeId }, data: { enabled: true, mode: 'auto', auto_enabled_at: old, auto_enabled_by_user_id: null },
+    });
+    expect(await asOwner(() => disclaimer.get())).toMatchObject({ pending: true, acceptance: null });
+    expect([...(await disclaimer.acceptedStores([storeId]))]).toEqual([]);
+
+    await Promise.all([1, 2].map(() => asOwner(() => disclaimer.accept(PAYMENT_DISCLAIMER.version))));
+    const rows = await db.payment_disclaimer_acceptances.findMany({ where: { store_id: storeId } });
+    expect(rows).toEqual([
+      expect.objectContaining({ version: PAYMENT_DISCLAIMER.version, text: PAYMENT_DISCLAIMER_TEXT, accepted_by_user_id: userId }),
+    ]);
+    const row = await db.payment_assistant_settings.findUniqueOrThrow({ where: { store_id: storeId } });
+    expect(row.auto_enabled_by_user_id).toBe(userId);
+    expect(row.auto_enabled_at!.getTime()).toBeGreaterThan(old.getTime());
+    expect([...(await disclaimer.acceptedStores([storeId]))]).toEqual([storeId]);
+    expect(await asOwner(() => disclaimer.get())).toMatchObject({ pending: false, acceptance: { accepted_by: 'Dueño Prueba' } });
+  });
+
+  it('QUI-1464: activar deja la aceptación guardada; con otra versión no activa ni guarda', async () => {
+    await db.payment_disclaimer_acceptances.deleteMany({ where: { store_id: storeId } });
+    await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { enabled: true, mode: 'indicator' } });
+    await expect(
+      asOwner(() => settings.update({ mode: 'auto', ...accepted, disclaimer_version: PAYMENT_DISCLAIMER.version + 1 })),
+    ).rejects.toMatchObject({ errorCode: 'PAYVAL_DISCLAIMER_REQUIRED' });
+    expect(await db.payment_disclaimer_acceptances.count({ where: { store_id: storeId } })).toBe(0);
+    await asOwner(() => settings.update({ mode: 'auto', ...accepted }));
+    expect(await db.payment_disclaimer_acceptances.count({ where: { store_id: storeId } })).toBe(1);
+  });
+
   it('activar el modo y apagar el asistente a la vez nunca deja «apagado + automático»', async () => {
     for (let round = 0; round < 8; round++) {
       await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { enabled: true, mode: 'indicator' } });
       await Promise.allSettled([
-        asOwner(() => settings.update({ mode: 'auto', acknowledge_auto_risk: true })),
+        asOwner(() => settings.update({ mode: 'auto', ...accepted })),
         asOwner(() => settings.update({ enabled: false })),
       ]);
       expect(await db.payment_assistant_settings.findUniqueOrThrow({ where: { store_id: storeId } })).toMatchObject({

@@ -1,4 +1,4 @@
-import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { NO_ERRORS_SCHEMA, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
@@ -12,6 +12,7 @@ import { AssistantAiUsage } from '../../interfaces/payment-ai.interface';
 import { PaymentAiService } from '../../services/payment-ai.service';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
+import { PaymentDisclaimer, PaymentDisclaimerService } from '../../services/payment-disclaimer.service';
 import {
   PaymentAssistantPageComponent,
   connectionText,
@@ -20,6 +21,16 @@ import {
 
 const TZ = 'America/Bogota';
 const MAILBOX = { address: 'pagos-abc@in.vendix.com', rotated_at: null };
+
+const DISCLAIMER: PaymentDisclaimer = {
+  version: 3,
+  title: 'El asistente te ayuda a decidir.',
+  body: 'Texto del servidor.',
+  short: 'Línea corta del servidor.',
+  terms_path: '/legal/terminos',
+  acceptance: null,
+  pending: false,
+};
 
 const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings => ({
   exists: true,
@@ -138,6 +149,12 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   let aiApi: jasmine.SpyObj<PaymentAiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
+  const disclaimer = {
+    current: signal<PaymentDisclaimer | null>(null),
+    ensure: () => Promise.resolve(disclaimer.current()),
+    load: jasmine.createSpy('load'),
+    accept: jasmine.createSpy('accept'),
+  };
   let permissions: string[];
   let aiUsageBlocked = false;
 
@@ -171,6 +188,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
         { provide: PaymentAssistantService, useValue: api },
         { provide: PaymentCenterService, useValue: center },
         { provide: PaymentAiService, useValue: aiApi },
+        { provide: PaymentDisclaimerService, useValue: disclaimer },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
         { provide: AuthFacade, useValue: { hasPermission: (p: string) => permissions.includes(p) } },
@@ -185,6 +203,9 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   beforeEach(() => {
     permissions = ['store:payments:view', 'store:payments:validate'];
     aiUsageBlocked = false;
+    disclaimer.current.set(DISCLAIMER);
+    disclaimer.load.calls.reset();
+    disclaimer.accept.calls.reset();
   });
 
   afterEach(() => {
@@ -256,6 +277,9 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       const message = dialog.confirm.calls.mostRecent().args[0].message;
       expect(message).toContain('Puede equivocarse');
       expect(message).toContain('responsabilidad');
+      // QUI-1464: the text of the server, with its link.
+      expect(message).toContain('Texto del servidor.');
+      expect(message).toContain('href="/legal/terminos"');
       expect(api.update).not.toHaveBeenCalled();
     });
 
@@ -283,9 +307,41 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       );
       await fixture.componentInstance.selectMode('auto');
       expect(api.update).toHaveBeenCalledOnceWith({
-        mode: 'auto', acknowledge_auto_risk: true, auto_threshold: 80, auto_max_amount: 2_000_000,
+        mode: 'auto', acknowledge_auto_risk: true, disclaimer_version: 3, auto_threshold: 80, auto_max_amount: 2_000_000,
       });
       expect(fixture.componentInstance.autoActiveText()).toContain('Activa desde 08/12/2026 10:04 por Ana.');
+    });
+
+    it('without the disclaimer text it cannot be turned on', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      disclaimer.current.set(null);
+      await fixture.componentInstance.selectMode('auto');
+      expect(toast.error).toHaveBeenCalled();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.update).not.toHaveBeenCalled();
+    });
+
+    it('a new disclaimer pauses it until someone accepts; cancelling accepts nothing', async () => {
+      disclaimer.current.set({ ...DISCLAIMER, pending: true });
+      const on = settings({ enabled: true, mode: 'auto', auto: { enabled_at: '2026-12-08T15:04:00.000Z', enabled_by: 'Ana' } });
+      const fixture = setup(on);
+      await flush();
+      const page = fixture.componentInstance;
+      expect(page.disclaimerPending()).toBeTrue();
+      expect(page.autoActiveText()).toContain('En pausa');
+      dialog.confirm.and.resolveTo(false);
+      await page.acceptDisclaimer();
+      expect(disclaimer.accept).not.toHaveBeenCalled();
+
+      dialog.confirm.and.resolveTo(true);
+      disclaimer.accept.and.callFake(async () => {
+        disclaimer.current.set({ ...DISCLAIMER, acceptance: { accepted_at: '2026-12-08T15:04:00.000Z', accepted_by: 'Ana' } });
+      });
+      await page.acceptDisclaimer();
+      expect(disclaimer.accept).toHaveBeenCalledOnceWith(3);
+      expect(page.disclaimerPending()).toBeFalse();
+      expect(page.disclaimerAcceptedText()).toBe('Aviso de responsabilidad aceptado por Ana el 08/12/2026 10:04.');
     });
 
     it('the confirmation shows the figures on screen, and those are the ones saved', async () => {
@@ -303,7 +359,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       const message = dialog.confirm.calls.mostRecent().args[0].message;
       expect(message).toContain('hasta $ 500000 con puntaje de 90 o más');
       expect(api.update).toHaveBeenCalledOnceWith({
-        mode: 'auto', acknowledge_auto_risk: true, auto_threshold: 90, auto_max_amount: 500_000,
+        mode: 'auto', acknowledge_auto_risk: true, disclaimer_version: 3, auto_threshold: 90, auto_max_amount: 500_000,
       });
       expect(page.pristine()).toBeTrue();
       expect(page.form.controls.auto_max_amount.value).toBe(500_000);
