@@ -41,7 +41,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
   let fixture: ComponentFixture<BankGuidePageComponent> | null = null;
   let router: Router;
 
-  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean; permissions?: string[]; editable?: BankAccountOption[] } = {}) {
+  async function open(opts: { step?: number; settings?: Partial<AssistantSettings>; guide?: Partial<BankGuideProgress>; canEdit?: boolean; permissions?: string[]; correo?: number; editable?: BankAccountOption[] } = {}) {
     let current = settings(opts.settings);
     let guide: BankGuideProgress = {
       bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [],
@@ -74,7 +74,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         {
           provide: ActivatedRoute,
-          useValue: { snapshot: { queryParamMap: convertToParamMap(opts.step ? { paso: String(opts.step) } : {}) } },
+          useValue: { snapshot: { queryParamMap: convertToParamMap({ ...(opts.step && { paso: String(opts.step) }), ...(opts.correo && { correo: String(opts.correo) }) }) } },
         },
       ],
     });
@@ -157,7 +157,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
   it('choosing an account keeps the ones the store already had', async () => {
     const page = await open({ step: 2 });
     await page.toggleAccount(8);
-    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] }, undefined);
   });
 
   it('creates an account and chooses it', async () => {
@@ -169,7 +169,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     page.accountForm.setValue({ name: '', account_number: '000-005678', bre_b_key: '' });
     await page.createAccount();
     expect(center.createBankAccount).toHaveBeenCalledOnceWith({ name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' });
-    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] });
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3, 8] }, undefined);
   });
 
   const closedAccount = {
@@ -214,7 +214,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     expect(page.hasUsableAccount()).toBeFalse();
     clickButton('Principal');
     await settle();
-    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3] });
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [3] }, undefined);
     expect(page.hasUsableAccount()).toBeTrue();
   });
 
@@ -223,13 +223,13 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     center.createBankAccount.and.returnValue(of({ id: 8, name: 'Bancolombia', bank_name: 'Bancolombia', account_number: '000-005678' }));
     page.accountForm.setValue({ name: '', account_number: '000-005678', bre_b_key: '' });
     await page.createAccount();
-    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [8] });
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [8] }, undefined);
     fixture?.destroy();
     TestBed.resetTestingModule();
     await open({ step: 2, settings: closedAccount });
     clickButton('Quitar');
     await settle();
-    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [] });
+    expect(api.update).toHaveBeenCalledOnceWith({ destination_bank_account_ids: [] }, undefined);
   });
 
   it('whoever cannot create accounts is told who can, without the form', async () => {
@@ -300,7 +300,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     page.emailCtrl.setValue('otro@gmail.com');
     await page.saveEmail();
     await settle();
-    expect(api.updateBankGuide).toHaveBeenCalledWith({ mail_provider: 'outlook', forwarding_confirmed: false });
+    expect(api.updateBankGuide).toHaveBeenCalledWith({ mail_provider: 'outlook', forwarding_confirmed: false }, undefined);
     expect(page.problem()).toBeNull();
     page.goTo(GUIDE_STEP.test);
     await settle();
@@ -356,14 +356,14 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     center.notice.and.returnValue(of(notice));
     page.listenAgain();
     await settle();
-    expect(api.testResult.calls.first().args).toEqual([waiting.since]);
+    expect(api.testResult.calls.first().args).toEqual([waiting.since, undefined]);
     expect(text()).toContain('$ 1000');
     // Another test starts from now on.
     api.testResult.calls.reset();
     api.testResult.and.returnValue(of(waiting));
     page.listenAgain();
     await settle();
-    expect(api.testResult.calls.first().args).toEqual([undefined]);
+    expect(api.testResult.calls.first().args).toEqual([undefined, undefined]);
     expect(page.testNotice()).toBeNull();
   });
 
@@ -432,8 +432,53 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     const page = await open({ step: 4, settings: { enabled: false, notices_email_enabled: false, authorized_forwarder_email: null } });
     page.emailCtrl.setValue('Pagos@Gmail.com');
     await page.saveEmail();
-    expect(api.update).toHaveBeenCalledOnceWith({ enabled: true, notices_email_enabled: true, authorized_forwarder_email: 'pagos@gmail.com' });
+    expect(api.update).toHaveBeenCalledOnceWith({ enabled: true, notices_email_enabled: true, authorized_forwarder_email: 'pagos@gmail.com' }, undefined);
     expect(page.step()).toBe(GUIDE_STEP.forwarding);
+  });
+
+  describe('one of several mails (QUI-1467)', () => {
+    const source = { id: 12, name: 'Correo 2' } as AssistantSettings['source'];
+
+    it('reads, saves and listens only to that mail, and goes back to the list', async () => {
+      const page = await open({ correo: 12, step: 4, settings: { source, authorized_forwarder_email: null } });
+      expect(api.settings).toHaveBeenCalledWith(12);
+      expect(api.bankGuide).toHaveBeenCalledWith(12);
+      expect(page.backRoute).toBe('/admin/payments/assistant');
+      page.emailCtrl.setValue('nequi@gmail.com');
+      page.nameCtrl.setValue(' Correo de Nequi ');
+      await page.saveEmail();
+      expect(api.update).toHaveBeenCalledOnceWith(
+        { enabled: true, notices_email_enabled: true, authorized_forwarder_email: 'nequi@gmail.com', source_name: 'Correo de Nequi' },
+        12,
+      );
+      page.goTo(GUIDE_STEP.test);
+      await settle();
+      expect(api.testResult.calls.allArgs().every((args) => args[1] === 12)).toBeTrue();
+      expect(page.listening()).toBeTrue();
+    });
+
+    it('a notice that went to another store still passes the test, without its figures', async () => {
+      const page = await open({ correo: 12, step: 5, settings: { source }, guide: { mail_provider: 'outlook', forwarding_confirmed: true } });
+      api.testResult.and.returnValue(of({ ...accepted, notice_id: null }));
+      page.goTo(GUIDE_STEP.test);
+      await settle();
+      await settle();
+      expect(center.notice).not.toHaveBeenCalled();
+      expect(fixture?.nativeElement.querySelector('[data-testid="test-notice"]')?.textContent).toContain('Este correo funciona');
+      expect(page.listening()).toBeFalse();
+    });
+  });
+
+  it('with several mails, the Payments line says how many work and opens their list', async () => {
+    await open({ settings: { sources: { total: 3, connected: 2 } } });
+    const strip = TestBed.createComponent(BankConnectionStripComponent);
+    strip.detectChanges();
+    await settle();
+    strip.detectChanges();
+    const element = strip.nativeElement as HTMLElement;
+    expect(element.textContent).toContain('2 de 3 correos conectados');
+    expect(element.querySelector('[data-testid="bank-connect-link"]')?.getAttribute('href')).toBe('/admin/payments/assistant');
+    strip.destroy();
   });
 
   it('who cannot validate payments only reads: nothing is saved or listened to', async () => {

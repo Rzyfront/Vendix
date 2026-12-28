@@ -7,6 +7,8 @@ on:
     branches: [develop, main]
     paths:
       - 'apps/print/**'
+      # `apps/print/ci/hojas.py` prueba el reparto en páginas que está aquí.
+      - 'apps/backend/src/domains/store/vendix-print/utils/print-sheet.util.ts'
       - '.github/workflows/print.yml'
   workflow_dispatch:
 

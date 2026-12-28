@@ -15,6 +15,7 @@ import threading
 import time
 
 from comparar import compare
+from hojas import compare_sheets
 from impresora_falsa import CUT, RASTER, draw
 from rollo_falso import NARROW, ROLL_58, ROLL_80, only_long_rolls, read_pdf, set_paper
 from vendix_falso import STORE, TOKEN, Vendix
@@ -348,7 +349,36 @@ def main():
         assert size == (216, 279) and pages == 1 and 95 < top < 115, (size, pages, top)
         say(f"En carta sigue igual: WebView2 centra la hoja y empieza a {top:.0f} mm")
 
+        # Hojas: cotización de varias páginas, igual que en el navegador
+        quotation = (SAMPLES / "factory-quotation.html").read_text("utf-8")
+
+        def sheet(html, page, name=DRIVER, **more):
+            return vendix.send(html, name, title="Cotización", paper=216, page=page, **more)
+
+        def sheet_pdf(html, page):
+            letter.unlink(missing_ok=True)
+            finished(sheet(html, page), "printed", 90)
+            until(lambda: letter.exists() and b"%%EOF" in letter.read_bytes()[-32:], 20, "la hoja no salió completa")
+            return letter.read_bytes()
+
+        for line in compare_sheets(quotation, OUT / "hojas", sheet_pdf):
+            say(line)
+        page = {"width_mm": 215.9, "height_mm": 279.4, "margins": dict.fromkeys(("top", "right", "bottom", "left"), 18)}
+        before = printed_jobs(DRIVER)
+        finished(sheet(quotation, page, copies=2), "printed", 90)
+        assert printed_jobs(DRIVER) == before + 2, "debían salir dos copias"
+        before, sheets = printed_jobs(EPSON), len(printer.sheets)
+        wrong = sheet(quotation, page, EPSON)
+        finished(wrong, "failed")
+        assert "216 × 279" in wrong["error"] and printed_jobs(EPSON) == before, wrong["error"]
+        network = sheet(quotation, page, NET)
+        finished(network, "failed")
+        assert "solo imprime en rollo" in network["error"] and len(printer.sheets) == sheets, network["error"]
+        say("Dos copias salen dos veces; en una impresora de rollo o de red avisa y no manda nada")
+        say(f"  Vendix recibe: {wrong['error']}")
+
         journal = (data / "registro.txt").read_text("utf-8")
+        assert "Hoja de 216 × 279 mm, vertical, con el papel que tiene la impresora" in journal
         for name, way in (
             (EPSON, "directo, sin controlador, elegido por la app"),
             (BY_HAND, "con su controlador, elegido a mano"),

@@ -9,6 +9,7 @@ import {
   provideHttpClient,
   withInterceptors,
 } from '@angular/common/http';
+import { type Action, Store } from '@ngrx/store';
 import { of, throwError as rxjsThrowError } from 'rxjs';
 import {
   __resetAuthInterceptorForTests,
@@ -16,6 +17,7 @@ import {
 } from './auth.interceptor';
 import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
+import { authReducer, initialAuthState } from '../store/auth/auth.reducer';
 import { environment } from '../../../environments/environment';
 import { PLATFORM_ID, signal } from '@angular/core';
 import { IN_BUILDER_PREVIEW_FRAME } from '../utils/builder-preview-frame.util';
@@ -34,6 +36,7 @@ describe('authInterceptorFn', () => {
   let authServiceSpy: jasmine.SpyObj<AuthService>;
   /** QUI-1091: whether the interceptor runs inside a builder preview frame. */
   let inPreviewFrame = false;
+  const authState = signal(initialAuthState);
   let sessionServiceSpy: jasmine.SpyObj<SessionService> & {
     isTerminating: ReturnType<typeof signal<boolean>>;
   };
@@ -57,6 +60,13 @@ describe('authInterceptorFn', () => {
         { provide: AuthService, useValue: authSpy },
         { provide: SessionService, useValue: sessionSpy },
         { provide: PLATFORM_ID, useValue: 'browser' },
+        {
+          provide: Store,
+          useValue: {
+            selectSignal: () => () => authState().store_settings,
+            dispatch: (action: Action) => authState.update((state) => authReducer(state, action)),
+          },
+        },
         { provide: IN_BUILDER_PREVIEW_FRAME, useValue: () => inPreviewFrame },
       ],
     });
@@ -77,6 +87,7 @@ describe('authInterceptorFn', () => {
     localStorage.removeItem('vendix_auth_state');
     __resetAuthInterceptorForTests();
     inPreviewFrame = false;
+    authState.set(initialAuthState);
     httpMock.verify();
   });
 
@@ -185,6 +196,32 @@ describe('authInterceptorFn', () => {
         'Bearer new-token',
       );
       secondReq.flush({ data: 'success' });
+    });
+
+    it('la renovación trae la voz gratis de la tienda y conserva los tokens nuevos (QUI-1466)', () => {
+      authState.set({
+        ...initialAuthState,
+        user: { id: 1 } as any,
+        tokens: { access_token: 'test-token', refresh_token: 'test-refresh' },
+        store_settings: { voice: { default_mode: 'vendix' } } as any,
+      });
+      authServiceSpy.refreshToken.and.returnValue(
+        of({
+          data: { access_token: 'new-token', refresh_token: 'new-refresh', voice_mode: 'device' },
+        }) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe();
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock.expectOne(`${API}/test`).flush({});
+
+      expect(authState().store_settings?.voice?.default_mode).toBe('device');
+      // Recargar el equipo conserva la voz y la sesión recién renovada.
+      const saved = JSON.parse(localStorage.getItem('vendix_auth_state')!);
+      expect(saved.store_settings.voice.default_mode).toBe('device');
+      expect(saved.tokens).toEqual({ access_token: 'new-token', refresh_token: 'new-refresh' });
     });
 
     it('should terminate session when refresh fails', () => {

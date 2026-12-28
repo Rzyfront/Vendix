@@ -1,5 +1,5 @@
 import { AiVerdict, NoticeCandidate, PAYMENT_AI_LIMITS, ResolvedAssistantSettings } from '../payment-validation.types';
-import { isExactAmount } from '../services/payment-scoring';
+import { isExactAmount, pesos } from '../services/payment-scoring';
 
 /**
  * QUI-1449 — reglas de la validación automática (en pruebas). Puro: sin DI ni
@@ -28,10 +28,12 @@ export type AutoReasonCode =
   | 'notice_untrusted'
   | 'amount_not_exact'
   | 'account_not_confirmed'
+  | 'receipt_amount_differs'
   | 'receipt_alert'
   | 'receipt_unread'
   | 'receipt_waiting'
-  | 'below_threshold';
+  | 'below_threshold'
+  | 'disclaimer_pending';
 
 export interface AutoReason {
   code: AutoReasonCode;
@@ -43,6 +45,17 @@ export interface AutoDecision {
   status: 'off' | 'ready' | 'waiting' | 'blocked';
   reasons: AutoReason[];
 }
+
+/** Falta aceptar el aviso de responsabilidad vigente: mientras tanto solo sugiere (QUI-1464). */
+export const DISCLAIMER_PENDING: AutoDecision = Object.freeze({
+  status: 'blocked',
+  reasons: [
+    {
+      code: 'disclaimer_pending',
+      text: 'La validación automática está en pausa: falta aceptar el aviso de responsabilidad en Pagos, en la pestaña del asistente.',
+    },
+  ],
+}) as AutoDecision;
 
 /** Aviso candidato, leído de la base (nunca del puntaje). */
 export interface AutoNotice {
@@ -82,6 +95,8 @@ export interface AutoFacts {
 export interface ReceiptCheck {
   state: 'clear' | 'waiting' | 'unread';
   alert: boolean;
+  /** Valor leído en el comprobante, solo si no es el del pago. */
+  other_amount?: number;
 }
 
 const WAITING_CODES: readonly AutoReasonCode[] = ['no_notice', 'receipt_waiting'];
@@ -166,6 +181,9 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   }
 
   const fraud = candidate?.band === 'alert' || !!candidate?.breakdown?.items.some((item) => item.key === 'fraud');
+  if (facts.receipt.other_amount != null) {
+    add('receipt_amount_differs', `El comprobante dice ${pesos(facts.receipt.other_amount)} y el pago es de ${pesos(payment.amount)}.`);
+  }
   if (facts.receipt.alert || fraud) add('receipt_alert', 'El comprobante tiene una alerta.');
   if (facts.receipt.state === 'waiting') add('receipt_waiting', 'Estamos terminando de leer el comprobante.');
   if (facts.receipt.state === 'unread') {
@@ -252,9 +270,10 @@ export function checkReceipt(input: {
     reads.some((row) => resultOf(row).reuse?.reused === true) ||
     lastRead.scheduled === true ||
     (lastRead.edit_signals?.length ?? 0) > 0 ||
-    (lastRead.amount != null && !isExactAmount(input.payment_amount, Number(lastRead.amount))) ||
     lastVerdicts.some((verdict) => ALERT_VERDICTS.includes(verdict as AiVerdict));
-  if (!input.ai_enabled) return { state: 'clear', alert };
+  const differs = lastRead.amount != null && !isExactAmount(input.payment_amount, Number(lastRead.amount));
+  const found = { alert, ...(differs ? { other_amount: Number(lastRead.amount) } : {}) };
+  if (!input.ai_enabled) return { state: 'clear', ...found };
 
   const step = (row: AnalysisFact | undefined, since: Date): ReceiptCheck['state'] => {
     if (!row) return now - since.getTime() > RECEIPT_WAIT_MAX_MS ? 'unread' : 'waiting';
@@ -268,10 +287,10 @@ export function checkReceipt(input: {
     return retries ? 'waiting' : 'unread';
   };
   const read = step(reads[0], input.uploaded_at);
-  if (read !== 'clear') return { state: read, alert };
+  if (read !== 'clear') return { state: read, ...found };
   const analysis = step(ofNotice[0] ?? analyses[0], reads[0].updated_at);
-  if (analysis !== 'clear') return { state: analysis, alert };
+  if (analysis !== 'clear') return { state: analysis, ...found };
   // Sin análisis de este aviso se espera, salvo que ya no se vaya a repetir (tope).
   const capped = analyses.filter((row) => !row.manual).length >= PAYMENT_AI_LIMITS.max_auto_analyses_per_receipt;
-  return { state: ofNotice.length > 0 || capped ? 'clear' : 'waiting', alert };
+  return { state: ofNotice.length > 0 || capped ? 'clear' : 'waiting', ...found };
 }

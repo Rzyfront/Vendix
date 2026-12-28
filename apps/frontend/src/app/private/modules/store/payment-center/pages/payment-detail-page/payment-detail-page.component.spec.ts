@@ -258,7 +258,7 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
               verified_from: 80,
               items: [
                 { key: 'amount', state: 'ok', text: 'El valor es exacto', points: 40, max: 40, optional: false },
-                { key: 'reference', state: 'neutral', text: 'Referencia: Bancolombia no la envía', points: 0, max: 20, optional: true },
+                { key: 'reference', state: 'neutral', text: 'Referencia: No viene en el aviso', points: 0, max: 10, optional: true },
               ],
             },
           },
@@ -273,8 +273,8 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Coincide el valor, la hora y la cuenta. Falta comprobar el nombre.');
     expect(text).toContain('40 de 40');
-    expect(text).toContain('Referencia: Bancolombia no la envía');
-    expect(text).toContain('opcional, hasta +20');
+    expect(text).toContain('Referencia: No viene en el aviso');
+    expect(text).toContain('opcional, hasta +10');
     expect(text).toContain('con el valor exacto, un aviso auténtico de tu cuenta y un solo pago que coincida');
     expect(text).not.toContain('se restan después');
     expect(text).toContain('No pudimos comprobar que el correo lo haya firmado el banco.');

@@ -306,7 +306,7 @@ export async function count(h: TwoStoreHarness, sql: string, ...params: unknown[
 /** «Continuar» as `ImportRunLifecycleService.continuePartial` + the launcher do it. */
 export async function continueRun(h: TwoStoreHarness, runId: number, jobId: string): Promise<void> {
   const moved = await h.tx.$executeRawUnsafe(
-    `UPDATE import_runs SET status = 'queued', apply_job_id = $2 WHERE id = $1 AND status = 'partial'`,
+    `UPDATE import_runs SET status = 'queued', cancel_requested_at = NULL, apply_job_id = $2 WHERE id = $1 AND status = 'partial'`,
     runId,
     jobId,
   );

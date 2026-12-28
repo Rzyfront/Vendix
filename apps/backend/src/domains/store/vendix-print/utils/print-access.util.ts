@@ -1,33 +1,49 @@
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
-import { KITCHEN_FORMAT, POS_DOCUMENT_PERMISSIONS } from '../vendix-print.constants';
+import {
+  CERTIFICATE_FORMATS,
+  CERTIFICATE_PERMISSION,
+  KITCHEN_FORMAT,
+  POS_DOCUMENT_PERMISSIONS,
+  isCertificate,
+} from '../vendix-print.constants';
 
 /**
- * Todo lo que no es comanda (tickets, facturas, despacho, caja) pide, además de
- * `print`, lo mismo que abrirlo hoy (`POST print-formats/render`). Cocina, que no
- * ve montos, solo maneja comandas. Lee el contexto de la petición.
+ * Qué puede imprimir y ver esta persona: lo mismo que hoy puede abrir. Cocina, que
+ * no ve montos, solo maneja comandas (y hojas de prueba, `null`). Los certificados
+ * dicen cuánto ganó un empleado: piden el permiso de retenciones, no el de caja.
+ *
+ * Lee el contexto de la petición al llamarla; lo que devuelve ya no depende de él.
  */
-export function canPrintPosDocuments(): boolean {
+export function printAccess() {
   const context = RequestContextService.getContext();
-  return (
+  const has = (names: readonly string[]) =>
     !!context &&
-    (context.is_super_admin ||
-      POS_DOCUMENT_PERMISSIONS.some((name) => context.permissions?.includes(name)))
-  );
+    (context.is_super_admin || names.some((name) => context.permissions?.includes(name)));
+  const pos = has(POS_DOCUMENT_PERMISSIONS);
+  const certificates = has([CERTIFICATE_PERMISSION]);
+  return {
+    pos,
+    certificates,
+    allows: (format: string | null): boolean =>
+      format === null ||
+      format === KITCHEN_FORMAT ||
+      (isCertificate(format) ? certificates : pos),
+  };
 }
 
-export const needsPosAccess = (format: string | null): boolean =>
-  format !== null && format !== KITCHEN_FORMAT;
-
 export function assertCanPrint(format: string | null): void {
-  if (needsPosAccess(format) && !canPrintPosDocuments()) {
-    throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
-  }
+  if (!printAccess().allows(format)) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
 }
 
 /** Trabajos que esta persona puede ver y resolver (`null` = hoja de prueba). */
-export const visibleJobs = (): Prisma.print_jobsWhereInput =>
-  canPrintPosDocuments()
-    ? {}
-    : { OR: [{ format_type: null }, { format_type: KITCHEN_FORMAT }] };
+export function visibleJobs(): Prisma.print_jobsWhereInput {
+  const { pos, certificates } = printAccess();
+  if (pos && certificates) return {};
+  const theirs: Prisma.print_jobsWhereInput[] = [{ format_type: null }];
+  if (pos) theirs.push({ format_type: { notIn: [...CERTIFICATE_FORMATS] } });
+  else theirs.push({ format_type: KITCHEN_FORMAT });
+  if (certificates) theirs.push({ format_type: { in: [...CERTIFICATE_FORMATS] } });
+  return { OR: theirs };
+}

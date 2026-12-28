@@ -10,6 +10,7 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     status_reason: string | null;
     received_at: Date;
     id?: number;
+    source_id?: number;
     status?: string;
     signature_verified?: boolean;
     forwarder_authorized?: boolean;
@@ -19,6 +20,7 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
   const matches = (notice: any, where: any): boolean =>
     Object.entries(where).every(([key, want]: [string, any]) => {
       if (key === 'store_id') return true;
+      if (key === 'AND') return want.every((option: any) => matches(notice, option));
       if (key === 'OR') return want.some((option: any) => matches(notice, option));
       if (want === null || typeof want !== 'object') return notice[key] === want;
       if ('not' in want) return notice[key] !== want.not;
@@ -27,11 +29,14 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
       throw new Error(`unknown filter ${key}`);
     });
 
-  function build(initial: Record<string, unknown> | null = null, notices: Notice[] = []) {
+  function build(initial: Record<string, unknown> | null = null, notices: Notice[] = [], sources: any[] = []) {
     mockRequestContext({ store_id: 7, organization_id: 1 });
     const state: { row: any } = { row: initial };
     const upsert = jest.fn(async ({ create, update }: any) => {
       state.row = state.row ? { ...state.row, ...update } : create;
+    });
+    const updateSource = jest.fn(async ({ where, data }: any) => {
+      Object.assign(sources.find((source) => source.id === where.id), data);
     });
     const prisma: any = {
       payment_assistant_settings: { findFirst: jest.fn(async () => state.row) },
@@ -44,10 +49,13 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
           return rows.find((notice) => matches(notice, where)) ?? null;
         }),
       },
-      $transaction: jest.fn(async (fn: any) => fn({ payment_assistant_settings: { upsert } })),
+      payment_notice_source_stores: { findMany: jest.fn(async () => sources.map((source) => ({ source }))) },
+      $transaction: jest.fn(async (fn: any) =>
+        fn({ payment_assistant_settings: { upsert }, payment_notice_sources: { update: updateSource } }),
+      ),
     };
     const s3: any = { listObjectsPage: jest.fn(), signUrl: jest.fn(async (key: string) => `https://signed.example/${key}`) };
-    return { service: new PaymentBankGuideService(prisma, s3), state, upsert, s3 };
+    return { service: new PaymentBankGuideService(prisma, s3), state, upsert, s3, updateSource };
   }
 
   const connected = () => ({ mailbox_local_part: 'pagos-a', authorized_forwarder_email: 'owner@gmail.com', connection_guide: null });
@@ -142,6 +150,26 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     expect(await build(connected(), [{ ...notice, forwarder_authorized: true }]).service.get()).toMatchObject({
       accepted_at: expect.any(String), bank_accepted_id: 6, refused: null,
     });
+  });
+
+  it('each mail keeps its own progress and looks only at its own notices (QUI-1467)', async () => {
+    const mail = (id: number, over: Record<string, unknown> = {}) => ({
+      id, scope: 'store', status: 'active', is_primary: id === 1, email: `correo${id}@example.com`, mailbox_local_part: `pagos-${id}`,
+      connection_guide: { bank: 'bancolombia' }, stores: [{ store_id: 7 }], accounts: [], ...over,
+    });
+    const notices: Notice[] = [
+      { id: 8, bank: 'bancolombia', status_reason: null, source_id: 1, received_at: at(5) },
+    ];
+    const { service, upsert, updateSource } = build(connected(), notices, [mail(1), mail(2)]);
+    expect((await service.get()).bank_accepted_id).toBe(8);
+    expect(await service.get(2)).toMatchObject({ accepted_at: null, bank_accepted_id: null });
+    await service.update({ step: 3 }, 2);
+    expect(updateSource).toHaveBeenCalledWith({ where: { id: 2 }, data: { connection_guide: { bank: 'bancolombia', step: 3 } } });
+    expect(upsert).not.toHaveBeenCalled();
+    expect((await service.get(1)).step).toBeNull();
+    await service.update({ step: 4 }, 1);
+    // El primero se copia en la configuración, para poder volver a la versión anterior.
+    expect(upsert).toHaveBeenCalledTimes(1);
   });
 
   it('ignores an empty list of requested banks sent as null', async () => {

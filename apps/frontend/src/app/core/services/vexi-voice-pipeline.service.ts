@@ -7,6 +7,7 @@ import { BrowserSpeechService, type BrowserSpeakResult } from './browser-speech.
 import {
   NO_SPANISH_VOICE_MESSAGE,
   UNSUPPORTED_BROWSER_SPEECH_MESSAGE,
+  stripMarkdownForBrowserSpeech,
   type VoiceReadoutPrefs,
 } from './voice-readout.types';
 import { ToastService } from '../../shared/components/toast/toast.service';
@@ -121,6 +122,29 @@ export function micLevelFromSamples(samples: ArrayLike<number>): number {
   return Math.min(1, Math.max(0, rms * 4));
 }
 
+interface DeviceTurn {
+  id: string;
+  prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>;
+  queue: string[];
+  /** Lo que ya se tomó del texto, tal cual llegó. */
+  taken: string;
+  finished: boolean;
+  running: boolean;
+}
+
+/**
+ * Hasta dónde se puede leer ya: el final de la última frase o línea completa.
+ * No corta dentro de un bloque de código ni después del número de una lista.
+ */
+export function speakableEnd(text: string, from: number): number {
+  let end = from;
+  for (const match of text.slice(from).matchAll(/\n|[^\s\d][.!?…](?=\s)/g)) {
+    const at = from + match.index + match[0].length;
+    if ((text.slice(0, at).split('```').length - 1) % 2 === 0) end = at;
+  }
+  return end;
+}
+
 @Injectable({ providedIn: 'root' })
 export class VexiVoicePipelineService {
   private readonly http = inject(HttpClient);
@@ -220,6 +244,8 @@ export class VexiVoicePipelineService {
   private cleanupListeners: (() => void) | null = null;
   private holeTimer: ReturnType<typeof setTimeout> | null = null;
   private turnFinished = false;
+  /** Respuesta que la voz del dispositivo va leyendo mientras Vex la escribe. */
+  private deviceTurn: DeviceTurn | null = null;
 
   /**
    * Unlocks the reusable `HTMLAudioElement` synchronously inside a user
@@ -489,19 +515,88 @@ export class VexiVoicePipelineService {
       stripMarkdown: true,
     });
 
-    if (generation === this.generation) {
-      this.acceptingStreamId = null;
-      this.activeTurnId.set(null);
-      if (this.state() === 'speaking') this.state.set('idle');
-      if (!result.ok && result.reason === 'blocked') {
-        this.blockedTurnId.set(turnId);
-      } else if (!result.ok && result.reason === 'no_spanish_voice') {
-        this.notice(NO_SPANISH_VOICE_MESSAGE);
-      } else if (!result.ok && result.reason === 'unsupported') {
-        this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
+    if (generation === this.generation) this.settleDevice(turnId, result);
+    return result;
+  }
+
+  /**
+   * QUI-1466 · La voz del dispositivo lee cada frase apenas está completa, como
+   * la de Vendix: la conversación no espera a que termine toda la respuesta.
+   */
+  startDeviceTurn(
+    turnId: string,
+    prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>,
+  ): void {
+    this.startTurn(turnId);
+    this.deviceTurn = {
+      id: turnId,
+      prefs,
+      queue: [],
+      taken: '',
+      finished: false,
+      running: false,
+    };
+  }
+
+  /** `text`: todo lo escrito hasta ahora, no solo lo nuevo. */
+  pushDeviceText(turnId: string, text: string): void {
+    const turn = this.deviceTurn;
+    if (turn?.id !== turnId || turn.finished || !text.startsWith(turn.taken)) return;
+    const end = speakableEnd(text, turn.taken.length);
+    if (end <= turn.taken.length) return;
+    turn.queue.push(text.slice(turn.taken.length, end));
+    turn.taken = text.slice(0, end);
+    void this.runDeviceTurn(turn);
+  }
+
+  /** La respuesta terminó: lee lo que falta. Sin `text`, solo lo que ya tenía. */
+  finishDeviceTurn(turnId: string, text?: string): void {
+    const turn = this.deviceTurn;
+    if (turn?.id !== turnId || turn.finished) return;
+    turn.finished = true;
+    if (text) {
+      // Si el texto final cambió, vale el final: se lee completo.
+      if (text.startsWith(turn.taken)) turn.queue.push(text.slice(turn.taken.length));
+      else turn.queue = [text];
+    }
+    void this.runDeviceTurn(turn);
+  }
+
+  private async runDeviceTurn(turn: DeviceTurn): Promise<void> {
+    if (turn.running) return;
+    turn.running = true;
+    let result: BrowserSpeakResult | null = null;
+    while (turn.queue.length) {
+      const text = turn.queue.shift()!;
+      if (!stripMarkdownForBrowserSpeech(text)) continue;
+      this.state.set('speaking');
+      result = await this.browserSpeech.speak(text, {
+        voiceURI: turn.prefs.voiceURI,
+        rate: turn.prefs.rate,
+        volume: turn.prefs.volume / 100,
+        stripMarkdown: true,
+      });
+      // La persona la calló o empezó otro turno.
+      if (this.deviceTurn !== turn) return;
+      if (!result.ok && result.reason !== 'empty') {
+        turn.finished = true;
+        turn.queue = [];
       }
     }
-    return result;
+    turn.running = false;
+    if (!turn.finished) return;
+    this.deviceTurn = null;
+    this.settleDevice(turn.id, result);
+  }
+
+  private settleDevice(turnId: string, result: BrowserSpeakResult | null): void {
+    this.acceptingStreamId = null;
+    this.activeTurnId.set(null);
+    if (this.state() === 'speaking') this.state.set('idle');
+    if (!result || result.ok) return;
+    if (result.reason === 'blocked') this.blockedTurnId.set(turnId);
+    else if (result.reason === 'no_spanish_voice') this.notice(NO_SPANISH_VOICE_MESSAGE);
+    else if (result.reason === 'unsupported') this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
   }
 
   /** Stops playback and drops everything queued. */
@@ -777,6 +872,7 @@ export class VexiVoicePipelineService {
 
   private resetPlayback(): void {
     this.generation++;
+    this.deviceTurn = null;
     this.clearHoleTimer();
     this.detachListeners();
     this.browserSpeech.stop();

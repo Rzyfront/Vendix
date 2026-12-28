@@ -17,11 +17,9 @@ import { StoreSettings } from '../../../../../core/models/store-settings.interfa
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { AgentStatusService, AgentStatusView } from './agent-status.service';
 import { AgentUsageMetersComponent } from './agent-usage-meters.component';
-import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
-import { PanelVoiceTestService } from '../../../../../core/services/panel-voice-test.service';
 import { VexAvatarPreferencesComponent } from './vex-avatar-preferences.component';
 import { VexWhatsappComponent } from './vex-whatsapp.component';
-import { VoiceModeSelectorComponent } from '../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
+import { PanelVoiceSelectorComponent } from '../../../../../shared/components/panel-voice-selector/panel-voice-selector.component';
 
 type VexSwitch = 'enabled' | 'floating_avatar';
 
@@ -47,7 +45,7 @@ type VexSwitch = 'enabled' | 'floating_avatar';
     SettingToggleComponent,
     IconComponent,
     AgentUsageMetersComponent,
-    VoiceModeSelectorComponent,
+    PanelVoiceSelectorComponent,
     VexAvatarPreferencesComponent,
     VexWhatsappComponent,
   ],
@@ -197,20 +195,9 @@ type VexSwitch = 'enabled' | 'floating_avatar';
             ni a Vexi en tu tienda en línea).
           </p>
         </div>
-        <app-voice-mode-selector
+        <app-panel-voice-selector
           ariaLabel="Modo de voz de lectura para Vex y Vexi en este equipo"
-          [mode]="panelVoice.mode()"
-          [voiceURI]="panelVoice.voiceURI()"
-          [rate]="panelVoice.rate()"
-          [volume]="panelVoice.volume()"
-          [testing]="panelVoiceTest.testing()"
-          [activeSource]="panelVoice.activeSource()"
-          [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
-          (modeChange)="panelVoice.setMode($event)"
-          (voiceURIChange)="panelVoice.setVoiceURI($event)"
-          (rateChange)="panelVoice.setRate($event)"
-          (volumeChange)="panelVoice.setVolume($event)"
-          (testRequested)="panelVoiceTest.test(enabled() ? 'vex' : 'vexi')"
+          [agent]="enabled() ? 'vex' : 'vexi'"
         />
       </section>
 
@@ -225,8 +212,6 @@ export class VexSettingsComponent {
   private readonly subscriptionAccess = inject(SubscriptionAccessService);
   private readonly toast = inject(ToastService);
   private readonly statusService = inject(AgentStatusService);
-  readonly panelVoice = inject(PanelVoicePreferencesService);
-  readonly panelVoiceTest = inject(PanelVoiceTestService);
 
   /** Plan gate, read-only here. Fails closed until the matrix hydrates. */
   readonly canUseVex = this.subscriptionAccess.canUseAI('vex_agent');

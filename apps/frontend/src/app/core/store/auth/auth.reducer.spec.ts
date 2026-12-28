@@ -232,6 +232,41 @@ describe('authReducer · orden del menú de la tienda en la renovación (QUI-139
   });
 });
 
+describe('authReducer · voz de la tienda en otro equipo (QUI-1466)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const tokens = { access_token: 'a', refresh_token: 'r' };
+  const session = {
+    ...initialAuthState,
+    user: { id: 1 },
+    tokens,
+    store_settings: { general: { name: 'Norte' }, voice: { default_mode: 'vendix' } } as any,
+  };
+  const expected = { general: { name: 'Norte' }, voice: { default_mode: 'device' } };
+  const saved = () => JSON.parse(localStorage.getItem('vendix_auth_state')!).store_settings;
+
+  it('la renovación trae la voz gratis y queda guardada para cuando recargue', () => {
+    const next = authReducer(session, AuthActions.refreshTokenSuccess({ tokens, voice_mode: 'device' }));
+    expect(next.store_settings).toEqual(expected);
+    expect(saved()).toEqual(expected);
+  });
+
+  it('no toca los ajustes si no cambió o si el servidor no la manda', () => {
+    for (const voice_mode of ['vendix', undefined] as const) {
+      const next = authReducer(session, AuthActions.refreshTokenSuccess({ tokens, voice_mode }));
+      expect(next.store_settings).toBe(session.store_settings);
+    }
+  });
+
+  it('la que lee el tablero de cocina también queda guardada', () => {
+    const next = authReducer(session, AuthActions.storeVoiceModeSynced({ voice_mode: 'device' }));
+    expect(next.store_settings).toEqual(expected);
+    expect(saved()).toEqual(expected);
+    expect(authReducer(next, AuthActions.storeVoiceModeSynced({ voice_mode: 'device' }))).toBe(next);
+  });
+});
+
 describe('authReducer panelOrderSynced (QUI-1392)', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());

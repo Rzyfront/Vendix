@@ -28,6 +28,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { BankGuideImageComponent } from '../../components/bank-guide-image/bank-guide-image.component';
 import {
+  BANK_GUIDE_SOURCE_PARAM,
   BANK_GUIDE_STEP_PARAM,
   BankGuideProgress,
   BankGuideUpdate,
@@ -134,6 +135,11 @@ export class BankGuidePageComponent {
     { id: 'outlook', label: 'Outlook' },
     { id: 'other', label: 'Otro' },
   ];
+
+  /** Mail being connected (QUI-1467); without it the server uses the first one of the store. */
+  readonly sourceId = Number(this.route.snapshot.queryParamMap.get(BANK_GUIDE_SOURCE_PARAM)) || undefined;
+  /** One of several mails: the way back is their list. */
+  readonly backRoute = this.sourceId ? '/admin/payments/assistant' : '/admin/payments/list';
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -249,7 +255,8 @@ export class BankGuidePageComponent {
     validators: [Validators.required, Validators.email, Validators.maxLength(254)],
   });
   private readonly typedEmail = toSignal(this.emailCtrl.valueChanges, { initialValue: '' });
-  /** The mail that works today, when another one is being written: only one is authorized. */
+  readonly nameCtrl = new FormControl('', { nonNullable: true, validators: [Validators.maxLength(80)] });
+  /** The mail that works today, when another one is being written in its place. */
   readonly replacedEmail = computed(() => {
     const s = this.settings();
     const current = s?.authorized_forwarder_email;
@@ -292,12 +299,13 @@ export class BankGuidePageComponent {
     this.error.set(null);
     try {
       const [settings, guide] = await Promise.all([
-        firstValueFrom(this.api.settings()),
-        firstValueFrom(this.api.bankGuide()),
+        firstValueFrom(this.api.settings(this.sourceId)),
+        firstValueFrom(this.api.bankGuide(this.sourceId)),
       ]);
       this.settings.set(settings);
       this.guide.set(guide);
       this.emailCtrl.setValue(settings.authorized_forwarder_email ?? '');
+      this.nameCtrl.setValue(settings.source?.name ?? '');
       this.step.set(this.firstStep(settings, guide));
       void this.loadAccounts();
       void this.loadImages();
@@ -335,7 +343,7 @@ export class BankGuidePageComponent {
   private saveGuide(changes: BankGuideUpdate): Promise<boolean> {
     const save = this.pendingSave.then(async () => {
       try {
-        this.guide.set(await firstValueFrom(this.api.updateBankGuide(changes)));
+        this.guide.set(await firstValueFrom(this.api.updateBankGuide(changes, this.sourceId)));
         return true;
       } catch (error) {
         this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar tu avance.');
@@ -350,7 +358,7 @@ export class BankGuidePageComponent {
   private refreshGuide(): Promise<unknown> {
     this.pendingSave = this.pendingSave.then(async () => {
       try {
-        this.guide.set(await firstValueFrom(this.api.bankGuide()));
+        this.guide.set(await firstValueFrom(this.api.bankGuide(this.sourceId)));
       } catch {
         // The next save or visit brings it.
       }
@@ -478,7 +486,7 @@ export class BankGuidePageComponent {
       try {
         await firstValueFrom(this.center.updateBankAccount(account.id, changes));
         // The chosen accounts carry their bank: the steps are read again with it.
-        this.settings.set(await firstValueFrom(this.api.settings()));
+        this.settings.set(await firstValueFrom(this.api.settings(this.sourceId)));
       } catch (error) {
         this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar la cuenta.');
         return;
@@ -511,13 +519,16 @@ export class BankGuidePageComponent {
 
   async saveEmail(): Promise<void> {
     this.emailCtrl.markAsTouched();
-    if (this.emailCtrl.invalid) return;
+    if (this.emailCtrl.invalid || this.nameCtrl.invalid) return;
+    const name = this.nameCtrl.value.trim();
+    const renamed = !!name && !!this.settings()?.source && name !== this.settings()?.source?.name;
     const email = this.emailCtrl.value.trim().toLowerCase();
     const changed = email !== (this.settings()?.authorized_forwarder_email ?? '').toLowerCase();
     const saved = await this.saveSettings({
       enabled: true,
       notices_email_enabled: true,
       authorized_forwarder_email: email,
+      ...(renamed && { source_name: name }),
     });
     if (!saved) return;
     // What arrived through the previous mail says nothing about the new one.
@@ -572,7 +583,7 @@ export class BankGuidePageComponent {
 
   private async refreshCode(): Promise<void> {
     try {
-      this.gmailCode.set(await firstValueFrom(this.api.gmailCode()));
+      this.gmailCode.set(await firstValueFrom(this.api.gmailCode(this.sourceId)));
     } catch {
       // The next mail or «Buscar de nuevo» tries again.
     }
@@ -625,7 +636,7 @@ export class BankGuidePageComponent {
           return;
         }
       }
-      const result = await firstValueFrom(this.api.testResult(session.since));
+      const result = await firstValueFrom(this.api.testResult(session.since, this.sourceId));
       if (session !== this.session) return;
       session.since ??= result.since;
       session.from ??= result.since;
@@ -669,10 +680,10 @@ export class BankGuidePageComponent {
     return acceptedNotice(result) && (!bank || !result.bank || result.bank === bank);
   }
 
-  private async showNotice(session: Listening, id: number, receivedAt: string | null): Promise<void> {
-    const notice = await firstValueFrom(this.center.notice(id)).catch(
-      (): BankNotice => ({ id, status: 'unassigned', received_at: receivedAt }),
-    );
+  /** Without `id` the notice went to another store, or waits for its own: only that it arrived is known. */
+  private async showNotice(session: Listening, id: number | null, receivedAt: string | null): Promise<void> {
+    const arrived: BankNotice = { id: id ?? 0, status: 'unassigned', received_at: receivedAt };
+    const notice = id ? await firstValueFrom(this.center.notice(id)).catch(() => arrived) : arrived;
     if (session !== this.session) return;
     this.testNotice.set(notice);
     if (this.step() === GUIDE_STEP.test) this.stopListening();
@@ -692,7 +703,7 @@ export class BankGuidePageComponent {
     if (!this.canEdit() || this.saving()) return false;
     this.saving.set(true);
     try {
-      this.settings.set(await firstValueFrom(this.api.update(changes)));
+      this.settings.set(await firstValueFrom(this.api.update(changes, this.sourceId)));
       return true;
     } catch (error) {
       this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar.');
@@ -728,7 +739,7 @@ export class BankGuidePageComponent {
   /** Latest mail of the last day, to explain a refused one as soon as the screen opens. */
   private async loadLatest(): Promise<void> {
     try {
-      const result = await firstValueFrom(this.api.testResult(new Date(Date.now() - DAY_MS).toISOString()));
+      const result = await firstValueFrom(this.api.testResult(new Date(Date.now() - DAY_MS).toISOString(), this.sourceId));
       this.latest.update((seen) => seen ?? result);
     } catch {
       // Only an extra explanation: the guide works without it.

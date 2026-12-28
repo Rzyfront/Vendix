@@ -608,10 +608,10 @@ describe('AuthService Login Flow', () => {
     });
 
     it.each([
-      ['con orden', { panel_order: { STORE_ADMIN: { modules: ['products'], submodules: {} } }, pos: {} }],
+      ['con orden', { panel_order: { STORE_ADMIN: { modules: ['products'], submodules: {} } }, voice: { default_mode: 'vendix' } }],
       ['sin orden', { pos: {} }],
       ['sin ajustes', null],
-    ])('QUI-1392: la renovación en el panel trae el orden de la tienda (%s)', async (_case, settings) => {
+    ])('QUI-1392 y QUI-1466: la renovación en el panel trae el orden y la voz de la tienda (%s)', async (_case, settings) => {
       mockConfigService.get.mockReturnValue('1h');
       mockJwtService.verify.mockReturnValue({
         sub: 1,
@@ -640,6 +640,7 @@ describe('AuthService Login Flow', () => {
 
       const renewed = await service.refreshToken({ refresh_token: 'rt' } as any);
       expect(renewed.panel_order).toEqual((settings as any)?.panel_order ?? null);
+      expect(renewed.voice_mode).toBe((settings as any)?.voice?.default_mode ?? 'device');
       expect(renewed).not.toHaveProperty('store_settings');
       expect(renewed.attendance_enabled).toBe(true);
       security.mockRestore();

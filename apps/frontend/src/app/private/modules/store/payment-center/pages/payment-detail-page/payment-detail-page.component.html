@@ -169,7 +169,14 @@
                   <p class="text-text-secondary text-xs">Pagó desde {{ n.payer_bank }}</p>
                 }
                 @if (n.destination_account_last4) {
-                  <p class="text-text-secondary text-xs">Cuenta ···{{ n.destination_account_last4 }}</p>
+                  <p class="text-text-secondary text-xs">
+                    Entró a {{ n.destination_account_name ? n.destination_account_name + ' ' : 'la cuenta ' }}···{{ n.destination_account_last4 }}
+                  </p>
+                }
+                @if (n.source; as mail) {
+                  <p class="break-words text-text-secondary text-xs" data-testid="notice-source">
+                    Avisó por {{ mail.name }}@if (mail.email) { ({{ mail.email }})}
+                  </p>
                 }
                 <p class="text-text-secondary text-xs">Usado {{ date(n.used_at) }}</p>
               </div>
@@ -221,6 +228,11 @@
                         {{ bank(n.bank) }} · {{ money(n.amount) }} · {{ date(n.occurred_at) }}
                         @if (n.payer_name) { · {{ n.payer_name }} }
                       </p>
+                      @if (n.source; as mail) {
+                        <p class="break-words text-xs text-text-secondary" data-testid="candidate-source">
+                          Avisó por {{ mail.name }}@if (mail.email) { ({{ mail.email }})}
+                        </p>
+                      }
                     }
                     @if (!view.candidate.trusted) {
                       <p class="flex items-center gap-1 text-xs text-warning">
@@ -249,6 +261,7 @@
                   </li>
                 }
               </ul>
+              <app-payment-disclaimer variant="short" class="mt-3" />
             } @else if (isPending() && assistantEnabled()) {
               <p class="text-sm text-text-secondary">Aún no llega un aviso del banco que coincida con este pago.</p>
             } @else if (isPending()) {

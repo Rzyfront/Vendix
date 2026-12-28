@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom, Subscription } from 'rxjs';
 import {
   ButtonComponent,
@@ -33,6 +33,8 @@ import {
   rowNoticeId,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
+import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { bankAccountLabel, methodLabel, originLabel, VARIANT_COLOR } from '../../utils/payment-center-view.util';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
@@ -66,6 +68,8 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
     ButtonComponent,
     EmptyStateComponent,
     IconComponent,
+    PaymentDisclaimerComponent,
+    RouterLink,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payments-queue-page.component.html',
@@ -73,6 +77,7 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
 export class PaymentsQueuePageComponent implements OnInit {
   private loadSub?: Subscription;
   private readonly api = inject(PaymentCenterService);
+  private readonly assistant = inject(PaymentAssistantService);
   private readonly paymentActions = inject(PaymentActionsService);
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
@@ -164,6 +169,8 @@ export class PaymentsQueuePageComponent implements OnInit {
 
   /** Suggestions (column, badge, batch) only make sense with the assistant on. */
   readonly assistantOn = signal(false);
+  /** Avisos que esperan que esta persona diga de qué tienda son (QUI-1467). */
+  readonly heldCount = signal(0);
   readonly hasSearch = computed(() => !!this.filters().search);
   readonly columns = computed(() =>
     this.assistantOn() ? this.allColumns : this.allColumns.filter((c) => c.key !== 'match'),
@@ -180,6 +187,14 @@ export class PaymentsQueuePageComponent implements OnInit {
       .assistantEnabled()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((on) => this.assistantOn.set(on));
+    // El mismo permiso que pide la Bandeja para mostrar la pregunta.
+    if (this.authFacade.hasPermission(PAYMENTS_VALIDATE_PERMISSION)) {
+      this.assistant
+        .heldNotices()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        // Sin esta señal la lista funciona igual: se vuelve a mirar en la próxima visita.
+        .subscribe({ next: (held) => this.heldCount.set(held.length), error: () => this.heldCount.set(0) });
+    }
   }
 
   onSearch(term: string): void {

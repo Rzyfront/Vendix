@@ -10,6 +10,7 @@ import { VexBlockMarkdownComponent } from './vex-block-markdown.component';
 import { VexBlockTableComponent } from './vex-block-table.component';
 import { VexBlockTimelineComponent } from './vex-block-timeline.component';
 import { VexBatchCardComponent } from '../vex-batch-card/vex-batch-card.component';
+import { VexPaymentCheckCardComponent } from '../vex-payment-check-card/vex-payment-check-card.component';
 import { VexBlockUnknownComponent } from './vex-block-unknown.component';
 import { VexBlockVideoComponent } from './vex-block-video.component';
 
@@ -31,6 +32,7 @@ export const VEX_BLOCK_REGISTRY: Readonly<Record<string, Type<unknown>>> = {
   video: VexBlockVideoComponent,
   learning_path: VexBlockLearningPathComponent,
   write_batch: VexBatchCardComponent,
+  payment_check: VexPaymentCheckCardComponent,
 };
 
 /** Never returns `undefined`: unknown kinds get the notice component. */

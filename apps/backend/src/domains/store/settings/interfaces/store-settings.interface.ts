@@ -654,11 +654,17 @@ export interface StoreSettings {
   // Panel Principal de la tienda (QUI-967): sin clave = Resumen (tiendas existentes)
   home_panel?: HomePanelSettings;
 
+  // Voz de toda la tienda (QUI-1466): sin clave = la del dispositivo, gratis
+  voice?: VoiceSettings;
+
   // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
   crm?: CrmSettings;
 
   // Conciliación bancaria nueva (QUI-1330): sin clave = encendida (QUI-1438)
   bank_reconciliation?: BankReconciliationSettings;
+
+  // Anuncio de pagos en voz alta (QUI-1465): sin clave = apagado
+  payment_voice?: PaymentVoiceSettings;
 
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
   // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
@@ -1775,4 +1781,31 @@ export interface EcommerceCrossSellSettings {
   category_ids?: number[];
   /** Máximo de productos a mostrar; ausente ⇒ 6. */
   max_items?: number;
+}
+
+/** Voces del panel: `vendix` y `auto` gastan saldo de IA y se eligen a mano. */
+export const VOICE_MODES = ['device', 'vendix', 'auto'] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/** Voz de la tienda en el JSON guardado; sin elegir, la del dispositivo (gratis). */
+export function storeVoiceMode(settings: unknown): VoiceMode {
+  const saved = (settings as { voice?: { default_mode?: unknown } } | null | undefined)?.voice
+    ?.default_mode;
+  return VOICE_MODES.find((mode) => mode === saved) ?? 'device';
+}
+
+/** QUI-1466 · Voz de los equipos que no eligieron la suya. */
+export interface VoiceSettings {
+  default_mode?: VoiceMode;
+}
+
+/** QUI-1465 — la caja dice en voz alta cuando entra un pago. */
+export interface PaymentVoiceSettings {
+  /** Ausente = apagado. Cada equipo se puede callar aparte. */
+  enabled?: boolean;
+  /** Qué dice, cada opción suma a la anterior: valor, banco, mesa y cliente. Ausente = solo el valor. */
+  detail?: 'amount' | 'bank' | 'table' | 'customer';
+  announce_confirmed?: boolean;
+  announce_repeated?: boolean;
+  announce_review?: boolean;
 }

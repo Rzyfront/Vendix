@@ -112,6 +112,7 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     NotificationsPushService,
     NotificationDispatcher,
     NotificationPreferencesService,
+    NotificationRecipientsService,
     ReminderScheduler,
     ReminderSourceRegistry,
     NotificationFlowsModule,

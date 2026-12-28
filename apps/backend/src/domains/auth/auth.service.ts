@@ -54,6 +54,7 @@ import { EmailBrandingService } from '../../email/services/email-branding.servic
 import { PasswordResetEmailOptions } from '../../email/interfaces/branding.interface';
 import * as bcrypt from 'bcrypt';
 import { LoginDto } from './dto/login.dto';
+import { storeVoiceMode, type VoiceMode } from '../store/settings/interfaces/store-settings.interface';
 import { RegisterOwnerDto } from './dto/register-owner.dto';
 import { buildSignupAttribution } from './utils/signup-attribution';
 import { RegisterCustomerDto } from './dto/register-customer.dto';
@@ -2744,6 +2745,7 @@ export class AuthService {
     expires_in: number;
     attendance_enabled: boolean;
     panel_order?: StoredPanelOrder | null;
+    voice_mode?: VoiceMode;
   }> {
     const { refresh_token } = refreshTokenDto;
 
@@ -2842,6 +2844,7 @@ export class AuthService {
       // la organización para revisarla o reactivarla.
       let attendance_enabled = false;
       let panel_order: StoredPanelOrder | null | undefined;
+      let voice_mode: VoiceMode | undefined;
       if (payload.store_id) {
         const scopedStore = await this.prismaService.stores.findUnique({
           where: { id: Number(payload.store_id) },
@@ -2855,7 +2858,9 @@ export class AuthService {
         });
         attendance_enabled = !!scopedStore?.attendance_enabled;
         if (payload.app_type === STORE_ADMIN_APP_TYPE) {
-          panel_order = (scopedStore as any)?.store_settings?.settings?.[PANEL_ORDER_KEY] ?? null;
+          const settings = (scopedStore as any)?.store_settings?.settings;
+          panel_order = settings?.[PANEL_ORDER_KEY] ?? null;
+          voice_mode = storeVoiceMode(settings);
         }
         const isHighPrivilege = (user.user_roles ?? []).some((ur: any) =>
           ['owner', 'admin', 'super_admin'].includes(ur.roles?.name),
@@ -2946,6 +2951,9 @@ export class AuthService {
         // QUI-1392: orden del menú de la tienda, para quien no puede leer sus
         // ajustes. `null` = sin orden; ausente fuera del panel de tienda.
         ...(panel_order !== undefined && { panel_order }),
+        // QUI-1466: la voz de la tienda, para que los equipos que la siguen
+        // dejen de gastar saldo cuando el dueño vuelve a la gratis.
+        ...(voice_mode && { voice_mode }),
         ...tokens,
       };
     } catch (error) {
