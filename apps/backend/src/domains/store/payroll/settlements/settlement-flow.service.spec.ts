@@ -694,13 +694,18 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     ]);
   });
 
-  it('QUI-1419: cancelar una aprobada retira de la bandeja el asiento que esperaba', async () => {
+  it('QUI-1419: cancelar una aprobada retira de la bandeja todos los asientos que esperaban', async () => {
     const { service, tray } = build({
       settlement: { ...old_settlement, organization_id: 1, status: 'approved' },
     });
     await service.cancel(80);
     expect(tray.updateMany).toHaveBeenCalledWith({
-      where: { organization_id: 1, source_type: 'settlement.approved', source_id: 80, resolved_at: null },
+      where: {
+        organization_id: 1,
+        source_type: { in: ['settlement.approved', 'settlement.carried_out', 'settlement.carried_in'] },
+        source_id: 80,
+        resolved_at: null,
+      },
       data: { resolved_at: expect.any(Date) },
     });
   });

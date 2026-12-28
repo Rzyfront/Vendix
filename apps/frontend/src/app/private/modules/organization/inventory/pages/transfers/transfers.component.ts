@@ -41,7 +41,9 @@ import type {
   TransferDispatchRequest,
 } from '../../../../store/inventory/transfers/advanced/transfer-flow-panel.component';
 import {
+  isTransferConflict,
   SHORTAGE_SUCCESS,
+  transferMoved,
   type ShortageDecision,
   type TransferShortageRequest,
 } from '../../../../store/inventory/transfers/advanced/transfer-shortage';
@@ -432,15 +434,20 @@ export class OrgTransfersComponent implements OnInit {
   onViewDetail(transfer: OrgTransfer): void {
     this.selectedTransfer.set(transfer);
     this.showDetailModal.set(true);
-    // El detalle completo trae remisiones, lotes y transporte.
+    this.reloadSelected(transfer.id);
+  }
+
+  /** El detalle completo trae remisiones, lotes y transporte. */
+  private reloadSelected(id: number, only_if_moved = false): void {
     this.orgTransfers
-      .findOne(transfer.id)
+      .findOne(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (full) => {
-          if (full && this.selectedTransfer()?.id === transfer.id) {
-            this.selectedTransfer.set(full);
-          }
+          const shown = this.selectedTransfer();
+          if (!full || shown?.id !== id) return;
+          if (only_if_moved && !transferMoved(shown, full)) return;
+          this.selectedTransfer.set(full);
         },
         error: () => {
           /* se conserva la fila del listado */
@@ -494,6 +501,8 @@ export class OrgTransfersComponent implements OnInit {
         error: (err) => {
           this.toast.error(err?.message || 'No se pudo registrar lo que faltaba');
           this.isSubmitting.set(false);
+          // Otra persona registró algo: la ventana muestra lo que de verdad falta.
+          if (isTransferConflict(err)) this.reloadSelected(transfer.id, true);
         },
       });
   }
@@ -664,6 +673,7 @@ export class OrgTransfersComponent implements OnInit {
         error: (err) => {
           this.toast.error(err?.message || 'Error al completar la recepción');
           this.isSubmitting.set(false);
+          if (isTransferConflict(err)) this.reloadSelected(transfer.id, true);
         },
       });
   }

@@ -1,8 +1,18 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { FiscalArea } from '../interfaces/fiscal-status.interface';
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
+
+/**
+ * Qué responder si el interruptor no se pudo leer. `off` (por defecto): apagado.
+ * `throw`: propaga la falla de lectura, para quien debe dejar un pendiente en vez de
+ * omitir. Un tenant sin tienda o sin acceso sigue siendo «apagado» en los dos.
+ */
+export type UnreadableGate = 'off' | 'throw';
+
+const isReadFailure = (error: unknown): boolean =>
+  !(error instanceof HttpException);
 
 /**
  * FiscalGateService — única fuente de la regla "fiscal_status manda, module_flows refina".
@@ -56,6 +66,7 @@ export class FiscalGateService {
     store_id: number | null | undefined,
     area: FiscalArea,
     tx?: any,
+    unreadable: UnreadableGate = 'off',
   ): Promise<boolean> {
     try {
       const { fiscal_status, source_exists, store_id: resolved_store_id } =
@@ -70,6 +81,7 @@ export class FiscalGateService {
       // replicar la semántica histórica de module_flows del ModuleFlowGuard.
       return this.legacyAreaEnabled(resolved_store_id, area, tx);
     } catch (error) {
+      if (unreadable === 'throw' && isReadFailure(error)) throw error;
       this.logger.warn(
         `Fiscal gate fail-closed (org=${organization_id} store=${store_id ?? 'null'} area=${area}): ${(error as Error).message}`,
       );
@@ -87,6 +99,7 @@ export class FiscalGateService {
     store_id: number | null | undefined,
     subflow: string,
     tx?: any,
+    unreadable: UnreadableGate = 'off',
   ): Promise<boolean> {
     const area = this.resolveArea(subflow);
     const areaEnabled = await this.isAreaEnabled(
@@ -94,6 +107,7 @@ export class FiscalGateService {
       store_id,
       area,
       tx,
+      unreadable,
     );
     if (!areaEnabled) return false;
 
@@ -108,6 +122,7 @@ export class FiscalGateService {
       );
       return this.subflowAllowed(resolved_store_id, subflow, tx);
     } catch (error) {
+      if (unreadable === 'throw' && isReadFailure(error)) throw error;
       this.logger.warn(
         `Fiscal gate subflow fail-closed (org=${organization_id} store=${store_id ?? 'null'} subflow=${subflow}): ${(error as Error).message}`,
       );

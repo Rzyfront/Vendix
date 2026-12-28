@@ -17,6 +17,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { CardComponent } from '../../../../../../../shared/components/card/card.component';
 import type { DianTechnicalResponseData } from '../../../../../../../shared/components/dian-technical-response/dian-technical-response.component';
 import { DianTestSetPanelComponent } from '../../../../../../../shared/components/dian';
+import { testSetNumberings } from '../../../../../../../shared/components/dian/dian-test-set-rules';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
@@ -29,7 +30,6 @@ import {
   DIAN_HABILITATION_TECHNICAL_KEY,
   DIAN_HABILITATION_VALID_FROM,
   DIAN_HABILITATION_VALID_TO,
-  isHabilitationNumbering,
 } from '../../../../../../../shared/utils/habilitation-numbering.util';
 import type { ActivationContext } from '../activation-wizard.model';
 
@@ -199,17 +199,12 @@ export class ActivationTestingStepComponent {
     () => this.context().axis?.config_id ?? this.context().config?.id ?? null,
   );
 
-  private readonly testResolution = computed(() =>
-    (this.context().axis?.resolutions ?? []).find(
-      (r) =>
-        r.document_type === 'sales_invoice' &&
-        r.is_active &&
-        isHabilitationNumbering({
-          resolution_number: r.resolution_number,
-          range_from: r.range_from,
-          range_to: r.range_to,
-        }),
-    ) ?? null,
+  /** La misma regla del panel que envía el set: los dos ven la misma numeración. */
+  private readonly testResolution = computed(
+    () =>
+      testSetNumberings('invoicing', this.context().axis?.resolutions ?? []).find(
+        (r) => r.is_active,
+      ) ?? null,
   );
 
   readonly hasTestResolution = computed(() => this.testResolution() !== null);

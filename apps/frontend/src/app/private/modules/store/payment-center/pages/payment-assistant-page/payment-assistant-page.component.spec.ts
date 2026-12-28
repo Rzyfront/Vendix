@@ -322,6 +322,29 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       expect(page.pristine()).toBeFalse();
     });
 
+    it('turning the AI off while it is on asks again; declining keeps the AI on', async () => {
+      const active = settings({ enabled: true, mode: 'auto', ai: { available: true, enabled: true } });
+      const fixture = setup(active);
+      await flush();
+      const page = fixture.componentInstance;
+
+      dialog.confirm.and.resolveTo(false);
+      page.aiCtrl.setValue(false);
+      await page.onAiToggle(false);
+      const message = dialog.confirm.calls.mostRecent().args[0].message;
+      expect(message).toContain('Con la IA apagada no se revisa el comprobante.');
+      expect(message).toContain('responsabilidad');
+      expect(api.update).not.toHaveBeenCalled();
+      expect(page.aiCtrl.value).toBeTrue();
+
+      dialog.confirm.and.resolveTo(true);
+      api.update.and.returnValue(of({ ...active, ai: { available: true, enabled: false } }));
+      page.aiCtrl.setValue(false);
+      await page.onAiToggle(false);
+      expect(api.update).toHaveBeenCalledOnceWith({ ai_enabled: false, acknowledge_auto_risk: true });
+      expect(page.aiCtrl.value).toBeFalse();
+    });
+
     it('an out-of-range threshold blocks activating, without asking', async () => {
       const fixture = setup(settings({ enabled: true }));
       await flush();

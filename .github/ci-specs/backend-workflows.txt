@@ -71,6 +71,7 @@ src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/banks/colombian-banks.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
 src/common/platform-alerts/platform-alert.service.spec.ts
+src/common/services/fiscal-gate.service.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/fiscal-scope-migration.service.spec.ts
 src/common/services/fiscal-scope-schedule.service.spec.ts
@@ -130,6 +131,7 @@ src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.service.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.transfer-loss-pending.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
 src/domains/store/accounting/auto-entries/payment-invoice-branch.util.spec.ts
 src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts
@@ -520,6 +522,7 @@ src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/withholding-tax/withholding-flow.service.spec.ts
 src/domains/store/withholding-tax/withholding-resolver.service.spec.ts
 src/domains/store/withholding-tax/withholding-tax.controller.spec.ts
+src/domains/store/withholding-tax/withholding-tax.official.spec.ts
 src/domains/store/withholding-tax/withholding-tax.purchase-notice.spec.ts
 src/domains/store/workflows/access/workflow-access.service.spec.ts
 src/domains/store/workflows/access/workflow-access.types.spec.ts
