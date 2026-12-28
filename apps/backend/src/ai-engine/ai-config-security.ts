@@ -1,4 +1,6 @@
+import { Logger } from '@nestjs/common';
 import { isIP } from 'net';
+import { EncryptionService } from '../common/services/encryption.service';
 
 /**
  * Security rules shared by every consumer of `ai_engine_configs`: the engine
@@ -7,15 +9,137 @@ import { isIP } from 'net';
  */
 
 /**
- * `api_key_ref` IS the literal key (masked by the superadmin panel and never
- * returned in reads). When empty, the engine falls back to the deployment
- * variable `AI_<PROVIDER>_API_KEY`; the variable name is fixed by that
- * template, never taken from the row.
+ * Local event: the engine re-read its models (a model or a saved key changed,
+ * in this process or in another one). Caches of resolved keys drop on it.
+ */
+export const AI_CONFIGURATIONS_RELOADED = 'ai.configurations.reloaded';
+
+const logger = new Logger('AiConfigSecurity');
+/** Stateless: reads its master key from the environment on every call. */
+const encryption = new EncryptionService();
+
+/**
+ * Providers a saved key (`ai_api_keys.provider`) may belong to. A key is tied
+ * to the HOST it is sent to, never to the free-text label of the model.
+ * `sdk` marks where a model without `base_url` goes for that SDK.
+ */
+export const AI_KEY_PROVIDERS: ReadonlyArray<{
+  code: string;
+  label: string;
+  host: string;
+  sdk?: string;
+}> = [
+  { code: 'openrouter', label: 'OpenRouter', host: 'openrouter.ai' },
+  { code: 'openai', label: 'OpenAI', host: 'api.openai.com', sdk: 'openai_compatible' },
+  { code: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com', sdk: 'anthropic_compatible' },
+  { code: 'gemini', label: 'Google Gemini', host: 'generativelanguage.googleapis.com', sdk: 'gemini_tts' },
+  { code: 'minimax', label: 'MiniMax', host: 'api.minimax.io', sdk: 'minimax_t2a' },
+  { code: 'deepseek', label: 'DeepSeek', host: 'api.deepseek.com' },
+];
+
+/** `AI_KEY_PROVIDERS` plus the hosts this deployment allows (code = host). */
+export function aiKeyProviders(): Array<(typeof AI_KEY_PROVIDERS)[number]> {
+  const known = new Set(AI_KEY_PROVIDERS.map((p) => p.host));
+  return [
+    ...AI_KEY_PROVIDERS,
+    ...aiEngineAllowedHosts()
+      .filter((host) => !known.has(host))
+      .map((host) => ({ code: host, label: host, host })),
+  ];
+}
+
+/**
+ * Provider code of the address a model calls, or `null` when the address is
+ * not one a saved key may be sent to.
+ */
+export function aiKeyProviderOf(target: {
+  base_url?: string | null;
+  sdk_type?: string | null;
+}): string | null {
+  const baseUrl = target.base_url?.trim();
+  if (!baseUrl) {
+    return AI_KEY_PROVIDERS.find((p) => p.sdk && p.sdk === target.sdk_type)?.code ?? null;
+  }
+  const check = checkAiBaseUrl(baseUrl, aiEngineAllowedHosts());
+  if (!check.ok) return null;
+  const host = normalizeHost(check.url.hostname);
+  return AI_KEY_PROVIDERS.find((p) => p.host === host)?.code ?? host;
+}
+
+/**
+ * Include for every query whose row ends in `resolveConfigApiKey`. Never
+ * return a row read with it in a response.
+ */
+export const AI_CONFIG_KEY_INCLUDE = {
+  saved_key: { select: { id: true, provider: true, value_encrypted: true } },
+} as const;
+
+export interface AiConfigKeySource {
+  provider?: string | null;
+  sdk_type?: string | null;
+  base_url?: string | null;
+  api_key_ref?: string | null;
+  api_key_id?: number | null;
+  saved_key?: {
+    id: number;
+    provider: string;
+    value_encrypted: string | null;
+  } | null;
+}
+
+/** Opens the value of a saved key. Throws when it cannot be read. */
+export function openSavedKeyValue(valueEncrypted: string): string {
+  return encryption.decrypt(valueEncrypted);
+}
+
+/** Value of the saved key connected to a model, or '' when it does not apply. */
+function savedKeyOf(config: AiConfigKeySource, destination?: string): string {
+  const saved = config.saved_key;
+  if (!saved) {
+    if (config.api_key_id) {
+      logger.error(
+        `Saved AI key ${config.api_key_id} was not loaded with its model: the query lacks AI_CONFIG_KEY_INCLUDE`,
+      );
+    }
+    return '';
+  }
+  if (!saved.value_encrypted) return '';
+  const provider = aiKeyProviderOf(
+    destination ? { base_url: destination } : config,
+  );
+  if (provider !== saved.provider) {
+    logger.warn(
+      `Saved AI key ${saved.id} (${saved.provider}) ignored: the model calls ${provider ?? 'an address that is not allowed'}`,
+    );
+    return '';
+  }
+  try {
+    return openSavedKeyValue(saved.value_encrypted).trim();
+  } catch {
+    logger.error(`Saved AI key ${saved.id} could not be read; using the model's own key`);
+    return '';
+  }
+}
+
+/**
+ * The only place that decides which key a model uses:
+ *
+ *   1. the saved key it is connected to, when it has a value and belongs to
+ *      the provider being called;
+ *   2. the key written on the model (`api_key_ref`, the literal key);
+ *   3. the deployment variable `AI_<PROVIDER>_API_KEY` (the name is fixed by
+ *      that template, never taken from the row).
+ *
+ * `destination` is the address actually called when the caller does not use
+ * the model's `base_url` / SDK default (the classifiers default to OpenRouter).
  */
 export function resolveConfigApiKey(
-  config: { api_key_ref?: string | null; provider?: string | null },
+  config: AiConfigKeySource,
   lookup: (name: string) => string | undefined,
+  destination?: string,
 ): string {
+  const saved = savedKeyOf(config, destination);
+  if (saved) return saved;
   if (config.api_key_ref) return config.api_key_ref;
   const provider = (config.provider ?? '').toUpperCase().replace(/\s+/g, '_');
   if (!provider) return '';

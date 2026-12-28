@@ -11,6 +11,7 @@ import type { RegisteredTool } from '../../../ai-engine/tools/interfaces/tool.in
 import { AIUsageStatsFilter } from '../../../ai-engine/interfaces/ai-log.interface';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { CreateAIConfigDto, UpdateAIConfigDto, AIConfigQueryDto } from './dto';
+import { assertKeyMatchesModel, modelKeyProvider } from './ai-api-keys.service';
 
 /**
  * Queues visibles en el tab Jobs del módulo super-admin AI Engine (F5).
@@ -52,6 +53,11 @@ const NON_DEFAULTABLE_MODEL_TYPES = new Set([
   'embedding',
 ]);
 
+/** What a model shows of its saved key; the value itself is never read here. */
+const SAVED_KEY_INCLUDE = {
+  saved_key: { select: { id: true, name: true, provider: true, last4: true } },
+} satisfies Prisma.ai_engine_configsInclude;
+
 @Injectable()
 export class AIEngineConfigService {
   constructor(
@@ -77,6 +83,7 @@ export class AIEngineConfigService {
     }
 
     this.assertDefaultAllowed(dto.model_type, dto.is_default);
+    const apiKeyId = await this.savedKeyForNewModel(dto);
 
     // If setting as default, unset previous default
     if (dto.is_default) {
@@ -94,12 +101,14 @@ export class AIEngineConfigService {
         model_id: dto.model_id,
         base_url: this.cleanBaseUrl(dto.base_url) || null,
         api_key_ref: dto.api_key_ref || null,
+        api_key_id: apiKeyId,
         is_default: dto.is_default || false,
         is_active: dto.is_active ?? true,
         ...(dto.model_type !== undefined ? { model_type: dto.model_type } : {}),
         settings: dto.settings as any,
         updated_at: new Date(),
       },
+      include: SAVED_KEY_INCLUDE,
     });
 
     await this.aiEngine.reloadConfigurations();
@@ -147,6 +156,7 @@ export class AIEngineConfigService {
         skip,
         take: Number(limit),
         orderBy: { [sort_by]: sort_order },
+        include: SAVED_KEY_INCLUDE,
       }),
       this.prisma.ai_engine_configs.count({ where }),
     ]);
@@ -165,6 +175,7 @@ export class AIEngineConfigService {
   async findOne(id: number) {
     const config = await this.prisma.ai_engine_configs.findUnique({
       where: { id },
+      include: SAVED_KEY_INCLUDE,
     });
 
     if (!config) {
@@ -221,6 +232,19 @@ export class AIEngineConfigService {
       dto.is_default ?? existing.is_default,
     );
 
+    // A saved key never travels to another provider: neither by connecting it
+    // here nor by moving a connected model to another address.
+    const apiKeyId =
+      dto.api_key_id !== undefined ? dto.api_key_id : existing.api_key_id;
+    if (apiKeyId) {
+      await this.assertSavedKeyFits(apiKeyId, {
+        label: dto.label ?? existing.label,
+        model_id: dto.model_id ?? existing.model_id,
+        sdk_type: dto.sdk_type ?? existing.sdk_type,
+        base_url: dto.base_url !== undefined ? dto.base_url : existing.base_url,
+      });
+    }
+
     // If setting as default, unset previous default
     if (dto.is_default) {
       await this.prisma.ai_engine_configs.updateMany({
@@ -241,6 +265,7 @@ export class AIEngineConfigService {
         settings: dto.settings as any,
         updated_at: new Date(),
       },
+      include: SAVED_KEY_INCLUDE,
     });
 
     await this.aiEngine.reloadConfigurations();
@@ -455,6 +480,39 @@ export class AIEngineConfigService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Saved key of a new model: the chosen one; or, when neither a saved nor a
+   * written key comes, the default of the provider it calls. `null` = none.
+   */
+  private async savedKeyForNewModel(
+    dto: CreateAIConfigDto,
+  ): Promise<number | null> {
+    if (dto.api_key_id) {
+      await this.assertSavedKeyFits(dto.api_key_id, dto);
+      return dto.api_key_id;
+    }
+    if (dto.api_key_id === null || dto.api_key_ref) return null;
+    const provider = modelKeyProvider(dto);
+    if (!provider) return null;
+    const key = await this.prisma.ai_api_keys.findFirst({
+      where: { provider, is_default: true },
+      select: { id: true },
+    });
+    return key?.id ?? null;
+  }
+
+  private async assertSavedKeyFits(
+    keyId: number,
+    model: Parameters<typeof assertKeyMatchesModel>[1],
+  ): Promise<void> {
+    const key = await this.prisma.ai_api_keys.findUnique({
+      where: { id: keyId },
+      select: { name: true, provider: true },
+    });
+    if (!key) throw new VendixHttpException(ErrorCodes.AI_KEY_001);
+    assertKeyMatchesModel(key, model);
   }
 
   private maskApiKey(config: any): any {

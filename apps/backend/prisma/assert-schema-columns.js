@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- API Keys guardadas del motor de IA (20270621090000, QUI-1479) ---
+  // El motor las lee al arrancar: sin la migración no carga ningún modelo.
+  'ai_engine_configs.api_key_id',
+  'ai_api_keys.value_encrypted',
   // --- Orden de las mesas (20270603090000, QUI-1386) ---
   // Prisma la nombra en cada lectura de mesas: sin la migración, el plano da 500.
   'tables.sort_order',
