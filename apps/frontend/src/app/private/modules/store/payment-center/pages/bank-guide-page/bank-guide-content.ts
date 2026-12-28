@@ -1,6 +1,10 @@
-import { BANCOLOMBIA_SENDER_DOMAIN, NEQUI_SENDER } from '../../components/assistant-guide/assistant-guide.component';
 import type { GuideImageSlug } from '../../components/bank-guide-image/bank-guide-scenes';
 import type { MailProvider } from '../../interfaces/bank-guide.interface';
+
+/** Sender domain of Bancolombia alerts (the main one in `SUPPORTED_BANKS`, backend). */
+export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
+/** Visible sender of Nequi notices (`sender_addresses` in `SUPPORTED_BANKS`, backend). */
+export const NEQUI_SENDER = 'notificaciones@nequi.com.co';
 
 /** One instruction. `**text**` is shown in bold. */
 export interface GuideInstruction {

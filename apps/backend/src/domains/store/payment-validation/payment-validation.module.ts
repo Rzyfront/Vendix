@@ -49,6 +49,10 @@ import { PaymentAiController } from './ai/payment-ai.controller';
 import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
 import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
 import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
+import { PaymentNoticeSourcesController } from './controllers/payment-notice-sources.controller';
+import { PaymentNoticeSourcesService } from './sources/payment-notice-sources.service';
+import { PaymentNoticeHoldsService } from './sources/payment-notice-holds.service';
+import { PaymentNoticeHoldsJob } from './sources/payment-notice-holds.job';
 import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service';
 import { PaymentDisclaimerController } from './disclaimer/payment-disclaimer.controller';
 import { PaymentDisclaimerService } from './disclaimer/payment-disclaimer.service';
@@ -91,6 +95,7 @@ import { PaymentDisclaimerService } from './disclaimer/payment-disclaimer.servic
     PaymentAiController,
     PaymentReceiptUploadController,
     PaymentDisclaimerController,
+    PaymentNoticeSourcesController,
   ],
   providers: [
     EncryptionService,
@@ -127,6 +132,10 @@ import { PaymentDisclaimerService } from './disclaimer/payment-disclaimer.servic
     PaymentAutoValidationService,
     PaymentAutoValidationJob,
     PaymentDisclaimerService,
+    // QUI-1467: varios correos, cada uno con sus cuentas.
+    PaymentNoticeSourcesService,
+    PaymentNoticeHoldsService,
+    PaymentNoticeHoldsJob,
   ],
   exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService, PaymentReceiptUploadService],
 })

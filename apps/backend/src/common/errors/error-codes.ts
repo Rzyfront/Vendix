@@ -9330,6 +9330,15 @@ export const ErrorCodes = {
   PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
   PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
   PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
+  // QUI-1467 — correos que avisan.
+  PAYVAL_SOURCE_NOT_FOUND: { code: 'PAYVAL_SOURCE_NOT_FOUND', httpStatus: 404, devMessage: 'Ese correo ya no está en tu lista.' },
+  PAYVAL_SOURCE_EMAIL_TAKEN: { code: 'PAYVAL_SOURCE_EMAIL_TAKEN', httpStatus: 409, devMessage: 'Ese correo ya está en tu lista. Agrega sus cuentas ahí.' },
+  PAYVAL_SOURCE_STORES_FORBIDDEN: { code: 'PAYVAL_SOURCE_STORES_FORBIDDEN', httpStatus: 403, devMessage: 'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.' },
+  PAYVAL_SOURCE_STORES_INVALID: { code: 'PAYVAL_SOURCE_STORES_INVALID', httpStatus: 400, devMessage: 'Elige al menos una tienda activa de tu organización.' },
+  PAYVAL_SOURCE_STORE_CURRENT: { code: 'PAYVAL_SOURCE_STORE_CURRENT', httpStatus: 400, devMessage: 'Para que este correo deje de atender la tienda en la que estás, cámbialo desde otra de sus tiendas.' },
+  PAYVAL_SOURCE_NAME_REQUIRED: { code: 'PAYVAL_SOURCE_NAME_REQUIRED', httpStatus: 400, devMessage: 'Escribe un nombre fácil para el correo.' },
+  PAYVAL_HOLD_NOT_FOUND: { code: 'PAYVAL_HOLD_NOT_FOUND', httpStatus: 404, devMessage: 'Ese aviso ya no está pendiente de ubicar.' },
+  PAYVAL_HOLD_ASSISTANT_OFF: { code: 'PAYVAL_HOLD_ASSISTANT_OFF', httpStatus: 409, devMessage: 'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

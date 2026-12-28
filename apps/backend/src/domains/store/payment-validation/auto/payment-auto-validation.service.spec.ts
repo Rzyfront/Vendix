@@ -133,7 +133,7 @@ function build() {
       findMany: async () => state.notices.filter((n) => ['unassigned', 'untrusted'].includes(n.status)),
       findFirst: async (args: any) => {
         const where = args.where.AND?.[0] ?? args.where;
-        return where.id?.not ? (state.notices.find((n) => n.id !== where.id.not && where.status.in.includes(n.status)) ?? null)
+        return where.id?.not ? (state.notices.find((n) => n.id !== where.id.not && where.status.in.includes(n.status) && (!where.OR || n.status_reason !== 'duplicate_source')) ?? null)
           : (state.notices.find((n) => n.id === where.id) ?? null);
       },
       update: async ({ where, data }: any) => Object.assign(state.notices.find((n) => n.id === where.id), data),
@@ -253,6 +253,13 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     // El siguiente barrido ya no hace nada.
     expect(await t.sweep()).toBe(0);
     expect(t.orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('la copia que llegó por otro correo no es otro cobro: valida una vez (QUI-1467)', async () => {
+    const t = build();
+    t.state.notices.push({ ...t.state.notices[0], id: 2, status: 'discarded', status_reason: 'duplicate_source' });
+    expect(await t.sweep()).toBe(1);
+    expect(t.state.uses).toEqual([expect.objectContaining({ notice_id: 1 })]);
   });
 
   it('el aviso llega después del pago: espera y lo valida al llegar', async () => {

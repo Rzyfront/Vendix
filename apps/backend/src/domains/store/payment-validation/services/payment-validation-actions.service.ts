@@ -55,6 +55,7 @@ interface LockedNotice {
   destination_account_last4: string | null;
   status_reason: string | null;
   bank?: string | null;
+  source_id?: number | null;
 }
 
 interface NoticeUse {
@@ -649,7 +650,7 @@ export class PaymentValidationActionsService {
 
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {
     const rows: LockedNotice[] = await tx.$queryRaw`
-      SELECT id, status::text AS status, parse_status, amount, occurred_at, payer_name, reference,
+      SELECT id, status::text AS status, parse_status, amount, occurred_at, payer_name, reference, source_id,
         destination_account_last4, status_reason, bank
       FROM bank_payment_notices
       WHERE id = ${noticeId} AND store_id = ${storeId}

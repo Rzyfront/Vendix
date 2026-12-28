@@ -62,7 +62,7 @@
         label="Correo de avisos bancarios"
         [description]="emailUnavailable()
           ? 'Está encendido, pero por ahora no puede recibir avisos. Puedes apagarlo aquí.'
-          : 'Te damos una dirección única para reenviar los avisos de transferencias de tu banco.'"
+          : 'Recibe los avisos de transferencias que te envían tus bancos.'"
         [formControl]="emailCtrl"
         (changed)="onToggle('notices_email_enabled', $event)"
       />
@@ -72,7 +72,7 @@
       <details class="mt-4 rounded-xl border border-border bg-background p-3 text-sm">
         <summary class="cursor-pointer font-semibold text-text-primary">Privacidad: qué leemos y qué guardamos</summary>
         <ul class="mt-2 list-disc space-y-1 pl-5 text-text-secondary">
-          <li>Solo leemos los avisos de transferencias de los bancos admitidos que llegan a tu dirección de Vendix.</li>
+          <li>Solo leemos los avisos de transferencias de los bancos admitidos que llegan a tus direcciones de Vendix.</li>
           <li>
             Los correos que no son avisos bancarios se descartan sin leer su contenido; solo queda registro de que
             llegaron y por qué se descartaron.
@@ -87,112 +87,16 @@
       </details>
     </app-card>
 
-    @if (s.notices_email_enabled) {
-      <!-- 2 · Mailbox, connection status and «Probar» (S2, S6) -->
-      <app-card [responsive]="true">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-sm font-semibold text-text-primary">Tu dirección de avisos</h3>
-          @if (!emailUnavailable()) {
-            <app-badge [variant]="connectionVariant()" size="sm">{{ connection() }}</app-badge>
-          }
-        </div>
+    <!-- 2 · Mails that send notices, each with its accounts and its own guide (QUI-1467) -->
+    <app-notice-sources
+      [canEdit]="canEdit()"
+      [receiving]="emailOn()"
+      [unavailable]="emailUnavailable()"
+      [reloadKey]="s"
+      (changed)="reloadSettings()"
+    />
 
-        @if (mailboxAddress(); as address) {
-          <div class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <code
-              class="min-w-0 flex-1 break-all rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm"
-              >{{ address }}</code
-            >
-            <div class="flex gap-2">
-              <app-button variant="outline" size="sm" (clicked)="copyAddress()">
-                <app-icon slot="icon" name="copy" [size]="14" />
-                Copiar
-              </app-button>
-              @if (canEdit()) {
-                <app-button variant="ghost" size="sm" [loading]="rotating()" (clicked)="rotate()">
-                  <app-icon slot="icon" name="refresh-cw" [size]="14" />
-                  Cambiar dirección
-                </app-button>
-              }
-            </div>
-          </div>
-          <p class="mt-2 text-xs text-text-secondary">
-            La dirección no lleva el nombre ni el NIT de tu negocio. Si crees que se filtró, cámbiala: la anterior deja
-            de recibir avisos.
-          </p>
-        } @else {
-          <p class="mt-2 text-sm text-text-secondary">La recepción de correos no está disponible por ahora, así que no hay una dirección para recibir avisos.</p>
-        }
-
-        @if (canEdit() && !emailUnavailable()) {
-          <div class="mt-4 rounded-xl border border-border p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="min-w-0">
-                <p class="text-sm font-semibold text-text-primary">Probar la conexión</p>
-                <p class="text-xs text-text-secondary">
-                  Pulsa «Probar» y pide una transferencia pequeña a tu cuenta Bancolombia o Nequi. No reenvíes a mano un
-                  correo viejo: se descarta. La pantalla te avisa en cuanto llegue el aviso.
-                </p>
-              </div>
-              @if (test().phase === 'waiting') {
-                <app-button variant="ghost" size="sm" (clicked)="stopTest()">
-                  <app-icon slot="icon" name="x" [size]="14" />
-                  Detener
-                </app-button>
-              } @else {
-                <app-button variant="primary" size="sm" [disabled]="!emailOn()" (clicked)="startTest()">
-                  <app-icon slot="icon" name="send" [size]="14" />
-                  Probar
-                </app-button>
-              }
-            </div>
-
-            @switch (test().phase) {
-              @case ('waiting') {
-                <div class="mt-3 flex items-center gap-2 text-sm text-text-secondary" aria-live="polite">
-                  <app-spinner size="sm" />
-                  Esperando el correo… (se detiene solo a los 10 minutos)
-                </div>
-              }
-              @case ('done') {
-                <app-alert-banner class="mt-3" [variant]="testVariant()" [icon]="testVariant() === 'success' ? 'check-circle' : 'alert-triangle'">
-                  {{ testText() }}
-                </app-alert-banner>
-              }
-              @case ('timeout') {
-                <app-alert-banner class="mt-3" variant="warning" icon="clock">
-                  No llegó ningún correo en 10 minutos. Revisa el reenvío o el filtro de tu correo y vuelve a probar.
-                </app-alert-banner>
-              }
-              @case ('error') {
-                @if (test(); as view) {
-                  <app-alert-banner class="mt-3" variant="danger" icon="alert-triangle">
-                    {{ view.phase === 'error' ? view.message : '' }}
-                  </app-alert-banner>
-                }
-              }
-            }
-          </div>
-        }
-      </app-card>
-
-      <!-- 3 · Guide (S3): it asks to paste the address, so it needs one -->
-      @if (!emailUnavailable()) {
-        <app-card [responsive]="true">
-          <h3 class="mb-3 text-sm font-semibold text-text-primary">Guía de configuración</h3>
-          <app-assistant-guide
-            [address]="mailboxAddress()"
-            [gmailCode]="gmailCode()"
-            [loadingCode]="loadingCode()"
-            [canEdit]="canEdit()"
-            [timezone]="timezone()"
-            (refreshCode)="refreshGmailCode()"
-          />
-        </app-card>
-      }
-    }
-
-    <!-- 4 · Supported banks (S4) -->
+    <!-- 3 · Supported banks (S4) -->
     <app-card [responsive]="true">
       <h3 class="text-sm font-semibold text-text-primary">Bancos admitidos</h3>
       <ul class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -217,35 +121,9 @@
       </ul>
     </app-card>
 
-    <!-- 5 · Matching configuration (S5, S7, S8) -->
+    <!-- 4 · Matching configuration (S5, S7, S8) -->
     <app-card [responsive]="true">
       <form [formGroup]="form" (ngSubmit)="save()" class="space-y-5">
-        <div>
-          <h3 class="text-sm font-semibold text-text-primary">Cuentas y remitente</h3>
-          @if (s.enabled && !s.destination_bank_account_ids.length) {
-            <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle">
-              Elige al menos una cuenta de destino: sin cuentas el asistente no cruza ningún aviso con tus pagos.
-            </app-alert-banner>
-          }
-          <div class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
-            <app-multi-selector
-              label="Cuentas de destino"
-              placeholder="Elige las cuentas"
-              helpText="El asistente solo cruza avisos de transferencias que lleguen a estas cuentas."
-              [options]="accountOptions()"
-              formControlName="destination_bank_account_ids"
-            />
-            <app-input
-              label="Remitente autorizado"
-              type="email"
-              placeholder="pagos@tunegocio.com"
-              helperText="Correo desde el que reenvías los avisos. Los que lleguen desde otro correo o sin firma del banco quedan como no confiables."
-              formControlName="authorized_forwarder_email"
-              [control]="form.controls.authorized_forwarder_email"
-            />
-          </div>
-        </div>
-
         @if (limits(); as L) {
           <div>
             <h3 class="text-sm font-semibold text-text-primary">Ventana de tiempo y tolerancia</h3>
@@ -385,7 +263,7 @@
       </form>
     </app-card>
 
-    <!-- 6 · AI (QUI-1197 F4): real switch, balance and month usage, privacy -->
+    <!-- 5 · AI (QUI-1197 F4): real switch, balance and month usage, privacy -->
     @if (s.ai.available) {
       <app-card [responsive]="true">
         <div class="flex flex-wrap items-center gap-2">

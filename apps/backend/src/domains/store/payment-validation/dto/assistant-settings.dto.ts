@@ -7,6 +7,8 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  IsString,
+  MaxLength,
   ValidateIf,
 } from 'class-validator';
 
@@ -76,6 +78,12 @@ export class UpdateAssistantSettingsDto {
   @ValidateIf((_, value) => value !== null)
   @IsEmail()
   authorized_forwarder_email?: string | null;
+
+  /** Nombre fácil del correo que se está conectando: «Correo de la empresa» (QUI-1467). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  source_name?: string;
 
   @IsOptional()
   @IsArray()
