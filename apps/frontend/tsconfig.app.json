@@ -29,6 +29,8 @@
     // se beneficiaría. Ver comentario largo en `tsconfig.json` para el resto
     // del razonamiento (por qué sin `baseUrl` y por qué el `.ts` directo).
     "paths": {
+      // QUI-1461: la lista única de bancos, también con las fuentes del backend.
+      "@colombian-banks": ["../backend/src/common/banks/colombian-banks.ts"],
       "@money-kernel": ["../backend/src/common/money-kernel/index.ts"],
       "@money-kernel/*": ["../backend/src/common/money-kernel/*"]
     }

@@ -463,4 +463,18 @@ describe('Accounting BankAccountsService (QUI-1061)', () => {
       });
     });
   });
+
+  it('QUI-1461: guarda la llave Bre-B aparte del número; vacía la borra y sin enviarla no la toca', async () => {
+    setContext({ store_id: 20, organization_id: 1, roles: ['store_admin'] });
+    prisma.bank_accounts.findFirst.mockResolvedValueOnce(null);
+    prisma.bank_accounts.create.mockResolvedValue({ id: 3, store_id: 20, store_assignments: [] });
+    await service.create({ name: 'A', account_number: '9', bank_name: 'Nequi', bre_b_key: ' @mitienda ' });
+    expect(prisma.bank_accounts.create.mock.calls[0][0].data).toMatchObject({ account_number: '9', bre_b_key: '@mitienda' });
+
+    prisma.bank_accounts.findFirst.mockResolvedValue({ id: 3, store_id: 20, store_assignments: [] });
+    prisma.bank_accounts.update.mockResolvedValue({ id: 3, store_id: 20, store_assignments: [] });
+    await service.update(3, { bre_b_key: '' });
+    await service.update(3, { name: 'B' });
+    expect(prisma.bank_accounts.update.mock.calls.map(([args]: any) => args.data)).toEqual([{ bre_b_key: null }, { name: 'B' }]);
+  });
 });

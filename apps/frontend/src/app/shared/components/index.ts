@@ -90,6 +90,8 @@ export { TableComponent } from './table/table.component';
 export { TooltipComponent } from './tooltip/tooltip.component';
 export { TableNotePillComponent } from './table-note-pill/table-note-pill.component';
 export { SelectorComponent } from './selector/selector.component';
+export { BankPickerComponent } from './bank-picker/bank-picker.component';
+export type { BankChoice } from './bank-picker/bank-picker.component';
 export { MultiSelectorComponent } from './multi-selector/multi-selector.component';
 export {
   DocumentIdentityFieldsComponent,

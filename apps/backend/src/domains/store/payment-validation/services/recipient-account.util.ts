@@ -1,6 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
+import { findAccountBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 
 /** Sin banco reconocido, un número con forma de celular podría ser otra cuenta de billetera. */
 const CELLPHONE = /^(?:57)?3\d{9}$/;
@@ -20,7 +20,7 @@ export async function onlyAccountOfBank(
   if (!storeId || !destinationIds.length) return null;
   const organizationId = RequestContextService.getOrganizationId();
   // Misma visibilidad que la configuración del asistente (`assertBankAccounts`).
-  const accounts: Array<{ id: number; account_number: string | null; bank_name: string | null }> =
+  const accounts: Array<{ id: number; account_number: string | null; bank_name: string | null; bank_code?: string | null }> =
     await prisma.bank_accounts.findMany({
       where: {
         status: 'active',
@@ -30,15 +30,15 @@ export async function onlyAccountOfBank(
           { store_assignments: { some: { store_id: storeId } } },
         ],
       },
-      select: { id: true, account_number: true, bank_name: true },
+      select: { id: true, account_number: true, bank_name: true, bank_code: true },
     });
   const digits = (value: string | null) => String(value ?? '').replace(/\D/g, '');
   const possible = accounts.filter((account) => {
-    const bank = findBank(account.bank_name ?? '');
+    const bank = findAccountBank(account);
     return bank ? bank.code === bankKey : CELLPHONE.test(digits(account.account_number));
   });
   const [only] = possible;
-  if (possible.length !== 1 || !findBank(only.bank_name ?? '') || !destinationIds.includes(only.id)) return null;
+  if (possible.length !== 1 || !findAccountBank(only) || !destinationIds.includes(only.id)) return null;
   const number = digits(only.account_number);
   return number.length >= 4 ? number.slice(-4) : null;
 }
