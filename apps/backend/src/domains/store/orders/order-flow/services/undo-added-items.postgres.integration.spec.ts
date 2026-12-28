@@ -96,7 +96,7 @@ describeDestructiveE2E('«Deshacer» y la entrega automática contra Postgres re
     );
 
   /** Orden con dos bebidas de productos distintos, 10 unidades de cada uno. */
-  async function openOrder() {
+  async function openOrder(quantity = 1) {
     const tag = `${run}-${++sequence}`;
     const products: number[] = [];
     for (const name of ['Gaseosa', 'Agua']) {
@@ -127,15 +127,15 @@ describeDestructiveE2E('«Deshacer» y la entrega automática contra Postgres re
         order_number: `DH-${tag}`,
         state: 'processing',
         channel: 'pos',
-        subtotal_amount: 2000,
-        grand_total: 2000,
+        subtotal_amount: 2000 * quantity,
+        grand_total: 2000 * quantity,
         order_items: {
           create: products.map((product_id) => ({
             product_id,
             product_name: `Línea ${product_id}`,
-            quantity: 1,
+            quantity,
             unit_price: 1000,
-            total_price: 1000,
+            total_price: 1000 * quantity,
           })),
         },
       } as any,
@@ -285,5 +285,49 @@ describeDestructiveE2E('«Deshacer» y la entrega automática contra Postgres re
     expect(Number(closed.totalCost)).toBe(1200);
     expect(await onHand(order.products[0])).toBe(9);
     expect(await onHand(order.products[1])).toBe(9);
+  });
+
+  // Como cocina al deshacer un «Listo»: la línea vuelve a estar sin entregar.
+  const reopen = (itemId: number) =>
+    db.order_items.update({
+      where: { id: itemId },
+      data: { delivered_at: null, delivered_by_user_id: null },
+    });
+
+  it('«Listo», deshacer y cancelar deja las existencias como al inicio', async () => {
+    const order = await openOrder();
+    await deliver(order.id, order.items[0]);
+    await reopen(order.items[0]);
+    expect(await onHand(order.products[0])).toBe(9);
+
+    await asWaiter(() => orderFlow.cancelOrderItem(order.id, order.items[0], 'Ya no la quiere'));
+    expect(await onHand(order.products[0])).toBe(10);
+  });
+
+  it('cancelar parte de lo deshecho devuelve esa parte y la venta asienta solo lo que queda', async () => {
+    const order = await openOrder(3);
+    await deliver(order.id, order.items[0]);
+    await reopen(order.items[0]);
+    expect(await onHand(order.products[0])).toBe(7);
+
+    await asWaiter(() =>
+      orderFlow.cancelOrderItem(order.id, order.items[0], 'Ya no la quiere', undefined, {
+        quantity: 1,
+        expectedQuantity: 3,
+      }),
+    );
+    expect(await onHand(order.products[0])).toBe(8);
+
+    const closed = await asWaiter(() =>
+      commit.commitOrderDelivery(order.id, {
+        movementType: 'sale',
+        blockOnInsufficient: true,
+        consumeSerials: true,
+        reason: 'Venta',
+      }),
+    );
+    // Quedan 2 gaseosas y 3 aguas a $600.
+    expect(Number(closed.totalCost)).toBe(3000);
+    expect(await onHand(order.products[0])).toBe(8);
   });
 });

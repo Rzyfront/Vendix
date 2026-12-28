@@ -32,6 +32,8 @@ export interface KdsVoiceView {
   businessDate: string;
   now: number;
   available: boolean;
+  /** QUI-1458 — «Entregas automáticas» encendida en la tienda. */
+  autoDelivery?: boolean;
 }
 
 export interface KdsVoiceNotice {
@@ -209,6 +211,7 @@ export class KdsVoiceService {
       view.businessDate,
       view.now,
       view.closed,
+      view.autoDelivery,
     );
     if (events.length && this.enabled()) this.announce(events);
   }

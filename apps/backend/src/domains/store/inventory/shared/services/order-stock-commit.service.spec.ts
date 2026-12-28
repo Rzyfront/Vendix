@@ -63,6 +63,7 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
       $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'processing' }]),
       order_items: { updateMany: jest.fn() },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       // reservationReader = tx (tx presente) → sin reserva activa.
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
     };
@@ -122,19 +123,26 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
         { ...line, id: 11, cancelled_at: new Date() },
         { ...line, id: 12, inventory_consumed_at_fire: true },
         { ...soda, id: 13 },
+        // Su entrega se deshizo: ya salió, así que su costo sigue siendo de esta venta.
+        { ...line, id: 14, delivered_at: null },
       ],
     };
     txMock.orders.findUnique.mockResolvedValue(order);
     txMock.order_items.updateMany.mockResolvedValue({ count: 1 });
     txMock.order_events = {
-      findMany: jest.fn().mockResolvedValue([{ payload: { automatic: true, stock_cost: 1200 } }, { payload: null }]),
+      findMany: jest.fn().mockResolvedValue([
+        { payload: { automatic: true, stock_cost: 1200 } },
+        { payload: null },
+        // Se canceló una parte después de deshacer: su costo se resta.
+        { payload: { quantity_cancelled: 1, stock_cost: -300 } },
+      ]),
     };
     stockLevelManagerMock.updateStock.mockResolvedValue({ cost_snapshot: { total_cost: 500 } });
 
     // La cancelada no cuenta y el plato ya asentó su costo al enviarse a cocina.
     const result = await service.commitOrderDelivery(1, OPTS, txMock);
-    expect(result.totalCost).toBe(1700);
-    expect(txMock.order_events.findMany.mock.calls[0][0].where.order_item_id).toEqual({ in: [10] });
+    expect(result.totalCost).toBe(1400);
+    expect(txMock.order_events.findMany.mock.calls[0][0].where.order_item_id).toEqual({ in: [10, 14] });
 
     // Entregar otra línea no arrastra el costo de las demás.
     txMock.order_events.findMany.mockClear();

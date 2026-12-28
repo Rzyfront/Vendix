@@ -595,6 +595,10 @@ describe('PaymentsService', () => {
         data: mockPaymentResult,
         message: 'Payment processed successfully',
       });
+      // QUI-1458: la orden guardada entrega sola al cobrarse; con un abono, no.
+      expect(emitMock).toHaveBeenCalledWith('order.auto_delivery_requested', {
+        store_id: 1, order_id: 1, trigger: 'added', whole_order: true, only_if_paid: true,
+      });
     });
 
     it('QUI-1284: cobra quien está autenticado, y el código digitado deja vendedor en la orden guardada', async () => {

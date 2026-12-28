@@ -1004,7 +1004,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.objectContaining({ id: 8101 }),
-        [{ orderItemId: 1, refundAmount: 1000 }],
+        [{ orderItemId: 1, refundAmount: 1000, stockHandled: false }],
         'cliente no lo quiso',
       );
       // The cancel core owns the line's stock: no refund restock (no phantom units).
@@ -1025,7 +1025,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.anything(),
-        [{ orderItemId: 1, refundAmount: 1000, cancellationType: 'after_fire_waste' }],
+        [{ orderItemId: 1, refundAmount: 1000, stockHandled: false, cancellationType: 'after_fire_waste' }],
         'cliente no lo quiso',
       );
     });
@@ -1038,7 +1038,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect.anything(),
       );
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
-        mockPrisma, expect.anything(), [{ orderItemId: 1, refundAmount: 1000 }], 'cliente no lo quiso',
+        mockPrisma, expect.anything(), [{ orderItemId: 1, refundAmount: 1000, stockHandled: true }], 'cliente no lo quiso',
       );
     });
 
@@ -1063,7 +1063,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.anything(),
-        [{ orderItemId: 1, refundAmount: 1000, reservationReleased: true }],
+        [{ orderItemId: 1, refundAmount: 1000, stockHandled: true, reservationReleased: true }],
         'cliente no lo quiso',
       );
     });

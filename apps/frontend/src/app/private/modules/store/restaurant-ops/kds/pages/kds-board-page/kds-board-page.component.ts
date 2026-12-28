@@ -857,6 +857,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         businessDate: this.currentBusinessDate(),
         now: this.voiceNow(),
         available: this.voice.available(),
+        autoDelivery: this.autoDelivery(),
       };
       untracked(() => this.voice.observe(view));
     });

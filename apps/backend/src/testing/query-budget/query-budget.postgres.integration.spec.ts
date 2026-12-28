@@ -71,7 +71,8 @@ const BUDGET = {
   'Cobrar en POS (× 1)': 219,
   'Cobrar en POS (× 20)': 542,
   'Emitir factura de una venta (× 20)': 351,
-  'Cancelar un producto de una orden': 59,
+  // QUI-1458: +1, relee la línea con la orden bloqueada (pudo entregarse mientras tanto).
+  'Cancelar un producto de una orden': 60,
   'Pagar una orden (× 19)': 514,
   'Entregar un producto de la orden': 74,
   'Recibir una remisión (× 20)': 154,

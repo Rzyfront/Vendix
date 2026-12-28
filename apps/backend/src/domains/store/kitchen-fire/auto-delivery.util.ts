@@ -44,6 +44,8 @@ export interface AutoDeliveryRequest {
   ticket_ids?: number[];
   /** Venta completa recién confirmada (caja). En mesas y estaciones se ignora. */
   whole_order?: boolean;
+  /** Solo si la orden ya no debe nada: quien avisa no sabe si fue un abono. */
+  only_if_paid?: boolean;
   /** El comensal lo pidió por QR: espera a que el pedido se envíe. */
   awaits_confirmation?: boolean;
   /** `store_settings.settings` que esta misma acción acaba de leer: ahorra esa consulta. */

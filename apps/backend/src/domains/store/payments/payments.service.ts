@@ -485,6 +485,18 @@ export class PaymentsService {
           )
         : await charge();
 
+      // QUI-1458 — la orden guardada que se cobra por aquí entrega igual que la
+      // venta de caja; con un abono todavía no.
+      if (createPaymentDto.orderId && ['succeeded', 'captured'].includes(result.status)) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: createPaymentDto.storeId,
+          order_id: createPaymentDto.orderId,
+          trigger: 'added',
+          whole_order: true,
+          only_if_paid: true,
+        });
+      }
+
       return {
         success: true,
         data: result,

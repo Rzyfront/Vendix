@@ -277,6 +277,25 @@ describe('AutoDeliveryListener', () => {
     expect(t.delivered()).toEqual([1]);
   });
 
+  it('guardada, enviada a cocina y cobrada: la gaseosa queda entregada y el plato espera su «Listo»', async () => {
+    const t = build([water(1), dish(2, 'in_preparation')], {
+      order: { table_sessions: [], remaining_balance: 0 },
+    });
+    await t.listener.handleRequest(added([], { whole_order: true, only_if_paid: true }));
+    expect(t.delivered()).toEqual([1]);
+  });
+
+  it('un abono no entrega; al completar el pago sí', async () => {
+    const charge = added([], { whole_order: true, only_if_paid: true });
+    const partial = build([water(1)], { order: { table_sessions: [], remaining_balance: 500 } });
+    await partial.listener.handleRequest(charge);
+    expect(partial.deliverOrderItem).not.toHaveBeenCalled();
+
+    const paid = build([water(1)], { order: { table_sessions: [], remaining_balance: 0 } });
+    await paid.listener.handleRequest(charge);
+    expect(paid.delivered()).toEqual([1]);
+  });
+
   it('un domicilio nunca queda entregado al cliente', async () => {
     const t = build([water(1)], {
       order: { delivery_type: 'home_delivery', table_sessions: [] },

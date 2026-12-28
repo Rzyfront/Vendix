@@ -202,6 +202,17 @@ interface CommitLine {
  * order timeline never returns it.
  */
 export const DELIVERED_STOCK_COST_KEY = 'stock_cost';
+/** La entrega lo guarda; cancelar parte de una línea reabierta lo resta (en negativo). */
+export const DELIVERED_STOCK_COST_EVENTS = ['item_delivered', 'item_cancelled'] as const;
+
+/** Costo que sigue siendo de la venta, según el historial de sus líneas. */
+export function deliveredStockCostOf(events: ReadonlyArray<{ payload: unknown }>): number {
+  return events.reduce(
+    (sum, event) =>
+      sum + Number((event.payload as Record<string, unknown> | null)?.[DELIVERED_STOCK_COST_KEY] ?? 0),
+    0,
+  );
+}
 
 /**
  * Canonical, per-line stock deduction for ANY order delivery / close-out path.
@@ -618,15 +629,15 @@ export class OrderStockCommitService {
    * QUI-1458 — cost of the lines handed out one by one before this commit. Their
    * stock already left, so `processLine` answers 0 for them, and the delivery
    * posts no entry: without this the sale would never recognize that cost.
-   * Written by `OrderFlowService.deliverOrderItem` in the line's history. The
-   * entry is keyed by order, so a second full commit never posts it twice.
+   * Written by `OrderFlowService.deliverOrderItem` in the line's history. A line
+   * whose delivery was undone still counts: its stock is out and delivering it
+   * again costs 0. The entry is keyed by order, so a second full commit never posts it twice.
    */
   private async costOfLinesDeliveredBefore(
     tx: Prisma.TransactionClient,
     orderId: number,
     lines: Array<{
       id: number;
-      delivered_at?: Date | null;
       cancelled_at?: Date | null;
       inventory_committed?: boolean | null;
       inventory_consumed_at_fire?: boolean | null;
@@ -636,7 +647,6 @@ export class OrderStockCommitService {
     const ids = lines
       .filter(
         (line) =>
-          line.delivered_at &&
           line.inventory_committed &&
           !line.cancelled_at &&
           !line.inventory_consumed_at_fire &&
@@ -645,14 +655,10 @@ export class OrderStockCommitService {
       .map((line) => line.id);
     if (ids.length === 0) return 0;
     const events = await tx.order_events.findMany({
-      where: { order_id: orderId, event_type: 'item_delivered', order_item_id: { in: ids } },
+      where: { order_id: orderId, event_type: { in: [...DELIVERED_STOCK_COST_EVENTS] }, order_item_id: { in: ids } },
       select: { payload: true },
     });
-    return events.reduce(
-      (sum, event) =>
-        sum + Number((event.payload as Record<string, unknown> | null)?.[DELIVERED_STOCK_COST_KEY] ?? 0),
-      0,
-    );
+    return deliveredStockCostOf(events);
   }
 
   /**

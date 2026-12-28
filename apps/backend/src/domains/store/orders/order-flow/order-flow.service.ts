@@ -179,7 +179,9 @@ import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-mo
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import {
+  DELIVERED_STOCK_COST_EVENTS,
   DELIVERED_STOCK_COST_KEY,
+  deliveredStockCostOf,
   OrderStockCommitService,
 } from '../../inventory/shared/services/order-stock-commit.service';
 import {
@@ -193,6 +195,7 @@ import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper'
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
 import { restockedDecisionUnits, restockStockLineAddons } from '../../kitchen-fire/addon-return';
+import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
@@ -414,6 +417,9 @@ const ORDER_ITEM_CANCEL_SELECT = {
   stock_units_consumed: true,
   product_name: true,
   inventory_consumed_at_fire: true,
+  inventory_committed: true,
+  addons_consumed_at: true,
+  fulfillment_destination: true,
   products: { select: { product_type: true, is_combo: true } },
   cancelled_at: true,
   // 1060 paso 1 — el guard de entregado vive acá (el select debe
@@ -2674,6 +2680,27 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1458 — cobrar una orden guardada confirma la venta, igual que en
+   * `POST /store/payments/pos`: lo que no se prepara queda entregado aunque
+   * falten platos en cocina. En una mesa, solo lo que esperaba confirmación
+   * (QR). «Procesar orden completa» no avisa: ella misma entrega todo enseguida.
+   */
+  private requestAutoDeliveryAfterCharge(
+    order: { id: number; store_id: number },
+    options: { strictKitchenPending?: boolean } | undefined,
+    settings: unknown,
+  ): void {
+    if (options?.strictKitchenPending) return;
+    requestAutoDelivery(this.eventEmitter, {
+      store_id: order.store_id,
+      order_id: order.id,
+      trigger: 'added',
+      whole_order: true,
+      ...(settings ? { settings } : {}),
+    });
+  }
+
+  /**
    * Pay an order from POS (created state)
    * - Direct payment: goes to finished
    * - Online payment: goes to pending_payment
@@ -3968,6 +3995,7 @@ export class OrderFlowService {
           chargeSettings,
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
+        this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
 
         return {
           order: updatedOrder,
@@ -4049,6 +4077,7 @@ export class OrderFlowService {
           chargeSettings,
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
+        this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
 
         return {
           order: updatedOrder,
@@ -4204,6 +4233,7 @@ export class OrderFlowService {
         orderId, 'pay_order.finished', 'presential', chargeSettings,
       );
       await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
+      this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
 
       return {
         order: updatedOrder,
@@ -7956,6 +7986,8 @@ export class OrderFlowService {
       /** The caller already released this line's reservation in the same tx
        * (a second release would take a sibling line's reservation). */
       reservationReleased?: boolean;
+      /** The caller (a refund) already restocked or wrote off this line in the same tx. */
+      stockHandled?: boolean;
       classification?: OrderItemCancelClassification;
     },
   ): Promise<OrderItemCancelEffects> {
@@ -7996,21 +8028,41 @@ export class OrderFlowService {
     const resolvedType = classification.resolvedType as OrderItemCancellationType;
     effects.resolvedType = resolvedType;
     const {
-      orderItem,
       wasFired,
       preparedFired,
       isPendingTicket,
       ticketId,
       latestKitchenItem: activeKti,
     } = classification;
+    let orderItem = classification.orderItem;
 
-    if (preparedFired && params.classification) {
+    if (params.classification) {
+      // La clasificación se leyó antes del candado: mientras tanto otra persona
+      // pudo cancelar la línea o entregarla (y sacarla del inventario).
       const freshItem = await tx.order_items.findFirst({
         where: { id: orderItemId, order_id: orderId },
-        select: { cancelled_at: true },
+        select: {
+          cancelled_at: true,
+          delivered_at: true,
+          inventory_committed: true,
+          addons_consumed_at: true,
+        },
       });
       if (freshItem?.cancelled_at) {
         return { ...effects, alreadyCancelled: true };
+      }
+      if (freshItem?.delivered_at) {
+        throw new VendixHttpException(
+          ErrorCodes.ITEM_ALREADY_DELIVERED,
+          `No se puede cancelar el ítem #${orderItemId}: ya fue entregado`,
+        );
+      }
+      if (freshItem) {
+        orderItem = {
+          ...orderItem,
+          inventory_committed: freshItem.inventory_committed,
+          addons_consumed_at: freshItem.addons_consumed_at,
+        };
       }
     }
     // Cancelar el ticket KDS SOLO si está en `pending`.
@@ -8114,10 +8166,22 @@ export class OrderFlowService {
     // handled above via `disposeConsumedPreparedLeaves`), and lines whose
     // stock was already consumed/released by the branches above.
     const releaseQty = orderItem.stock_units_consumed ?? orderItem.quantity;
+    if (!params.stockHandled && resolvedType !== 'after_fire_waste') {
+      await this.returnReopenedLineStockInTx(tx, {
+        orderId,
+        line: orderItem,
+        units: orderItem.quantity,
+        stockUnits: releaseQty,
+        reason: reason.trim(),
+        afterCommit: effects.preparedStockAfterCommit,
+      });
+    }
+    // Lo que ya salió gastó su reserva: la que quede activa es de otra línea.
     if (
       !params.reservationReleased &&
       orderItem.product_id != null &&
       releaseQty > 0 &&
+      !orderItem.inventory_committed &&
       !orderItem.inventory_consumed_at_fire
     ) {
       await this.stockLevelManager.releaseReservationQuantity(
@@ -8130,7 +8194,11 @@ export class OrderFlowService {
         tx,
       );
     }
-    if (orderItem.products?.is_combo === true && orderItem.product_id != null) {
+    if (
+      orderItem.products?.is_combo === true &&
+      orderItem.product_id != null &&
+      !orderItem.inventory_committed
+    ) {
       await this.releaseComboLineReservationsInTx(tx, {
         storeId: order.store_id,
         orderId,
@@ -8185,6 +8253,98 @@ export class OrderFlowService {
       if (reduced) effects.creditReduced = order;
     }
     return effects;
+  }
+
+  /**
+   * QUI-1458 — una línea sin entregar puede haber salido ya del inventario: su
+   * «Listo» la entregó y alguien lo deshizo (`delivered_at` vuelve a null, pero
+   * `inventory_committed` queda para no descontarla otra vez). Al cancelarla
+   * vuelve lo que salió, bajo el candado de la orden y con la misma regla que
+   * `cancelDeliveredOrderItem`. Solo si la sacó una entrega de esta orden: lo
+   * que salió en una remisión lo devuelve la remisión.
+   *
+   * Llamar ANTES de cambiar la cantidad de la línea. Devuelve el costo que deja
+   * de ser de la venta (para una cancelación parcial).
+   */
+  private async returnReopenedLineStockInTx(
+    tx: Prisma.TransactionClient,
+    p: {
+      orderId: number;
+      line: Pick<
+        OrderItemCancelRow,
+        | 'id'
+        | 'product_id'
+        | 'product_variant_id'
+        | 'product_name'
+        | 'quantity'
+        | 'stock_units_consumed'
+        | 'inventory_committed'
+        | 'inventory_consumed_at_fire'
+        | 'addons_consumed_at'
+        | 'fulfillment_destination'
+        | 'products'
+      >;
+      /** Unidades vendidas que se cancelan y las de inventario que les corresponden. */
+      units: number;
+      stockUnits: number;
+      reason: string;
+      afterCommit: Array<() => void>;
+    },
+  ): Promise<number> {
+    const { orderId, line, units, stockUnits, reason, afterCommit } = p;
+    if (line.inventory_consumed_at_fire) return 0;
+    const productLeft = line.inventory_committed === true && line.product_id != null && stockUnits > 0;
+    const addonsLeft = line.fulfillment_destination === 'stock' && line.addons_consumed_at != null;
+    if (!productLeft && !addonsLeft) return 0;
+    const deliveries = await tx.order_events.findMany({
+      where: {
+        order_id: orderId,
+        order_item_id: line.id,
+        event_type: { in: [...DELIVERED_STOCK_COST_EVENTS] },
+      },
+      select: { event_type: true, payload: true },
+    });
+    if (!deliveries.some((event) => event.event_type === 'item_delivered')) return 0;
+
+    if (productLeft) {
+      await assertComboRestockSupported(tx, line);
+      const locationId = await this.stockLevelManager.getDefaultLocationForProduct(
+        line.product_id!,
+        line.product_variant_id ?? undefined,
+        tx,
+      );
+      await this.stockLevelManager.updateStock(
+        {
+          product_id: line.product_id!,
+          variant_id: line.product_variant_id ?? undefined,
+          location_id: locationId,
+          quantity_change: stockUnits,
+          movement_type: 'return',
+          reason: `Cancelación de un producto cuya entrega se deshizo (${reason})`,
+          source_module: 'order_item_cancellation',
+          // NO order_item_id: ver `cancelDeliveredOrderItem` (FK Restrict).
+          create_movement: true,
+          validate_availability: false,
+          // Vendido en negativo: se repone sobre el saldo real, sin inventar stock.
+          allow_negative: true,
+          afterCommit,
+        },
+        tx,
+      );
+    }
+    if (addonsLeft) {
+      await restockStockLineAddons(tx, this.stockLevelManager, {
+        order_item_id: line.id,
+        units,
+        reason: `cancelación: ${reason}`,
+        source_module: 'order_item_cancellation',
+        user_id: RequestContextService.getUserId() ?? null,
+        afterCommit,
+      });
+    }
+    return units > 0 && line.quantity > 0
+      ? roundMoney2((deliveredStockCostOf(deliveries) * units) / line.quantity)
+      : 0;
   }
 
   /** QUI-1333 — efectos vacíos: nada se escribió (idempotencia). */
@@ -8284,6 +8444,7 @@ export class OrderFlowService {
         refunded_qty: true,
         product_id: true,
         product_variant_id: true,
+        inventory_committed: true,
         inventory_consumed_at_fire: true,
         order_item_taxes: { select: { id: true, tax_amount: true, tax_rate: true } },
         order_item_options: { select: { scope: true } },
@@ -8446,11 +8607,24 @@ export class OrderFlowService {
           }),
       ),
     };
+    // QUI-1458 — unidades que ya habían salido y se reabrieron: vuelven.
+    const returnedCost =
+      resolvedType === 'after_fire_waste'
+        ? 0
+        : await this.returnReopenedLineStockInTx(tx, {
+            orderId,
+            line: classification.orderItem,
+            units,
+            stockUnits: split.releaseStockUnits,
+            reason,
+            afterCommit: effects.preparedStockAfterCommit,
+          });
     // Reserva de stock de las unidades canceladas (misma condición que la
-    // línea entera: solo lo que no se consumió al disparar).
+    // línea entera: solo lo que no salió ni se consumió al disparar).
     if (
       line.product_id != null &&
       split.releaseStockUnits > 0 &&
+      !line.inventory_committed &&
       !line.inventory_consumed_at_fire
     ) {
       await this.stockLevelManager.releaseReservationQuantity(
@@ -8463,7 +8637,11 @@ export class OrderFlowService {
         tx,
       );
     }
-    if (classification.orderItem.products?.is_combo === true && line.product_id != null) {
+    if (
+      classification.orderItem.products?.is_combo === true &&
+      line.product_id != null &&
+      !line.inventory_committed
+    ) {
       await this.releaseComboLineReservationsInTx(tx, {
         storeId: order.store_id,
         orderId,
@@ -8511,6 +8689,8 @@ export class OrderFlowService {
         quantity_cancelled: units,
         quantity_after: split.keepUnits,
         ...cancelledMoney,
+        // Resta del costo guardado al entregar: el cierre asienta solo lo que queda.
+        ...(returnedCost > 0 ? { [DELIVERED_STOCK_COST_KEY]: -returnedCost } : {}),
         ...creditDebtMark(order),
         ...kitchenReadyMark(kti?.status),
       },
@@ -8666,6 +8846,8 @@ export class OrderFlowService {
       refundAmount?: number;
       /** The refund already released the line's reservation (write-off). */
       reservationReleased?: boolean;
+      /** The refund's own inventory step already moved the line's stock. */
+      stockHandled?: boolean;
     }>,
     reason: string,
   ): Promise<() => Promise<void>> {
@@ -8681,6 +8863,7 @@ export class OrderFlowService {
           cancellationType: line.cancellationType,
           skipTotalsRecalc: true,
           reservationReleased: line.reservationReleased,
+          stockHandled: line.stockHandled,
         }),
       );
     }
@@ -9309,9 +9492,36 @@ export class OrderFlowService {
       disposition === 'reuse' ? 'after_fire_reused' : 'after_fire_waste';
     const active = await tx.order_items.findMany({
       where: { id: { in: ids }, order_id: orderId, cancelled_at: null },
-      select: { id: true },
+      select: {
+        id: true,
+        product_id: true,
+        product_variant_id: true,
+        product_name: true,
+        quantity: true,
+        stock_units_consumed: true,
+        inventory_committed: true,
+        inventory_consumed_at_fire: true,
+        addons_consumed_at: true,
+        fulfillment_destination: true,
+        products: { select: { product_type: true, is_combo: true } },
+      },
     });
     if (active.length === 0) return;
+    // QUI-1458 — cocina ya dispuso los insumos de sus platos; aquí vuelve solo
+    // lo que una entrega deshecha había sacado como producto.
+    const stockAfterCommit: Array<() => void> = [];
+    if (disposition === 'reuse') {
+      for (const line of active) {
+        await this.returnReopenedLineStockInTx(tx, {
+          orderId,
+          line,
+          units: line.quantity,
+          stockUnits: line.stock_units_consumed ?? line.quantity,
+          reason,
+          afterCommit: stockAfterCommit,
+        });
+      }
+    }
     const now = new Date();
     await tx.order_items.updateMany({
       where: { id: { in: active.map((i) => i.id) }, order_id: orderId },
@@ -9343,7 +9553,12 @@ export class OrderFlowService {
     const reduced = await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
       orderItemIds: active.map((item) => item.id),
     });
-    if (reduced) return () => this.announceCreditSaleReduced(order);
+    if (reduced || stockAfterCommit.length > 0) {
+      return () => {
+        for (const publish of stockAfterCommit) publish();
+        if (reduced) this.announceCreditSaleReduced(order);
+      };
+    }
   }
 
   /**

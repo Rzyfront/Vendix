@@ -125,11 +125,13 @@ export class AutoDeliveryListener {
         channel: true,
         delivery_type: true,
         service_session_id: true,
+        remaining_balance: true,
         fulfillment_schedule: { select: { id: true } },
         table_sessions: { take: 1, select: { id: true } },
       },
     });
     if (!order) return;
+    if (request.only_if_paid && Number(order.remaining_balance) > 0.01) return;
 
     const scheduled = order.fulfillment_schedule != null;
     const onAccount = order.service_session_id != null || order.table_sessions.length > 0;
