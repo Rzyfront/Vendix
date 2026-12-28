@@ -32,8 +32,16 @@ const SUPPORTED_MIMES = new Set([
   'image/heic',
 ]);
 
+/**
+ * QUI-1462: el prompt de la app pide «exactamente» sus campos y el seed no cambia
+ * los que ya existen en producción; por eso este campo se pide aquí.
+ */
+const REJECTED_FIELD =
+  'ALSO return one more boolean field that your system prompt does not list, "rejected": true only if the receipt says the transfer was rejected, declined, failed, cancelled or not completed (e.g. "Transacción rechazada", "No se pudo realizar la transferencia"); else false. This field is required and is not an extra field.\n';
+
 const INSTRUCTION =
   'Read this customer bank-transfer receipt. Its pages follow, each one as text extracted from the PDF or as an image. Return ONLY the JSON object per the schema in your system prompt.\n' +
+  REJECTED_FIELD +
   PROMPT_INJECTION_GUARD;
 
 /** Carga los modelos primario y de respaldo de una app (para `engine_path`). */

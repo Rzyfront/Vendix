@@ -110,6 +110,17 @@ describe('ReceiptVisionAdapter', () => {
     ]);
   });
 
+  it('QUI-1462: the message itself asks for `rejected`, whatever the app prompt says', async () => {
+    const { adapter, extraction } = build();
+    extraction.extract.mockResolvedValue({ amount: 10, rejected: true });
+    const res = await adapter.read({ store_id: 1, file: FILE, dedup_id: 'd' });
+    const text = JSON.stringify(extraction.extract.mock.calls[0][0].messages);
+    expect(text).toMatch(/"rejected\\*": true only if the receipt says the transfer was rejected/);
+    // The instruction goes before the guard: everything after it is third-party data.
+    expect(text.indexOf('true only if the receipt says')).toBeLessThan(text.indexOf('SECURITY:'));
+    expect(res).toMatchObject({ ok: true, data: { rejected: true } });
+  });
+
   it('primary fails and the fallback answers: path fallback', async () => {
     const { adapter, extraction } = build();
     extraction.extract.mockImplementation(async (o) => {

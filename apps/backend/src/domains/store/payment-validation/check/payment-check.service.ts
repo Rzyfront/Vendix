@@ -29,7 +29,7 @@ import { ReceiptHandoffReading } from '../contracts/receipt-handoff.contract';
 import { ResolvedAssistantSettings, parseValidatableRef } from '../payment-validation.types';
 import { LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { PaymentReceiptUploadService } from '../services/payment-receipt-upload.service';
-import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
+import { CLAIM_STALE_MS, PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { PaymentCheckFollowUpQueue } from './payment-check-follow-up.queue';
 import {
   CheckAccount,
@@ -67,6 +67,8 @@ interface Used {
   payment_ref: string;
   used_at: Date;
   used_by_user_id: number | null;
+  /** Lo validó el asistente, no una persona. */
+  automatic: boolean;
 }
 interface Subject {
   id: number;
@@ -227,7 +229,7 @@ export class PaymentCheckService {
     if (!this.can(VALIDATE_PERMISSION)) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_APPLY_FORBIDDEN);
     const parsed = parseValidatableRef(paymentRef);
     const row = await this.ownRow(id);
-    if (row.applied_payment_ref === paymentRef) return row.answer as unknown as PaymentCheckAnswer;
+    if (row.applied_payment_ref === paymentRef && (await this.isCharged(paymentRef))) return row.answer as unknown as PaymentCheckAnswer;
     if (row.applied_payment_ref || row.status !== 'confirmed' || !row.notice_id) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
     }
@@ -242,9 +244,9 @@ export class PaymentCheckService {
     const amount = Number(row.amount);
     const origin = { channel: row.channel as PaymentCheckChannel, check_id: row.id, receipt_sha256: row.receipt_sha256 };
     const conflicting = notice?.use ? `${notice.use.source_type}:${notice.use.source_id}` : null;
-    // El aviso ya valida ESTA venta (un intento anterior alcanzó a cobrar): no se cobra otra vez.
-    const done = conflicting === paymentRef;
-    if (notice?.use && !done) {
+    // Reservado para ESTA venta: otra solicitud la está cobrando, ya la cobró o se cayó a la mitad.
+    const own = conflicting === paymentRef;
+    if (notice?.use && !own) {
       await this.blocked.record({
         ...origin, reason: 'already_used', amount, notice_amount: notice.amount, notice_id: notice.id,
         payment_ref: paymentRef, conflicting_payment_ref: conflicting,
@@ -254,7 +256,7 @@ export class PaymentCheckService {
         used_at: notice.use.used_at,
       });
     }
-    if (!notice || (!done && !isFree(notice))) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
+    if (!notice || !(own ? isAuthentic(notice) : isFree(notice))) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
     if (Math.abs(payment.amount - notice.amount) >= 0.01) {
       await this.blocked.record({
         ...origin, reason: 'amount_mismatch', amount: payment.amount, notice_amount: notice.amount,
@@ -263,17 +265,10 @@ export class PaymentCheckService {
       throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_SALE_MISMATCH);
     }
 
-    try {
-      if (!done) await this.actions.validate(paymentRef, { notice_id: notice.id, check: origin });
-    } catch (error) {
-      if (error instanceof VendixHttpException && REVIEW_CODES.has(error.errorCode)) {
-        throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NEEDS_REVIEW, undefined, {
-          payment_ref: paymentRef,
-          reason: error.errorCode,
-          route: `/admin/payments/detail/${paymentRef}`,
-        });
-      }
-      throw error;
+    // Reservar no es cobrar: solo se responde «aplicado» si la venta quedó cobrada.
+    if (!(own && (await this.isCharged(paymentRef)))) {
+      await this.assertReceiptUnused(row, paymentRef, notice, origin);
+      await this.charge(paymentRef, notice.id, origin);
     }
 
     const label = (await this.saleLabels([payment])).get(paymentRef) ?? paymentRef;
@@ -296,6 +291,54 @@ export class PaymentCheckService {
     return answer;
   }
 
+  /** La validación de Pagos. Si otra solicitud ya cobró esta venta con este aviso, también es éxito. */
+  private async charge(
+    paymentRef: string,
+    noticeId: number,
+    check: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null },
+  ): Promise<void> {
+    try {
+      await this.actions.validate(paymentRef, { notice_id: noticeId, check });
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      const use = await this.prisma.bank_payment_notice_uses.findFirst({ where: { notice_id: noticeId } });
+      const own = !!use && `${use.source_type}:${use.source_id}` === paymentRef;
+      if (own && (await this.isCharged(paymentRef))) return;
+      if (error.errorCode === ErrorCodes.PAYVAL_NOTICE_ALREADY_USED.code) {
+        const { details } = error.getResponse() as { details?: { payment_ref?: string } };
+        if (details?.payment_ref === paymentRef) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);
+      }
+      if (REVIEW_CODES.has(error.errorCode)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NEEDS_REVIEW, undefined, {
+          payment_ref: paymentRef,
+          reason: error.errorCode,
+          route: `/admin/payments/detail/${paymentRef}`,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** El comprobante pudo respaldar otra venta después de la respuesta. */
+  private async assertReceiptUnused(
+    row: Row,
+    paymentRef: string,
+    notice: CheckNotice,
+    origin: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null },
+  ): Promise<void> {
+    if (!row.receipt_sha256) return;
+    const used = await this.receiptUse(row.receipt_sha256, await this.readingOf(row), paymentRef);
+    if (!used || used.payment_ref === paymentRef) return;
+    await this.blocked.record({
+      ...origin, reason: 'already_used', amount: Number(row.amount), notice_amount: notice.amount, notice_id: notice.id,
+      payment_ref: paymentRef, conflicting_payment_ref: used.payment_ref,
+    });
+    throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_RECEIPT_USED, undefined, {
+      payment_ref: used.payment_ref,
+      used_at: used.used_at,
+    });
+  }
+
   // ---------------------------------------------------------------- respuesta
 
   private async refresh(row: Row): Promise<PaymentCheckResult> {
@@ -304,10 +347,13 @@ export class PaymentCheckService {
     if (!settings.enabled || !settings.notices_email_enabled || !settings.destination_bank_account_ids.length) {
       return noAnswer('assistant_off');
     }
-    const analysis = row.analysis_id
-      ? await this.prisma.payment_ai_analyses.findFirst({ where: { id: row.analysis_id }, select: { result: true } })
-      : null;
-    return this.evaluate(row, (analysis?.result as unknown as ReceiptHandoffReading | undefined) ?? null, settings);
+    return this.evaluate(row, await this.readingOf(row), settings);
+  }
+
+  private async readingOf(row: Row): Promise<ReceiptHandoffReading | null> {
+    if (!row.analysis_id) return null;
+    const analysis = await this.prisma.payment_ai_analyses.findFirst({ where: { id: row.analysis_id }, select: { result: true } });
+    return (analysis?.result as unknown as ReceiptHandoffReading | undefined) ?? null;
   }
 
   private async evaluate(
@@ -331,7 +377,8 @@ export class PaymentCheckService {
     const accounts = await this.accounts(settings);
     const sale = subject.payment_ref ? await this.matching.loadMatchablePayment(subject.payment_ref) : null;
 
-    const receiptUse = subject.sha256 ? await this.receiptUse(subject.sha256) : null;
+    const receiptUse = subject.sha256 ? await this.receiptUse(subject.sha256, reading, subject.payment_ref) : null;
+    let onlyRef = subject.payment_ref;
     let decision: CheckDecision;
     let used: Used | null = null;
     if (receiptUse) {
@@ -342,7 +389,13 @@ export class PaymentCheckService {
       decision = await this.decide(subject, settings, accounts);
       if (decision.status === 'already_used' && decision.notice.use) {
         const { source_type, source_id, used_at, used_by_user_id } = decision.notice.use;
-        used = { payment_ref: `${source_type}:${source_id}`, used_at, used_by_user_id };
+        const ref = `${source_type}:${source_id}`;
+        if (await this.isUnfinished(subject, ref, used_at)) {
+          decision = { status: 'confirmed', notice: decision.notice };
+          onlyRef = ref;
+        } else {
+          used = { payment_ref: ref, used_at, used_by_user_id, automatic: used_by_user_id == null };
+        }
       }
     }
     if (decision.status === 'several_matches') {
@@ -351,7 +404,7 @@ export class PaymentCheckService {
       return several;
     }
 
-    const answer = await this.toAnswer(subject, decision, used, sale);
+    const answer = await this.toAnswer(subject, decision, used, sale, onlyRef);
     await this.save(row, answer, {
       status: answer.status,
       notice_id: answer.bank_notice?.notice_id ?? null,
@@ -359,6 +412,16 @@ export class PaymentCheckService {
     });
     await this.recordBlocked(subject, answer, !row.settled_at);
     return answer;
+  }
+
+  /**
+   * El aviso está reservado para una venta que sigue por validar: el cobro va en
+   * camino o se cayó a la mitad. No está usado; solo se puede aplicar a ESA venta.
+   */
+  private async isUnfinished(subject: Subject, ref: string, usedAt: Date): Promise<boolean> {
+    if (subject.payment_ref && subject.payment_ref !== ref) return false;
+    if (!subject.pinned && Date.now() - usedAt.getTime() <= CLAIM_STALE_MS) return false;
+    return this.matching.isPendingValidation(ref).catch(() => false);
   }
 
   private async decide(subject: Subject, settings: ResolvedAssistantSettings, accounts: CheckAccount[]): Promise<CheckDecision> {
@@ -384,6 +447,7 @@ export class PaymentCheckService {
     decision: Exclude<CheckDecision, { status: 'several_matches' }>,
     used: Used | null,
     sale: LoadedPayment | null,
+    onlyRef: string | null,
   ): Promise<PaymentCheckAnswer> {
     const notice = 'notice' in decision ? decision.notice : null;
     const saleDiffers = !used && !!sale && Math.abs(sale.amount - subject.amount) >= 0.01;
@@ -391,7 +455,7 @@ export class PaymentCheckService {
     const receipt_state = subject.reading?.rejected ? 'rejected' : subject.reading?.scheduled ? 'scheduled' : null;
     const untrusted = decision.status === 'pending' && decision.untrusted;
     const waiting = status === 'pending' && !receipt_state && !untrusted && !!subject.follow_up_until && subject.follow_up_until > new Date();
-    const options = status === 'confirmed' && this.can(VALIDATE_PERMISSION) ? await this.saleOptions(subject.amount, subject.payment_ref) : [];
+    const options = status === 'confirmed' && this.can(VALIDATE_PERMISSION) ? await this.saleOptions(subject.amount, onlyRef) : [];
     return {
       outcome: 'answered',
       check_id: subject.id,
@@ -428,14 +492,19 @@ export class PaymentCheckService {
     patch: { status: string; notice_id: number | null; follow_up_until: Date | null },
   ): Promise<void> {
     const settled = patch.follow_up_until ? null : (row.settled_at ?? new Date());
+    const answered = !!Object.keys(row.answer as object).length;
     const same =
-      row.status === patch.status && row.notice_id === patch.notice_id && !!row.settled_at === !!settled && !!Object.keys(row.answer as object).length;
+      row.status === patch.status && row.notice_id === patch.notice_id && !!row.settled_at === !!settled && answered;
     if (same) return;
-    await this.prisma.payment_checks.updateMany({
-      // Si alguien la aplicó mientras tanto, su respuesta no se pisa.
-      where: { id: row.id, applied_payment_ref: null },
+    const { count } = await this.prisma.payment_checks.updateMany({
+      // Si alguien la aplicó o la actualizó mientras tanto, su respuesta no se pisa.
+      where: { id: row.id, applied_payment_ref: null, status: row.status },
       data: { status: patch.status, notice_id: patch.notice_id, settled_at: settled, answer: answer as unknown as Prisma.InputJsonValue },
     });
+    // El historial guarda también en qué terminó, no solo la primera respuesta.
+    if (count && answered && row.status !== patch.status) {
+      await this.auditAnswer(this.context(), row.id, row.channel as PaymentCheckChannel, answer);
+    }
   }
 
   private async recordBlocked(subject: Subject, answer: PaymentCheckAnswer, firstSettle: boolean): Promise<void> {
@@ -555,38 +624,78 @@ export class PaymentCheckService {
     });
   }
 
-  /** ¿Este mismo archivo ya respaldó un pago cobrado de la tienda? */
-  private async receiptUse(sha256: string): Promise<(Used & { notice_id: number | null }) | null> {
-    const prints = await this.prisma.payment_receipt_fingerprints.findMany({
-      where: { receipt_sha256: sha256 },
-      select: { source_type: true, source_id: true },
-      take: 20,
-    });
-    const applied = await this.prisma.payment_checks.findMany({
-      where: { receipt_sha256: sha256, applied_payment_ref: { not: null } },
-      select: { applied_payment_ref: true },
-      take: 20,
-    });
-    const refs = new Map<string, { source_type: string; source_id: number }>();
-    for (const print of prints) refs.set(`${print.source_type}:${print.source_id}`, print);
-    for (const row of applied) {
-      const parsed = parseValidatableRef(row.applied_payment_ref as string);
-      refs.set(row.applied_payment_ref as string, parsed);
-    }
-    if (!refs.size) return null;
-    const record = await this.prisma.payment_validation_records.findFirst({
-      where: { status: 'validated', OR: [...refs.values()].map(({ source_type, source_id }) => ({ source_type, source_id })) },
-      orderBy: { validated_at: 'asc' },
-      select: { source_type: true, source_id: true, notice_id: true, validated_at: true, validated_by_user_id: true },
-    });
-    return (
-      record && {
-        payment_ref: `${record.source_type}:${record.source_id}`,
-        used_at: record.validated_at ?? new Date(),
-        used_by_user_id: record.validated_by_user_id,
-        notice_id: record.notice_id,
-      }
-    );
+  /**
+   * ¿Este comprobante ya respaldó un pago cobrado de la tienda? La misma regla de
+   * Pagos: mismo archivo, o misma referencia y valor en otra foto. Si uno de ellos
+   * es la venta por la que se pregunta, gana ese.
+   */
+  private async receiptUse(
+    sha256: string,
+    reading: ReceiptHandoffReading | null,
+    askedRef: string | null,
+  ): Promise<(Used & { notice_id: number | null }) | null> {
+    const [prints, applied] = await Promise.all([
+      this.reuse.matches(sha256, reading),
+      this.prisma.payment_checks.findMany({
+        where: { receipt_sha256: sha256, applied_payment_ref: { not: null } },
+        select: { applied_payment_ref: true },
+        take: 20,
+      }),
+    ]);
+    const charged = await this.chargedPayments([
+      ...new Set([...prints.map((print) => print.ref), ...applied.map((row) => row.applied_payment_ref as string)]),
+    ]);
+    return charged.find((use) => use.payment_ref === askedRef) ?? charged[0] ?? null;
+  }
+
+  private async isCharged(ref: string): Promise<boolean> {
+    return (await this.chargedPayments([ref])).length > 0;
+  }
+
+  /**
+   * Los que de verdad quedaron cobrados, desde Pagos o desde la orden, del más
+   * viejo al más nuevo. Uno anulado no cuenta; uno devuelto sí: esa plata ya se usó.
+   */
+  private async chargedPayments(refs: string[]): Promise<Array<Used & { notice_id: number | null }>> {
+    if (!refs.length) return [];
+    const parsed = refs.map((ref) => parseValidatableRef(ref));
+    const ids = (type: string) => parsed.filter((p) => p.source_type === type).map((p) => p.source_id);
+    const [payments, requests, records] = await Promise.all([
+      this.prisma.payments.findMany({
+        where: {
+          id: { in: ids('order_payment') },
+          orders: { store_id: this.context().storeId },
+          state: { in: ['succeeded', 'captured', 'refunded', 'partially_refunded'] },
+        },
+        select: { id: true, paid_at: true, updated_at: true, collected_by_user_id: true },
+      }),
+      this.prisma.payment_requests.findMany({
+        where: { id: { in: ids('payment_request') }, status: 'paid' },
+        select: { id: true, paid_at: true, updated_at: true, confirmed_by_user_id: true },
+      }),
+      this.prisma.payment_validation_records.findMany({
+        where: { status: 'validated', OR: parsed.map(({ source_type, source_id }) => ({ source_type, source_id })) },
+        select: {
+          source_type: true, source_id: true, notice_id: true, validated_at: true, validated_by_user_id: true, validation_source: true,
+        },
+      }),
+    ]);
+    const charged = [
+      ...payments.map((p) => ({ ref: `order_payment:${p.id}`, at: p.paid_at ?? p.updated_at, by: p.collected_by_user_id })),
+      ...requests.map((r) => ({ ref: `payment_request:${r.id}`, at: r.paid_at ?? r.updated_at, by: r.confirmed_by_user_id })),
+    ];
+    return charged
+      .map(({ ref, at, by }) => {
+        const record = records.find((r) => `${r.source_type}:${r.source_id}` === ref);
+        return {
+          payment_ref: ref,
+          used_at: record?.validated_at ?? at ?? new Date(),
+          used_by_user_id: record?.validated_by_user_id ?? by,
+          automatic: record?.validation_source === 'assistant',
+          notice_id: record?.notice_id ?? null,
+        };
+      })
+      .sort((a, b) => a.used_at.getTime() - b.used_at.getTime());
   }
 
   private async describeUse(used: Used, askedRef: string | null): Promise<NonNullable<PaymentCheckAnswer['used_in']>> {
@@ -601,7 +710,8 @@ export class PaymentCheckService {
       payment_ref: used.payment_ref,
       order_label: (payment && (await this.saleLabels([payment])).get(used.payment_ref)) ?? 'Otra venta',
       used_at: new Date(used.used_at).toISOString(),
-      used_by: [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim() || null,
+      used_by:
+        [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim() || (used.automatic ? null : 'alguien de la tienda'),
       same_payment: used.payment_ref === askedRef,
     };
   }
@@ -736,12 +846,14 @@ export class PaymentCheckService {
       metadata: {
         channel,
         amount: result.asked_amount,
-        answer: result.outcome === 'answered' ? result.status : result.reason,
+        answer: answerCode(result),
         notice_id: result.outcome === 'answered' ? (result.bank_notice?.notice_id ?? null) : null,
       },
     });
   }
 }
+
+const answerCode = (result: PaymentCheckResult): string => (result.outcome === 'answered' ? result.status : result.reason);
 
 function noAnswer(
   reason: PaymentCheckNoAnswer['reason'],

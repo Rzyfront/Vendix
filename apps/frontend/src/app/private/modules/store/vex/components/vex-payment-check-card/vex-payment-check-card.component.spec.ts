@@ -35,6 +35,7 @@ describe('VexPaymentCheckCardComponent', () => {
       'getPaymentCheck',
       'getPaymentCheckQuietly',
       'applyPaymentCheck',
+      'pickPaymentCheck',
     ]);
     TestBed.configureTestingModule({
       imports: [VexPaymentCheckCardComponent],
@@ -106,6 +107,28 @@ describe('VexPaymentCheckCardComponent', () => {
     expect(el.textContent).toContain('Confirmado');
     jasmine.clock().tick(30000);
     expect(api.getPaymentCheckQuietly).toHaveBeenCalledTimes(2);
+  });
+
+  it('si llegan dos pagos iguales, deja elegir cuál es y sigue con ese', () => {
+    const at = '2027-01-05T20:42:00.001Z';
+    const el = render({
+      outcome: 'needs_input',
+      reason: 'several_matches',
+      message: 'Llegaron 2 pagos. ¿Cuál es?',
+      asked_amount: 45000,
+      matches: [
+        { occurred_at: '2027-01-05T20:42:00.000Z', payer_name: 'Ana', bank: 'Nequi' },
+        { occurred_at: at, payer_name: null, bank: 'Bancolombia' },
+      ],
+    });
+    expect(el.textContent).toContain('Ana');
+    api.pickPaymentCheck.and.returnValue(of(answer({ check_id: 10 })));
+    tap(el, 'Bancolombia');
+    expect(api.pickPaymentCheck).toHaveBeenCalledOnceWith(45000, at);
+    tap(el, 'Mesa 12');
+    api.applyPaymentCheck.and.returnValue(of(answer({ check_id: 10, sale_options: [], can_apply: false, applied_to: MESA })));
+    tap(el, 'Aplicar');
+    expect(api.applyPaymentCheck).toHaveBeenCalledOnceWith(10, 'order_payment:5');
   });
 
   it('si otra persona lo usó, dice por qué y muestra cómo quedó', () => {

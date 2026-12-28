@@ -1752,6 +1752,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYVAL_CHECK_INPUT: 'Envía la foto del comprobante o el valor del pago, no ambos.',
   PAYVAL_CHECK_NOT_CONFIRMED: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.',
   PAYVAL_CHECK_SALE_MISMATCH: 'El valor de esta venta no es igual al que llegó al banco.',
+  PAYVAL_CHECK_IN_PROGRESS: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.',
+  PAYVAL_CHECK_RECEIPT_USED: 'Este comprobante ya se usó en otra venta. No lo uses para esta.',
   PAYVAL_CHECK_NEEDS_REVIEW: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.',
   PAYVAL_AUTO_ACK_REQUIRED:
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',

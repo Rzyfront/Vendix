@@ -101,6 +101,12 @@ const DID_IT_ARRIVE = /^(ya )?(entro|llego|cayo|se reflejo) (ya )?(el|este|ese|l
 const NOT_THIS_PAYMENT =
   /\b(cuant[oa]s?|unidades|productos?|pedidos?|ventas?|clientes?|mercancia|cajas?|hoy|ayer|antier|anoche|manana|tarde|semana|mes|hora|horas|desde|entre|lunes|martes|miercoles|jueves|viernes|sabado|domingo|am|pm|a las?)\b/;
 
+/** Se habla de plata aunque el número venga suelto. */
+const MONEY = /\b(pesos|cop|plata|pagos?|transferencias?|consignacion(es)?)\b/;
+/** «2000 vasos»: tras el número viene lo que se cuenta, no un complemento como «hace un momento». */
+const COUNTED_THINGS =
+  /\d ?(?:mil|lucas|k|millon|millones|palos?)? (?!(?:mil|lucas|k|millon|millones|palos?|hace|ya|ahora|ahorita|recien|de|del|a|al|en|por|para|con|y|o|un|este|ese|si|no|gracias)\b)[a-z]/;
+
 /** «45 mil», «$45.000», «45000 pesos», «1,2 millones». Sin señal de plata no es un valor. */
 export function readSpokenAmount(text: string): number | null {
   const words = /(?<![\d.,])(\d+(?:[.,]\d{1,2})?)\s*(mil|lucas|k|millon(?:es)?|millón|palos?)\b(.*)/i.exec(text);
@@ -119,6 +125,7 @@ function readPaymentQuestion(text: string): AssistantCommand | null {
   const plain = normalizeText(text).replace(/^(hola|oye|vex|por favor) (?=\S)/, '').replace(/ por favor$/, '');
   if (CHECK_THIS.test(plain) || DID_IT_ARRIVE.test(plain)) return { kind: 'payment', amount: null };
   if (!ARRIVED.test(plain) || NOT_THIS_PAYMENT.test(plain)) return null;
+  if (!text.includes('$') && !MONEY.test(plain) && COUNTED_THINGS.test(plain)) return null;
   const amount = readSpokenAmount(text);
   return amount && amount >= 1_000 ? { kind: 'payment', amount } : null;
 }

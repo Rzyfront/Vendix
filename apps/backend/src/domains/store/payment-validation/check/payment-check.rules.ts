@@ -50,6 +50,7 @@ export type CheckDecision =
 
 /** Una referencia más corta se repite entre clientes distintos. */
 const MIN_REFERENCE = 6;
+const MAX_MATCHES = 5;
 const SAME_PAYER_MS = 10 * 60_000;
 
 export const bankLabel = (bank: string | null): string => supportedBank(bank)?.name ?? bank ?? 'Banco';
@@ -128,11 +129,14 @@ export function decideCheck(question: CheckQuestion, notices: CheckNotice[], acc
   const free = same.filter(isFree);
   const used = same.filter((n) => n.use && isAuthentic(n));
   const distance = (n: CheckNotice) => (asked_at ? Math.abs(n.occurred_at.getTime() - asked_at.getTime()) : 0);
-  const nearestUsed = [...used].sort((a, b) =>
+  const byNearest = [...used].sort((a, b) =>
     asked_at ? distance(a) - distance(b) : b.occurred_at.getTime() - a.occurred_at.getTime(),
-  )[0];
+  );
+  const nearestUsed = byNearest[0];
 
   if (!free.length && nearestUsed) return { status: 'already_used', notice: nearestUsed };
+  // Una foto sin hora puede ser la del pago ya usado: se muestran todos.
+  if (reading && !asked_at && nearestUsed) return several([...free, ...byNearest].slice(0, MAX_MATCHES), times);
   if (free.length === 1) {
     // Con foto, el aviso ya usado puede ser justo el de ESTA transferencia.
     if (reading && asked_at && nearestUsed) {
@@ -160,7 +164,7 @@ function several(notices: CheckNotice[], times: Map<number, string>): CheckDecis
     status: 'several_matches',
     matches: [...notices]
       .sort((a, b) => a.occurred_at.getTime() - b.occurred_at.getTime() || a.id - b.id)
-      .slice(0, 5)
+      .slice(0, MAX_MATCHES)
       .map((n) => ({
         occurred_at: times.get(n.id) ?? n.occurred_at.toISOString(),
         payer_name: n.payer_name,

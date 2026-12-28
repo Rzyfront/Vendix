@@ -43,7 +43,7 @@ export interface ValidatePaymentInput {
 const REASON_MIN = 3;
 const REASON_MAX = 500;
 /** Reserva huérfana (el confirmador falló y no se pudo releer el pago). */
-const CLAIM_STALE_MS = 10 * 60_000;
+export const CLAIM_STALE_MS = 10 * 60_000;
 const REREAD_ATTEMPTS = 3;
 /** Errores del confirmador ANTES de su commit: otro actor llegó primero. */
 const LOST_RACE_CODES = new Set(['PAYVAL_PAYMENT_NOT_PENDING', 'PAYMENT_REQUEST_INVALID_STATE']);

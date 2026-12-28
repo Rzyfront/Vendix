@@ -25,6 +25,12 @@ export interface VexPaymentCheckSale {
   registered_at: string;
 }
 
+export interface VexPaymentCheckMatch {
+  occurred_at: string;
+  payer_name: string | null;
+  bank: string;
+}
+
 /** Lo que la tarjeta usa de `GET store/payment-checks/:id`. `message` ya viene en palabras. */
 export type VexPaymentCheck = { message: string } & (
   | {
@@ -39,6 +45,9 @@ export type VexPaymentCheck = { message: string } & (
   | {
       outcome: 'needs_input';
       reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'several_matches' | 'reading';
+      /** Solo en `several_matches`: los pagos iguales entre los que hay que elegir. */
+      matches: VexPaymentCheckMatch[];
+      asked_amount: number | null;
     }
 );
 

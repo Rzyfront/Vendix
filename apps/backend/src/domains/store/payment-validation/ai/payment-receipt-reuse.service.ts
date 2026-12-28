@@ -81,6 +81,20 @@ export class PaymentReceiptReuseService {
     reading: ReceiptReading | null,
     receiptKey?: string | null,
   ): Promise<ReuseSummary> {
+    const matches = (await this.matches(sha, reading)).filter((m) => m.ref !== `${source.type}:${source.id}`);
+    if (!matches.length || !receiptKey) return buildReuseSummary(matches);
+
+    const others = await this.receipts.loadMany(
+      [...new Set(matches.map((m) => m.ref))].map((ref) => {
+        const [type, id] = ref.split(':');
+        return { source_type: type as PaymentSourceType, source_id: Number(id) };
+      }),
+    );
+    return buildReuseSummary(matches.filter((m) => others.get(m.ref)?.key !== receiptKey));
+  }
+
+  /** Pagos de la tienda con este archivo, o con la misma referencia y el mismo valor. */
+  async matches(sha: string, reading: ReceiptReading | null): Promise<Array<{ ref: string; reason: ReuseReason }>> {
     const storeId = this.storeId();
     const referenceNorm = normalizeReference(reading?.reference);
     const byReference =
@@ -97,7 +111,6 @@ export class PaymentReceiptReuseService {
     const seen = new Set<string>();
     const matches: Array<{ ref: string; reason: ReuseReason }> = [];
     for (const row of rows) {
-      if (row.source_type === source.type && row.source_id === source.id) continue;
       const reason: ReuseReason = row.receipt_sha256 === sha ? 'same_image' : 'same_reference_amount';
       const ref = `${row.source_type}:${row.source_id}`;
       const key = `${ref}|${reason}`;
@@ -105,14 +118,6 @@ export class PaymentReceiptReuseService {
       seen.add(key);
       matches.push({ ref, reason });
     }
-    if (!matches.length || !receiptKey) return buildReuseSummary(matches);
-
-    const others = await this.receipts.loadMany(
-      [...new Set(matches.map((m) => m.ref))].map((ref) => {
-        const [type, id] = ref.split(':');
-        return { source_type: type as PaymentSourceType, source_id: Number(id) };
-      }),
-    );
-    return buildReuseSummary(matches.filter((m) => others.get(m.ref)?.key !== receiptKey));
+    return matches;
   }
 }

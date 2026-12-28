@@ -47,12 +47,14 @@ describe('preguntar por un pago con palabras', () => {
     ['ya llegaron $45.000', 45000],
     ['Oye, cayó 1,2 millones?', 1200000],
     ['entró una transferencia de 80000 pesos', 80000],
+    ['¿entraron 45000 hace un momento?', 45000],
+    ['¿llegaron 45 mil de Rosa?', 45000],
     ['Confírmame este pago', null],
     ['¿Ya entró la plata?', null],
   ])('«%s»', (text, amount) => expect(readCommand(text)).toEqual({ kind: 'payment', amount }));
 
   it.each([
-    '¿Cuántos pedidos entraron hoy?', '¿Entraron 45 mil ayer?', 'llegaron 45 unidades', 'cuánto entró', '¿llegó la mercancía de 45.000?',
+    '¿Cuántos pedidos entraron hoy?', '¿Entraron 45 mil ayer?', 'llegaron 45 unidades', 'llegaron 2000 vasos', 'ya llegaron las 1.500 servilletas', 'llegaron 45 mil tapas', 'cuánto entró', '¿llegó la mercancía de 45.000?',
   ])('«%s» la entiende Vex', (text) => expect(readCommand(text).kind).toBe('ask'));
 
   it('un valor dudoso no se adivina', () => {

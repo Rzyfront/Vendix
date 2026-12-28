@@ -444,7 +444,6 @@ function pickStore(stores: AssistantStore[], page: number, notice?: string): Rep
   };
 }
 
-
 /** Motivos que la persona puede entender y resolver. El resto es un error. */
 function refusal(error: unknown, store: AssistantStore): Reply | null {
   if (!(error instanceof VendixHttpException)) return null;

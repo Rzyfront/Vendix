@@ -367,6 +367,7 @@ export const VEX_COPY = {
       load_failed: 'No se pudo consultar este pago.',
       retry: 'Reintentar',
       apply_to: (sale: string, hour: string) => `Aplicar a ${sale} · ${hour}`,
+      pick: (position: number, hour: string, who: string) => `${position}. ${hour} · ${who}`,
       confirm: (sale: string) => `La venta de ${sale} queda cobrada con este pago. ¿Lo aplicas?`,
       apply: 'Aplicar',
       applying: 'Aplicando…',

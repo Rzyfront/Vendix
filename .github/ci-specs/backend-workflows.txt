@@ -385,10 +385,12 @@ src/domains/store/orders/utils/pos-order-number.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-ai.schemas.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
+src/domains/store/payment-validation/ai/adapters/receipt-vision.adapter.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-query.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
+src/domains/store/payment-validation/ai/payment-receipt-reuse.service.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
 src/domains/store/payment-validation/check/payment-check-follow-up.processor.spec.ts

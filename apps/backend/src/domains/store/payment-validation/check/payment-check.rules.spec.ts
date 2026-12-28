@@ -68,6 +68,14 @@ describe('decideCheck', () => {
     expect(decideCheck(ask({ asked_at: min(2), reading: reading() }), both, ACCOUNTS)).toMatchObject({ status: 'several_matches' });
   });
 
+  it('una foto sin hora, con un aviso usado y otro libre, muestra los dos', () => {
+    const both = [used(1), notice({ id: 2, occurred_at: min(4) })];
+    const decision = decideCheck(ask({ reading: reading() }), both, ACCOUNTS);
+    expect(decision).toMatchObject({ status: 'several_matches', matches: [{ occurred_at: AT.toISOString() }, {}] });
+    // Sin foto se pregunta por plata sin usar: la libre basta.
+    expect(decideCheck(ask(), both, ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
+  });
+
   it('dos pagos iguales en el mismo instante se pueden elegir por separado', () => {
     const twins = [notice({ id: 1, payer_name: 'Ana' }), notice({ id: 2, payer_name: 'Luis' })];
     const decision = decideCheck(ask(), twins, ACCOUNTS);
