@@ -230,7 +230,7 @@ export class PaymentVoiceService {
         this.waitingForTouch = false;
         if (this.touchNotice) this.toast.dismiss(this.touchNotice);
         this.touchNotice = null;
-        if (!this.preferences.current().enabled) return;
+        // También con el equipo en silencio: si luego se enciende, ya puede sonar.
         this.speech.unlock();
         this.tones.unlock();
         const held = this.held;

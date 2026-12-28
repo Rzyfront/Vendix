@@ -292,6 +292,42 @@ describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => 
     expect(t.pause).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['lo retenido de un pedido programado', { scheduled_order_retention: { source_order_id: 1, source_payment_id: 2 } }, transfer],
+    ['el anticipo de quien no llegó a su reserva', { service_deposit: { booking_id: 4, source: 'advance' } }, transfer],
+    [
+      'un anticipo que se pagó en línea',
+      { service_deposit: { booking_id: 4, source: 'advance', collected_online: true } },
+      { display_name: 'Wompi', system_payment_method: { display_name: 'Wompi', type: 'wompi' } },
+    ],
+  ])('%s no suena: ese dinero ya había entrado', async (_name, gateway_response, store_payment_method) => {
+    const t = build({ payment: { gateway_response, store_payment_method } });
+    await t.service.publishReceived(STORE, REF);
+    await t.service.publishConfirmed(event());
+    expect(t.sse.push).not.toHaveBeenCalled();
+    expect(t.pause).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['una reserva cobrada en persona', { service_rental: { booking_id: 4, in_person: true } }],
+    ['lo recaudado en una ruta', { payment_type: 'dispatch_route', stop_id: 2 }],
+    ['lo recaudado con una remisión', { payment_type: 'dispatch_note', stop_id: null }],
+  ])('%s dice «registrado» y suena en la caja de quien cobró', async (_name, gateway_response) => {
+    const t = build({ channel: 'ecommerce', cashSession: null, payment: { gateway_response } });
+    t.open.push({ id: 6, opened_by: 8 }, { id: 9, opened_by: 9 });
+    await t.service.publishReceived(STORE, REF);
+    expect(await t.claim('open_register', { user: 9, event_id: EVENT })).toEqual(SILENT);
+    const said = await t.claim('open_register', { user: 8, event_id: EVENT });
+    expect(said.play).toBe(true);
+    expect(said.text).toContain('Pago registrado');
+  });
+
+  it('la reserva que el cliente pagó en línea sigue diciendo «confirmado»', async () => {
+    const t = build({ payment: { gateway_response: { service_rental: { booking_id: 4 } } } });
+    await t.service.publishReceived(STORE, REF);
+    expect((await t.claim('origin', { event_id: EVENT })).text).toContain('Pago confirmado');
+  });
+
   it('validar en Pagos avisa por los dos lados y suena una vez, con el banco del aviso', async () => {
     const t = build();
     t.prisma.bank_payment_notice_uses.findFirst.mockResolvedValue({ notice_id: 4 });

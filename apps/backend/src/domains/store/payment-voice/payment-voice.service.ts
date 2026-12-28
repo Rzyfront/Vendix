@@ -64,8 +64,10 @@ interface PaymentPlace {
 
 interface SavedPayment {
   received: boolean;
-  /** `false`: efectivo, datáfono, o el cobro de una solicitud que ya se anunció. */
+  /** `false`: efectivo, datáfono, dinero que ya se tenía, o el cobro de una solicitud que ya se anunció. */
   announced: boolean;
+  /** Dinero que la tienda ya tenía: un anticipo aplicado o retenido. No entró nada ahora. */
+  already_held: boolean;
   /** Transferencia que el equipo anotó como recibida, sin comparar con el banco. */
   unverified: boolean;
   amount: number;
@@ -79,14 +81,23 @@ interface ChargeDetails {
   /** Cuenta dividida. */
   financial_request?: object;
   metadata?: { is_pos_payment?: boolean };
-  service_rental?: { payment_request_id?: number };
+  service_rental?: { payment_request_id?: number; in_person?: boolean };
+  /** Anticipo aplicado a una cuenta, o retenido porque el cliente no llegó. */
+  service_deposit?: object;
+  /** Lo retenido al cancelar un pedido programado. */
+  scheduled_order_retention?: object;
 }
 
-/** Cobro hecho en la caja, en «Registrar pago» o en una cuenta dividida. */
+/** Lo recaudado al entregar: en una ruta o con una remisión. */
+const DELIVERY_COLLECTIONS = ['dispatch_route', 'dispatch_note'];
+
+/** Cobro que anotó el equipo: caja, «Registrar pago», cuenta dividida, reserva en persona o entrega. */
 const registeredByStaff = (details: ChargeDetails): boolean =>
   details.payment_type === 'direct' ||
   details.metadata?.is_pos_payment === true ||
-  details.financial_request !== undefined;
+  details.financial_request !== undefined ||
+  details.service_rental?.in_person === true ||
+  DELIVERY_COLLECTIONS.includes(details.payment_type ?? '');
 
 const NO_PLACE: PaymentPlace = {
   order_id: null,
@@ -124,6 +135,7 @@ export class PaymentVoiceService {
     const voice = await this.settings(event.store_id);
     if (!voice.enabled || !voice.announce_confirmed) return;
     const place = await this.place(event.store_id, event.payment_ref, event.notice_id);
+    if (place.saved?.already_held) return;
     if (!(await this.firstNotice(event.store_id, event.payment_ref, place))) return;
     await this.publish(event, place, {
       tone: 'confirmed',
@@ -324,6 +336,7 @@ export class PaymentVoiceService {
         saved: {
           received: request.status === 'paid',
           announced: true,
+          already_held: false,
           unverified: false,
           amount: Number(request.amount),
           currency: request.currency,
@@ -366,6 +379,7 @@ export class PaymentVoiceService {
     const { orders: order, store_payment_method: method } = payment;
     const details = (payment.gateway_response ?? {}) as ChargeDetails;
     const type = method?.system_payment_method?.type ?? '';
+    const alreadyHeld = !!details.service_deposit || !!details.scheduled_order_retention;
     const atTable = order.table_sessions.length > 0;
     return {
       order_id: order.id,
@@ -392,7 +406,9 @@ export class PaymentVoiceService {
       saved: {
         received: RECEIVED_STATES.includes(payment.state),
         // El cobro que nace de una solicitud pagada ya se anunció con ella.
-        announced: ANNOUNCED_METHODS.includes(type) && !details.service_rental?.payment_request_id,
+        announced:
+          ANNOUNCED_METHODS.includes(type) && !alreadyHeld && !details.service_rental?.payment_request_id,
+        already_held: alreadyHeld,
         unverified: type === 'bank_transfer' && !use && registeredByStaff(details),
         amount: Number(payment.amount),
         currency: payment.currency ?? 'COP',

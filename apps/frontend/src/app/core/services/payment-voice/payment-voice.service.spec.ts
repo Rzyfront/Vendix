@@ -161,6 +161,17 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     http.expectNone(() => true);
   });
 
+  it('the first touch prepares the sound even while silenced, for when it is turned on', async () => {
+    preferences.update((p) => ({ ...p, enabled: false }));
+    needsTouch = true;
+    document.body.click();
+    expect(needsTouch).toBeFalse();
+    preferences.update((p) => ({ ...p, enabled: true }));
+    service.receive(paid('a'));
+    await claim('origin', win);
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
   it('payments in a row are claimed in order', async () => {
     service.receive(paid('a'));
     service.receive(paid('b'));
