@@ -13,8 +13,9 @@
  * the second one hands its rows over.
  *
  * What is not written as every spreadsheet writes it (rows out of order, a
- * shared string that does not exist, UTF-16) throws NOT_STREAMABLE during the
- * first reading and is read whole, as xls and ods are.
+ * shared string that does not exist, UTF-16, a sheet kept out of worksheets/)
+ * throws NOT_STREAMABLE during the first reading and is read whole, as xls and
+ * ods are. The thread says so ('read_whole'): it costs the memory of before.
  */
 export const XLSX_STREAM_SOURCE = String.raw`
 const NOT_STREAMABLE = new Error('not streamable');
@@ -57,7 +58,10 @@ function zipFilesOf(entries, given) {
 function openStreamed(XLSX) {
   const entries = zipEntries();
   const parts = entries.filter((e) => !e.isDirectory && SHEET_PART.test(e.entryName));
-  if (!parts.length) return null;
+  if (!parts.length) {
+    if (entries.some((e) => /(^|\/)workbook\.xml$/i.test(e.entryName))) throw NOT_STREAMABLE;
+    return null;
+  }
   const markOf = (name) => {
     const i = parts.findIndex((e) => e.entryName === name);
     if (i >= 0) return Buffer.from('<worksheet><sheetData><row r="1"><c r="A1" t="str"><v>@@part:' + i + '</v></c></row></sheetData></worksheet>');
@@ -65,12 +69,19 @@ function openStreamed(XLSX) {
   };
   const files = zipFilesOf(entries, markOf);
   const wb = XLSX.parse_zip({ files }, { type: 'buffer', dense: true, cellNF: true, cellHTML: false });
-  const book = { files, wb, strings_part: partName((wb.Directory || {}).sst) };
+  const directory = wb.Directory || {};
+  const book = { files, wb, strings_part: partName(directory.sst), styles_part: partName(directory.style) };
+  lightenBook(book, partName((directory.workbooks || [])[0]));
   book.strings = sharedStringsOf(entries, book.strings_part);
   book.sheets = sheetsOf(XLSX, wb).map((s) => {
     const first = s.ws && s.ws['!data'] && s.ws['!data'][0] && s.ws['!data'][0][0];
     const mark = /^@@part:(\d+)$/.exec(first && typeof first.v === 'string' ? first.v : '');
-    if (!mark) return s; // A chart sheet: already read, and small.
+    if (!mark) {
+      // A chart, macro or dialog sheet: already read, and small. Any other one
+      // without its mark has rows this reader does not see.
+      if (s.ws && s.ws['!type']) return { ...s, ws: denseSheet(XLSX, s.ws) };
+      throw NOT_STREAMABLE;
+    }
     const comments = [];
     s.ws['!data'].forEach((row, r) => row.forEach((cell, c) => { if (cell && cell.c) comments.push({ r, c }); }));
     return { ...s, ws: null, part: parts[Number(mark[1])], comments };
@@ -78,7 +89,39 @@ function openStreamed(XLSX) {
   return book;
 }
 
+/** SheetJS hands over the figures of a chart by address, whatever is asked for. */
+function denseSheet(XLSX, ws) {
+  if (ws['!data']) return ws;
+  const data = [];
+  for (const key of Object.keys(ws)) {
+    if (key[0] === '!') continue;
+    const { r, c } = XLSX.utils.decode_cell(key);
+    (data[r] || (data[r] = []))[c] = ws[key];
+  }
+  return { ...ws, '!data': data };
+}
+
 const partName = (name) => String(name || '').replace(/^\//, '').toLowerCase();
+
+/**
+ * Each window opens the workbook again: what only the workbook uses (defined
+ * names, properties, links to other files) is taken out once, here.
+ */
+function lightenBook(book, workbook_part) {
+  const kept = [workbook_part, book.strings_part, book.styles_part];
+  for (const name of Object.keys(book.files)) {
+    const lower = name.toLowerCase();
+    if (lower !== workbook_part && lower !== '[content_types].xml') continue;
+    const xml = book.files[name].content.toString('latin1');
+    const light = lower === workbook_part
+      ? xml.replace(/<((?:\w+:)?definedNames)\b[^<>]*(?<!\/)>[^]*?<\/\1>/, '')
+      : xml.replace(/<(?:\w+:)?Override\b[^<>]*>/g, (tag) => {
+        const part = /\sPartName\s*=\s*["']([^"']*)["']/.exec(tag);
+        return part && !kept.includes(partName(part[1])) ? '' : tag;
+      });
+    book.files[name] = { name, type: 2, content: Buffer.from(light, 'latin1') };
+  }
+}
 
 /** The raw XML of the shared strings and where each one ends (4 bytes per string, no text built); null without them. */
 function sharedStringsOf(entries, part) {
@@ -129,6 +172,34 @@ function ownStrings(strings, xml) {
   return { rows, sst: '<sst>' + sst + '</sst>' };
 }
 
+const STYLED_CELL = /(<(?:\w+:)?c(?= )[^<>]*?\ss\s*=\s*)(?:"(\d+)"|'(\d+)'|)/g;
+/**
+ * The same with the styles: a workbook may have tens of thousands of them, and
+ * only the number format of a cell is used. SheetJS already read them all once.
+ */
+function ownStyles(wb, xml) {
+  const styles = (wb.Styles || {}).CellXf;
+  if (!Array.isArray(styles)) return { rows: xml, styles: '<styleSheet></styleSheet>' };
+  const used = new Map();
+  let formats = '';
+  let xfs = '';
+  const rows = xml.replace(STYLED_CELL, (_all, before, double, single) => {
+    const given = double === undefined ? single : double;
+    if (given === undefined) throw NOT_STREAMABLE;
+    const xf = styles[Number(given)];
+    const format = (xf && xf.numFmtId) || 0;
+    let own = used.get(format);
+    if (own === undefined) {
+      used.set(format, own = used.size);
+      const code = wb.SSF[format];
+      if (format && code != null) formats += '<numFmt numFmtId="' + format + '" formatCode="' + String(code).replace(/[^\w ]/g, (ch) => '&#' + ch.charCodeAt(0) + ';') + '"/>';
+      xfs += '<xf numFmtId="' + format + '"/>';
+    }
+    return before + '"' + own + '"';
+  });
+  return { rows, styles: '<styleSheet><numFmts>' + formats + '</numFmts><cellXfs>' + xfs + '</cellXfs></styleSheet>' };
+}
+
 const FORMULA = /<(?:\w+:)?f\b([^<>]*)>([^<]*)/g;
 const FORMULA_ID = /\ssi\s*=\s*["'](\d+)["']/;
 const EMPTY_CELL = /<((?:\w+:)?c)\b([^<>]*?)(?:\/>|>\s*(?:<(?:\w+:)?v\s*(?:\/>|><\/(?:\w+:)?v>))?\s*<\/\1>)/g;
@@ -164,14 +235,15 @@ function carryFormulas(XLSX, state, xml) {
 }
 
 /** One worksheet of the book read by SheetJS from the XML given. */
-function parseSheet(XLSX, book, s, xml, sst) {
+function parseSheet(XLSX, book, s, xml, sst, styles) {
   const path = s.part.entryName;
   const cut = path.lastIndexOf('/') + 1;
   const given = { [path]: xml, [path.slice(0, cut) + '_rels/' + path.slice(cut) + '.rels']: NO_BYTES };
   const files = { ...book.files };
   for (const name of Object.keys(files)) {
     // Its comments are already known, and each window would read them again.
-    const content = given[name] || (name.toLowerCase() === book.strings_part ? sst : null);
+    const lower = name.toLowerCase();
+    const content = given[name] || (lower === book.strings_part ? sst : lower === book.styles_part ? styles : null);
     if (content) files[name] = { name, type: 2, content };
   }
   const wb = XLSX.parse_zip({ files }, { type: 'buffer', dense: true, cellNF: true, cellHTML: false, sheets: [s.index] });
@@ -222,8 +294,9 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
     size = 0;
     from = next;
     first = -1;
-    const { rows, sst } = ownStrings(book.strings, text);
-    window.ws = parseSheet(XLSX, book, s, Buffer.from('<worksheet><sheetData>' + rows + '</sheetData></worksheet>', 'latin1'), Buffer.from(sst, 'latin1'));
+    const strung = ownStrings(book.strings, text);
+    const { rows, styles } = ownStyles(book.wb, strung.rows);
+    window.ws = parseSheet(XLSX, book, s, Buffer.from('<worksheet><sheetData>' + rows + '</sheetData></worksheet>', 'latin1'), Buffer.from(strung.sst, 'latin1'), Buffer.from(styles, 'latin1'));
     formulas.arrays = formulas.arrays.filter((a) => a.e.r > window.last);
     window.ws['!data'].forEach((row, r) => { if (row.length && (r < window.from || r > window.last)) throw NOT_STREAMABLE; });
     sampleHeap();
@@ -285,16 +358,17 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
     rest = data.subarray(at, stop < 0 ? undefined : stop);
     if (stop >= 0) tail = [data.subarray(stop)];
   }
-  if (!tail && head !== null) throw NOT_STREAMABLE;
+  // Its rows (UTF-16) or their end were not found: that is not an empty sheet.
+  if (!tail) throw NOT_STREAMABLE;
   // Rows without cells after the last one still make the sheet longer.
-  const closing = head === null ? '' : rest.toString('latin1').trim();
+  const closing = rest.toString('latin1').trim();
+  if (/<(?:\w+:)?c[ \/>]/.test(closing)) throw NOT_STREAMABLE;
   if (closing) {
     const given = /\sr\s*=\s*["'](\d+)["']/.exec(closing.slice(closing.lastIndexOf('<')));
     s.trailing_row = given ? Number(given[1]) - 1 : last + 1;
   }
   if (!s.frame) {
-    const around = head === null ? [rest] : [Buffer.from(head, 'latin1'), ...tail];
-    s.frame = parseSheet(XLSX, book, s, Buffer.concat(around), Buffer.from('<sst></sst>'));
+    s.frame = parseSheet(XLSX, book, s, Buffer.concat([Buffer.from(head, 'latin1'), ...tail]), Buffer.from('<sst></sst>'), Buffer.from('<styleSheet></styleSheet>'));
   }
   if (pieces.length) yield close(null);
 }
@@ -474,7 +548,7 @@ async function extractStreamed(XLSX, book) {
 
 /** The workbook streamed and surveyed; null when it has to be read whole. */
 async function readStreamed(XLSX, wanted, whole) {
-  if (!opts.windowBytes) return null;
+  if (!opts.windowBytes || !isZip()) return null;
   try {
     const book = openStreamed(XLSX);
     if (book) await surveyBook(XLSX, book, wanted, whole);
@@ -482,6 +556,8 @@ async function readStreamed(XLSX, wanted, whole) {
   } catch (e) {
     // The reader of whole workbooks says what is wrong with it, if anything is.
     if (e && e.importReason) throw e;
+    // Only the kind of error: its text may carry data of the person.
+    parentPort.postMessage({ type: 'read_whole', reason: e === NOT_STREAMABLE ? 'unusual_format' : String((e && e.name) || 'error') });
     return null;
   }
 }

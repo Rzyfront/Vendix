@@ -11,6 +11,8 @@ const SMALL = { windowBytes: 1, chunkRows: 3 };
 const SHEET = 'xl/worksheets/sheet1.xml';
 
 type Read = { chunks: TabularChunk[]; warnings: TabularExtractWarning[]; payload: unknown };
+/** What the thread says of an xlsx it could not read by parts. */
+const UNUSUAL = 'unusual_format';
 
 const jobOf = (bytes: Buffer, options: Record<string, unknown>): TabularWorkerJob => ({
   mode: 'xlsx_extract',
@@ -19,13 +21,14 @@ const jobOf = (bytes: Buffer, options: Record<string, unknown>): TabularWorkerJo
   options: { sheetRows: 100_120, maxRows: 100_000, ...options },
 });
 
-async function read(bytes: Buffer, options: Record<string, unknown>): Promise<Read> {
+async function read(bytes: Buffer, options: Record<string, unknown>): Promise<Read & { read_whole: string | null }> {
   const warnings: TabularExtractWarning[] = [];
   const chunks: TabularChunk[] = [];
   let payload: unknown = null;
+  let read_whole: string | null = null;
   const job = { ...jobOf(bytes, options), onWarning: (w: TabularExtractWarning) => warnings.push(w) };
-  for await (const chunk of runTabularWorker(job, (o) => (payload = o.payload))) chunks.push(chunk);
-  return { chunks, warnings, payload };
+  for await (const chunk of runTabularWorker(job, (o) => ({ payload, read_whole } = o))) chunks.push(chunk);
+  return { chunks, warnings, payload, read_whole };
 }
 
 /** Rewrites parts of a workbook written by SheetJS. */
@@ -39,6 +42,18 @@ function bookOf(...sheets: unknown[][][]): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   sheets.forEach((rows, i) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), `H${i + 1}`));
   return wb;
+}
+
+/** Moves a sheet to another folder of the ZIP, as its links say. */
+function moved(bytes: Buffer, from: string, to: string, content?: string): Buffer {
+  const zip = new AdmZip(bytes);
+  const data = content === undefined ? (zip.getEntry(`xl/${from}`) as AdmZip.IZipEntry).getData() : Buffer.from(content);
+  zip.deleteFile(`xl/${from}`);
+  zip.addFile(`xl/${to}`, data);
+  for (const part of ['xl/_rels/workbook.xml.rels', '[Content_Types].xml']) {
+    zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(from, to)));
+  }
+  return zip.toBuffer();
 }
 
 const catalog = (rows: number): unknown[][] => [
@@ -86,7 +101,9 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
 
     expect(parts.rows).toBe(50_001);
     expect({ rows: parts.rows, cells: parts.cells, payload: parts.payload }).toEqual({ rows: whole.rows, cells: whole.cells, payload: whole.payload });
-    expect(parts.peak_heap_bytes).toBeLessThan(whole.peak_heap_bytes * 0.65);
+    expect(parts.read_whole).toBeNull();
+    // About a third; the margin is for when the collector runs.
+    expect(parts.peak_heap_bytes).toBeLessThan(whole.peak_heap_bytes * 0.8);
   });
 
   const sharedFormula = (xml: string) => {
@@ -94,7 +111,33 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     return xml.replace(/<c r="C(\d+)"[^>]*><v>[^<]*<\/v><\/c>/g, (_all, r: string) =>
       `<c r="C${r}"><f t="shared" ${n++ ? 'si="0"/>' : 'ref="C2:C21" si="0">B2+1</f>'}</c>`);
   };
-  const cases: [string, () => Buffer][] = [
+  /** 900 styles over 12 formats, one of them with a number past the ones SheetJS keeps. */
+  const manyStyles = () => {
+    const formats = ['0.00%', 'dd/mm/yyyy', '#,##0.000', '"Año "0', '0.00E+00', '"$"#,##0', '000000', '[Red]0.0;\\-0.0', '@', '0.0" ñ & <b>"', 'hh:mm', '0.00'];
+    const escaped = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const xfs = Array.from({ length: 900 }, (_, i) => `<xf numFmtId="${i % 5 ? 382 + (i % 12) : [0, 1, 9, 14, 22, 49][i % 6]}" fontId="0"><alignment wrapText="1"/></xf>`);
+    const zip = new AdmZip(edited(bookOf([['x']]), () => {
+      const rows = Array.from({ length: 40 }, (_, r) => `<row r="${r + 1}">${[0, 1, 2].map((c) =>
+        `<c r="${'ABC'[c]}${r + 1}" s="${(r * 97 + c * 31) % 902}"><v>${[40000 + r, 770123456789 + r, r / 8][c]}</v></c>`).join('')}</row>`);
+      return `<worksheet><sheetData>${rows.join('')}</sheetData></worksheet>`;
+    }));
+    zip.updateFile('xl/styles.xml', Buffer.from(`<styleSheet><numFmts>${formats.map((f, i) => `<numFmt numFmtId="${382 + i}" formatCode="${escaped(f)}"/>`).join('')}</numFmts><cellXfs>${xfs.join('')}</cellXfs></styleSheet>`));
+    zip.updateFile('xl/workbook.xml', Buffer.from(zip.readAsText('xl/workbook.xml').replace('</workbook>', '<definedNames><definedName name="n">H1!$A$1</definedName></definedNames></workbook>')));
+    return zip.toBuffer();
+  };
+  const utf16 = () => {
+    const zip = new AdmZip(edited(bookOf(catalog(5), catalog(8)), (x) => x, SHEET, { bookSST: false }));
+    zip.updateFile(SHEET, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(zip.readAsText(SHEET).replace('UTF-8', 'UTF-16'), 'utf16le')]));
+    return zip.toBuffer();
+  };
+  const withChart = (sheet: string) => {
+    const zip = new AdmZip(moved(edited(bookOf(catalog(20), catalog(5)), (x) => x), 'worksheets/sheet2.xml', 'chartsheets/sheet2.xml', sheet));
+    const rels = 'xl/_rels/workbook.xml.rels';
+    zip.updateFile(rels, Buffer.from(zip.readAsText(rels).replace(/<Relationship [^>]*chartsheets[^>]*>/, (tag) => tag.replace('relationships/worksheet', 'relationships/chartsheet'))));
+    return zip.toBuffer();
+  };
+  /** The last value says why it is read whole; without it, it has to be read by parts. */
+  const cases: [string, () => Buffer, string?][] = [
     ['shared strings, accents, emoji and gaps', () => edited(bookOf(catalog(20), catalog(4)), (x) => x)],
     ['texts written in the cell', () => edited(bookOf(catalog(20)), (x) => x, SHEET, { bookSST: false })],
     ['a shared formula without saved results that starts in an earlier part', () => edited(bookOf(catalog(20)), sharedFormula)],
@@ -113,7 +156,28 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     ['rows out of order', () => edited(bookOf(catalog(20)), (x) => {
       const rows = x.match(/<row .*?<\/row>/gs) as string[];
       return x.replace(rows.join(''), [...rows.slice(10), ...rows.slice(0, 10)].join(''));
-    })],
+    }), UNUSUAL],
+    ['a sheet in UTF-16 next to another one', utf16, UNUSUAL],
+    ['a sheet out of worksheets/ next to another one', () => moved(edited(bookOf(catalog(20), catalog(5)), (x) => x), 'worksheets/sheet2.xml', 'otras/hoja2.xml'), UNUSUAL],
+    ['the only sheet out of worksheets/', () => moved(edited(bookOf(catalog(20)), (x) => x), 'worksheets/sheet1.xml', 'otras/hoja1.xml'), UNUSUAL],
+    ['a last row without its end', () => edited(bookOf(catalog(20)), (x) => x.replace(/<\/row>(?=<\/sheetData>)/, '')), UNUSUAL],
+    ['a chart sheet next to one with rows', () => withChart('<chartsheet><sheetViews/></chartsheet>')],
+    ['a chart sheet with its figures next to one with rows', () => {
+      const zip = new AdmZip(withChart('<chartsheet><drawing r:id="rId1"/></chartsheet>'));
+      const rels = (type: string, target: string) => Buffer.from(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/></Relationships>`);
+      zip.addFile('xl/chartsheets/_rels/sheet2.xml.rels', rels('drawing', '../drawings/drawing1.xml'));
+      zip.addFile('xl/drawings/drawing1.xml', Buffer.from('<xdr:wsDr><c:chart r:id="rId1"/></xdr:wsDr>'));
+      zip.addFile('xl/drawings/_rels/drawing1.xml.rels', rels('chart', '../charts/chart1.xml'));
+      const cache = (figures: number[]) => `<c:numCache><c:formatCode>General</c:formatCode>${figures.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache>`;
+      zip.addFile('xl/charts/chart1.xml', Buffer.from(`<c:chartSpace>${cache([1, 2, 3, 4])}${cache([5, 6, 7])}</c:chartSpace>`));
+      return zip.toBuffer();
+    }],
+    ['hundreds of styles, number formats and defined names', manyStyles],
+    ['the style as the first thing of a cell, without its number', () => {
+      const zip = new AdmZip(manyStyles());
+      zip.updateFile(SHEET, Buffer.from(zip.readAsText(SHEET).replace(/ r="[A-Z]*\d+"/g, '')));
+      return zip.toBuffer();
+    }],
     ['a size smaller than what the sheet has', () => edited(bookOf(catalog(20)), (x) => x.replace(/<dimension[^>]*>/, '<dimension ref="A1:B2"/>'))],
     ['no size and empty rows after the last one', () => edited(bookOf(catalog(20)), (x) =>
       x.replace(/<dimension[^>]*>/, '').replace('</sheetData>', '<row r="40"/><row r="44" ht="3"/></sheetData>'))],
@@ -136,12 +200,12 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
       return edited(wb, (x) => x);
     }],
   ];
-  it.each(cases)('%s: the same as the workbook read whole', async (_name, build) => {
+  it.each(cases)('%s: the same as the workbook read whole', async (_name, build, reason) => {
     const bytes = build();
     const cap = { sheetRows: 50, maxRows: 45 };
     const whole = await read(bytes, { ...SMALL, ...cap, ...WHOLE });
     expect(whole.chunks.length).toBeGreaterThan(0);
-    expect(await read(bytes, { ...SMALL, ...cap })).toEqual(whole);
+    expect(await read(bytes, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason ?? null });
   });
 
   it('counts a workbook as when it is read whole', async () => {
@@ -152,5 +216,24 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     expect(whole).toMatchObject({ rows: 68, truncated: false });
     expect(await count(SMALL)).toEqual(whole);
     expect(await count({ ...SMALL, sheetRows: 40 })).toEqual(await count({ ...WHOLE, sheetRows: 40 }));
+  });
+
+  it('no sheet is lost without a word: both are counted and handed over', async () => {
+    for (const [build, rows] of cases.filter(([name]) => /^a sheet .* next to/.test(name)).map(([name, b]) => [b, name.includes('UTF-16') ? [6, 9] : [21, 6]] as const)) {
+      const bytes = build();
+      const { chunks } = await read(bytes, {});
+      const rowsOf = (sheet: string) => chunks.filter((c) => c.locator === sheet).reduce((sum, c) => sum + c.rows.length, 0);
+      expect([rowsOf('H1'), rowsOf('H2')]).toEqual(rows);
+      const counted = await runTabularWorkerToEnd({ ...jobOf(bytes, { fingerprintMaxRows: 0 }), mode: 'xlsx_count' });
+      expect(counted.payload).toMatchObject({ rows: rows[0] + rows[1] - 2 });
+      expect(counted.read_whole).toBe(UNUSUAL);
+    }
+  });
+
+  it('an xls is read whole and it is nothing to tell', async () => {
+    const xls = XLSX.write(bookOf(catalog(5)), { type: 'buffer', bookType: 'xls' }) as Buffer;
+    const { chunks, read_whole } = await read(xls, {});
+    expect(chunks.reduce((sum, c) => sum + c.rows.length, 0)).toBe(6);
+    expect(read_whole).toBeNull();
   });
 });

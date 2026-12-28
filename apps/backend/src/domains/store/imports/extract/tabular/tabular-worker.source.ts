@@ -10,6 +10,7 @@ import { XLSX_STREAM_SOURCE } from './xlsx-stream.source';
  *   { type: 'chunk', chunk }         one RawTableChunk (≤ chunkRows rows);
  *                                     the thread WAITS for 'ack' before the next
  *   { type: 'warning', warning }     no ack
+ *   { type: 'read_whole', reason }   an xlsx that could not be read by parts; no ack
  *   { type: 'row_limit', rows, at_least } data rows above the cap (`at_least`:
  *                                     a lower bound); the thread stops
  *   { type: 'fail', reason, message } readable failure for the person

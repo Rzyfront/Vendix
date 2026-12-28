@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { setFlagsFromString } from 'node:v8';
 import { Worker } from 'node:worker_threads';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
@@ -39,11 +40,17 @@ export interface TabularWorkerOutcome {
    * thread waits for an ack, so it is never above 1).
    */
   max_buffered_chunks: number;
+  /**
+   * Why an xlsx was read whole, with several times the memory, instead of by
+   * parts; null when it was not (xls and ods are always whole: null too).
+   */
+  read_whole: string | null;
 }
 
 type WorkerMessage =
   | { type: 'chunk'; chunk: TabularChunk }
   | { type: 'warning'; warning: TabularExtractWarning }
+  | { type: 'read_whole'; reason: string }
   | { type: 'row_limit'; rows: number; at_least?: boolean }
   | { type: 'fail'; reason: ImportExtractReason; message: string }
   | {
@@ -59,6 +66,8 @@ type WorkerMessage =
  * 0 reads it whole, as xls and ods are read.
  */
 const XLSX_WINDOW_BYTES = 1024 * 1024;
+
+const logger = new Logger('ImportTabularWorker');
 
 const PARSE_TIMEOUT_MESSAGE =
   'El archivo tarda demasiado en leerse. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
@@ -128,6 +137,7 @@ export async function* runTabularWorker(
   const queue: WorkerMessage[] = [];
   let failure: Error | null = null;
   let maxBuffered = 0;
+  let readWhole: string | null = null;
   let wake: (() => void) | null = null;
   const notify = () => {
     const w = wake;
@@ -223,6 +233,12 @@ export async function* runTabularWorker(
         job.onWarning?.(message.warning);
         continue;
       }
+      if (message.type === 'read_whole') {
+        // Logged now: the thread may run out of memory from here on.
+        readWhole = message.reason;
+        logger.warn(`Excel de ${job.bytes.length} bytes leído entero y no por partes (${job.mode}): ${message.reason}`);
+        continue;
+      }
       if (message.type === 'chunk') {
         yield message.chunk;
         // The consumer asked for more: let the thread produce the next chunk.
@@ -243,6 +259,7 @@ export async function* runTabularWorker(
         payload: message.payload,
         peak_heap_bytes: message.peak_heap_bytes,
         max_buffered_chunks: maxBuffered,
+        read_whole: readWhole,
       });
       return;
     }
