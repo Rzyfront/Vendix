@@ -106,6 +106,8 @@ describe('Saved AI API keys (QUI-1479)', () => {
     prisma = {
       ai_api_keys: table(() => keys, withConfigs),
       ai_engine_configs: table(() => configs),
+      // No model here serves an app that needs no-retention routing.
+      ai_engine_applications: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((run: any) => run(prisma)),
     };
     audit = { log: jest.fn() };
