@@ -28,6 +28,74 @@ import type { Order } from '../interfaces/order.interface';
 export const MAX_BULK_ORDERS_IDS = 300;
 
 /**
+ * QUI-1412 — tope de la selección. Espejo de `MAX_BULK_ORDERS_SELECTION`. Los
+ * cambios se envían de a {@link MAX_BULK_ORDERS_IDS}; imprimir y facturar
+ * siguen con ese tope por operación.
+ */
+export const MAX_BULK_ORDERS_SELECTION = 1000;
+
+/** Cambio que se aplica a la selección; espejo de `BulkEditOrdersDto` sin ids. */
+export type BulkOrderEditChange =
+  | { action: 'seller'; seller_user_id: number }
+  | { action: 'carrier'; carrier_user_id: number; planned_date: string }
+  | { action: 'schedule'; start: string; end: string }
+  | { action: 'note'; note: string };
+
+export type BulkOrderEditAction = BulkOrderEditChange['action'];
+
+export type BulkOrderDocument =
+  | 'dispatch_note'
+  | 'dispatch_ticket'
+  | 'kitchen_ticket';
+
+/** Espejo de `BulkOrderDocumentsResultDto`. */
+export interface BulkOrderDocuments {
+  documents: Array<{
+    id: number;
+    order_id: number;
+    number: string;
+    status: string;
+  }>;
+  skipped: Array<{ id: number; order_number: string; message: string }>;
+}
+
+export interface BulkOrderOption {
+  id: number;
+  name: string;
+}
+
+/** Espejo de `BulkOrderOptionsDto`. */
+export interface BulkOrderOptions {
+  payment_methods: BulkOrderOption[];
+  staff: Array<BulkOrderOption & { active: boolean }>;
+  carriers: BulkOrderOption[];
+  tables: BulkOrderOption[];
+  table_zones: string[];
+  categories: BulkOrderOption[];
+  routes: BulkOrderOption[];
+  shipping_zones: BulkOrderOption[];
+  customer_segments: BulkOrderOption[];
+  customer_tags: BulkOrderOption[];
+  can_set_seller: boolean;
+  can_schedule: boolean;
+}
+
+export const EMPTY_BULK_ORDER_OPTIONS: BulkOrderOptions = {
+  payment_methods: [],
+  staff: [],
+  carriers: [],
+  tables: [],
+  table_zones: [],
+  categories: [],
+  routes: [],
+  shipping_zones: [],
+  customer_segments: [],
+  customer_tags: [],
+  can_set_seller: false,
+  can_schedule: false,
+};
+
+/**
  * Estados destino permitidos en el carril masivo. Espejo de
  * `BulkOrderTransitionTarget` del backend. El servicio delega en
  * `OrderFlowService.forceOrderState`, que enruta cada destino al método
@@ -293,6 +361,7 @@ export type BulkOrdersProgressPhase =
   | 'preview'
   | 'transition'
   | 'assign-route'
+  | 'edit'
   | 'print';
 
 export interface BulkOrdersProgress {

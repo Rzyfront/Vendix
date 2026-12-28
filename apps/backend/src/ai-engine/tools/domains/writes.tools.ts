@@ -38,6 +38,14 @@ import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-la
 import { getSettledOrderAmount } from '../../../domains/store/payments/services/payment-validator.service';
 import { isCancelledCreditSale } from '../../../domains/store/orders/order-flow/credit-sale-closed.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
+import {
+  EVERY_LINE_CANCELLED_MESSAGE,
+  dispatchedUnitsByLine,
+  isEveryLineCancelled,
+  pendingOrderLines,
+  pendingUnits as sumPendingUnits,
+  type DispatchableOrderLine,
+} from '../../../domains/store/dispatch-notes/utils/pending-order-lines.util';
 import { CreateFromOrderDto } from '../../../domains/store/dispatch-notes/dto/create-from-order.dto';
 
 /**
@@ -2106,32 +2114,18 @@ export function createOrderWriteTools(
     const notes: any[] = (await dispatchNotesService.getByOrder(
       orderId,
     )) as any[];
-    const dispatchedByItem = new Map<number, number>();
-    for (const note of notes) {
-      for (const item of note.dispatch_note_items ?? []) {
-        if (item.sales_order_item_id == null) continue;
-        dispatchedByItem.set(
-          item.sales_order_item_id,
-          (dispatchedByItem.get(item.sales_order_item_id) ?? 0) +
-            Number(item.dispatched_quantity ?? 0),
-        );
-      }
-    }
-
-    let pendingUnits = 0;
-    let pendingLines = 0;
-    let totalUnits = 0;
-    for (const item of order.order_items ?? []) {
-      const ordered = Number(item.quantity ?? 0);
-      totalUnits += ordered;
-      const pending = ordered - (dispatchedByItem.get(item.id) ?? 0);
-      if (pending > 0) {
-        pendingUnits += pending;
-        pendingLines += 1;
-      }
-    }
+    const orderLines: DispatchableOrderLine[] = order.order_items ?? [];
+    const pending = pendingOrderLines(orderLines, dispatchedUnitsByLine(notes));
+    const pendingUnits = sumPendingUnits(pending);
+    const pendingLines = pending.length;
+    const totalUnits = orderLines
+      .filter((line) => !line.cancelled_at)
+      .reduce((sum, line) => sum + Number(line.quantity ?? 0), 0);
 
     if (pendingUnits <= 0) {
+      if (isEveryLineCancelled(orderLines)) {
+        return failure(orderLabel, `${EVERY_LINE_CANCELLED_MESSAGE}.`);
+      }
       return failure(
         orderLabel,
         'La orden ya está totalmente remisionada: no queda nada por despachar.',
