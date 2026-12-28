@@ -159,7 +159,9 @@ const SHARED_CELL = /(<(?:\w+:)?c [^<>]*?\bt\s*=\s*["']?s\b["']?[^<>]*(?<!\/)>(?
 function ownStrings(strings, xml) {
   const used = new Map();
   let sst = '';
-  const rows = xml.replace(SHARED_CELL, (all, before, text) => {
+  const rows = xml.replace(SHARED_CELL, (all, before, text, at) => {
+    // CDATA or a comment: the number is not all there, and SheetJS would read it.
+    if (!xml.startsWith('</', at + all.length)) throw NOT_STREAMABLE;
     if (text === '') return all;
     const index = parseInt(text, 10);
     let own = used.get(index);

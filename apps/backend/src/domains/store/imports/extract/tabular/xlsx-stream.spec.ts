@@ -157,6 +157,8 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
       const rows = x.match(/<row .*?<\/row>/gs) as string[];
       return x.replace(rows.join(''), [...rows.slice(10), ...rows.slice(0, 10)].join(''));
     }), UNUSUAL],
+    ['the number of a shared string in CDATA', () => edited(bookOf(catalog(20)), (x) =>
+      x.replace(/(<c r="A9"[^>]*t="s"[^>]*><v>)(\d+)(<\/v>)/, '$1<![CDATA[$2]]>$3')), UNUSUAL],
     ['a sheet in UTF-16 next to another one', utf16, UNUSUAL],
     ['a sheet out of worksheets/ next to another one', () => moved(edited(bookOf(catalog(20), catalog(5)), (x) => x), 'worksheets/sheet2.xml', 'otras/hoja2.xml'), UNUSUAL],
     ['the only sheet out of worksheets/', () => moved(edited(bookOf(catalog(20)), (x) => x), 'worksheets/sheet1.xml', 'otras/hoja1.xml'), UNUSUAL],
@@ -211,6 +213,17 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     expect(threadBytes(shared).buffer).toBe(shared.buffer);
     expect(await read(shared, { ...SMALL, ...cap })).toEqual({ ...whole, read_whole: reason });
     expect(shared.equals(bytes)).toBe(true);
+  });
+
+  it('a hidden sheet that says no size keeps its last row, past the read cap and after a gap', async () => {
+    const wb = bookOf(catalog(5), [['Código'], ['uno']]);
+    wb.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
+    const rows = [4, 5, 69].map((r) => `<row r="${r}"><c r="A${r}" t="str"><v>fila ${r}</v></c></row>`).join('');
+    const bytes = edited(wb, () => `<worksheet><sheetData>${rows}</sheetData></worksheet>`, 'xl/worksheets/sheet2.xml');
+    const { chunks, read_whole } = await read(bytes, { ...SMALL, sheetRows: 50, maxRows: 45 });
+    const texts = chunks.filter((c) => c.locator === 'H2').flatMap((c) => c.rows.flatMap((r) => JSON.stringify(r).match(/fila \d+/g) ?? []));
+    expect(texts).toEqual(['fila 4', 'fila 5', 'fila 69']);
+    expect(read_whole).toBeNull();
   });
 
   it('counts a workbook as when it is read whole', async () => {
