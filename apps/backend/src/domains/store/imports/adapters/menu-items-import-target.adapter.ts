@@ -310,8 +310,11 @@ export const DISH_VISIBILITY = 'dish_visibility';
  * - `menus` / `menu_sections` / `products`: menu, section and dish product
  *   the writer created for the row (`MenuItemsApplyRowResult.collateral`).
  * - `products.is_sellable` / `products.available_for_ecommerce`: the flag of
- *   an existing dish was `false` right before the page and `addItem`
- *   promoted it to `true` (`menu-sections.service.ts`, «never demotes»).
+ *   an existing dish was `false` and `addItem` promoted it to `true`
+ *   (`menu-sections.service.ts`, «never demotes»). `applyPage` reads it right
+ *   before its block of rows; what an earlier block of the page had already
+ *   shown is completed by `MenuItemsImportTarget.save`
+ *   (`bulk-import-target.handler.ts`) from the photo of the whole page.
  */
 export const MENU_ITEM_EFFECT_TABLES = {
   menu: 'menus',
@@ -749,7 +752,9 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
    * - the menu, section and dish product the writer created for the row
    *   (`MenuItemsApplyRowResult.collateral`);
    * - each visibility flag of an existing dish that was `false` right before
-   *   the page, since `addItem` promotes both to `true`;
+   *   this call, since `addItem` promotes both to `true`. The runner calls once
+   *   per block of a page: `MenuItemsImportTarget.save` adds what an earlier
+   *   block had already shown;
    * - on the first created row of the page, what a failed row created and no
    *   created row reused (`report_unclaimed_collateral`): failed rows are not
    *   items, so that row's undo sweeps them (`sweepOrphans`). Without any
