@@ -349,7 +349,7 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       await w.load(a, run);
       spy.mockRestore();
       expect(await membersOf(vip.id)).toEqual([one.id, two.id]);
-      expect(await w.items(run)).toEqual([]);
+      expect((await w.items(run)).map((item) => item.entity_id)).toEqual([]);
       expect((await w.codes(run)).every((codes) => codes.includes('member_author_unknown'))).toBe(true);
     });
 
