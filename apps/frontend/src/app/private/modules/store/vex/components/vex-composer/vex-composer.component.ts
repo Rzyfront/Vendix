@@ -66,12 +66,19 @@ interface StagedFile {
         class="mb-2 px-2 min-h-8 flex items-center justify-between gap-3"
         data-testid="vex-composer-status"
       >
-        <div class="flex-1 min-w-0 flex items-center">
+        <div class="flex-1 min-w-0 flex items-center gap-2">
           <vendix-vex-presence
             variant="chip"
             [live]="true"
             [mark]="!avatar_in_thread()"
           />
+          @if (store.voice_mode()) {
+            <span
+              class="min-w-0 truncate text-xs text-text-secondary"
+              data-testid="vex-composer-voice"
+              >{{ store.voice_in_use() }}</span
+            >
+          }
         </div>
         @let pct = store.context_percent();
         @if (pct !== null) {

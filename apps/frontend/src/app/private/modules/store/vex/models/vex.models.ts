@@ -14,7 +14,47 @@ export type VexUiBlockKind =
   | 'video'
   | 'learning_path'
   // F5 T34: batch write card
-  | 'write_batch';
+  | 'write_batch'
+  // QUI-1462: ¿entró este pago?
+  | 'payment_check';
+
+export interface VexPaymentCheckSale {
+  payment_ref: string;
+  order_label: string;
+  amount: number;
+  registered_at: string;
+}
+
+export interface VexPaymentCheckMatch {
+  notice_id: number;
+  occurred_at: string;
+  payer_name: string | null;
+  bank: string;
+  /** Ya respalda otra venta. */
+  used: boolean;
+}
+
+/** Lo que la tarjeta usa de `GET store/payment-checks/:id`. `message` ya viene en palabras. */
+export type VexPaymentCheck = { message: string } & (
+  | {
+      outcome: 'answered';
+      check_id: number;
+      status: 'confirmed' | 'pending' | 'already_used' | 'mismatch';
+      sale_options: VexPaymentCheckSale[];
+      can_apply: boolean;
+      follow_up_until: string | null;
+      applied_to: { payment_ref: string; order_label: string } | null;
+      /** Cobrada, pero hay que revisar la mesa o la orden. */
+      warning?: boolean;
+    }
+  | {
+      outcome: 'needs_input';
+      reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'not_receipt' | 'several_matches' | 'reading';
+      /** Solo en `several_matches`: los pagos iguales entre los que hay que elegir. */
+      matches: VexPaymentCheckMatch[];
+      asked_amount: number | null;
+    }
+);
 
 /**
  * A UI block Vex rendered inside a turn.

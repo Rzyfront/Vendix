@@ -134,6 +134,9 @@ export interface MatchablePayment {
   channel: string | null;
   customer_name: string | null;
   bank_account_id: number | null;
+  /** Cuándo se subió el comprobante actual y su archivo: las lecturas de uno anterior no cuentan. */
+  resubmitted_at?: Date | null;
+  receipt_key?: string | null;
 }
 
 /** Configuración resuelta del asistente (defaults del ticket si no hay fila). */
@@ -262,6 +265,9 @@ export function neverSendsAccount(key: string | null | undefined): boolean {
 export function signerPending(bank: SupportedBank | null): boolean {
   return bank?.status === 'active' && bank.sender_domains.length === 0;
 }
+
+/** Bancos cuya firma aún no se puede comprobar: sus avisos llegan bien y los revisa una persona. */
+export const SIGNER_PENDING_BANKS = SUPPORTED_BANKS.filter(signerPending).map((bank) => bank.key);
 
 // ===========================================================================
 // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md, H1-H15).

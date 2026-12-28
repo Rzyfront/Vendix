@@ -17,6 +17,6 @@ export class PaymentAssistantTestController {
   @Get('assistant/test-result')
   @Permissions('store:payments:validate')
   async testResult(@Query() query: AssistantTestQueryDto) {
-    return this.responseService.success(await this.tester.result(query.since), 'Resultado de la prueba');
+    return this.responseService.success(await this.tester.result(query.since, query.source_id), 'Resultado de la prueba');
   }
 }

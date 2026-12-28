@@ -24,6 +24,7 @@ describe('VexComposerComponent status line', () => {
     context_warning: signal(false),
     active_context_budget: signal(null),
     voice_mode: signal(false),
+    voice_in_use: signal('Voz del dispositivo · gratis'),
     is_agent_typing: signal(false),
     is_resuming: signal(false),
     stream_progress: signal(''),
@@ -112,6 +113,15 @@ describe('VexComposerComponent status line', () => {
     expect(warning.textContent).toContain('Contexto casi lleno');
     expect(warning.className).toContain('sr-only');
     expect(warning.className).toContain('sm:not-sr-only');
+  });
+
+  it('con el modo voz se ve cuál voz habla y si gasta (QUI-1466)', async () => {
+    store.voice_mode.set(true);
+    const el = await show(vexAnswer);
+    expect(el.querySelector('[data-testid="vex-composer-voice"]')!.textContent).toContain(
+      'Voz del dispositivo · gratis',
+    );
+    store.voice_mode.set(false);
   });
 
   it('no context meter until the first answer gives an estimate', async () => {

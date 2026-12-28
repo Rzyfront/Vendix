@@ -1,6 +1,7 @@
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
 import type { ReadingPreferences } from '../../../shared/utils/panel-reading.util';
+import type { VoiceReadoutMode } from '../../services/voice-readout.types';
 import type { VexPreferences } from '../../services/vex-preferences.service';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
 import type { HideablePanel, PanelOrder } from '../../../shared/constants/panel-order';
@@ -92,6 +93,8 @@ export const refreshTokenSuccess = createAction(
     attendance_enabled?: boolean;
     /** QUI-1392 · Orden del menú de la tienda; `null` = sin orden, ausente = no se sabe. */
     panel_order?: { STORE_ADMIN: PanelOrder } | null;
+    /** QUI-1466 · Voz de la tienda; ausente = no se sabe. */
+    voice_mode?: VoiceReadoutMode;
   }>(),
 );
 
@@ -377,6 +380,12 @@ export const readingPreferencesSynced = createAction(
 export const vexPreferencesSynced = createAction(
   '[Auth] Vex Preferences Synced',
   props<{ vex: VexPreferences }>(),
+);
+
+/** QUI-1466 · Voz de toda la tienda, recién leída del servidor. */
+export const storeVoiceModeSynced = createAction(
+  '[Auth] Store Voice Mode Synced',
+  props<{ voice_mode: VoiceReadoutMode }>(),
 );
 
 /** QUI-1395 · Cambió la cantidad por página: las listas con estado propio vuelven a la 1. */

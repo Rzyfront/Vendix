@@ -131,3 +131,12 @@ export function addressOf(headerValue: string): string | null {
   const candidate = (angle ? angle[1] : unfolded.split(',')[0]).trim().toLowerCase();
   return /^[^\s@<>,;]+@[^\s@<>,;]+$/.test(candidate) ? candidate : null;
 }
+
+/** Lowercase address without the `+tag` of its local part (`user+caf_=x@gmail.com` -> `user@gmail.com`). */
+export function normalizeForwarder(address: string | null | undefined): string | null {
+  const addr = address ? addressOf(address) : null;
+  if (!addr) return null;
+  const at = addr.lastIndexOf('@');
+  const local = addr.slice(0, at).split('+')[0];
+  return local ? `${local}@${addr.slice(at + 1)}` : null;
+}

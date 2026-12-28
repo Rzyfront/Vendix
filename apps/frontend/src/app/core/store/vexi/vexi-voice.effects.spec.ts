@@ -226,7 +226,7 @@ describe('VexiEffects — modo voz (QUI-1298 M1 + m6)', () => {
     expect(voice.speakWithDevice).toHaveBeenCalledTimes(2);
     expect(voice.notice).toHaveBeenCalledTimes(1);
     expect(voice.notice).toHaveBeenCalledWith(
-      'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      'Se acabó la lectura en voz de este mes. Leyendo con la voz del dispositivo.',
     );
     expect(panelVoice.activeSource()).toBe('device');
     sub.unsubscribe();
@@ -311,7 +311,7 @@ describe('VexiEffects — modo voz (QUI-1298 M1 + m6)', () => {
     expect(voice.speakWithDevice).toHaveBeenCalledTimes(2);
     expect(voice.notice).toHaveBeenCalledTimes(1);
     expect(voice.notice).toHaveBeenCalledWith(
-      'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      'Se acabó la lectura en voz de este mes. Leyendo con la voz del dispositivo.',
     );
     sub.unsubscribe();
   });

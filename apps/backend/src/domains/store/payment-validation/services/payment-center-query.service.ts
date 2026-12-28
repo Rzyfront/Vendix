@@ -21,8 +21,11 @@ import {
   formatPaymentRef,
   parsePaymentRef,
 } from '../payment-validation.types';
-import { PaymentMatchingService } from './payment-matching.service';
+import { lastDigits, PaymentMatchingService } from './payment-matching.service';
+import { noticeBankAgrees } from './payment-scoring';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
+import { DISCLAIMER_PENDING } from '../auto/payment-auto-rules';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentCenterQueryDto } from '../dto/payment-center-query.dto';
 
 const DEFAULT_LIMIT = 20;
@@ -108,6 +111,7 @@ export class PaymentCenterQueryService {
     private readonly matching: PaymentMatchingService,
     private readonly s3: S3Service,
     private readonly auto: PaymentAutoValidationService,
+    private readonly disclaimer: PaymentDisclaimerService,
   ) {}
 
   /** Solo para `$queryRaw` (no pasa por el scope): el `store_id` va explícito en el SQL. */
@@ -123,8 +127,11 @@ export class PaymentCenterQueryService {
 
   // ==================== SQL ====================
 
-  /** Un SELECT por origen con las mismas columnas y el scope de tienda explícito. */
-  private static unionSql(storeId: number): Prisma.Sql {
+  /**
+   * Un SELECT por origen con las mismas columnas y el scope de tienda explícito.
+   * Público: el panel «Plata protegida» (QUI-1463) suma de esta misma fuente.
+   */
+  static unionSql(storeId: number): Prisma.Sql {
     const orderPayments = Prisma.sql`
       SELECT
         'order_payment'::text AS source_type, p.id AS source_id,
@@ -455,6 +462,8 @@ export class PaymentCenterQueryService {
       channel: r.channel ?? null,
       customer_name: r.customer_name ?? null,
       bank_account_id: r.bank_account_id != null ? Number(r.bank_account_id) : null,
+      resubmitted_at: r.receipt_uploaded_at ?? null,
+      receipt_key: r.receipt_s3_key ?? null,
     }));
     const matches = await this.matching.summarize(matchable);
     for (const { item } of picked) item.match = matches.get(item.ref) ?? null;
@@ -574,9 +583,11 @@ export class PaymentCenterQueryService {
           select: {
             id: true, bank: true, amount: true, currency: true, occurred_at: true,
             payer_name: true, payer_bank: true, destination_account_last4: true, reference: true,
+            source: { select: { name: true, email: true } },
           },
         })
       : null;
+    const noticeAccount = notice ? await this.accountOfNotice(notice) : null;
     const request =
       ref.source_type === 'payment_request'
         ? await this.prisma.payment_requests.findFirst({
@@ -713,6 +724,9 @@ export class PaymentCenterQueryService {
             payer_bank: notice.payer_bank ?? null,
             destination_account_last4: notice.destination_account_last4,
             reference: notice.reference,
+            // QUI-1467: por qué correo y a qué cuenta entró.
+            source: notice.source ?? null,
+            destination_account_name: noticeAccount,
             used_at: toIso(use.used_at),
             method: use.method,
           }
@@ -721,10 +735,29 @@ export class PaymentCenterQueryService {
     };
   }
 
+  /** Nombre de la cuenta a la que entró, si solo una de las que cruza la tienda termina así y es de ese banco. */
+  private async accountOfNotice(notice: { bank: string | null; destination_account_last4: string | null }): Promise<string | null> {
+    if (!notice.destination_account_last4) return null;
+    const chosen: Array<{
+      bank_account: { name: string; account_number: string; bank_name: string; bank_code: string | null };
+    }> = await this.prisma.payment_assistant_destination_accounts.findMany({
+      select: { bank_account: { select: { name: true, account_number: true, bank_name: true, bank_code: true } } },
+    });
+    const same = chosen
+      .map((row) => row.bank_account)
+      .filter(
+        (account) =>
+          lastDigits(account.account_number) === notice.destination_account_last4 &&
+          noticeBankAgrees(notice.bank, account.bank_name, account.bank_code) !== false,
+      );
+    return same.length === 1 ? same[0].name : null;
+  }
+
   /** El detalle se muestra igual si no se puede calcular el motivo. */
   private async explainAuto(ref: string) {
     try {
-      return await this.auto.explain(ref);
+      const decision = await this.auto.explain(ref);
+      return decision && !(await this.disclaimer.isAccepted()) ? DISCLAIMER_PENDING : decision;
     } catch (error) {
       this.logger.warn(`[detail] ${ref}: sin motivo de validación automática: ${(error as Error).message}`);
       return null;

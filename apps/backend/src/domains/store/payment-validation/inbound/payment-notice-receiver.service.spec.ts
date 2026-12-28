@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
-import { NOTICE_RAW_MAX_BYTES, PaymentNoticeReceiverService, normalizeForwarder } from './payment-notice-receiver.service';
+import { normalizeForwarder } from './email-headers.util';
+import { NOTICE_RAW_MAX_BYTES, PaymentNoticeReceiverService } from './payment-notice-receiver.service';
 import type { PaymentNoticeDelivery } from './payment-notice.types';
 import { EmailSignatureVerifierService } from './email-signature-verifier.service';
 import { readFixture } from './__tests__/fixtures';
@@ -10,6 +11,11 @@ const BANK_FROM = 'Alertas y Notificaciones <alertasynotificaciones@notificacion
 const RECEIVED = new Date('2026-12-08T19:33:00.000Z');
 
 interface Opts {
+  source?: Record<string, unknown>;
+  others?: any[];
+  twins?: any[];
+  /** Tiendas con el asistente encendido. */
+  on?: number[];
   settings?: any | null;
   bankAccounts?: any[];
   seenSes?: boolean;
@@ -24,9 +30,23 @@ function build(opts: Opts = {}) {
       ? { id: 5, store_id: 3, enabled: true, notices_email_enabled: true, authorized_forwarder_email: 'owner@gmail.com' }
       : opts.settings;
   const created: any[] = [];
+  const source = settings && {
+    id: 11, organization_id: 2, scope: 'store', store_id: 3, name: 'Correo principal', status: 'active', is_primary: true,
+    email: settings.authorized_forwarder_email, mailbox_local_part: LOCAL, mailbox_domain: DOMAIN,
+    stores: [{ store_id: 3 }], accounts: [{ bank_account_id: 7 }], ...opts.source,
+  };
   const unscoped: any = {
-    payment_assistant_settings: { findFirst: jest.fn(async () => settings) },
-    stores: { findFirst: jest.fn(async () => ({ organization_id: 2 })) },
+    payment_notice_sources: {
+      findFirst: jest.fn(async () => source),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      findMany: jest.fn(async () => [source, ...(opts.others ?? [])]),
+    },
+    payment_notice_holds: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    payment_assistant_settings: {
+      findFirst: jest.fn(async () => (settings?.enabled && settings.notices_email_enabled ? { store_id: 3 } : null)),
+      findMany: jest.fn(async () => (opts.on ?? [3, 4]).map((store_id) => ({ store_id }))),
+    },
+    stores: { findFirst: jest.fn(async () => ({ organization_id: 2 })), findMany: jest.fn(async () => [{ id: 3 }, { id: 4 }]) },
   };
   const scoped: any = {
     withoutScope: () => unscoped,
@@ -40,19 +60,35 @@ function build(opts: Opts = {}) {
         created.push(data);
         return { id: 50 };
       }),
+      findMany: jest.fn(async () => opts.twins ?? []),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+    payment_notice_source_stores: {
+      findMany: jest.fn(async () => [source, ...(opts.others ?? [])].map((each) => ({ source: each }))),
     },
     payment_assistant_settings: { updateMany: jest.fn(async () => ({ count: 1 })) },
-    payment_assistant_destination_accounts: { findMany: jest.fn(async () => [{ bank_account_id: 7 }]) },
     bank_accounts: { findMany: jest.fn(async () => opts.bankAccounts ?? []) },
   };
+  // The notice is saved without the store scope: the copy may be in another store.
+  Object.assign(unscoped, {
+    bank_payment_notices: scoped.bank_payment_notices,
+    bank_accounts: scoped.bank_accounts,
+    $executeRaw: jest.fn(async () => 1),
+    $transaction: jest.fn(async (fn: any) => fn(unscoped)),
+  });
   const encryption: any = { encrypt: jest.fn(() => 'cipher-only') };
   const verifier: any = {
     verify:
       opts.verify ??
       jest.fn(async () => ({ method: 'dkim', verified: true, signing_domain: 'notificacionesbancolombia.com', reason: 'ok' })),
   };
-  const service = new PaymentNoticeReceiverService(scoped, encryption, verifier);
-  return { service, scoped, unscoped, created, encryption, verifier };
+  const holds: any = {
+    alreadySeen: jest.fn(async () => false),
+    deliver: jest.fn(async () => ({ status: 'accepted', notice_id: null, kind: 'notice' })),
+    settled: jest.fn(async (saved: any) => (saved.hold_id == null ? saved.id : null)),
+  };
+  const service = new PaymentNoticeReceiverService(scoped, encryption, verifier, holds);
+  return { service, scoped, unscoped, created, encryption, verifier, holds };
 }
 
 function delivery(raw: Buffer | (() => Promise<Readable>), over: Partial<PaymentNoticeDelivery> = {}): PaymentNoticeDelivery {
@@ -106,7 +142,7 @@ describe('PaymentNoticeReceiverService', () => {
   it('looks the mailbox up by local part and domain', async () => {
     const h = build();
     await h.service.receive(delivery(bankMail()));
-    expect(h.unscoped.payment_assistant_settings.findFirst).toHaveBeenCalledWith(
+    expect(h.unscoped.payment_notice_sources.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { mailbox_local_part: LOCAL, mailbox_domain: DOMAIN } }),
     );
   });
@@ -183,7 +219,7 @@ describe('PaymentNoticeReceiverService', () => {
     });
     expect(h.created[0].content_hash).toMatch(/^[0-9a-f]{64}$/);
     expect(h.scoped.payment_assistant_settings.updateMany).toHaveBeenCalledWith({
-      where: { id: 5, store_id: 3 }, data: { last_notice_at: expect.any(Date) },
+      where: { store_id: 3 }, data: { last_notice_at: expect.any(Date) },
     });
   });
 
@@ -328,7 +364,7 @@ describe('PaymentNoticeReceiverService', () => {
     expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'not_payment_notice', parse_status: 'none', amount: null, raw_key: null });
   });
 
-  it('stores a Gmail forwarding code encrypted on the settings and creates no notice', async () => {
+  it('stores a Gmail forwarding code encrypted on its mail and creates no notice', async () => {
     const h = build();
     const raw = Buffer.from(
       'From: Gmail Team <forwarding-noreply@google.com>\r\nTo: x@y.z\r\nSubject: Confirmacion\r\nMessage-ID: <g1@google.com>\r\nContent-Type: text/plain\r\n\r\nowner@gmail.com has requested to automatically forward mail.\r\nConfirmation code: 123456789\r\n',
@@ -339,8 +375,8 @@ describe('PaymentNoticeReceiverService', () => {
     });
     expect(await h.service.receive(d)).toEqual({ status: 'accepted', notice_id: null, kind: 'gmail_code' });
     expect(h.encryption.encrypt).toHaveBeenCalledWith('123456789');
-    const call = h.scoped.payment_assistant_settings.updateMany.mock.calls[0][0];
-    expect(call.where).toEqual({ id: 5, store_id: 3 });
+    const call = h.unscoped.payment_notice_sources.updateMany.mock.calls[0][0];
+    expect(call.where).toEqual({ id: 11, status: { not: 'removed' } });
     expect(call.data.gmail_code_encrypted).toBe('cipher-only');
     expect(JSON.stringify(call)).not.toContain('123456789');
     expect(call.data.gmail_code_expires_at.getTime() - call.data.gmail_code_received_at.getTime()).toBe(24 * 3600 * 1000);
@@ -365,7 +401,7 @@ describe('PaymentNoticeReceiverService', () => {
     const h = build();
     expect(await h.service.receive(gmailLinkMail(body, type))).toEqual({ status: 'accepted', notice_id: null, kind: 'gmail_code' });
     expect(h.encryption.encrypt).toHaveBeenCalledWith('https://mail-settings.google.com/mail/vf-tok');
-    expect(JSON.stringify(h.scoped.payment_assistant_settings.updateMany.mock.calls)).not.toContain('vf-tok');
+    expect(JSON.stringify(h.unscoped.payment_notice_sources.updateMany.mock.calls)).not.toContain('vf-tok');
     expect(h.created).toHaveLength(0);
   });
 
@@ -423,5 +459,139 @@ describe('PaymentNoticeReceiverService', () => {
   it('never throws for an unexpected error that is not transient', async () => {
     const h = build({ verify: jest.fn(async () => { throw new TypeError('bug'); }) });
     expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'discarded' });
+  });
+
+  describe('several mails (QUI-1467)', () => {
+    const activated = (h: ReturnType<typeof build>) =>
+      h.unscoped.payment_notice_sources.updateMany.mock.calls.filter(([call]: any) => call.data.status === 'active');
+
+    it('the first authentic notice confirms a new mail, and it already counts', async () => {
+      const h = build({ source: { status: 'pending' } });
+      await h.service.receive(delivery(bankMail()));
+      expect(h.created[0]).toMatchObject({ status: 'unassigned', source_id: 11 });
+      expect(activated(h)[0][0].where).toEqual({ id: 11, status: 'pending', email: 'owner@gmail.com' });
+    });
+
+    it.each(['paused', 'removed'])('a %s mail stops counting right away', async (status) => {
+      const h = build({ source: { status } });
+      await h.service.receive(delivery(bankMail()));
+      expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: `source_${status}` });
+      expect(activated(h)).toHaveLength(0);
+    });
+
+    it('nothing else is kept from a removed mail', async () => {
+      const h = build({ source: { status: 'removed' } });
+      expect(await h.service.receive(delivery(bankMail(), { from_header: 'x@tienda-ejemplo.co' }))).toEqual({ status: 'discarded' });
+      expect(h.created).toHaveLength(0);
+    });
+
+    it('an authentic notice from a mail that is not listed is not used, and it is offered', async () => {
+      const h = build({ source: { status: 'pending' } });
+      await h.service.receive(delivery(bankMail(), { envelope_sender: 'otro+caf_=x@gmail.com' }));
+      expect(h.created[0]).toMatchObject({ status: 'untrusted', unlisted_forwarder_email: 'otro@gmail.com' });
+      expect(activated(h)).toHaveLength(0);
+      const unsigned = build({ verify: jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'x' })) });
+      await unsigned.service.receive(delivery(bankMail(), { envelope_sender: 'otro@gmail.com' }));
+      expect(unsigned.created[0]).not.toHaveProperty('unlisted_forwarder_email');
+    });
+
+    it('a listed mail that forwards to the address of another one is explained, not offered', async () => {
+      const h = build({ others: [{ id: 12, email: 'Otro@gmail.com', stores: [{ store_id: 3 }], accounts: [] }] });
+      await h.service.receive(delivery(bankMail(), { envelope_sender: 'otro+caf_=x@gmail.com' }));
+      expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'other_mailbox', forwarder_authorized: false });
+      expect(h.created[0]).not.toHaveProperty('unlisted_forwarder_email');
+    });
+
+    it('the same payment through a second mail is kept as a copy that validates nothing', async () => {
+      const h = build({
+        source: { id: 12, is_primary: false },
+        twins: [{ id: 40, status: 'assigned', bank: 'bancolombia', destination_account_last4: '1234', payer_name: 'JUAN PEREZ' }],
+      });
+      expect(await h.service.receive(delivery(bankMail()))).toMatchObject({ status: 'accepted' });
+      expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: 40 });
+    });
+
+    it('the same payment already used in another store of the organization is a copy too', async () => {
+      const h = build({
+        source: { id: 12, is_primary: false },
+        twins: [{ id: 41, store_id: 4, status: 'assigned', bank: 'bancolombia', destination_account_last4: '1234', payer_name: null }],
+      });
+      await h.service.receive(delivery(bankMail()));
+      expect(h.scoped.bank_payment_notices.findMany.mock.calls[0][0].where.store_id).toEqual({ in: [3, 4] });
+      expect(h.created[0]).toMatchObject({ store_id: 3, status: 'discarded', duplicate_of_notice_id: 41 });
+    });
+
+    it('between two that cannot be proven, the one from a paused mail gives way to the one that is listening', async () => {
+      const receive = async (status_reason: string) => {
+        const h = build({
+          source: { id: 12, is_primary: false },
+          twins: [{ id: 40, store_id: 3, status: 'untrusted', status_reason, bank: 'nequi', destination_account_last4: null, payer_name: 'ANA RUIZ' }],
+          verify: jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'x' })),
+        });
+        await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+        return h;
+      };
+      const paused = await receive('source_paused');
+      expect(paused.created[0]).toMatchObject({ status: 'untrusted' });
+      expect(paused.scoped.bank_payment_notices.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'discarded', duplicate_of_notice_id: 50 }) }),
+      );
+      expect((await receive('unsigned')).created[0]).toMatchObject({ status: 'discarded', duplicate_of_notice_id: 40 });
+    });
+
+    it('without the account in the notice, another store is the same payment only if it sees an account of this mail', async () => {
+      const account = { id: 7, store_id: 3, account_number: '3001234567', bank_name: 'Nequi', available_in_all_stores: true };
+      const receive = async (assigned: number[]) => {
+        const h = build({
+          source: { id: 12, is_primary: false },
+          bankAccounts: [{ ...account, store_assignments: assigned.map((store_id) => ({ store_id })) }],
+          twins: [{ id: 41, store_id: 4, status: 'assigned', bank: 'nequi', destination_account_last4: null, payer_name: 'ANA RUIZ' }],
+          verify: jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'x' })),
+        });
+        await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+        return h.created[0];
+      };
+      expect(await receive([4])).toMatchObject({ status: 'discarded', duplicate_of_notice_id: 41 });
+      expect(await receive([])).toMatchObject({ status: 'untrusted' });
+    });
+
+    it('Nequi stays proven after removing the other mail that had its own Nequi account', async () => {
+      const nequi = (id: number) => ({ id, account_number: `300123456${id}`, bank_name: 'Nequi' });
+      const h = build({
+        bankAccounts: [nequi(7), nequi(8)],
+        others: [{ id: 12, status: 'removed', is_primary: false, stores: [{ store_id: 3 }], accounts: [{ bank_account_id: 8 }] }],
+        verify: jest.fn(async () => ({
+          method: 'dkim', verified: true, signing_domain: 'firma.example', reason: 'ok', signed_recipient: 'owner@gmail.com',
+        })),
+      });
+      await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+      expect(h.created[0]).toMatchObject({ destination_account_last4: '4567' });
+    });
+
+    it('Nequi in one mail is proven even if another mail has its own Nequi account', async () => {
+      const nequi = (id: number) => ({ id, account_number: `300123456${id}`, bank_name: 'Nequi' });
+      const h = build({
+        bankAccounts: [nequi(7), nequi(8)],
+        others: [{ id: 12, status: 'active', is_primary: false, stores: [{ store_id: 3 }], accounts: [{ bank_account_id: 8 }] }],
+        verify: jest.fn(async () => ({
+          method: 'dkim', verified: true, signing_domain: 'firma.example', reason: 'ok', signed_recipient: 'owner@gmail.com',
+        })),
+      });
+      await h.service.receive(delivery(readFixture('nequi-a-breb.eml'), { from_header: 'notificaciones@nequi.com.co' }));
+      expect(h.created[0]).toMatchObject({ destination_account_last4: '4567' });
+    });
+
+    it('a mail shared by several stores is delivered by the holds service, not stored here', async () => {
+      const shared = { scope: 'organization', store_id: null, stores: [{ store_id: 3 }, { store_id: 4 }] };
+      const h = build({ source: shared });
+      await h.service.receive(delivery(bankMail()));
+      expect(h.holds.deliver).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'unassigned', amount: 150000 }) }),
+      );
+      expect(h.created).toHaveLength(0);
+      const paused = build({ source: { ...shared, status: 'paused' } });
+      expect(await paused.service.receive(delivery(bankMail()))).toEqual({ status: 'discarded' });
+      expect(paused.holds.deliver).not.toHaveBeenCalled();
+    });
   });
 });

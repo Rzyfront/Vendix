@@ -20,6 +20,7 @@ import { NotificationsApiService } from '../../services/notifications.service';
 import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
 import { NotificationSoundPlayerService } from '../../services/notification-sound-player.service';
+import { PaymentVoiceBridgeService } from '../../services/payment-voice/payment-voice-bridge.service';
 import { NoticeSoundPreferenceService } from '../../services/notice-sound-preference.service';
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
 import * as NotificationsActions from './notifications.actions';
@@ -58,6 +59,7 @@ export class NotificationsEffects {
   private soundsCatalog = inject(NotificationSoundsCatalogService);
   private soundPreference = inject(NoticeSoundPreferenceService);
   private storeSettingsFacade = inject(StoreSettingsFacade);
+  private paymentVoice = inject(PaymentVoiceBridgeService);
   private staffScanApproval = inject(StaffScanApprovalService);
   private toast = inject(ToastService);
   private eventSource: EventSource | null = null;
@@ -226,6 +228,8 @@ export class NotificationsEffects {
                   );
                   return;
                 }
+                // QUI-1465: «entró un pago» va a la voz, no a la campana.
+                if (this.paymentVoice.receive(data)) return;
                 // El hub SSE por tienda es compartido: además de notificaciones
                 // del bell multiplexa eventos de otros dominios ('membership-access',
                 // la telemetría `order.*` y los ecos de mesa para el comensal).
@@ -364,6 +368,17 @@ export class NotificationsEffects {
             this.pushService.refreshSubscription();
           }
         }),
+      ),
+    { dispatch: false },
+  );
+
+  /** QUI-1465 — prepara la voz de los pagos si la tienda la tiene encendida. */
+  armPaymentVoice$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(NotificationsActions.sseConnected),
+        filter(() => this.isStaffApp()),
+        tap(() => this.paymentVoice.arm()),
       ),
     { dispatch: false },
   );

@@ -113,8 +113,8 @@ describe('Direcciones viejas de Configuración (QUI-1228)', () => {
   it('todo ajuste que tenía dirección propia llega a su pestaña', async () => {
     const groups = SETTINGS_SECTIONS.flatMap((section) => section.groups.map((group) => ({ section, group })));
     const old = groups.filter(({ group }) => group.hosted && group.route.startsWith('/admin/settings/') && group.id !== 'envios');
-    // These two share the address of another one; it opens the main one.
-    const together = new Set(['modulos', 'costeo', 'tiempos-cocina']);
+    // These share the address of another one; it opens the main one.
+    const together = new Set(['modulos', 'costeo', 'tiempos-cocina', 'voz']);
     for (const { section, group } of old.filter(({ group: { id } }) => !together.has(id))) {
       const url = await open(group.route + (group.fragment ? `#${group.fragment}` : ''), SETTINGS_SECTIONS);
       expect(url.split(/[?#]/)[0]).withContext(group.id).toBe(`/admin/configuracion/${section.id}/${group.tab?.id ?? group.id}`);

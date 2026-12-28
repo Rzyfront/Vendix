@@ -14,7 +14,7 @@ type Tree = Readonly<Record<string, unknown>>;
  * Blocks the server merges key by key: only what changed is sent. The others are replaced whole.
  * `app` carries a name of its own that can be older than the store's: sending it back renames the store.
  */
-const MERGED_BY_SERVER: ReadonlySet<string> = new Set(['app', 'apps', 'invoicing', 'notifications']);
+const MERGED_BY_SERVER: ReadonlySet<string> = new Set(['app', 'apps', 'invoicing', 'notifications', 'voice']);
 
 /**
  * What a block needs next to the changed value when the store never saved it:

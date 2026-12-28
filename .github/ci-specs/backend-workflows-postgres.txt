@@ -31,6 +31,9 @@ src/domains/store/orders/order-flow/services/return-decision.postgres.integratio
 src/domains/store/orders/order-flow/services/undo-added-items.postgres.integration.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.partial-receipt.postgres.integration.spec.ts
 src/domains/store/payment-validation/auto/payment-auto-validation.postgres.integration.spec.ts
+src/domains/store/payment-validation/check/payment-check.postgres.integration.spec.ts
+src/domains/store/payment-validation/insights/payment-insights.postgres.integration.spec.ts
+src/domains/store/payment-validation/sources/payment-notice-sources.postgres.integration.spec.ts
 src/domains/store/payroll/payroll-runs/payroll-reapproval.postgres.integration.spec.ts
 src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
 src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts

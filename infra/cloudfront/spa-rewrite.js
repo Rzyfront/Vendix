@@ -92,6 +92,7 @@ var MARKETING_PAGES = {
 var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
 // SEO-TECH-02/04: en /marketing<ruta>/index.html (prerender-routes.marketing.txt) + guías por prefijo.
+var GUIDE_RE = /^\/guias\/[a-z0-9-]+$/;
 var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1, '/comparativas/software-pos-colombia': 1 };
 
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
@@ -222,6 +223,11 @@ function handler(event) {
   if (host === MARKETING_HOST && MARKETING_ALIASES[uri]) {
     return redirect(MARKETING_ORIGIN + MARKETING_ALIASES[uri] + queryString(request.querystring));
   }
+  // Barra final en una página con HTML propio: 301 a la canónica (guía inexistente: 404).
+  var bare = uri.length > 1 && endsWith(uri, '/') ? uri.slice(0, -1) : '';
+  if (host === MARKETING_HOST && bare && (MARKETING_PRERENDERED[bare] || GUIDE_RE.test(bare))) {
+    return redirect(MARKETING_ORIGIN + bare + queryString(request.querystring));
+  }
   if (host.indexOf('www.') === 0 && host.length > 4 && !endsWith(host, '.' + MARKETING_HOST)) {
     return redirect('https://' + host.substring(4) + uri + queryString(request.querystring));
   }
@@ -232,7 +238,7 @@ function handler(event) {
     request.uri = MARKETING_ROOT_OBJECT;
     return request;
   }
-  if (isMarketingRead && (MARKETING_PRERENDERED[uri] || /^\/guias\/[a-z0-9-]+$/.test(uri))) {
+  if (isMarketingRead && (MARKETING_PRERENDERED[uri] || GUIDE_RE.test(uri))) {
     request.uri = '/marketing' + uri + '/index.html';
     return request;
   }

@@ -51,6 +51,13 @@ describe('VexiToolTraceComponent (texto visible del rastro)', () => {
     TestBed.configureTestingModule({ imports: [VexiToolTraceComponent] });
   });
 
+  it('QUI-1463: names the protected payments lookup in Spanish', async () => {
+    const { component } = await render([
+      { id: 'p', name: 'get_protected_payments', status: 'done' },
+    ]);
+    expect(component.rows()[0].text).toBe('Consulté los pagos confirmados y frenados');
+  });
+
   it('held-back calls are not counted as failures nor listed', async () => {
     const { component } = await render([
       step('a', 'done', receipt()),

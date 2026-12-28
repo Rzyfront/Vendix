@@ -1,10 +1,14 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentAssistantSettingsService } from './payment-assistant-settings.service';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
+import { PAYMENT_DISCLAIMER, PAYMENT_DISCLAIMER_TEXT } from '../disclaimer/payment-disclaimer';
 import { SUPPORTED_BANKS } from '../payment-validation.types';
 
 const STORE_ID = 7;
 const ORG_ID = 1;
 const USER_ID = 9;
+/** Lo que manda la pantalla cuando la persona acepta. */
+const ACCEPTED = { acknowledge_auto_risk: true, disclaimer_version: PAYMENT_DISCLAIMER.version };
 const DAY = 24 * 60 * 60 * 1000;
 
 describe('PaymentAssistantSettingsService', () => {
@@ -15,6 +19,7 @@ describe('PaymentAssistantSettingsService', () => {
   let encryption: { decrypt: jest.Mock };
   let audit: { log: jest.Mock };
   let config: Record<string, string>;
+  let sources: any[];
 
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.run({ store_id: STORE_ID, organization_id: ORG_ID, user_id: USER_ID, is_super_admin: false, is_owner: true }, fn);
@@ -44,7 +49,22 @@ describe('PaymentAssistantSettingsService', () => {
     ...over,
   });
 
+  const mail = (id: number, over: Record<string, unknown> = {}) => ({
+    id, organization_id: ORG_ID, scope: 'store', store_id: STORE_ID, name: `Correo ${id}`, email: `correo${id}@example.com`,
+    status: 'active', is_primary: id === 1, mailbox_local_part: `pagos-${String(id).repeat(32)}`, mailbox_domain: 'recepcion-stg.vendix.online',
+    mailbox_rotated_at: null, confirmed_at: null, last_notice_at: null, gmail_code_encrypted: null, gmail_code_received_at: null,
+    gmail_code_expires_at: null, connection_guide: null, stores: [{ store_id: STORE_ID }], accounts: [], ...over,
+  });
+
   beforeEach(() => {
+    sources = [];
+    const source_stores = {
+      findMany: jest.fn(async () => sources.map((source) => ({ source }))),
+      // La base busca en las tiendas pedidas, sin mirar mayúsculas ni los quitados.
+      findFirst: jest.fn(async ({ where }: any) =>
+        sources.find((s) => s.id !== where.source.id?.not && s.status !== 'removed' &&
+          s.email.toLowerCase() === where.source.email.equals.toLowerCase()) ?? null),
+    };
     settingsDb = {
       findFirst: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
@@ -57,12 +77,24 @@ describe('PaymentAssistantSettingsService', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      payment_disclaimer_acceptances: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      payment_notice_source_stores: source_stores,
+      payment_notice_sources: {
+        create: jest.fn(async ({ data }: any) => ({ id: 1, ...data, stores: [], accounts: [] })),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      payment_notice_source_accounts: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
     };
     db = {
       payment_assistant_settings: settingsDb,
+      payment_notice_source_stores: source_stores,
       bank_accounts: { findMany: jest.fn().mockResolvedValue([]) },
       bank_payment_notices: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((fn: any) => fn(tx)),
+      withoutScope: () => db,
     };
     encryption = { decrypt: jest.fn().mockReturnValue('123456') };
     audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -73,7 +105,8 @@ describe('PaymentAssistantSettingsService', () => {
       EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
     };
     const configService = { get: jest.fn((key: string, def?: string) => config[key] ?? def) };
-    service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any);
+    service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any,
+      new PaymentDisclaimerService(db as any, audit as any, {} as any));
   });
 
   describe('get', () => {
@@ -173,7 +206,7 @@ describe('PaymentAssistantSettingsService', () => {
         settingsDb.findFirst.mockResolvedValue(row());
         await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_ACK_REQUIRED' });
         settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
-        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+        await expect(run(() => service.update({ mode: 'auto', ...ACCEPTED }))).rejects.toMatchObject({
           errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
         });
         expect(settingsDb.upsert).not.toHaveBeenCalled();
@@ -186,13 +219,27 @@ describe('PaymentAssistantSettingsService', () => {
           .mockResolvedValueOnce(row())
           .mockResolvedValue(row({ mode: 'auto', auto_enabled_at: at, auto_enabled_by_user_id: USER_ID }));
         db.users = { findMany: jest.fn().mockResolvedValue([{ first_name: 'Ana', last_name: 'Prueba' }]) };
-        const out: any = await run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }));
+        const out: any = await run(() => service.update({ mode: 'auto', ...ACCEPTED }));
         expect(saved()).toMatchObject({ mode: 'auto', auto_enabled_at: expect.any(Date), auto_enabled_by_user_id: USER_ID });
         expect(saved()).not.toHaveProperty('acknowledge_auto_risk');
+        expect(saved()).not.toHaveProperty('disclaimer_version');
+        // QUI-1464: quién aceptó el aviso, qué versión y con qué texto, en la misma transacción.
+        expect(tx.payment_disclaimer_acceptances.createMany).toHaveBeenCalledWith({
+          data: [{ store_id: STORE_ID, version: PAYMENT_DISCLAIMER.version, text: PAYMENT_DISCLAIMER_TEXT, accepted_by_user_id: USER_ID }],
+          skipDuplicates: true,
+        });
         expect(out.auto).toEqual({ enabled_at: at.toISOString(), enabled_by: 'Ana Prueba' });
         expect(audit.log).toHaveBeenCalledWith(
           expect.objectContaining({ oldValues: expect.objectContaining({ mode: 'indicator' }), newValues: expect.objectContaining({ mode: 'auto' }) }),
         );
+      });
+
+      it.each([undefined, PAYMENT_DISCLAIMER.version - 1])('sin aceptar el aviso vigente (versión %s) no se activa', async (disclaimer_version) => {
+        settingsDb.findFirst.mockResolvedValue(row());
+        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true, disclaimer_version }))).rejects.toMatchObject({
+          errorCode: 'PAYVAL_DISCLAIMER_REQUIRED',
+        });
+        expect(settingsDb.upsert).not.toHaveBeenCalled();
       });
 
       it('decide el modo con lo guardado al tomar el turno, no con lo que había antes', async () => {
@@ -202,7 +249,7 @@ describe('PaymentAssistantSettingsService', () => {
           settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
           return 1;
         });
-        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+        await expect(run(() => service.update({ mode: 'auto', ...ACCEPTED }))).rejects.toMatchObject({
           errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
         });
         expect(settingsDb.upsert).not.toHaveBeenCalled();
@@ -212,6 +259,7 @@ describe('PaymentAssistantSettingsService', () => {
         settingsDb.findFirst.mockResolvedValue(row({ mode: 'auto', auto_enabled_at: new Date() }));
         await run(() => service.update({ mode: 'auto', auto_threshold: 90 }));
         expect(saved()).toMatchObject({ mode: 'auto', auto_threshold: 90 });
+        expect(tx.payment_disclaimer_acceptances.createMany).not.toHaveBeenCalled();
         expect(saved()).not.toHaveProperty('auto_enabled_at');
       });
 
@@ -406,6 +454,100 @@ describe('PaymentAssistantSettingsService', () => {
       settingsDb.findFirst.mockResolvedValue(row());
       await run(() => service.update({ enabled: false }));
       expect(tx.payment_assistant_destination_accounts.deleteMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('varios correos (QUI-1467)', () => {
+    const account = (id: number) => ({
+      bank_account_id: id,
+      bank_account: { id, name: `Cuenta ${id}`, bank_name: 'Bancolombia', bank_code: null, account_number: `000${id}` },
+    });
+    const accountsOf = (...ids: number[]) => ids.map((bank_account_id) => ({ bank_account_id }));
+
+    it('la primera dirección crea su correo; el resto de la configuración sigue siendo una sola', async () => {
+      await run(() => service.update({ notices_email_enabled: true, authorized_forwarder_email: 'ana@example.com' }));
+      expect(tx.payment_notice_sources.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            name: 'Correo principal', email: 'ana@example.com', store_id: STORE_ID, organization_id: ORG_ID,
+            is_primary: true, status: 'pending', mailbox_local_part: expect.stringMatching(/^pagos-[0-9a-f]{32}$/),
+          }),
+        }),
+      );
+    });
+
+    it('leer un correo trae su dirección, su remitente y solo sus cuentas; sin decir cuál, todas', async () => {
+      sources = [mail(1, { accounts: accountsOf(2) }), mail(2, { accounts: accountsOf(3) })];
+      settingsDb.findFirst.mockResolvedValue(row({ destination_accounts: [account(2), account(3)] }));
+      const second: any = await run(() => service.get(2));
+      expect(second).toMatchObject({
+        authorized_forwarder_email: 'correo2@example.com', destination_bank_account_ids: [3],
+        source: { id: 2, name: 'Correo 2' }, sources: { total: 2, connected: 2 },
+      });
+      expect(second.mailbox.address).toContain('2'.repeat(32));
+      expect((await run(() => service.get())).destination_bank_account_ids).toEqual([2, 3]);
+    });
+
+    it('cambiar el segundo no toca la conexión guardada del primero ni sus cuentas', async () => {
+      sources = [mail(1, { accounts: accountsOf(2) }), mail(2, { accounts: accountsOf(3) })];
+      settingsDb.findFirst.mockResolvedValue(row({ destination_accounts: [account(2), account(3)] }));
+      db.bank_accounts.findMany.mockResolvedValue([{ id: 4 }]);
+      await run(() =>
+        service.update({ authorized_forwarder_email: 'nuevo@example.com', destination_bank_account_ids: [4], source_name: ' Caja ' }, 2),
+      );
+      expect(settingsDb.upsert.mock.calls[0][0].update).not.toHaveProperty('authorized_forwarder_email');
+      expect(tx.payment_notice_sources.update).toHaveBeenCalledWith({
+        where: { id: 2 },
+        // El correo nuevo se confirma otra vez con su primer aviso.
+        data: expect.objectContaining({ email: 'nuevo@example.com', name: 'Caja', status: 'pending', confirmed_at: null }),
+      });
+      expect(tx.payment_assistant_destination_accounts.createMany).toHaveBeenCalledWith({
+        data: [2, 4].map((bank_account_id) => ({ store_id: STORE_ID, settings_id: 3, bank_account_id })),
+      });
+    });
+
+    it('un correo que ya está en la lista no se repite', async () => {
+      sources = [mail(1), mail(2)];
+      settingsDb.findFirst.mockResolvedValue(row());
+      await expect(run(() => service.update({ authorized_forwarder_email: 'Correo1@example.com' }, 2))).rejects.toMatchObject({
+        errorCode: 'PAYVAL_SOURCE_EMAIL_TAKEN',
+      });
+    });
+
+    it('en un correo compartido, las cuentas y la dirección cambian para todas sus tiendas', async () => {
+      const OTHER = 8;
+      sources = [mail(2, {
+        scope: 'organization', store_id: null, accounts: accountsOf(3),
+        stores: [STORE_ID, OTHER].map((store_id) => ({ store_id, store: { is_active: true } })),
+      })];
+      db.stores = { findMany: jest.fn(async () => [{ id: STORE_ID, name: 'Centro' }, { id: OTHER, name: 'Norte' }]) };
+      db.bank_accounts.findMany.mockResolvedValue([{ id: 4 }]);
+      tx.bank_accounts = db.bank_accounts;
+      settingsDb.findFirst.mockImplementation(async ({ where }: any) =>
+        row({ id: where.store_id === OTHER ? 5 : 3, store_id: where.store_id, destination_accounts: [account(3)] }));
+      await run(() => service.update({ authorized_forwarder_email: 'nuevo@example.com', destination_bank_account_ids: [4] }, 2));
+      expect(tx.payment_assistant_destination_accounts.createMany).toHaveBeenCalledWith({
+        data: [{ store_id: OTHER, settings_id: 5, bank_account_id: 4 }],
+      });
+      expect(tx.payment_notice_source_stores.findFirst.mock.calls[0][0].where.store_id).toEqual({ in: [STORE_ID, OTHER] });
+    });
+
+    it('un correo quitado o de otra tienda no se encuentra', async () => {
+      sources = [mail(1), mail(2, { status: 'removed' })];
+      for (const id of [2, 99]) {
+        await expect(run(() => service.get(id))).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_NOT_FOUND' });
+        await expect(run(() => service.gmailCode(id))).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_NOT_FOUND' });
+      }
+    });
+
+    it('cambiar la dirección del segundo no cambia la del primero', async () => {
+      sources = [mail(1), mail(2)];
+      settingsDb.findFirst.mockResolvedValue(row());
+      const out = await run(() => service.rotateMailbox(2));
+      expect(tx.payment_notice_sources.update.mock.calls[0][0]).toMatchObject({
+        where: { id: 2 }, data: { mailbox_local_part: out.address.split('@')[0] },
+      });
+      expect(settingsDb.update).not.toHaveBeenCalled();
     });
   });
 

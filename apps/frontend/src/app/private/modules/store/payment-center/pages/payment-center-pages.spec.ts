@@ -9,6 +9,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { BankNotice, PaymentCenterItem } from '../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../services/payment-actions.service';
+import { PaymentAssistantService } from '../services/payment-assistant.service';
 import { PaymentCenterService } from '../services/payment-center.service';
 import { PaymentExportService } from '../services/payment-export.service';
 import { backRouteFromState } from './payment-detail-page/payment-detail-page.component';
@@ -28,8 +29,9 @@ const row = (overrides: Partial<PaymentCenterItem> = {}): PaymentCenterItem =>
     ...overrides,
   }) as PaymentCenterItem;
 
-function providers(api: jasmine.SpyObj<PaymentCenterService>, router: jasmine.SpyObj<Router>) {
+function providers(api: jasmine.SpyObj<PaymentCenterService>, router: jasmine.SpyObj<Router>, held: unknown[] = []) {
   return [
+    { provide: PaymentAssistantService, useValue: { heldNotices: () => of(held) } },
     { provide: PaymentCenterService, useValue: api },
     { provide: Router, useValue: router },
     { provide: PaymentActionsService, useValue: jasmine.createSpyObj('PaymentActionsService', ['validate', 'reject']) },
@@ -61,19 +63,21 @@ function apiWith(assistantOn: boolean) {
 
 describe('Pagos · páginas con el asistente apagado o encendido (R2 P2-1)', () => {
   let router: jasmine.SpyObj<Router>;
+  let heldLink: HTMLElement | null;
 
   beforeEach(() => {
     router = jasmine.createSpyObj<Router>('Router', ['navigate', 'navigateByUrl']);
   });
 
-  function queue(assistantOn: boolean) {
+  function queue(assistantOn: boolean, held: unknown[] = []) {
     const api = apiWith(assistantOn);
-    TestBed.configureTestingModule({ imports: [PaymentsQueuePageComponent], providers: providers(api, router) }).overrideComponent(
+    TestBed.configureTestingModule({ imports: [PaymentsQueuePageComponent], providers: providers(api, router, held) }).overrideComponent(
       PaymentsQueuePageComponent,
       { set: { imports: [], schemas: [NO_ERRORS_SCHEMA] } },
     );
     const fixture = TestBed.createComponent(PaymentsQueuePageComponent);
     fixture.detectChanges();
+    heldLink = fixture.nativeElement.querySelector('[data-testid="held-link"]');
     return fixture.componentInstance;
   }
 
@@ -100,6 +104,15 @@ describe('Pagos · páginas con el asistente apagado o encendido (R2 P2-1)', () 
     expect(page.columns().map((c) => c.key)).toContain('match');
     expect(page.cardConfig().badgeKey).toBe('match');
     expect(page.verified().length).toBe(1);
+  });
+
+  it('queue links to the inbox when a notice waits for its store, and shows nothing otherwise (QUI-1467)', () => {
+    queue(true);
+    expect(heldLink).toBeNull();
+    TestBed.resetTestingModule();
+    queue(true, [{ id: 4 }, { id: 5 }]);
+    expect(heldLink?.textContent).toContain('2 avisos esperan que digas de qué tienda es');
+    expect(heldLink?.getAttribute('routerLink')).toBe('/admin/payments/notices');
   });
 
   it('queue says «Sin resultados» while searching instead of «Todo al día»', () => {
@@ -231,6 +244,13 @@ describe('Pagos · bandeja con avisos «Sin leer / revisar» y original (E14, D1
     expect(page.usageText(partial)).toBe('No se pudo leer la cuenta de destino con seguridad: revisa el aviso y enlázalo a mano');
     const link = page.actions.find((a) => a.label === 'Enlazar a un pago')!;
     expect(link.show!(partial)).toBeTrue();
+  });
+
+  it('a notice set aside until someone says its store does not claim to be counted already (QUI-1467)', () => {
+    const { page } = inbox(true);
+    const copy = { ...partial, status: 'discarded', trust: { reason: 'duplicate_source' }, duplicate_of_notice_id: null } as BankNotice;
+    expect(page.usageText(copy)).toContain('no se usa mientras no se diga de cuál es');
+    expect(page.usageText({ ...copy, duplicate_of_notice_id: 5 })).toContain('cuenta una sola vez');
   });
 
   it('«Descargar original» shows only with permission to validate and while the original exists', () => {

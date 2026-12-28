@@ -8,6 +8,7 @@ import { Observable, of, Subject, throwError } from 'rxjs';
 
 import { AuthFacade, TenantFacade } from '../../../../../core/store';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { CountryService } from '../../../../../services/country.service';
 import { AccountService } from '../../services/account.service';
 import { Cart, CartItem, CartService } from '../../services/cart.service';
 import { CheckoutService } from '../../services/checkout.service';
@@ -88,6 +89,16 @@ describe('CheckoutComponent — tarifa fija: escribir la dirección cotiza y dej
         provideHttpClientTesting(),
         provideRouter([]),
         provideMockStore({ initialState: {} }),
+        // Sin red: el servicio real consulta api-colombia.com y, si la respuesta
+        // llega con la calle ya escrita, reinicia el plazo de la cotización.
+        {
+          provide: CountryService,
+          useValue: {
+            getCountries: () => [],
+            getDepartments: async () => [{ id: 44, name: 'La Guajira' }],
+            getCitiesByDepartment: async () => [{ id: 44001, name: 'Riohacha', departmentId: 44 }],
+          },
+        },
         { provide: ActivatedRoute, useValue: { queryParamMap: of(convertToParamMap({})) } },
         {
           provide: CartService,

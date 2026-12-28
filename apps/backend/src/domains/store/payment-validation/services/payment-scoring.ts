@@ -52,6 +52,8 @@ export interface ScoreAiSignals {
   receipt_coherent: boolean;
   /** Referencia leída del comprobante; se usa solo si el pago no trae una escrita por el cliente. */
   receipt_reference: string | null;
+  /** Valor leído del comprobante: si no es el del aviso, lo decide una persona (QUI-1464). */
+  receipt_amount?: number | null;
   /** Veredicto FRAUD_SUSPECTED, o señales de edición con INCONSISTENT. */
   fraud: boolean;
   /** El comprobante ya se usó en otro pago de la tienda. */
@@ -65,7 +67,8 @@ export interface ScoreAiSignals {
 /**
  * Pesos aprobados por Rafael (T154): mandan el valor, la hora, la cuenta de
  * destino y ser el único pago que coincide (suman 100). Nombre, referencia y
- * comprobante son refuerzos: ayudan, pero nunca hacen falta para llegar.
+ * comprobante son refuerzos: ayudan, pero nunca hacen falta para llegar. La
+ * referencia suma poco porque casi ningún banco la envía (QUI-1464).
  */
 export const SCORE_WEIGHTS = Object.freeze({
   exact_amount: 40,
@@ -74,7 +77,7 @@ export const SCORE_WEIGHTS = Object.freeze({
   destination_account: 25,
   unique_candidate: 10,
   payer_name: 15,
-  reference: 20,
+  reference: 10,
   receipt_coherent: 10,
   fraud_penalty: -30,
 });
@@ -269,6 +272,22 @@ export function nameWordCount(value: string | null | undefined): number {
   return normalizeName(value).length;
 }
 
+/** «$ 10.000» en los textos del puntaje. */
+export function pesos(value: number): string {
+  return `$${value.toLocaleString('es-CO')}`;
+}
+
+/** Se leyó un valor en el comprobante y no es el del aviso: los dos, para mostrarlos. */
+function receiptAmountDiffers(notice: ScorableNotice, ai: ScoreAiSignals | undefined): string | null {
+  if (ai?.receipt_amount == null || isExactAmount(ai.receipt_amount, notice.amount)) return null;
+  return `El comprobante dice ${pesos(ai.receipt_amount)} y el aviso del banco ${pesos(notice.amount)}`;
+}
+
+/** Este banco nunca envía la referencia: no se muestra como si faltara (QUI-1464). */
+function neverSendsReference(noticeBank: string | null | undefined): boolean {
+  return !!supportedBank(noticeBank)?.never_sends?.includes('reference');
+}
+
 export const SINGLE_NAME_NOTE = 'El cliente solo tiene un nombre; no alcanza para comprobarlo';
 export const BANK_NAME_SUGGESTION = 'Elige el banco de la cuenta';
 
@@ -301,7 +320,7 @@ function explainAccount(payment: ScorablePayment, notice: ScorableNotice): Expla
   const byRecipient = neverSendsAccount(notice.bank);
   if (!notice.destination_account_last4 && byRecipient) {
     const name = supportedBank(notice.bank)?.name;
-    return { state: 'missing', text: `${name} no dice a qué cuenta llegó el dinero y no pudimos comprobarla: confírmala tú` };
+    return { state: 'neutral', text: `${name} no dice a qué cuenta llegó el dinero y no pudimos comprobarla: confírmala tú` };
   }
   if (!notice.destination_account_last4) return { state: 'missing', text: 'El aviso no dice a qué cuenta llegó el dinero' };
   if (!account?.last4) return { state: 'missing', text: 'El pago no tiene registrada la cuenta de destino' };
@@ -339,17 +358,21 @@ function buildConclusion(items: ScoreItem[], notice: ScorableNotice, ai: ScoreAi
     items.some((item) => item.key === key && item.state === state);
   const parts: string[] = [];
   const ok = nouns('ok');
-  const against = nouns('against');
+  // El comprobante con otro valor se dice aparte, con los dos valores.
+  const receipt = items.find((item) => item.key === 'receipt' && item.state === 'against');
+  const against = nouns('against').filter((noun) => noun !== ITEM_NOUNS.receipt);
   const missing = nouns('missing');
   if (ok.length) parts.push(`Coincide ${joinWords(ok)}.`);
   if (has('amount', 'partial')) parts.push('El valor es parecido, pero no exacto.');
   if (has('time', 'partial')) parts.push('La hora no es cercana.');
   if (against.length) parts.push(`No coincide ${joinWords(against)}.`);
+  if (receipt) parts.push(`${receipt.text}.`);
   if (has('unique', 'against')) parts.push('Hay otro pago o aviso con el mismo valor.');
   if (ai?.fraud) parts.push('El comprobante tiene señales de fraude.');
   if (ai?.reused) parts.push('El comprobante ya se usó en otro pago.');
   if (ai?.scheduled) parts.push('El comprobante es de una transferencia programada.');
   if (missing.length) parts.push(`Falta comprobar ${joinWords(missing)}.`);
+  if (has('account', 'neutral')) parts.push(`Confirma tú la cuenta: ${supportedBank(notice.bank)?.name} no la envía.`);
   if (notice.payer_bank) parts.push(`Pagó desde ${notice.payer_bank}.`);
   if (!notice.trusted) parts.push('Falta confirmar que el aviso sea del banco.');
   else if (ai?.ai_read_notice) parts.push('El aviso lo leyó la IA: revísalo antes de validar.');
@@ -412,12 +435,14 @@ function explainScore(input: {
   const paymentRef = normalizeReference(payment.receipt_reference) || normalizeReference(ai?.receipt_reference);
   if (input.reference_matches) add('reference', { state: 'ok', text: 'La referencia coincide' }, W.reference, W.reference, true);
   else if (!normalizeReference(notice.reference)) {
-    add('reference', { state: 'neutral', text: `Referencia: ${missingReferenceNote(notice.bank)}` }, 0, W.reference, true);
+    if (!neverSendsReference(notice.bank)) add('reference', { state: 'neutral', text: `Referencia: ${missingReferenceNote(notice.bank)}` }, 0, W.reference, true);
   } else if (!paymentRef) {
     add('reference', { state: 'neutral', text: 'El pago no tiene una referencia para compararla' }, 0, W.reference, true);
   } else add('reference', { state: 'against', text: 'La referencia es distinta' }, 0, W.reference, true);
 
-  if (ai?.receipt_coherent) {
+  const otherAmount = receiptAmountDiffers(notice, ai);
+  if (otherAmount) add('receipt', { state: 'against', text: otherAmount }, 0, W.receipt_coherent, true);
+  else if (ai?.receipt_coherent) {
     add('receipt', { state: 'ok', text: 'El comprobante coincide con el aviso' }, W.receipt_coherent, W.receipt_coherent, true);
   } else if (input.settings.ai_enabled) {
     const text = ai?.receipt_read
@@ -493,7 +518,7 @@ export function scoreCandidate(input: {
       aiSignals.push('comprobante coherente');
     }
     // La referencia que escribió el cliente manda; la leída por la IA solo la
-    // reemplaza si el pago no trae ninguna (misma regla +20).
+    // reemplaza si el pago no trae ninguna (misma regla).
     const aiRef = normalizeReference(ai.receipt_reference);
     if (!receiptRef && aiRef && aiRef === normalizeReference(notice.reference)) {
       referenceMatches = true;
@@ -514,6 +539,8 @@ export function scoreCandidate(input: {
     negatives.push('otro pago con el mismo valor en la ventana');
   }
   if (!notice.trusted) negatives.push('aviso no confiable');
+  const otherAmount = receiptAmountDiffers(notice, ai);
+  if (otherAmount) negatives.push(lowerFirst(otherAmount));
 
   // El tope va antes de restar: los refuerzos nunca tapan una señal de fraude.
   score = Math.min(score, 100) + (ai?.fraud ? SCORE_WEIGHTS.fraud_penalty : 0);
@@ -525,9 +552,9 @@ export function scoreCandidate(input: {
   // señales de fraude topan en «review»; reutilizado o programado → «alert».
   let band = bandFor(score, ambiguous, notice.trusted);
   // Los refuerzos no tapan una diferencia de dinero: sin el valor exacto, o si el
-  // aviso es de otra cuenta u otro banco, lo revisa una persona. «Verificado»
+  // aviso es de otra cuenta u otro banco, o el comprobante dice otro valor, lo revisa una persona. «Verificado»
   // habilita la validación en lote, que confirma el pago por su valor completo.
-  const differs = !isExactAmount(payment.amount, notice.amount) || account.state === 'against';
+  const differs = !isExactAmount(payment.amount, notice.amount) || account.state === 'against' || !!otherAmount;
   // QUI-1450: si el banco nunca dice la cuenta y no se comprobó, lo decide una persona.
   const unproven = neverSendsAccount(notice.bank) && !notice.destination_account_last4;
   if ((differs || unproven) && band === 'verified') band = 'review';

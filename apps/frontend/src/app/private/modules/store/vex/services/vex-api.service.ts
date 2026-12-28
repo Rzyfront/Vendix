@@ -1,7 +1,7 @@
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, catchError, map, of } from 'rxjs';
 import {
   replayEventSource,
   replayStreamUrl,
@@ -17,6 +17,7 @@ import {
   VexContextBudget,
   VexFollowup,
   VexFollowupEdits,
+  VexPaymentCheck,
   VexPlanProposal,
   VexPlanStep,
   VexScriptRun,
@@ -400,6 +401,7 @@ export class VexApiService {
   private readonly replayStreams = new Set<string>();
   private readonly chatBase = `${environment.apiUrl}/store/ai-chat`;
   private readonly vexBase = `${environment.apiUrl}/store/vex`;
+  private readonly paymentChecksBase = `${environment.apiUrl}/store/payment-checks`;
   private readonly vexiBase = `${environment.apiUrl}/store/vexi`;
 
   /** F5/T39: playbooks the person can start from the welcome gallery. */
@@ -417,6 +419,32 @@ export class VexApiService {
       .get<{ data: VexScriptRun }>(
         `${environment.apiUrl}/store/ai-agents/history/script-runs/${encodeURIComponent(runId)}`,
       )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1462: la consulta de un pago, puesta al día. Solo la ve quien preguntó. */
+  getPaymentCheck(checkId: number): Observable<VexPaymentCheck> {
+    return this.http
+      .get<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}`)
+      .pipe(map((res) => res.data));
+  }
+
+  /** La misma, para la espera: un fallo pasajero es `null`. */
+  getPaymentCheckQuietly(checkId: number): Observable<VexPaymentCheck | null> {
+    return this.getPaymentCheck(checkId).pipe(catchError(() => of(null)));
+  }
+
+  /** Uno de varios pagos iguales: sigue la misma consulta, con su comprobante. */
+  pickPaymentCheck(checkId: number, noticeId: number): Observable<VexPaymentCheck> {
+    return this.http
+      .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/pick`, { notice_id: noticeId })
+      .pipe(map((res) => res.data));
+  }
+
+  /** La misma validación de Pagos, con su permiso. */
+  applyPaymentCheck(checkId: number, paymentRef: string): Observable<VexPaymentCheck> {
+    return this.http
+      .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/apply`, { payment_ref: paymentRef })
       .pipe(map((res) => res.data));
   }
 

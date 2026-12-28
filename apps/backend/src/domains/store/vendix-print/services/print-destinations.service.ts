@@ -11,7 +11,13 @@ import {
 } from '../../kitchen-fire/kitchen-station-document.util';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
-import { DirectPrintFormat, KITCHEN_FORMAT, LOCAL_DOCUMENT_FORMAT, POS_FORMATS } from '../vendix-print.constants';
+import {
+  CertificateFormat,
+  DirectPrintFormat,
+  KITCHEN_FORMAT,
+  LOCAL_DOCUMENT_FORMAT,
+  POS_FORMATS,
+} from '../vendix-print.constants';
 import { pickPrintRoute } from '../utils/print-routing.util';
 import { ActivePrintRoute, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
@@ -82,6 +88,11 @@ export class PrintDestinationsService {
     return request.format_type === KITCHEN_FORMAT
       ? this.kitchen(request, routes)
       : [await this.document(request, routes)];
+  }
+
+  /** Un certificado de retención: no depende de ninguna caja. */
+  async resolveCertificate(format: CertificateFormat): Promise<PrintTarget | null> {
+    return targetOf(pickPrintRoute(await this.routes.activeRoutes(format), {}));
   }
 
   /**
@@ -249,7 +260,31 @@ export class PrintDestinationsService {
       });
       if (!note) throw notFound();
       title = `Remisión ${note.dispatch_number}`;
-    } else if (request.format_type === 'pos_electronic_invoice') {
+    } else if (request.format_type === 'quotation') {
+      const quotation = await this.prisma.quotations.findFirst({
+        where: { id },
+        select: { quotation_number: true },
+      });
+      if (!quotation) throw notFound();
+      title = `Cotización ${quotation.quotation_number}`;
+    } else if (request.format_type === 'purchase_order') {
+      const purchase = await this.prisma.purchase_orders.findFirst({
+        where: { id },
+        select: { order_number: true },
+      });
+      if (!purchase) throw notFound();
+      title = `Orden de compra ${purchase.order_number}`;
+    } else if (request.format_type === 'dispatch_route') {
+      const route = await this.prisma.dispatch_routes.findFirst({
+        where: { id, store_id: RequestContextService.getStoreId() },
+        select: { route_number: true },
+      });
+      if (!route) throw notFound();
+      title = `Guía de ruta ${route.route_number}`;
+    } else if (
+      request.format_type === 'pos_electronic_invoice' ||
+      request.format_type === 'fiscal_electronic_invoice'
+    ) {
       const invoice = await this.prisma.invoices.findFirst({
         where: { id },
         select: { order_id: true, invoice_number: true },

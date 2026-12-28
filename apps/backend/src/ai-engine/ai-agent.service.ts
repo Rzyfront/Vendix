@@ -1372,7 +1372,8 @@ export class AIAgentService {
   /**
    * Extracts the `ui_block` frame from a render tool's success envelope.
    *
-   * Only `vex_render_*`, `vex_block_transform`, `propose_write_batch` and the
+   * Only `vex_render_*`, `vex_block_transform`, `propose_write_batch`,
+   * `check_payment` and the
    * show-in-chat learning tools (`vex_show_*`) produce blocks; anything
    * else — including error envelopes and non-JSON results — answers null and
    * the turn simply carries no frame for that call.
@@ -1398,7 +1399,9 @@ export class AIAgentService {
                     ? 'file'
                     : toolName === 'propose_write_batch'
                       ? 'write_batch'
-                      : vexLearningBlockKind(toolName);
+                      : toolName === 'check_payment'
+                        ? 'payment_check'
+                        : vexLearningBlockKind(toolName);
     if (!renderKind && toolName !== 'vex_block_transform') return null;
     try {
       const parsed = JSON.parse(result) as {
