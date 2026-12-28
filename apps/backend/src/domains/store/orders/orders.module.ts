@@ -3,6 +3,9 @@ import { OrdersService } from './orders.service';
 import { OrdersController } from './orders.controller';
 import { OrdersBulkController } from './orders-bulk.controller';
 import { OrdersBulkService } from './orders-bulk.service';
+import { OrdersBulkEditController } from './orders-bulk-edit.controller';
+import { OrdersBulkEditService } from './orders-bulk-edit.service';
+import { ScheduledOrdersModule } from '../scheduled-orders/scheduled-orders.module';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { S3Module } from '@common/services/s3.module';
@@ -74,6 +77,8 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     ShippingModule,
     DispatchNotesModule,
     DispatchRoutesModule,
+    // QUI-1412: reprogramar en lote. No importa órdenes: sin ciclo.
+    ScheduledOrdersModule,
     PurchaseOrdersModule,
     // Sources for the `sales` and `orders` Vexi tool families. Both modules
     // only import ResponseModule + PrismaModule, so neither introduces a cycle.
@@ -91,10 +96,16 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     // Las herramientas de reembolso dicen qué productos manejan inventario.
     InventoryAdjustmentsModule,
   ],
-  controllers: [OrdersController, OrdersBulkController, OrderItemChangesController],
+  controllers: [
+    OrdersController,
+    OrdersBulkController,
+    OrdersBulkEditController,
+    OrderItemChangesController,
+  ],
   providers: [
     OrdersService,
     OrdersBulkService,
+    OrdersBulkEditService,
     OrderItemChangesService,
     // Sin dependencias; mismo patrón que PaymentsModule (precio de tarifa).
     PriceResolverService,

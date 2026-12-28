@@ -5,6 +5,8 @@
   [title]="request()?.title ?? 'Confirmar operación masiva'"
   [subtitle]="request()?.subtitle ?? ''"
   [closeOnBackdrop]="false"
+  [canClose]="canClose"
+  [showCloseButton]="stage() !== 'applying'"
 >
   <!-- ═══════════════ Calculando el dry-run ═══════════════════════════════ -->
   @if (stage() === 'previewing') {
@@ -67,7 +69,7 @@
         </div>
         <div class="rounded-xl border border-border bg-amber-50 px-3 py-2">
           <p class="text-[10px] font-semibold uppercase text-amber-700">
-            Se forzarán
+            {{ isEdit() ? 'Con aviso' : 'Se forzarán' }}
           </p>
           <p class="text-lg font-bold text-amber-700">
             {{ previewResult()!.warnings }}
@@ -104,8 +106,8 @@
           {{ previewResult()!.total === 1 ? 'orden' : 'órdenes' }}.
           @if (previewResult()!.skipped > 0) {
             {{ previewResult()!.skipped }} se
-            {{ previewResult()!.skipped === 1 ? 'omite' : 'omiten' }} por estar
-            ya en ese estado.
+            {{ previewResult()!.skipped === 1 ? 'omite' : 'omiten' }}
+            {{ isEdit() ? 'por tener ya ese cambio' : 'por estar ya en ese estado' }}.
           }
           @if (previewResult()!.errors > 0) {
             {{ previewResult()!.errors }} no
@@ -117,13 +119,20 @@
         </app-alert-banner>
       }
 
-      @if (previewResult()!.warnings > 0) {
+      @if (!isEdit() && previewResult()!.warnings > 0) {
         <app-alert-banner variant="warning" icon="alert-triangle">
           {{ previewResult()!.warnings }}
           {{ previewResult()!.warnings === 1 ? 'orden' : 'órdenes' }}
           {{ previewResult()!.warnings === 1 ? 'saltará' : 'saltarán' }} la
           máquina de estados. Se aplicará igual y quedará registrado como
           transición forzada en el historial de cada orden.
+        </app-alert-banner>
+      }
+
+      @if (notifiesCustomers() && applicableCount() > 0) {
+        <app-alert-banner variant="warning" icon="message-circle">
+          Si la tienda tiene activo el aviso de cambio de entrega, cada cliente
+          recibe un mensaje con la nueva fecha.
         </app-alert-banner>
       }
 
@@ -135,7 +144,7 @@
 
       @if (progress().totalBatches > 1) {
         <p class="text-[11px] text-text-secondary">
-          Se enviará en {{ progress().totalBatches }} lotes de 100 órdenes.
+          Se enviará en {{ progress().totalBatches }} lotes.
         </p>
       }
 
@@ -242,7 +251,7 @@
               @for (row of failedResults(); track row.id) {
                 <li class="px-3 py-2">
                   <p class="text-xs font-semibold text-text-primary">
-                    Orden #{{ row.id }}
+                    Orden {{ orderLabel(row.id) }}
                   </p>
                   <p class="mt-0.5 text-[11px] leading-tight text-error">
                     {{ row.message || row.code || 'Error sin detalle' }}
@@ -258,7 +267,7 @@
             <ul class="mt-1 flex flex-col gap-1.5" data-testid="bulk-warnings">
               @for (row of warningResults(); track row.id) {
                 <li>
-                  <p class="text-xs font-semibold">Orden #{{ row.id }}</p>
+                  <p class="text-xs font-semibold">Orden {{ orderLabel(row.id) }}</p>
                   @for (warning of row.warnings; track $index) {
                     <p class="text-[11px] leading-tight">{{ warning }}</p>
                   }

@@ -84,7 +84,7 @@
           />
           <app-options-dropdown
             [adaptive]="true"
-            [filters]="filterConfigs"
+            [filters]="filterConfigs()"
             [filterValues]="filterValues()"
             [isLoading]="fetching()"
             title="Filtros"
@@ -95,6 +95,27 @@
           />
         </div>
 
+        <app-orders-bulk-saved-filters
+          class="mb-2"
+          [values]="filterValues()"
+          (chosen)="onFilterChange($event)"
+        />
+
+        @if (totalItems() > 0) {
+          <div class="mb-2 flex flex-wrap items-center gap-2">
+            <app-button
+              variant="outline"
+              size="xsm"
+              [disabled]="fetching() || selectingFilter() || actionsLocked()"
+              [loading]="selectingFilter()"
+              (clicked)="selectAllFiltered()"
+            >
+              <app-icon slot="icon" name="list-checks" [size]="13" />
+              Seleccionar todas las del filtro ({{ totalItems() }})
+            </app-button>
+          </div>
+        }
+
         @if (fetching()) {
           <div class="flex items-center justify-center rounded-lg border border-border bg-surface p-8">
             <div class="inline-block h-7 w-7 animate-spin rounded-full border-2 border-primary border-t-transparent"></div>
@@ -104,7 +125,13 @@
           <div class="flex flex-col items-center justify-center rounded-lg border border-border bg-surface p-8 text-center">
             <app-icon name="shopping-bag" [size]="32" class="text-text-secondary" />
             <p class="mt-2 text-sm font-medium text-text-primary">No se encontraron órdenes</p>
-            <p class="text-xs text-text-secondary">Ajusta los filtros o crea una orden primero.</p>
+            <p class="text-xs text-text-secondary">
+              {{
+                invertedTotals()
+                  ? '«Valor desde» es mayor que «Valor hasta»: corrígelo en los filtros.'
+                  : 'Ajusta los filtros o crea una orden primero.'
+              }}
+            </p>
           </div>
         } @else {
           <!-- Tabla de resultados con checkboxes -->
@@ -143,7 +170,13 @@
                         attr.aria-label="Seleccionar orden {{ order.order_number }}"
                       />
                     </td>
-                    <td class="px-3 py-2 font-medium text-text-primary">{{ order.order_number }}</td>
+                    <td class="px-3 py-2 font-medium text-text-primary">
+                      {{ order.order_number }}
+                      <span class="block text-[11px] font-normal text-text-secondary md:hidden">
+                        {{ order.customer_name || 'Consumidor Final' }} ·
+                        {{ formatStatus(order.state) }}
+                      </span>
+                    </td>
                     <td class="hidden px-3 py-2 text-text-secondary md:table-cell">
                       {{ order.customer_name || 'Consumidor Final' }}
                     </td>
@@ -309,7 +342,8 @@
                 máximo de {{ maxIds }}.
               } @else {
                 Cada operación te mostrará qué órdenes puede afectar antes de
-                aplicarla · máximo {{ maxIds }} por operación
+                aplicarla · máximo {{ maxIds }}
+                ({{ maxPerRun }} al imprimir o facturar)
               }
             </p>
           </div>
@@ -447,6 +481,15 @@
     [(invoiceRunning)]="invoiceRunning"
     [ids]="selectedIdList()"
     (completed)="onInvoiceCompleted($event)"
+  />
+
+  <app-orders-bulk-edit-modal
+    [(modalOpen)]="editOpen"
+    [action]="editAction()"
+    [options]="options()"
+    [count]="selectedCount()"
+    [canCreateNotes]="canCreateNotes()"
+    (chosen)="onEditChosen($event)"
   />
 
   <app-orders-bulk-confirm-modal

@@ -284,7 +284,10 @@
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
+**/orders/bulk/orders-bulk-documents.service.spec.ts
+**/orders/bulk/orders-bulk-filters.util.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
+**/orders/bulk/orders-bulk-page.selection.spec.ts
 **/orders/bulk/orders-bulk-print.service.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
