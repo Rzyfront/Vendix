@@ -98,7 +98,7 @@ const CHECK_THIS =
 const DID_IT_ARRIVE = /^(ya )?(entro|llego|cayo|se reflejo) (ya )?(el|este|ese|la|esta|esa) (pago|plata|transferencia)( ya)?$/;
 /** Otra pregunta, u otro momento: eso lo entiende Vex. */
 const NOT_THIS_PAYMENT =
-  /\b(cuant[oa]s?|unidades|productos?|pedidos?|ventas?|clientes?|mercancia|cajas?|hoy|ayer|antier|anoche|manana|tarde|semana|mes|hora|horas|desde|entre|lunes|martes|miercoles|jueves|viernes|sabado|domingo|am|pm|a las?)\b/;
+  /\b(cuant[oa]s?|unidades|productos?|pedidos?|orden(?:es)?|facturas?|mesas?|ventas?|clientes?|mercancia|cajas?|hoy|ayer|antier|anoche|manana|tarde|semana|mes|hora|horas|desde|entre|lunes|martes|miercoles|jueves|viernes|sabado|domingo|am|pm|a las?)\b/;
 
 /** Se habla de plata aunque el número venga suelto. */
 const MONEY = /\b(pesos|cop|plata|pagos?|transferencias?|consignacion(es)?)\b/;
@@ -106,7 +106,7 @@ const MONEY = /\b(pesos|cop|plata|pagos?|transferencias?|consignacion(es)?)\b/;
 const COUNTED_THINGS =
   /\d ?(?:mil|lucas|k|millon|millones|palos?)? (?!(?:mil|lucas|k|millon|millones|palos?|hace|ya|ahora|ahorita|recien|de|del|a|al|en|por|para|con|y|o|un|este|ese|si|no|gracias)\b)[a-z]/;
 
-/** «45 mil», «$45.000», «45000 pesos», «1,2 millones». Sin señal de plata no es un valor. */
+/** «45 mil», «$45.000», «45000 pesos», «1,2 millones». Un pedazo de un número más largo, como un celular, no es un valor. */
 export function readSpokenAmount(text: string): number | null {
   const words = /(?<![\d.,])(\d+(?:[.,]\d{1,2})?)\s*(mil|lucas|k|millon(?:es)?|millón|palos?)\b(.*)/i.exec(text);
   if (words) {
@@ -115,7 +115,7 @@ export function readSpokenAmount(text: string): number | null {
     const unit = /^(mil|lucas|k)$/i.test(words[2]) ? 1_000 : 1_000_000;
     return Math.round(Number(words[1].replace(',', '.')) * unit);
   }
-  const digits = /\$?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,9})(?![\d.,]*\d)/.exec(text);
+  const digits = /(?<!\d[\d.,\s-]*)(\d{1,3}(?:[.,]\d{3})+|\d{4,9})(?![\d.,\s-]*\d)/.exec(text);
   return digits ? Number(digits[1].replace(/\D/g, '')) : null;
 }
 

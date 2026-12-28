@@ -39,11 +39,14 @@ export interface CheckQuestion {
   amount: number;
   asked_at: Date | null;
   reading: ReceiptHandoffReading | null;
+  /** Venta por la que se pregunta, si se indicó. */
+  payment_ref?: string | null;
 }
 
 export type CheckDecision =
   | { status: 'confirmed'; notice: CheckNotice }
-  | { status: 'already_used'; notice: CheckNotice }
+  /** `maybe_other`: hay uno igual ya usado, pero el preguntado puede ser otro que aún no llega. */
+  | { status: 'already_used'; notice: CheckNotice; maybe_other?: boolean }
   | { status: 'several_matches'; matches: PaymentCheckNoAnswer['matches'] }
   | { status: 'mismatch'; notice: CheckNotice | null; differences: PaymentCheckDifference[] }
   | { status: 'pending'; untrusted: boolean };
@@ -127,7 +130,12 @@ export function decideCheck(question: CheckQuestion, all: CheckNotice[], account
   );
   const nearestUsed = byNearest[0];
 
-  if (!free.length && nearestUsed) return { status: 'already_used', notice: nearestUsed };
+  if (!free.length && nearestUsed) {
+    const own = byNearest.find((n) => n.use && `${n.use.source_type}:${n.use.source_id}` === question.payment_ref);
+    if (own || byReference.length) return { status: 'already_used', notice: own ?? nearestUsed };
+    // Con la hora de la foto lejos del usado, son dos pagos distintos: el de esta persona no ha llegado.
+    if (!reading || distance(nearestUsed) <= CLOSE_MS) return { status: 'already_used', notice: nearestUsed, maybe_other: true };
+  }
   // Con foto, un aviso usado puede ser justo el de ESTA transferencia, y también el libre: elige la persona.
   if (reading && free.length && nearestUsed) {
     const nearestFree = Math.min(...free.map(distance));
@@ -147,7 +155,7 @@ export function decideCheck(question: CheckQuestion, all: CheckNotice[], account
       differences: [{ field: 'amount', asked: String(question.amount), bank: String(other.amount) }],
     };
   }
-  return { status: 'pending', untrusted: same.length > 0 };
+  return { status: 'pending', untrusted: same.some((n) => !used.includes(n)) };
 }
 
 function several(notices: CheckNotice[]): CheckDecision {

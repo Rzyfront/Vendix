@@ -73,6 +73,8 @@ export interface PaymentCheckAnswer {
   applied_to: null | { payment_ref: string; order_label: string };
   /** De varios pagos iguales, el aviso que eligió la persona: esta consulta ya no mira otro. */
   picked_notice_id?: number;
+  /** Con `already_used`: hay un pago igual ya usado, pero el preguntado puede ser otro. Con `follow_up_until` se sigue esperando. */
+  maybe_other?: boolean;
   /** El cobro quedó hecho, pero falló un paso posterior: hay que revisar la mesa o la orden. */
   warning?: boolean;
 }

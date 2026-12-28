@@ -9,7 +9,7 @@ import { DEFAULT_STORE_TIMEZONE, localDateString, resolveStoreTimezone } from '.
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
 import { parseLocalDateTime } from '../ai/payment-ai-signals';
-import { PaymentReceiptReuseService } from '../ai/payment-receipt-reuse.service';
+import { MIN_REFERENCE_LENGTH, PaymentReceiptReuseService } from '../ai/payment-receipt-reuse.service';
 import { PaymentReceiptSourceService } from '../ai/payment-receipt-source.service';
 import { ReadOnceDetail, ReceiptReadService, missingFields } from '../ai/receipt-read.service';
 import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
@@ -28,6 +28,7 @@ import {
 import { ReceiptHandoffReading } from '../contracts/receipt-handoff.contract';
 import { ResolvedAssistantSettings, parseValidatableRef } from '../payment-validation.types';
 import { LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
+import { normalizeReference } from '../services/payment-scoring';
 import { PaymentReceiptUploadService } from '../services/payment-receipt-upload.service';
 import { CLAIM_STALE_MS, PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { PaymentCheckFollowUpQueue } from './payment-check-follow-up.queue';
@@ -87,6 +88,8 @@ interface Subject {
   pinned: number | null;
   /** El que eligió la persona entre varios iguales: nunca se cambia por otro. */
   picked: number | null;
+  /** El que ya se dijo, con certeza, que se usó en otra venta. */
+  known_used: number | null;
   follow_up_until: Date | null;
 }
 
@@ -266,19 +269,24 @@ export class PaymentCheckService {
 
   /**
    * Un comprobante se aplica de a una venta por vez en la tienda: con dos pagos
-   * iguales, dos cajeros no lo usan a la vez en dos ventas. El cobro escribe en sus
+   * iguales, dos cajeros no lo usan a la vez en dos ventas. Dos fotos distintas de la
+   * misma transferencia se reconocen por la referencia y el valor. El cobro escribe en sus
    * propias conexiones y termina antes que esta transacción; si está ocupado no espera.
    */
   private async withReceiptLock<T>(row: Row, run: () => Promise<T>): Promise<T> {
     if (!row.receipt_sha256) return run();
-    const key = `payment_check_receipt:${row.store_id}:${row.receipt_sha256}`;
+    const reference = normalizeReference((await this.readingOf(row))?.reference);
+    const keys = [`payment_check_receipt:${row.store_id}:${row.receipt_sha256}`];
+    if (reference.length >= MIN_REFERENCE_LENGTH) keys.push(`payment_check_reference:${row.store_id}:${reference}:${Number(row.amount)}`);
     let started = false;
     let done: { result: T } | null = null;
     try {
       await this.prisma.$transaction(
         async (tx: Prisma.TransactionClient) => {
-          const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`;
-          if (!lock?.locked) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);
+          for (const key of keys) {
+            const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`;
+            if (!lock?.locked) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);
+          }
           started = true;
           done = { result: await run() };
         },
@@ -349,17 +357,25 @@ export class PaymentCheckService {
       applied_to: { payment_ref: paymentRef, order_label: label },
       ...(warning ? { warning } : {}),
     };
-    // El cobro ya quedó: lo que sigue no puede deshacerlo ni esconderlo.
-    try {
-      await this.prisma.payment_checks.update({
+    // El cobro ya quedó: lo que sigue no puede deshacerlo ni esconderlo, y si un paso falla el otro se hace igual.
+    await this.afterCharge(row.id, () =>
+      this.prisma.payment_checks.update({
         where: { id: row.id },
         data: { applied_payment_ref: paymentRef, applied_at: new Date(), answer: answer as unknown as Prisma.InputJsonValue },
-      });
-      if (row.attachment_id && row.receipt_sha256) await this.keepReceipt(row, parsed, paymentRef, ctx.storeId);
-    } catch (error) {
-      this.logger.warn(`PAYVAL_CHECK apply follow-up failed check=${row.id}: ${(error as Error)?.message}`);
+      }),
+    );
+    if (row.attachment_id && row.receipt_sha256) {
+      await this.afterCharge(row.id, () => this.keepReceipt(row, parsed, paymentRef, ctx.storeId));
     }
     return answer;
+  }
+
+  private async afterCharge(checkId: number, step: () => Promise<unknown>): Promise<void> {
+    try {
+      await step();
+    } catch (error) {
+      this.logger.warn(`PAYVAL_CHECK apply follow-up failed check=${checkId}: ${(error as Error)?.message}`);
+    }
   }
 
   /**
@@ -449,6 +465,7 @@ export class PaymentCheckService {
       payment_ref: row.payment_ref,
       pinned: picked ?? (row.status === 'confirmed' ? row.notice_id : null),
       picked,
+      known_used: row.status === 'already_used' && !maybeOtherIn(row) ? row.notice_id : null,
       follow_up_until: row.follow_up_until,
     };
     const accounts = await this.accounts(settings);
@@ -514,16 +531,15 @@ export class PaymentCheckService {
       // El que eligió la persona ya no sirve: no se cambia solo por el de otro cliente.
       if (subject.picked) return { status: 'pending', untrusted: true };
     }
-    const notices = await this.loadNotices(
-      {
-        occurred_at: { gte: subject.from, lte: subject.to },
-        // Sin foto solo se miran los avisos con el valor preguntado.
-        ...(subject.reading ? { amount: { not: null } } : { amount: subject.amount }),
-      },
-      settings,
-      accounts,
-    );
-    return decideCheck(subject, notices, accounts);
+    if (subject.known_used) {
+      const [notice] = await this.loadNotices({ id: subject.known_used }, settings, accounts);
+      if (notice?.use && isAuthentic(notice)) return { status: 'already_used', notice };
+    }
+    const occurred_at = { gte: subject.from, lte: subject.to };
+    // Los del valor preguntado van aparte: ningún otro movimiento los deja por fuera del tope.
+    const same = await this.loadNotices({ occurred_at, amount: subject.amount }, settings, accounts);
+    const others = subject.reading ? await this.loadNotices({ occurred_at, amount: { not: subject.amount } }, settings, accounts) : [];
+    return decideCheck(subject, [...same, ...others], accounts);
   }
 
   private async toAnswer(
@@ -538,7 +554,9 @@ export class PaymentCheckService {
     const status = used ? 'already_used' : saleDiffers ? 'mismatch' : decision.status;
     const receipt_state = subject.reading?.rejected ? 'rejected' : subject.reading?.scheduled ? 'scheduled' : null;
     const untrusted = decision.status === 'pending' && decision.untrusted;
-    const waiting = status === 'pending' && !receipt_state && !untrusted && !!subject.follow_up_until && subject.follow_up_until > new Date();
+    const maybeOther = status === 'already_used' && decision.status === 'already_used' && !!decision.maybe_other;
+    const open = maybeOther || (status === 'pending' && !receipt_state && !untrusted);
+    const waiting = open && !!subject.follow_up_until && subject.follow_up_until > new Date();
     const options = status === 'confirmed' && this.can(VALIDATE_PERMISSION) ? await this.saleOptions(subject.amount, onlyRef) : [];
     return {
       outcome: 'answered',
@@ -567,6 +585,7 @@ export class PaymentCheckService {
       receipt_state,
       applied_to: null,
       ...(subject.picked ? { picked_notice_id: subject.picked } : {}),
+      ...(maybeOther ? { maybe_other: true } : {}),
     };
   }
 
@@ -603,7 +622,7 @@ export class PaymentCheckService {
       receipt_sha256: subject.sha256,
     };
     if (answer.status === 'confirmed') await this.blocked.resolveMissingNotice(base);
-    if (!firstSettle) return;
+    if (!firstSettle || answer.follow_up_until) return;
     // Preguntar dos veces por el mismo pago no es un intento: hace falta OTRA venta.
     if (answer.status === 'already_used' && subject.payment_ref && !answer.used_in?.same_payment) {
       await this.blocked.record({ ...base, reason: 'already_used', conflicting_payment_ref: answer.used_in?.payment_ref });
@@ -693,7 +712,8 @@ export class PaymentCheckService {
         destination_account_last4: true,
         use: { select: { source_type: true, source_id: true, used_at: true, used_by_user_id: true } },
       },
-      orderBy: { id: 'asc' },
+      // Si se llega al tope, quedan los recién llegados.
+      orderBy: { id: 'desc' },
       take: 200,
     });
     const complete = rows.flatMap((row) =>
@@ -940,6 +960,9 @@ export class PaymentCheckService {
 
 /** El pago que la persona ya eligió en esta consulta. */
 const pickedIn = (row: Row): number | null => (row.answer as { picked_notice_id?: number } | null)?.picked_notice_id ?? null;
+
+/** Se dijo que hay un pago igual ya usado, sin asegurar que sea el preguntado. */
+const maybeOtherIn = (row: Row): boolean => !!(row.answer as { maybe_other?: boolean } | null)?.maybe_other;
 
 const answerCode = (result: PaymentCheckResult): string => (result.outcome === 'answered' ? result.status : result.reason);
 

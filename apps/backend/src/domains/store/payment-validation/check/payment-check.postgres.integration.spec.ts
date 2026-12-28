@@ -316,15 +316,92 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     expect(await paymentState(second.paymentId)).toBe('pending');
   });
 
-  it('dos cajeros aplican a la vez el mismo comprobante a dos ventas, con dos pagos iguales: solo una queda cobrada', async () => {
+  /** El pago de Ana ya quedó en su venta; el banco lo avisó hace `minutes`. */
+  async function usedByAna(amount: number, minutes: number) {
+    const first = await sale(amount);
+    const bank = await notice(amount, { payer_name: 'Ana Cliente', occurred_at: new Date(Date.now() - minutes * 60_000) });
+    await as(ana, () => actionsOf(server()).validate(first.ref, { notice_id: bank.id }));
+    expect(await paymentState(first.paymentId)).toBe('succeeded');
+    return first;
+  }
+
+  it('otro cliente pagó lo mismo minutos antes: el de Beto sigue pendiente y avisa cuando llega', async () => {
+    const amount = nextAmount();
+    await usedByAna(amount, 6);
+    reads(amount, { payer_name: 'Beto Cliente' });
+    const file = await photo(beto, `beto-lejos-${run}`);
+    queue.schedule.mockClear();
+    const { check_id, ...first } = answered(await as(beto, () => server().check({ channel: 'whatsapp', attachment_id: file })));
+    expect(first).toMatchObject({ status: 'pending', used_in: null, untrusted_notice: false, follow_up_until: expect.any(String) });
+    expect(queue.schedule).toHaveBeenCalledWith(check_id);
+
+    const bank = await notice(amount, { payer_name: 'Beto Cliente' });
+    expect(await as(beto, () => server().followUp(check_id))).toMatchObject({
+      settled: true, answer: { status: 'confirmed', bank_notice: { notice_id: bank.id } },
+    });
+  });
+
+  it('con el pago usado casi a la misma hora no asegura que sea ese, y sigue esperando', async () => {
+    const amount = nextAmount();
+    const first = await usedByAna(amount, 0);
+    const second = await sale(amount);
+    reads(amount, { payer_name: 'Beto Cliente' });
+    const ask = async (name: string) => {
+      const file = await photo(beto, `${name}-${run}`);
+      return answered(await as(beto, () => server().check({ channel: 'whatsapp', attachment_id: file, payment_ref: second.ref })));
+    };
+    const doubt = { status: 'already_used', maybe_other: true, can_apply: false, used_in: { payment_ref: first.ref } };
+    const [arrives, expires] = [await ask('beto-llega'), await ask('beto-vence')];
+    for (const result of [arrives, expires]) expect(result).toMatchObject({ ...doubt, follow_up_until: expect.any(String) });
+    expect(await as(beto, () => server().followUp(arrives.check_id))).toMatchObject({ settled: false, waiting: true });
+    // Mientras espera no es un intento frenado.
+    expect(await attempts({ payment_ref: second.ref })).toEqual([]);
+
+    // Se vence la espera sin otro aviso: ahí sí termina.
+    await db.payment_checks.update({ where: { id: expires.check_id }, data: { follow_up_until: new Date(Date.now() - 1000) } });
+    expect(await as(beto, () => server().followUp(expires.check_id))).toMatchObject({ settled: true, answer: { ...doubt, follow_up_until: null } });
+    expect(await attempts({ payment_ref: second.ref })).toEqual([expect.objectContaining({ reason: 'already_used' })]);
+
+    // Llega otro igual: la persona elige.
+    await notice(amount, { payer_name: 'Beto Cliente' });
+    expect(await as(beto, () => server().followUp(arrives.check_id))).toMatchObject({ settled: true, answer: { reason: 'several_matches' } });
+  });
+
+  it('si falla guardar la consulta después del cobro, el comprobante queda guardado igual', async () => {
+    const amount = nextAmount();
+    await notice(amount);
+    const { ref } = await sale(amount);
+    reads(amount);
+    const content = `sin-guardar-${run}`;
+    const file = await photo(ana, content);
+    const { check_id } = answered(await as(ana, () => server().check({ channel: 'vex', attachment_id: file })));
+    const service = server();
+    const broken = (target: any, name: string, value: unknown) =>
+      new Proxy(target, {
+        get: (t, key) => (key === name ? value : typeof t[key] === 'function' ? t[key].bind(t) : t[key]),
+      });
+    const failing = async () => {
+      throw new Error('Sin conexión');
+    };
+    (service as any).prisma = broken(prisma, 'payment_checks', broken(prisma.payment_checks, 'update', failing));
+    expect(await as(ana, () => service.apply(check_id, ref))).toMatchObject({ applied_to: { payment_ref: ref } });
+    const sha = createHash('sha256').update(content).digest('hex');
+    expect(await db.payment_receipt_fingerprints.count({ where: { store_id: store, receipt_sha256: sha } })).toBe(1);
+  });
+
+  it.each([
+    ['el mismo comprobante', null],
+    ['dos fotos distintas de la misma transferencia', 'M-5566 7788'],
+  ])('dos cajeros aplican a la vez %s a dos ventas, con dos pagos iguales: solo una queda cobrada', async (_, reference) => {
     for (let round = 0; round < 5; round++) {
       const amount = nextAmount();
       const sales = [await sale(amount), await sale(amount)];
       const banks = [await notice(amount, { payer_name: 'Ana Cliente' }), await notice(amount, { payer_name: 'Beto Cliente' })];
-      reads(amount);
+      // La referencia cambia en cada vuelta; el banco no la manda.
+      reads(amount, { reference: reference && `${reference}${round}` });
       const asked = await Promise.all(
         [ana, beto].map(async (user, i) => {
-          const file = await photo(user, `a-la-vez-${round}-${run}`);
+          const file = await photo(user, `a-la-vez-${reference ? `${user}-` : ''}${round}-${run}`);
           const result = await as(user, () => server().check({ channel: 'vex', attachment_id: file }));
           if (result.outcome === 'answered') throw new Error('Adivinó');
           await as(user, () => server().pick(result.check_id as number, banks[i].id));
@@ -578,6 +655,23 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     expect(result.sale_options.map((option) => option.payment_ref)).toEqual([ref]);
     expect(await as(beto, () => server().apply(result.check_id, ref))).toMatchObject({ applied_to: { payment_ref: ref } });
     expect(await paymentState(paymentId)).toBe('succeeded');
+  });
+
+  it('con cientos de avisos de otros valores en el margen, el suyo recién llegado se encuentra', async () => {
+    const amount = nextAmount();
+    await db.bank_payment_notices.createMany({
+      data: Array.from({ length: 210 }, (_, i) => ({
+        store_id: store, status: 'unassigned' as const, bank: 'bancolombia', amount: 1_000 + i, occurred_at: new Date(),
+        destination_account_last4: LAST4, parse_status: 'template' as const, signature_method: 'dkim', signature_verified: true,
+        forwarder_authorized: true, ses_message_id: `muchos-${run}-${i}`, content_hash: `muchos-${run}-${i}`, received_at: new Date(),
+      })),
+    });
+    const bank = await notice(amount);
+    reads(amount);
+    const file = await photo(ana, `muchos-${run}`);
+    expect(answered(await as(ana, () => server().check({ channel: 'vex', attachment_id: file })))).toMatchObject({
+      status: 'confirmed', bank_notice: { notice_id: bank.id },
+    });
   });
 
   it('una instrucción escrita en la foto no cambia la respuesta', async () => {

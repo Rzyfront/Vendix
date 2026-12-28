@@ -101,12 +101,14 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
               ? {
                   check_id: result.check_id,
                   status: result.status,
+                  ...(result.maybe_other ? { maybe_other: true } : {}),
                   can_apply: channel === 'vex' && result.can_apply,
                   sale_options: channel === 'vex' ? result.sale_options : [],
                 }
               : { status: result.reason, check_id: result.check_id, matches: result.matches, asked_amount: result.asked_amount }),
             next_step: on_card
-              ? 'La respuesta y los botones ya están en una tarjeta que se actualiza sola: di solo una frase con el resultado. No vuelvas a consultar mientras espera.'
+              ? 'La respuesta y los botones ya están en una tarjeta que se actualiza sola: di solo una frase con el resultado. No vuelvas a consultar mientras espera.' +
+                (result.maybe_other ? ' Hay un pago igual ya usado, pero no asegures que sea este: puede ser otro que aún no llega.' : '')
               : result.outcome === 'needs_input' && result.reason === 'several_matches'
                 ? 'Repite message tal cual. Cuando la persona elija, llama otra vez solo con check_id y el notice_id de ese pago: así queda el mismo comprobante.'
                 : 'Repite message tal cual.',

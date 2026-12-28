@@ -71,6 +71,15 @@ function answered(answer: PaymentCheckAnswer, options: CheckTextOptions): string
       const where = used
         ? ` en ${used.order_label}, ${checkWhen(used.used_at, tz, now)}. Lo registró ${plainName(used.used_by) ?? 'el asistente de pagos'}`
         : '';
+      if (answer.maybe_other) {
+        return [
+          `🔁 Hay un pago igual que ya se usó${where}.`,
+          detail && `Entraron ${detail}`,
+          answer.follow_up_until
+            ? 'Si es ese, no lo uses para otra venta. Si es otro, todavía no se refleja: sigo revisando unos minutos y te digo si llega.'
+            : 'No llegó otro pago igual. Mira tu banco antes de entregar.',
+        ];
+      }
       return [`🔁 Ese pago ya se usó${where}.`, detail && `Entraron ${detail}`, 'No lo uses para otra venta.'];
     }
     case 'mismatch':

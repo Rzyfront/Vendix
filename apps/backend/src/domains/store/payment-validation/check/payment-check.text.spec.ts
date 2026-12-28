@@ -44,6 +44,14 @@ describe('describeCheck', () => {
     expect(text).toContain('🔁 Ese pago ya se usó en Mesa 3, el 04/01/2027');
     expect(text).toContain('Lo registró Beto Prueba');
     expect(say(answer({ status: 'already_used', used_in: { ...used_in, same_payment: true } }))).toContain('ya estaba validado');
+
+    // Puede ser el de otro cliente: no lo asegura y dice si sigue esperando.
+    const maybe = { status: 'already_used' as const, used_in, maybe_other: true };
+    const waiting = say(answer({ ...maybe, follow_up_until: '2027-01-05T21:05:00Z' }));
+    expect(waiting).toContain('🔁 Hay un pago igual que ya se usó en Mesa 3');
+    expect(waiting).toContain('sigo revisando unos minutos');
+    expect(waiting).not.toContain('Ese pago ya se usó');
+    expect(say(answer(maybe))).toContain('No llegó otro pago igual. Mira tu banco antes de entregar.');
   });
 
   it('no coincide: dice qué cambia', () => {

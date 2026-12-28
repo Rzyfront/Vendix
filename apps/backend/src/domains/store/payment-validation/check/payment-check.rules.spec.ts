@@ -106,6 +106,36 @@ describe('decideCheck', () => {
     }
   });
 
+  describe('solo hay un aviso igual y ya se usó: puede ser el pago de otro cliente', () => {
+    const photo = (minutes: number, over: Record<string, unknown> = {}) => ask({ asked_at: min(minutes), reading: reading(over) });
+
+    it('con la foto a más de 3 minutos, el suyo sigue pendiente y al llegar se confirma', () => {
+      for (const minutes of [-4, 5, 9]) {
+        expect(decideCheck(photo(minutes), [used(1)], ACCOUNTS)).toEqual({ status: 'pending', untrusted: false });
+        const arrived = [used(1), notice({ id: 2, occurred_at: min(minutes) })];
+        expect(decideCheck(photo(minutes), arrived, ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
+      }
+    });
+
+    it('más cerca, sin hora o sin foto, lo dice sin asegurar que sea ese', () => {
+      for (const question of [photo(0), photo(2), photo(3), ask({ reading: reading() }), ask()]) {
+        expect(decideCheck(question, [used(1)], ACCOUNTS)).toMatchObject({ status: 'already_used', notice: { id: 1 }, maybe_other: true });
+      }
+    });
+
+    it('con la misma referencia, o si es la venta por la que se pregunta, es seguro', () => {
+      const referenced = photo(9, { reference: 'M12345678' });
+      expect(decideCheck(referenced, [used(1, { reference: 'M12345678' })], ACCOUNTS)).toEqual({ status: 'already_used', notice: expect.anything() });
+      const sale = ask({ asked_at: min(9), reading: reading(), payment_ref: 'order_payment:7' });
+      expect(decideCheck(sale, [used(1)], ACCOUNTS)).toEqual({ status: 'already_used', notice: expect.anything() });
+    });
+
+    it('un aviso sin comprobar se sigue diciendo', () => {
+      const doubtful = notice({ id: 2, signature_verified: false });
+      expect(decideCheck(photo(5), [used(1), doubtful], ACCOUNTS)).toEqual({ status: 'pending', untrusted: true });
+    });
+  });
+
   it('un aviso ya usado se dice; con otro libre igual, no se adivina', () => {
     expect(decideCheck(ask(), [used(1)], ACCOUNTS)).toMatchObject({ status: 'already_used' });
     const both = [used(1), notice({ id: 2, occurred_at: min(4) })];

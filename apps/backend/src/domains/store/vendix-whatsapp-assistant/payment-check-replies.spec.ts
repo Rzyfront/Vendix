@@ -57,12 +57,15 @@ describe('preguntar por un pago con palabras', () => {
 
   it.each([
     '¿Cuántos pedidos entraron hoy?', '¿Entraron 45 mil ayer?', 'llegaron 45 unidades', 'llegaron 2000 vasos', 'ya llegaron las 1.500 servilletas', 'llegaron 45 mil tapas', 'cuánto entró', '¿llegó la mercancía de 45.000?',
+    '¿entró el pago de 3001234567?', 'llegó la transferencia del 310 456 7890', 'llegó la plata del +57 3104567890',
+    'llegó el pago de la orden 10432', 'entró el pago de la factura 20451', 'entró el pago de la mesa 1204',
   ])('«%s» la entiende Vex', (text) => expect(readCommand(text).kind).toBe('ask'));
 
   it('un valor dudoso no se adivina', () => {
     expect(readSpokenAmount('45 mil 500')).toBeNull();
     expect(readSpokenAmount('$45.000,50')).toBeNull();
     expect(readSpokenAmount('hola')).toBeNull();
+    for (const phone of ['3001234567', '300 123 4567', '300-1234567']) expect(readSpokenAmount(phone)).toBeNull();
   });
 
   it('los botones vuelven con lo que se eligió', () => {
