@@ -15,6 +15,7 @@ import {
   alertIdentityFromRequest,
   safeRouteParams,
 } from '../../../../common/platform-alerts/platform-alert-sanitize';
+import { uncaughtDataErrorStatus } from '../../../../common/filters/http-exception.filter';
 import { getRequestIdFromRequest } from '../../../../common/middleware/request-id.middleware';
 
 const EXCLUDED_PATHS = [
@@ -84,7 +85,9 @@ export class PerformanceInterceptor implements NestInterceptor {
         this.collector.record({ method, path, statusCode, duration });
         this.collector.trackActiveRequest(-1);
         // Un 5xx ya tiene su propio aviso, con la misma causa (QUI-1439).
-        if (statusCode < 500) reportSlow(statusCode, duration);
+        // Un error de datos sin atrapar sale como 4xx: el filtro no lo avisa.
+        const answered = uncaughtDataErrorStatus(err) ?? statusCode;
+        if (answered < 500) reportSlow(answered, duration);
         throw err;
       }),
     );
