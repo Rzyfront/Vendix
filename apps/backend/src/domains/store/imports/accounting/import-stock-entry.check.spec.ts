@@ -4,6 +4,7 @@ jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec')
 import * as fs from 'fs';
 import * as path from 'path';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { TestingModule } from '@nestjs/testing';
 import type { Cache } from 'cache-manager';
 import { canonicalMappingKey } from '@common/services/data/default-account-mappings.data';
@@ -21,13 +22,20 @@ import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-appl
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
-import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
+import { ImportApplyQueueLauncher } from '../apply/import-apply.launcher';
+import { ImportApplyShutdownSignals, PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
+import type { ImportApplyJobData } from '../apply/import-apply.types';
 import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
-import type { MovementKind } from '../contracts/imports-contract';
+import { importCancelKey, type MovementKind } from '../contracts/imports-contract';
 import { ImportSourceRemoveService } from '../ingest/import-source-remove.service';
+import type { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
+import { ImportRunControlService } from '../runs/import-run-control.service';
+import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
+import { ImportRunsService } from '../runs/import-runs.service';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -624,20 +632,145 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     await expect(inStore(a, () => lifecycle.continuePartial(run.public_id))).resolves.toEqual({ status: 'queued' });
   });
 
-  it('«Continuar» después de «Detener»: la carga sigue hasta el final, sin repetir', async () => {
+  /**
+   * «Cargar», «Detener» and «Continuar» with the real services over ONE Redis:
+   * the button hands its job over, the load reads the stop the control wrote,
+   * and leaving the load clears its key. Doubles: Redis, the queue, the bell,
+   * the audit and whoever listens to the end of the load.
+   */
+  function stoppableLoad(store: SpecStore, run: Run) {
+    const redis = new FakeRedis() as any;
+    const registry = app.get(ImportTargetRegistry, { strict: false });
+    const outcomes = new ImportRunOutcomesService(prisma, { notify: async () => [] } as any, new EventEmitter2(), redis);
+    const repo = new ImportApplyRepository(outcomes);
+    const tx = new PrismaImportApplyTransactions(prisma);
+    const locks = new ImportApplyLockService(redis);
+    const control = new ImportRunControlService(
+      app.get(ImportRunsService, { strict: false }),
+      tx,
+      repo,
+      locks,
+      { getJob: async () => null } as any,
+      redis,
+      { log: async () => undefined } as any,
+      new PrismaImportRevertInterruptedPages(repo, registry),
+      outcomes,
+    );
+    const jobs: { data: ImportApplyJobData; id: string }[] = [];
+    const launcher = new ImportApplyQueueLauncher(
+      tx,
+      { enqueue: async (data: ImportApplyJobData, id: string) => void jobs.push({ data, id }) },
+      repo,
+    );
+    jest.spyOn(app.get(ImportApplyLauncher, { strict: false }), 'launch').mockImplementation(((...args: Parameters<ImportApplyLauncher['launch']>) => launcher.launch(...args)) as never);
+
+    const cancelKey = () => redis.exists(importCancelKey(run.public_id)) as Promise<number>;
+    /** What each «Detener» answered and left written, read right after it. */
+    const stops: { answer: string; status: string; cancel_requested_at: Date | null; key: number }[] = [];
+    const stop = async (): Promise<void> => {
+      const answer = await inStore(store, () => control.cancel(run.public_id));
+      const { status, cancel_requested_at } = await current(run);
+      stops.push({ answer, status, cancel_requested_at, key: await cancelKey() });
+    };
+    /** The load reports each page once it is saved: that is when the person stops it. */
+    let pages = 0;
+    const stopAfter = new Set<number>();
+    const progress = {
+      publish: async () => {
+        pages += 1;
+        if (stopAfter.has(pages)) await stop();
+        return true;
+      },
+      publishPersisted: async () => true,
+    } as unknown as ImportProgressPublisher;
+    const worker = new ImportApplyRunner(
+      repo,
+      locks,
+      registry,
+      tx,
+      new FixedPermissions('all'),
+      new ImportApplyShutdownSignals(redis),
+      new SystemImportApplyClock(),
+      undefined,
+      progress,
+    );
+    /** The worker takes the job the last button left in the queue. */
+    const work = (): Promise<unknown> => {
+      const { data, id } = jobs[jobs.length - 1];
+      return inStore(store, () => worker.execute(data, id));
+    };
+    return { jobs, stops, stop, stopAfter, work, cancelKey, resume: () => inStore(store, () => lifecycle.continuePartial(run.public_id)) };
+  }
+
+  /** What the store has; repeated, a product shows up in `products`, its stock in `units` and its entry in `entries`. */
+  async function loadedIn(store: SpecStore) {
+    const saved: any[] = await db().products.findMany({ where: { store_id: store.store_id }, include: { stock_levels: true } });
+    const entries = await entriesOf(store);
+    return {
+      products: saved.length,
+      skus: new Set(saved.map((p) => p.sku)).size,
+      units: [...new Set(saved.map((p) => p.stock_levels.reduce((n: number, s: any) => n + Number(s.quantity_on_hand), 0)))],
+      adjustments: await adjustmentsOf(store),
+      entries: entries.length,
+      adjustments_with_entry: new Set(entries.map((e) => e.source_id)).size,
+    };
+  }
+  const once = (n: number, units: number) => ({ products: n, skus: n, units: [units], adjustments: n, entries: n, adjustments_with_entry: n });
+
+  it('«Continuar» después de «Detener», dos veces: la carga sigue hasta el final, sin repetir productos, existencias ni asientos', async () => {
     const a = await createStore('A');
-    const row = item(1_000, 5);
-    const run = await review(a, [productsSheet([row])]);
+    // With «Cantidad» a page has 50 rows (`STOCK_PAGE_ROWS`): 50, 50 and 5.
+    const run = await review(a, [productsSheet(Array.from({ length: 105 }, () => item(1_000, 5)))]);
+    const { jobs, stops, stopAfter, work, cancelKey, resume } = stoppableLoad(a, run);
+    const pagesDone = async () => (await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } })).apply_cursor.pages_done;
+    stopAfter.add(1).add(2);
     await confirm(a, run);
-    await db().import_runs.update({
-      where: { id: run.id },
-      data: { status: 'partial', cancel_requested_at: new Date(), undo_until: new Date(Date.now() + 6 * 86_400_000), completed_at: new Date() },
+
+    for (const page of [1, 2]) {
+      expect(await work()).toBe('partial');
+      // The real stop: asked while it loads, with its two signals.
+      expect(stops).toHaveLength(page);
+      expect(stops[page - 1]).toEqual({ answer: 'requested', status: 'applying', cancel_requested_at: expect.any(Date), key: 1 });
+      // What was saved stays; the load answered the key, and the column is still there.
+      expect(await current(run)).toMatchObject({ status: 'partial', cancel_requested_at: stops[page - 1].cancel_requested_at });
+      expect(await cancelKey()).toBe(0);
+      expect(await pagesDone()).toBe(page);
+      expect(await loadedIn(a)).toEqual(once(50 * page, 5));
+
+      await expect(resume()).resolves.toEqual({ status: 'queued' });
+      expect(await current(run)).toMatchObject({ status: 'queued', cancel_requested_at: null });
+    }
+
+    expect(await work()).toBe('completed');
+    expect(jobs.map((job) => job.data.kind)).toEqual(['confirm', 'continue', 'continue']);
+    expect(await current(run)).toMatchObject({ status: 'completed', cancel_requested_at: null, counters: { created: 105, errors: 0 } });
+    expect(await pagesDone()).toBe(3);
+    expect(await loadedIn(a)).toEqual(once(105, 5));
+    expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 105, total: '525000.00', created: 105, in_process: 0, missing: 0 });
+  }, 180_000);
+
+  it('«Cargar» otra vez una carga que se cayó antes de su primera página con «Detener» pedido: llega al final', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5), item(1_000, 5)])]);
+    const { stops, stop, work, cancelKey } = stoppableLoad(a, run);
+    await confirm(a, run);
+    // The person stops it while it prepares its first page, and it breaks right there.
+    jest.spyOn(app.get(ImportTargetRegistry, { strict: false }).require('products') as any, 'previewTree').mockImplementationOnce(async () => {
+      await stop();
+      throw new Error('a propósito');
     });
-    await inStore(a, () => lifecycle.continuePartial(run.public_id));
-    expect((await current(run)).cancel_requested_at).toBeNull();
-    await execute(a, run);
-    expect((await current(run)).status).toBe('completed');
-    expect(await db().products.count({ where: { store_id: a.store_id, sku: row[1] } })).toBe(1);
+    expect(await work()).toBe('ready');
+    expect(stops).toEqual([{ answer: 'requested', status: 'applying', cancel_requested_at: expect.any(Date), key: 1 }]);
+    // Back to «Listo para cargar» with nothing written, and the old request on the run.
+    expect(await current(run)).toMatchObject({ status: 'ready', completed_at: null, cancel_requested_at: stops[0].cancel_requested_at });
+    expect(await cancelKey()).toBe(0);
+    expect(await loadedIn(a)).toMatchObject({ products: 0, adjustments: 0, entries: 0 });
+
+    await confirm(a, run);
+    expect(await current(run)).toMatchObject({ status: 'queued', cancel_requested_at: null });
+    expect(await work()).toBe('completed');
+    expect(await current(run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+    expect(await loadedIn(a)).toEqual(once(2, 5));
   });
 
   /** Products already loaded and the stock sheet still to write. */
