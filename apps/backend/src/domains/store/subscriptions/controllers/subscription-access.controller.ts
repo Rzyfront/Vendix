@@ -8,6 +8,8 @@ import {
   AiPoolService,
   type AiPoolSource,
 } from '../services/ai-pool.service';
+import { AiPoolDetailService } from '../services/ai-pool-detail.service';
+import { UserRole } from '../../../auth/enums/user-role.enum';
 import type { AiPoolStatus } from '../types/ai-pool';
 import {
   AgentQuotaService,
@@ -49,6 +51,7 @@ export class SubscriptionAccessController {
     // cuotas-ia-planes (S5) — the store's AI pool meter. Optional and last
     // like the one above: without it the response has no `ai_pool`.
     @Optional() private readonly aiPool?: AiPoolService,
+    @Optional() private readonly aiPoolDetail?: AiPoolDetailService,
   ) {}
 
   @Get('current/access')
@@ -248,6 +251,33 @@ export class SubscriptionAccessController {
         ...(ai_pool && { ai_pool }),
       },
       'Usage retrieved',
+    );
+  }
+
+  /**
+   * QUI-1477 — what the store spent its AI balance on this month. Same access
+   * as `usage`; who spent it is only for the person who manages the plan.
+   */
+  @Get('usage/ai-detail')
+  async getAiDetail() {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId || !this.aiPoolDetail) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const detail = await this.aiPoolDetail.getDetail(storeId, {
+      people: this.managesPlan(),
+    });
+    return this.responseService.success(detail, 'AI usage detail retrieved');
+  }
+
+  /** Same people who see the plan and its prices (`AiTopupController`). */
+  private managesPlan(): boolean {
+    const context = RequestContextService.getContext();
+    const roles = context?.roles ?? [];
+    if (roles.includes(UserRole.SUPER_ADMIN)) return true;
+    return (
+      roles.includes(UserRole.OWNER) &&
+      (context?.permissions ?? []).includes('subscriptions:read')
     );
   }
 

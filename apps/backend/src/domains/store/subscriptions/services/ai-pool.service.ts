@@ -11,6 +11,7 @@ import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionResolverService } from './subscription-resolver.service';
 import { AiTopupService } from './ai-topup.service';
+import { AiPoolRatesService } from './ai-pool-rates.service';
 import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 import {
   AI_POOL_DEFAULT_TIER,
@@ -24,14 +25,29 @@ import {
   AiPoolUsage,
   AiPoolWindowStatus,
   aiPoolBlockingWindow,
+  aiPoolImageShortMessage,
   aiPoolMayFinishMessage,
   aiPoolPausedMessage,
   aiPoolPeriods,
+  aiPoolShortWindow,
   aiPoolWarningMessage,
   aiPoolWarningWindow,
   deriveAiPoolLimits,
   evaluateAiPool,
 } from '../types/ai-pool';
+import {
+  AI_POOL_DEFAULT_RATES,
+  AiPoolRates,
+  AiPoolUse,
+  aiPoolUseTokens,
+} from '../types/ai-pool-rates';
+import {
+  AI_POOL_USE_KINDS,
+  AiPoolUseDetail,
+  aiPoolDay,
+  aiPoolWho,
+  isMeasuredAiPoolKind,
+} from '../types/ai-pool-detail';
 import { aiPoolTurnContext } from './ai-pool-turn.context';
 
 /** Extra life of a period counter after its window ends (cleanup only). */
@@ -48,10 +64,14 @@ const BALANCE_FLOW_OFF_MEMO_MS = 60 * 1000;
  * Atomic dedup + increment of the three windows.
  *
  * KEYS[1] month counter, KEYS[2] week counter, KEYS[3] 5-hour hash,
- * KEYS[4] dedup set, KEYS[5] 5-minute pace bucket (QUI-1473)
+ * KEYS[4] dedup set, KEYS[5] 5-minute pace bucket (QUI-1473),
+ * KEYS[6] breakdown of the month (QUI-1477): what the month counter was spent
+ * on, by kind, day and person. Same script, so it always adds up to it.
  * ARGV[1] dedup id, ARGV[2] tokens, ARGV[3] now (ms),
  * ARGV[4] month expire-at (s), ARGV[5] week expire-at (s), ARGV[6] window ms,
- * ARGV[7] dedup expire-at (s), ARGV[8] pace bucket life (ms)
+ * ARGV[7] dedup expire-at (s), ARGV[8] pace bucket life (ms),
+ * ARGV[9] kind, ARGV[10] quantity ('' = count ARGV[11] once), ARGV[11] message
+ * id, ARGV[12] day, ARGV[13] person, ARGV[14] '1' when the day counts messages
  *
  * The 5-hour hash opens on the first use after the previous one expired: it
  * records `start` and expires exactly five hours later, on every replica.
@@ -72,6 +92,19 @@ const CONSUME_LUA = `
   redis.call('HINCRBY', KEYS[3], 'tokens', t)
   redis.call('INCRBY', KEYS[5], t)
   redis.call('PEXPIRE', KEYS[5], ARGV[8])
+  redis.call('HSETNX', KEYS[6], 'since', ARGV[3])
+  redis.call('HINCRBY', KEYS[6], 't:' .. ARGV[9], t)
+  redis.call('HINCRBY', KEYS[6], 'd:' .. ARGV[12], t)
+  redis.call('HINCRBY', KEYS[6], 'u:' .. ARGV[13], t)
+  if ARGV[10] ~= '' then
+    redis.call('HINCRBY', KEYS[6], 'q:' .. ARGV[9], ARGV[10])
+  elseif redis.call('SADD', KEYS[4], 'n:' .. ARGV[9] .. ':' .. ARGV[11]) == 1 then
+    redis.call('HINCRBY', KEYS[6], 'q:' .. ARGV[9], 1)
+    if ARGV[14] == '1' then
+      redis.call('HINCRBY', KEYS[6], 'm:' .. ARGV[12], 1)
+    end
+  end
+  redis.call('EXPIREAT', KEYS[6], ARGV[4])
   return 1
 `;
 
@@ -105,6 +138,20 @@ export interface AiPoolDecision {
 /** `finishing`: goes on with a message the pool already let in (QUI-1473). */
 export interface AiPoolCheckOptions {
   finishing?: boolean;
+  /**
+   * Images about to be created (QUI-1477): what they spend has to fit in what
+   * is left. A message in progress gets no margin for them.
+   */
+  images?: number;
+}
+
+/** The month of the pool with its breakdown, read in one go (QUI-1477). */
+export interface AiPoolMonth {
+  status: AiPoolStatus;
+  tokens: number;
+  startsAt: Date;
+  /** Raw breakdown hash; empty when nothing was spent since it exists. */
+  detail: Record<string, string>;
 }
 
 /** Notice of the pool for the person who just got an answer (QUI-1473). */
@@ -147,6 +194,9 @@ export interface AiPoolNotice {
  * the message in, a window that fills later does not cut it until some window
  * goes past its cap by `aiPoolOverrunTokens`. A new message always waits.
  *
+ * One balance for everything (QUI-1477): images, voice, dictation and
+ * classifications go through `consumeUse`, which turns them into tokens.
+ *
  * Store id always comes from the server context of the caller (JWT store or
  * the resolved ecommerce domain), never from a request body.
  *
@@ -176,7 +226,13 @@ export class AiPoolService {
     private readonly events: EventEmitter2,
     @Optional() private readonly topups?: AiTopupService,
     @Optional() private readonly flowPolicy?: NotificationFlowPolicyService,
+    @Optional() private readonly ratesService?: AiPoolRatesService,
   ) {}
+
+  /** Equivalences in force (QUI-1477). */
+  async rates(): Promise<AiPoolRates> {
+    return this.ratesService?.get() ?? { ...AI_POOL_DEFAULT_RATES };
+  }
 
   /** Limits + window anchor in force for the store. */
   private async contextFor(
@@ -208,6 +264,33 @@ export class AiPoolService {
     return evaluateAiPool(ctx.limits, usage, periods);
   }
 
+  /** The month in force: windows, tokens and what they were spent on. */
+  async readMonth(
+    storeId: number,
+    now: Date = new Date(),
+  ): Promise<AiPoolMonth | null> {
+    if (!Number.isInteger(storeId) || storeId <= 0) return null;
+    const ctx = await this.contextFor(storeId);
+    if (!ctx) return null;
+    const periods = aiPoolPeriods(ctx.anchor, now);
+    const keys = this.keys(storeId, periods);
+    const [usage, rows] = await Promise.all([
+      this.readUsage(storeId, periods, now),
+      // Counter and breakdown in one transaction: they always match.
+      this.redis.multi().get(keys.month).hgetall(keys.detail).exec(),
+    ]);
+    if (!rows || rows.some(([error]) => error)) {
+      throw new Error('AI pool month could not be read');
+    }
+    const tokens = Math.max(0, parseInt(String(rows[0][1] ?? '0'), 10) || 0);
+    return {
+      status: evaluateAiPool(ctx.limits, { ...usage, month: tokens }, periods),
+      tokens,
+      startsAt: periods.monthStartsAt,
+      detail: (rows[1][1] ?? {}) as Record<string, string>,
+    };
+  }
+
   async check(
     storeId: number,
     now: Date = new Date(),
@@ -229,7 +312,12 @@ export class AiPoolService {
     try {
       const status = await this.getStatus(storeId, now);
       if (!status) return open;
-      const blockedBy = aiPoolBlockingWindow(status);
+      const needed = options.images
+        ? aiPoolUseTokens(await this.rates(), 'image', options.images)
+        : 0;
+      const fullWindow = aiPoolBlockingWindow(status);
+      const blockedBy =
+        fullWindow ?? (needed > 0 ? aiPoolShortWindow(status, needed) : null);
       if (!blockedBy) {
         admit();
         return { ...open, status, warning: this.warningOf(status, now) };
@@ -237,14 +325,18 @@ export class AiPoolService {
       // A plan without AI (cap 0, API plan R33) never spends a top-up.
       if (blockedBy.tokens_cap > 0) {
         const topup = await this.topupBalance(storeId, now);
-        if (topup.tokens > 0) {
+        const planLeft = fullWindow
+          ? 0
+          : Math.min(...status.windows.map((w) => w.tokens_cap - w.tokens_used));
+        if (topup.tokens > 0 && planLeft + topup.tokens >= needed) {
           admit();
           return { ...open, source: 'topup', status, topupTokens: topup.tokens };
         }
       }
       const finishing =
-        options.finishing === true ||
-        (turn?.open === true && turn.admittedStoreId === storeId);
+        needed === 0 &&
+        (options.finishing === true ||
+          (turn?.open === true && turn.admittedStoreId === storeId));
       if (finishing && aiPoolMayFinishMessage(status)) {
         return { ...open, status, finishing: true };
       }
@@ -253,7 +345,9 @@ export class AiPoolService {
         source: 'plan',
         status,
         blockedBy,
-        message: aiPoolPausedMessage(blockedBy, now),
+        message: fullWindow
+          ? aiPoolPausedMessage(blockedBy, now)
+          : aiPoolImageShortMessage(blockedBy, needed, now),
         warning: null,
       };
     } catch (err) {
@@ -314,6 +408,32 @@ export class AiPoolService {
   }
 
   /**
+   * Charges a delivered use that is not measured in tokens (images, seconds of
+   * voice or dictation, classifications) with the equivalence in force right
+   * now. Returns the tokens it took. Same rules as `consume` (QUI-1477).
+   */
+  async consumeUse(
+    storeId: number | null | undefined,
+    use: AiPoolUse,
+    amount: number,
+    dedupId: string,
+    detail: Partial<AiPoolUseDetail> = {},
+    now: Date = new Date(),
+  ): Promise<number> {
+    const tokens = aiPoolUseTokens(await this.rates(), use, amount);
+    const kind = detail.kind ?? AI_POOL_USE_KINDS[use];
+    await this.consume(storeId, tokens, dedupId, now, {
+      ...detail,
+      kind,
+      ...(use === 'image' ? { quantity: amount } : {}),
+      ...(use === 'voice' || use === 'dictation'
+        ? { quantity: Math.round(amount * 1000) }
+        : {}),
+    });
+    return tokens;
+  }
+
+  /**
    * Adds the tokens a finished provider call spent. While a plan window is
    * full and a top-up pays, they go to the top-up only (R23). Never throws
    * for Redis errors (the work already happened); a missing id is a bug.
@@ -323,6 +443,7 @@ export class AiPoolService {
     tokens: number,
     dedupId: string,
     now: Date = new Date(),
+    detail: AiPoolUseDetail = { kind: 'other' },
   ): Promise<void> {
     if (typeof dedupId !== 'string' || dedupId.trim().length === 0) {
       throw new InternalServerErrorException(
@@ -362,12 +483,13 @@ export class AiPoolService {
       const keys = this.keys(storeId, periods);
       const applied = await this.redis.eval(
         CONSUME_LUA,
-        5,
+        6,
         keys.month,
         keys.week,
         keys.window,
         keys.dedup,
         this.paceKey(storeId, this.paceBucket(now)),
+        keys.detail,
         dedupId,
         amount,
         now.getTime(),
@@ -376,6 +498,14 @@ export class AiPoolService {
         AI_POOL_WINDOW_MS,
         Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
         (AI_POOL_PACE_BUCKETS + 1) * AI_POOL_PACE_BUCKET_MS,
+        detail.kind,
+        isMeasuredAiPoolKind(detail.kind)
+          ? Math.max(0, Math.round(detail.quantity ?? 0))
+          : '',
+        detail.messageId?.trim() || dedupId,
+        aiPoolDay(now),
+        aiPoolWho(detail.kind, detail.userId),
+        detail.kind === 'chat' || detail.kind === 'storefront' ? '1' : '0',
       );
       if (Number(applied) === 1) {
         const month = status.windows.find((w) => w.key === 'month');
@@ -537,6 +667,7 @@ export class AiPoolService {
       week: `ai:pool:${storeId}:w:${periods.weekStartsAt.getTime()}`,
       window: `ai:pool:${storeId}:s`,
       dedup: `ai:pool:dedup:${storeId}:${m}`,
+      detail: `ai:pool:${storeId}:d:${m}`,
     };
   }
 

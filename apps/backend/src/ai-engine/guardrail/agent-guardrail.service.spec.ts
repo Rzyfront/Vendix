@@ -778,11 +778,11 @@ describe('AgentGuardrailService', () => {
       expect(payload.questions.verdict.instructions).toContain('nunca cortes algo que podría ser de la tienda');
     });
 
-    it('charges the Decisions tokens to the store AI pool with a stable id (R19, r2 P2-3)', async () => {
+    it('charges one classification to the store AI pool with a stable id (R19, r2 P2-3, QUI-1477)', async () => {
       const http = jest
         .fn()
         .mockResolvedValue(decisionsOk('in_scope', 1, { total_tokens: 25, cost: 0.00001 }));
-      const aiPool = { consume: jest.fn().mockResolvedValue(undefined) };
+      const aiPool = { consumeUse: jest.fn().mockResolvedValue(undefined) };
       const { service } = build(
         [classifierRow({ config: decisionsConfig() })],
         jest.fn(),
@@ -795,15 +795,21 @@ describe('AgentGuardrailService', () => {
         action: 'pass',
         verdict: 'in_scope',
       });
-      expect(aiPool.consume).toHaveBeenCalledTimes(1);
-      expect(aiPool.consume).toHaveBeenCalledWith(5, 25, 'req-1:guardrail-decisions:pool');
+      expect(aiPool.consumeUse).toHaveBeenCalledTimes(1);
+      expect(aiPool.consumeUse).toHaveBeenCalledWith(
+        5,
+        'classification',
+        1,
+        'req-1:guardrail-decisions:pool',
+        expect.any(Object),
+      );
     });
 
     it('does not charge the pool without a store, and a pool failure never changes the verdict', async () => {
       const http = jest
         .fn()
         .mockResolvedValue(decisionsOk('in_scope', 1, { total_tokens: 25, cost: 0.00001 }));
-      const aiPool = { consume: jest.fn().mockRejectedValue(new Error('redis down')) };
+      const aiPool = { consumeUse: jest.fn().mockRejectedValue(new Error('redis down')) };
       const { service } = build(
         [classifierRow({ config: decisionsConfig() })],
         jest.fn(),
@@ -813,12 +819,12 @@ describe('AgentGuardrailService', () => {
       );
 
       await expect(service.check(input())).resolves.toEqual({ action: 'pass', verdict: 'in_scope' });
-      expect(aiPool.consume).not.toHaveBeenCalled();
+      expect(aiPool.consumeUse).not.toHaveBeenCalled();
       await expect(inStore(() => service.check(input()))).resolves.toEqual({
         action: 'pass',
         verdict: 'in_scope',
       });
-      expect(aiPool.consume).toHaveBeenCalledTimes(1);
+      expect(aiPool.consumeUse).toHaveBeenCalledTimes(1);
     });
 
     it('redirects, counts strikes, calls chat responder and records guardrail span with the decisions model', async () => {

@@ -152,4 +152,34 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
       expect(body).not.toHaveProperty('ai_pool');
     });
   });
+
+  describe('ai-detail (QUI-1477)', () => {
+    const detailFor = async (context: { roles: string[]; permissions: string[] }) => {
+      const getDetail = jest.fn().mockResolvedValue({});
+      const controller = new SubscriptionAccessController(
+        {} as never,
+        {} as never,
+        { success: (data: unknown) => data } as never,
+        undefined,
+        undefined,
+        { getDetail } as never,
+      );
+      await RequestContextService.runIsolated(
+        { is_super_admin: false, is_owner: false, store_id: 42, ...context },
+        () => controller.getAiDetail(),
+      );
+      expect(getDetail).toHaveBeenCalledTimes(1);
+      expect(getDetail.mock.calls[0][0]).toBe(42);
+      return getDetail.mock.calls[0][1].people;
+    };
+
+    it('only who manages the plan sees who spent it', async () => {
+      const permissions = ['subscriptions:read'];
+      await expect(detailFor({ roles: ['owner'], permissions })).resolves.toBe(true);
+      await expect(detailFor({ roles: ['super_admin'], permissions: [] })).resolves.toBe(true);
+      await expect(detailFor({ roles: ['owner'], permissions: [] })).resolves.toBe(false);
+      await expect(detailFor({ roles: ['admin'], permissions })).resolves.toBe(false);
+      await expect(detailFor({ roles: ['employee'], permissions: [] })).resolves.toBe(false);
+    });
+  });
 });

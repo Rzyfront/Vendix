@@ -525,7 +525,7 @@ export class VexiSpeechService {
         continue;
       }
 
-      const result = await this.callProvider(phrase, params);
+      const result = await this.callProvider(phrase, params, true);
       if (result.ok) {
         this.cache.pin(key, result.audio);
         synthesized++;
@@ -605,7 +605,7 @@ export class VexiSpeechService {
     const hit = this.cache.get(key);
     if (hit) return hit;
 
-    const result = await this.callProvider(phrase, params);
+    const result = await this.callProvider(phrase, params, true);
     if (!result.ok) return null;
     this.cache.pin(key, result.audio);
     return result.audio;
@@ -626,9 +626,11 @@ export class VexiSpeechService {
   private async callProvider(
     text: string,
     params: SpeechCacheParams,
+    /** Fillers are shared by every store: none pays for them (QUI-1477). */
+    platformAudio = false,
   ): Promise<ProviderResult> {
     for (let attempt = 0; ; attempt++) {
-      const outcome = await this.attemptProvider(text, params);
+      const outcome = await this.attemptProvider(text, params, platformAudio);
       if ('audio' in outcome) return { ok: true, audio: outcome.audio };
       const failure = outcome;
 
@@ -653,6 +655,7 @@ export class VexiSpeechService {
   private async attemptProvider(
     text: string,
     params: SpeechCacheParams,
+    platformAudio: boolean,
   ): Promise<FailedAttempt | { audio: CachedAudio }> {
     try {
       const response = await this.aiEngine.runSpeech(
@@ -674,7 +677,14 @@ export class VexiSpeechService {
           // fallback path keeps letting the app decide the model, as before.
           ...(params.configId ? { model: params.model } : {}),
         },
-        ...(params.configId ? [{ configId: params.configId }] : []),
+        ...(params.configId || platformAudio
+          ? [
+              {
+                ...(params.configId ? { configId: params.configId } : {}),
+                ...(platformAudio ? { platformAudio } : {}),
+              },
+            ]
+          : []),
       );
 
       if (response.success && response.audioBase64) {
@@ -700,9 +710,12 @@ export class VexiSpeechService {
       // a VendixHttpException carries the status, a network error does not.
       const status = (error as { getStatus?: () => number }).getStatus?.();
       const reason = (error as Error).message || 'synthesis threw';
+      // A spent AI balance does not come back within the retries.
+      const noBalance =
+        (error as { errorCode?: string }).errorCode === 'AI_POOL_001';
       return {
         reason: status ? `${status}: ${reason}` : reason,
-        transient: isTransientSpeechError(reason, status),
+        transient: !noBalance && isTransientSpeechError(reason, status),
       };
     }
   }

@@ -730,9 +730,6 @@ describe('notification flow catalog', () => {
       // QUI-1385: a change asked from an external AI waits for its person.
       'mcp_change_approval',
       'vexi_task_failed',
-      // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
-      // without the store switching anything on.
-      'ai_voice_quota_low',
       // QUI-1401: the skipped depreciation of a closed month is always told.
       'depreciation_pending_closed_month',
       // QUI-1452: the sending store is always told that units are asked again.
@@ -1122,18 +1119,9 @@ describe('notification flow catalog', () => {
       );
     });
 
-    it('QUI-1297: the 80 % voice warning has its own flow, on without any store override and worded in voice minutes', () => {
-      const flow = findNotificationFlowByEmission('ai_balance_low', 'voice_quota');
-      expect(flow?.key).toBe('ai_voice_quota_low');
-      // The AI balance flow keeps its own switch (it starts off).
-      expect(findNotificationFlowByEmission('ai_balance_low')?.key).toBe('ai_balance_low');
-      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
-        const effective = computeEffectiveNotificationFlow(flow!, undefined, settings);
-        expect(effective.enabled).toBe(true);
-        expect(effective.in_app).toBe(true);
-      }
-      expect(`${flow!.name} ${flow!.description}`).toMatch(/voz/i);
-      expect(`${flow!.name} ${flow!.description}`).not.toMatch(/saldo|\$|COP|precio|dinero/i);
+    it('QUI-1477: voice spends the single AI balance, so it has no notice of its own', () => {
+      expect(NOTIFICATION_FLOWS.some((flow) => flow.key === 'ai_voice_quota_low')).toBe(false);
+      expect(findNotificationFlowByEmission('ai_balance_low')?.description).toMatch(/texto, imágenes y voz/);
     });
 
     it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {

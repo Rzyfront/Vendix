@@ -10804,7 +10804,7 @@ export const ErrorCodes = {
   KDS_VOICE_QUOTA_EXHAUSTED: {
     code: 'KDS_VOICE_QUOTA_EXHAUSTED',
     httpStatus: 429,
-    devMessage: 'Se acabó el cupo de voz con IA de este mes',
+    devMessage: 'La tienda se quedó sin saldo de IA para la voz',
   },
   KDS_VOICE_UNAVAILABLE: {
     code: 'KDS_VOICE_UNAVAILABLE',

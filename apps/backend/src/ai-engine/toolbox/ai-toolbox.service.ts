@@ -248,6 +248,11 @@ export class AiToolboxService {
     return { app_key: appKey, content: response.content };
   }
 
+  /** «unos 2 mensajes», or `null` when no store balance pays (QUI-1477). */
+  imageCostText(): Promise<string | null> {
+    return this.aiEngine.imageCostText();
+  }
+
   /**
    * Image specialists.
    *
@@ -261,6 +266,8 @@ export class AiToolboxService {
     referenceAttachmentId?: string;
     productName?: string;
     extraContext?: Record<string, unknown>;
+    /** Saves the image; when it throws, the balance is not charged. */
+    deliver?: (imageBase64: string) => Promise<void>;
   }): Promise<{ app_key: string; imageBase64: string; revisedPrompt?: string }> {
     const appKey = IMAGE_KIND_TO_APP[params.imageKind];
 
@@ -298,6 +305,11 @@ export class AiToolboxService {
         ...(referenceImages
           ? { inputFidelity: 'high' as const, referenceImages }
           : {}),
+      },
+      {
+        deliver: async (image) => {
+          if (image.imageBase64) await params.deliver?.(image.imageBase64);
+        },
       },
     );
 
