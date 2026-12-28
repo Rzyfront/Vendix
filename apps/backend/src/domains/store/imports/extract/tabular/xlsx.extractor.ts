@@ -68,12 +68,13 @@ export interface XlsxRunOptions {
 export async function countWorkbookRows(
   buffer: Buffer,
   fileName: string,
-  options: XlsxRunOptions & { signal?: AbortSignal } = {},
+  options: XlsxRunOptions & { signal?: AbortSignal; run_id?: number } = {},
 ): Promise<WorkbookCount> {
   preCheckWorkbook(buffer);
   const outcome = await runTabularWorkerToEnd({
     mode: 'xlsx_count',
     bytes: buffer,
+    run_id: options.run_id,
     signal: options.signal,
     semaphore: options.semaphore,
     options: {
@@ -153,6 +154,7 @@ export class XlsxWorkerExtractor implements TabularExtractor {
       {
         mode: 'xlsx_extract',
         bytes: buffer,
+        run_id: ctx.run_id,
         signal: ctx.signal,
         onWarning: ctx.onWarning,
         semaphore: this.options.semaphore,
