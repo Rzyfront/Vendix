@@ -13,7 +13,7 @@ import {
  * text ever comes from the payload.
  *
  * Fields: `tag`, `rfm`, `orders_count`, `total_spent`, `last_order_at`,
- * `source`, `stage`, `owner`, `created_at`, `consent.<channel>`, `city`,
+ * `source`, `stage`, `pipeline`, `owner`, `created_at`, `consent.<channel>`, `city`,
  * `birthday`, `abandoned_cart`, `meta_ad`, `meta_ad_campaign` and
  * `meta.<field_key>` (customer custom fields of `entity_metadata_fields`).
  */
@@ -29,6 +29,7 @@ export const SEGMENT_OPERATORS = [
   'eq',
   'neq',
   'in',
+  'not_in',
   'gte',
   'lte',
   'between',
@@ -47,8 +48,8 @@ interface FieldSpec {
   values?: readonly string[];
 }
 
-const ID_OPS = ['eq', 'neq', 'in', 'exists'] as const;
-const ENUM_OPS = ['eq', 'neq', 'in'] as const;
+const ID_OPS = ['eq', 'neq', 'in', 'not_in', 'exists'] as const;
+const ENUM_OPS = ['eq', 'neq', 'in', 'not_in'] as const;
 const NUMBER_OPS = ['eq', 'neq', 'gte', 'lte', 'between'] as const;
 const DATE_OPS = [
   'gte',
@@ -68,11 +69,17 @@ export const BIRTHDAY_PERIODS = ['today', 'this_month', 'next_month'] as const;
  * `customers-analytics.service.ts`).
  */
 export const ABANDONED_CART_INACTIVITY_MINUTES = 30;
+/** QUI-1480: opportunities a `pipeline` rule can count; only open ones by default. */
+export const OPPORTUNITY_STATUSES = ['open', 'won', 'lost'] as const;
+export type OpportunityStatus = (typeof OPPORTUNITY_STATUSES)[number];
+const DEFAULT_OPPORTUNITY_STATUSES: readonly OpportunityStatus[] = ['open'];
 export type ConsentChannel = (typeof CONSENT_CHANNELS)[number];
 
 const FIELDS: Record<string, FieldSpec> = {
   tag: { kind: 'id', operators: ID_OPS },
   stage: { kind: 'id', operators: ID_OPS },
+  /** QUI-1480: has an opportunity in any stage of the pipeline (`crm_pipelines.id`). */
+  pipeline: { kind: 'id', operators: ID_OPS },
   owner: { kind: 'id', operators: ID_OPS },
   source: {
     kind: 'enum',
@@ -136,6 +143,8 @@ export interface SegmentRule {
   field: string;
   cmp: SegmentOperator;
   value: SegmentValue;
+  /** Only `pipeline`; absent = only open opportunities. */
+  statuses?: OpportunityStatus[];
 }
 
 export interface SegmentGroup {
@@ -147,6 +156,7 @@ export interface SegmentGroup {
 export interface SegmentRequirements {
   tag_ids: number[];
   stage_ids: number[];
+  pipeline_ids: number[];
   owner_ids: number[];
   meta_keys: string[];
   rfm_segments: string[];
@@ -235,8 +245,9 @@ function parseRule(raw: unknown, path: string): SegmentRule {
   if (!isPlainObject(raw)) {
     throw new SegmentFilterError('Se esperaba una regla {field, cmp, value}', path);
   }
-  assertKeys(raw, ['field', 'cmp', 'value'], path);
   const field = raw.field;
+  const allowsStatuses = field === 'pipeline';
+  assertKeys(raw, ['field', 'cmp', 'value', ...(allowsStatuses ? ['statuses'] : [])], path);
   if (typeof field !== 'string') {
     throw new SegmentFilterError('field debe ser texto', `${path}.field`);
   }
@@ -269,7 +280,25 @@ function parseRule(raw: unknown, path: string): SegmentRule {
     );
   }
   const value = parseValue(spec, cmp as SegmentOperator, raw.value, `${path}.value`);
-  return { field, cmp: cmp as SegmentOperator, value };
+  const statuses = parseStatuses(raw.statuses, `${path}.statuses`);
+  return { field, cmp: cmp as SegmentOperator, value, ...(statuses ? { statuses } : {}) };
+}
+
+/** Normalized in catalog order; the default (only open) is left out of the rule. */
+function parseStatuses(raw: unknown, path: string): OpportunityStatus[] | null {
+  if (raw === undefined) return null;
+  if (
+    !Array.isArray(raw) ||
+    raw.length === 0 ||
+    raw.some((item) => !(OPPORTUNITY_STATUSES as readonly unknown[]).includes(item))
+  ) {
+    throw new SegmentFilterError(
+      `statuses espera una lista con: ${OPPORTUNITY_STATUSES.join(', ')}`,
+      path,
+    );
+  }
+  const statuses = OPPORTUNITY_STATUSES.filter((status) => raw.includes(status));
+  return statuses.length === 1 && statuses[0] === 'open' ? null : statuses;
 }
 
 /** A primitive or a short list of primitives; typed later against the field. */
@@ -300,10 +329,10 @@ function parseValue(
   if (cmp === 'within_days' || cmp === 'older_than_days') {
     return parseScalar('int', value, path, { min: 1, max: MAX_DAYS }) as number;
   }
-  if (cmp === 'in') {
+  if (cmp === 'in' || cmp === 'not_in') {
     if (!Array.isArray(value) || value.length === 0 || value.length > MAX_LIST_VALUES) {
       throw new SegmentFilterError(
-        `in espera una lista de 1 a ${MAX_LIST_VALUES} valores`,
+        `Elige una lista de 1 a ${MAX_LIST_VALUES} valores por condición`,
         path,
       );
     }
@@ -386,6 +415,7 @@ export function collectSegmentRequirements(filter: SegmentGroup): SegmentRequire
   const req: SegmentRequirements = {
     tag_ids: [],
     stage_ids: [],
+    pipeline_ids: [],
     owner_ids: [],
     meta_keys: [],
     rfm_segments: [],
@@ -400,6 +430,7 @@ export function collectSegmentRequirements(filter: SegmentGroup): SegmentRequire
         item.cmp === 'exists' ? [] : Array.isArray(item.value) ? item.value : [item.value];
       if (item.field === 'tag') req.tag_ids.push(...(values as number[]));
       else if (item.field === 'stage') req.stage_ids.push(...(values as number[]));
+      else if (item.field === 'pipeline') req.pipeline_ids.push(...(values as number[]));
       else if (item.field === 'owner') req.owner_ids.push(...(values as number[]));
       else if (item.field === 'rfm') req.rfm_segments.push(...(values as string[]));
       else if (item.field.startsWith('meta.')) req.meta_keys.push(item.field.slice(5));
@@ -409,6 +440,7 @@ export function collectSegmentRequirements(filter: SegmentGroup): SegmentRequire
   return {
     tag_ids: [...new Set(req.tag_ids)],
     stage_ids: [...new Set(req.stage_ids)],
+    pipeline_ids: [...new Set(req.pipeline_ids)],
     owner_ids: [...new Set(req.owner_ids)],
     meta_keys: [...new Set(req.meta_keys)],
     rfm_segments: [...new Set(req.rfm_segments)],
@@ -441,7 +473,9 @@ function compileRule(rule: SegmentRule, ctx: SegmentCompileContext): Prisma.Sql 
     case 'tag':
       return tagRule(cmp, value);
     case 'stage':
-      return scalarRule(Prisma.sql`su."crm_stage_id"`, cmp, value, 'int');
+      return stageRule(cmp, value, ctx.store_id);
+    case 'pipeline':
+      return pipelineRule(cmp, value, ctx.store_id, rule.statuses);
     case 'owner':
       return scalarRule(Prisma.sql`su."crm_owner_user_id"`, cmp, value, 'int');
     case 'source':
@@ -501,6 +535,8 @@ function scalarRule(
       return Prisma.sql`${column} IS DISTINCT FROM ${value}::${t}`;
     case 'in':
       return Prisma.sql`${column} = ANY(${value}::${t}[])`;
+    case 'not_in':
+      return Prisma.sql`(${column} = ANY(${value}::${t}[])) IS NOT TRUE`;
     case 'gte':
       return Prisma.sql`${column} >= ${value}::${t}`;
     case 'lte':
@@ -558,11 +594,64 @@ function tagRule(cmp: SegmentOperator, value: SegmentValue): Prisma.Sql {
       return Prisma.sql`NOT EXISTS (${base} AND ct."tag_id" = ${value}::int)`;
     case 'in':
       return Prisma.sql`EXISTS (${base} AND ct."tag_id" = ANY(${value}::int[]))`;
+    case 'not_in':
+      return Prisma.sql`NOT EXISTS (${base} AND ct."tag_id" = ANY(${value}::int[]))`;
     case 'exists':
       return value ? Prisma.sql`EXISTS (${base})` : Prisma.sql`NOT EXISTS (${base})`;
     default:
       throw new SegmentFilterError(`Operador no permitido: ${cmp}`, 'filter');
   }
+}
+
+/**
+ * Ids of the store's customers with an opportunity that meets `condition`
+ * (alias `op`). Uncorrelated on purpose: Postgres reads the opportunities once
+ * and hashes them instead of looking each customer up. `store_id` is the one
+ * {@link segmentCustomersFrom} is scoped to.
+ */
+function customersWithOpportunity(storeId: number, condition: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`su."user_id" IN (SELECT op."customer_id" FROM "crm_opportunities" op WHERE op."store_id" = ${storeId}::int AND ${condition})`;
+}
+
+/**
+ * QUI-1480: a customer is in a stage when one of their opportunities is there
+ * (so they count once per pipeline) or when it is the stage of their profile:
+ * set by hand without an opportunity, or the last one they reached.
+ *
+ * `neq` is what older segments saved as «no es» and still compares only the
+ * stage of the profile, so none of them loses customers; `not_in` is the exact
+ * opposite of `in`.
+ */
+function stageRule(cmp: SegmentOperator, value: SegmentValue, storeId: number): Prisma.Sql {
+  const profile = Prisma.sql`su."crm_stage_id"`;
+  if (cmp === 'neq') return scalarRule(profile, cmp, value, 'int');
+  if (cmp === 'exists') {
+    const placed = Prisma.sql`(${profile} IS NOT NULL OR ${customersWithOpportunity(storeId, Prisma.sql`TRUE`)})`;
+    return value ? placed : Prisma.sql`NOT ${placed}`;
+  }
+  const ids = Array.isArray(value) ? value : [value];
+  const placed = Prisma.sql`(COALESCE(${profile} = ANY(${ids}::int[]), FALSE) OR ${customersWithOpportunity(storeId, Prisma.sql`op."stage_id" = ANY(${ids}::int[])`)})`;
+  return cmp === 'not_in' ? Prisma.sql`NOT ${placed}` : placed;
+}
+
+/** QUI-1480: has an opportunity in any stage of the pipelines, open unless `statuses` says otherwise. */
+function pipelineRule(
+  cmp: SegmentOperator,
+  value: SegmentValue,
+  storeId: number,
+  statuses: readonly OpportunityStatus[] = DEFAULT_OPPORTUNITY_STATUSES,
+): Prisma.Sql {
+  const counted = Prisma.sql`op."status"::text = ANY(${[...statuses]}::text[])`;
+  if (cmp === 'exists') {
+    const inAny = customersWithOpportunity(storeId, counted);
+    return value ? inAny : Prisma.sql`NOT (${inAny})`;
+  }
+  const ids = Array.isArray(value) ? value : [value];
+  const inside = customersWithOpportunity(
+    storeId,
+    Prisma.sql`op."pipeline_id" = ANY(${ids}::int[]) AND ${counted}`,
+  );
+  return cmp === 'neq' || cmp === 'not_in' ? Prisma.sql`NOT (${inside})` : inside;
 }
 
 /**
@@ -605,6 +694,8 @@ function cityRule(cmp: SegmentOperator, value: SegmentValue): Prisma.Sql {
       return Prisma.sql`NOT EXISTS (${base} AND ${city} = lower(${value}::text))`;
     case 'in':
       return Prisma.sql`EXISTS (${base} AND ${city} IN (SELECT lower(x) FROM unnest(${value}::text[]) x))`;
+    case 'not_in':
+      return Prisma.sql`NOT EXISTS (${base} AND ${city} IN (SELECT lower(x) FROM unnest(${value}::text[]) x))`;
     default:
       throw new SegmentFilterError(`Operador no permitido: ${cmp}`, 'filter');
   }
@@ -668,7 +759,7 @@ function rfmRule(
     ...new Set(segments.flatMap((segment) => ctx.rfm_members.get(segment) ?? [])),
   ];
   const member = Prisma.sql`su."user_id" = ANY(${ids}::int[])`;
-  return cmp === 'neq' ? Prisma.sql`NOT (${member})` : member;
+  return cmp === 'neq' || cmp === 'not_in' ? Prisma.sql`NOT (${member})` : member;
 }
 
 function metaRule(rule: SegmentRule, ctx: SegmentCompileContext): Prisma.Sql {
@@ -693,8 +784,8 @@ function metaRule(rule: SegmentRule, ctx: SegmentCompileContext): Prisma.Sql {
     const present = Prisma.sql`EXISTS (${base} AND ${column} IS NOT NULL)`;
     return value ? present : Prisma.sql`NOT ${present}`;
   }
-  if (rule.cmp === 'neq') {
-    const condition = innerCondition(spec.column, 'eq', value, ctx);
+  if (rule.cmp === 'neq' || rule.cmp === 'not_in') {
+    const condition = innerCondition(spec.column, rule.cmp === 'neq' ? 'eq' : 'in', value, ctx);
     return Prisma.sql`NOT EXISTS (${base} AND ${condition})`;
   }
   const condition = innerCondition(spec.column, rule.cmp, value, ctx);

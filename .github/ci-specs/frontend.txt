@@ -121,8 +121,11 @@
 **/customers/crm/inbox/fill-screen.directive.spec.ts
 **/customers/crm/inbox/inbox.component.spec.ts
 **/customers/crm/pipeline/opportunity-form-modal.component.spec.ts
+**/customers/crm/pipeline/pipeline-manager.component.spec.ts
 **/customers/crm/pipeline/pipeline.component.spec.ts
 **/customers/crm/segments/campaign-detail-modal.component.spec.ts
+**/customers/crm/segments/segment-conditions.utils.spec.ts
+**/customers/crm/segments/segment-form-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
 **/customers/crm/segments/segments.component.spec.ts
 **/customers/crm/sent-emails/sent-emails.component.spec.ts

@@ -24,6 +24,7 @@ import {
   ConditionLabels,
   ConditionsDraft,
   SEGMENT_TEMPLATES,
+  SegmentPreset,
   SegmentTemplate,
   conditionsFromFilter,
   draftFromTemplate,
@@ -31,7 +32,15 @@ import {
   newCondition,
   segmentSentence,
 } from './segment-conditions.utils';
-import { GroupDraft, SelectOption, draftFromFilter, filterFromDraft, newGroup } from './segments.utils';
+import {
+  GroupDraft,
+  SelectOption,
+  draftFromFilter,
+  filterFromDraft,
+  newGroup,
+  pipelineOptions,
+  stageOptions,
+} from './segments.utils';
 
 type SegmentType = 'rules' | 'manual';
 type ConditionsMode = 'guided' | 'advanced';
@@ -203,6 +212,7 @@ function emptyConditions(): ConditionsDraft {
                   <app-crm-segment-conditions
                     [(draft)]="conditions"
                     [tags]="tags()"
+                    [pipelines]="pipelines()"
                     [stages]="stages()"
                     [cities]="cities()"
                     [ads]="ads()"
@@ -330,6 +340,8 @@ export class SegmentFormModalComponent {
   /** Segment to edit or to copy; null creates a new one. */
   readonly segment = input<CrmSegment | null>(null);
   readonly duplicate = input(false);
+  /** New segment that opens on its conditions, already filled in (QUI-1480). */
+  readonly preset = input<SegmentPreset | null>(null);
   readonly saved = output<CrmSegment>();
 
   protected readonly steps = STEPS;
@@ -350,6 +362,7 @@ export class SegmentFormModalComponent {
   protected readonly saving = signal(false);
 
   protected readonly tags = signal<SelectOption[]>([]);
+  protected readonly pipelines = signal<SelectOption[]>([]);
   protected readonly stages = signal<SelectOption[]>([]);
   protected readonly cities = signal<string[]>([]);
   protected readonly ads = signal<SelectOption[]>([]);
@@ -377,7 +390,8 @@ export class SegmentFormModalComponent {
 
   private readonly labels = computed<ConditionLabels>(() => ({
     tags: new Map(this.tags().map((option) => [option.value, option.label])),
-    stages: new Map(this.stages().map((option) => [option.value, option.label])),
+    pipelines: new Map(this.pipelines().map((option) => [option.value, option.label])),
+    stages: new Map(this.stages().map((option) => [option.value, option.chipLabel ?? option.label])),
     ads: new Map(this.ads().map((option) => [option.value, option.label])),
     adCampaigns: new Map(this.adCampaigns().map((option) => [option.value, option.label])),
     money: (amount) => this.currency.format(amount, 0),
@@ -406,7 +420,8 @@ export class SegmentFormModalComponent {
       if (!this.isOpen()) return;
       const segment = this.segment();
       const duplicate = this.duplicate();
-      untracked(() => this.reset(segment, duplicate));
+      const preset = this.preset();
+      untracked(() => this.reset(segment, duplicate, preset));
     });
     // Live count: any change to the conditions recounts after a short pause.
     effect((onCleanup) => {
@@ -542,7 +557,7 @@ export class SegmentFormModalComponent {
     }
   }
 
-  private reset(segment: CrmSegment | null, duplicate: boolean): void {
+  private reset(segment: CrmSegment | null, duplicate: boolean, preset: SegmentPreset | null): void {
     this.step.set(0);
     this.preview.set(null);
     this.previewError.set(null);
@@ -564,6 +579,13 @@ export class SegmentFormModalComponent {
         this.advanced.set(draft ?? newGroup());
       }
     }
+    if (!segment && preset) {
+      this.name.set(preset.name);
+      this.conditions.set(conditionsFromFilter(preset.filter) ?? emptyConditions());
+      this.step.set(2);
+      // The stage may have been created after the options were read.
+      this.lookupsLoaded = false;
+    }
     void this.loadLookups();
   }
 
@@ -584,17 +606,8 @@ export class SegmentFormModalComponent {
         .catch(() => undefined),
       firstValueFrom(this.crm.pipelines())
         .then((pipelines) => {
-          const multiple = pipelines.length > 1;
-          this.stages.set(
-            pipelines.flatMap((pipeline) =>
-              pipeline.stages
-                .filter((stage) => stage.is_active !== false)
-                .map((stage) => ({
-                  value: String(stage.id),
-                  label: multiple ? `${pipeline.name} · ${stage.name}` : stage.name,
-                })),
-            ),
-          );
+          this.pipelines.set(pipelineOptions(pipelines));
+          this.stages.set(stageOptions(pipelines));
         })
         .catch(() => undefined),
       firstValueFrom(this.adsApi.ads())

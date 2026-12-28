@@ -1,5 +1,5 @@
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
-import { SegmentGroup, SegmentRule } from '../shared/crm-segments.interface';
+import { OpportunityStatus, SegmentGroup, SegmentRule } from '../shared/crm-segments.interface';
 
 /**
  * Guided conditions of the segment wizard (QUI-1134): each one is a business
@@ -17,6 +17,8 @@ export type ConditionKind =
   | 'new_within_days'
   | 'has_tag'
   | 'without_tag'
+  | 'pipeline'
+  | 'without_pipeline'
   | 'stage'
   | 'from_ad'
   | 'from_ad_campaign'
@@ -32,6 +34,7 @@ export type ConditionInput =
   | 'days'
   | 'none'
   | 'tag'
+  | 'pipeline'
   | 'stage'
   | 'ad'
   | 'ad_campaign'
@@ -59,6 +62,8 @@ export const CONDITIONS: readonly ConditionDef[] = [
   { kind: 'new_within_days', label: 'Es cliente nuevo', input: 'days', before: 'Se registró en los últimos', after: 'días', defaultValue: '30' },
   { kind: 'has_tag', label: 'Tiene una etiqueta', input: 'tag', before: 'Tiene la etiqueta', defaultValue: '' },
   { kind: 'without_tag', label: 'No tiene una etiqueta', input: 'tag', before: 'No tiene la etiqueta', defaultValue: '' },
+  { kind: 'pipeline', label: 'Está en un pipeline', input: 'pipeline', before: 'Está en cualquier etapa de', defaultValue: '' },
+  { kind: 'without_pipeline', label: 'No está en un pipeline', input: 'pipeline', before: 'No está en ninguno de', defaultValue: '' },
   { kind: 'stage', label: 'Está en una etapa del pipeline', input: 'stage', before: 'Está en la etapa', defaultValue: '' },
   { kind: 'from_ad', label: 'Llegó por un anuncio', input: 'ad', before: 'Llegó por el anuncio', defaultValue: '' },
   { kind: 'from_ad_campaign', label: 'Llegó por una campaña de anuncios', input: 'ad_campaign', before: 'Llegó por la campaña', defaultValue: '' },
@@ -86,13 +91,28 @@ export const RFM_GROUPS: readonly string[] = [
   'Perdidos',
 ];
 
+/** Opportunities a pipeline condition can count, in the order they are shown. */
+export const STATUS_OPTIONS: ReadonlyArray<{ value: OpportunityStatus; label: string; phrase: string }> = [
+  { value: 'open', label: 'Abiertas', phrase: 'abierta' },
+  { value: 'won', label: 'Ganadas', phrase: 'ganada' },
+  { value: 'lost', label: 'Perdidas', phrase: 'perdida' },
+];
+export const DEFAULT_STATUSES: readonly OpportunityStatus[] = ['open'];
+
 export const MAX_CONDITIONS = 20;
+/** Values a single condition accepts (`MAX_LIST_VALUES` of the API). */
+export const MAX_LIST_VALUES = 50;
 const MAX_DAYS = 3650;
 
 export interface ConditionDraft {
   uid: number;
   kind: ConditionKind;
+  /** Number typed by the count, amount and days conditions. */
   value: string;
+  /** Values picked from a list (tags, pipelines, stages, cities…). */
+  values: string[];
+  /** Only the pipeline conditions. */
+  statuses: OpportunityStatus[];
 }
 
 export interface ConditionsDraft {
@@ -110,8 +130,42 @@ export function conditionDef(kind: ConditionKind): ConditionDef {
   return CONDITIONS.find((def) => def.kind === kind) ?? CONDITIONS[0];
 }
 
-export function newCondition(kind: ConditionKind, value?: string): ConditionDraft {
-  return { uid: nextUid(), kind, value: value ?? conditionDef(kind).defaultValue };
+const LIST_INPUTS: ReadonlySet<ConditionInput> = new Set<ConditionInput>([
+  'tag',
+  'pipeline',
+  'stage',
+  'ad',
+  'ad_campaign',
+  'city',
+  'birthday',
+  'rfm',
+]);
+
+/** True for the conditions whose values are picked from a list. */
+export function picksFromList(def: ConditionDef): boolean {
+  return LIST_INPUTS.has(def.input);
+}
+
+export function newCondition(
+  kind: ConditionKind,
+  value?: string | readonly string[],
+  statuses: readonly OpportunityStatus[] = DEFAULT_STATUSES,
+): ConditionDraft {
+  const def = conditionDef(kind);
+  const initial = value ?? def.defaultValue;
+  const list = typeof initial === 'string' ? [initial] : initial;
+  const base = { uid: nextUid(), kind, statuses: [...statuses] };
+  return picksFromList(def)
+    ? { ...base, value: '', values: list.filter((item) => item !== '') }
+    : { ...base, value: list[0] ?? '', values: [] };
+}
+
+/** `statuses` of a rule; nothing when it is the default (only open). */
+export function statusesOfRule(
+  chosen: readonly OpportunityStatus[] | undefined,
+): Pick<SegmentRule, 'statuses'> {
+  const statuses = STATUS_OPTIONS.map((option) => option.value).filter((status) => chosen?.includes(status));
+  return !statuses.length || (statuses.length === 1 && statuses[0] === 'open') ? {} : { statuses };
 }
 
 function wholeNumber(raw: string, min: number, max: number): number | null {
@@ -125,9 +179,22 @@ function positiveId(raw: string): number | null {
   return wholeNumber(raw, 1, 2_147_483_647);
 }
 
+/** «is one of» / «is none of» the picked values; null while there is none or one is not valid. */
+function listRule(
+  field: string,
+  values: readonly string[],
+  parse: (raw: string) => number | string | null,
+  exclude = false,
+): SegmentRule | null {
+  const items = values.map(parse);
+  if (!items.length || items.length > MAX_LIST_VALUES || items.includes(null)) return null;
+  if (items.length === 1) return { field, cmp: exclude ? 'neq' : 'eq', value: items[0]! };
+  return { field, cmp: exclude ? 'not_in' : 'in', value: items as number[] | string[] };
+}
+
 /** The API rule of a condition, or null while its value is incomplete. */
 export function ruleFromCondition(condition: ConditionDraft): SegmentRule | null {
-  const { value } = condition;
+  const { value, values } = condition;
   switch (condition.kind) {
     case 'orders_at_least': {
       const n = wholeNumber(value, 1, 2_147_483_647);
@@ -154,47 +221,65 @@ export function ruleFromCondition(condition: ConditionDraft): SegmentRule | null
       return n === null ? null : { field: 'created_at', cmp: 'within_days', value: n };
     }
     case 'has_tag':
-    case 'without_tag': {
-      const id = positiveId(value);
-      if (id === null) return null;
-      return { field: 'tag', cmp: condition.kind === 'has_tag' ? 'eq' : 'neq', value: id };
+    case 'without_tag':
+      return listRule('tag', values, positiveId, condition.kind === 'without_tag');
+    case 'pipeline':
+    case 'without_pipeline': {
+      const rule = listRule('pipeline', values, positiveId, condition.kind === 'without_pipeline');
+      return rule && { ...rule, ...statusesOfRule(condition.statuses) };
     }
-    case 'stage': {
-      const id = positiveId(value);
-      return id === null ? null : { field: 'stage', cmp: 'eq', value: id };
-    }
-    case 'from_ad': {
-      const id = positiveId(value);
-      return id === null ? null : { field: 'meta_ad', cmp: 'eq', value: id };
-    }
-    case 'from_ad_campaign': {
-      const id = positiveId(value);
-      return id === null ? null : { field: 'meta_ad_campaign', cmp: 'eq', value: id };
-    }
-    case 'city': {
-      const city = value.trim();
-      return city && city.length <= 200 ? { field: 'city', cmp: 'eq', value: city } : null;
-    }
+    case 'stage':
+      return listRule('stage', values, positiveId);
+    case 'from_ad':
+      return listRule('meta_ad', values, positiveId);
+    case 'from_ad_campaign':
+      return listRule('meta_ad_campaign', values, positiveId);
+    case 'city':
+      return listRule('city', values, (raw) => {
+        const city = raw.trim();
+        return city && city.length <= 200 ? city : null;
+      });
     case 'birthday':
-      return BIRTHDAY_OPTIONS.some((option) => option.value === value)
-        ? { field: 'birthday', cmp: 'eq', value }
-        : null;
+      return listRule('birthday', values, (raw) =>
+        BIRTHDAY_OPTIONS.some((option) => option.value === raw) ? raw : null,
+      );
     case 'abandoned_cart': {
       const n = wholeNumber(value, 1, MAX_DAYS);
       return n === null ? null : { field: 'abandoned_cart', cmp: 'within_days', value: n };
     }
     case 'rfm':
-      return RFM_GROUPS.includes(value)
-        ? { field: 'rfm', cmp: 'eq', value }
-        : null;
+      return listRule('rfm', values, (raw) => (RFM_GROUPS.includes(raw) ? raw : null));
   }
+}
+
+/** Conditions picked from a list, by the field of their rule. */
+const LIST_KINDS: Readonly<Record<string, { is: ConditionKind; isNot?: ConditionKind; ids: boolean }>> = {
+  tag: { is: 'has_tag', isNot: 'without_tag', ids: true },
+  pipeline: { is: 'pipeline', isNot: 'without_pipeline', ids: true },
+  // «no es» of a stage is not guided: older segments saved it with another meaning.
+  stage: { is: 'stage', ids: true },
+  meta_ad: { is: 'from_ad', ids: true },
+  meta_ad_campaign: { is: 'from_ad_campaign', ids: true },
+  city: { is: 'city', ids: false },
+  birthday: { is: 'birthday', ids: false },
+  rfm: { is: 'rfm', ids: false },
+};
+
+function conditionFromListRule(rule: SegmentRule): ConditionDraft | null {
+  const def = LIST_KINDS[rule.field];
+  if (!def) return null;
+  const { cmp, value } = rule;
+  const kind =
+    cmp === 'eq' || cmp === 'in' ? def.is : cmp === 'neq' || cmp === 'not_in' ? def.isNot : undefined;
+  const items: unknown[] = Array.isArray(value) ? value : [value];
+  if (!kind || !items.every((item) => typeof item === (def.ids ? 'number' : 'string'))) return null;
+  return newCondition(kind, items.map(String), rule.statuses);
 }
 
 /** The condition a saved rule came from, or null when it is not a guided one. */
 export function conditionFromRule(rule: SegmentRule): ConditionDraft | null {
   const { field, cmp, value } = rule;
   const num = typeof value === 'number' ? value : null;
-  const text = typeof value === 'string' ? value : null;
   const match = (kind: ConditionKind, raw: string | number) => newCondition(kind, String(raw));
   if (field === 'orders_count' && cmp === 'gte' && num !== null && num >= 1) return match('orders_at_least', num);
   if (field === 'total_spent' && cmp === 'gte' && num !== null && num > 0) return match('spent_at_least', num);
@@ -202,16 +287,8 @@ export function conditionFromRule(rule: SegmentRule): ConditionDraft | null {
   if (field === 'last_order_at' && cmp === 'within_days' && num !== null) return match('bought_within_days', num);
   if (field === 'last_order_at' && cmp === 'exists' && value === false) return match('never_bought', '');
   if (field === 'created_at' && cmp === 'within_days' && num !== null) return match('new_within_days', num);
-  if (field === 'tag' && cmp === 'eq' && num !== null) return match('has_tag', num);
-  if (field === 'tag' && cmp === 'neq' && num !== null) return match('without_tag', num);
-  if (field === 'stage' && cmp === 'eq' && num !== null) return match('stage', num);
-  if (field === 'meta_ad' && cmp === 'eq' && num !== null) return match('from_ad', num);
-  if (field === 'meta_ad_campaign' && cmp === 'eq' && num !== null) return match('from_ad_campaign', num);
-  if (field === 'city' && cmp === 'eq' && text !== null) return match('city', text);
-  if (field === 'birthday' && cmp === 'eq' && text !== null) return match('birthday', text);
   if (field === 'abandoned_cart' && cmp === 'within_days' && num !== null) return match('abandoned_cart', num);
-  if (field === 'rfm' && cmp === 'eq' && text !== null) return match('rfm', text);
-  return null;
+  return conditionFromListRule(rule);
 }
 
 /** The API filter of the guided conditions, or null while any is incomplete. */
@@ -246,6 +323,7 @@ export function conditionsFromFilter(filter: SegmentGroup | null | undefined): C
 export interface ConditionLabels {
   tags: ReadonlyMap<string, string>;
   stages: ReadonlyMap<string, string>;
+  pipelines?: ReadonlyMap<string, string>;
   ads?: ReadonlyMap<string, string>;
   adCampaigns?: ReadonlyMap<string, string>;
   money: (amount: number) => string;
@@ -259,12 +337,30 @@ function days(n: number): string {
   return n === 1 ? '1 día' : `${n} días`;
 }
 
+/** Names listed in the sentence before «y N más». */
+const MAX_NAMES = 3;
+
+/** «A», «A» o «B», «A», «B», «C» o 4 más. */
+function names(
+  values: readonly string[],
+  labels: ReadonlyMap<string, string> | undefined,
+  fallback: string,
+): string {
+  const quoted = values.map((value) => `«${labels?.get(value) ?? fallback}»`);
+  if (quoted.length <= 1) return quoted.join('');
+  const shown = quoted.length > MAX_NAMES + 1 ? quoted.slice(0, MAX_NAMES) : quoted.slice(0, -1);
+  const last = quoted.length > MAX_NAMES + 1 ? `${quoted.length - MAX_NAMES} más` : quoted[quoted.length - 1];
+  return `${shown.join(', ')} o ${last}`;
+}
+
 /** Plural phrase of a complete condition: «compraron al menos 3 veces». */
 export function conditionPhrase(condition: ConditionDraft, labels: ConditionLabels): string | null {
   const rule = ruleFromCondition(condition);
   if (!rule) return null;
   const value = rule.value;
   const n = typeof value === 'number' ? value : 0;
+  const { values } = condition;
+  const many = values.length > 1;
   switch (condition.kind) {
     case 'orders_at_least':
       return `compraron al menos ${times(n)}`;
@@ -279,23 +375,36 @@ export function conditionPhrase(condition: ConditionDraft, labels: ConditionLabe
     case 'new_within_days':
       return `se registraron en los últimos ${days(n)}`;
     case 'has_tag':
-      return `tienen la etiqueta «${labels.tags.get(String(n)) ?? 'elegida'}»`;
+      return `tienen ${many ? 'alguna de las etiquetas' : 'la etiqueta'} ${names(values, labels.tags, 'elegida')}`;
     case 'without_tag':
-      return `no tienen la etiqueta «${labels.tags.get(String(n)) ?? 'elegida'}»`;
+      return `no tienen ${many ? 'ninguna de las etiquetas' : 'la etiqueta'} ${names(values, labels.tags, 'elegida')}`;
+    case 'pipeline':
+    case 'without_pipeline': {
+      const without = condition.kind === 'without_pipeline';
+      const statuses = STATUS_OPTIONS.filter((option) => (rule.statuses ?? DEFAULT_STATUSES).includes(option.value))
+        .map((option) => option.phrase)
+        .join(' o ');
+      const where = many ? `${without ? 'ninguno' : 'alguno'} de los pipelines` : 'el pipeline';
+      return `${without ? 'no ' : ''}tienen una oportunidad ${statuses} en ${where} ${names(values, labels.pipelines, 'elegido')}`;
+    }
     case 'stage':
-      return `están en la etapa «${labels.stages.get(String(n)) ?? 'elegida'}»`;
+      return `están en ${many ? 'alguna de las etapas' : 'la etapa'} ${names(values, labels.stages, 'elegida')}`;
     case 'from_ad':
-      return `llegaron por el anuncio «${labels.ads?.get(String(n)) ?? 'elegido'}»`;
+      return `llegaron por ${many ? 'alguno de los anuncios' : 'el anuncio'} ${names(values, labels.ads, 'elegido')}`;
     case 'from_ad_campaign':
-      return `llegaron por la campaña «${labels.adCampaigns?.get(String(n)) ?? 'elegida'}»`;
+      return `llegaron por ${many ? 'alguna de las campañas' : 'la campaña'} ${names(values, labels.adCampaigns, 'elegida')}`;
     case 'city':
-      return `viven en ${value as string}`;
+      return many
+        ? `viven en ${names(values, new Map(values.map((city) => [city, city])), '')}`
+        : `viven en ${value as string}`;
     case 'birthday':
-      return `cumplen años ${BIRTHDAY_OPTIONS.find((option) => option.value === value)?.label ?? ''}`.trim();
+      return `cumplen años ${BIRTHDAY_OPTIONS.filter((option) => values.includes(option.value))
+        .map((option) => option.label)
+        .join(' o ')}`;
     case 'abandoned_cart':
       return `dejaron un carrito sin comprar en los últimos ${days(n)}`;
     case 'rfm':
-      return `son del grupo «${value as string}»`;
+      return `son ${many ? 'de alguno de los grupos' : 'del grupo'} ${names(values, new Map(values.map((group) => [group, group])), '')}`;
   }
 }
 
@@ -385,5 +494,32 @@ export function draftFromTemplate(template: SegmentTemplate): ConditionsDraft {
   return {
     op: template.op,
     conditions: template.conditions.map((condition) => newCondition(condition.kind, condition.value)),
+  };
+}
+
+// ── From a pipeline or a stage (QUI-1480) ──────────────────
+
+/** A segment ready to review: nothing is saved until the user does. */
+export interface SegmentPreset {
+  name: string;
+  filter: SegmentGroup;
+}
+
+const MAX_NAME = 120;
+
+export function pipelineSegmentPreset(pipeline: { id: number; name: string }): SegmentPreset {
+  return {
+    name: `Pipeline ${pipeline.name}`.slice(0, MAX_NAME),
+    filter: { op: 'and', rules: [{ field: 'pipeline', cmp: 'eq', value: pipeline.id }] },
+  };
+}
+
+export function stageSegmentPreset(
+  pipeline: { name: string },
+  stage: { id: number; name: string },
+): SegmentPreset {
+  return {
+    name: `${pipeline.name} · ${stage.name}`.slice(0, MAX_NAME),
+    filter: { op: 'and', rules: [{ field: 'stage', cmp: 'eq', value: stage.id }] },
   };
 }

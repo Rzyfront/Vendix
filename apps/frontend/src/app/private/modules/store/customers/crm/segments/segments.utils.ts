@@ -1,8 +1,14 @@
 import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS } from '../shared/crm.utils';
-import { RFM_GROUPS as RFM_SEGMENTS } from './segment-conditions.utils';
+import {
+  DEFAULT_STATUSES,
+  MAX_LIST_VALUES,
+  RFM_GROUPS as RFM_SEGMENTS,
+  statusesOfRule,
+} from './segment-conditions.utils';
 import {
   CampaignChannel,
   CampaignStatus,
+  OpportunityStatus,
   SegmentGroup,
   SegmentOperator,
   SegmentRule,
@@ -14,11 +20,17 @@ import {
  * field/operator pairs the API accepts, never one it rejects. Custom fields
  * (`meta.*`) are not offered here: no frontend service lists them yet.
  */
-export type FieldKind = 'tag' | 'stage' | 'owner' | 'ad' | 'ad_campaign' | 'enum' | 'int' | 'amount' | 'date';
+export type FieldKind = 'tag' | 'stage' | 'pipeline' | 'owner' | 'ad' | 'ad_campaign' | 'enum' | 'int' | 'amount' | 'date';
 
 export interface SelectOption {
   value: string;
   label: string;
+  /** Second line of the option, e.g. the pipeline a stage belongs to. */
+  detail?: string;
+  /** Name outside the list (chip and summary) when `label` alone is ambiguous. */
+  chipLabel?: string;
+  /** Not offered to pick (inactive stage), but shown by a rule that already uses it. */
+  hidden?: boolean;
 }
 
 export interface FieldDef {
@@ -33,11 +45,13 @@ export interface FieldDef {
 const CONSENT_OPTIONS: SelectOption[] = Object.entries(CRM_CONSENT_LABELS).map(
   ([value, label]) => ({ value, label }),
 );
+/** Every field with a list of values: pick one or several, or exclude them. */
+const LIST_OPS: SegmentOperator[] = ['in', 'not_in'];
 const DATE_OPS: SegmentOperator[] = ['gte', 'lte', 'between', 'within_days', 'older_than_days'];
 
 export const SEGMENT_FIELDS: readonly FieldDef[] = [
-  { key: 'tag', label: 'Etiqueta', kind: 'tag', operators: ['eq', 'neq', 'in', 'exists'] },
-  { key: 'rfm', label: 'Segmento RFM', kind: 'enum', operators: ['eq', 'neq', 'in'], options: RFM_SEGMENTS.map((value) => ({ value, label: value })) },
+  { key: 'tag', label: 'Etiqueta', kind: 'tag', operators: [...LIST_OPS, 'exists'] },
+  { key: 'rfm', label: 'Segmento RFM', kind: 'enum', operators: LIST_OPS, options: RFM_SEGMENTS.map((value) => ({ value, label: value })) },
   { key: 'total_spent', label: 'Gasto total', kind: 'amount', operators: ['gte', 'lte', 'between'] },
   { key: 'orders_count', label: 'Número de compras', kind: 'int', operators: ['eq', 'neq', 'gte', 'lte', 'between'] },
   { key: 'last_order_at', label: 'Última compra', kind: 'date', operators: [...DATE_OPS, 'exists'] },
@@ -46,16 +60,17 @@ export const SEGMENT_FIELDS: readonly FieldDef[] = [
     key: 'source',
     label: 'Origen',
     kind: 'enum',
-    operators: ['eq', 'neq', 'in', 'exists'],
+    operators: [...LIST_OPS, 'exists'],
     options: Object.entries(CRM_SOURCE_LABELS).map(([value, label]) => ({ value, label })),
   },
-  { key: 'stage', label: 'Etapa del pipeline', kind: 'stage', operators: ['eq', 'neq', 'in', 'exists'] },
-  { key: 'owner', label: 'Responsable', kind: 'owner', operators: ['eq', 'neq', 'exists'] },
-  { key: 'meta_ad', label: 'Llegó por el anuncio', kind: 'ad', operators: ['eq', 'in', 'exists'] },
-  { key: 'meta_ad_campaign', label: 'Llegó por la campaña', kind: 'ad_campaign', operators: ['eq', 'in'] },
-  { key: 'consent.whatsapp', label: 'Consentimiento WhatsApp', kind: 'enum', operators: ['eq', 'neq', 'in'], options: CONSENT_OPTIONS },
-  { key: 'consent.sms', label: 'Consentimiento SMS', kind: 'enum', operators: ['eq', 'neq', 'in'], options: CONSENT_OPTIONS },
-  { key: 'consent.email', label: 'Consentimiento correo', kind: 'enum', operators: ['eq', 'neq', 'in'], options: CONSENT_OPTIONS },
+  { key: 'stage', label: 'Etapa del pipeline', kind: 'stage', operators: [...LIST_OPS, 'exists'] },
+  { key: 'pipeline', label: 'Pipeline', kind: 'pipeline', operators: LIST_OPS },
+  { key: 'owner', label: 'Responsable', kind: 'owner', operators: [...LIST_OPS, 'exists'] },
+  { key: 'meta_ad', label: 'Llegó por el anuncio', kind: 'ad', operators: ['in', 'exists'] },
+  { key: 'meta_ad_campaign', label: 'Llegó por la campaña', kind: 'ad_campaign', operators: ['in'] },
+  { key: 'consent.whatsapp', label: 'Consentimiento WhatsApp', kind: 'enum', operators: LIST_OPS, options: CONSENT_OPTIONS },
+  { key: 'consent.sms', label: 'Consentimiento SMS', kind: 'enum', operators: LIST_OPS, options: CONSENT_OPTIONS },
+  { key: 'consent.email', label: 'Consentimiento correo', kind: 'enum', operators: LIST_OPS, options: CONSENT_OPTIONS },
 ];
 
 export const SEGMENT_MAX_RULES = 20;
@@ -64,15 +79,37 @@ export function fieldDef(key: string): FieldDef | undefined {
   return SEGMENT_FIELDS.find((field) => field.key === key);
 }
 
+/**
+ * «no es» of stages saved before QUI-1480: it only looks at the last stage of
+ * the customer. It keeps working and showing as it was saved, but is not
+ * offered for new rules (`not_in` looks at every pipeline).
+ */
+function isLegacyOperator(def: FieldDef, cmp: SegmentOperator): boolean {
+  return def.kind === 'stage' && cmp === 'neq';
+}
+
+/** Operators to show for a rule: the ones of its field, plus its own if it is an old one. */
+export function operatorsOf(def: FieldDef, cmp: SegmentOperator): readonly SegmentOperator[] {
+  return isLegacyOperator(def, cmp) ? [...def.operators, cmp] : def.operators;
+}
+
+/** Fields whose value is picked from a list. */
+function isListField(def: FieldDef): boolean {
+  return def.operators.includes('in');
+}
+
 export function operatorLabel(kind: FieldKind, cmp: SegmentOperator): string {
   const date = kind === 'date';
   switch (cmp) {
     case 'eq':
       return kind === 'int' ? 'es igual a' : 'es';
     case 'neq':
+      if (kind === 'stage') return 'no es (solo su última etapa)';
       return kind === 'int' ? 'es distinto de' : 'no es';
     case 'in':
-      return 'es alguno de';
+      return 'es alguno de estos';
+    case 'not_in':
+      return 'no es ninguno de estos';
     case 'gte':
       return date ? 'desde' : 'mayor o igual a';
     case 'lte':
@@ -98,6 +135,8 @@ export interface RuleDraft {
   value: string;
   value2: string;
   multi: string[];
+  /** Only `pipeline`: opportunities it counts. */
+  statuses?: OpportunityStatus[];
 }
 
 export interface GroupDraft {
@@ -151,6 +190,45 @@ export function withMissingOptions(
   return [...options, ...missing.map((value) => ({ value, label: missingLabel }))];
 }
 
+/** What a list offers: the visible options, the hidden ones in use and the deleted ones in use. */
+export function offeredOptions(
+  options: readonly SelectOption[],
+  used: readonly string[],
+  missingLabel: string,
+): SelectOption[] {
+  return withMissingOptions(options, used, missingLabel).filter(
+    (option) => !option.hidden || used.includes(option.value),
+  );
+}
+
+interface PipelineLookup {
+  id: number;
+  name: string;
+  is_archived?: boolean;
+  stages: ReadonlyArray<{ id: number; name: string; is_active?: boolean }>;
+}
+
+export function pipelineOptions(pipelines: readonly PipelineLookup[]): SelectOption[] {
+  return pipelines.map((pipeline) => ({
+    value: String(pipeline.id),
+    label: pipeline.name,
+    ...(pipeline.is_archived ? { detail: 'Archivado' } : {}),
+  }));
+}
+
+/** Stages with the pipeline each one belongs to; inactive ones only show if already used. */
+export function stageOptions(pipelines: readonly PipelineLookup[]): SelectOption[] {
+  return pipelines.flatMap((pipeline) =>
+    pipeline.stages.map((stage) => ({
+      value: String(stage.id),
+      label: stage.name,
+      detail: pipeline.name,
+      chipLabel: `${pipeline.name} · ${stage.name}`,
+      ...(stage.is_active === false ? { hidden: true } : {}),
+    })),
+  );
+}
+
 export function countRules(group: GroupDraft): number {
   return group.rules.length + group.groups.reduce((sum, child) => sum + countRules(child), 0);
 }
@@ -161,6 +239,7 @@ function scalar(kind: FieldKind, raw: string): number | string | null {
   switch (kind) {
     case 'tag':
     case 'stage':
+    case 'pipeline':
     case 'ad':
     case 'ad_campaign':
     case 'owner': {
@@ -185,7 +264,7 @@ function scalar(kind: FieldKind, raw: string): number | string | null {
 /** The API rule of a draft, or null while it is incomplete. */
 export function ruleFromDraft(draft: RuleDraft): SegmentRule | null {
   const def = fieldDef(draft.field);
-  if (!def || !def.operators.includes(draft.cmp)) return null;
+  if (!def || !operatorsOf(def, draft.cmp).includes(draft.cmp)) return null;
   const { cmp } = draft;
   if (cmp === 'exists') return { field: def.key, cmp, value: draft.value === 'true' };
   if (cmp === 'within_days' || cmp === 'older_than_days') {
@@ -194,10 +273,15 @@ export function ruleFromDraft(draft: RuleDraft): SegmentRule | null {
       ? { field: def.key, cmp, value: days }
       : null;
   }
-  if (cmp === 'in') {
+  if (cmp === 'in' || cmp === 'not_in') {
     const items = draft.multi.map((item) => scalar(def.kind, item));
-    if (!items.length || items.some((item) => item === null)) return null;
-    return { field: def.key, cmp, value: items as number[] | string[] };
+    if (!items.length || items.length > MAX_LIST_VALUES || items.some((item) => item === null)) return null;
+    return {
+      field: def.key,
+      cmp,
+      value: items as number[] | string[],
+      ...(def.kind === 'pipeline' ? statusesOfRule(draft.statuses) : {}),
+    };
   }
   if (cmp === 'between') {
     const from = scalar(def.kind, draft.value);
@@ -228,11 +312,19 @@ export function filterFromDraft(group: GroupDraft): SegmentGroup | null {
 
 function ruleToDraft(rule: SegmentRule): RuleDraft | null {
   const def = fieldDef(rule.field);
-  if (!def || !def.operators.includes(rule.cmp)) return null;
-  const draft: RuleDraft = { uid: nextUid(), field: def.key, cmp: rule.cmp, value: '', value2: '', multi: [] };
+  if (!def) return null;
   const { value } = rule;
-  if (rule.cmp === 'in' && Array.isArray(value)) {
-    draft.multi = (value as Array<number | string>).map(String);
+  // «es X» and «no es X» are the same lists with a single value.
+  let cmp = rule.cmp;
+  if (isListField(def) && !isLegacyOperator(def, cmp)) {
+    if (cmp === 'eq') cmp = 'in';
+    else if (cmp === 'neq') cmp = 'not_in';
+  }
+  if (!operatorsOf(def, cmp).includes(cmp)) return null;
+  const draft: RuleDraft = { uid: nextUid(), field: def.key, cmp, value: '', value2: '', multi: [] };
+  if (def.kind === 'pipeline') draft.statuses = rule.statuses ?? [...DEFAULT_STATUSES];
+  if (cmp === 'in' || cmp === 'not_in') {
+    draft.multi = (Array.isArray(value) ? (value as Array<number | string>) : [value]).map(String);
   } else if (rule.cmp === 'between' && Array.isArray(value) && value.length === 2) {
     draft.value = String(value[0]);
     draft.value2 = String(value[1]);
