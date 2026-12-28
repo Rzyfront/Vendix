@@ -18,6 +18,8 @@ import {
   Validators,
 } from '@angular/forms';
 import {
+  AiApiKey,
+  AiApiKeyProvider,
   AIEngineConfig,
   AIModelType,
   CreateAIConfigDto,
@@ -33,7 +35,10 @@ import {
   UpdateAIConfigDto,
   KNOWN_PROVIDERS,
   KnownProvider,
+  maskedKey,
+  providerOfModel,
 } from '../interfaces';
+import { AiApiKeysService } from '../services/ai-api-keys.service';
 import {
   ModalComponent,
   InputComponent,
@@ -237,16 +242,86 @@ export function applyPricingPerMillion(
             </div>
           }
 
-          <!-- API Key -->
-          <app-input
-            formControlName="api_key_ref"
-            label="API Key (opcional)"
-            type="password"
-            placeholder="sk-..."
-            [control]="form.get('api_key_ref')"
-            [disabled]="isSubmitting()"
-            helpText="Se puede omitir si se define via variable de entorno AI_PROVIDER_API_KEY"
-          ></app-input>
+          <!-- API Key: guardada o escrita (QUI-1479) -->
+          <div class="space-y-2">
+            <span class="block text-sm font-medium text-text-primary">API Key</span>
+            <div
+              class="grid grid-cols-2 gap-1 rounded-lg border border-border bg-background p-1"
+              role="radiogroup"
+              aria-label="API Key"
+            >
+              <button
+                type="button"
+                role="radio"
+                class="rounded-md px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50"
+                [class]="keySource() === 'saved' ? activeSource : idleSource"
+                [attr.aria-checked]="keySource() === 'saved'"
+                [disabled]="isSubmitting() || availableKeys().length === 0"
+                (click)="chooseKeySource('saved')"
+              >
+                Clave guardada
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="rounded-md px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50"
+                [class]="keySource() === 'written' ? activeSource : idleSource"
+                [attr.aria-checked]="keySource() === 'written'"
+                [disabled]="isSubmitting()"
+                (click)="chooseKeySource('written')"
+              >
+                Escribir clave
+              </button>
+            </div>
+
+            @if (keySource() === 'saved') {
+              <app-selector
+                class="block"
+                ariaLabel="Clave guardada"
+                placeholder="Selecciona una clave"
+                [options]="savedKeyOptions()"
+                [formControl]="$any(form.get('saved_key'))"
+                [disabled]="isSubmitting()"
+              ></app-selector>
+              @if (selectedKey()?.status === 'empty') {
+                <p class="text-xs text-text-secondary">
+                  Esta clave está vacía. Mientras no le pongas valor en la
+                  pestaña API Keys, el modelo sigue con la que tenga escrita.
+                </p>
+              } @else if (writtenKey()) {
+                <p class="text-xs text-text-secondary" role="status">
+                  Este modelo tiene una clave escrita ({{ writtenKey() }}). Se
+                  conserva sin usarse: puedes volver a ella con «Escribir
+                  clave».
+                </p>
+              }
+            } @else {
+              <app-input
+                formControlName="api_key_ref"
+                ariaLabel="Escribir clave"
+                type="password"
+                [placeholder]="writtenKey() || 'sk-...'"
+                [control]="form.get('api_key_ref')"
+                [disabled]="isSubmitting()"
+                [helperText]="
+                  writtenKey()
+                    ? 'Déjala vacía para seguir con la que ya tiene escrita'
+                    : 'Solo la usa este modelo. Si la dejas vacía se usa la del servidor, si existe'
+                "
+              ></app-input>
+              @if (keysFailed()) {
+                <p class="text-xs text-text-secondary" role="status">
+                  No se pudieron cargar las claves guardadas. Si no escribes
+                  otra, el modelo sigue con la que tiene.
+                </p>
+              } @else if (keysLoaded() && availableKeys().length === 0) {
+                <p class="text-xs text-text-secondary">
+                  No hay claves guardadas para la dirección de este modelo.
+                  Puedes guardar una en la pestaña API Keys.
+                </p>
+              }
+            }
+          </div>
 
           <!-- Settings Row -->
           <div class="grid grid-cols-2 gap-4">
@@ -443,6 +518,46 @@ export class AIEngineConfigModalComponent implements OnChanges {
   submit = output<CreateAIConfigDto | UpdateAIConfigDto>();
 
   private fb = inject(FormBuilder);
+  private apiKeys = inject(AiApiKeysService);
+
+  // --- API Key: guardada o escrita ---
+  protected readonly activeSource = 'bg-surface text-primary shadow-sm';
+  protected readonly idleSource = 'text-text-secondary';
+  protected readonly keySource = signal<'saved' | 'written'>('written');
+  protected readonly keysLoaded = signal(false);
+  private readonly savedKeys = signal<AiApiKey[]>([]);
+  private readonly keyProviders = signal<AiApiKeyProvider[]>([]);
+  private readonly savedKeyId = signal('');
+  /** Dirección, SDK y modelo del formulario: deciden el proveedor. */
+  private readonly target = signal<{
+    base_url?: string;
+    sdk_type?: string;
+    model_id?: string;
+  }>({});
+  protected readonly keysFailed = signal(false);
+  /** Lo que escogió la persona; `null` = todavía nada. */
+  private chosenSource: 'saved' | 'written' | null = null;
+  private chosenKeyId = '';
+
+  protected readonly availableKeys = computed(() => {
+    const provider = providerOfModel(this.target(), this.keyProviders());
+    return provider
+      ? this.savedKeys().filter((key) => key.provider === provider.code)
+      : [];
+  });
+  protected readonly savedKeyOptions = computed<SelectorOption[]>(() =>
+    this.availableKeys().map((key) => ({
+      value: String(key.id),
+      label: `${key.name} (${maskedKey(key)})${key.is_default ? ' · por defecto' : ''}`,
+    })),
+  );
+  protected readonly selectedKey = computed(() =>
+    this.availableKeys().find((key) => String(key.id) === this.savedKeyId()),
+  );
+  protected readonly writtenKey = computed(
+    () => this.config()?.api_key_ref || '',
+  );
+
   private selectedProvider = signal<KnownProvider | null>(null);
 
   suggestedModels = signal<string[]>([]);
@@ -534,6 +649,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
     model_type: ['text' as AIModelType, [Validators.required]],
     image_generation_mode: ['auto' as ImageGenerationMode],
     api_key_ref: [''],
+    saved_key: [''],
     temperature: [null],
     max_tokens: [null],
     price_input_per_m: [null as number | null, [Validators.min(0)]],
@@ -555,6 +671,26 @@ export class AIEngineConfigModalComponent implements OnChanges {
   });
 
   constructor() {
+    this.form.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value) => {
+        if (value.saved_key !== this.savedKeyId()) {
+          this.savedKeyId.set(value.saved_key || '');
+          this.chosenKeyId = this.savedKeyId();
+          this.chosenSource = 'saved';
+        }
+        const { base_url, sdk_type, model_id } = value;
+        const before = this.target();
+        if (
+          base_url !== before.base_url ||
+          sdk_type !== before.sdk_type ||
+          model_id !== before.model_id
+        ) {
+          this.target.set({ base_url, sdk_type, model_id });
+          this.syncSavedKey();
+        }
+      });
+
     // Watch provider changes to auto-fill sdk_type and models
     this.form
       .get('provider')
@@ -625,6 +761,80 @@ export class AIEngineConfigModalComponent implements OnChanges {
   ngOnChanges(changes: SimpleChanges): void {
     if (!changes['isOpen']) return;
     if (!this.isOpen()) return;
+    this.fillForm();
+    this.loadSavedKeys();
+  }
+
+  private loadSavedKeys(): void {
+    this.chosenSource = null;
+    this.chosenKeyId = '';
+    this.keysLoaded.set(false);
+    this.keysFailed.set(false);
+    this.savedKeys.set([]);
+    this.setSavedKey('');
+    this.keySource.set('written');
+    this.apiKeys
+      .list()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ keys, providers }) => {
+          this.savedKeys.set(keys);
+          this.keyProviders.set(providers);
+          this.keysLoaded.set(true);
+          this.syncSavedKey();
+        },
+        // Sin la lista, el modelo queda con su clave salvo que se escriba otra.
+        error: () => this.keysFailed.set(true),
+      });
+  }
+
+  chooseKeySource(source: 'saved' | 'written'): void {
+    this.chosenSource = source;
+    this.keySource.set(source);
+    if (source === 'saved' && !this.selectedKey()) {
+      this.setSavedKey(this.defaultKeyId());
+    }
+  }
+
+  /**
+   * Deja una elección válida para la dirección actual: la que tiene el modelo
+   * o, si es nuevo, la clave por defecto del proveedor. Al pasar a un proveedor
+   * sin claves guardadas queda en «Escribir clave». Una clave ya tecleada nunca
+   * se reemplaza por una guardada.
+   */
+  private syncSavedKey(): void {
+    if (!this.keysLoaded()) return;
+    if (this.chosenSource === 'written') return;
+    if (this.keySource() === 'written' && this.typedKey()) return;
+    const model = this.config() ?? this.prefill();
+    const wanted = this.chosenKeyId || String(model?.api_key_id ?? '');
+    const own = this.availableKeys().find((k) => String(k.id) === wanted);
+    const id = own
+      ? String(own.id)
+      : !this.chosenSource && this.config() && !this.config()!.api_key_id
+        ? ''
+        : this.defaultKeyId();
+    this.setSavedKey(id);
+    this.keySource.set(id ? 'saved' : 'written');
+  }
+
+  private typedKey(): string {
+    const value = this.form.get('api_key_ref')?.value;
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  private defaultKeyId(): string {
+    const keys = this.availableKeys();
+    const key = keys.find((k) => k.is_default) ?? keys[0];
+    return key ? String(key.id) : '';
+  }
+
+  private setSavedKey(id: string): void {
+    this.savedKeyId.set(id);
+    this.form.get('saved_key')?.setValue(id, { emitEvent: false });
+  }
+
+  private fillForm(): void {
     if (this.isOpen() && this.config()) {
       const c = this.config()!;
       this.form.patchValue({
@@ -728,17 +938,12 @@ export class AIEngineConfigModalComponent implements OnChanges {
     } else if (this.config()) {
       data.base_url = null;
     }
-    // F-001: en edicion la ref enmascarada ('****1234') nunca se re-envia.
-    // El control se abre vacio, asi que solo se incluye cuando el operador lo
-    // edito explicitamente (dirty) con un valor no vacio.
-    const apiKeyControl = this.form.get('api_key_ref');
-    const apiKeyValue =
-      typeof raw.api_key_ref === 'string' ? raw.api_key_ref.trim() : '';
-    if (!this.config()) {
-      if (apiKeyValue) data.api_key_ref = apiKeyValue;
-    } else if (apiKeyControl?.dirty && apiKeyValue) {
-      data.api_key_ref = apiKeyValue;
-    }
+    const saved = this.keySource() === 'saved' ? this.selectedKey() : undefined;
+    // F-001: la ref enmascarada ('****1234') nunca se re-envia. El control se
+    // abre vacio, asi que solo va lo que el operador escribio.
+    const apiKeyValue = this.typedKey();
+    if (!saved && apiKeyValue) data.api_key_ref = apiKeyValue;
+    if (this.keysLoaded() || apiKeyValue) data.api_key_id = saved?.id ?? null;
 
     this.submit.emit(data);
   }
@@ -758,6 +963,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
       model_type: 'text',
       image_generation_mode: 'auto',
       api_key_ref: '',
+      saved_key: '',
       temperature: null,
       max_tokens: null,
       price_input_per_m: null,

@@ -12,6 +12,8 @@ import { AISkillsController } from './ai-skills.controller';
 import { AISkillsService } from './ai-skills.service';
 import { AIVoiceProfilesController } from './ai-voice-profiles.controller';
 import { AIVoiceProfilesService } from './ai-voice-profiles.service';
+import { AIApiKeysController } from './ai-api-keys.controller';
+import { AIApiKeysService } from './ai-api-keys.service';
 import { CodeModeRunsController } from './codemode-runs.controller';
 import { CodeModeRunsService } from './codemode-runs.service';
 import { AICostReportService } from './ai-cost-report.service';
@@ -27,6 +29,7 @@ import { SkillsModule } from '../../../ai-engine/skills/skills.module';
     AIAgentsController,
     AISkillsController,
     AIVoiceProfilesController,
+    AIApiKeysController,
     CodeModeRunsController,
     AIEngineController,
   ],
@@ -36,6 +39,7 @@ import { SkillsModule } from '../../../ai-engine/skills/skills.module';
     AIAgentsService,
     AISkillsService,
     AIVoiceProfilesService,
+    AIApiKeysService,
     CodeModeRunsService,
     AICostReportService,
   ],

@@ -10,6 +10,11 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ai_engine_configs } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  type AiConfigKeySource,
+  resolveConfigApiKey,
+} from '../../../ai-engine/ai-config-security';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -982,7 +987,7 @@ export class VexiRealtimeService {
   }> {
     const app = await this.prisma.ai_engine_applications.findUnique({
       where: { key: VOICE_APP_KEY },
-      include: { config: true },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
     });
 
     const activeApp = app?.is_active === true ? app : null;
@@ -999,6 +1004,7 @@ export class VexiRealtimeService {
     const config = await this.prisma.ai_engine_configs.findFirst({
       where: { model_type: 'audio', is_active: true },
       orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
+      include: AI_CONFIG_KEY_INCLUDE,
     });
 
     return { config, instructions };
@@ -1096,17 +1102,14 @@ export class VexiRealtimeService {
     return Number.isFinite(parsed) ? parsed : null;
   }
 
-  private resolveApiKey(
-    config: { provider?: string; api_key_ref?: string | null } | null,
-  ): string {
-    if (config?.api_key_ref) return config.api_key_ref;
-    const provider = (config?.provider || 'openai')
-      .toUpperCase()
-      .replace(/\s+/g, '_');
-    const envKey = `AI_${provider}_API_KEY`;
+  /** Same rule as the engine, for the address this session really calls. */
+  private resolveApiKey(config: AiConfigKeySource | null): string {
     return (
-      process.env[envKey] ||
-      this.configService.get<string>(envKey) ||
+      resolveConfigApiKey(
+        { ...config, provider: config?.provider || 'openai' },
+        (name) => process.env[name] || this.configService.get<string>(name),
+        config?.base_url?.trim() || DEFAULT_BASE_URL,
+      ) ||
       process.env.AI_OPENAI_API_KEY ||
       ''
     );
