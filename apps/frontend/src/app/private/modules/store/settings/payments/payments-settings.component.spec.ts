@@ -242,3 +242,92 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
     });
   });
 });
+
+/** QUI-1461: corregir el banco llega a la cuenta real, que es la que usa la validación. */
+describe('PaymentsSettingsComponent · banco de las cuentas de transferencia', () => {
+  const SAVED = { id: 7, name: 'Persona de Ejemplo', bank_name: 'Persona de Ejemplo', bank_code: null, account_number: '000-001' };
+  let component: PaymentsSettingsComponent;
+  let api: jasmine.SpyObj<PaymentMethodsService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let http: { get: jasmine.Spy; post: jasmine.Spy; patch: jasmine.Spy };
+
+  function edit(accounts: unknown[], real: unknown[] = [SAVED]): void {
+    api = jasmine.createSpyObj<PaymentMethodsService>('PaymentMethodsService', [
+      'getStorePaymentMethods', 'getAvailablePaymentMethods', 'getPaymentMethodStats', 'updateStorePaymentMethod',
+    ]);
+    api.getStorePaymentMethods.and.returnValue(of([]) as never);
+    api.getAvailablePaymentMethods.and.returnValue(of([]) as never);
+    api.getPaymentMethodStats.and.returnValue(of({}) as never);
+    api.updateStorePaymentMethod.and.returnValue(of({}) as never);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+    http = {
+      get: jasmine.createSpy('get').and.returnValue(of({ data: real })),
+      post: jasmine.createSpy('post').and.returnValue(of({ data: SAVED })),
+      patch: jasmine.createSpy('patch').and.returnValue(of({ data: {} })),
+    };
+    TestBed.configureTestingModule({
+      imports: [PaymentsSettingsComponent],
+      providers: [
+        { provide: PaymentMethodsService, useValue: api },
+        { provide: DialogService, useValue: {} },
+        { provide: ToastService, useValue: toast },
+        { provide: ImageUploadService, useValue: {} },
+        { provide: PaymentConnectorsService, useValue: { list: () => of([]) } },
+        { provide: Router, useValue: {} },
+        { provide: MenuFilterService, useValue: { diagnoseModule: () => ({ visible: true }) } },
+        { provide: HttpClient, useValue: http },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true } },
+      ],
+    }).overrideComponent(PaymentsSettingsComponent, { set: { template: '', imports: [] } });
+    component = TestBed.createComponent(PaymentsSettingsComponent).componentInstance;
+    component.config_method = BANK as never;
+    component.editing_store_method = { id: 20 } as never;
+    component.seedBankConfigAccounts({ accounts });
+  }
+
+  /** Las altas y correcciones van en promesas antes de guardar el método. */
+  const save = async (): Promise<void> => {
+    component.saveEdit();
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+
+  it('corrige la misma cuenta: ni crea otra ni toca su número o su titular', async () => {
+    edit([SAVED]);
+    component.chooseBankConfigAccountBank(0, { bank_name: 'Bancolombia', bank_code: null });
+    await save();
+    expect(http.post).not.toHaveBeenCalled();
+    expect(http.patch).toHaveBeenCalledTimes(1);
+    const [url, body] = http.patch.calls.mostRecent().args;
+    expect(url).toMatch(/bank-accounts\/7$/);
+    expect(body).toEqual({ bank_name: 'Bancolombia', bank_code: null });
+    expect(api.updateStorePaymentMethod).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin cambios no toca la cuenta, y muestra la real aunque la copia esté vieja', async () => {
+    edit([SAVED], [{ ...SAVED, bank_name: 'Nequi' }]);
+    expect(component.bankConfigAccounts()[0].bank_name).toBe('Nequi');
+    await save();
+    expect(http.patch).not.toHaveBeenCalled();
+  });
+
+  it('no guarda una cuenta nueva sin banco', async () => {
+    edit([]);
+    component.addBankConfigAccount();
+    await save();
+    expect(toast.error).toHaveBeenCalledOnceWith('Elige el banco de cada cuenta.');
+    expect(http.post).not.toHaveBeenCalled();
+    expect(api.updateStorePaymentMethod).not.toHaveBeenCalled();
+  });
+
+  it('si el número ya existía, la cuenta queda con el banco recién elegido', async () => {
+    edit([], []);
+    component.addBankConfigAccount();
+    component.chooseBankConfigAccountBank(0, { bank_name: 'Nequi', bank_code: null });
+    await save();
+    expect(http.patch.calls.mostRecent().args[1]).toEqual({ bank_name: 'Nequi', bank_code: null });
+    const [, dto] = api.updateStorePaymentMethod.calls.mostRecent().args;
+    expect((dto as { custom_config: { accounts: { id: number; bank_name: string }[] } }).custom_config.accounts[0]).toEqual(
+      jasmine.objectContaining({ id: 7, bank_name: 'Nequi' }),
+    );
+  });
+});

@@ -5,6 +5,7 @@ import {
   IsString,
   IsOptional,
   IsNumber,
+  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -21,6 +22,7 @@ export class CreateBankAccountDto {
 
   @IsString()
   @MaxLength(100)
+  @Matches(/\S/, { message: 'Elige el banco de la cuenta' })
   bank_name: string;
 
   @IsOptional()

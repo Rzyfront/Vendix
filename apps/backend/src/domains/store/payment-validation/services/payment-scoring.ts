@@ -246,7 +246,7 @@ export function nameWordCount(value: string | null | undefined): number {
 }
 
 export const SINGLE_NAME_NOTE = 'El cliente solo tiene un nombre; no alcanza para comprobarlo';
-export const BANK_NAME_SUGGESTION = 'Escribe el nombre del banco en la cuenta';
+export const BANK_NAME_SUGGESTION = 'Elige el banco de la cuenta';
 
 /** «Bancolombia no la envía» o «No viene en el aviso»: que falte la referencia es normal. */
 export function missingReferenceNote(noticeBank: string | null | undefined): string {

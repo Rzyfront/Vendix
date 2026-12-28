@@ -231,6 +231,7 @@ function resolveImport(from, spec) {
   let base;
   if (spec.startsWith('.')) base = path.posix.join(path.posix.dirname(from), spec);
   else if (spec === '@money-kernel') base = 'apps/backend/src/common/money-kernel/index';
+  else if (spec === '@colombian-banks') base = 'apps/backend/src/common/banks/colombian-banks';
   else {
     const alias = ALIASES.find(([prefix]) => spec.startsWith(prefix));
     if (!alias) return [];

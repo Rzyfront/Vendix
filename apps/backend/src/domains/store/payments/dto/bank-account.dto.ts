@@ -25,6 +25,8 @@ export class BankAccountOptionDto {
   id: number;
   name: string;
   bank_name: string;
+  /** `otro` si el banco se escribió a mano (QUI-1461). */
+  bank_code?: string | null;
   account_number: string;
   image_url?: string | null;
 }
@@ -52,6 +54,7 @@ export class CreateBankAccountDto {
 
   @IsString()
   @MaxLength(100)
+  @Matches(/\S/, { message: 'Elige el banco de la cuenta' })
   bank_name: string;
 
   @IsOptional()
@@ -97,12 +100,13 @@ export class UpdateBankAccountDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
+  @Matches(/\S/, { message: 'Elige el banco de la cuenta' })
   bank_name?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(20)
-  bank_code?: string;
+  bank_code?: string | null;
 
   /**
    * QUI-728 — S3 key del logo/imagen 21:9. Aceptado tanto en create como en

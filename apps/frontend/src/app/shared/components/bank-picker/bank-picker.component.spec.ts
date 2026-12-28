@@ -1,0 +1,56 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { SelectorComponent } from '../selector/selector.component';
+import { By } from '@angular/platform-browser';
+import { BankChoice, BankPickerComponent } from './bank-picker.component';
+
+describe('BankPickerComponent (QUI-1461)', () => {
+  let fixture: ComponentFixture<BankPickerComponent>;
+  let choices: BankChoice[];
+
+  function open(bankName: string, bankCode: string | null = null): void {
+    fixture = TestBed.createComponent(BankPickerComponent);
+    fixture.componentRef.setInput('bankName', bankName);
+    fixture.componentRef.setInput('bankCode', bankCode);
+    choices = [];
+    fixture.componentInstance.bankChange.subscribe((choice) => choices.push(choice));
+    fixture.detectChanges();
+  }
+
+  const text = (): string => fixture.nativeElement.textContent;
+
+  it('una cuenta que ya está bien queda seleccionada sola, sin cambiarla', () => {
+    open('NEQUI');
+    expect(fixture.componentInstance.selected()).toBe('nequi');
+    expect(text()).not.toContain('Hoy dice');
+    expect(choices).toEqual([]);
+  });
+
+  it('con el titular en el banco invita a elegirlo, y al elegir guarda el nombre oficial', () => {
+    open('Persona de Ejemplo');
+    expect(text()).toContain('Elige el banco');
+    expect(text()).toContain('Persona de Ejemplo');
+    fixture.componentInstance.choose('banco_bogota');
+    expect(choices).toEqual([{ bank_name: 'Banco de Bogotá', bank_code: null }]);
+  });
+
+  it('«Otro» va al final y deja escribir el banco sin volver a invitar', () => {
+    open('');
+    const options = (fixture.debugElement.query(By.directive(SelectorComponent)).componentInstance as SelectorComponent).options();
+    expect(options[0].label).toBe('Bancolombia');
+    expect(options[options.length - 1].label).toBe('Otro');
+    fixture.componentInstance.choose('otro');
+    expect(choices).toEqual([{ bank_name: '', bank_code: 'otro' }]);
+
+    open('Banco del Exterior', 'otro');
+    expect(text()).not.toContain('Hoy dice');
+    expect(fixture.nativeElement.querySelector('app-input')).not.toBeNull();
+  });
+
+  it('cambiar de un banco a otro borra el código del anterior', () => {
+    open('Bancolombia', '007');
+    fixture.componentInstance.choose('bancolombia');
+    expect(choices).toEqual([]);
+    fixture.componentInstance.choose('nequi');
+    expect(choices).toEqual([{ bank_name: 'Nequi', bank_code: null }]);
+  });
+});

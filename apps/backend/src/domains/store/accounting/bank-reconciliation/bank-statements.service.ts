@@ -443,9 +443,8 @@ export class BankStatementsService {
       result.account_number,
       own_number,
     );
-    const own_bank = findBank(
-      `${account.bank_name ?? ''} ${account.bank_code ?? ''}`,
-    );
+    const own_bank =
+      findBank(account.bank_name ?? '') ?? findBank(account.bank_code ?? '');
     const other_bank =
       account_check === 'unknown' &&
       !!bank &&

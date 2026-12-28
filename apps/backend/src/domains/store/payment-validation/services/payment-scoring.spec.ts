@@ -377,7 +377,7 @@ describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', (
     const result = run({ destination_account: { last4: '1234', bank: 'Ana Ruiz' } });
     expect(result.score).toBe(100);
     expect(item(result, 'account')).toMatchObject({ state: 'ok', points: 25 });
-    expect(item(result, 'account').text).toContain('escribe el nombre del banco en la cuenta');
+    expect(item(result, 'account').text).toContain('elige el banco de la cuenta');
   });
 
   it('nombre o referencia en ambos lados y distintos: se muestra, sin restar', () => {

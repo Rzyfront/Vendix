@@ -266,6 +266,8 @@ export interface BankAccountOption {
   id?: number | null;
   name?: string | null;
   bank_name?: string;
+  /** `otro` si el banco se escribió a mano (QUI-1461). */
+  bank_code?: string | null;
   account_number?: string;
   /**
    * S3 key persistida de la imagen/logo de la cuenta (sin URL firmada).

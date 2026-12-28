@@ -1,8 +1,8 @@
-import { normalizeText } from './statement-table.util';
+import { findColombianBank } from '../../../../../common/banks/colombian-banks';
 
 /**
- * QUI-1330 — bancos de la primera versión. `tested`: su lectura se comprobó
- * con un extracto real; los demás se leen por el nombre de las columnas.
+ * QUI-1330 — `tested`: su lectura se comprobó con un extracto real; los demás
+ * se leen por el nombre de las columnas.
  */
 export interface StatementBank {
   code: string;
@@ -10,42 +10,33 @@ export interface StatementBank {
   tested: boolean;
 }
 
-/** El orden importa: DaviPlata nombra a Davivienda, y Nequi a Bancolombia. */
-const BANKS: Array<StatementBank & { pattern: RegExp }> = [
-  { code: 'nequi', name: 'Nequi', tested: true, pattern: /\bnequi\b/ },
-  {
-    code: 'daviplata',
-    name: 'DaviPlata',
-    tested: false,
-    pattern: /\bdaviplata\b/,
-  },
-  {
-    code: 'davivienda',
-    name: 'Davivienda',
-    tested: false,
-    pattern: /\bdavivienda\b/,
-  },
-  {
-    code: 'bancolombia',
-    name: 'Bancolombia',
-    tested: false,
-    pattern: /\bbancolombia\b/,
-  },
-  { code: 'bbva', name: 'BBVA', tested: false, pattern: /\bbbva\b/ },
-  {
-    code: 'banco_bogota',
-    name: 'Banco de Bogotá',
-    tested: false,
-    pattern: /\bbanco de bogota\b/,
-  },
+const TESTED_BANKS: readonly string[] = ['nequi'];
+
+/** El banco que nombra un texto, según la lista única (`common/banks`). */
+export function findBank(text: string): StatementBank | null {
+  const found = findColombianBank(text);
+  if (!found) return null;
+  const { code, name } = found;
+  return { code, name, tested: TESTED_BANKS.includes(code) };
+}
+
+/** Los únicos que se buscan entre los movimientos de un extracto. */
+const BODY_BANKS: readonly string[] = [
+  'nequi',
+  'daviplata',
+  'davivienda',
+  'bancolombia',
+  'bbva',
+  'banco_bogota',
 ];
 
-export function findBank(text: string): StatementBank | null {
-  const normalized = normalizeText(text);
-  const found = BANKS.find((bank) => bank.pattern.test(normalized));
-  if (!found) return null;
-  const { code, name, tested } = found;
-  return { code, name, tested };
+/**
+ * El banco según todo el texto de un extracto, cuando el encabezado no lo dice.
+ * Un pago a «Mercado Pago» o una transferencia a otro banco no dice de quién es.
+ */
+export function findBankInBody(text: string): StatementBank | null {
+  const found = findBank(text);
+  return found && BODY_BANKS.includes(found.code) ? found : null;
 }
 
 /** Compara por los últimos dígitos: el extracto puede tapar los primeros. */

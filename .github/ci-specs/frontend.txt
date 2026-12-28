@@ -330,8 +330,8 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
-**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-discount-rows.util.spec.ts
+**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
@@ -651,6 +651,7 @@
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
 **/shared/components/attachment-list/attachment-list.util.spec.ts
 **/shared/components/badge/badge.component.spec.ts
+**/shared/components/bank-picker/bank-picker.component.spec.ts
 **/shared/components/booking-scheduler-modal/booking-scheduler-modal.component.spec.ts
 **/shared/components/button/button.component.icon-slot.spec.ts
 **/shared/components/button/button.component.spec.ts
