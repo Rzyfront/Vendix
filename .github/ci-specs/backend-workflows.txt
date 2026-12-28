@@ -370,6 +370,8 @@ src/domains/store/payments/payment-validator.service.spec.ts
 src/domains/store/payments/payments.module.processors.spec.ts
 src/domains/store/payments/payments.service.credit-replacement.spec.ts
 src/domains/store/payments/payments.service.find-all.spec.ts
+src/domains/store/payments/payments.service.promo-gross-price.spec.ts
+src/domains/store/payments/payments.service.promo-line-discount.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
@@ -466,6 +468,7 @@ src/domains/store/tables/tables.service.spec.ts
 src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
 src/domains/store/tables/utils/table-order.util.spec.ts
 src/domains/store/taxes/utils/final-price.util.spec.ts
+src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts

@@ -5343,32 +5343,44 @@ export class PaymentsService {
    * Orden adoptada: el motor cotiza `dto.items` pero el retax corre sobre las
    * líneas PERSISTIDAS (sin orden garantizado). Empareja cada ítem del DTO con
    * una línea persistida del mismo producto, variante y cantidad, usando cada
-   * línea una sola vez. `null` = sin pareja (ese descuento no se ubica y la
-   * venta conserva el reparto por bruto).
+   * línea una sola vez. Primero van las que además coinciden en lista de
+   * precios y peso: dos líneas iguales salvo en eso no se cruzan.
+   * `null` = sin pareja (ese descuento no se ubica y la venta conserva el
+   * reparto por bruto).
    */
   private matchDtoItemsToPersistedLines(
     dtoItems: ReadonlyArray<{
       product_id?: number | null;
       product_variant_id?: number | null;
       quantity?: number | null;
+      applied_price_tier_id?: number | null;
+      weight?: number | null;
     }>,
     persisted: ReadonlyArray<any>,
   ): Array<number | null> {
     const used = new Set<number>();
-    return dtoItems.map((item) => {
-      if (!item.product_id) return null;
-      const index = persisted.findIndex(
-        (row, i) =>
-          !used.has(i) &&
-          Number(row.product_id) === Number(item.product_id) &&
-          (row.product_variant_id ?? null) ===
-            (item.product_variant_id ?? null) &&
-          Number(row.quantity) === Number(item.quantity),
-      );
-      if (index < 0) return null;
-      used.add(index);
-      return index;
-    });
+    const matched: Array<number | null> = dtoItems.map(() => null);
+    for (const exact of [true, false]) {
+      dtoItems.forEach((item, dtoIndex) => {
+        if (!item.product_id || matched[dtoIndex] != null) return;
+        const index = persisted.findIndex(
+          (row, i) =>
+            !used.has(i) &&
+            Number(row.product_id) === Number(item.product_id) &&
+            (row.product_variant_id ?? null) ===
+              (item.product_variant_id ?? null) &&
+            Number(row.quantity) === Number(item.quantity) &&
+            (!exact ||
+              (Number(row.applied_price_tier_id ?? 0) ===
+                Number(item.applied_price_tier_id ?? 0) &&
+                Number(row.weight ?? 0) === Number(item.weight ?? 0))),
+        );
+        if (index < 0) return;
+        used.add(index);
+        matched[dtoIndex] = index;
+      });
+    }
+    return matched;
   }
 
   /**
@@ -5406,9 +5418,9 @@ export class PaymentsService {
    * Impuesto PRE-descuento de una línea YA persistida. Las filas
    * `order_item_taxes.tax_amount` y `order_items.tax_amount_item` se
    * sobrescriben con el valor post-descuento en cada cierre; `total_price`
-   * (base) jamás se muta, así que `tax_rate × total_price` es la fuente
-   * estable (mismo redondeo que `buildPosOrderItem`). Sin `tax_rate` cae al
-   * comportamiento previo (valor persistido).
+   * (base) y los precios por unidad jamás se mutan: de ahí sale con el mismo
+   * redondeo que `buildPosOrderItem`. Sin `tax_rate` cae al comportamiento
+   * previo (valor persistido).
    */
   private resolvePreDiscountLineTax(item: any, rows: any[]): number {
     return resolvePreDiscountLineTax(item, rows);
