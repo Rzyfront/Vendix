@@ -33,6 +33,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       payModalError: signal<unknown>(null),
       verifyingPaymentId: signal<number | null>(null),
       discardingPaymentId: signal<number | null>(null),
+      answeringAddi: signal<unknown>(null),
       dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
@@ -42,6 +43,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       ordersService: {
         flowCreditPayment: jasmine.createSpy('flowCreditPayment').and.returnValue(response$),
         flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$),
+        answerAddiLatePayment: jasmine.createSpy('answerAddiLatePayment').and.returnValue(response$),
         discardOnlineAbono: jasmine.createSpy('discardOnlineAbono').and.returnValue(response$),
         verifyOnlineAbono: jasmine.createSpy('verifyOnlineAbono').and.returnValue(response$),
       },
@@ -197,6 +199,47 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       await self.discardOnlineAbono(payment);
       expect(self.toastService.error.calls.mostRecent().args[0]).toContain('no se descartó');
       expect(self.discardingPaymentId()).toBeNull();
+    });
+  });
+
+  describe('QUI-1406: compra tardía con Addi', () => {
+    const late = (status: string) => ({
+      id: 8, amount: 50000, state: 'cancelled', gateway_response: { late_return: { status, message: 'x' } },
+    });
+
+    it('solo ofrece contestar si Addi no la canceló y la persona puede cobrar', () => {
+      const self = page(of({}), false);
+      self.hasNamedPermission = () => true;
+      for (const status of ['pending', 'asking', 'held', 'returned', 'kept']) {
+        expect(self.canAnswerAddi(late(status))).withContext(status).toBeFalse();
+      }
+      expect(self.canAnswerAddi(late('rejected'))).toBeTrue();
+      expect(self.canAnswerAddi(late('unconfirmed'))).toBeTrue();
+      self.hasNamedPermission = () => false;
+      expect(self.canAnswerAddi(late('rejected'))).toBeFalse();
+    });
+
+    it('sin resolver dice que está por revisar', () => {
+      const self = page(of({}), false);
+      expect(self.isAddiUnderReview(late('rejected'))).toBeTrue();
+      expect(self.isAddiUnderReview(late('returned'))).toBeFalse();
+      expect(self.isAddiUnderReview({ id: 8, state: 'cancelled' })).toBeFalse();
+    });
+
+    it('confirma, envía la respuesta y recarga el pedido', async () => {
+      const self = page(of({ status: 'kept', message: 'Ya cuenta' }), false);
+      await self.answerAddi(late('rejected'), 'paid');
+      expect(self.ordersService.answerAddiLatePayment).toHaveBeenCalledOnceWith(8, 'paid');
+      expect(self.toastService.success).toHaveBeenCalledWith('Ya cuenta');
+      expect(self.loadData).toHaveBeenCalled();
+      expect(self.answeringAddi()).toBeNull();
+    });
+
+    it('sin confirmar no envía nada', async () => {
+      const self = page(of({}), false);
+      self.dialogService.confirm.and.resolveTo(false);
+      await self.answerAddi(late('rejected'), 'returned');
+      expect(self.ordersService.answerAddiLatePayment).not.toHaveBeenCalled();
     });
   });
 

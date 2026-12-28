@@ -122,6 +122,13 @@ describe('PaymentRequestsPublicService', () => {
       },
     );
 
+    it('si Addi aprobó otro valor, un enlace vencido tampoco dice que se pida otro para pagar', async () => {
+      const review = { waiting: true, message: 'Addi aprobó un valor distinto al de la compra.', checkout_url: null, review: true };
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ expires_at: past() }));
+      addi.paymentRequestAttempt.mockResolvedValue(review);
+      await expect(service.get('t')).resolves.toMatchObject({ status: 'pending', addi: review });
+    });
+
     it('si Addi aprueba mientras se abre Wompi, no devuelve ninguna página de cobro', async () => {
       addi.paymentRequestAttempt
         .mockResolvedValueOnce(null)

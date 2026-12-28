@@ -5843,8 +5843,8 @@ export class CheckoutComponent implements OnInit {
       window.location.assign(data.checkout_url);
     } catch (err) {
       const code = parseApiError(err).errorCode;
-      if (code === 'PAY_ADDI_REFUSED_001' || code === 'PAY_ADDI_CLOSED_001') {
-        // The server already closed that order; the cart is still here.
+      if (['PAY_ADDI_REFUSED_001', 'PAY_ADDI_CLOSED_001', 'PAY_ADDI_EXPIRED_001'].includes(code ?? '')) {
+        // That order cannot be paid anymore; the cart is still here.
         this.forgetAddiOrder();
         this.step.set(this.paymentStep);
       }

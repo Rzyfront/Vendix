@@ -304,39 +304,55 @@ describe('WebhookHandlerService', () => {
       return db;
     };
 
-    it('un aviso tardío queda por conciliar: ni confirma el pedido ni lo contabiliza', async () => {
+    it('un aviso tardío no cuenta como dinero: ni confirma el pedido ni lo contabiliza', async () => {
       const db = given('cancelled', 'cancelled');
       await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
       const { data } = db.payments.updateMany.mock.calls[0][0];
       expect(data).toMatchObject({
-        state: 'succeeded',
+        state: 'cancelled',
+        paid_at: expect.any(Date),
         transaction_id: 'app-1',
         // What `returnLateApprovals` looks for.
-        gateway_response: {
-          reconciliation_required: true,
-          reconciliation_reason: 'approved_after_local_cancellation',
-          gateway_event: { addi },
-        },
+        gateway_response: { late_return: { status: 'pending' }, gateway_event: { addi } },
       });
+      expect(data.gateway_response).not.toHaveProperty('reconciliation_required');
       expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
       const emitted = (service as any).eventEmitter.emit.mock.calls.map(([name]: [string]) => name);
       expect(emitted).not.toContain('payment.received');
     });
 
-    it('la aprobación de un pago fallido con el pedido abierto otra vez no se pierde: queda por conciliar', async () => {
+    it('la aprobación de un pago fallido con el pedido abierto otra vez no se pierde: queda por atender', async () => {
       const db = given('failed', 'pending_payment');
       await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
       expect(db.payments.updateMany.mock.calls[0][0]).toMatchObject({
         where: { state: 'failed' },
         data: {
-          state: 'succeeded',
-          gateway_response: {
-            reconciliation_required: true,
-            reconciliation_reason: 'approved_after_local_cancellation',
-          },
+          state: 'cancelled',
+          gateway_response: { late_return: { status: 'pending' } },
         },
       });
       expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    });
+
+    it('con Wompi no cambia nada: su aprobación tardía sigue recibida y por conciliar', async () => {
+      const db = given('cancelled', 'cancelled');
+      await service['updatePaymentStatus']('wompi-1', 'succeeded', { transaction: { id: 'wompi-1' } });
+      const { data } = db.payments.updateMany.mock.calls[0][0];
+      expect(data).toMatchObject({
+        state: 'succeeded',
+        gateway_response: {
+          reconciliation_required: true,
+          reconciliation_reason: 'approved_after_local_cancellation',
+        },
+      });
+      expect(data.gateway_response).not.toHaveProperty('late_return');
+    });
+
+    it('no cancela solo un pedido con una compra tardía por resolver', async () => {
+      const db = given('cancelled', 'pending_payment');
+      (await db.payments.findFirst()).gateway_response = { addi, late_return: { status: 'pending' } };
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
     });
 
     it('lo que ya se devolvió no vuelve a entrar si Addi repite su aviso', async () => {

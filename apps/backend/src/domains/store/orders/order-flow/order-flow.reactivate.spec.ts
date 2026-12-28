@@ -156,11 +156,11 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(tx.orders.update).not.toHaveBeenCalled();
   });
 
-  it('QUI-1406: cuando Addi ya respondió, sí se reactiva', async () => {
+  it.each(['returned', 'rejected', 'unconfirmed'])('QUI-1406: cuando Addi ya respondió (%s), sí se reactiva', async (status) => {
     const { service, tx } = build();
     const order = await tx.orders.findFirst();
     tx.orders.findFirst.mockResolvedValue({
-      ...order, payments: [{ gateway_response: { late_return: { status: 'returned' } } }],
+      ...order, payments: [{ gateway_response: { late_return: { status } } }],
     });
 
     await expect(service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)).resolves.toMatchObject({

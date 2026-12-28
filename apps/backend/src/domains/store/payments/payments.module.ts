@@ -9,6 +9,7 @@ import { StorePaymentMethodsController } from './controllers/store-payment-metho
 import { OrganizationPaymentPoliciesController } from './controllers/organization-payment-policies.controller';
 import { WompiController } from './controllers/wompi.controller';
 import { BankAccountsController } from './controllers/bank-accounts.controller';
+import { AddiLateController } from './controllers/addi-late.controller';
 import { PaymentConnectorsController } from './connectors/payment-connectors.controller';
 import { PaymentConnectorsService } from './connectors/payment-connectors.service';
 import { PaymentsService } from './payments.service';
@@ -128,6 +129,7 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     // El POST sí funcionaba, así que el defecto solo mataba la lista que el
     // selector de cuentas del cajero necesita (E.1). No mover de lugar.
     BankAccountsController,
+    AddiLateController,
     PaymentsController,
     WebhookController,
     SystemPaymentMethodsController,

@@ -10,6 +10,7 @@ import { S3Service } from '@common/services/s3.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { PaymentLinksService } from '../payment-links/payment-links.service';
+import { addiLateLinksOf, needsLateAnswer, readAddiLateReturn } from '../payments/utils/addi-attempt.util';
 import {
   ADDI_LINK_PREFIX,
   ONLINE_MONEY_ATTENTION_EVENT,
@@ -362,7 +363,29 @@ export class PaymentRequestsService {
     const receipt_url = row.transfer_receipt_s3_key
       ? await this.signReceipt(row.transfer_receipt_s3_key)
       : null;
-    return this.response.success({ ...this.toAdminView(row), receipt_url });
+    const addi_late = await this.lateAddiPurchase(row);
+    return this.response.success({ ...this.toAdminView(row), receipt_url, addi_late });
+  }
+
+  /** QUI-1406 — a purchase Addi approved when this request no longer needed it. */
+  private async lateAddiPurchase(row: { id: number; store_id: number }) {
+    const links = await this.prisma.withoutScope().payment_links.findMany({
+      where: addiLateLinksOf(row.store_id, row.id),
+      orderBy: { id: 'desc' },
+      select: { amount_in_cents: true, wompi_response: true },
+    });
+    const all = links.flatMap(({ amount_in_cents, wompi_response }) => {
+      const late = readAddiLateReturn(wompi_response);
+      return late
+        ? [{
+            status: late.status,
+            message: late.message,
+            amount: Number(amount_in_cents) / 100,
+            needs_answer: needsLateAnswer(late),
+          }]
+        : [];
+    });
+    return all.find(({ needs_answer }) => needs_answer) ?? all[0] ?? null;
   }
 
   /** Admin confirms the transfer receipt: the request is paid. */

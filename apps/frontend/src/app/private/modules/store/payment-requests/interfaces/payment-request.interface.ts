@@ -22,6 +22,8 @@ export interface PaymentRequest {
 /** GET /store/payment-requests/:id: the row plus a short-lived presigned receipt URL. */
 export interface PaymentRequestDetail extends PaymentRequest {
   receipt_url: string | null;
+  /** QUI-1406 — a purchase Addi approved when this request no longer needed it. */
+  addi_late?: { status: string; message: string; amount: number; needs_answer: boolean } | null;
 }
 
 export interface PaymentRequestPage {

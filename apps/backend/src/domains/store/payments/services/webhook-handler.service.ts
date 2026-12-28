@@ -1,7 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
-import { isLeftUnpaidByAddi, readAddiAttempt } from '../utils/addi-attempt.util';
+import { addiPaymentState, isLeftUnpaidByAddi, newAddiLateReturn, readAddiAttempt } from '../utils/addi-attempt.util';
 import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, LATE_APPROVAL_REASON, readCreditOnlineLeg, wasCreditOnlineApproved } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
@@ -430,7 +430,16 @@ export class WebhookHandlerService {
           !options?.addi &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state) &&
           await this.isReopenableBookingOrder(tx, order.store_id, order.id, payment.id);
-        const response = lateApproval ? {
+        // QUI-1406 — nobody knows yet whether Addi pays it or cancels it: it is not money
+        // of the order until `AddiPaymentsService` settles it.
+        const addiLate = options?.addi && lateApproval ? newAddiLateReturn() : null;
+        const response = addiLate ? {
+          ...priorMarker,
+          gateway_event: gatewayResponse,
+          late_return: addiLate,
+          previous_payment_state: payment.state,
+          order_state: locked.state,
+        } : lateApproval ? {
           ...priorMarker,
           gateway_event: gatewayResponse,
           reconciliation_required: true,
@@ -465,7 +474,7 @@ export class WebhookHandlerService {
         const orderClosed = ['cancelled', 'refunded'].includes(locked.state);
         // QUI-1343 — money that enters now, after its charge was voided. A
         // replayed approval of money already received announces nothing.
-        const lateTableMoney = tableSession != null && lateApproval &&
+        const lateTableMoney = tableSession != null && lateApproval && !addiLate &&
           !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state);
         const exceededBalance = tableSession != null &&
           (!lateApproval || (lateTableMoney && !orderClosed))
@@ -483,7 +492,8 @@ export class WebhookHandlerService {
         const cas = await tx.payments.updateMany({
           where: { id: payment.id, order_id: order.id,
             state: lateApproval ? payment.state : { notIn: [...PAYMENT_TERMINAL_STATES] } },
-          data: { state: status, gateway_response: finalResponse, updated_at: new Date(),
+          data: { state: addiLate ? addiPaymentState(addiLate, !orderClosed) : status,
+            gateway_response: finalResponse, updated_at: new Date(),
             ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}),
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
@@ -1829,6 +1839,14 @@ export class WebhookHandlerService {
   /** QUI-1406: a late approval that ended up paying its order is income like any other. */
   async bookKeptAddiPayment(paymentId: number): Promise<void> {
     await this.emitPaymentReceivedAccounting(paymentId);
+  }
+
+  /** QUI-1406: Addi paid a purchase whose order is cancelled; its refund is left pending. */
+  async recordLateAddiRefund(
+    tx: Prisma.TransactionClient,
+    input: { order_id: number; payment_id: number; amount: Prisma.Decimal },
+  ): Promise<void> {
+    await this.orderFlowService.recordLateMoneyRefund(tx, { ...input, method_type: 'addi' });
   }
 
   /** QUI-1406: again, the cancellation that failed after closing its Addi payment. */

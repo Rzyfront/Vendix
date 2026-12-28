@@ -217,7 +217,11 @@ export class OperationalNoticesListener {
         amount: event.amount,
         reason: event.reason,
         flow_variant: 'late_payment',
-        ...(event.order_id ? { route: `/admin/orders/sales/${event.order_id}` } : {}),
+        ...(event.order_id
+          ? { route: `/admin/orders/sales/${event.order_id}` }
+          : event.payment_request_id
+            ? { route: '/admin/reservations/payment-requests' }
+            : {}),
       });
     });
   }

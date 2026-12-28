@@ -14847,6 +14847,43 @@ export class OrderFlowService {
     };
   }
 
+  /**
+   * QUI-1406 — dinero que se supo recibido con el pedido ya cancelado: deja su devolución
+   * pendiente, igual que la de un pago al cancelar, para que la cierre una persona. Nunca se
+   * asentó, así que su salida tampoco.
+   */
+  async recordLateMoneyRefund(
+    tx: Prisma.TransactionClient,
+    input: { order_id: number; payment_id: number; amount: Prisma.Decimal; method_type: string },
+  ): Promise<void> {
+    if (!this.refundFlowService) {
+      throw new InternalServerErrorException('RefundFlowService no disponible para registrar la devolución pendiente');
+    }
+    const order = await tx.orders.findUniqueOrThrow({
+      where: { id: input.order_id },
+      select: {
+        id: true, store_id: true, currency: true, grand_total: true, tax_amount: true,
+        shipping_cost: true, shipping_tax_amount: true, shipping_tax_type: true, tip_amount: true,
+        stores: { select: { organization_id: true } },
+        payments: { select: { id: true, state: true } },
+      },
+    });
+    await this.refundFlowService.recordCancellationPendingRefunds(
+      tx,
+      // Su techo es ese pago: la venta puede haber devuelto otro aparte.
+      { ...order, retained_remainder: input.amount },
+      [{
+        payment_id: input.payment_id,
+        amount: input.amount,
+        unbooked_amount: input.amount,
+        method_label: `pago #${input.payment_id} (${input.method_type})`,
+        method_type: input.method_type,
+        manual_payout: true,
+      }],
+      'Pago aprobado después de cancelar el pedido',
+    );
+  }
+
   /** QUI-1359 — aviso de la pasarela de que devolvió un pago (`RefundFlowService`). */
   async recordGatewayVoid(
     input: Parameters<RefundFlowService['recordGatewayVoid']>[0],

@@ -1029,6 +1029,9 @@ export type OrderState =
   // Bug 7: estado intermedio para órdenes con envío a domicilio + platos.
   | 'pending_delivery';
 
+/** QUI-1406 — cómo quedó una compra tardía: Addi la canceló, o se la pagó a la tienda. */
+export type AddiLateAnswer = 'returned' | 'paid';
+
 export type PaymentStatus =
   | 'pending'
   | 'succeeded'

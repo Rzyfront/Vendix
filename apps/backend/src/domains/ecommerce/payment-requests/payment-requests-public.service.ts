@@ -58,9 +58,9 @@ export class PaymentRequestsPublicService {
     const attempt = ['pending', 'expired'].includes(effective)
       ? await this.addi.paymentRequestAttempt(row.store_id, row.id)
       : null;
-    // Approved by Addi and about to be settled: in process, also past its expiry. Nobody
-    // is told to ask for another link to pay.
-    const status = attempt?.approved ? 'pending' : effective;
+    // Approved by Addi and about to be settled, or for another amount and under review: in
+    // process, also past its expiry. Nobody is told to ask for another link to pay.
+    const status = attempt?.approved || attempt?.review ? 'pending' : effective;
     const addi = status === 'pending' ? attempt : null;
     // The page asks often while it waits for Addi: its limits do not matter then.
     const methods = status === 'pending' ? await this.listMethods(row, !addi?.waiting) : [];

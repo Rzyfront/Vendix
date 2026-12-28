@@ -135,6 +135,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Addi aprobó un valor distinto al de la compra y la tienda lo está revisando. No pagues de nuevo.',
   PAY_ADDI_RETURNING_001:
     'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
+  PAY_ADDI_LATE_RESOLVED_001:
+    'Esta compra de Addi ya se resolvió. Actualiza la página para ver cómo quedó.',
+  PAY_ADDI_LATE_CHARGE_001:
+    'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo antes de registrar el pago de Addi.',
   PAY_ADDI_WAITING_001:
     'Hay una solicitud con Addi en curso. Termínala o elige «Pagar de otra forma».',
   PAY_GATEWAY_UNREACHABLE_001:

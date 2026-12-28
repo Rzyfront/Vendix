@@ -67,6 +67,16 @@ describe('PaymentRequestPageComponent — Addi (QUI-1406)', () => {
     expect(page.textContent).toContain('No pagues de nuevo');
     expect(page.querySelector('app-button')).toBeNull();
   });
+
+  it('si Addi aprobó otro valor, pide no pagar de nuevo y no ofrece otro cobro', async () => {
+    const page = await render('pending', null, {
+      methods: [{ kind: 'wompi', name: 'Wompi', logo_url: null }],
+      addi: { waiting: true, review: true, message: 'Addi aprobó un valor distinto al de la compra.', checkout_url: null },
+    });
+    expect(page.textContent).toContain('no pagues de nuevo');
+    expect(page.textContent).not.toContain('Disponible hasta');
+    expect(page.querySelector('app-button')).toBeNull();
+  });
 });
 
 describe('PaymentRequestPageComponent — «Ver mi reserva» (QUI-1063)', () => {

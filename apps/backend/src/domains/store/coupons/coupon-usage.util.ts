@@ -9,6 +9,7 @@
  * Funciones sobre la transacción del llamador, bajo el bloqueo de la orden.
  */
 import type { Prisma } from '@prisma/client';
+import { readAddiLateReturn } from '../payments/utils/addi-attempt.util';
 
 type CouponUsageTx = Pick<Prisma.TransactionClient, 'coupon_uses' | 'coupons'>;
 
@@ -21,15 +22,26 @@ interface CouponOrder {
 interface OrderPayment {
   state: string;
   paid_at?: unknown;
+  gateway_response?: unknown;
   store_payment_method?: { system_payment_method?: { type?: string | null } | null } | null;
 }
+
+const isUnpaidLateReturn = (response: unknown): boolean => {
+  const late = readAddiLateReturn(response);
+  return !!late && late.status !== 'kept';
+};
 
 /** El pedido se quiso pagar con Addi y nunca recibió dinero, por ningún medio. */
 export function isUnpaidAddiOrder(payments: OrderPayment[] | null | undefined): boolean {
   const rows = payments ?? [];
   return (
     rows.some((row) => row.store_payment_method?.system_payment_method?.type === 'addi') &&
-    rows.every((row) => !row.paid_at && ['pending', 'failed', 'cancelled'].includes(row.state))
+    rows.every(
+      (row) =>
+        ['pending', 'failed', 'cancelled'].includes(row.state) &&
+        // Una compra que Addi aprobó tarde tiene fecha, pero no pagó el pedido.
+        (!row.paid_at || isUnpaidLateReturn(row.gateway_response)),
+    )
   );
 }
 

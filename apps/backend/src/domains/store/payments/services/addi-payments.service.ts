@@ -24,17 +24,28 @@ import {
   ADDI_REQUEST_LIFE_MS,
   type AddiAttempt,
   type AddiLateReturn,
+  DUE_LATE_STATUSES,
   ONLINE_MONEY_ATTENTION_EVENT,
   type OnlineMoneyAttentionEvent,
+  addiLateLinksOf,
+  addiPaymentState,
   isAddiAttemptAlive,
   isAddiLink,
   isLateReturnDue,
+  needsLateAnswer,
+  newAddiLateReturn,
   readAddiAttempt,
   readAddiLateReturn,
   readAddiMessage,
 } from '../utils/addi-attempt.util';
 import { LATE_APPROVAL_REASON } from '../utils/credit-payment-legs.util';
 import { syncOrderBalanceFromPayments } from '../utils/order-balance-sync.util';
+import {
+  resolvePaymentReceivedSaleFields,
+  saleShareMatches,
+  withOverpaidSale,
+  withRecognizedSale,
+} from '../utils/payment-sale-share.util';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { getPaidTowardSale } from './payment-validator.service';
 import { WebhookHandlerService } from './webhook-handler.service';
@@ -48,6 +59,45 @@ export interface AddiAvailability {
 }
 
 export type AddiNoticeResult = 'applied' | 'ignored' | 'unauthorized';
+
+/** What the store says about a late purchase Addi did not cancel. */
+export type AddiLateAnswer = 'returned' | 'paid';
+
+const LATE_ORDER_SELECT = {
+  id: true,
+  state: true,
+  store_id: true,
+  order_number: true,
+  customer_id: true,
+  grand_total: true,
+  tip_amount: true,
+  payment_form: true,
+  refunds: COMPLETED_REFUNDS_NET_SELECT,
+  stores: { select: { organization_id: true } },
+} satisfies Prisma.ordersSelect;
+type LateOrder = Prisma.ordersGetPayload<{ select: typeof LATE_ORDER_SELECT }>;
+
+const LATE_PAYMENT_SELECT = {
+  id: true,
+  state: true,
+  amount: true,
+  store_payment_method_id: true,
+  gateway_response: true,
+} satisfies Prisma.paymentsSelect;
+type LatePayment = Prisma.paymentsGetPayload<{ select: typeof LATE_PAYMENT_SELECT }>;
+
+/**
+ * Where the money of a late purchase Addi paid ended up:
+ *  - `sale`: it pays the order, all or the part it still owed; any rest is given back.
+ *  - `surplus`: the order owed nothing; the whole of it has to be given back.
+ *  - `credit`: a credit sale; it is balance in favour of the customer.
+ *  - `refund`: the order is cancelled; its refund is left pending.
+ *  - `held`: another charge in progress decides how much the order still owes.
+ */
+interface KeptLate {
+  how: 'sale' | 'surplus' | 'credit' | 'refund' | 'held';
+  message: string;
+}
 
 interface AddiPurchase {
   amount: number;
@@ -71,7 +121,9 @@ const CLOSED_ORDER_STATES = ['cancelled', 'refunded'];
 
 /** What the customer reads of a late approval. */
 const LATE_CUSTOMER_MESSAGE: Record<AddiLateReturn['status'], string> = {
+  pending: 'Addi aprobó tu compra cuando este pedido ya estaba cancelado. Vamos a pedirle a Addi que la cancele.',
   asking: 'Addi aprobó tu compra cuando este pedido ya estaba cancelado. Vamos a pedirle a Addi que la cancele.',
+  held: 'Addi aprobó tu compra cuando este pedido ya se había cerrado. La tienda está revisando tu dinero.',
   returned: 'Addi aprobó tu compra cuando este pedido ya estaba cancelado. Addi ya canceló esa compra.',
   rejected: 'Addi aprobó tu compra cuando este pedido ya estaba cancelado. La tienda está revisando tu dinero.',
   unconfirmed: 'Addi aprobó tu compra cuando este pedido ya estaba cancelado. La tienda está revisando tu dinero.',
@@ -296,17 +348,16 @@ export class AddiPaymentsService {
     if (payment.state !== 'pending') {
       const { open, reopened } = await this.orderOpening(orderId);
       const saved = jsonOf(payment.gateway_response);
-      if (
-        saved.reconciliation_reason === LATE_APPROVAL_REASON &&
-        (saved.reconciliation_required === true || readAddiLateReturn(saved)?.status === 'returned')
-      ) {
-        const status = readAddiLateReturn(saved)?.status ?? 'asking';
+      const late = readAddiLateReturn(saved)?.status;
+      // Paid by Addi and part of the order: from there it is a payment like any other,
+      // except while some of it has to be given back.
+      if (late && (late !== 'kept' || saved.reconciliation_required === true)) {
         // Addi gave it back and the order goes on: the order itself says what is left to pay.
-        if (open && status === 'returned') return null;
+        if (open && late === 'returned') return null;
         return {
           status: 'closed',
           // An open order is never asked back to Addi: the store decides.
-          message: LATE_CUSTOMER_MESSAGE[open && status === 'asking' ? 'kept' : status],
+          message: LATE_CUSTOMER_MESSAGE[open && (late === 'asking' || late === 'pending') ? 'held' : late],
           checkout_url: null,
           late: true,
           ...(open ? { reopened: true } : {}),
@@ -442,12 +493,14 @@ export class AddiPaymentsService {
       if (await this.hasApprovedLink(tx, storeId, request.id)) {
         throw new VendixHttpException(ErrorCodes.PAY_ADDI_APPROVED_001, ADDI_LINK_APPROVED_MESSAGE);
       }
+      if (await this.hasReviewLink(tx, storeId, request.id)) {
+        throw new VendixHttpException(ErrorCodes.PAY_ADDI_REVIEW_001);
+      }
       const last = await tx.payment_links.findFirst({
         where: this.openLinksOf(storeId, request.id),
         orderBy: { id: 'desc' },
       });
       const saved = readAddiAttempt(last?.wompi_response);
-      if (saved?.review) throw new VendixHttpException(ErrorCodes.PAY_ADDI_REVIEW_001);
       // A payment page outlives its Addi request: once that one expires, it opens another.
       const open = saved && isAddiAttemptAlive(saved) ? last : null;
       const suffix = randomBytes(7).toString('hex');
@@ -515,10 +568,21 @@ export class AddiPaymentsService {
     checkout_url: string | null;
     /** Addi approved it and its request is still about to be settled: nothing else is charged. */
     approved?: boolean;
+    /** Addi approved another amount: nothing else is charged until the store looks at it. */
+    review?: boolean;
   } | null> {
     const db = this.prisma.withoutScope();
     if (await this.hasApprovedLink(db, storeId, requestId)) {
       return { waiting: true, message: null, checkout_url: null, approved: true };
+    }
+    // Of any attempt, also one already closed: same as the payment of an order.
+    if (await this.hasReviewLink(db, storeId, requestId)) {
+      return {
+        waiting: true,
+        message: 'Addi aprobó un valor distinto al de la compra.',
+        checkout_url: null,
+        review: true,
+      };
     }
     const link = await db.payment_links.findFirst({
       where: { ...this.openLinksOf(storeId, requestId), status: undefined },
@@ -526,12 +590,12 @@ export class AddiPaymentsService {
       select: { status: true, wompi_response: true },
     });
     const attempt = readAddiAttempt(link?.wompi_response);
-    if (!link || !attempt || link.status === 'paid') return null;
-    // Addi approved it for another amount: nobody pays again until the store looks at it.
-    const review = attempt.review === true && link.status !== 'cancelled';
+    if (!link || !attempt || link.status === 'paid' || jsonOf(link.wompi_response).unapplied === true) {
+      return null;
+    }
     const open = link.status === 'active' && isAddiAttemptAlive(attempt);
     return {
-      waiting: open || review,
+      waiting: open,
       message: open ? null : forCustomer(attempt.message),
       checkout_url: open ? (attempt.checkout_url ?? null) : null,
     };
@@ -550,14 +614,27 @@ export class AddiPaymentsService {
     return paid.some(({ wompi_response }) => jsonOf(wompi_response).unapplied !== true);
   }
 
-  /** Addi approved a payment page that was already closed: its money goes back. */
-  async paymentRequestLateMessage(storeId: number, requestId: number): Promise<string | null> {
-    const link = await this.prisma.withoutScope().payment_links.findFirst({
+  /** Whether Addi approved another amount in any of the attempts of this payment. */
+  private async hasReviewLink(
+    db: Pick<Prisma.TransactionClient, 'payment_links'>,
+    storeId: number,
+    requestId: number,
+  ): Promise<boolean> {
+    const review = await db.payment_links.findFirst({
       where: {
         ...this.openLinksOf(storeId, requestId),
         status: undefined,
-        AND: [{ wompi_response: { path: ['unapplied'], equals: true } }],
+        AND: [{ wompi_response: { path: ['addi', 'review'], equals: true } }],
       },
+      select: { id: true },
+    });
+    return !!review;
+  }
+
+  /** Addi approved a payment page that was already closed: its money goes back. */
+  async paymentRequestLateMessage(storeId: number, requestId: number): Promise<string | null> {
+    const link = await this.prisma.withoutScope().payment_links.findFirst({
+      where: addiLateLinksOf(storeId, requestId),
       orderBy: { id: 'desc' },
       select: { wompi_response: true },
     });
@@ -568,12 +645,7 @@ export class AddiPaymentsService {
   }
 
   async abandonPaymentRequest(storeId: number, requestId: number): Promise<void> {
-    const last = await this.prisma.withoutScope().payment_links.findFirst({
-      where: this.openLinksOf(storeId, requestId),
-      orderBy: { id: 'desc' },
-      select: { wompi_response: true },
-    });
-    if (readAddiAttempt(last?.wompi_response)?.review) {
+    if (await this.hasReviewLink(this.prisma.withoutScope(), storeId, requestId)) {
       throw new VendixHttpException(ErrorCodes.PAY_ADDI_REVIEW_001);
     }
     await this.prisma.withoutScope().payment_links.updateMany({
@@ -625,10 +697,9 @@ export class AddiPaymentsService {
       return 'unauthorized';
     }
 
-    // Already attended (given back, or kept in its order): a repeated notice changes nothing.
+    // Already known as late, resolved or not: a repeated notice changes nothing.
     if (link && jsonOf(link.wompi_response).unapplied === true) return 'applied';
-    const attended = payment && readAddiLateReturn(payment.gateway_response)?.status;
-    if (attended === 'returned' || attended === 'kept') return 'applied';
+    if (payment && readAddiLateReturn(payment.gateway_response)) return 'applied';
 
     const status = String(notice.status ?? '').toUpperCase();
     const outcome = NOTICE_STATUS[status];
@@ -861,7 +932,13 @@ export class AddiPaymentsService {
       await tx.payment_links.updateMany({
         where: { id: link.id },
         data: {
-          wompi_response: { ...jsonOf(wompi_response), unapplied: true } as Prisma.InputJsonObject,
+          // Same rule as the payment of an order: it is not money until it is settled.
+          status: 'cancelled',
+          wompi_response: {
+            ...jsonOf(wompi_response),
+            unapplied: true,
+            late_return: newAddiLateReturn(),
+          } as unknown as Prisma.InputJsonObject,
         },
       });
       return false;
@@ -989,7 +1066,6 @@ export class AddiPaymentsService {
    */
   @Cron('*/5 * * * *')
   async returnLateApprovals(now = Date.now()): Promise<void> {
-    const recent = { gt: new Date(now - REPAIR_WINDOW_MS) };
     const attend = async (kind: string, id: number, work: () => Promise<void>) => {
       try {
         await work();
@@ -1001,13 +1077,10 @@ export class AddiPaymentsService {
       const db = this.prisma.withoutScope();
       const payments = await db.payments.findMany({
         where: {
-          state: { in: ['succeeded', 'captured'] },
-          updated_at: recent,
           store_payment_method: { system_payment_method: { type: 'addi' } },
-          AND: [
-            { gateway_response: { path: ['reconciliation_required'], equals: true } },
-            { gateway_response: { path: ['reconciliation_reason'], equals: LATE_APPROVAL_REASON } },
-          ],
+          OR: DUE_LATE_STATUSES.map((status) => ({
+            gateway_response: { path: ['late_return', 'status'], equals: status },
+          })),
         },
         select: { id: true, order_id: true, gateway_response: true },
         orderBy: { id: 'desc' },
@@ -1019,10 +1092,10 @@ export class AddiPaymentsService {
       }
       const links = await db.payment_links.findMany({
         where: {
-          status: 'paid',
-          updated_at: recent,
           wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
-          wompi_response: { path: ['unapplied'], equals: true },
+          OR: DUE_LATE_STATUSES.map((status) => ({
+            wompi_response: { path: ['late_return', 'status'], equals: status },
+          })),
         },
         select: { id: true, wompi_response: true },
         orderBy: { id: 'desc' },
@@ -1037,94 +1110,50 @@ export class AddiPaymentsService {
     }
   }
 
+  /** The late payment and its order, under the lock every change of the order takes. */
+  private async lockLatePayment(
+    tx: Prisma.TransactionClient,
+    paymentId: number,
+    orderId: number,
+  ): Promise<{ order: LateOrder; payment: LatePayment; late: AddiLateReturn; attempt: AddiAttempt } | null> {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+    const order = await tx.orders.findUnique({ where: { id: orderId }, select: LATE_ORDER_SELECT });
+    const payment = await tx.payments.findUnique({ where: { id: paymentId }, select: LATE_PAYMENT_SELECT });
+    const late = readAddiLateReturn(payment?.gateway_response);
+    const attempt = readAddiAttempt(payment?.gateway_response);
+    return order && payment && late && attempt ? { order, payment, late, attempt } : null;
+  }
+
   private async returnLatePayment(paymentId: number, orderId: number, now: number): Promise<void> {
-    const db = this.prisma.withoutScope();
-    const claim = await db.$transaction(async (tx) => {
-      // Same lock as every change of the order: nobody opens it again meanwhile.
-      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
-      const order = await tx.orders.findUnique({
-        where: { id: orderId },
-        select: {
-          state: true,
-          store_id: true,
-          order_number: true,
-          grand_total: true,
-          tip_amount: true,
-          payment_form: true,
-          refunds: COMPLETED_REFUNDS_NET_SELECT,
-          stores: { select: { organization_id: true } },
-        },
-      });
-      const payment = await tx.payments.findUnique({
-        where: { id: paymentId },
-        select: { state: true, amount: true, gateway_response: true },
-      });
-      const saved = jsonOf(payment?.gateway_response);
-      const attempt = readAddiAttempt(saved);
-      if (!order || !payment || !attempt || !['succeeded', 'captured'].includes(payment.state)) return null;
-      if (saved.reconciliation_required !== true || !isLateReturnDue(saved, now)) return null;
+    const claim = await this.prisma.withoutScope().$transaction(async (tx) => {
+      const row = await this.lockLatePayment(tx, paymentId, orderId);
+      if (!row || !isLateReturnDue(row.payment.gateway_response, now)) return null;
+      const { order, payment, late } = row;
       // Addi was already asked to cancel it and may have done so: it is never kept after that.
-      const closed =
-        CLOSED_ORDER_STATES.includes(order.state) || readAddiLateReturn(saved)?.status === 'asking';
-      const paysOrder = !closed && (await this.paysWholeOrder(tx, orderId, order, Number(payment.amount)));
-      const late_return: AddiLateReturn = closed
-        ? { status: 'asking', at: new Date(now).toISOString(), message: 'Se le está pidiendo a Addi que cancele esta compra.' }
-        : {
-            status: 'kept',
-            at: new Date(now).toISOString(),
-            message: paysOrder
-              ? 'Addi lo aprobó después de cerrarse el pago y ya cuenta como pago de este pedido. Confírmalo para entregarlo o cancélalo para devolver el dinero.'
-              : 'Addi lo aprobó después de cerrarse el pago. No se sumó a la contabilidad: devuélvelo o regístralo a mano.',
-          };
-      await tx.payments.update({
-        where: { id: paymentId },
-        data: {
-          gateway_response: {
-            ...saved,
-            late_return,
-            // From here it is a payment of the order like any other, also when it is refunded.
-            ...(paysOrder
-              ? { reconciliation_required: false, reconciliation_resolution: 'kept_in_order' }
-              : {}),
-          } as unknown as Prisma.InputJsonObject,
-          updated_at: new Date(),
-        },
-      });
-      if (paysOrder) await syncOrderBalanceFromPayments(tx, orderId);
-      if (paysOrder && order.state === 'created') {
-        // The store had voided this payment. Paid and `created`, nothing would let it go on:
-        // «Confirmar pago» is offered while it waits for its payment.
-        await tx.orders.update({
-          where: { id: orderId },
-          data: { state: 'pending_payment', updated_at: new Date() },
-        });
-        await this.orderHistory?.record(tx, {
-          orderId,
-          storeId: order.store_id,
-          organizationId: order.stores?.organization_id,
-          type: 'state_changed',
-          fromState: 'created',
-          toState: 'pending_payment',
-          source: 'system',
-        });
+      if (!CLOSED_ORDER_STATES.includes(order.state) && late.status !== 'asking') {
+        const kept = await this.keepLatePayment(tx, order, payment);
+        // It was already waiting for the other charge, and still is.
+        return kept.how === 'held' && late.status === 'held' ? null : { ...row, kept };
       }
-      return { order, attempt, closed, paysOrder, amount: Number(payment.amount) };
+      await this.saveLate(tx, order, payment, {
+        status: 'asking',
+        at: new Date(now).toISOString(),
+        message: 'Se le está pidiendo a Addi que cancele esta compra.',
+      });
+      return { ...row, kept: null };
     });
     if (!claim) return;
-    const { order, attempt, amount } = claim;
+    const { order, attempt, kept } = claim;
+    const amount = Number(claim.payment.amount);
     const label = `el pedido ${order.order_number ?? `#${orderId}`}`;
     const about = { amount, order_id: orderId, payment_id: paymentId };
-    if (!claim.closed) {
-      if (claim.paysOrder) await this.webhookHandler.bookKeptAddiPayment(paymentId);
+    if (kept) {
+      await this.bookKept(order, claim.payment, kept);
       this.tellStore({
         ...about,
         store_id: order.store_id,
         title: 'Pago tardío con Addi',
-        body: `Addi aprobó ${money(amount)} de ${label} después de cerrarse su pago. ${
-          claim.paysOrder
-            ? 'Ya cuenta como pago del pedido: confírmalo para entregarlo o cancélalo para devolver el dinero.'
-            : 'Ese pedido ya tenía otro pago o cambió de valor, así que no se sumó a la contabilidad: devuélvelo o regístralo a mano.'
-        }`,
+        body: `Addi aprobó ${money(amount)} de ${label} después de cerrarse su pago. ${kept.message}`,
         reason: 'addi_late_kept',
       });
       return;
@@ -1150,67 +1179,100 @@ export class AddiPaymentsService {
     );
   }
 
-  /**
-   * Saves what Addi answered. The order may have been opened while it did: under its lock,
-   * its balance is counted again without the money Addi gave back.
-   */
+  /** Writes how a late purchase is; its state always comes from `addiPaymentState`. */
+  private async saveLate(
+    tx: Prisma.TransactionClient,
+    order: Pick<LateOrder, 'state'>,
+    payment: Pick<LatePayment, 'id' | 'gateway_response'>,
+    late_return: AddiLateReturn,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    await tx.payments.update({
+      where: { id: payment.id },
+      data: {
+        // `cancelled`, not `refunded`: that one counts as money received whose way out is in
+        // `refunds`, and this never entered a sale. `paid_at` stays, so a repeated notice
+        // does not bring it back.
+        state: addiPaymentState(late_return, !CLOSED_ORDER_STATES.includes(order.state)),
+        gateway_response: {
+          ...jsonOf(payment.gateway_response),
+          ...extra,
+          late_return,
+        } as unknown as Prisma.InputJsonObject,
+        updated_at: new Date(),
+      },
+    });
+  }
+
+  /** Saves what Addi answered, unless somebody settled it meanwhile. */
   private async saveLateReturn(
     paymentId: number,
     orderId: number,
     late_return: AddiLateReturn,
   ): Promise<{ open: boolean; unpaid: boolean } | null> {
-    const returned = late_return.status === 'returned';
     return this.prisma.withoutScope().$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
-      const payment = await tx.payments.findUnique({
-        where: { id: paymentId },
-        select: { state: true, gateway_response: true },
-      });
-      if (!payment || !['succeeded', 'captured'].includes(payment.state)) return null;
-      await tx.payments.update({
-        where: { id: paymentId },
-        data: {
-          // `cancelled`, not `refunded`: that one counts as money received whose way out is in
-          // `refunds`, and this never entered a sale. `paid_at` stays, so a repeated notice
-          // does not bring it back.
-          ...(returned ? { state: 'cancelled' as const } : {}),
-          gateway_response: {
-            ...jsonOf(payment.gateway_response),
-            late_return,
-            ...(returned
-              ? { reconciliation_required: false, reconciliation_resolution: 'returned_by_addi' }
-              : {}),
-          } as unknown as Prisma.InputJsonObject,
-          updated_at: new Date(),
-        },
-      });
-      const order = await tx.orders.findUnique({
-        where: { id: orderId },
-        select: { state: true, grand_total: true },
-      });
-      // A closed order keeps the balance its cancellation left.
-      if (!order || CLOSED_ORDER_STATES.includes(order.state)) return { open: false, unpaid: false };
+      const row = await this.lockLatePayment(tx, paymentId, orderId);
+      if (row?.late.status !== 'asking') return null;
+      const { order, payment } = row;
+      await this.saveLate(tx, order, payment, late_return);
+      if (CLOSED_ORDER_STATES.includes(order.state)) return { open: false, unpaid: false };
       const paid = await syncOrderBalanceFromPayments(tx, orderId);
-      return { open: true, unpaid: returned && paid < Number(order.grand_total) - 0.01 };
+      return {
+        open: true,
+        unpaid: late_return.status === 'returned' && paid < Number(order.grand_total) - 0.01,
+      };
     });
   }
 
   /**
-   * Whether a late approval is the only money of an open order and exactly what it costs.
-   * Anything else (paid another way meanwhile, another total) is reconciled by a person.
+   * Addi paid a late purchase: under the lock of its order, its money goes where it
+   * belongs. It never pays more than what the order owes; the rest is left to be given
+   * back, so a purchase charged twice loses neither payment.
    */
-  private async paysWholeOrder(
+  private async keepLatePayment(
     tx: Prisma.TransactionClient,
-    orderId: number,
-    order: Pick<Parameters<typeof getPaidTowardSale>[0], 'refunds' | 'tip_amount'> & {
-      grand_total: Prisma.Decimal;
-      payment_form: string | null;
-    },
-    amount: number,
-  ): Promise<boolean> {
-    if (order.payment_form === '2') return false;
-    const payments = await tx.payments.findMany({
-      where: { order_id: orderId },
+    order: LateOrder,
+    payment: LatePayment,
+    /** Who said that Addi paid it; without it, the order was open when it arrived. */
+    answeredBy?: number | null,
+  ): Promise<KeptLate> {
+    const amount = Number(payment.amount);
+    const save = async (
+      how: KeptLate['how'],
+      message: string,
+      extra: Record<string, unknown> = {},
+    ): Promise<KeptLate> => {
+      const late_return: AddiLateReturn = {
+        status: how === 'held' ? 'held' : 'kept',
+        at: new Date().toISOString(),
+        message,
+        ...(answeredBy ? { answered_by_user_id: answeredBy } : {}),
+      };
+      await this.saveLate(tx, order, payment, late_return, extra);
+      return { how, message };
+    };
+    if (CLOSED_ORDER_STATES.includes(order.state)) {
+      const kept = await save(
+        'refund',
+        'Addi pagó esta compra y el pedido está cancelado. Devuélvele el dinero al cliente y cierra la devolución en el pedido.',
+      );
+      await this.webhookHandler.recordLateAddiRefund(tx, {
+        order_id: order.id,
+        payment_id: payment.id,
+        amount: payment.amount,
+      });
+      return kept;
+    }
+    const toReconcile = { reconciliation_required: true, reconciliation_reason: LATE_APPROVAL_REASON };
+    if (order.payment_form === '2') {
+      return save(
+        'credit',
+        'Addi pagó esta compra y el pedido se vendió a crédito: quedó como saldo a favor del cliente. Devuélvelo o abónalo a su deuda.',
+        { ...toReconcile, applied_amount: 0 },
+      );
+    }
+    const others = await tx.payments.findMany({
+      where: { order_id: order.id, id: { not: payment.id } },
       select: {
         id: true,
         state: true,
@@ -1220,9 +1282,193 @@ export class AddiPaymentsService {
         gateway_response: true,
       },
     });
-    if (payments.some(({ state }) => ['pending', 'authorized'].includes(state))) return false;
-    const same = (value: number) => Math.abs(value - amount) < 0.01;
-    return same(Number(order.grand_total)) && same(getPaidTowardSale({ ...order, payments }).toNumber());
+    if (others.some(({ state }) => ['pending', 'authorized'].includes(state))) {
+      // The person ends that charge and answers again.
+      if (answeredBy !== undefined) throw new VendixHttpException(ErrorCodes.PAY_ADDI_LATE_CHARGE_001);
+      return save(
+        'held',
+        'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo, y Vendix decide solo si este pago de Addi cuenta o se devuelve.',
+      );
+    }
+    const paid = getPaidTowardSale({ ...order, payments: others }).toNumber();
+    const owed = Math.max(Math.round((Number(order.grand_total) - paid) * 100) / 100, 0);
+    const applied = Math.min(owed, amount);
+    // The only payment of the whole order books its totals, like any other one.
+    const whole = Math.abs(Number(order.grand_total) - amount) < 0.01 && Math.abs(owed - amount) < 0.01;
+    const sale = applied > 0 && !whole
+      ? await resolvePaymentReceivedSaleFields(tx, {
+          order_id: order.id,
+          payment_id: payment.id,
+          amount: applied,
+        })
+      : null;
+    // Without a share that adds up nothing is booked: a person reconciles it.
+    if (applied <= 0 || (sale && !saleShareMatches(sale, applied))) {
+      const kept = await save(
+        'surplus',
+        applied > 0
+          ? 'Addi pagó esta compra y cuenta en el pedido, pero no se sumó a la contabilidad: regístrala a mano.'
+          : 'Addi pagó esta compra y el pedido ya estaba pagado. Devuélvele este dinero al cliente: no se sumó a la contabilidad.',
+        toReconcile,
+      );
+      await syncOrderBalanceFromPayments(tx, order.id);
+      return kept;
+    }
+    const surplus = Math.round((amount - applied) * 100) / 100;
+    const left = Math.round((owed - applied) * 100) / 100;
+    const waits = ['created', 'pending_payment'].includes(order.state);
+    const kept = await save(
+      'sale',
+      surplus > 0
+        ? `Addi pagó esta compra. ${money(applied)} completaron el pago del pedido y sobran ${money(surplus)}: devuélveselos al cliente.`
+        : left > 0.01
+          ? `Addi pagó esta compra y ya cuenta en este pedido. Todavía faltan ${money(left)} por cobrar.`
+          : `Addi lo aprobó después de cerrarse el pago y ya cuenta como pago de este pedido.${
+              waits ? ' Confírmalo para entregarlo o cancélalo para devolver el dinero.' : ''
+            }`,
+      {
+        ...(sale
+          ? surplus > 0
+            ? withOverpaidSale(null, sale, surplus)
+            : withRecognizedSale(null, sale)
+          : {}),
+        ...(surplus > 0
+          ? toReconcile
+          : { reconciliation_required: false, reconciliation_resolution: 'kept_in_order' }),
+      },
+    );
+    await syncOrderBalanceFromPayments(tx, order.id);
+    if (left <= 0.01 && order.state === 'created') {
+      // The store had voided this payment. Paid and `created`, nothing would let it go on:
+      // «Confirmar pago» is offered while it waits for its payment.
+      await tx.orders.update({
+        where: { id: order.id },
+        data: { state: 'pending_payment', updated_at: new Date() },
+      });
+      await this.orderHistory?.record(tx, {
+        orderId: order.id,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id,
+        type: 'state_changed',
+        fromState: 'created',
+        toState: 'pending_payment',
+        source: 'system',
+      });
+    }
+    return kept;
+  }
+
+  /** Once saved: only what pays the sale is income; of a credit sale, customer balance. */
+  private async bookKept(order: LateOrder, payment: LatePayment, kept: KeptLate): Promise<void> {
+    if (kept.how === 'sale') await this.webhookHandler.bookKeptAddiPayment(payment.id);
+    if (kept.how !== 'credit') return;
+    this.events.emit('credit.online_payment_unapplied', {
+      store_id: order.store_id,
+      organization_id: order.stores?.organization_id ?? null,
+      store_payment_method_id: payment.store_payment_method_id ?? null,
+      customer_id: order.customer_id ?? null,
+      order_id: order.id,
+      order_number: order.order_number ?? null,
+      payment_id: payment.id,
+      amount: Number(payment.amount),
+      unapplied_amount: Number(payment.amount),
+      // Whoever has to know is told apart, as a late payment of Addi.
+      already_noticed: true,
+    });
+  }
+
+  /** What stops the store from answering now; `false` when that answer was already given. */
+  private assertAnswerable(late: AddiLateReturn, answer: AddiLateAnswer): boolean {
+    const target: AddiLateReturn['status'] = answer === 'paid' ? 'kept' : 'returned';
+    if (late.status === target) return false;
+    if (late.status === 'kept' || late.status === 'returned') {
+      throw new VendixHttpException(ErrorCodes.PAY_ADDI_LATE_RESOLVED_001);
+    }
+    if (late.status === 'held') throw new VendixHttpException(ErrorCodes.PAY_ADDI_LATE_CHARGE_001);
+    if (!needsLateAnswer(late)) throw new VendixHttpException(ErrorCodes.PAY_ADDI_RETURNING_001);
+    return true;
+  }
+
+  /**
+   * The store says how a late purchase ended when Addi did not: it cancelled it, or paid
+   * it. The same answer again changes nothing; the opposite one is refused.
+   */
+  async answerLatePayment(
+    storeId: number,
+    paymentId: number,
+    answer: AddiLateAnswer,
+    userId: number | null,
+  ): Promise<{ status: AddiLateReturn['status']; message: string }> {
+    const db = this.prisma.withoutScope();
+    const found = await db.payments.findFirst({
+      where: { id: paymentId, orders: { store_id: storeId } },
+      select: { order_id: true },
+    });
+    if (!found) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    const result = await db.$transaction(async (tx) => {
+      const row = await this.lockLatePayment(tx, paymentId, found.order_id);
+      if (!row) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+      const { order, payment, late } = row;
+      if (!this.assertAnswerable(late, answer)) return { ...row, kept: null, message: late.message };
+      if (answer === 'returned') {
+        const returned = this.returnedByStore(userId);
+        await this.saveLate(tx, order, payment, returned);
+        return { ...row, kept: null, message: returned.message };
+      }
+      const kept = await this.keepLatePayment(tx, order, payment, userId);
+      return { ...row, kept, message: kept.message };
+    });
+    if (result.kept) await this.bookKept(result.order, result.payment, result.kept);
+    return { status: answer === 'paid' ? 'kept' : 'returned', message: result.message };
+  }
+
+  /** Same as `answerLatePayment` for a payment page. */
+  async answerLateRequest(
+    storeId: number,
+    requestId: number,
+    answer: AddiLateAnswer,
+    userId: number | null,
+  ): Promise<{ status: AddiLateReturn['status']; message: string }> {
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM payment_requests WHERE id = ${requestId} FOR UPDATE`;
+      const links = await tx.payment_links.findMany({
+        where: addiLateLinksOf(storeId, requestId),
+        orderBy: { id: 'desc' },
+        select: { id: true, wompi_response: true },
+      });
+      // The one that waits for the answer; without any, the last one says how it ended.
+      const link = links.find((row) => needsLateAnswer(readAddiLateReturn(row.wompi_response))) ?? links[0];
+      const late = readAddiLateReturn(link?.wompi_response);
+      if (!link || !late) throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+      if (!this.assertAnswerable(late, answer)) return { status: late.status, message: late.message };
+      const late_return: AddiLateReturn =
+        answer === 'returned'
+          ? this.returnedByStore(userId)
+          : {
+              status: 'kept',
+              at: new Date().toISOString(),
+              message: 'Addi pagó esta compra, que no se sumó a esta solicitud ni a la contabilidad. Devuélvele el dinero al cliente.',
+              ...(userId ? { answered_by_user_id: userId } : {}),
+            };
+      await tx.payment_links.update({
+        where: { id: link.id },
+        data: {
+          status: answer === 'paid' ? 'paid' : 'cancelled',
+          wompi_response: { ...jsonOf(link.wompi_response), late_return } as unknown as Prisma.InputJsonObject,
+          updated_at: new Date(),
+        },
+      });
+      return { status: late_return.status, message: late_return.message };
+    });
+  }
+
+  private returnedByStore(userId: number | null): AddiLateReturn {
+    return {
+      status: 'returned',
+      at: new Date().toISOString(),
+      message: 'La tienda confirmó que Addi ya canceló esta compra. No devuelvas este dinero otra vez.',
+      ...(userId ? { answered_by_user_id: userId } : {}),
+    };
   }
 
   private async returnLateLink(linkId: number, now: number): Promise<void> {
@@ -1251,10 +1497,10 @@ export class AddiPaymentsService {
     const { link, saved, attempt } = claim;
     const amount = Number(link.amount_in_cents) / 100;
     const late_return = await this.askLateReturn(link.store_id, attempt, amount);
+    // Nobody answers while Addi is being asked, so what was read is still what is saved.
     await db.payment_links.updateMany({
       where: { id: linkId },
       data: {
-        ...(late_return.status === 'returned' ? { status: 'cancelled' as const } : {}),
         wompi_response: { ...saved, late_return } as unknown as Prisma.InputJsonObject,
         updated_at: new Date(),
       },
@@ -1304,11 +1550,14 @@ export class AddiPaymentsService {
         : status === 'rejected'
           ? 'Vendix no pudo cancelar esa compra en Addi: cancélala en el portal de aliados de Addi para que el cliente no la pague.'
           : 'Addi todavía no confirma si canceló esa compra: revísala en el portal de aliados de Addi antes de devolver algo.';
+    const where = about.order_id ? 'en ese pago del pedido' : 'en Solicitudes de pago';
+    const answer =
+      status === 'returned' ? '' : ` Cuando sepas cómo quedó, dilo ${where}: mientras tanto no cuenta como dinero recibido.`;
     this.tellStore({
       ...about,
       store_id,
       title: status === 'returned' ? 'Addi canceló una compra tardía' : 'Compra tardía de Addi por revisar',
-      body: `Addi aprobó ${money(about.amount)} para ${label}. ${next}`,
+      body: `Addi aprobó ${money(about.amount)} para ${label}. ${next}${answer}`,
       reason: `addi_late_${status}`,
     });
   }

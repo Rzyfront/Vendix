@@ -898,6 +898,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
   },
+  PAY_ADDI_LATE_RESOLVED_001: {
+    code: 'PAY_ADDI_LATE_RESOLVED_001',
+    httpStatus: 409,
+    devMessage: 'Esta compra de Addi ya se resolvió. Actualiza la página para ver cómo quedó.',
+  },
+  PAY_ADDI_LATE_CHARGE_001: {
+    code: 'PAY_ADDI_LATE_CHARGE_001',
+    httpStatus: 409,
+    devMessage: 'Este pedido tiene otro cobro en curso. Confírmalo o anúlalo antes de registrar el pago de Addi.',
+  },
   PAY_ADDI_WAITING_001: {
     code: 'PAY_ADDI_WAITING_001',
     httpStatus: 409,

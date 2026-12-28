@@ -68,6 +68,13 @@ describe('coupon-usage.util', () => {
     }
     expect(isUnpaidAddiOrder([paid('addi', 'succeeded', new Date())])).toBe(false);
     expect(isUnpaidAddiOrder([paid('addi', 'cancelled', new Date())])).toBe(false);
+    // Aprobada tarde: tiene fecha, pero solo paga el pedido si Addi la pagó.
+    const late = (status: string) => [
+      { ...paid('addi', 'cancelled', new Date()), gateway_response: { late_return: { status } } },
+    ];
+    expect(isUnpaidAddiOrder(late('rejected'))).toBe(true);
+    expect(isUnpaidAddiOrder(late('returned'))).toBe(true);
+    expect(isUnpaidAddiOrder(late('kept'))).toBe(false);
     expect(isUnpaidAddiOrder([paid('addi', 'cancelled'), paid('cash', 'succeeded', new Date())])).toBe(false);
     expect(isUnpaidAddiOrder([paid('wompi', 'failed')])).toBe(false);
     expect(isUnpaidAddiOrder([])).toBe(false);

@@ -64,6 +64,8 @@ export interface PublicPaymentRequest {
     checkout_url: string | null;
     /** Addi approved it; the payment is about to be registered. */
     approved?: boolean;
+    /** Addi approved another amount and the store is looking at it. */
+    review?: boolean;
   } | null;
   /** QUI-1406: Addi approved it when it was already closed. */
   addi_late?: string | null;

@@ -99,7 +99,7 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
               @if (depositLegend(); as legend) {
                 <app-station-deposit-legend class="mt-3" [legend]="legend" />
               }
-              @if (req.status === 'pending' && req.expires_at && !req.addi?.approved) {
+              @if (req.status === 'pending' && req.expires_at && !req.addi?.approved && !req.addi?.review) {
                 <p class="mt-2 text-xs text-text-secondary">Disponible hasta {{ dateTime(req.expires_at) }}</p>
               }
             </section>

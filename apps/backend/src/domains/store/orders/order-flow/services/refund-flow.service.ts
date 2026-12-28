@@ -359,6 +359,8 @@ export interface CancellationPendingLeg {
   /** La devolución se le pedirá a la pasarela tras el commit: el reembolso nace
    * reservado (`gatewayRefundClaim`), por si el proceso muere sin respuesta. */
   asks_gateway?: boolean;
+  /** QUI-1406 — la pasarela ya dijo que no la devuelve: la hace y la cierra una persona. */
+  manual_payout?: boolean;
   /** QUI-1360 — abono hecho con saldo a favor (`SURPLUS_ABONO_REFERENCE`): no entró
    * por ningún medio de esta venta, así que lo devuelve y lo cierra una persona. */
   customer_credit?: boolean;
@@ -1015,6 +1017,7 @@ export class RefundFlowService {
           gateway_response: {
             ...cancellationSnapshot(breakdown, leg),
             ...(leg.asks_gateway ? gatewayRefundClaim() : {}),
+            ...(leg.manual_payout ? { manual_payout_required: true, gateway_cannot_return: true } : {}),
             ...(leg.customer_credit
               ? { manual_payout_required: true, gateway_cannot_return: true, customer_credit: true }
               : {}),

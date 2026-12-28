@@ -45,6 +45,11 @@ export class PaymentRequestsService {
     return this.http.post<unknown>(`${this.base}/${id}/cancel`, {});
   }
 
+  /** QUI-1406 — how a purchase Addi approved late ended: it cancelled it, or paid it. */
+  answerAddi(id: number, answer: 'returned' | 'paid'): Observable<unknown> {
+    return this.http.post<unknown>(`${environment.apiUrl}/store/payments/addi/late-request/${id}`, { answer });
+  }
+
   private toPage(response: unknown, limit: number): PaymentRequestPage {
     const body = (response ?? {}) as {
       data?: PaymentRequest[] | { data?: PaymentRequest[]; pagination?: { total?: number; totalPages?: number } };
