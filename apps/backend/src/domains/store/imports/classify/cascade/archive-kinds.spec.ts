@@ -295,6 +295,19 @@ describe('anticipos de empleados: qué encabezados piden el permiso de nómina (
     ['Quien, Adelanto de sueldo', true],
     ['Trabajador, Vale, Fecha', true],
     ['Funcionario, Cédula, Anticipo', true],
+    // Review 3: the jobs of a store, and a person without their document
+    ['Vendedor, Anticipo, Fecha', true],
+    ['Mesero, Cédula, Vale', true],
+    ['Asesor, Préstamo, Saldo', true],
+    ['Cajera, Adelanto', true],
+    ['Conductor, Anticipo, Fecha', true],
+    ['Personal, Vale, Fecha', true],
+    ['Nombre, Anticipo, Fecha', true],
+    ['Persona, Cédula, Préstamo', true],
+    ['Vales de personal, Nombre, Valor, Fecha', true],
+    ['Cliente, Nombre, Anticipo', false],
+    ['Nombre, Precio, Duración, Política de anticipo', false],
+    ['Producto, Nombre, Anticipo', false],
     ['Cliente, Documento, Anticipo', false],
     ['Proveedor, NIT, Anticipo', false],
     ['Servicio, Precio, Anticipo', false],
@@ -411,6 +424,24 @@ describe('un módulo encendido gana a lo que solo se parece a un tipo del archiv
     ['clientes con muchas columnas y una suelta de reserva', 'Base clientes', 'Cliente, Documento, Celular, Correo, Vehículo, Notas, Anticipo, Número de cuenta, Reserva, Fecha'],
     ['clientes con muchas columnas y su placa', 'Base clientes', 'Cliente, Documento, Ciudad, Placa, Vehículo, Número de cuenta, Fecha de nacimiento'],
     ['costo y existencias con lo separado', 'Hoja1', 'SKU, Nombre, Costo, Stock, Separe'],
+    // Review 3: any sign of a product or a person, or a sheet that says it lists them
+    ['existencias en «Productos»', 'Productos', 'Mercancía, Existencias'],
+    ['stock por bodega', 'Inventario', 'Prenda, Bodega, Stock'],
+    ['la hoja dice que es el inventario', 'Inventario', 'Prenda, Talla, Color, Cantidad'],
+    ['costo y existencias', 'Hoja1', 'Mercancía, Costo, Existencias'],
+    ['existencias con lote', 'Hoja1', 'Medicamento, Laboratorio, Existencias, Lote, Vence'],
+    ['la hoja dice que son productos', 'Productos', 'Prenda, Talla, Color'],
+    ['la hoja dice que son clientes', 'Clientes', 'Titular, Dirección'],
+    ['un e-mail', 'Hoja1', 'Persona, Dirección, E-mail'],
+    ['Vr. Venta', 'Hoja1', 'Prenda, Vr. Venta'],
+    ['P. Venta', 'Hoja1', 'Prenda, P. Venta'],
+    ['EAN', 'Hoja1', 'EAN, Prenda'],
+    ['talla y color', 'Hoja1', 'Prenda, Talla, Color'],
+    ['marca y color en «Productos»', 'Productos', 'Description, Brand, Color'],
+    ['el nombre lo dice al final', 'Lista de precios', 'Prenda, Marca'],
+    ['terceros', 'Listado de terceros', 'Titular, Dirección'],
+    ['los gastos de un vehículo', 'Gastos', 'Fecha, Concepto, Placa, Vehículo, Valor'],
+    ['envíos ya hechos', 'Envios', 'Guía, Fecha, Destino, Peso, Valor'],
   ])('en la duda se pregunta: %s («%s»: %s)', async (_what, sheet, headers) => {
     expectAsked(await today(sheet, headers));
   });
@@ -424,6 +455,12 @@ describe('un módulo encendido gana a lo que solo se parece a un tipo del archiv
     ['locations', 'Sucursales', 'Sede, Ciudad, Responsable, Horario'],
     ['shipping_rates', 'Domicilios', 'Barrio, Valor'],
     ['payroll_history', 'Nómina pagada', 'Nombre, Cédula, Valor'],
+    ['shipping_rates', 'Tarifas de envío', 'Zona, Tarifa, Fecha de vigencia'],
+    ['other', 'Lista de asistencia', 'Asistente, Hora, Firma'],
+    ['other', 'Hoja1', 'Evento, Cantidad'],
+    ['other', 'Hoja1', 'Evento, Conteo'],
+    ['other', 'Hoja1', 'Description, Brand, Color'],
+    ['other', 'Notas', 'Estudiante, Nota, Materia'],
   ])('si ningún módulo encendido la explica sigue en el archivo, sin preguntar: %s · «%s»: %s', async (kind, sheet, headers) => {
     const table = await today(sheet, headers);
     expect(table).toMatchObject({ status: 'unsupported', unsupported_kind: kind });
@@ -453,6 +490,24 @@ describe('planes separe y reservas: solo lo terminado va al archivo', () => {
 
   it('una hoja «Citas anteriores» con una para la otra semana aún tiene una por atender', async () => {
     expect(await one(book('Citas anteriores', AGENDA, '2025-01-02|10:00|Ana|Corte', '2027-01-04|10:00|Luis|Corte'))).toMatchObject({ deferred_kind: 'bookings_opening' });
+  });
+
+  // Today is 2026-12-28.
+  it.each([
+    ['Citas', '02/01/25', 'bookings_history'],
+    ['Citas', '1/27/25', 'bookings_history'],
+    ['Citas', '2 ene 2025', 'bookings_history'],
+    // January the 2nd or February the 1st: both are to come.
+    ['Citas pasadas', '02/01/27', 'bookings_opening'],
+    // The 11th of December is over; the 12th of November of 2027 is not. The latest reading counts.
+    ['Citas', '01/12/26', 'bookings_history'],
+    ['Citas', '12/01/26', 'bookings_history'],
+    ['Citas pasadas', 'el otro martes', 'bookings_opening'],
+    ['Citas pasadas', '', 'bookings_history'],
+    ['Citas', '', 'bookings_opening'],
+  ])('en «%s», una cita con fecha «%s» es %s', async (sheet, date, kind) => {
+    const table = await one(book(sheet, AGENDA, `${date}|10:00|Ana|Corte`));
+    expect(table.unsupported_kind ?? table.deferred_kind).toBe(kind);
   });
 
   it('la muestra dice que todo terminó, pero otra fila del archivo no', async () => {
@@ -520,5 +575,108 @@ describe('lo que ya pasó sigue cerrado aunque se parezca a un tipo del archivo 
   it('un kardex con lo que se le dio a un empleado sigue pidiendo el permiso de nómina', async () => {
     expect(await today('Movimientos', 'Fecha, Producto, Entradas, Salidas, Empleado, Vale')).toMatchObject({ is_payroll: true });
     expect(await today('Pagos', 'Fecha, Empleado, Cédula, Anticipo, Valor pagado')).toMatchObject({ is_payroll: true });
+  });
+});
+
+describe('una venta que solo dicen sus encabezados sigue cerrada (revisión 3)', () => {
+  asToday();
+
+  /** Closed: no module is offered, nothing is asked, and none takes it by hand. */
+  const expectClosed = async (kind: string, file: Book) => {
+    const table = await realOf(file);
+    expect([file.sheet, file.headers, table.status, table.unsupported_kind, offered(table), table.decisions.filter((d) => d.status === 'open')]).toEqual([file.sheet, file.headers, 'unsupported', kind, [], []]);
+  };
+
+  it.each([
+    ['Hoja1', 'No. factura, Fecha, Cliente, Total, Cotización'],
+    ['Hoja1', 'No. factura, Fecha, Cliente, Total, No. cotización'],
+    ['Reporte', 'Prefijo, No. factura, Fecha, Cliente, Total, Cotización'],
+    ['Hoja1', 'No. factura, Fecha, Cliente, NIT, Subtotal, IVA, Total, Cotización'],
+    ['Hoja1', 'Factura, Fecha, Cliente, Documento, Teléfono, Total, Cotización'],
+    ['Hoja1', 'Comprobante, Fecha, Total, IVA, Cotización'],
+    ['Ventas', 'CUFE, Fecha, Cliente, Total, Saldo, Reserva'],
+    ['Ventas', 'CUFE, Fecha, Cliente, Total, Saldo, Plan separe'],
+    ['Citas', 'CUFE, Fecha, Cliente, Total, Saldo, Hora'],
+    ['Hoja1', 'No. factura, Fecha, Total, Empleado, Vale'],
+    ['Activos fijos', 'No. factura, Fecha, Cliente, Total'],
+    ['Tareas', 'No. factura, Fecha, Cliente, Total'],
+    ['Facturación', 'No. factura, Fecha, Cliente, NIT, Subtotal, IVA, Total, No. cotización'],
+    ['Hoja1', 'Factura, Fecha, Cliente, NIT, Correo, Total, Pedido, Cotización'],
+    ['Reporte', 'Factura, Fecha, Cliente, Total, Cotización'],
+    ['Servicio vehículos', 'Factura, Fecha, Cliente, NIT, Teléfono, Placa, Subtotal, IVA, Total'],
+    ['Taller vehículos', 'Factura, Fecha, Cliente, Placa, Marca, Total'],
+    ['Notas clientes', 'Factura, Fecha, Cliente, NIT, Subtotal, IVA, Total'],
+    ['Promociones diciembre', 'Factura, Fecha, Cliente, Descuento, Total'],
+    ['Vehículos', 'Factura, Fecha, Placa, Marca, Total'],
+    ['Flota', 'Factura, Fecha, Cliente, Placa, Total'],
+    ['Hoja1', 'No. cotización, Factura, Fecha, Cliente, Total'],
+    ['Activos fijos', 'Factura, Fecha, Cliente, Total'],
+    ['Vales', 'Empleado, Cédula, Factura, Fecha, Vale, Total'],
+    ['Cotizaciones', 'Factura, Fecha, Cliente, NIT, Subtotal, IVA, Total'],
+  ])('«%s»: %s', async (sheet, headers) => {
+    const file = filled(sheet, headers);
+    await expectClosed('historical_sales', file);
+    for (const target of ['products', 'customers', 'suppliers'] as const) {
+      expect(await realOf(file, { person_targets: { '1|s1': target } })).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales', target: { key: null } });
+    }
+  });
+
+  it('una factura con saldo es cartera, que aún no se importa, aunque traiga una cotización', async () => {
+    expect(await today('Hoja1', 'CUFE, No. factura, Fecha, Cliente, Total, Saldo, Cotización')).toMatchObject({ status: 'deferred', deferred_kind: 'receivables_opening' });
+  });
+
+  it('unas ventas con los vales de un empleado piden el permiso de nómina', async () => {
+    expect(await today('Hoja1', 'No. factura, Fecha, Total, Empleado, Vale')).toMatchObject({ unsupported_kind: 'historical_sales', is_payroll: true });
+  });
+
+  // Every shape of history with the columns and the sheet of every kind that is not one.
+  const HISTORY: [string, string][] = [
+    ['historical_sales', 'No. factura, Fecha, Cliente, Total'],
+    ['historical_sales', 'Prefijo, Factura, Fecha, NIT, Subtotal, IVA, Total'],
+    ['historical_sales', 'Comprobante, Fecha, Total, IVA'],
+    ['historical_sales', 'CUFE, Fecha, Cliente, Total'],
+    ['historical_sales', 'CUFE, Fecha, Total, Saldo'],
+    ['purchases_history', 'No. compra, Fecha, Proveedor, Total'],
+    ['payments_history', 'Fecha, No. recibo, Cliente, Valor'],
+    ['inventory_movements', 'SKU, Producto, Entradas, Salidas, Saldo'],
+  ];
+  const COLUMNS = [
+    ...['', 'Cotización', 'No. cotización', 'Placa, Modelo', 'Reserva', 'Hora, Servicio', 'Plan separe', 'Empleado, Vale', 'Promoción, Descuento'],
+    ...['Cupón, Descuento', 'Oportunidad, Etapa', 'Tarea, Responsable', 'Costo de envío, Ciudad', 'Depreciación', 'Centro de costo', 'Banco, Número de cuenta', 'Nombre bodega, Ciudad'],
+  ];
+  const SHEETS = [
+    ...['Hoja1', 'Cotizaciones', 'Vehículos', 'Activos fijos', 'Promociones', 'Cupones', 'Tareas', 'Notas', 'Oportunidades', 'Citas', 'Planes separe'],
+    ...['Anticipos a empleados', 'Centros de costo', 'Cuentas bancarias', 'Bodegas', 'Tarifas de envío'],
+  ];
+  /** Never closed, before the archive either: with these columns a module or nobody explains the table, and it is asked. */
+  const ALWAYS_ASKED: Partial<Record<string, string[]>> = {
+    purchases_history: ['Banco, Número de cuenta'],
+    payments_history: ['Banco, Número de cuenta'],
+    inventory_movements: ['Costo de envío, Ciudad', 'Centro de costo'],
+  };
+  it.each(HISTORY)('%s · %s: ninguna columna ni hoja de otro tipo le quita el nombre ni el cierre', async (kind, headers) => {
+    for (const more of COLUMNS.filter((columns) => !ALWAYS_ASKED[kind]?.includes(columns))) {
+      for (const sheet of SHEETS) await expectClosed(kind, filled(sheet, more ? `${headers}, ${more}` : headers));
+    }
+  });
+
+  it('única excepción: la nómina pagada conserva su nombre, y también queda cerrada', async () => {
+    for (const [, headers] of HISTORY) await expectClosed('payroll_history', filled('Nómina pagada', `${headers}, Nombre`));
+  });
+});
+
+describe('una hoja sin tipo ni módulo se pregunta con una sola seña de productos o de personas', () => {
+  asToday();
+  const SIGNS = [
+    ...['Existencias', 'Stock', 'Exist', 'SKU', 'EAN', 'PLU', 'Código de barras', 'Precio', 'PVP', 'Vlr. venta', 'Vr. Venta', 'P. Venta', 'Valor unitario'],
+    ...['Teléfono', 'Celular', 'Cel', 'WhatsApp', 'Correo', 'E-mail', 'Mail', 'Talla, Color'],
+  ];
+  const LISTS = ['Productos', 'Inventario', 'Clientes', 'Proveedores', 'Terceros', 'Lista de productos', 'Base clientes'];
+
+  it.each(['Prenda', 'Mercancía, Vitrina', 'Evento, Conteo, Turno'])('%s', async (headers) => {
+    const plain = await today('Hoja1', headers);
+    expect(plain).toMatchObject({ status: 'unsupported', unsupported_kind: 'other' });
+    for (const sign of SIGNS) expectAsked(await today('Hoja1', `${headers}, ${sign}`));
+    for (const sheet of LISTS) expectAsked(await today(sheet, headers));
   });
 });

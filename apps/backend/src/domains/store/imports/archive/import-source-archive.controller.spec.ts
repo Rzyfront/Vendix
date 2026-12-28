@@ -289,6 +289,11 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['Hoja1', ['Nombre', 'Cedula', 'Anticipo de nomina', 'Fecha']],
       ['Hoja1', ['Trabajador', 'Vale', 'Fecha']],
       ['Hoja1', ['Funcionario', 'Cédula', 'Anticipo']],
+      // Whoever it was given to, by what they do or only by name.
+      ['Hoja1', ['Vendedor', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Mesero', 'Vale', 'Fecha']],
+      ['Vales de personal', ['Nombre', 'Valor', 'Fecha']],
+      ['Hoja1', ['Nombre', 'Anticipo', 'Fecha']],
     ])('una hoja visible con anticipos («%s»: %s), aunque se deje por fuera: 403 sin permiso de nómina, 200 con él', async (sheet, headers) => {
       const { run, source } = await loaded();
       await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '1020304050', 'x', '200000', '4'][i])]], undefined, sheet);

@@ -3527,14 +3527,34 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
         await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
       });
 
-      it('compras de otro sistema, que solo su perfil reconoce: en «Compras» se aceptan y de ahí no salen', async () => {
+      it.each([
+        ['nada', []],
+        // Weak evidence of a kardex: it does not contradict what the person said.
+        ['algo dudoso', ['Fecha', 'SKU', 'Producto', 'Cantidad']],
+      ])('compras de otro sistema, que solo su perfil reconoce (sus columnas dicen %s): en «Compras» se aceptan y de ahí no salen', async (_what, headers) => {
         const w = modules();
-        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', source_system: 'siigo', locator: 'Reporte' }]);
+        const column_map = headers.map((header, i) => ({ column_index: i, header, field: null, decided_by: 'rule' }));
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', source_system: 'siigo', locator: 'Reporte', column_map }]);
         await move(w, run, rows[0].id, 'purchase_orders');
         const table = w.db.rows('import_tables', { id: rows[0].id })[0] as any;
         expect(await asUser(AUTHOR, () => w.view.historyMayGoTo(run, table, 'purchase_orders'))).toBe(true);
         expect(await asUser(AUTHOR, () => w.view.historyToLoad(run, [table]))).toBeNull();
         await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      });
+
+      it('unas ventas que solo dicen sus encabezados, en «Cotizaciones» o «Vehículos», no ofrecen ni aceptan ningún módulo y el archivo se guarda', async () => {
+        const w = modules();
+        const { run, rows } = await book(
+          w,
+          ['Cotizaciones', 'Vehículos'].map((locator) => ({ ...KNOWN, unsupported_kind: 'historical_sales', locator, decided_by: { ...KNOWN.decided_by, stock_history: true } })),
+        );
+        for (const row of rows) {
+          expect(await shown(w, run, row.id)).toMatchObject({ destination: 'archive', move_to: [] });
+          for (const target of ['products', 'inventory_adjustments', 'purchase_orders']) {
+            await expectHttp(move(w, run, row.id, target), 422, 'IMPORT_ROW_INVALID');
+          }
+        }
+        expect(await at(w, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
       });
 
       it('una nómina ya pagada, marcada como historial, no ofrece ni acepta ningún módulo', async () => {

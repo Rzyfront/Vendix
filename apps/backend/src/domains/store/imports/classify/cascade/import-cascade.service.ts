@@ -48,6 +48,7 @@ import {
   forcedTargetRule,
   isProductTarget,
   ruleLevel,
+  type RuleLevelOptions,
   type RuleOutcome,
   stockHistoryKind,
 } from './rule-level';
@@ -294,13 +295,7 @@ export class ImportCascadeService {
       const byPerson = !!person?.rule;
       const rule =
         person?.rule ??
-        ruleLevel(table, {
-          catalog: specs,
-          profiles: this.profiles ?? null,
-          deferredKinds: this.deferredKinds,
-          contextHint: input.context_hint ?? null,
-          today: input.today,
-        });
+        ruleLevel(table, this.ruleOptions(input, specs));
       // A header shape is a guess from a few words: it leaves a resolved
       // target card so the person can move the table to a module (M1).
       const correctable = rule.kind !== 'target' && rule.via === 'headers';
@@ -335,7 +330,7 @@ export class ImportCascadeService {
       }
       // What says it is history only gets here as the purchases the person sent
       // to «Compras» (D18): Revisar does not read the table again.
-      result.stock_history = byPerson && stockHistoryKind(table, this.profiles) !== null;
+      result.stock_history = byPerson && stockHistoryKind(table, this.ruleOptions(input, specs)) !== null;
       work.push(this.startWork(table, rule, specs, byPerson));
       results.push(result);
     }
@@ -426,6 +421,17 @@ export class ImportCascadeService {
     return { tables: results.map((r) => this.withPayrollMark(r, input)), k, ...(kStopped ? { k_stopped: kStopped } : {}), ...(badAnswers ? { k_bad_answers: badAnswers } : {}) };
   }
 
+  /** What level R reads with, also when it only says whether a table is history. */
+  private ruleOptions(input: CascadeRunInput, specs: readonly CascadeTargetSpec[]): RuleLevelOptions {
+    return {
+      catalog: specs,
+      profiles: this.profiles ?? null,
+      deferredKinds: this.deferredKinds,
+      contextHint: input.context_hint ?? null,
+      today: input.today,
+    };
+  }
+
   /**
    * `is_payroll`, for the permission of the download, when nothing else kept
    * of the table says it: one of no module keeps no columns, and an advance to
@@ -497,7 +503,7 @@ export class ImportCascadeService {
       return { done };
     }
     // A corrected file that turned out to be history does not follow the old choice (§18.3).
-    const history = stockHistoryKind(table, this.profiles);
+    const history = stockHistoryKind(table, this.ruleOptions(input, specs));
     if (history && !isChosenHistoryTarget(history, value)) return null;
     const spec = specs.find((s) => s.key === value && !this.deferredKinds[s.key as ImportDeferredKind]);
     return spec ? { rule: forcedTargetRule(table, spec) } : null;

@@ -1323,6 +1323,41 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await written()).toEqual(before);
   });
 
+  it('u6-03 · facturas ya hechas que también hablan de una cotización, una placa o un empleado: nadie pregunta, ningún módulo las recibe y se confirman como archivo', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Vehículos: [['Factura', 'Fecha', 'Placa', 'Marca', 'Total'], ['FV-1', '2025-11-01', 'ABC123', 'Mazda', 9000]],
+        Cotizaciones: [['Factura', 'Fecha', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total'], ['FV-2', '2025-11-01', 'Ana', '900123456', 9000, 1710, 10710]],
+        Hoja1: [['Factura', 'Fecha', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total', 'Cotización'], ['FV-3', '2025-11-01', 'Ana', '900123456', 9000, 1710, 10710, 'C-8']],
+        Hoja2: [['No. factura', 'Fecha', 'Total', 'Empleado', 'Vale'], ['FV-4', '2025-11-01', 9000, 'Ana Ruiz', 2000]],
+      }),
+    });
+    expect(await openCards(run)).toEqual([]);
+    const view = await review(a, run);
+    expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables.map((t: Row) => [t.destination, t.unsupported_kind, t.move_to])).toEqual(Array(4).fill(['archive', 'historical_sales', []]));
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => t.is_payroll)).toEqual([false, false, false, true]);
+    for (const table of tables) {
+      for (const target_key of ['products', 'customers', 'inventory_adjustments']) {
+        const error = await edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key })).then(() => null, (e: any) => e);
+        expect(error?.getStatus?.()).toBe(422);
+      }
+    }
+    await confirmRun(a, run);
+    expect((await runOf(run)).status).toBe('queued');
+  });
+
+  it('u6-03 · «Prenda, Talla, Color, Cantidad» sin módulo que la explique: se pregunta y no se confirma sola', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({ Inventario: [['Prenda', 'Talla', 'Color', 'Cantidad'], ['Camisa', 'M', 'Azul', 4], ['Falda', 'S', 'Negro', 2]] }),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: null, deferred_kind: null });
+    expect((await openCards(run)).map((c) => c.kind)).toContain('target');
+    expect((await review(a, run)).can_confirm).toBe(false);
+  });
+
   it('u6-03 · planes separe y citas de más de 200 filas: basta una vigente al final, o una para hoy, para que no sean historial', async () => {
     const today = localDateString(new Date(), 'America/Bogota');
     const PLAN = ['Cliente', 'Artículo', 'Plazo', 'Total', 'Estado'];

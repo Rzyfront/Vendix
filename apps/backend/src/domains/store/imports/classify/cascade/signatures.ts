@@ -10,6 +10,7 @@
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { DEFAULT_STORE_TIMEZONE, localDateString } from '@common/utils/store-timezone.util';
+import { parseDateCell } from '../../normalize/value-parsers';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import type {
   ImportDeferredKind,
@@ -285,6 +286,11 @@ const STAFF = [
 const STAFF_ADVANCE = ['anticipo', 'anticipos', 'prestamo', 'prestamos', 'adelanto', 'adelantos', 'vale', 'vales'];
 /** What a list of employees has and an advance to one of them may have too. */
 const STAFF_DATA = ['cargo', 'puesto', 'nomina', 'sueldo', 'salario', 'eps', 'arl', 'devengado', 'devengados'];
+/** Who may get an advance, besides {@link STAFF}: they ask for the permission, and never classify a table («Vendedor» is in any sale). */
+const STAFF_JOBS = [
+  ...['vendedor', 'vendedores', 'vendedora', 'vendedoras', 'asesor', 'asesores', 'asesora', 'asesoras', 'mesero', 'meseros', 'mesera', 'meseras'],
+  ...['cajero', 'cajeros', 'cajera', 'cajeras', 'conductor', 'conductores', 'conductora', 'conductoras', 'personal'],
+];
 const PHONE = ['telefono', 'celular'];
 const EMAIL = ['correo', 'email'];
 const CONTACT = [...PHONE, ...EMAIL];
@@ -307,6 +313,10 @@ const hasClient = (h: HeaderSet): boolean =>
   h.has('cliente', 'clientes', 'comprador', 'titular', 'apellido', 'apellidos', ...CONTACT) || h.only(ID_DOCUMENT, SUPPLIER);
 /** What every sale, purchase or invoice has: none of the kinds below is one. */
 const isTrade = (h: HeaderSet): boolean => h.has(...INVOICE, 'pedido') || h.is(...RECORD_TOTAL);
+/** What was spent on a vehicle is an expense, not the vehicle. */
+const isSpending = (h: HeaderSet): boolean => h.has('concepto', 'gasto', 'gastos') && h.has(...AMOUNT);
+/** A delivery already made has its day or its waybill; a rate, at most until when it is valid. */
+const isShipment = (h: HeaderSet): boolean => h.only(['fecha', 'date', 'guia', 'guias'], ['vigencia', 'vigente', 'inicio', 'fin']);
 const SHIPPING_ZONE = [
   ...['zona', 'ciudad', 'departamento', 'municipio', 'barrio', 'destino', 'distancia', 'km', 'kilometros', 'peso', 'transportadora'],
 ];
@@ -435,7 +445,10 @@ const ARCHIVE_SIGNATURES: readonly {
         (h.is('tarea', 'tareas', 'task') &&
           h.has('responsable', 'asignado', 'fecha limite', 'vence', 'vencimiento', 'estado', 'prioridad', 'cliente'))),
     sheet: /\b(oportunidad|oportunidades|tareas)\b|^notas( de)?( los)?( clientes?)?$/,
-    named: (h) => h.has('nota', 'notas', 'cliente', 'responsable', 'estado', 'asunto', 'etapa', 'tarea', 'oportunidad', 'comentario'),
+    named: (h) =>
+      h.has('nota', 'notas', 'cliente', 'responsable', 'estado', 'asunto', 'etapa', 'tarea', 'oportunidad', 'comentario') &&
+      // The marks of a school.
+      !h.has('estudiante', 'estudiantes', 'alumno', 'alumnos', 'materia', 'asignatura', 'calificacion'),
   },
   {
     kind: 'vehicles',
@@ -443,18 +456,18 @@ const ARCHIVE_SIGNATURES: readonly {
     headers: (h) =>
       h.has('placa', 'placas') &&
       h.has('modelo', 'vehiculo', 'conductor', 'soat', 'cilindraje', 'chasis', 'kilometraje', 'tecnomecanica') &&
-      !h.has(...CONTACT, 'sku', ...QUANTITY) && !isTrade(h) && !isPriced(h),
+      !h.has(...CONTACT, 'sku', ...QUANTITY) && !isTrade(h) && !isPriced(h) && !isSpending(h),
     sheet: /\b(vehiculos?|automotores|flota)\b/,
-    named: (h) => h.has('placa', 'marca', 'modelo', 'conductor') && !isPriced(h),
+    named: (h) => h.has('placa', 'marca', 'modelo', 'conductor') && !isPriced(h) && !isSpending(h),
   },
   {
     kind: 'shipping_rates',
     headers: (h) =>
       h.both(SHIPPING_FEE, ['envio', 'envios', 'domicilio', 'domicilios']) &&
       h.has(...SHIPPING_ZONE) &&
-      !h.has(...PRODUCT_ONLY, ...CONTACT, 'cliente', 'direccion') && !isTrade(h),
+      !h.has(...PRODUCT_ONLY, ...CONTACT, 'cliente', 'direccion') && !isTrade(h) && !isShipment(h),
     sheet: /\b(tarifas?|costos?|zonas?) (de )?(envios?|domicilios?|fletes?)\b|^(envios|domicilios|fletes)$/,
-    named: (h) => h.has(...SHIPPING_ZONE) && h.has(...SHIPPING_FEE) && !h.has(...PRODUCT_ONLY, 'cliente') && !isTrade(h),
+    named: (h) => h.has(...SHIPPING_ZONE) && h.has(...SHIPPING_FEE) && !h.has(...PRODUCT_ONLY, 'cliente') && !isTrade(h) && !isShipment(h),
   },
 ];
 
@@ -462,12 +475,16 @@ const ARCHIVE_SIGNATURES: readonly {
  * The headers may be of advances or loans to employees: data of employees, as
  * a payroll (§18.2). It is not what classifies the table: it is for the
  * permission of the download, so in doubt it says yes. A person with their
- * document counts, unless the table says they are a customer or a supplier.
+ * name or document counts, unless the table says they are a customer or a
+ * supplier, or that what is paid in advance is a product or a service.
  */
 export function mayHoldStaffAdvances(headers: readonly string[]): boolean {
   const h = new HeaderSet(headers);
   if (!h.has(...STAFF_ADVANCE)) return false;
-  return h.has(...STAFF, ...STAFF_DATA) || (identifiesPerson(h) && !h.has('cliente', 'clientes', ...SUPPLIER));
+  if (h.has(...STAFF, ...STAFF_JOBS, ...STAFF_DATA)) return true;
+  const somebody = h.has(...ID_DOCUMENT, 'persona', 'personas', 'nombre', 'nombres', 'apellido', 'apellidos');
+  if (!somebody || h.has('cliente', 'clientes', ...SUPPLIER)) return false;
+  return identifiesPerson(h) || !(identifiesProduct(h) || h.has(...PRODUCT_ONLY, 'servicio', 'servicios'));
 }
 
 /** Cells of a plan or a booking that already ended. */
@@ -479,15 +496,10 @@ const ENDED: Readonly<Record<'layaway' | 'booking', RegExp>> = {
 };
 const ENDED_NAME = /\b(terminad|finalizad|entregad|cancelad|cerrad|anterior|pasad|historic|historial)/;
 
-/** The last day a date cell may be, whichever way it was written; `null` = it does not say. */
-function latestDay(value: string): number | null {
-  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(value);
-  if (iso) return Date.UTC(+iso[1], +iso[2] - 1, +iso[3]);
-  const local = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/.exec(value);
-  if (!local) return null;
-  const [a, b, year] = [+local[1], +local[2], +local[3]];
-  const days = [[a, b], [b, a]].filter(([, month]) => month <= 12).map(([day, month]) => Date.UTC(year, month - 1, day));
-  return days.length ? Math.max(...days) : null;
+/** The last day a date cell may be, whichever way it was written («02/01/27» is of January or of February); `null` = it does not say. */
+function latestDay(value: string): string | null {
+  const days = (['dmy', 'mdy'] as const).flatMap((order) => parseDateCell(value, order, true) ?? []);
+  return days.sort().pop() ?? null;
 }
 
 /** What {@link historyEvidence} needs to know besides the cells it gets. */
@@ -546,17 +558,17 @@ function rowEndedOf(what: 'layaway' | 'booking', columns: readonly HeaderSet[], 
   const owed = columns.flatMap((column, i) => (column.has(...BALANCE, 'pendiente') ? [i] : []));
   const state = columns.findIndex((column) => column.is('estado', 'estado del plan', 'estado de la cita', 'estado reserva', 'status'));
   const day = columns.findIndex((column) => column.is(...BOOKING_DATE));
-  const start = Date.parse(today);
   const named = ENDED_NAME.test(sheet);
   return (cells) => {
     const cell = (index: number) => (index < 0 ? '' : (cells[index] ?? '').trim());
     if (what === 'layaway' && owed.some((index) => /[1-9]/.test(cell(index)))) return false;
     if (cell(state)) return ENDED[what].test(headerKey(cell(state)));
     if (what === 'layaway') return named;
+    // The name of the sheet only speaks for a row without a date.
+    if (!cell(day)) return named;
     const date = latestDay(cell(day));
-    if (date === null) return named;
-    // «Citas anteriores» with one for next week still has one to attend.
-    return date < start || /\b(cancelad|anulad)/.test(sheet);
+    // «Citas anteriores» with one for next week, or for a day nobody understands, may still have one to attend.
+    return (date !== null && date < today) || /\b(cancelad|anulad)/.test(sheet);
   };
 }
 
@@ -658,15 +670,33 @@ function archiveEvidence(
   return { level: 'strong', kind: plan.what === 'layaway' ? 'layaway_history' : 'bookings_history', cause: {}, resembles: plan.resembles };
 }
 
+/** The code of a product, whatever the product is called. */
+const PRODUCT_CODE = ['sku', 'plu', 'ean', 'ean13', 'ean 13', 'upc', 'gtin', 'isbn', 'barras', 'barcode'];
+/** What there is of a product today. «Cantidad», «Saldo» or «Conteo» alone may be of anything. */
+const ON_HAND = ['existencia', 'existencias', 'exist', 'stock', 'stk', 'inventario'];
+/** A price, also shortened («Vr. Venta», «P. Venta»). */
+const LIST_PRICE = [
+  ...[...PRICE, 'pvp', 'vlr', 'vr', 'detal', 'mayorista', 'por mayor'],
+  ...['valor', 'v', 'p', 'pr', 'prec'].flatMap((word) => ['venta', 'de venta', 'vta', 'publico', 'unitario', 'unit'].map((kind) => `${word} ${kind}`)),
+];
+/** A way to reach somebody, also shortened. */
+const LIST_CONTACT = [...CONTACT, 'telefonos', 'celulares', 'correos', 'emails', 'tel', 'cel', 'movil', 'whatsapp', 'e mail', 'mail'];
+/** A sheet that says it lists products, stock or people, in any part of its name («Lista de precios», «Base clientes»). */
+const LISTED_NAME =
+  /^(producto|articulo|cliente|proveedor|tercero)\b|\b(productos|articulos|clientes|proveedores|terceros|catalogo|inventarios?|existencias|stock|precios|products|customers|suppliers|inventory)\b/;
+
 /**
  * Signs of a list of products or of people under names no module knows
- * («Mercancía, PVP», «Titular, Celular»): a price or a contact is enough to ask.
+ * («Mercancía, PVP», «Prenda, Existencias», «Titular, E-mail»), or on a sheet
+ * that says it is one: any of them is enough to ask.
  */
-export function mayBeList(headers: readonly string[]): boolean {
+export function mayBeList(headers: readonly string[], sheetName?: string): boolean {
   const h = new HeaderSet(headers);
-  if (h.has(...PRICE, 'pvp', 'vlr', 'detal', 'mayorista', ...CONTACT, 'tel', 'movil', 'whatsapp')) return true;
+  if (LISTED_NAME.test(headerKey(sheetName ?? ''))) return true;
+  if (h.has(...LIST_PRICE, ...LIST_CONTACT, ...ON_HAND, ...PRODUCT_CODE)) return true;
+  if (h.has('talla', 'tallas') && h.has('color', 'colores')) return true;
   // «Parámetro, Valor» is any pair; next to more columns, or to a stock, it is a price.
-  return (headers.length > 2 && h.is('valor', 'venta', 'publico')) || (h.has('valor', 'publico') && h.has(...STOCK_QUANTITY, 'exist', 'disponible'));
+  return (headers.length > 2 && h.is('valor', 'venta', 'publico')) || (h.has('valor', 'publico') && h.has(...STOCK_QUANTITY, 'disponible'));
 }
 
 /** What the cells of a table say about being movements of stock. */

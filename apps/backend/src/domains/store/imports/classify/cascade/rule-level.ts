@@ -33,6 +33,7 @@ import {
   isSupplierDataHeader,
   mayBeList,
   mentionsSupplier,
+  SETTLED_PAYROLL,
   offModuleSignature,
   tableNameOf,
   type HistoryEvidence,
@@ -397,7 +398,7 @@ function isUnknownTable(input: CascadeTableInput, scored: readonly RuleCandidate
       (key) => required.has(key) && !FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? ''),
     );
   };
-  if (scored.some((c) => c.required_ok || names(c)) || mayBeList(table.columns.map((c) => c.header))) return false;
+  if (scored.some((c) => c.required_ok || names(c)) || mayBeList(table.columns.map((c) => c.header), tableName(input))) return false;
   const needed = new Set(
     options.catalog.flatMap((spec) => {
       const synonyms = synonymsOf(spec);
@@ -432,17 +433,22 @@ const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tabl
  * to: it already happened, so it never loads. A recognised export of another
  * system is what its profile says.
  */
-export function isStockHistory(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): boolean {
-  return stockHistoryKind(input, profiles) !== null;
+export function isStockHistory(input: CascadeTableInput, options: RuleLevelOptions): boolean {
+  return stockHistoryKind(input, options) !== null;
 }
 
-/** Which history {@link isStockHistory} says it is, or `null`. */
-export function stockHistoryKind(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): ImportUnsupportedKind | null {
+/**
+ * Which history {@link isStockHistory} says it is, or `null`. The invoices only
+ * their headers tell count when level R sets them aside: the same decision.
+ */
+export function stockHistoryKind(input: CascadeTableInput, options: RuleLevelOptions): ImportUnsupportedKind | null {
   if (!input.table) return null;
-  const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
+  const match = options.profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
   if (match) return isPastStock(match.sheet.unsupported) ? match.sheet.unsupported! : null;
   const history = historyOf(input);
-  return isHistoryRecord(history) ? history.kind : null;
+  if (isHistoryRecord(history)) return history.kind;
+  const rule = ruleLevel(input, options);
+  return rule.kind === 'unsupported' && (rule.locked || isPastStock(rule.unsupported_kind)) ? rule.unsupported_kind : null;
 }
 
 /** Default movement R picks when the table did not say (low impact first). */
@@ -583,7 +589,21 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // candidate. When it only may be, nobody decides: the person is asked.
   const reading: HistoryReading = { today: options.today, beyond: input.beyond_sample };
   const off = () => bestDeferred(scored, options, table.columns, input.sheet_name);
+  const offModule = offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]);
+  const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
+  const headerSig = supported ? null : headerSignature(headers);
   let history = historyOf(input, reading);
+  // The invoices and the open balances only their headers tell are as much of
+  // what happened as the rest: no kind of the archive, plan or booking takes
+  // them for having a quote, a plate or a booking (§5.6).
+  const recorded = historyOf(input, { ...reading, archive: false });
+  const invoices = !offModule && !recorded && isPastStock(headerSig?.kind) && !off();
+  if (history?.level === 'strong' && history.kind === SETTLED_PAYROLL.kind) {
+    // A payroll already paid keeps its name, and the lock.
+    if (invoices) history = { ...history, locked: true };
+  } else if (offModule || invoices) {
+    history = recorded;
+  }
   let doubtful = false;
   // What only resembles data of no module gives way to the module that
   // explains it; without one, a product or a person in it is asked about.
@@ -605,15 +625,12 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   }
   const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
   if (doubtful) return undecided;
-  const offModule = offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]);
-  const plan = offModule || stays ? null : currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
+  const plan = offModule || invoices || stays ? null : currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
   const planIs = plan && options.deferredKinds[plan.kind] ? verdict(plan.resembles) : null;
   if (planIs === 'asks') return undecided;
   const offKind = offModule ?? (planIs === 'archive' ? plan!.kind : null) ?? (history ? null : off());
   if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
   if (history) return undecided;
-  const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
-  const headerSig = supported ? null : headerSignature(headers);
   if (headerSig?.outcome === 'unsupported') {
     // Loose words of an invoice on a sheet called «Productos» do not decide either.
     if (isPastStock(headerSig.kind) && isListSheet(tableName(input))) return undecided;
