@@ -104,7 +104,9 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
   });
 
   it('offers the sound of this device only to who may hear payments, and says what stays silent', () => {
-    expect(render().root.textContent).toContain('la cuota inicial de una venta a crédito');
+    const { root } = render();
+    expect(root.textContent).toContain('la cuota inicial de una venta a crédito');
+    expect(root.textContent).toContain('los depósitos y anticipos de una reserva o una estación');
     mayHear = false;
     expect(render().root.querySelector('app-payment-voice-device')).toBeNull();
   });

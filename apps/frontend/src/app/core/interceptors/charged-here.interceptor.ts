@@ -10,6 +10,14 @@ const SALE_CHARGE = /\/store\/payments(\/(?:pos|with-order))?(?:\?|$)/;
 /** Confirmar aquí lo que pidió un comensal, una cuenta dividida o una solicitud de pago. */
 const PAYMENT_CONFIRM =
   /\/store\/(?:(?:table-sessions\/\d+|orders\/\d+\/split\/accounts\/\d+)\/payments|(payment-requests))\/(\d+)\/confirm(?:\?|$)/;
+/**
+ * Validar en Pagos una solicitud o un anticipo, solo o con su aviso del banco. Los
+ * pagos de una orden no: suenan en su caja o en el equipo que anuncia todo.
+ */
+const REQUEST_VALIDATE = /\/store\/payment-center\/payments\/payment_request(?::|%3A)(\d+)\/validate(?:\?|$)/i;
+const NOTICE_LINK = /\/store\/payment-center\/notices\/\d+\/link(?:\?|$)/;
+const REQUEST_REF = /^payment_request:\d+$/;
+const CHARGES = [ORDER_CHARGE, SALE_CHARGE, PAYMENT_CONFIRM, REQUEST_VALIDATE, NOTICE_LINK];
 
 interface SaleResponse {
   order?: { id?: unknown };
@@ -22,6 +30,12 @@ export function chargedKey(req: HttpRequest<unknown>, body: unknown): ChargedKey
   if (req.method !== 'POST') return null;
   const confirmed = PAYMENT_CONFIRM.exec(req.url);
   if (confirmed) return `${confirmed[1] ? 'payment_request' : 'order_payment'}:${confirmed[2]}`;
+  const validated = REQUEST_VALIDATE.exec(req.url);
+  if (validated) return `payment_request:${validated[1]}`;
+  if (NOTICE_LINK.test(req.url)) {
+    const ref = (req.body as { payment_ref?: unknown } | null)?.payment_ref;
+    return typeof ref === 'string' && REQUEST_REF.test(ref) ? ref : null;
+  }
   const direct = ORDER_CHARGE.exec(req.url);
   if (direct) return Number(direct[1]);
   const sale = SALE_CHARGE.exec(req.url);
@@ -35,7 +49,7 @@ export function chargedKey(req: HttpRequest<unknown>, body: unknown): ChargedKey
 
 /** QUI-1465 — recuerda qué se cobró en este equipo, para anunciar aquí su pago. */
 export const chargedHereInterceptor: HttpInterceptorFn = (req, next) => {
-  if (req.method !== 'POST' || ![ORDER_CHARGE, SALE_CHARGE, PAYMENT_CONFIRM].some((url) => url.test(req.url))) {
+  if (req.method !== 'POST' || !CHARGES.some((url) => url.test(req.url))) {
     return next(req);
   }
   const here = inject(ChargedHereService);

@@ -27,6 +27,21 @@ describe('chargedKey (QUI-1465)', () => {
     expect(chargedKey(post('/payment-requests/7/confirm'), {})).toBe('payment_request:7');
   });
 
+  it('recognizes a payment request validated in Pagos, alone or with its bank notice', () => {
+    const ref = encodeURIComponent('payment_request:7');
+    expect(chargedKey(post(`/payment-center/payments/${ref}/validate`), {})).toBe('payment_request:7');
+    expect(chargedKey(post('/payment-center/notices/3/link', { payment_ref: 'payment_request:8' }), {})).toBe(
+      'payment_request:8',
+    );
+  });
+
+  it('an order payment validated in Pagos keeps sounding at its register, and a rejection never sounds', () => {
+    const order = encodeURIComponent('order_payment:10');
+    expect(chargedKey(post(`/payment-center/payments/${order}/validate`), {})).toBeNull();
+    expect(chargedKey(post('/payment-center/notices/3/link', { payment_ref: 'order_payment:10' }), {})).toBeNull();
+    expect(chargedKey(post('/payment-center/payments/payment_request%3A7/reject'), {})).toBeNull();
+  });
+
   it('ignores everything else', () => {
     expect(chargedKey(post('/payments/bank-accounts', { orderId: 1 }), {})).toBeNull();
     expect(chargedKey(post('/orders/902/flow/ship'), {})).toBeNull();
