@@ -1,0 +1,40 @@
+# Temporal: corre sobre develop los specs de backend de #2317 y #2296, que pasaban el tope de 25 del CI. No se une.
+name: Specs de asientos y nit
+on:
+  push:
+    branches: ['prueba/develop-specs']
+permissions:
+  contents: read
+jobs:
+  specs:
+    name: Specs cambiados (${{ matrix.parte }} de 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4]
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - working-directory: apps/backend
+        run: npx prisma generate
+      - name: Jest
+        working-directory: apps/backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp ../../.github/prueba-specs.txt /tmp/todos
+          echo "Specs cambiados: $(wc -l < /tmp/todos)"
+          test "$(wc -l < /tmp/todos)" -eq 69
+          mapfile -t specs < <(awk -v p=${{ matrix.parte }} 'NR%4==p-1' /tmp/todos | sed 's#^apps/backend/##')
+          printf '%s\n' "${specs[@]}"
+          npx jest --ci --config jest.isolated.config.js --maxWorkers=2 --runTestsByPath "${specs[@]}"
