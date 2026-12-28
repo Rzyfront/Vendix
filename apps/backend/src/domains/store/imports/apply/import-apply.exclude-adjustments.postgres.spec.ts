@@ -16,6 +16,7 @@ import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { WorkflowEngineService } from '../../workflows/engine/workflow-engine.service';
 import { ApprovalGateProcessor } from '../../workflows/gates/approval-gate.processor';
+import { withdrawGate } from '../../workflows/gates/gate-resolution';
 import { WorkflowsModule } from '../../workflows/workflows.module';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { IMPORT_WITHDRAW_RETRIES } from '../adapters/import-approval-marks';
@@ -692,6 +693,46 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
   // ─── Solicitudes que no se pudieron cerrar ──────────────────────────────
 
   /** One started request of a count that the person leaves out while closing it fails. */
+  it('si cerrar lo que se reabrió falla, «Revisar aprobaciones» responde lo que pasó y la carga ya siguió (u5-25)', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const target = registry.get('inventory_adjustments') as any;
+    const real = target.requestApprovals.bind(target);
+    const withdraw = jest.spyOn(target, 'withdrawApprovals');
+    jest.spyOn(target, 'requestApprovals').mockImplementationOnce(async (...args: unknown[]) => {
+      await exclude(owner, run);
+      await work(owner, run);
+      withdraw.mockRejectedValueOnce(new Error('a propósito'));
+      return real(...args);
+    });
+    expect(await check(owner, run)).toBe('resumed');
+    expect(withdraw).toHaveBeenCalled();
+    expect([(await reload(run)).status, await stockOf(old.id), launchesOf(run)]).toEqual(['completed', 7, 1]);
+  });
+
+  it('una solicitud sin empezar que no se pudo cerrar no queda como retirada por quien la pidió (u5-25)', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const [gate] = await gatesOf(owner);
+    expect(gate.instance_id).toBeNull();
+    const client = db();
+    const failing = new Proxy(client, {
+      get: (of, key) => {
+        if (key === '$transaction') return async () => { throw new Error('a propósito'); };
+        const value = Reflect.get(of, key);
+        return typeof value === 'function' ? value.bind(of) : value;
+      },
+    });
+    await expect(as(owner, () => withdrawGate(failing, engine, gate, 'x'))).rejects.toThrow('a propósito');
+    const [left] = await gatesOf(owner);
+    expect(left.status).toBe('pending');
+    expect(left.request).not.toHaveProperty('withdrawn');
+  });
+
   async function leftOpen() {
     const { owner, boss } = await createStore();
     const old = await product(owner);

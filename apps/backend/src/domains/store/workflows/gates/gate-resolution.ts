@@ -131,14 +131,14 @@ export async function withdrawGate(
       WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id}`;
     await db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = "request" || '{"withdrawn":true}'::jsonb
       WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id} AND "status" = 'pending'`;
-    if (now.instance_id === null) {
-      // Lost only against the worker that is starting its request: read again.
-      if (await db.$transaction((tx) => cancelUnstartedGate(tx, gate, reason))) return true;
-      await unmark();
-      if (attempt >= GATE_WITHDRAW_ATTEMPTS) return false;
-      continue;
-    }
     try {
+      if (now.instance_id === null) {
+        // Lost only against the worker that is starting its request: read again.
+        if (await db.$transaction((tx) => cancelUnstartedGate(tx, gate, reason))) return true;
+        await unmark();
+        if (attempt >= GATE_WITHDRAW_ATTEMPTS) return false;
+        continue;
+      }
       await engine.cancel({ instanceId: now.instance_id, reason });
       return true;
     } catch (error) {

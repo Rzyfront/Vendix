@@ -1161,7 +1161,7 @@ export function importRevertNotices(
     });
   }
   const labels = [
-    ...(withoutEntry.has('inventory_adjustments') ? ['este inventario'] : []),
+    ...(withoutEntry.has('inventory_adjustments') || withoutEntry.has('org_inventory_adjustments') ? ['este inventario'] : []),
     ...(portfolio ? ['esta cartera'] : []),
   ];
   if (labels.length > 0 && (openingHeld || directions.has('subledger_only'))) {
