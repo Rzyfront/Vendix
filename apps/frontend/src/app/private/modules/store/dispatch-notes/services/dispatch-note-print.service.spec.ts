@@ -56,6 +56,17 @@ describe('DispatchNotePrintService', () => {
     expect(print.printViaGateway).not.toHaveBeenCalled();
   });
 
+  it('la guía de ruta sale por su impresora; sin una, su visor de PDF', async () => {
+    print.printDirectOnly.and.resolveTo(true);
+    expect(await service.printRouteDirect(4)).toBeTrue();
+    expect(print.printDirectOnly).toHaveBeenCalledOnceWith('dispatch_route', 4);
+    print.printDirectOnly.and.resolveTo(false);
+    expect(await service.printRouteDirect(4)).toBeFalse();
+    print.printDirectOnly.and.rejectWith(new PrintUnansweredError());
+    expect(await service.printRouteDirect(4)).toBeTrue();
+    expect(toast.error).toHaveBeenCalledOnceWith(jasmine.stringContaining('Mira la impresora'));
+  });
+
   it('en lote separa las que fallaron de las que nadie contestó', async () => {
     print.printGatewayBatch.and.resolveTo({ printedIds: [1], failedIds: [2, 3], unansweredIds: [3] });
     const result = await service.printDispatchNotes([note(1), note(2), note(3)]);

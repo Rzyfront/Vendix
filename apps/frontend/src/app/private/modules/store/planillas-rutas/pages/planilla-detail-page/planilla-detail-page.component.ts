@@ -1390,7 +1390,10 @@ export class PlanillaDetailPageComponent {
     this.showVoidModal.set(true);
   }
 
-  print() {
+  /** Por su impresora de hojas, si tiene; si no, en el visor de PDF como siempre. */
+  async print(): Promise<void> {
+    const route = this.route();
+    if (route && (await this.dispatchNotePrint.printRouteDirect(route.id))) return;
     this.showPdfViewer.set(true);
   }
 
@@ -1476,7 +1479,7 @@ export class PlanillaDetailPageComponent {
   onDocumentalAction(action: string): void {
     switch (action) {
       case 'print':
-        this.print();
+        void this.print();
         break;
       case 'print-notes':
         void this.printRouteDispatchNotes();

@@ -8,6 +8,7 @@ import {
   LocalPrintDocument,
   PrintJob,
   PrintNotice,
+  isCertificate,
 } from './vendix-print.models';
 
 const SEND_TIMEOUT_MS = 12_000;
@@ -26,6 +27,10 @@ const DIRECT_FORMATS: readonly string[] = [
   'dispatch_ticket',
   'dispatch_note',
   'cash_session_close',
+  'quotation',
+  'purchase_order',
+  'fiscal_electronic_invoice',
+  'dispatch_route',
 ] satisfies DirectPrintFormat[];
 
 export interface DirectPrintRequest {
@@ -42,7 +47,7 @@ export interface DirectPrintRequest {
   silent?: boolean;
 }
 
-/** Una hoja de rollo que arma la pantalla, ya lista y con las medidas de su papel. */
+/** Un documento que arma la pantalla, ya listo y con las medidas de su papel. */
 export interface LocalPrintRequest {
   document: LocalPrintDocument;
   documentId: number | string;
@@ -153,11 +158,13 @@ export class DirectPrintService {
   }
 
   /**
-   * Lo mismo para una hoja que arma la pantalla: sale por la impresora de tickets.
+   * Lo mismo para un documento que arma la pantalla: sale por la impresora de tickets
+   * o, si es un certificado de retención, por la suya.
    * `null` = la imprime el navegador; rechaza si nadie contestó.
    */
   async sendLocal(request: LocalPrintRequest): Promise<DirectPrintResult | null> {
-    if (!(await this.live.printsDirect('pos_sale_ticket'))) return null;
+    const certificate = isCertificate(request.document) ? request.document : null;
+    if (!(await this.live.printsDirect(certificate ?? 'pos_sale_ticket'))) return null;
     // La hora impresa cambia entre dos toques; lo demás del papel, no.
     const paper = request.html.replace(/\d{1,2}:\d{2}(:\d{2})?/g, '');
     const key = [request.document, request.documentId, paper].join('|');
@@ -183,7 +190,7 @@ export class DirectPrintService {
     if (job === undefined) return null;
     if (!job) {
       this.recent.delete(key);
-      this.live.announceMissingRegister();
+      if (!certificate) this.live.announceMissingRegister();
       return null;
     }
     return { jobs: [job], browserDocuments: [], announced: await this.announce([job]) };

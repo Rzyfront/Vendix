@@ -68,7 +68,7 @@ export class DispatchNotePrintService {
 
   /**
    * Solo por Vendix Print, sin abrir el cuadro del navegador. `false` = no se envió
-   * nada (sin impresora, plantilla en hoja carta o rechazada): quien llama la muestra
+   * nada (sin impresora de su papel o rechazada): quien llama la muestra
    * a su manera. Si nadie contestó devuelve `true` y avisa: la hoja pudo salir.
    */
   async printDirect(dispatch_note: DispatchNote): Promise<boolean> {
@@ -77,6 +77,18 @@ export class DispatchNotePrintService {
     } catch (error) {
       this.toast.error(
         printFailureMessage(error, 'No se pudo imprimir la remisión. Mira la impresora antes de repetir.'),
+      );
+      return true;
+    }
+  }
+
+  /** La guía de ruta, igual: `false` = quien llama la muestra en su visor de PDF. */
+  async printRouteDirect(routeId: number): Promise<boolean> {
+    try {
+      return await this.documentPrint.printDirectOnly('dispatch_route', routeId);
+    } catch (error) {
+      this.toast.error(
+        printFailureMessage(error, 'No se pudo imprimir la guía de ruta. Mira la impresora antes de repetir.'),
       );
       return true;
     }

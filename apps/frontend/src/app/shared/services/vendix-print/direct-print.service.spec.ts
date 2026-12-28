@@ -62,7 +62,7 @@ describe('DirectPrintService', () => {
   afterEach(() => jasmine.clock().uninstall());
 
   it('sin Vendix Print, o con otro documento, no hace ninguna petición', async () => {
-    expect(await direct.send({ ...TICKET, formatType: 'quotation' })).toBeNull();
+    expect(await direct.send({ ...TICKET, formatType: 'credit_note' })).toBeNull();
     expect(live.printsDirect).not.toHaveBeenCalled();
     live.printsDirect.and.resolveTo(false);
     expect(await direct.send(TICKET)).toBeNull();
@@ -109,11 +109,14 @@ describe('DirectPrintService', () => {
     expect(paid).not.toBe(preBill);
   });
 
-  it('despacho y cierre de caja también salen directo; un formato de hoja no', async () => {
-    for (const formatType of ['dispatch_ticket', 'dispatch_note', 'cash_session_close']) {
+  it('despacho, cierre de caja y documentos en hoja también salen directo; los demás no', async () => {
+    for (const formatType of [
+      'dispatch_ticket', 'dispatch_note', 'cash_session_close',
+      'quotation', 'purchase_order', 'fiscal_electronic_invoice', 'dispatch_route',
+    ]) {
       expect(await direct.send({ ...TICKET, formatType })).not.toBeNull();
     }
-    expect(await direct.send({ ...TICKET, formatType: 'quotation' })).toBeNull();
+    expect(await direct.send({ ...TICKET, formatType: 'credit_note' })).toBeNull();
   });
 
   describe('hojas que arma la pantalla', () => {
@@ -142,6 +145,15 @@ describe('DirectPrintService', () => {
           order_id: 50,
         }),
       );
+    });
+
+    it('un certificado va a su impresora de hojas y no habla de cajas', async () => {
+      const certificate = { ...SHEET, document: 'withholding_practiced', documentId: 2026 } as const;
+      expect((await direct.sendLocal(certificate))?.jobs).toEqual([job]);
+      expect(live.printsDirect).toHaveBeenCalledOnceWith('withholding_practiced');
+      api.sendLocal.and.returnValue(of(null));
+      expect(await direct.sendLocal(certificate)).toBeNull();
+      expect(live.announceMissingRegister).not.toHaveBeenCalled();
     });
 
     it('doble toque: una hoja aunque cambie la hora; si cambia el carrito, otra', async () => {

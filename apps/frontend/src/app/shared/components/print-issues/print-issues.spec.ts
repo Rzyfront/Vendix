@@ -12,9 +12,10 @@ import { DialogService } from '../dialog/dialog.service';
 import { ToastOptions, ToastService } from '../toast/toast.service';
 import { PrintIssuesNoticeComponent } from './print-issues-notice.component';
 
-const printer = (id: number, name: string, is_online = true) => ({
+const printer = (id: number, name: string, is_online = true, paper_width_mm = 80) => ({
   id,
   name,
+  paper_width_mm,
   agent_name: `PC ${id}`,
   is_available: true,
   is_online,
@@ -29,7 +30,7 @@ const job = (over: Partial<PrintJob>): PrintJob => ({
   error_message: 'La impresora no tiene papel.',
   created_at: '2026-12-01T15:00:00.000Z',
   printed_at: null,
-  printer: { id: 7, name: 'Cocina', agent_id: 1 },
+  printer: { id: 7, name: 'Cocina', agent_id: 1, paper_width_mm: 80 },
   ...over,
 });
 
@@ -204,6 +205,22 @@ describe('Avisos de falla de Vendix Print', () => {
     expect(page().querySelector('[data-testid="print-job-2"]')).toBeNull();
     expect(button('Reintentar')).toBeUndefined();
     expect(button('Usar otra impresora')).toBeDefined();
+  });
+
+  it('«Usar otra impresora» ofrece solo las del mismo papel', async () => {
+    const sheet = { id: 9, name: 'Láser', agent_id: 1, paper_width_mm: 216 };
+    await show(
+      [
+        job({ id: 1, title: 'Cotización COT-1', format_type: 'quotation', printer: sheet }),
+        job({ id: 2, title: 'Comanda' }),
+      ],
+      { printers: [printer(7, 'Cocina'), printer(8, 'Barra'), printer(9, 'Láser', true, 216)] },
+    );
+    const row = (id: number) => page().querySelector(`[data-testid="print-job-${id}"]`)!;
+    // La única de hojas es la suya: no hay otra.
+    expect(row(1).textContent).toContain('Imprimir desde el navegador');
+    expect(row(1).textContent).not.toContain('Usar otra impresora');
+    expect(row(2).textContent).toContain('Usar otra impresora');
   });
 
   it('si el reintento falla lo dice y vuelve a pedir la lista', async () => {

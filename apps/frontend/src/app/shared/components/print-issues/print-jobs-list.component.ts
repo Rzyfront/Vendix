@@ -7,7 +7,7 @@ import { DocumentPrintService } from '../../services/print/document-print.servic
 import { isUnanswered, patient } from '../../services/vendix-print/direct-print.service';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
-import { PrintJob } from '../../services/vendix-print/vendix-print.models';
+import { PrintJob, paperKindOf } from '../../services/vendix-print/vendix-print.models';
 import { formatPanelDateTime } from '../../utils/date.util';
 import { BadgeComponent, BadgeVariant } from '../badge/badge.component';
 import { ButtonComponent } from '../button/button.component';
@@ -171,7 +171,13 @@ export class PrintJobsListComponent {
         unconfirmed: job.status === 'needs_review' && job.error_code === 'unconfirmed',
         canRetry: failed && printers.some((p) => p.id === job.printer.id),
         others: printers
-          .filter((p) => p.id !== job.printer.id)
+          .filter(
+            (p) =>
+              p.id !== job.printer.id &&
+              // Una hoja no sale por un rollo ni al contrario; la de prueba, en cualquiera.
+              (job.format_type === null ||
+                paperKindOf(p.paper_width_mm) === paperKindOf(job.printer.paper_width_mm)),
+          )
           .map((p) => ({
             value: p.id,
             label: `${p.name} (${p.agent_name}${p.is_online ? '' : ', desconectado'})`,
