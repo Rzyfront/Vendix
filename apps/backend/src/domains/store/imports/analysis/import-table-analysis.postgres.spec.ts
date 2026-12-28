@@ -55,6 +55,7 @@ import { ImportStagingDecisionsService } from '../staging/import-staging-decisio
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { TableNormalizerSession } from '../normalize/table-normalizer';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
@@ -474,6 +475,20 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await runOf(run)).toMatchObject(
       blocking ? { status: 'needs_input', needs_input_reason: 'decisions' } : { status: 'ready', needs_input_reason: null },
     );
+  });
+
+  it('un .xlsx se lee sin copiarlo: el hilo recibe los mismos bytes que guarda el análisis (u5-18)', async () => {
+    const extract = jest.spyOn(XlsxWorkerExtractor.prototype, 'extract');
+    const file = xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] });
+    const run = await analyzed(a, { 'productos.xlsx': file });
+    expect(await rowsOf(run)).toHaveLength(3);
+    // Once for the columns and once for the rows.
+    const given = extract.mock.calls.map(([input]) => input.buffer!);
+    expect(given.length).toBeGreaterThanOrEqual(2);
+    for (const bytes of given) {
+      expect(bytes.buffer).toBeInstanceOf(SharedArrayBuffer);
+      expect(bytes.equals(file)).toBe(true);
+    }
   });
 
   it('una tabla que nadie reconoce llega con todas sus filas y se mapea a mano', async () => {

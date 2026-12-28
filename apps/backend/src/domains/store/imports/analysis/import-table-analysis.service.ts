@@ -266,7 +266,7 @@ export class ImportTableAnalysisService {
   /** The bytes of a source; those of an xlsx are held once, not here and in its thread. */
   private async download(source: TabularSource): Promise<Buffer> {
     const buffer = await downloadSource(this.s3, source.row);
-    return source.verification.detected?.format === 'xlsx' ? sharedBytes(buffer) : buffer;
+    return source.verification.detected?.sheetFormat === 'xlsx' ? sharedBytes(buffer) : buffer;
   }
 
   private async readLayouts(
