@@ -557,10 +557,17 @@ export interface PurchaseLineSource {
   page?: boolean;
   /** The cell of the discount has its «%» sign: the staging keeps only the figure. */
   percent_sign?: boolean;
+  /** Title of the column of the discount: «% Dcto» says that its figures are percentages. */
+  discount_title?: string;
 }
 
+const PERCENT_TITLE = /%|porc|\btasa\b/i;
+
+/** Doubts of how a discount was read, which the total of the invoice settles. */
+const DISCOUNT_READING_CODES: readonly string[] = ['discount_rate_unclear', 'discount_percent_assumed'];
+
 /** Reads one line; the product comes later. A line with an error keeps zeros. */
-export function readPurchaseLine(data: Record<string, unknown> | null | undefined, { tax_title, page, percent_sign }: PurchaseLineSource = {}): PurchaseLine {
+export function readPurchaseLine(data: Record<string, unknown> | null | undefined, { tax_title, page, percent_sign, discount_title }: PurchaseLineSource = {}): PurchaseLine {
   const row = data ?? {};
   const issues: ImportRowIssue[] = [];
   const [sku, barcode, name] = [text(row.sku), text(row.barcode), text(row.name)];
@@ -642,10 +649,12 @@ export function readPurchaseLine(data: Record<string, unknown> | null | undefine
   } else if (typeof percent === 'number' && percent !== 0) {
     const figure = Math.abs(percent);
     let share = figure;
-    if (figure < 1 && !signed) {
+    // A sheet keeps «100 %» as 1.
+    const isWhole = figure === 1 && !page && (amount === null || says(0));
+    if ((figure < 1 || isWhole) && !signed) {
       // «0,5» is 0,5 % or, in a sheet, 50 %: the total of the line tells.
       const fits = [figure, round100(figure)].filter((candidate) => says(value - taken(candidate)));
-      const read = page ? figure : round100(figure);
+      const read = page || isWhole ? figure : round100(figure);
       share = fits.length === 1 ? fits[0] : read;
       if (fits.length !== 1 && isMoney(cost) && value > 0) {
         const other = share === figure ? round100(figure) : figure;
@@ -657,7 +666,13 @@ export function readPurchaseLine(data: Record<string, unknown> | null | undefine
     if (!signed && !fits && isPerUnit(figure)) discount = round(figure * units, 2);
     else if (!signed && (figure > 100 || (isMoney(cost) && !fits && says(value - figure)))) discount = round(figure, 2);
     else if (share > 100) issues.push(issue('discount_percentage', 'invalid', 'El descuento debe ser un porcentaje entre 0 y 100'));
-    else [discount, discountPercentage] = [taken(share), share];
+    else {
+      [discount, discountPercentage] = [taken(share), share];
+      // Without a line total nothing says that «50» is not money.
+      if (!signed && figure >= 1 && !isWhole && amount === null && isMoney(cost) && value > 0 && !PERCENT_TITLE.test(discount_title ?? '')) {
+        issues.push(issue('discount_percentage', 'discount_percent_assumed', `El descuento dice «${percentText(figure)}» sin decir si es porcentaje o dinero: se tomó como ${percentText(share)} % (${money(discount)}). Revisa que no sean ${money(figure)} pesos`, 'warning'));
+      }
+    }
     if (share === 100 && discount === value && value > 0 && isMoney(amount) && amount > 1) {
       issues.push(issue('discount_percentage', 'invalid', `Un descuento de 100 % deja la línea en 0 y la factura dice ${money(amount)}: corrígelo`));
     }
@@ -755,6 +770,8 @@ interface PrintedCharge {
   amount: number;
   discount: boolean;
   tax: boolean;
+  /** «Descuento: 10 %»: `amount` is that percentage until the lines give its value ({@link ownCharges}). */
+  percent?: boolean;
 }
 
 interface PrintedFigures {
@@ -764,6 +781,8 @@ interface PrintedFigures {
 
 /** Charges tried together to explain a total; an invoice never prints this many. */
 const MAX_CHARGES = 10;
+
+const isPercent = (value: string): boolean => /%\s*$/.test(value);
 
 /** Totals and charges of some printed «label: figure» pairs. */
 function readFigures(pairs: readonly { label: string; value: string }[]): PrintedFigures {
@@ -777,12 +796,17 @@ function readFigures(pairs: readonly { label: string; value: string }[]): Printe
       continue;
     }
     const less = kind === 'discount' || kind === 'withholding';
+    // An advance already paid is taken off the total too, but it is no discount.
+    const discount = kind === 'discount' && /\b(desc|dcto|dto)/.test(labelKey(label));
+    const percent = isPercent(value);
+    // «IVA: 19 %» is a rate, not 19 pesos.
+    if (percent && !discount) continue;
     out.charges.push({
       label,
       amount: less ? -Math.abs(amount) : amount,
-      // An advance already paid is taken off the total too, but it is no discount.
-      discount: kind === 'discount' && /\b(desc|dcto|dto)/.test(labelKey(label)),
+      discount,
       tax: kind === 'tax',
+      ...(percent ? { percent } : {}),
     });
   }
   return out;
@@ -805,7 +829,8 @@ function rowFigures(raw: unknown): PrintedFigures {
   const edits = asRecord(asRecord(raw).edits);
   const cells = (Array.isArray(asRecord(raw).cells) ? (asRecord(raw).cells as unknown[]) : []).map((cell, i) => text(edits[String(i)] ?? cell) ?? '');
   const at = cells.findIndex((cell) => summaryKind(cell) !== null);
-  const value = at < 0 ? undefined : cells.slice(at + 1).reverse().find((cell) => printedAmount(cell) !== null);
+  const said = at < 0 ? [] : cells.slice(at + 1).reverse().filter((cell) => printedAmount(cell) !== null);
+  const value = said.find((cell) => !isPercent(cell)) ?? said[0];
   return value ? readFigures([{ label: cells[at], value }]) : { totals: [], charges: [] };
 }
 
@@ -841,7 +866,7 @@ function hasPercentSign(raw: unknown, value: unknown): boolean {
 /** The same figure in the header and in the table, or on two pages, is one. */
 function joinFigures(all: readonly PrintedFigures[]): PrintedFigures {
   const charges = all.flatMap((f) => f.charges);
-  const key = (c: PrintedCharge): string => `${c.discount}:${c.tax}:${c.amount}`;
+  const key = (c: PrintedCharge): string => `${c.discount}:${c.tax}:${c.percent ?? false}:${c.amount}`;
   return {
     totals: [...new Set(all.flatMap((f) => f.totals))],
     charges: charges.filter((c, i) => charges.findIndex((other) => key(other) === key(c)) === i).slice(0, MAX_CHARGES),
@@ -867,10 +892,22 @@ interface Explained {
 /** A difference of rounding: one peso per line. */
 const marginOf = (lines: readonly PurchaseLine[]): number => Math.max(1, lines.length);
 
-/** «Total descuentos» of discounts each line already brings is not another one. */
+/**
+ * The charges in money. «Total descuentos» of discounts each line already
+ * brings is not another one, and neither is «10 %» next to its own value.
+ */
 function ownCharges(lines: readonly PurchaseLine[], { charges }: PrintedFigures): PrintedCharge[] {
+  const margin = marginOf(lines);
   const own = lines.reduce((sum, l) => sum + l.discount, 0);
-  return charges.filter((c) => !(c.discount && own > 0 && Math.abs(own + c.amount) <= marginOf(lines)));
+  const net = lines.reduce((sum, l) => sum + lineNet(l), 0);
+  const isOwn = (amount: number): boolean => own > 0 && Math.abs(own + amount) <= margin;
+  const inMoney = charges.filter((c) => !c.percent && !(c.discount && isOwn(c.amount)));
+  const shares = charges.flatMap((c) => {
+    if (!c.percent || isOwn((c.amount * (net + own)) / 100)) return [];
+    const amount = round((c.amount * net) / 100, 2);
+    return charges.some((other) => !other.percent && other.discount && Math.abs(other.amount - amount) <= margin) ? [] : [{ ...c, amount }];
+  });
+  return [...inMoney, ...shares];
 }
 
 /** The charges between the lines and `total`: from the lines with their tax, before it, or with the discount taken off before it. */
@@ -904,6 +941,14 @@ function settleDiscounts(lines: readonly PurchaseLine[], printed: number | null,
     if (charges !== undefined && (!best || charges < best.charges)) best = { charges, lines: read };
   }
   return best?.lines ?? lines;
+}
+
+/** The printed total agrees with how the discounts were read: nothing to check in them. */
+function confirmDiscounts(lines: readonly PurchaseLine[], totals: { total: number; matches: boolean }, printed: number | null, figures: PrintedFigures): readonly PurchaseLine[] {
+  const asks = (i: ImportRowIssue): boolean => DISCOUNT_READING_CODES.includes(i.code);
+  if (printed === null || !lines.some((l) => l.issues.some(asks))) return lines;
+  if (!totals.matches && !explainPrinted(lines, totals.total, printed, ownCharges(lines, figures))) return lines;
+  return lines.map((l) => (l.issues.some(asks) ? { ...l, issues: l.issues.filter((i) => !asks(i)) } : l));
 }
 
 /** Lines of one invoice against what it prints. */
@@ -1015,11 +1060,21 @@ const hasQuantity = (row: ImportStagingRow): boolean => {
   return typeof quantity === 'number' && quantity > 0;
 };
 
+/** Every word of «Impuesto · % · Valor»; its rows must name a tax besides. */
+const TAX_TITLES = /^(tipo|nombre|clase|concepto|de|del|valor|vr|vlr|total|monto|importe|porcentaje|tasa|base|gravable|tarifa|impuestos?|iva|inc| )+$/;
+
+const namesTax = (value: unknown): boolean => {
+  const said = text(value);
+  return said !== null && (taxesIn(said).size > 0 || ['tax', 'withholding'].includes(summaryKind(said) ?? ''));
+};
+
 /** The box with the base and the taxes of the invoice, not merchandise. */
 function isTaxBox(table: PurchaseTable, rows: readonly ImportStagingRow[]): boolean {
   if (rows.length === 0) return false;
   const titles = [...(table.titles?.values() ?? [])].map(labelKey).join(' ');
-  const titled = !LINE_TITLES.test(titles) && /\b(base|tarifa)\b/.test(titles) && /\b(iva|inc|impuestos?|tarifa)\b/.test(titles);
+  const onlyTaxes = (): boolean =>
+    TAX_TITLES.test(titles) && /\bimpuestos?\b/.test(titles) && rows.some(({ data }) => [data.tax_type, data.tax_rate, data.name, data.sku].some(namesTax));
+  const titled = !LINE_TITLES.test(titles) && ((/\b(base|tarifa)\b/.test(titles) && /\b(iva|inc|impuestos?|tarifa)\b/.test(titles)) || onlyTaxes());
   return rows.every((row) => {
     if (hasQuantity(row)) return false;
     if (!hasProduct(row)) return titled;
@@ -1363,7 +1418,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         .filter((row) => !aside.has(row.id))
         .map((row) => {
           const table = tables.get(row.table_id) as PurchaseTable;
-          const source = { tax_title: table.titles?.get('tax_rate'), page: pageOf(table) !== null, percent_sign: document.percent_signs.has(row.id) };
+          const source = { tax_title: table.titles?.get('tax_rate'), page: pageOf(table) !== null, percent_sign: document.percent_signs.has(row.id), discount_title: table.titles?.get('discount_percentage') };
           return [row.id, { table, line: readPurchaseLine(row.data, source) }] as [number, { table: PurchaseTable; line: PurchaseLine }];
         }),
     );
@@ -1451,7 +1506,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     // Every line of the invoice, also the ones the order leaves out: the printed total is of all of them.
     const whole = [...readings.values()];
     const printed = this.printedTotal(document, asideTables, figures, whole.map(({ line }) => line));
-    const settled = settleDiscounts(whole.map(({ line }) => line), printed, figures);
+    const read = settleDiscounts(whole.map(({ line }) => line), printed, figures);
+    const totals = purchaseTotals(read, printed);
+    const settled = confirmDiscounts(read, totals, printed, figures);
     whole.forEach((entry, index) => {
       const next = settled[index];
       if (next === entry.line) return;
@@ -1463,7 +1520,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       }
       entry.line = next;
     });
-    const totals = purchaseTotals(settled, printed);
+    // The writer takes no «prices with tax» without a taxed line, and the ones that were may be left out.
+    const includesTax = totals.includes_tax && kept.some(({ line }) => (line.tax_rate ?? 0) > 0);
     const worth = kept.reduce((sum, { line }) => sum + lineNet(line) * (1 + (totals.includes_tax ? 0 : (line.tax_rate ?? 0)) / 100), 0);
     if (worth > MAX_MONEY) {
       documentIssues.push(issue('amount', 'too_large', `El total de la factura pasa del máximo de una orden de compra: ${money(MAX_MONEY)}`));
@@ -1493,7 +1551,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       const who = untold === kept.length ? 'La factura no dice' : `${untold} ${untold === 1 ? 'línea no dice' : 'líneas no dicen'}`;
       notices.push(issue('tax_rate', 'tax_unconfirmed', `${who} si lleva IVA: confírmalo en Compras antes de aprobar la orden`, 'warning'));
     }
-    if (linesOk && totals.includes_tax) {
+    if (linesOk && includesTax) {
       notices.push(issue('unit_cost', 'costs_include_tax', 'Los costos de la factura ya incluyen el IVA', 'warning'));
     }
     if (invoiceNumber && state.kind === 'found') {
@@ -1531,7 +1589,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       ...(invoiceNumber ? { supplier_invoice_number: invoiceNumber } : {}),
       // The writer hands it to Prisma as is, which takes no date without time.
       ...(invoiceDate ? { supplier_invoice_date: `${invoiceDate}T00:00:00.000Z` } : {}),
-      prices_include_tax: totals.includes_tax,
+      prices_include_tax: includesTax,
       notes: invoiceNumber ? `Importada de la factura ${invoiceNumber}` : 'Importada de una factura de proveedor',
       items: kept.map(({ line, product }) => ({
         product_id: product.product_id as number,
@@ -1554,7 +1612,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     figures: PrintedFigures,
     lines: readonly PurchaseLine[],
   ): number | null {
-    const said = mergeHeaders(tables.filter((t) => asideTables.get(t.id) !== 'copy').map((t) => t.header)).total ?? header.total;
+    // The one of a copy never counts, unless the person wrote it.
+    const said = mergeHeaders(tables.filter((t) => asideTables.get(t.id) !== 'copy').map((t) => t.header)).total ?? (header.total?.assigned ? header.total : undefined);
     const total = said ? number(said.value) : null;
     if (typeof total === 'number') return total;
     // «Total: 24» of 24 lines or units is a count.
@@ -1588,6 +1647,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       }
     }
     let unanswered: ImportRowIssue | null = null;
+    /** Page left out → the one that stays. */
+    const copies = new Map<number, { of: number; why: ImportRowIssue }>();
     for (const pages of repeatedPages(document.tables.filter((t) => !taxes.includes(t)), byTable, document.asked_pages)) {
       const numbers = pages.map((t) => pageOf(t) as number);
       const named = `${numbers.slice(0, -1).join(', ')} y ${numbers[numbers.length - 1]}`;
@@ -1607,10 +1668,28 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       const stays = pages.find((t) => answer === `${PURCHASE_KEEP_PAGE}${t.id}`);
       if (stays) {
         const why = issue(undefined, 'page_copy_left_out', `Es copia de la página ${pageOf(stays)}: no se suma a la orden`, 'warning');
-        for (const page of pages) if (page !== stays) leave(page.id, 'copy', why);
+        for (const page of pages.filter((t) => t !== stays)) {
+          leave(page.id, 'copy', why);
+          copies.set(pageOf(page) as number, { of: pageOf(stays) as number, why });
+        }
       } else if (answer !== PURCHASE_KEEP_ALL_PAGES) {
         unanswered ??= issue(undefined, 'pages_repeated', `Las páginas ${named} se leyeron con las mismas líneas: elige cuál se carga, para no comprar dos veces lo mismo`);
       }
+    }
+    // The figures of a page go with its lines: a box of totals of the copy (or
+    // on the page after it, when the original has its own there) is a copy too.
+    const isLines = (t: PurchaseTable): boolean => byTable.has(t.id) && !taxes.includes(t);
+    const linePages = document.tables.filter(isLines).map((t) => ({ page: pageOf(t), copy: asideTables.get(t.id) === 'copy' }));
+    const boxes = document.tables
+      .filter((t) => !isLines(t) && pageOf(t) !== null)
+      .map((t) => {
+        const page = pageOf(t) as number;
+        return { id: t.id, page, owner: Math.max(...linePages.map((l) => l.page ?? 0).filter((l) => l <= page), 0) };
+      });
+    for (const { id, page, owner } of copies.size > 0 ? boxes : []) {
+      const copy = copies.get(owner);
+      if (!copy || linePages.some((l) => l.page === owner && !l.copy)) continue;
+      if (page === owner || boxes.some((b) => b.owner === copy.of && b.page !== b.owner)) leave(id, 'copy', copy.why);
     }
     return { aside, tables: asideTables, unanswered };
   }

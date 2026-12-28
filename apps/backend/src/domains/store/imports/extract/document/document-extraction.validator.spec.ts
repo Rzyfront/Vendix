@@ -197,6 +197,9 @@ describe('u4-03 · validateDocumentExtraction', () => {
         { kind: 'freight', amount: 20_000 },
         { kind: 'withholding', amount: -30_000 },
       ]);
+      for (const label of ['Descuento comercial', 'Descuento global', 'Descuento general', 'Total descuentos globales']) {
+        expect(total({ [label]: '5.000', Total: '1.200.000' })).toMatchObject({ balanced: true, adjustments: [{ kind: 'discount', amount: -5000 }] });
+      }
       // The total itself was misread, although the subtotal matches the lines.
       expect(total({ Subtotal: '1.205.000', IVA: '228.950', Total: '1.488.950' })).toMatchObject({ balanced: false, difference: 55_000 });
     });

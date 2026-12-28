@@ -302,6 +302,29 @@ describe('purchase line', () => {
     expect(line({ discount_amount: 50 })).toEqual([50, 0.5]);
   });
 
+  it('«50» de descuento sin signo ni totales se toma como 50 % y avisa; con el signo, el título o el total de la línea, no', () => {
+    const line = (data: Record<string, unknown>, source = {}) => {
+      const read = readPurchaseLine({ sku: 'A', quantity: 10, unit_cost: 1000, discount_percentage: 50, ...data }, source);
+      return [read.discount, ...read.issues.map((i) => i.code)];
+    };
+    expect(line({}, { discount_title: 'Descuento' })).toEqual([5000, 'discount_percent_assumed']);
+    for (const discount_title of ['% Dcto', 'Porcentaje de descuento', 'Dcto. porc.']) expect(line({}, { discount_title })).toEqual([5000]);
+    expect(line({}, { percent_sign: true })).toEqual([5000]);
+    expect(line({ amount: 5000 })).toEqual([5000]);
+    expect(line({ amount: 9950 })).toEqual([50]);
+  });
+
+  it('una hoja guarda «100 %» como 1: decide el total de la línea y, si no lo hay, avisa', () => {
+    const line = (data: Record<string, unknown>, source = {}) => {
+      const read = readPurchaseLine({ sku: 'A', quantity: 10, unit_cost: 1000, discount_percentage: 1, ...data }, { discount_title: '% Dcto', ...source });
+      return [read.discount, ...read.issues.map((i) => i.code)];
+    };
+    expect(line({ amount: 0 })).toEqual([10000]);
+    expect(line({ amount: 9900 })).toEqual([100]);
+    expect(line({})).toEqual([100, 'discount_rate_unclear']);
+    expect(line({}, { page: true })).toEqual([100]);
+  });
+
   it('un guion en el descuento es «sin descuento», y una línea que cuesta 0 no baja de 0', () => {
     const line = (data: Record<string, unknown>) => {
       const read = readPurchaseLine({ sku: 'A', quantity: 10, unit_cost: 1000, ...data });
@@ -1440,6 +1463,139 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect((await w.codes())[0].slice(2)).toEqual(['discount_in_cost', 'document_total_mismatch']);
     await w.load();
     expect(Number((await w.orders())[0].total_amount)).toBe(9000);
+  });
+
+  it.each([['al 0 %', 0], ['sin tarifa', '']])('dejar fuera la única línea gravada, con costos que traían el IVA: la que queda, %s, sí carga', async (_label, rate) => {
+    const w = await invoice((tax) => [
+      { header: { NIT: tax, Factura: 'T-7', Fecha: '2026-12-01', Total: '219.000' }, lines: [CAM('100.000', rate), ['NO-HAY', 'Otra', 1, '119.000', 19, '119.000']] },
+    ]);
+    await w.answer('purchase_lines', 'exclude');
+    expect(await said(w)).toContain('la orden se carga por 100.000');
+    expect(await said(w)).not.toContain('costs_include_tax');
+    await w.load();
+    const orders = await w.orders();
+    expect(orders.map((o) => Number(o.total_amount))).toEqual([100000]);
+  });
+
+  const boxOf = (figures: Record<string, string>): (string | number)[][] => Object.entries(figures).map(([label, value]) => ['', label, '', '', '', value]);
+
+  describe('el cuadro de totales de la página que quedó como copia no cuenta', () => {
+    const first = (tax: string) => ({ NIT: tax, Factura: 'T-8', Fecha: '2026-12-01' });
+    const twice = (own: Record<string, string>, copy: Record<string, string>, rate = 0, header = {}) => (tax: string): Page[] => [
+      { key: 'ai-p1', header: first(tax), lines: [CAM('100.000', rate)] },
+      { key: 'ai-p1-t2', lines: boxOf(own) },
+      { key: 'ai-p2', header: first(tax), lines: [CAM('100.000', rate)] },
+      { key: 'ai-p2-t2', header, lines: boxOf(copy) },
+    ];
+    const good = { Subtotal: '100.000', Descuento: '10.000', Total: '90.000' };
+    const kinds = async (w: Awaited<ReturnType<typeof review>>) => (await w.cards()).map((c) => c.kind);
+
+    it.each([
+      ['un total mayor', { ...good, Total: '96.000' }, {}],
+      ['un total menor', { ...good, Total: '80.000' }, {}],
+      ['otro descuento', { ...good, Descuento: '16.000' }, {}],
+      ['lo mismo', good, {}],
+      ['otro total, también en su encabezado', { ...good, Total: '96.000' }, { Total: '96.000' }],
+    ])('la copia dice %s: queda el descuento general y ninguna tarjeta del total', async (_label, copy, header) => {
+      const w = await invoice(twice(good, copy, 0, header));
+      await w.answer('relation', `keep:${w.tables[0]}`);
+      expect(await kinds(w)).toEqual(['relation']);
+      expect((await w.codes())[0]).toEqual(['warning', 'create', 'document_discount']);
+      expect(await said(w)).toContain('descuento general de 10.000');
+      expect((await w.codes()).slice(5).flat()).not.toContain('tax_table_aside');
+      await w.load();
+      expect(Number((await w.orders())[0].total_amount)).toBe(100000);
+    });
+
+    it('con IVA por línea, un total mal leído en la copia no hace que los costos «ya traigan» el IVA', async () => {
+      const w = await invoice(twice({ Total: '119.000' }, { Total: '100.000' }, 19));
+      await w.answer('relation', `keep:${w.tables[0]}`);
+      expect(await kinds(w)).toEqual(['relation']);
+      expect((await w.codes())[0]).toEqual(['valid', 'create']);
+      await w.load();
+      expect(Number((await w.orders())[0].total_amount)).toBe(119000);
+    });
+
+    it('si se elige la segunda página, el que no cuenta es el cuadro de la primera', async () => {
+      const w = await invoice(twice({ ...good, Total: '96.000' }, good));
+      await w.answer('relation', `keep:${w.tables[2]}`);
+      expect(await kinds(w)).toEqual(['relation']);
+      expect((await w.codes())[4]).toEqual(['warning', 'create', 'document_discount']);
+    });
+
+    it('«No son copias»: los dos cuadros cuentan', async () => {
+      const w = await invoice(twice({ Total: '100.000' }, { Total: '200.000' }));
+      await w.answer('relation', 'all');
+      expect(await kinds(w)).toEqual(['relation']);
+      expect((await w.codes()).filter((c) => c.includes('tax_table_aside'))).toHaveLength(2);
+      expect(await said(w)).not.toContain('document_total_mismatch');
+    });
+
+    it('el cuadro solo en la página siguiente va con su copia; si es el único de la factura, cuenta', async () => {
+      const pages = (own: Record<string, string> | null) => (tax: string): Page[] => [
+        { key: 'ai-p1', header: first(tax), lines: [CAM('100.000')] },
+        ...(own ? [{ key: 'ai-p2', lines: boxOf(own) }] : []),
+        { key: 'ai-p3', header: first(tax), lines: [CAM('100.000')] },
+        { key: 'ai-p4', lines: boxOf(own ? { ...good, Total: '80.000' } : good) },
+      ];
+      const both = await invoice(pages(good));
+      await both.answer('relation', `keep:${both.tables[0]}`);
+      expect(await kinds(both)).toEqual(['relation']);
+      expect((await both.codes())[0]).toEqual(['warning', 'create', 'document_discount']);
+
+      shop = await createShop();
+      const single = await invoice(pages(null));
+      await single.answer('relation', `keep:${single.tables[0]}`);
+      expect((await single.codes())[0]).toEqual(['warning', 'create', 'document_discount']);
+    });
+  });
+
+  it.each(['Descuento global', 'Descuento general', 'Descuento comercial'])('«%s» es un descuento: dice cuánto es y no frena', async (label) => {
+    const w = await invoice((tax) => [{ header: { NIT: tax, Factura: 'T-9', Fecha: '2026-12-01', [label]: '10.000', Total: '90.000' }, lines: [CAM('100.000')] }]);
+    expect(await w.cards()).toEqual([]);
+    expect((await w.codes())[0]).toEqual(['warning', 'create', 'document_discount']);
+    expect(await said(w)).toContain('descuento general de 10.000');
+  });
+
+  it.each<[string, Record<string, string>, (string | number)[], string[]]>([
+    ['de la factura: dice su valor', { Descuento: '10 %' }, ['CAM-1', 10, '10.000', '', 0], ['document_discount']],
+    ['el mismo que ya trae la línea: no es otro', { Descuento: '10 %' }, ['CAM-1', 10, '10.000', '10 %', 0], []],
+    ['con su valor al lado: es uno solo', { Descuento: '10 %', 'Total descuento': '10.000' }, ['CAM-1', 10, '10.000', '', 0], ['document_discount']],
+  ])('un descuento general en porcentaje, %s', async (_label, figures, line, codes) => {
+    const w = await invoice((tax) => [{ columns: DISCOUNTS.slice(0, 5), header: { NIT: tax, Factura: 'T-10', Fecha: '2026-12-01', ...figures }, lines: [line] }]);
+    expect((await w.codes())[0].slice(2)).toEqual(codes);
+    if (codes.length > 0) expect(await said(w)).toContain('descuento general de 10.000');
+  });
+
+  it.each<[string, string, string | null, string[]]>([
+    ['sin totales', 'Descuento', null, ['discount_percent_assumed']],
+    ['con «%» en el título', '% Dcto', null, []],
+    ['con el total de la factura que lo confirma', 'Descuento', '5.000', []],
+  ])('un descuento de «50» en 10 × 1.000, %s: carga 5.000', async (_label, title, total, codes) => {
+    const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['discount_percentage', title], ['tax_rate', 'IVA']] as const;
+    const w = await invoice((tax) => [{ columns, header: { NIT: tax, Factura: 'T-11', Fecha: '2026-12-01', ...(total ? { Total: total } : {}) }, lines: [['CAM-1', 10, '1.000', 50, 0]] }]);
+    expect(await w.cards()).toEqual([]);
+    expect((await w.codes())[0].slice(2)).toEqual(codes);
+    if (codes.length > 0) expect(await said(w)).toContain('Revisa que no sean 50 pesos');
+    await w.load();
+    expect(Number((await w.orders())[0].total_amount)).toBe(5000);
+  });
+
+  it.each([['tax_type', 'tax_rate'], ['name', 'tax_rate'], ['tax_rate', 'unit_cost']])('un cuadro «Impuesto · %% · Valor» queda aparte (leído como %s y %s)', async (tax_field, rate_field) => {
+    const w = await invoice((tax) => [
+      { key: 'ai-p1', header: { NIT: tax, Factura: 'T-12', Fecha: '2026-12-01', Total: '119.000' }, lines: [CAM('100.000', 19)] },
+      { key: 'ai-p1-t2', columns: [[tax_field, 'Impuesto'], [rate_field, '%'], ['amount', 'Valor']], lines: [['IVA', 19, '19.000'], ['Excluido', 0, 0]] },
+    ]);
+    expect(await w.codes()).toEqual([['valid', 'create'], ...Array(2).fill(['warning', 'skip', 'tax_table_aside'])]);
+    expect(await w.cards()).toEqual([]);
+  });
+
+  it('una línea sin producto en una tabla de mercancía sigue frenando, aunque nombre el impuesto', async () => {
+    const w = await invoice((tax) => [
+      { key: 'ai-p1', header: { NIT: tax, Factura: 'T-13', Fecha: '2026-12-01' }, lines: [CAM('100.000', 19)] },
+      { key: 'ai-p1-t2', columns: [['name', 'Descripción'], ['tax_type', 'Impuesto'], ['amount', 'Valor']], lines: [['', 'IVA', '19.000']] },
+    ]);
+    expect((await w.codes())[1]).toEqual(expect.arrayContaining(['error', 'product_required']));
   });
 
   it('un producto que empieza por «Base» no es el cuadro de impuestos: frena hasta tener su cantidad', async () => {
