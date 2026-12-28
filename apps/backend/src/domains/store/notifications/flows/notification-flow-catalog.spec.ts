@@ -747,6 +747,18 @@ describe('notification flow catalog', () => {
      * email nor padlock.
      */
     const ON_BY_PLAN = ['import_needs_review', 'import_completed', 'import_undo_expiring'];
+    /** QUI-1463 asks for this notice to reach the owner without turning it on first. */
+    const ON_BY_TICKET = ['payment_attempts_rising'];
+    const isNew = (key: string) => ![...STAFF_SENT_TODAY, ...ON_BY_PLAN, ...ON_BY_TICKET].includes(key);
+
+    it('the rise of stopped payments starts on in the bell, without email nor WhatsApp (QUI-1463)', () => {
+      const flow = adminFlows.find((f) => f.key === 'payment_attempts_rising')!;
+      expect(flow.defaults).toEqual({ enabled: true, in_app: true, email: false, whatsapp: false });
+      expect(flow.lock).toBeNull();
+      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
+        expect(computeEffectiveNotificationFlow(flow, undefined, settings).enabled).toBe(true);
+      }
+    });
 
     it('the importer notices start on in the bell of a store without configuration (SP13)', () => {
       const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
@@ -779,7 +791,7 @@ describe('notification flow catalog', () => {
     });
 
     it('any other staff flow is new: it starts off, without email nor padlock', () => {
-      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key) && !ON_BY_PLAN.includes(f.key));
+      const fresh = adminFlows.filter((f) => isNew(f.key));
       expect(fresh.map((f) => f.key)).toEqual(
         expect.arrayContaining(['subscription_blocked', 'notification_flow_attention']),
       );
@@ -794,7 +806,7 @@ describe('notification flow catalog', () => {
     });
 
     it('any other staff flow resolves off in a store without configuration, binding included', () => {
-      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key) && !ON_BY_PLAN.includes(f.key));
+      const fresh = adminFlows.filter((f) => isNew(f.key));
       // A store with today's default settings, and one whose settings miss every key.
       const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
       for (const flow of fresh) {

@@ -39,6 +39,7 @@ const REPORT: CashSessionCloseReport = {
     { method: 'cash', count: 24, total: 850000 },
     { method: 'card', count: 11, total: 430000 },
   ],
+  transfers: null,
   consolidated: { rows: [], totals: { entered: 0, exited: 0, expected: 0 } },
   cash_breakdown: {
     opening: 100000,
