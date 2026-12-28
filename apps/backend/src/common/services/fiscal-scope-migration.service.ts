@@ -947,6 +947,11 @@ export class FiscalScopeMigrationService {
     }
   }
 
+  /**
+   * Las retenciones de nómina no cuentan: nunca llevan factura y su asiento es el
+   * de la nómina, que ya bloquea si está sin pagar o si su asiento quedó pendiente.
+   * `IS DISTINCT FROM`: una fila sin tipo de tercero sigue contando.
+   */
   private async collectPendingWithholdingBlockers(
     organization_id: number,
     client: any,
@@ -957,6 +962,7 @@ export class FiscalScopeMigrationService {
         SELECT COUNT(*)::int AS count
         FROM withholding_calculations wc
         WHERE wc.organization_id = $1
+          AND wc.counterparty_type IS DISTINCT FROM 'employee'
           AND (
             wc.accounting_entity_id IS NULL
             OR wc.invoice_id IS NULL
