@@ -15,7 +15,7 @@ import {
 } from '../../contracts/imports-contract';
 import { hasExistingHooks } from '../../match/import-existing.types';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { IMPORT_TARGET_LABELS } from './target-labels';
+import { IMPORT_SKIP_CHOICE, IMPORT_TARGET_LABELS } from './target-labels';
 
 /**
  * What the cascade knows about one importable target: its fields (with the
@@ -229,9 +229,6 @@ export class StaticCascadeTargetCatalog extends CascadeTargetCatalog {
     return this.specs;
   }
 }
-
-/** «¿A qué módulo va esta tabla?»: to none. */
-export const IMPORT_SKIP_CHOICE = { value: 'skip', label: 'No importar' } as const;
 
 /** Answers of «¿A qué módulo va esta tabla?» when the cascade does not ask it: every module that is on, or leaving it out. */
 export function importTargetChoices(catalog: Pick<CascadeTargetCatalog, 'list'>): { value: string; label: string }[] {
