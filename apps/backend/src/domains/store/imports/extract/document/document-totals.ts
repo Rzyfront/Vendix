@@ -236,7 +236,8 @@ export interface DocumentTables {
   summaries: Map<string, SummaryRow>;
 }
 
-function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | 'balance'): LinesReading | null {
+/** `net`: the tax of each line is of its value after its own discount, as an invoice works it out. */
+function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | 'balance', net = false): LinesReading | null {
   const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0, least: Infinity };
   let tax = 0;
   let discount = 0;
@@ -269,12 +270,13 @@ function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | '
       reading.sum += amount;
       reading.count++;
       if (amount > 0) reading.least = Math.min(reading.least, amount);
-      const share = (column: DocumentCheckColumn | undefined, rate: boolean): number => {
+      const share = (column: DocumentCheckColumn | undefined, rate: boolean, base: number): number => {
         const value = cell(row, column) ?? 0;
-        return rate ? (amount * value) / 100 : value;
+        return rate ? (base * value) / 100 : value;
       };
-      tax += share(roles.tax, taxRate);
-      discount += share(roles.discount, discountRate);
+      const off = share(roles.discount, discountRate, amount);
+      tax += share(roles.tax, taxRate, net ? amount - Math.abs(off) : amount);
+      discount += off;
     }
     if ((taxRate && tax) || (discountRate && discount)) reading.computed = true;
   }
@@ -414,6 +416,7 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   const hasTotals = lineTables.some(({ roles }) => roles.amount);
   const readings = [
     readLines(lineTables, 'amount'),
+    ...(lineTables.some(({ roles }) => roles.discount && roles.tax) ? [readLines(lineTables, 'amount', true)] : []),
     // «Cant · Descripción · Valor»: the value may be the one of a unit.
     ...(!hasTotals && lineTables.some(({ roles }) => roles.value && roles.quantity && !roles.price) ? [readLines(lineTables, 'price')] : []),
     // «Valor · Saldo» of a portfolio: the total may be the one of what is owed.

@@ -166,6 +166,13 @@ describe('u4-03 · validateDocumentExtraction', () => {
       expect(total.message).toBe('El total impreso (1.250.000) no coincide con la suma de las líneas (1.205.000). Diferencia: 45.000.');
     });
 
+    it('con descuento por línea, el IVA de cada línea es sobre su valor ya descontado (u5-26)', () => {
+      const titles = ['Producto', 'Cantidad', 'Valor unitario', 'Descuento %', 'IVA %'];
+      const rows = [['Arroz Diana', '10', '1.000', '10', '19']];
+      expect(check(table(titles, rows, { header: header({ Total: '10.710' }) })).total()).toMatchObject({ balanced: true });
+      expect(check(table(titles, rows, { header: header({ Total: '12.500' }) })).total()).toMatchObject({ balanced: false });
+    });
+
     it('cuadra directo, y con IVA, descuento, flete y retención impresos aparte', () => {
       const total = (pairs: Record<string, string>) => check(table(LINES, TWO_LINES, { header: header(pairs) })).total();
       expect(total({ Total: '1.205.000' })).toMatchObject({ balanced: true, adjustments: [], message: null, difference: 0 });
