@@ -73,6 +73,7 @@ describe('decideAutoValidation (QUI-1449)', () => {
       candidates: [candidate({ breakdown: { items: [{ key: 'account', state: 'missing' }] } })],
     }],
     ['puntaje bajo', 'below_threshold', { candidates: [candidate({ score: 79 })] }],
+    ['el comprobante dice otro valor', 'receipt_amount_differs', { receipt: { state: 'clear', alert: false, other_amount: 15_000 } }],
     ['alerta en el comprobante', 'receipt_alert', { receipt: { state: 'clear', alert: true } }],
     ['candidato en alerta', 'receipt_alert', { candidates: [candidate({ band: 'alert' })] }],
     ['comprobante sin leer', 'receipt_unread', { receipt: { state: 'unread', alert: false } }],
@@ -171,6 +172,16 @@ describe('checkReceipt', () => {
     expect(rowsOfReceipt([row({ receipt_sha256: null })], 'otro.jpg', REGISTERED)).toHaveLength(1);
   });
 
+  it('un valor distinto al del pago se conoce aunque falte el análisis o se apague la IA (QUI-1464)', () => {
+    const read = row({ result: { amount: 15_000 } });
+    expect(check([analysis(), read])).toEqual({ state: 'clear', alert: false, other_amount: 15_000 });
+    expect(check([read])).toEqual({ state: 'waiting', alert: false, other_amount: 15_000 });
+    expect(check([read], { ai_enabled: false })).toEqual({ state: 'clear', alert: false, other_amount: 15_000 });
+    const decision = decideAutoValidation(facts({ receipt: check([read]) }));
+    expect(decision).toMatchObject({ status: 'blocked', reasons: [{ code: 'receipt_amount_differs' }] });
+    expect(decision.reasons[0].text).toBe('El comprobante dice $15.000 y el pago es de $150.000.');
+  });
+
   it('con el tope de análisis gastado acepta el último', () => {
     expect(check([analysis({ notice_id: 9 }), analysis({ notice_id: 8 }), analysis({ notice_id: null }), row()]).state).toBe('clear');
   });
@@ -180,7 +191,6 @@ describe('checkReceipt', () => {
     ['reutilizado aunque no se pudo leer', [row({ status: 'failed', result: { reuse: { reused: true } } })]],
     ['transferencia programada', [row({ result: { scheduled: true } })]],
     ['señales de edición', [row({ result: { edit_signals: ['fuente distinta'] } })]],
-    ['valor distinto al del pago', [row({ result: { amount: 15_000 } })]],
     ['inconsistente', [analysis({ verdict: 'INCONSISTENT' }), row()]],
     ['sospecha de fraude', [analysis({ verdict: 'FRAUD_SUSPECTED' }), row()]],
   ])('alerta: %s, también con la IA apagada después', (_name, rows) => {

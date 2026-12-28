@@ -134,6 +134,9 @@ export interface MatchablePayment {
   channel: string | null;
   customer_name: string | null;
   bank_account_id: number | null;
+  /** Cuándo se subió el comprobante actual y su archivo: las lecturas de uno anterior no cuentan. */
+  resubmitted_at?: Date | null;
+  receipt_key?: string | null;
 }
 
 /** Configuración resuelta del asistente (defaults del ticket si no hay fila). */

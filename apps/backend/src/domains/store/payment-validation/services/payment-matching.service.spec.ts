@@ -745,6 +745,43 @@ describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
     expect(candidates[0]).toMatchObject({ score: 90, band: 'verified' });
     expect(candidates[0]).not.toHaveProperty('ai_signals');
   });
+
+  describe('el comprobante dice otro valor (QUI-1464)', () => {
+    const uploaded = new Date('2026-12-01T10:01:00Z');
+    const withReceipt = (over: Record<string, unknown> = {}) =>
+      orderPaymentRow(10, { receipt_uploaded_at: uploaded, receipt_s3_key: 'nuevo.jpg', ...over });
+    const setup = (analysis: any, ai_enabled: boolean) => {
+      const { prisma, service } = build();
+      prisma.payments.findFirst.mockResolvedValue(withReceipt());
+      prisma.payments.findMany.mockResolvedValue([withReceipt()]);
+      prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+      withAi(prisma, [analysis]);
+      prisma.payment_assistant_settings.findFirst.mockResolvedValue(settingsRow({ ai_enabled }));
+      return service;
+    };
+    const after = { created_at: new Date('2026-12-01T10:02:00Z') };
+
+    it.each([true, false])('queda para revisar, con la IA encendida o apagada después (%s)', async (ai_enabled) => {
+      const service = setup({ ...readRow({ amount: 10_000 }), ...after }, ai_enabled);
+      const { candidates } = await service.candidatesForPayment('order_payment:10');
+      expect(candidates[0].band).toBe('review');
+      expect(candidates[0].breakdown?.conclusion).toContain('El comprobante dice $10.000 y el aviso del banco $100.000.');
+    });
+
+    it('con la IA apagada una lectura que coincide no suma ni agrega señales', async () => {
+      const { candidates } = await setup({ ...readRow(), ...after }, false).candidatesForPayment('order_payment:10');
+      expect(candidates[0]).toMatchObject({ score: 90, band: 'verified' });
+      expect(candidates[0]).not.toHaveProperty('ai_signals');
+    });
+
+    it('el mismo archivo subido otra vez conserva su lectura anterior', async () => {
+      const before = { created_at: new Date('2026-12-01T09:00:00Z'), receipt_sha256: 'a' };
+      const same = setup({ ...readRow({ amount: 10_000, receipt_key: 'nuevo.jpg' }), ...before }, true);
+      expect((await same.candidatesForPayment('order_payment:10')).candidates[0].band).toBe('review');
+      const other = setup({ ...readRow({ amount: 10_000, receipt_key: 'viejo.jpg' }), ...before }, true);
+      expect((await other.candidatesForPayment('order_payment:10')).candidates[0].band).toBe('verified');
+    });
+  });
 });
 
 describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero', () => {
@@ -778,7 +815,7 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
     expect(candidates).toHaveLength(1);
     expect(candidates[0]).toMatchObject({ band: 'verified', score: 100, payer_bank: 'Daviplata' });
     expect(candidates[0].breakdown?.conclusion).toContain('Pagó desde Daviplata.');
-    expect(candidates[0].breakdown?.items.find((i) => i.key === 'reference')).toMatchObject({ state: 'neutral', text: 'Referencia: Nequi no la envía', points: 0 });
+    expect(candidates[0].breakdown?.items.some((i) => i.key === 'reference')).toBe(false);
   });
 
   it('con dos cuentas Nequi queda para revisar, aunque se hubiera comprobado antes de crear la segunda', async () => {
@@ -786,7 +823,7 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
       const [candidate] = await best(setup({ accounts: [NEQUI, SECOND], notice: nequiNotice({ destination_account_last4: last4 }) }));
       // Aun con el nombre a favor (40 + 25 + 10 + 15 = 90) no sale «Verificado».
       expect(candidate).toMatchObject({ band: 'review', score: 90 });
-      expect(candidate.breakdown?.items.find((i) => i.key === 'account')).toMatchObject({ state: 'missing', points: 0 });
+      expect(candidate.breakdown?.items.find((i) => i.key === 'account')).toMatchObject({ state: 'neutral', points: 0 });
     }
   });
 

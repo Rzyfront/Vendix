@@ -1,10 +1,14 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentAssistantSettingsService } from './payment-assistant-settings.service';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
+import { PAYMENT_DISCLAIMER, PAYMENT_DISCLAIMER_TEXT } from '../disclaimer/payment-disclaimer';
 import { SUPPORTED_BANKS } from '../payment-validation.types';
 
 const STORE_ID = 7;
 const ORG_ID = 1;
 const USER_ID = 9;
+/** Lo que manda la pantalla cuando la persona acepta. */
+const ACCEPTED = { acknowledge_auto_risk: true, disclaimer_version: PAYMENT_DISCLAIMER.version };
 const DAY = 24 * 60 * 60 * 1000;
 
 describe('PaymentAssistantSettingsService', () => {
@@ -57,6 +61,7 @@ describe('PaymentAssistantSettingsService', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      payment_disclaimer_acceptances: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     db = {
       payment_assistant_settings: settingsDb,
@@ -73,7 +78,8 @@ describe('PaymentAssistantSettingsService', () => {
       EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
     };
     const configService = { get: jest.fn((key: string, def?: string) => config[key] ?? def) };
-    service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any);
+    service = new PaymentAssistantSettingsService(db as any, encryption as any, audit as any, configService as any,
+      new PaymentDisclaimerService(db as any, audit as any, {} as any));
   });
 
   describe('get', () => {
@@ -173,7 +179,7 @@ describe('PaymentAssistantSettingsService', () => {
         settingsDb.findFirst.mockResolvedValue(row());
         await expect(run(() => service.update({ mode: 'auto' }))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_ACK_REQUIRED' });
         settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
-        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+        await expect(run(() => service.update({ mode: 'auto', ...ACCEPTED }))).rejects.toMatchObject({
           errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
         });
         expect(settingsDb.upsert).not.toHaveBeenCalled();
@@ -186,13 +192,27 @@ describe('PaymentAssistantSettingsService', () => {
           .mockResolvedValueOnce(row())
           .mockResolvedValue(row({ mode: 'auto', auto_enabled_at: at, auto_enabled_by_user_id: USER_ID }));
         db.users = { findMany: jest.fn().mockResolvedValue([{ first_name: 'Ana', last_name: 'Prueba' }]) };
-        const out: any = await run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }));
+        const out: any = await run(() => service.update({ mode: 'auto', ...ACCEPTED }));
         expect(saved()).toMatchObject({ mode: 'auto', auto_enabled_at: expect.any(Date), auto_enabled_by_user_id: USER_ID });
         expect(saved()).not.toHaveProperty('acknowledge_auto_risk');
+        expect(saved()).not.toHaveProperty('disclaimer_version');
+        // QUI-1464: quién aceptó el aviso, qué versión y con qué texto, en la misma transacción.
+        expect(tx.payment_disclaimer_acceptances.createMany).toHaveBeenCalledWith({
+          data: [{ store_id: STORE_ID, version: PAYMENT_DISCLAIMER.version, text: PAYMENT_DISCLAIMER_TEXT, accepted_by_user_id: USER_ID }],
+          skipDuplicates: true,
+        });
         expect(out.auto).toEqual({ enabled_at: at.toISOString(), enabled_by: 'Ana Prueba' });
         expect(audit.log).toHaveBeenCalledWith(
           expect.objectContaining({ oldValues: expect.objectContaining({ mode: 'indicator' }), newValues: expect.objectContaining({ mode: 'auto' }) }),
         );
+      });
+
+      it.each([undefined, PAYMENT_DISCLAIMER.version - 1])('sin aceptar el aviso vigente (versión %s) no se activa', async (disclaimer_version) => {
+        settingsDb.findFirst.mockResolvedValue(row());
+        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true, disclaimer_version }))).rejects.toMatchObject({
+          errorCode: 'PAYVAL_DISCLAIMER_REQUIRED',
+        });
+        expect(settingsDb.upsert).not.toHaveBeenCalled();
       });
 
       it('decide el modo con lo guardado al tomar el turno, no con lo que había antes', async () => {
@@ -202,7 +222,7 @@ describe('PaymentAssistantSettingsService', () => {
           settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
           return 1;
         });
-        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+        await expect(run(() => service.update({ mode: 'auto', ...ACCEPTED }))).rejects.toMatchObject({
           errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
         });
         expect(settingsDb.upsert).not.toHaveBeenCalled();
@@ -212,6 +232,7 @@ describe('PaymentAssistantSettingsService', () => {
         settingsDb.findFirst.mockResolvedValue(row({ mode: 'auto', auto_enabled_at: new Date() }));
         await run(() => service.update({ mode: 'auto', auto_threshold: 90 }));
         expect(saved()).toMatchObject({ mode: 'auto', auto_threshold: 90 });
+        expect(tx.payment_disclaimer_acceptances.createMany).not.toHaveBeenCalled();
         expect(saved()).not.toHaveProperty('auto_enabled_at');
       });
 

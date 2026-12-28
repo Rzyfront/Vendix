@@ -31,6 +31,7 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
+import { rowsOfReceipt } from '../auto/payment-auto-rules';
 import { onlyAccountOfBank } from './recipient-account.util';
 import { findAccountBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 
@@ -382,6 +383,7 @@ export class PaymentMatchingService {
       order_id: payment.order_id ?? order?.id ?? null,
       pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
+      receipt_key: payment.receipt_s3_key ?? null,
     };
   }
 
@@ -399,6 +401,7 @@ export class PaymentMatchingService {
       order_id: null,
       pending_basis: request.status === 'awaiting_confirmation',
       resubmitted_at: request.transfer_submitted_at ?? null,
+      receipt_key: request.transfer_receipt_s3_key ?? null,
     };
   }
 
@@ -600,15 +603,17 @@ export class PaymentMatchingService {
   }
 
   /**
-   * H4: lo último que la IA dejó de cada pago, en UNA consulta. Solo con el
-   * interruptor encendido y una lectura `done`; apagado no toca la tabla.
+   * H4: lo último que la IA dejó de cada pago, en UNA consulta. Con el
+   * interruptor apagado solo se miran los pagos con comprobante: de una lectura
+   * ya hecha cuenta el valor, y nada más (QUI-1464).
    */
   private async loadAiState(
     settings: ResolvedAssistantSettings,
-    payments: Array<Pick<MatchablePayment, 'ref' | 'source_type' | 'source_id'>>,
+    candidates: Array<Pick<MatchablePayment, 'ref' | 'source_type' | 'source_id' | 'resubmitted_at' | 'receipt_key'>>,
   ): Promise<Map<string, PaymentAiState>> {
     const state = new Map<string, PaymentAiState>();
-    if (!settings.ai_enabled || !payments.length) return state;
+    const payments = settings.ai_enabled ? candidates : candidates.filter((p) => p.resubmitted_at);
+    if (!payments.length) return state;
     const byType = (type: string) => payments.filter((p) => p.source_type === type).map((p) => p.source_id);
     const rows = (await this.prisma.payment_ai_analyses.findMany({
       where: {
@@ -620,7 +625,7 @@ export class PaymentMatchingService {
           { source_type: 'payment_request', source_id: { in: byType('payment_request') } },
         ],
       },
-      select: { kind: true, status: true, source_type: true, source_id: true, result: true, verdict: true, created_at: true },
+      select: { kind: true, status: true, source_type: true, source_id: true, result: true, verdict: true, receipt_sha256: true, created_at: true },
       orderBy: { id: 'desc' },
     })) as Array<{
       kind: string;
@@ -629,23 +634,22 @@ export class PaymentMatchingService {
       source_id: number;
       result: unknown;
       verdict: string | null;
+      receipt_sha256: string | null;
       created_at: Date;
     }>;
 
     // Solo cuenta lo hecho para el comprobante ACTUAL: si el cliente subió otro
-    // después, las señales del anterior no aplican (verificación, A2).
-    const uploadedAt = new Map<string, number>();
-    for (const p of payments) {
-      const at = (p as { resubmitted_at?: Date | null }).resubmitted_at;
-      if (at) uploadedAt.set(p.ref, new Date(at).getTime());
-    }
+    // después, las señales del anterior no aplican (verificación, A2). Si subió
+    // el mismo archivo, su lectura sí (`rowsOfReceipt`).
+    const current = payments.flatMap((p) => {
+      const own = rows.filter((row) => row.source_type === p.source_type && row.source_id === p.source_id);
+      return p.resubmitted_at ? rowsOfReceipt(own, p.receipt_key ?? '', new Date(p.resubmitted_at)) : own;
+    });
     const reads = new Map<string, { reading: ReceiptReading; reuse: ReuseSummary }>();
     const unreadReuse = new Map<string, ReuseSummary>();
     const verdicts = new Map<string, AiVerdict>();
-    for (const row of rows) {
+    for (const row of current) {
       const ref = `${row.source_type}:${row.source_id}`;
-      const since = uploadedAt.get(ref);
-      if (since != null && new Date(row.created_at).getTime() < since) continue;
       if (row.kind === 'receipt_read' && row.result && typeof row.result === 'object') {
         const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
         if (row.status === 'done' && !reads.has(ref)) {
@@ -691,9 +695,15 @@ export class PaymentMatchingService {
     payment: MatchablePayment,
     notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4' | 'payer_name' | 'reference' | 'parse_status'>,
   ): ScoreAiSignals | undefined {
-    if (!settings.ai_enabled) return undefined;
-    const aiRead = notice.parse_status === 'ai';
     const ai = state.get(payment.ref);
+    const receiptAmount = ai?.reading?.amount ?? null;
+    if (!settings.ai_enabled) {
+      // Apagada no aporta señales, pero un valor ya leído tiene que ser el del aviso.
+      return receiptAmount == null
+        ? undefined
+        : { receipt_coherent: false, receipt_reference: null, receipt_amount: receiptAmount, fraud: false, reused: false, scheduled: false };
+    }
+    const aiRead = notice.parse_status === 'ai';
     if (!ai && !aiRead) return undefined;
     const coherent = ai?.reading
       ? compareReceipt(
@@ -717,13 +727,16 @@ export class PaymentMatchingService {
           ai.tz,
         ).coherent_with_notice
       : false;
-    return buildScoreSignals({
-      reading: ai?.reading ?? null,
-      verdict: ai?.verdict ?? null,
-      reuse: ai?.reuse ?? null,
-      coherent_with_notice: coherent,
-      ai_read_notice: aiRead,
-    });
+    return {
+      ...buildScoreSignals({
+        reading: ai?.reading ?? null,
+        verdict: ai?.verdict ?? null,
+        reuse: ai?.reuse ?? null,
+        coherent_with_notice: coherent,
+        ai_read_notice: aiRead,
+      }),
+      receipt_amount: receiptAmount,
+    };
   }
 
   /**

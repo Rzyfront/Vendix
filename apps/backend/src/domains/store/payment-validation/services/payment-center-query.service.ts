@@ -23,6 +23,8 @@ import {
 } from '../payment-validation.types';
 import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
+import { DISCLAIMER_PENDING } from '../auto/payment-auto-rules';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentCenterQueryDto } from '../dto/payment-center-query.dto';
 
 const DEFAULT_LIMIT = 20;
@@ -108,6 +110,7 @@ export class PaymentCenterQueryService {
     private readonly matching: PaymentMatchingService,
     private readonly s3: S3Service,
     private readonly auto: PaymentAutoValidationService,
+    private readonly disclaimer: PaymentDisclaimerService,
   ) {}
 
   /** Solo para `$queryRaw` (no pasa por el scope): el `store_id` va explícito en el SQL. */
@@ -455,6 +458,8 @@ export class PaymentCenterQueryService {
       channel: r.channel ?? null,
       customer_name: r.customer_name ?? null,
       bank_account_id: r.bank_account_id != null ? Number(r.bank_account_id) : null,
+      resubmitted_at: r.receipt_uploaded_at ?? null,
+      receipt_key: r.receipt_s3_key ?? null,
     }));
     const matches = await this.matching.summarize(matchable);
     for (const { item } of picked) item.match = matches.get(item.ref) ?? null;
@@ -724,7 +729,8 @@ export class PaymentCenterQueryService {
   /** El detalle se muestra igual si no se puede calcular el motivo. */
   private async explainAuto(ref: string) {
     try {
-      return await this.auto.explain(ref);
+      const decision = await this.auto.explain(ref);
+      return decision && !(await this.disclaimer.isAccepted()) ? DISCLAIMER_PENDING : decision;
     } catch (error) {
       this.logger.warn(`[detail] ${ref}: sin motivo de validación automática: ${(error as Error).message}`);
       return null;

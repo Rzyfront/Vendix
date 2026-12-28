@@ -387,6 +387,7 @@ export class StorePrismaService extends BasePrismaService {
     // propio NOT NULL).
     'payment_assistant_settings',
     'payment_assistant_destination_accounts',
+    'payment_disclaimer_acceptances',
     'bank_payment_notices',
     'bank_payment_notice_uses',
     'payment_validation_records',
@@ -2737,6 +2738,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get payment_assistant_destination_accounts() {
     return this.scoped_client.payment_assistant_destination_accounts;
+  }
+
+  get payment_disclaimer_acceptances() {
+    return this.scoped_client.payment_disclaimer_acceptances;
   }
 
   get bank_payment_notices() {
