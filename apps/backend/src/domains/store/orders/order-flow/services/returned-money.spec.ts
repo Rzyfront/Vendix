@@ -35,7 +35,7 @@ type Row = Record<string, any>;
 type Effect = 'owed' | 'discount';
 
 /** Copia para deshacer: `structuredClone` deja fechas de otro contexto, que no son `Date` en Jest. */
-const snapshot = <T>(value: T): T => {
+const copyTables = <T>(value: T): T => {
   const revive = (v: any): any => {
     if (Object.prototype.toString.call(v) === '[object Date]') return new Date(v.getTime());
     if (Array.isArray(v)) return Array.from(v, revive);
@@ -264,7 +264,7 @@ function build(sold: Sale = SALE) {
       $executeRaw: jest.fn(async () => 1),
       $transaction: jest.fn((work: any) => {
         const turn = queue.then(async () => {
-          const before = snapshot(t);
+          const before = copyTables(t);
           try {
             return await work(prisma);
           } catch (error) {
