@@ -26,7 +26,7 @@
 - [x] Aplicaciones de título y resumen
 - [x] Medición antes/después
 - [x] Órdenes con pronombre («créame», «ajústalo», «me creas») ya no se toman como preguntas
-- [x] Órdenes con cualquier verbo («¿me apruebas…?», «transfiere…», «dame de alta…») precargan su herramienta
+- [x] Formas comunes de ordenar, sin depender solo de una lista de verbos («¿me apruebas…?», «transfiere…», «dame de alta…») precargan su herramienta
 - [x] Listas largas en la medición
 - [x] Con un modelo de Anthropic, llamar una herramienta no cargada ya no corta la respuesta
 - [x] Precio de la voz en la configuración de Super Admin
@@ -41,4 +41,6 @@
 - 28-dic: `prompt_tokens` del registro no incluye lo que salió de la caché; los totales de los paneles suman las columnas.
 - 28-dic: medición repetida tras la corrección 1 y con develop al día: −17,3 % otra vez. Entre un mensaje y el siguiente, la lista de herramientas coincide desde el comienzo en 53,8 % (antes 51,0 %): entre mensajes casi no hay mejora de caché por este lado. Falta medir la caché real del proveedor.
 - 28-dic: la voz con Gemini o MiniMax directos queda en costo cero hasta poner su precio en Super Admin → Motor de IA (campo «Precio de la voz»); la conversación de voz en vivo de Vexi no se registra (ya era así).
+- 28-dic: límite aceptado: algunas órdenes todavía se leen como preguntas («¿cierras la caja?», «revisa la orden 12 y confírmala»). Su herramienta no se precarga y puede costar una vuelta más; permisos y aprobaciones no cambian. No se siguen sumando verbos. Alternativa sin medir: precargar la escritura cuando sea la de mayor puntaje.
+- 28-dic: el costo tardío de la voz espera en memoria hasta 42 segundos; si el servidor se reinicia en ese lapso, la fila queda en cero y sale como «Sin precio».
 - 28-dic: la vista previa agrega unos 2 KB por resultado largo y se reenvía en cada paso. Se paga con evitar 9 de cada 100 relecturas (estimado, listas de 60 filas); se deja del mismo tamaño.

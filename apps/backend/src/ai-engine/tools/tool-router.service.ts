@@ -471,8 +471,9 @@ export class ToolRouterService {
 
   /**
    * What the message preloads out of the ranked names. A lean turn loads fewer, and a
-   * message that only asks loads no write: they are the heaviest definitions
-   * and it cannot need them (QUI-1474). The rest keep the top-8.
+   * message that reads as a question loads no write: they are the heaviest
+   * definitions and it rarely needs them (QUI-1474). An order missed by
+   * `onlyAsks` still reaches its write by name. The rest keep the top-8.
    */
   private preloaded(
     session: ToolRoutingSession,

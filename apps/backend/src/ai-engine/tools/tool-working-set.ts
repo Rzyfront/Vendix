@@ -70,7 +70,7 @@ export const LEAN_OFF_CORE: ReadonlySet<string> = new Set([
 
 /** Vex: how many tools one message preloads. The rest is asked for. */
 export const VEX_PREFETCH = {
-  /** The message only asks: reads and blocks, never a write. */
+  /** The message reads as a question: reads and blocks, never a write. */
   question: 5,
   /** The message orders a change, or it is not clear that it only asks. */
   change: 6,
@@ -156,9 +156,14 @@ const STARTS_ORDERING = new RegExp(
 );
 
 /**
- * Whether the message only asks for information. It decides LOADING, never
+ * Whether the message reads as a question. It decides LOADING, never
  * permission: a wrong «yes» leaves the write out of the first list, still
- * callable by its name in the same round. Any order word answers «no».
+ * callable by its name in the same round.
+ *
+ * It recognises common order shapes, not every order. Known misses: a bare
+ * verb inside a question («¿cierras la caja?») and an order with an unlisted
+ * verb after a query («revisa la orden 12 y confírmala»). Do not chase them
+ * verb by verb: each one costs at most a round to load the tool.
  */
 export function onlyAsks(message: string): boolean {
   const text = message
