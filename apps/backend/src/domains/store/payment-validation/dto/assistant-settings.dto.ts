@@ -7,6 +7,8 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  IsString,
+  MaxLength,
   ValidateIf,
 } from 'class-validator';
 
@@ -28,7 +30,7 @@ export class UpdateAssistantSettingsDto {
   @IsBoolean()
   ai_enabled?: boolean;
 
-  /** Pasar a `auto` exige `acknowledge_auto_risk` y el asistente encendido (QUI-1449). */
+  /** Pasar a `auto` exige `acknowledge_auto_risk`, `disclaimer_version` y el asistente encendido (QUI-1449). */
   @IsOptional()
   @IsIn(['indicator', 'auto'])
   mode?: 'indicator' | 'auto';
@@ -37,6 +39,11 @@ export class UpdateAssistantSettingsDto {
   @IsOptional()
   @IsBoolean()
   acknowledge_auto_risk?: boolean;
+
+  /** Versión del aviso de responsabilidad que la persona leyó y aceptó al activar `auto` (QUI-1464). */
+  @IsOptional()
+  @IsInt()
+  disclaimer_version?: number;
 
   @IsOptional()
   @IsInt()
@@ -71,6 +78,12 @@ export class UpdateAssistantSettingsDto {
   @ValidateIf((_, value) => value !== null)
   @IsEmail()
   authorized_forwarder_email?: string | null;
+
+  /** Nombre fácil del correo que se está conectando: «Correo de la empresa» (QUI-1467). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  source_name?: string;
 
   @IsOptional()
   @IsArray()

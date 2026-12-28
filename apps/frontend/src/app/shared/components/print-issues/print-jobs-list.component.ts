@@ -7,7 +7,7 @@ import { DocumentPrintService } from '../../services/print/document-print.servic
 import { isUnanswered, patient } from '../../services/vendix-print/direct-print.service';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
-import { PrintJob } from '../../services/vendix-print/vendix-print.models';
+import { PrintJob, paperKindOf } from '../../services/vendix-print/vendix-print.models';
 import { formatPanelDateTime } from '../../utils/date.util';
 import { BadgeComponent, BadgeVariant } from '../badge/badge.component';
 import { ButtonComponent } from '../button/button.component';
@@ -153,6 +153,10 @@ export class PrintJobsListComponent {
       const waiting =
         job.status === 'pending' &&
         printers.find((p) => p.id === job.printer.id)?.is_online === false;
+      // Una hoja no sale por un rollo ni al contrario; la de prueba, en cualquiera.
+      const paper = job.paper ?? paperKindOf(job.printer.paper_width_mm);
+      const fits = (paper_width_mm: number) =>
+        job.format_type === null || paperKindOf(paper_width_mm) === paper;
       const failed = job.status === 'failed' || job.status === 'needs_review';
       const [label, tone] = waiting
         ? (['Equipo desconectado', 'warning'] as const)
@@ -169,9 +173,9 @@ export class PrintJobsListComponent {
             : null,
         open: failed || waiting,
         unconfirmed: job.status === 'needs_review' && job.error_code === 'unconfirmed',
-        canRetry: failed && printers.some((p) => p.id === job.printer.id),
+        canRetry: failed && printers.some((p) => p.id === job.printer.id && fits(p.paper_width_mm)),
         others: printers
-          .filter((p) => p.id !== job.printer.id)
+          .filter((p) => p.id !== job.printer.id && fits(p.paper_width_mm))
           .map((p) => ({
             value: p.id,
             label: `${p.name} (${p.agent_name}${p.is_online ? '' : ', desconectado'})`,

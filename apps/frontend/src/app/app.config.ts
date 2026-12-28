@@ -32,6 +32,7 @@ import { errorSafetyInterceptor } from './core/interceptors/error-safety.interce
 import { cacheBustingInterceptor } from './core/interceptors/cache-busting.interceptor';
 import { imageSizesInterceptor } from './core/interceptors/image-sizes.interceptor';
 import { tenantStoreIdInterceptor } from './core/interceptors/tenant-store-id.interceptor';
+import { chargedHereInterceptor } from './core/interceptors/charged-here.interceptor';
 import { unsavedWorkInterceptor } from './core/app-update/unsaved-work.interceptor';
 import { AppUpdateErrorHandler } from './core/app-update/app-update-error-handler';
 import { RouteManagerService } from './core/services/route-manager.service';
@@ -142,6 +143,8 @@ export const baseAppProviders: Array<Provider | EnvironmentProviders> = [
         // header (which the dev frontend strips by pointing at api.vendix.com).
         tenantStoreIdInterceptor,
         cacheBustingInterceptor,
+        // QUI-1465 — recuerda qué órdenes cobró este equipo, para anunciar aquí su pago.
+        chargedHereInterceptor,
         // Tamaños livianos de las fotos del panel, el POS y las páginas públicas.
         imageSizesInterceptor,
         subscriptionPaywallInterceptor,

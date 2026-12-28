@@ -23,6 +23,7 @@ import {
   bankLabel,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
+import { PaymentDisclaimerComponent } from '../payment-disclaimer/payment-disclaimer.component';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { originLabel } from '../../utils/payment-center-view.util';
 
@@ -43,7 +44,7 @@ const MAX_CANDIDATE_PAYMENTS = 10;
 @Component({
   selector: 'app-notice-link-modal',
   standalone: true,
-  imports: [ModalComponent, BadgeComponent, ButtonComponent, IconComponent, InputsearchComponent, SpinnerComponent, EmptyStateComponent],
+  imports: [ModalComponent, BadgeComponent, ButtonComponent, IconComponent, InputsearchComponent, SpinnerComponent, EmptyStateComponent, PaymentDisclaimerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal [(isOpen)]="isOpen" title="Enlazar aviso a un pago" [subtitle]="subtitle()" size="lg" [fullScreenOnMobile]="true">
@@ -93,6 +94,9 @@ const MAX_CANDIDATE_PAYMENTS = 10;
         } @else if (!options().length) {
           <app-empty-state size="sm" icon="search-x" title="Sin pagos pendientes" description="No hay transferencias por validar que coincidan con la búsqueda." [showActionButton]="false" />
         } @else {
+          @if (candidates().length) {
+            <app-payment-disclaimer variant="short" />
+          }
           <ul class="space-y-2" role="listbox" aria-label="Pagos pendientes">
             @for (option of options(); track option.item.ref) {
               <li>
@@ -152,7 +156,7 @@ export class NoticeLinkModalComponent {
   readonly selectedRef = signal<string | null>(null);
   private readonly search = signal('');
   private readonly pending = signal<PaymentCenterItem[]>([]);
-  private readonly candidates = signal<NoticeCandidate[]>([]);
+  readonly candidates = signal<NoticeCandidate[]>([]);
   /** Candidate payments that are not in the loaded queue page (fetched one by one). */
   private readonly candidatePayments = signal<PaymentCenterItem[]>([]);
 

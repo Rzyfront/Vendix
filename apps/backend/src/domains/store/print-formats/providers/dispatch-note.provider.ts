@@ -33,6 +33,21 @@ import { resolvePrintsVatBreakdownForPrint } from '../services/print-vat-breakdo
 // Hallazgo 1b — discriminante bruto-vs-base compartido (misma función que el
 // riel B): sin aritmética propia para que los dos motores no diverjan.
 import { resolveDispatchNoteLinePrintedGross } from '../../taxes/utils/final-price.util';
+import {
+  DISPATCH_TRANSPORTER_STOPS_SELECT,
+  type DispatchTransporterStop,
+  resolveDispatchTransporter,
+} from '../../dispatch-notes/utils/dispatch-transporter.util';
+import { formatRouteAddress } from '../../dispatch-routes/utils/route-sheet.util';
+
+/** Quién la lleva, igual que en el PDF: conductor, placa y ruta. */
+function transporterLabel(stops: DispatchTransporterStop[] | undefined): string | undefined {
+  const t = resolveDispatchTransporter(stops);
+  if (!t) return undefined;
+  return [t.driver_name, t.vehicle_plate && `Placa ${t.vehicle_plate}`, `Ruta ${t.route_number}`]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 @Injectable()
 export class DispatchNoteDataProvider implements IDocumentDataProvider {
@@ -92,6 +107,15 @@ export class DispatchNoteDataProvider implements IDocumentDataProvider {
             document_number: true,
           },
         },
+        // Remisiones viejas sin copia de la dirección: la de la orden, como el PDF.
+        order: {
+          select: {
+            shipping_address_snapshot: true,
+            addresses_orders_shipping_address_idToaddresses: true,
+          },
+        },
+        sales_order: { select: { addresses: true } },
+        dispatch_route_stops: DISPATCH_TRANSPORTER_STOPS_SELECT,
       },
     });
 
@@ -104,15 +128,17 @@ export class DispatchNoteDataProvider implements IDocumentDataProvider {
     const customer = note.customer || ({} as any);
     const storeAddr = store.addresses?.[0] || {};
 
-    let customerAddress = '';
-    if (note.customer_address) {
-      if (typeof note.customer_address === 'string') {
-        customerAddress = note.customer_address;
-      } else if (typeof note.customer_address === 'object') {
-        const a = note.customer_address as any;
-        customerAddress = [a.address_line1, a.address_line2, a.city, a.state_province].filter(Boolean).join(', ');
-      }
-    }
+    const customerAddress =
+      [
+        note.customer_address,
+        note.order?.shipping_address_snapshot,
+        note.order?.addresses_orders_shipping_address_idToaddresses,
+        note.sales_order?.addresses,
+      ]
+        .map(formatRouteAddress)
+        .find(Boolean) ?? '';
+    // La fecha de emisión, la que la tienda ve y edita, en UTC: la misma del PDF.
+    const issued = note.emission_date ?? note.created_at;
 
     // C.7 + hallazgo 1b — las dos columnas van en BRUTO bajo
     // `money_basis: 'gross'`, y el total persistido NO siempre es bruto: las
@@ -163,13 +189,14 @@ export class DispatchNoteDataProvider implements IDocumentDataProvider {
         id: note.id,
         number: note.dispatch_number,
         date: note.created_at ? new Date(note.created_at).toISOString() : new Date().toISOString(),
-        date_formatted: note.created_at ? new Date(note.created_at).toLocaleDateString('es-CO') : new Date().toLocaleDateString('es-CO'),
+        date_formatted: (issued ? new Date(issued) : new Date()).toLocaleDateString('es-CO', { timeZone: 'UTC' }),
         state: note.state,
         state_label: note.state,
         // The alias was snapshotted as customer_name on creation; never read
         // the mutable order when reprinting a dispatch note.
         customer_alias: note.customer_id == null ? note.customer_name || undefined : undefined,
-        shipping_carrier: note.carrier_name || undefined,
+        shipping_carrier:
+          note.carrier_name || transporterLabel(note.dispatch_route_stops) || note.courier_name?.trim() || undefined,
         shipping_tracking_number: note.tracking_number || undefined,
         notes: note.notes || undefined,
       },

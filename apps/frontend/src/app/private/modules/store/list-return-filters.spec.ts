@@ -34,6 +34,7 @@ import { MembershipPlansService } from './memberships/plans/services';
 import { PaymentDetailPageComponent } from './payment-center/pages/payment-detail-page/payment-detail-page.component';
 import { PaymentsQueuePageComponent } from './payment-center/pages/payments-queue-page/payments-queue-page.component';
 import { PaymentActionsService } from './payment-center/services/payment-actions.service';
+import { PaymentAssistantService } from './payment-center/services/payment-assistant.service';
 import { PaymentCenterService } from './payment-center/services/payment-center.service';
 import { PlanillasListComponent } from './planillas-rutas/components/planillas-list/planillas-list.component';
 import { PlanillasRutasService } from './planillas-rutas/services/planillas-rutas.service';
@@ -100,7 +101,7 @@ const LISTS: Array<{
   { name: 'PQR', path: '/admin/pqrs', component: PqrListPageComponent, service: PqrAdminService, method: 'list', url: { status: 'NEW', pqr_type: 'CLAIM', quick: 'overdue' }, query: { status: 'NEW', pqr_type: 'CLAIM' } },
   { name: 'recetas', path: '/admin/restaurant-ops/recipes', component: RecipesListPageComponent, service: RecipesService, method: 'listPaginated', url: { is_active: 'false' }, query: { is_active: false } },
   { name: 'cartas', path: '/admin/restaurant-ops/menus', component: MenusListPageComponent, service: MenusService, method: 'listPaginated', url: { is_active: 'true' }, query: { is_active: true } },
-  { name: 'pagos por validar', path: '/admin/payments/queue', component: PaymentsQueuePageComponent, service: PaymentCenterService, method: 'queue', url: {}, query: {}, extra: [[PaymentActionsService, {}], [StoreSettingsFacade, {}]] },
+  { name: 'pagos por validar', path: '/admin/payments/queue', component: PaymentsQueuePageComponent, service: PaymentCenterService, method: 'queue', url: {}, query: {}, extra: [[PaymentActionsService, {}], [PaymentAssistantService, {}], [StoreSettingsFacade, {}]] },
   { name: 'transferencias de la organización', path: '/admin/inventory/transfers', component: OrgTransfersComponent, service: OrgTransfersService, method: 'list', url: { status: 'in_transit', alert: 'with_alert' }, query: { status: 'in_transit', with_alert: true }, extra: [[OrgInventoryService, { getLocations: () => EMPTY }]] },
   { name: 'producción', path: '/admin/restaurant-ops/production', component: ProductionOrdersListPageComponent, service: ProductionOrdersService, method: 'listPaginated', url: { status: 'in_progress' }, query: { status: 'in_progress' }, extra: [[ProductionSseService, { listen: () => undefined }], [ProductionSessionService, { plants: signal([]) }], [StoreSettingsFacade, {}]] },
   { name: 'fórmulas', path: '/admin/manufacturing/formulas', component: FormulasListPageComponent, service: ManufacturingFormulasService, method: 'listPaginated', url: { status: 'active' }, query: { status: 'active' } },

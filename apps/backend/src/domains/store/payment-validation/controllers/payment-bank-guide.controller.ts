@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Query, UseGuards } from '@nestjs/common';
 import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { UpdateBankGuideDto } from '../dto/bank-guide.dto';
+import { NoticeSourceQueryDto } from '../dto/notice-sources.dto';
 import { PaymentBankGuideService } from '../services/payment-bank-guide.service';
 
 /** QUI-1447 — paso a paso «Conectar mi banco» (mismos permisos que configurar el asistente). */
@@ -16,8 +17,8 @@ export class PaymentBankGuideController {
 
   @Get()
   @Permissions('store:payments:view')
-  async progress() {
-    return this.responseService.success(await this.guide.get(), 'Avance de la conexión obtenido');
+  async progress(@Query() { source_id }: NoticeSourceQueryDto) {
+    return this.responseService.success(await this.guide.get(source_id), 'Avance de la conexión obtenido');
   }
 
   @Get('images')
@@ -28,7 +29,7 @@ export class PaymentBankGuideController {
 
   @Patch()
   @Permissions('store:payments:validate')
-  async update(@Body() dto: UpdateBankGuideDto) {
-    return this.responseService.success(await this.guide.update(dto), 'Avance de la conexión guardado');
+  async update(@Body() dto: UpdateBankGuideDto, @Query() { source_id }: NoticeSourceQueryDto) {
+    return this.responseService.success(await this.guide.update(dto, source_id), 'Avance de la conexión guardado');
   }
 }

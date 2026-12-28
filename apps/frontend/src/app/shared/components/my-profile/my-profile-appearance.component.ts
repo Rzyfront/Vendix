@@ -11,6 +11,7 @@ import { Actions, ofType } from '@ngrx/effects';
 import { Observable, map } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
+import { PAYMENT_VOICE_PERMISSION } from '../../../core/services/payment-voice/payment-voice.types';
 import { ThemeService } from '../../../core/services/theme.service';
 import {
   DEFAULT_UI_SCALE,
@@ -24,6 +25,7 @@ import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
+import { PaymentVoiceDeviceComponent } from '../payment-voice-device/payment-voice-device.component';
 import { SpinnerComponent } from '../spinner/spinner.component';
 import { MyProfileVoiceComponent } from './my-profile-voice.component';
 
@@ -82,6 +84,7 @@ function themeOf(config: UserConfig | null | undefined): Theme {
     IconComponent,
     SpinnerComponent,
     MyProfileVoiceComponent,
+    PaymentVoiceDeviceComponent,
   ],
   template: `
     @if (failed()) {
@@ -178,6 +181,22 @@ function themeOf(config: UserConfig | null | undefined): Theme {
           }
         }
 
+        <!-- QUI-1465: el cajero ajusta o calla aquí los pagos en su equipo -->
+        @if (hasPaymentVoice()) {
+          @defer (on viewport) {
+            <section
+              class="rounded-2xl border border-border bg-surface p-4 shadow-sm md:p-6"
+              aria-label="Pagos en voz alta"
+              data-testid="my-profile-payment-voice"
+            >
+              <p class="mb-1 text-xs font-semibold text-text-secondary">Pagos en voz alta</p>
+              <app-payment-voice-device />
+            </section>
+          } @placeholder {
+            <div class="h-24"></div>
+          }
+        }
+
         <div
           class="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 rounded-2xl border border-border bg-surface p-3 shadow-sm"
         >
@@ -247,6 +266,14 @@ export class MyProfileAppearanceComponent {
       this.appType() === 'STORE_ADMIN' &&
       (this.authFacade.ownerFlag() || this.authFacade.adminFlag()) &&
       this.storeSettings.vexEnabled(),
+  );
+
+  /** Para quien puede oír pagos (cocina no). Ajusta solo este equipo; se guarda al elegirlo. */
+  protected readonly hasPaymentVoice = computed(
+    () =>
+      this.appType() === 'STORE_ADMIN' &&
+      this.storeSettings.settings()?.payment_voice?.enabled === true &&
+      this.authFacade.hasPermission(PAYMENT_VOICE_PERMISSION),
   );
 
   protected readonly canSave = computed(() => !this.saving() && this.hasUnsavedChanges());

@@ -544,6 +544,29 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(printer()).toHaveBeenCalledTimes(1);
     });
 
+    it('un certificado sale directo en su propia hoja; en rollo, por el navegador', async () => {
+      const sheet = {
+        document: 'withholding_certificate' as const,
+        body: '<p>Certificado</p>',
+        title: 'Certificado 2026',
+        direct: { document: 'withholding_practiced' as const, documentId: 2026 },
+      };
+      sendLocal.and.resolveTo({ jobs: [job(1)], browserDocuments: [], announced: true });
+      expect((await service.print(sheet)).format).toBe('a4');
+      const [sent] = sendLocal.calls.mostRecent().args;
+      expect(sent).toEqual(jasmine.objectContaining({ document: 'withholding_practiced', widthMm: 210 }));
+      // De aquí lee el servidor el tamaño y los márgenes.
+      expect(sent.html).toMatch(/@page \{ size: (A4|210mm 297mm); margin: 20mm 20mm 20mm 20mm; \}/i);
+      expect(printer()).not.toHaveBeenCalled();
+
+      await service.print({ ...sheet, overrides: { format: 'thermal_80' } });
+      expect(sendLocal).toHaveBeenCalledTimes(1);
+      expect(printer()).toHaveBeenCalledTimes(1);
+      sendLocal.and.resolveTo(null);
+      await service.print(sheet);
+      expect(printer()).toHaveBeenCalledTimes(2);
+    });
+
     it('un separado en A4 de fábrica sale en el rollo de los tickets si hay impresora', async () => {
       const sheet = {
         document: 'layaway' as const,

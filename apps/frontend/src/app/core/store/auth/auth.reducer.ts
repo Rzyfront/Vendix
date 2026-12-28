@@ -124,7 +124,7 @@ export const authReducer = createReducer(
     loading: true,
   })),
 
-  on(AuthActions.refreshTokenSuccess, (state, { tokens, attendance_enabled, panel_order }) => {
+  on(AuthActions.refreshTokenSuccess, (state, { tokens, attendance_enabled, panel_order, voice_mode }) => {
     const settings = state.store_settings;
     // La configuración solo se copia si el dato cambió: quien la lee no se entera de cada renovación.
     const attendanceChanged =
@@ -136,13 +136,16 @@ export const authReducer = createReducer(
       !!settings &&
       panel_order !== undefined &&
       JSON.stringify(panel_order) !== JSON.stringify(settings.panel_order ?? null);
+    // QUI-1466: el equipo que sigue a la tienda cambia de voz sin volver a entrar.
+    const voiceChanged = !!settings && !!voice_mode && voice_mode !== settings.voice?.default_mode;
     const newState = {
       ...state,
-      ...((attendanceChanged || orderChanged) && {
+      ...((attendanceChanged || orderChanged || voiceChanged) && {
         store_settings: {
           ...settings,
           ...(attendanceChanged && { attendance: { enabled: attendance_enabled } }),
           ...(orderChanged && { panel_order: panel_order ?? undefined }),
+          ...(voiceChanged && { voice: { ...settings.voice, default_mode: voice_mode } }),
         },
       }),
       tokens,
@@ -688,6 +691,17 @@ export const authReducer = createReducer(
       error: null,
     };
     // Save to localStorage to keep runtime hydration consistent
+    saveAuthState(newState);
+    return newState;
+  }),
+
+  on(AuthActions.storeVoiceModeSynced, (state, { voice_mode }) => {
+    const settings = state.store_settings;
+    if (!settings || settings.voice?.default_mode === voice_mode) return state;
+    const newState = {
+      ...state,
+      store_settings: { ...settings, voice: { ...settings.voice, default_mode: voice_mode } },
+    };
     saveAuthState(newState);
     return newState;
   }),

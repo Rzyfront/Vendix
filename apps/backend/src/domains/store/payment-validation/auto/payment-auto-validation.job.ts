@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
 import { PaymentAutoValidationService } from './payment-auto-validation.service';
 
 /**
@@ -18,6 +19,7 @@ export class PaymentAutoValidationJob {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly auto: PaymentAutoValidationService,
+    private readonly disclaimer: PaymentDisclaimerService,
   ) {}
 
   @Cron('* * * * *')
@@ -40,12 +42,18 @@ export class PaymentAutoValidationJob {
       where: { enabled: true, mode: 'auto', auto_enabled_at: { not: null } },
       select: { store_id: true, store: { select: { organization_id: true } } },
     })) as Array<{ store_id: number; store: { organization_id: number | null } | null }>;
+    // Sin aceptar el aviso de responsabilidad vigente, la tienda queda solo con sugerencias (QUI-1464).
+    const accepted = await this.disclaimer.acceptedStores(active.map(({ store_id }) => store_id));
     let validated = 0;
     for (const { store_id, store } of active) {
       try {
         validated += await RequestContextService.runIsolated(
           { is_super_admin: false, is_owner: false, store_id, organization_id: store?.organization_id ?? undefined },
-          () => this.auto.sweepStore(),
+          async () => {
+            if (accepted.has(store_id)) return this.auto.sweepStore();
+            await this.disclaimer.notifyPaused();
+            return 0;
+          },
         );
       } catch (error) {
         this.logger.error(`PAYVAL_AUTO store=${store_id} failed: ${(error as Error)?.message}`);

@@ -93,7 +93,7 @@
     icon="landmark"
     variant="glass"
     [showBackButton]="true"
-    backRoute="/admin/payments/list"
+    [backRoute]="backRoute"
     [badgeText]="overview()?.label ?? ''"
     [badgeVariant]="overview()?.variant ?? null"
     [badgeOnMobile]="true"
@@ -355,8 +355,8 @@
 
                 @case (STEP.mail) {
                   <p class="text-sm text-text-secondary">
-                    Escribe el correo donde te llegan los avisos de {{ bankName() }}. Queda guardado como el único autorizado para
-                    enviarlos a Vendix.
+                    Escribe el correo donde te llegan los avisos de {{ bankName() }}. Solo valen los que lleguen desde ese correo.
+                    Si otro banco te escribe a otro correo, lo agregas después en el Asistente de validación.
                   </p>
                   @if (canEdit()) {
                     <app-input
@@ -368,10 +368,20 @@
                       [control]="emailCtrl"
                       (inputBlur)="onEmailInput()"
                     />
+                    @if (s.source) {
+                      <app-input
+                        class="mt-3 block"
+                        label="Nombre fácil"
+                        placeholder="Correo del local"
+                        helperText="Para reconocerlo en la lista de correos que avisan."
+                        [formControl]="nameCtrl"
+                        [control]="nameCtrl"
+                      />
+                    }
                     @if (replacedEmail(); as current) {
                       <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle" data-testid="replaced-email">
-                        Vendix recibe los avisos de un solo correo. Si lo cambias, dejan de llegar los que hoy salen de
-                        <strong class="break-all">{{ current }}</strong>. Si usas varios bancos, haz que todos te escriban al mismo correo.
+                        Vas a reemplazar <strong class="break-all">{{ current }}</strong>: sus avisos dejan de valer. Si quieres usar los
+                        dos, no lo cambies y toca «Agregar otro correo» en el Asistente de validación.
                       </app-alert-banner>
                     }
                   } @else {
@@ -421,10 +431,16 @@
                     <div class="rounded-xl border border-border bg-background p-4 text-center" aria-live="polite" data-testid="test-notice">
                       <app-icon name="check-circle" [size]="32" class="mx-auto text-success" />
                       <p class="mt-2 text-sm font-semibold text-text-primary">{{ overview()?.state === 'quiet' ? 'Último aviso que llegó' : 'Llegó el aviso' }}</p>
-                      <p class="font-mono text-2xl font-black text-text-primary">{{ money(notice.amount) }}</p>
-                      <p class="text-sm text-text-secondary">
-                        {{ notice.payer_name ? 'De ' + notice.payer_name : 'El aviso no dice quién pagó' }}
-                      </p>
+                      @if (notice.id) {
+                        <p class="font-mono text-2xl font-black text-text-primary">{{ money(notice.amount) }}</p>
+                        <p class="text-sm text-text-secondary">
+                          {{ notice.payer_name ? 'De ' + notice.payer_name : 'El aviso no dice quién pagó' }}
+                        </p>
+                      } @else {
+                        <p class="mt-1 text-sm text-text-secondary">
+                          Este correo funciona. El aviso es de otra tienda, o espera en la Bandeja a que elijas de cuál es.
+                        </p>
+                      }
                       <p class="text-xs text-text-secondary">{{ formatDate(notice.received_at) }}</p>
                       @if (canEdit()) {
                         <app-button variant="ghost" size="sm" (clicked)="listenAgain()">Probar otra vez</app-button>

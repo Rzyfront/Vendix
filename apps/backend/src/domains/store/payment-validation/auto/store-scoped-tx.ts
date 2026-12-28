@@ -35,6 +35,8 @@ export function storeScopedTx(tx: any, storeId: number): StorePrismaService {
     });
   return new Proxy({} as any, {
     get(_target, name) {
+      // Quien lo pide ya dice las tiendas: un correo compartido mira las cuentas de todas las suyas.
+      if (name === 'withoutScope') return () => tx;
       const member = tx[name];
       if (STORE_TABLES.has(String(name))) return scopedModel(member);
       return typeof member === 'function' ? member.bind(tx) : member;

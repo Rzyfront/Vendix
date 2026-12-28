@@ -318,6 +318,22 @@ export function cashDiffLabel(diff: number | null | undefined): string {
 
       }
 
+      <!-- Transferencias (QUI-1463): informativo, no entra al arqueo -->
+      @if (r.transfers; as transfers) {
+        <section class="csr-sec">
+          <h3 class="csr-title">Transferencias</h3>
+          <div class="csr-row">
+            <span>Confirmadas ({{ transfers.confirmed.count }})</span>
+            <span class="csr-num">{{ transfers.confirmed.total | currency }}</span>
+          </div>
+          <div class="csr-row">
+            <span>Faltan por confirmar ({{ transfers.missing.count }})</span>
+            <span class="csr-num">{{ transfers.missing.total | currency }}</span>
+          </div>
+          <p class="csr-notes">Así estaban al generar este reporte. Solo ventas de este turno.</p>
+        </section>
+      }
+
       <!-- Ventas -->
       @let sl = sales();
       <section class="csr-sec">

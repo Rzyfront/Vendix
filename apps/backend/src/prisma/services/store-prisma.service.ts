@@ -387,14 +387,19 @@ export class StorePrismaService extends BasePrismaService {
     // propio NOT NULL).
     'payment_assistant_settings',
     'payment_assistant_destination_accounts',
+    'payment_disclaimer_acceptances',
     'bank_payment_notices',
     'bank_payment_notice_uses',
+    // QUI-1467 — un correo se lee siempre por sus tiendas: esta fila trae `store_id`.
+    'payment_notice_source_stores',
     'payment_validation_records',
     'payment_validation_events',
     'payment_assistant_ai_usage',
     // QUI-1197 F4 — IA opcional (store_id propio NOT NULL).
     'payment_ai_analyses',
     'payment_receipt_fingerprints',
+    'payment_checks',
+    'payment_blocked_attempts',
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
@@ -2739,12 +2744,20 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.payment_assistant_destination_accounts;
   }
 
+  get payment_disclaimer_acceptances() {
+    return this.scoped_client.payment_disclaimer_acceptances;
+  }
+
   get bank_payment_notices() {
     return this.scoped_client.bank_payment_notices;
   }
 
   get bank_payment_notice_uses() {
     return this.scoped_client.bank_payment_notice_uses;
+  }
+
+  get payment_notice_source_stores() {
+    return this.scoped_client.payment_notice_source_stores;
   }
 
   get payment_validation_records() {
@@ -2765,6 +2778,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get payment_receipt_fingerprints() {
     return this.scoped_client.payment_receipt_fingerprints;
+  }
+
+  get payment_checks() {
+    return this.scoped_client.payment_checks;
+  }
+
+  get payment_blocked_attempts() {
+    return this.scoped_client.payment_blocked_attempts;
   }
 
   get crm_notes() {

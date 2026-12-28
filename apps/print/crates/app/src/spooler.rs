@@ -27,7 +27,9 @@ const VAGUE_ERROR: &str = "Windows reporta un error";
 /// Cuánto se espera a que la impresora se recupere sola.
 const STUCK: Duration = Duration::from_secs(8);
 /// Una hoja que no termina en este tiempo, aunque Windows no diga por qué.
-const TOO_LONG: Duration = Duration::from_secs(90);
+pub const TOO_LONG: Duration = Duration::from_secs(90);
+/// Lo mínimo que se mira la cola cuando entregar un documento se llevó casi todo su tiempo.
+pub const LAST_LOOK: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct WinPrinter {
@@ -266,7 +268,7 @@ pub fn withdraw(name: &str, document: &str) -> bool {
 /// Espera a que esos trabajos salgan de la cola de Windows. Si se atascan los
 /// quita: no deben salir solos más tarde, cuando alguien ya los mandó a otra parte.
 /// `sent` son los que se enviaron: si en la cola hay menos, alguno ya salió.
-pub fn settle(name: &str, ids: &[u32], sent: usize) -> Result<(), Fault> {
+pub fn settle(name: &str, ids: &[u32], sent: usize, limit: Duration) -> Result<(), Fault> {
     let printer = Printer::open(name).map_err(|_| unsure())?;
     let start = Instant::now();
     let mut stuck: Option<Instant> = None;
@@ -292,7 +294,7 @@ pub fn settle(name: &str, ids: &[u32], sent: usize) -> Result<(), Fault> {
             .or_else(|| printer.state().and_then(|(s, _)| s.err()));
         match trouble {
             Some(why) if stuck.get_or_insert_with(Instant::now).elapsed() > STUCK => break why,
-            None if start.elapsed() > TOO_LONG => break "La impresora no termina",
+            None if start.elapsed() > limit => break "La impresora no termina",
             Some(_) => {}
             None => stuck = None,
         }

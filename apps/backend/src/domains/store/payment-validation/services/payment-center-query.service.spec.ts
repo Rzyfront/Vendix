@@ -2,8 +2,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentCenterQueryService } from './payment-center-query.service';
 
 // Se mockea la clase de conciliación: aquí solo importa su contrato.
-jest.mock('./payment-matching.service', () => ({ PaymentMatchingService: class {} }));
+jest.mock('./payment-matching.service', () => ({
+  PaymentMatchingService: class {},
+  lastDigits: (value: string | null) => value?.slice(-4) ?? null,
+}));
 jest.mock('../auto/payment-auto-validation.service', () => ({ PaymentAutoValidationService: class {} }));
+
+jest.mock('../disclaimer/payment-disclaimer.service', () => ({ PaymentDisclaimerService: class {} }));
 
 const STORE_ID = 7;
 
@@ -14,6 +19,7 @@ describe('PaymentCenterQueryService', () => {
   let matching: { summarize: jest.Mock; getSettings: jest.Mock };
   let s3: { getPresignedUrl: jest.Mock };
   let auto: { explain: jest.Mock };
+  let disclaimer: { isAccepted: jest.Mock };
 
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.run({ store_id: STORE_ID, organization_id: 1, user_id: 9, is_super_admin: false, is_owner: true }, fn);
@@ -66,7 +72,8 @@ describe('PaymentCenterQueryService', () => {
     };
     s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/receipt') };
     auto = { explain: jest.fn().mockResolvedValue(null) };
-    service = new PaymentCenterQueryService(prisma, matching as any, s3 as any, auto as any);
+    disclaimer = { isAccepted: jest.fn().mockResolvedValue(true) };
+    service = new PaymentCenterQueryService(prisma, matching as any, s3 as any, auto as any, disclaimer as any);
   });
 
   describe('list', () => {
@@ -324,6 +331,17 @@ describe('PaymentCenterQueryService', () => {
       expect(auto.explain).not.toHaveBeenCalled();
     });
 
+    it('QUI-1464: sin aceptar el aviso de responsabilidad vigente dice que está en pausa', async () => {
+      raw.$queryRaw.mockResolvedValue([orderRow()]);
+      disclaimer.isAccepted.mockResolvedValue(false);
+      auto.explain.mockResolvedValueOnce({ status: 'ready', reasons: [] });
+      expect((await run(() => service.detail('order_payment:11'))).auto_validation).toMatchObject({
+        status: 'blocked', reasons: [{ code: 'disclaimer_pending' }],
+      });
+      // Con la automática apagada no se nombra.
+      expect((await run(() => service.detail('order_payment:11'))).auto_validation).toBeNull();
+    });
+
     it('404 cuando el pago no es de la tienda', async () => {
       raw.$queryRaw.mockResolvedValue([]);
       await expect(run(() => service.detail('order_payment:99'))).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_FOUND' });
@@ -351,7 +369,14 @@ describe('PaymentCenterQueryService', () => {
       prisma.bank_payment_notices.findFirst.mockResolvedValue({
         id: 4, bank: 'bancolombia', amount: '150000.00', currency: 'COP',
         occurred_at: new Date('2027-03-01T09:30:00Z'), payer_name: 'ANA PEREZ', destination_account_last4: '1234', reference: null,
+        source: { name: 'Correo del local', email: 'local@example.com' },
       });
+      prisma.payment_assistant_destination_accounts = {
+        findMany: jest.fn().mockResolvedValue([
+          { bank_account: { name: 'Ahorros', account_number: '99991234', bank_name: 'Bancolombia', bank_code: null } },
+          { bank_account: { name: 'Nequi caja', account_number: '3000001234', bank_name: 'Nequi', bank_code: null } },
+        ]),
+      };
       prisma.order_events.findMany.mockResolvedValue([
         { created_at: new Date('2027-03-01T09:00:00Z'), event_type: 'payment_registered', actor_user_id: null, actor_label: 'Ana Pérez', payload: null },
       ]);
@@ -382,6 +407,10 @@ describe('PaymentCenterQueryService', () => {
         explanation: 'Valor exacto',
       });
       expect(out.matched_notice).toMatchObject({ id: 4, bank: 'bancolombia', amount: 150000, payer_name: 'ANA PEREZ', destination_account_last4: '1234', method: 'manual' });
+      // QUI-1467: por qué correo y a qué cuenta entró.
+      expect(out.matched_notice).toMatchObject({
+        source: { name: 'Correo del local', email: 'local@example.com' }, destination_account_name: 'Ahorros',
+      });
       expect(out.history.map((h: any) => h.action)).toEqual(['payment_registered', 'rejected']);
       expect(out.history[0].actor).toEqual({ id: null, name: 'Ana Pérez' });
       expect(out.history[1]).toMatchObject({ actor: { id: 20, name: 'Luis Gómez' }, reason: 'No coincide el valor' });

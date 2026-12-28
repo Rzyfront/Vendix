@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { formatRatePercent } from '../utils/withholding-rate.util';
 import { DocumentPrintService } from '../../../../../shared/services/print';
+import { CertificateFormat } from '../../../../../shared/services/vendix-print/vendix-print.models';
 import {
   WithholdingCertificateData,
   SufferedWithholdingCertificateData,
@@ -95,6 +96,8 @@ export class WithholdingCertificatePrintService {
     certificate: WithholdingCertificateData,
   ): Promise<void> {
     await this.print(
+      'withholding_practiced',
+      certificate.year,
       this.generateCertificateBody(certificate),
       `Certificado de Retención en la Fuente ${certificate.year} - ${certificate.supplier_name}`,
     );
@@ -105,6 +108,8 @@ export class WithholdingCertificatePrintService {
     certificate: SufferedWithholdingCertificateData,
   ): Promise<void> {
     await this.print(
+      'withholding_suffered',
+      certificate.year,
       this.generateSufferedCertificateBody(certificate),
       `Certificado de Retención Sufrida ${certificate.year} - ${certificate.counterparty_name}`,
     );
@@ -115,17 +120,26 @@ export class WithholdingCertificatePrintService {
     certificate: EmployeeIncomeCertificateData,
   ): Promise<void> {
     await this.print(
+      'withholding_employee_certificate',
+      certificate.year,
       this.generateEmployeeCertificateBody(certificate),
       `Certificado de Ingresos y Retenciones ${certificate.year} - ${certificate.employee_name}`,
     );
   }
 
-  private async print(body: string, title: string): Promise<void> {
+  private async print(
+    document: CertificateFormat,
+    year: number,
+    body: string,
+    title: string,
+  ): Promise<void> {
     await this.documentPrint.print({
       document: 'withholding_certificate',
       body,
       title,
       styles: WITHHOLDING_CERTIFICATE_PRINT_STYLES,
+      // Sin el documento de la persona: el título ya dice de quién es.
+      direct: { document, documentId: year },
     });
   }
 

@@ -39,6 +39,7 @@ import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { ReceiptViewerComponent } from '../../components/receipt-viewer/receipt-viewer.component';
 import { PaymentReceiptUploadComponent } from '../../components/payment-receipt-upload/payment-receipt-upload.component';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { ReceiptAiReadingComponent } from '../../components/receipt-ai-reading/receipt-ai-reading.component';
 import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant, validationLabel } from '../../utils/payment-center-view.util';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
@@ -53,7 +54,7 @@ interface CandidateView {
 const REVERT_ROLES = ['owner', 'admin', 'OWNER', 'ADMIN'];
 
 /** Tabs of the module a detail can return to. */
-const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices'];
+const BACK_ROUTES = ['/admin/payments/list', '/admin/payments/queue', '/admin/payments/notices', '/admin/payments/protected'];
 
 /** `history.state.from` set by the tab that opened the detail; anything else goes to the list. */
 export function backRouteFromState(state: unknown): string {
@@ -96,6 +97,7 @@ export function isRevertible(paymentState: string, orderState: string | null | u
     ReceiptViewerComponent,
     ReceiptAiReadingComponent,
     PaymentReceiptUploadComponent,
+    PaymentDisclaimerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payment-detail-page.component.html',

@@ -28,7 +28,7 @@ export class KdsVoiceController {
   ) {}
 
   /**
-   * ¿La tienda tiene encendida la voz? El tablero lo lee al entrar: quien cocina
+   * ¿La tienda tiene encendida la voz, y cuál eligió? El tablero lo lee al entrar: quien cocina
    * no siempre puede leer la configuración. Lleva `/status` porque
    * `GET store/kds/voice` lo atendería `GET store/kds/:id`.
    */

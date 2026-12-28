@@ -10,7 +10,12 @@ import {
   StartPrintJobDto,
   SyncPrintersDto,
 } from './dto/print-agent.dto';
-import { CreateLocalPrintJobDto, CreatePrintJobDto, UpdatePrintPrinterDto } from './dto/vendix-print.dto';
+import {
+  CreateLocalPrintJobDto,
+  CreatePrintJobDto,
+  SavePrintRouteDto,
+  UpdatePrintPrinterDto,
+} from './dto/vendix-print.dto';
 import { ErrorCodes } from '../../../common/errors';
 
 /**
@@ -69,9 +74,17 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
       { format_type: 'pos_electronic_invoice', document_id: '5', trigger: 'manual', request_id },
       { format_type: 'dispatch_note', document_id: '6', trigger: 'manual', request_id },
       { format_type: 'cash_session_close', document_id: '7', trigger: 'manual', request_id },
+      { format_type: 'quotation', document_id: '8', trigger: 'manual', request_id },
+      { format_type: 'purchase_order', document_id: '9', trigger: 'manual', request_id },
+      { format_type: 'fiscal_electronic_invoice', document_id: '10', trigger: 'manual', request_id },
+      { format_type: 'dispatch_route', document_id: '11', trigger: 'manual', request_id },
     ];
     for (const body of bodies) expect(await accept(CreatePrintJobDto, body)).toMatchObject(body);
     await expect(accept(CreatePrintJobDto, { ...bodies[3], notices: ['otro'] })).rejects.toThrow();
+    // Un certificado lo arma la pantalla: se asigna, pero no se pide por su número.
+    const certificate = { format_type: 'withholding_practiced' };
+    await expect(accept(CreatePrintJobDto, { ...bodies[3], ...certificate })).rejects.toThrow();
+    await accept(SavePrintRouteDto, { ...certificate, printer_id: 1 });
 
     const local = {
       document: 'pre_bill', document_id: 'cart', title: 'Ticket', html: '<html></html>', copies: 1,
@@ -79,6 +92,10 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
     };
     expect(await accept(CreateLocalPrintJobDto, local)).toMatchObject(local);
     await expect(accept(CreateLocalPrintJobDto, { ...local, width_mm: 216 })).rejects.toThrow();
+    const { width_mm: _, printable_width_mm: __, content_width_mm: ___, ...sheet } = local;
+    await expect(accept(CreateLocalPrintJobDto, sheet)).rejects.toThrow();
+    const localCertificate = { ...sheet, document: 'withholding_practiced' };
+    expect(await accept(CreateLocalPrintJobDto, localCertificate)).toMatchObject(localCertificate);
   });
 
   it('responde todo lo que la app lee, en el recorrido completo', async () => {
@@ -133,6 +150,22 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
     await store(() => choose({ dpi: null }));
     expect(await claimed(printers[0], 'd')).toBeNull();
     await expect(accept(UpdatePrintPrinterDto, { dpi: 300 })).rejects.toThrow();
+  });
+
+  it('lleva a la app la página de una hoja, y ninguna en un rollo', async () => {
+    const { respuestas: added } = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../../print/contrato-v1-hojas.json'), 'utf8'),
+    );
+    const t = buildVendixPrint();
+    const { agent, printers } = t.linkAgent(STORE, 'Oficina', 'Caja');
+    printers[0].paper_width_mm = 216;
+    const store = <T>(run: () => Promise<T>) => inStore(STORE, run);
+    for (const { id } of printers) await store(() => t.jobs.printTest(id, `p-${id}`));
+    const [sheet, roll] = (await store(() => t.agentJobs.claim(agent.id))) as any[];
+    expectReadable(sheet.page, added.claim[0].page);
+    expectReadable(sheet.page.margins, added.claim[0].page.margins);
+    expect(sheet.paper_width_mm).toBe(added.claim[0].paper_width_mm);
+    expect(roll.page).toBe(added.claim[1].page);
   });
 
   it('el rechazo de un equipo desvinculado conserva su código', () => {

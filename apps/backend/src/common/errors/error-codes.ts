@@ -783,6 +783,25 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
   },
+  // QUI-1455 — hojas carta y media carta.
+  VENDIX_PRINT_PAPER_MISMATCH_001: {
+    code: 'VENDIX_PRINT_PAPER_MISMATCH_001',
+    httpStatus: 409,
+    devMessage:
+      'El papel no coincide: un documento de hoja va a una impresora de hojas, y uno de rollo, a una de rollo.',
+  },
+  VENDIX_PRINT_PAPER_IN_USE_001: {
+    code: 'VENDIX_PRINT_PAPER_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime cada una» y vuelve a intentar.',
+  },
+  VENDIX_PRINT_SHEETS_UNSUPPORTED_001: {
+    code: 'VENDIX_PRINT_SHEETS_UNSUPPORTED_001',
+    httpStatus: 409,
+    devMessage:
+      'Para imprimir en hojas, la impresora debe estar instalada en Windows y su equipo tener Vendix Print 1.1 o más reciente.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -9341,6 +9360,8 @@ export const ErrorCodes = {
   // QUI-1449 — validación automática (en pruebas).
   PAYVAL_AUTO_ACK_REQUIRED: { code: 'PAYVAL_AUTO_ACK_REQUIRED', httpStatus: 409, devMessage: 'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.' },
   PAYVAL_AUTO_REQUIRES_ASSISTANT: { code: 'PAYVAL_AUTO_REQUIRES_ASSISTANT', httpStatus: 409, devMessage: 'Activa el asistente de validación antes de elegir la validación automática.' },
+  // QUI-1464 — aviso de responsabilidad del asistente.
+  PAYVAL_DISCLAIMER_REQUIRED: { code: 'PAYVAL_DISCLAIMER_REQUIRED', httpStatus: 409, devMessage: 'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
   PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
   PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },
@@ -9358,6 +9379,29 @@ export const ErrorCodes = {
   PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
   PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
   PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
+  // QUI-1467 — correos que avisan.
+  PAYVAL_SOURCE_NOT_FOUND: { code: 'PAYVAL_SOURCE_NOT_FOUND', httpStatus: 404, devMessage: 'Ese correo ya no está en tu lista.' },
+  PAYVAL_SOURCE_EMAIL_TAKEN: { code: 'PAYVAL_SOURCE_EMAIL_TAKEN', httpStatus: 409, devMessage: 'Ese correo ya está en tu lista. Agrega sus cuentas ahí.' },
+  PAYVAL_SOURCE_STORES_FORBIDDEN: { code: 'PAYVAL_SOURCE_STORES_FORBIDDEN', httpStatus: 403, devMessage: 'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.' },
+  PAYVAL_SOURCE_STORES_INVALID: { code: 'PAYVAL_SOURCE_STORES_INVALID', httpStatus: 400, devMessage: 'Elige al menos una tienda activa de tu organización.' },
+  PAYVAL_SOURCE_STORE_CURRENT: { code: 'PAYVAL_SOURCE_STORE_CURRENT', httpStatus: 400, devMessage: 'Para que este correo deje de atender la tienda en la que estás, cámbialo desde otra de sus tiendas.' },
+  PAYVAL_SOURCE_NAME_REQUIRED: { code: 'PAYVAL_SOURCE_NAME_REQUIRED', httpStatus: 400, devMessage: 'Escribe un nombre fácil para el correo.' },
+  PAYVAL_HOLD_NOT_FOUND: { code: 'PAYVAL_HOLD_NOT_FOUND', httpStatus: 404, devMessage: 'Ese aviso ya no está pendiente de ubicar.' },
+  PAYVAL_HOLD_ASSISTANT_OFF: { code: 'PAYVAL_HOLD_ASSISTANT_OFF', httpStatus: 409, devMessage: 'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.' },
+  // QUI-1462 — «¿entró este pago?» desde Vex y WhatsApp.
+  PAYVAL_CHECK_NOT_FOUND: { code: 'PAYVAL_CHECK_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos esta consulta de pago.' },
+  PAYVAL_CHECK_FORBIDDEN: { code: 'PAYVAL_CHECK_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.' },
+  PAYVAL_CHECK_APPLY_FORBIDDEN: { code: 'PAYVAL_CHECK_APPLY_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite validar pagos. Pídeselo al dueño.' },
+  PAYVAL_CHECK_INPUT: { code: 'PAYVAL_CHECK_INPUT', httpStatus: 400, devMessage: 'Envía la foto del comprobante o el valor del pago, no ambos.' },
+  PAYVAL_CHECK_NOT_CONFIRMED: { code: 'PAYVAL_CHECK_NOT_CONFIRMED', httpStatus: 409, devMessage: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.' },
+  PAYVAL_CHECK_SALE_MISMATCH: { code: 'PAYVAL_CHECK_SALE_MISMATCH', httpStatus: 409, devMessage: 'El valor de esta venta no es igual al que llegó al banco.' },
+  PAYVAL_CHECK_IN_PROGRESS: { code: 'PAYVAL_CHECK_IN_PROGRESS', httpStatus: 409, devMessage: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.' },
+  PAYVAL_CHECK_RECEIPT_USED: { code: 'PAYVAL_CHECK_RECEIPT_USED', httpStatus: 409, devMessage: 'Este comprobante ya se usó en otra venta. No lo uses para esta.' },
+  PAYVAL_CHECK_NEEDS_REVIEW: { code: 'PAYVAL_CHECK_NEEDS_REVIEW', httpStatus: 409, devMessage: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.' },
+  // QUI-1465: anuncio de pagos en voz alta.
+  PAYVOICE_EVENT_NOT_FOUND: { code: 'PAYVOICE_EVENT_NOT_FOUND', httpStatus: 404, devMessage: 'Ese anuncio de pago no existe o ya venció.' },
+  // QUI-1463 — panel «Plata protegida».
+  PAYVAL_INSIGHTS_STORE_DENIED: { code: 'PAYVAL_INSIGHTS_STORE_DENIED', httpStatus: 403, devMessage: 'No tienes permiso para ver los pagos de esa sede.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },
