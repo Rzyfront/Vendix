@@ -1357,7 +1357,7 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(cash_out.tax_refund) ${inPrevious}, 0) AS previous_tax_refund,
         COALESCE(SUM(cash_out.amount), 0) AS accumulated_amount
       FROM (
-        SELECT r.amount, r.tax_refund,
+        SELECT r.amount + r.interest_refund AS amount, r.tax_refund,
           COALESCE(r.processed_at, r.requested_at, r.created_at) AS at
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id
@@ -2354,6 +2354,7 @@ export class FinancialAnalyticsService {
         },
         _sum: {
           amount: true,
+          interest_refund: true,
           subtotal_refund: true,
           tax_refund: true,
           shipping_refund: true,
@@ -2367,6 +2368,7 @@ export class FinancialAnalyticsService {
         },
         _sum: {
           amount: true,
+          interest_refund: true,
           subtotal_refund: true,
           tax_refund: true,
           shipping_refund: true,
@@ -2382,7 +2384,7 @@ export class FinancialAnalyticsService {
           created_at: { gte: startDate, lte: endDate },
         },
         _count: { id: true },
-        _sum: { amount: true },
+        _sum: { amount: true, interest_refund: true },
       }),
       // Top refunded products via refund_items → order_items → product. Rows
       // whose refund has no items have nothing per product to attribute to.
@@ -2459,7 +2461,7 @@ export class FinancialAnalyticsService {
       >(Prisma.sql`
         SELECT
           ${localPeriodSql('r.created_at', tz, granularity)} AS period,
-          COALESCE(SUM(r.amount), 0) AS amount,
+          COALESCE(SUM(r.amount + r.interest_refund), 0) AS amount,
           COUNT(*) AS count
         FROM refunds r
         JOIN orders o ON o.id = r.order_id
@@ -2510,8 +2512,12 @@ export class FinancialAnalyticsService {
       tax: Number(previousPeriodRevenue._sum.tax_amount || 0),
     });
 
-    const totalRefunds = Number(currentPeriod._sum.amount || 0);
-    const previousRefunds = Number(previousPeriod._sum.amount || 0);
+    // QUI-1398: interest of a credit sale given back is money that left too, but it is
+    // not in `amount` and never was revenue: the cards add it, the return rate does not.
+    const interestRefunds = Number(currentPeriod._sum.interest_refund || 0);
+    const previousInterestRefunds = Number(previousPeriod._sum.interest_refund || 0);
+    const totalRefunds = Number(currentPeriod._sum.amount || 0) + interestRefunds;
+    const previousRefunds = Number(previousPeriod._sum.amount || 0) + previousInterestRefunds;
     const subtotalRefunds = Number(currentPeriod._sum.subtotal_refund || 0);
     const shippingRefunds = Number(currentPeriod._sum.shipping_refund || 0);
     const inconsistentCount = Number(inconsistentRows?.[0]?.count ?? 0);
@@ -2527,7 +2533,7 @@ export class FinancialAnalyticsService {
       const key = reason ?? '';
       const bucket = reasonBuckets.get(key) ?? { reason, count: 0, amount: 0 };
       bucket.count += Number(r._count?.id || 0);
-      bucket.amount += Number(r._sum?.amount || 0);
+      bucket.amount += Number(r._sum?.amount || 0) + Number(r._sum?.interest_refund || 0);
       reasonBuckets.set(key, bucket);
     }
     const byReason = [...reasonBuckets.values()]
@@ -2575,6 +2581,7 @@ export class FinancialAnalyticsService {
     // excludes the tip), so it leaves the numerator too.
     const preTaxRefunds =
       totalRefunds -
+      interestRefunds -
       taxRefunds -
       Number(currentShippingTaxRefund || 0) -
       Number(currentTipRefund || 0) -
@@ -2582,6 +2589,7 @@ export class FinancialAnalyticsService {
       currentKeptInOrder;
     const previousPreTaxRefunds =
       previousRefunds -
+      previousInterestRefunds -
       previousTaxRefunds -
       Number(previousShippingTaxRefund || 0) -
       Number(previousTipRefund || 0) -
@@ -2609,6 +2617,7 @@ export class FinancialAnalyticsService {
       subtotal_refunds: this.round2(subtotalRefunds),
       tax_refunds: this.round2(taxRefunds),
       shipping_refunds: this.round2(shippingRefunds),
+      interest_refunds: this.round2(interestRefunds),
       refunds_count: refundsCount,
       average_refund: this.round2(averageRefund),
       return_rate: returnRate === null ? null : this.round2(returnRate),
@@ -2856,6 +2865,7 @@ export class FinancialAnalyticsService {
           created_at: true,
           order_id: true,
           amount: true,
+          interest_refund: true,
           reason: true,
           state: true,
           refund_method: true,
@@ -2885,7 +2895,7 @@ export class FinancialAnalyticsService {
         order_id: r.order_id,
         order_number: r.orders?.order_number ?? null,
         customer_name: fullName || r.orders?.customer_alias || null,
-        amount: this.round2(Number(r.amount || 0)),
+        amount: this.round2(Number(r.amount || 0) + Number(r.interest_refund || 0)),
         reason: r.reason ?? null,
         state: r.state,
         refund_method: r.refund_method ?? null,

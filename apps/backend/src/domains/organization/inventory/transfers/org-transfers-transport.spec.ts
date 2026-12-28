@@ -63,6 +63,11 @@ function buildHarness(overrides: {
       ),
       count: jest.fn().mockResolvedValue(0),
     },
+    stock_transfer_events: {
+      create: jest.fn().mockResolvedValue({ id: 1 }),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     stock_transfer_items: {
       update: jest.fn().mockImplementation(({ where, data }: any) => {
         const item = items.find((line) => line.id === where.id);

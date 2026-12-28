@@ -29,6 +29,8 @@ interface Person {
   permissions?: string[];
   industries?: string[];
   storePanel?: Record<string, boolean>;
+  /** De quién es la identidad fiscal; por defecto, de la tienda. */
+  fiscalScope?: 'STORE' | 'ORGANIZATION';
   /** Lo que ocultó en «Mi panel». */
   hidden?: { modules: string[]; submodules: Record<string, string[]> };
 }
@@ -56,7 +58,7 @@ const SUPERVISOR = on(
 const ACCOUNTANT = on('invoicing', 'accounting', 'taxes', 'payroll', 'reports');
 
 function setUp(person: Person): { center: SettingsCenterService; menuFilter: MenuFilterService } {
-  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {}, hidden } = person;
+  const { role, panel = {}, permissions = [], industries = ['retail'], storePanel = {}, fiscalScope = 'STORE', hidden } = person;
   const isOwner = role === 'owner';
   const settings = { general: { industries }, panel_ui: { STORE_ADMIN: storePanel } };
   const areas = ['invoicing', 'accounting', 'payroll'];
@@ -73,11 +75,11 @@ function setUp(person: Person): { center: SettingsCenterService; menuFilter: Men
           userStoreType$: of('hybrid'),
           userIndustries$: of(industries),
           storeSettings$: of(settings),
-          userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }),
+          userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: fiscalScope }),
           activeFiscalAreas$: of(areas),
           currentAppPanelUi$: of(panel),
           userPermissions$: of(permissions),
-          fiscalScope: signal('STORE'),
+          fiscalScope: signal(fiscalScope),
           operatingScope: signal('STORE'),
           activeFiscalAreas: signal(areas),
           fiscalStatus: signal(null),
@@ -395,6 +397,18 @@ describe('Acceso a Configuración por rol', () => {
       const access = groupIds(await accessOf({ role: 'admin', ...person }));
       for (const id of both) expect(access).withContext(id).not.toContain(id);
     }
+  });
+
+  it('QUI-1441 · el RNT se puede escribir aunque la identidad fiscal sea de la organización', async () => {
+    const panel = { ...ADMIN, fiscal_operations: true };
+    const permissions = ['store:settings:fiscal_data:read'];
+    for (const fiscalScope of ['STORE', 'ORGANIZATION'] as const) {
+      const access = await accessOf({ role: 'admin', panel, permissions, fiscalScope });
+      expect(entryIds(access)).withContext(fiscalScope).toContain('rnt');
+      expect(entryIds(access).includes('datos-fiscales')).withContext(fiscalScope).toBe(fiscalScope === 'STORE');
+    }
+    expect(entryIds(await accessOf({ role: 'owner', fiscalScope: 'ORGANIZATION' }))).toContain('rnt');
+    expect(entryIds(await accessOf({ role: 'admin', panel }))).not.toContain('rnt');
   });
 
   it('la recepción de documentos pide el permiso de su buzón', async () => {

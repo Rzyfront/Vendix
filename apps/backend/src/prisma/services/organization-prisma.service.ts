@@ -422,6 +422,16 @@ export class OrganizationPrismaService extends BasePrismaService {
     return this.baseClient.inventory_batches;
   }
 
+  // Same as batches: filter by the locations of a document of the organization.
+  get inventory_serial_numbers() {
+    return this.baseClient.inventory_serial_numbers;
+  }
+
+  // No organization_id of its own: filter by a transfer already read in scope.
+  get stock_transfer_events() {
+    return this.baseClient.stock_transfer_events;
+  }
+
   get order_items() {
     return this.baseClient.order_items;
   }

@@ -5,6 +5,8 @@ import { StockTransfersService } from './stock-transfers.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import { SettingsModule } from '../../settings/settings.module';
+import { OrgTransfersService } from '../../../organization/inventory/transfers/org-transfers.service';
+import { StoreTransferShortageService } from './store-transfer-shortage.service';
 
 @Module({
   imports: [PrismaModule, SettingsModule],
@@ -13,6 +15,9 @@ import { SettingsModule } from '../../settings/settings.module';
     StockTransfersService,
     StockLevelManager,
     InventoryTransactionsService,
+    // QUI-1452 — lo que falta de un traslado usa el flujo de la organización.
+    OrgTransfersService,
+    StoreTransferShortageService,
   ],
   exports: [StockTransfersService],
 })

@@ -40,6 +40,7 @@ import {
   type PrintWatermarkPosition,
 } from './print-image';
 import { resolveExactLogoWidthMm, resolveLogoMaxHeightMm } from './print-logo-size';
+import { isRntTurnedOff } from './print-rnt';
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, CJS runtime exports the function
 
@@ -83,6 +84,8 @@ export interface PdfPrintDesignPlan {
   before: PdfPrintImagePlan[];
   after: PdfPrintImagePlan[];
   watermark?: PdfPrintWatermarkPlan;
+  /** QUI-1441 — the template turned the RNT line off. */
+  hide_rnt?: true;
 }
 
 /** A planned image with its bytes; `buffer` absent = the store logo. */
@@ -98,6 +101,8 @@ export interface PdfPrintDesign {
   images_before: PdfPrintImage[];
   images_after: PdfPrintImage[];
   watermark?: PdfPrintWatermark;
+  /** QUI-1441 — the template turned the RNT line off. */
+  hide_rnt?: true;
 }
 
 interface PlannableSection {
@@ -120,6 +125,7 @@ export function planPdfPrintDesign(
   if (!definition) return null;
   const logo_width_mm = resolveExactLogoWidthMm(definition.logo, PRINT_IMAGE_MAX_WIDTH_MM) ?? undefined;
   const plan: PdfPrintDesignPlan = { before: [], after: [] };
+  if (isRntTurnedOff(definition)) plan.hide_rnt = true;
   if (logo_width_mm !== undefined) {
     plan.logo_width_mm = logo_width_mm;
     const max_height = resolveLogoMaxHeightMm(definition.logo, PRINT_IMAGE_MAX_WIDTH_MM);
@@ -188,7 +194,13 @@ export function planPdfPrintDesign(
     else if (!options.fiscal) plan.after.push(image);
   });
 
-  if (plan.logo_width_mm === undefined && plan.before.length === 0 && plan.after.length === 0 && !plan.watermark) {
+  if (
+    plan.logo_width_mm === undefined &&
+    plan.before.length === 0 &&
+    plan.after.length === 0 &&
+    !plan.watermark &&
+    !plan.hide_rnt
+  ) {
     return null;
   }
   return plan;
@@ -239,6 +251,7 @@ export function attachPdfPrintDesignMedia(
   if (plan.logo_width_mm !== undefined) design.logo_width_mm = plan.logo_width_mm;
   if (plan.logo_max_height_mm !== undefined) design.logo_max_height_mm = plan.logo_max_height_mm;
   if (plan.logo_position !== undefined) design.logo_position = plan.logo_position;
+  if (plan.hide_rnt) design.hide_rnt = true;
   const watermark = plan.watermark ? withBytes(plan.watermark) : null;
   if (watermark) design.watermark = watermark;
   return design;
@@ -318,6 +331,7 @@ export async function withPdfPrintDesign<
     company_logo_width_mm?: number;
     company_logo_max_height_mm?: number;
     company_logo_position?: PdfLogoPosition;
+    company_rnt?: string;
     print_design?: PdfPrintDesign;
   },
 >(data: T, design: PdfPrintDesign | undefined, roll: boolean): Promise<T> {
@@ -340,6 +354,7 @@ export async function withPdfPrintDesign<
     ...(prepared.logo_width_mm !== undefined ? { company_logo_width_mm: prepared.logo_width_mm } : {}),
     ...(prepared.logo_max_height_mm !== undefined ? { company_logo_max_height_mm: prepared.logo_max_height_mm } : {}),
     ...(prepared.logo_position !== undefined ? { company_logo_position: prepared.logo_position } : {}),
+    ...(prepared.hide_rnt ? { company_rnt: undefined } : {}),
     print_design,
   };
 }

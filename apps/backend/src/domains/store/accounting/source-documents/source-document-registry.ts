@@ -181,6 +181,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'credit_sale.voided_rest': doc('Venta a crédito cancelada (reembolso fallido)', null),
   // Su source_id es el evento del historial; la orden va en source_document.
   'credit_sale.reduced': doc('Producto cancelado de una venta a crédito', null),
+  'credit_sale.interest': doc('Intereses de venta a crédito', 'order'),
+  // Su source_id es el asiento de intereses que ajusta; la orden va en source_document.
+  'credit_sale.interest_adjusted': doc('Ajuste de intereses de venta a crédito', null),
   'credit_sale.reinstated': doc('Venta a crédito reactivada', null),
   // Solo en la bandeja de fallos: el aviso falló antes de tener un asiento.
   'credit_sale.lifecycle': doc('Cancelación o reactivación de venta a crédito', 'order'),
@@ -200,6 +203,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
+  'refund.interest': doc('Intereses devueltos', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
   'refund.discounted': doc('Devolución que quedó como descuento', 'refund'),
   'refund.self_withholding_reversal': doc('Reversa de autorretención (reembolso)', 'refund'),
@@ -265,6 +269,13 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   stock_transfer: doc('Traslado de inventario', null),
   'intercompany_transfer.shipped': doc('Traslado entre empresas', null),
   'intercompany_transfer.received': doc('Traslado entre empresas', null),
+  // QUI-1452 — `source_id` = stock_transfer_events.id.
+  'stock_transfer.lost': doc('Pérdida en traslado', null),
+  'stock_transfer.loss_charged': doc('Pérdida en traslado', null),
+  'stock_transfer.loss_assumed': doc('Pérdida en traslado', null),
+  'stock_transfer.recovered': doc('Mercancía recuperada de un traslado', null),
+  'stock_transfer.recovery_charged': doc('Mercancía recuperada de un traslado', null),
+  'stock_transfer.recovery_received': doc('Mercancía recuperada de un traslado', null),
   'dispatch_note.delivered': doc('Remisión', null),
   'dispatch_note.received': doc('Remisión', null),
   'return_decision.delivered': doc('Reposición sin cobro', null),

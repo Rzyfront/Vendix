@@ -9,6 +9,7 @@ import {
   StoreSettingsService,
 } from './store-settings.service';
 import {
+  HospitalitySettings,
   PRINT_DEFAULTS,
   PrintFormat,
   PrintingSettings,
@@ -452,17 +453,28 @@ export class GeneralSettingsStore {
    * Si el servidor rechaza el bloque, la sección vuelve a lo último que el
    * servidor confirmó: el siguiente autoguardado parte de `settings()`, y un
    * valor rechazado que se quedara ahí haría fallar todos los que siguen.
+   *
+   * `sent`: lo que viaja, si debe ser menos que lo que se muestra. `onSaved`
+   * recibe los ajustes como quedaron en el servidor.
    */
-  saveSectionNow(section: keyof StoreSettings, value: StoreSettings[keyof StoreSettings]): void {
+  saveSectionNow(
+    section: keyof StoreSettings,
+    value: StoreSettings[keyof StoreSettings],
+    sent: object | undefined = value as object | undefined,
+    onSaved?: (saved: StoreSettings) => void,
+  ): void {
     if (!this.confirmedSections.has(section)) {
       this.confirmedSections.set(section, this.settings()[section]);
     }
     this.settings.update((s) => ({ ...s, [section]: value }));
     this.settingsService
-      .saveSettingsNow({ [section]: value } as Partial<StoreSettings>)
+      .saveSettingsNow({ [section]: sent } as Partial<StoreSettings>)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => this.confirmedSections.set(section, value),
+        next: (response) => {
+          this.confirmedSections.set(section, value);
+          if (response?.data) onSaved?.(response.data);
+        },
         error: (error) => {
           const confirmed = this.confirmedSections.get(section);
           this.settings.update((s) => ({ ...s, [section]: confirmed }));
@@ -810,6 +822,14 @@ export class GeneralSettingsStore {
         delete restaurant.kds_delivery_mode;
         delete restaurant.kds_confirm_status_change;
         sanitizedSettings.restaurant = restaurant;
+      }
+
+      // QUI-1441 — igual con el RNT: también se edita en Datos fiscales, y su
+      // campo en Hotelería ya se guarda solo.
+      if (sanitizedSettings.hospitality) {
+        const hospitality: Partial<HospitalitySettings> = { ...sanitizedSettings.hospitality };
+        delete hospitality.rnt_number;
+        sanitizedSettings.hospitality = hospitality as HospitalitySettings;
       }
 
       // Guardar todo. Tras el éxito, re-leer los settings del backend para que

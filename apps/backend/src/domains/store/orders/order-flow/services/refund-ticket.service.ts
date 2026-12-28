@@ -70,6 +70,8 @@ export interface RefundTicketDataModel {
   tip_refund: number;
   /** Residuo sin desglose (reembolso directo del pago o fila antigua). */
   unitemized_refund: number;
+  /** Intereses de la venta a crédito devueltos con los productos (QUI-1398). */
+  interest_refund: number;
   order_tip_amount: number;
   partial_tip_notice: string | null;
   total_refund: number;
@@ -223,11 +225,12 @@ export class RefundTicketService {
     const tipByRefund = attributeRefundTipCents(chronological, order.tip_amount);
 
     const priorRefundedCents = priorRefunds.reduce(
-      (sum, r) => sum + toCents(r.amount),
+      (sum, r) => sum + toCents(r.amount) + toCents(r.interest_refund),
       0,
     );
 
-    const amountCents = toCents(target.amount);
+    const interestCents = toCents(target.interest_refund);
+    const amountCents = toCents(target.amount) + interestCents;
     const subtotalCents = toCents(target.subtotal_refund);
     const taxCents = toCents(target.tax_refund);
     const shippingCents = toCents(target.shipping_refund);
@@ -241,6 +244,13 @@ export class RefundTicketService {
       0,
       paidCents - priorRefundedCents - amountCents,
     );
+
+    // Los intereses que la tienda conservó siguen pagados y no dejan el reembolso a medias.
+    const keptInterestCents = [...priorRefunds, target].reduce(
+      (sum, r) => sum + toCents(r.interest_kept_paid),
+      0,
+    );
+    const nothingLeft = remainingPaidCents <= keptInterestCents;
 
     // ¿Este reembolso cubrió la totalidad de lo pagado en una sola devolución?
     const targetQtyByItem = new Map<number, number>();
@@ -257,7 +267,7 @@ export class RefundTicketService {
       );
     const isFullRefund =
       priorRefundedCents === 0 &&
-      remainingPaidCents === 0 &&
+      nothingLeft &&
       (orderTipCents === 0 || tipCents >= orderTipCents) &&
       allActiveLinesCovered;
 
@@ -288,7 +298,7 @@ export class RefundTicketService {
     const completesOrder =
       !isFullRefund &&
       paidCents > 0 &&
-      remainingPaidCents === 0 &&
+      nothingLeft &&
       (orderTipCents === 0 || accumulatedTipCents >= orderTipCents) &&
       allActiveLinesCumCovered;
     const partialTipNotice =
@@ -363,6 +373,7 @@ export class RefundTicketService {
       shipping_refund: shippingCents / 100,
       tip_refund: tipCents / 100,
       unitemized_refund: unitemizedCents / 100,
+      interest_refund: interestCents / 100,
       order_tip_amount: orderTipCents / 100,
       partial_tip_notice: partialTipNotice,
       total_refund: amountCents / 100,
@@ -584,6 +595,9 @@ export class RefundTicketService {
     }
     if (data.unitemized_refund > 0) {
       breakdownRows.push(moneyRow('Sin desglose', data.unitemized_refund));
+    }
+    if (data.interest_refund > 0) {
+      breakdownRows.push(moneyRow('Intereses', data.interest_refund));
     }
 
     const withholdingRows =

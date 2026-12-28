@@ -7,7 +7,8 @@ import {Component,
   input,
   output,
   signal,
-  computed, effect, viewChild } from '@angular/core';
+  computed, effect, inputBinding, outputBinding, untracked, viewChild,
+  ViewContainerRef } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
@@ -73,6 +74,8 @@ import {
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
+import { canSendOrder } from '../../utils/order-dispatch.util';
+import type { DispatchMethod } from '../dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { formatOrderDateRange, parseOrderDateRange } from '../../utils/order-date-range.util';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
@@ -273,6 +276,14 @@ export class OrdersListComponent {
 
   /** Permission is resolved by the orders host; visibility stays local to this store. */
   readonly canCreateKitchenFire = input(false);
+  /**
+   * QUI-1460 — formas de despacho que ofrece la tienda y puede usar esta
+   * persona. Vacío (sin permiso o sin ninguna activa) = no hay «Enviar».
+   */
+  readonly dispatchMethods = input<DispatchMethod[]>([]);
+  /** Orden que se está enviando: uno a la vez, y sin doble toque. */
+  readonly sendingOrderId = signal<number | null>(null);
+  private readonly viewContainer = inject(ViewContainerRef);
   readonly firingOrderIds = signal<ReadonlySet<number>>(new Set());
   readonly firedKitchenOrderIds = signal<ReadonlySet<number>>(new Set());
   readonly staleKitchenOrderIds = signal<ReadonlySet<number>>(new Set());
@@ -780,11 +791,15 @@ export class OrdersListComponent {
     { id: 'to_ship', label: 'Para enviar' },
   ];
 
-  readonly viewAction: TableAction = {
-    label: 'Ver detalle',
-    icon: 'eye',
-    action: (order: Order) => this.viewOrderDetails(order),
-    variant: 'secondary',
+  /** QUI-1460 — despachar desde el listado, sin abrir la orden. */
+  readonly sendAction: TableAction = {
+    label: 'Enviar',
+    icon: 'truck',
+    action: (order: Order) => this.sendOrder(order),
+    variant: 'primary',
+    showLabel: true,
+    show: (order: Order) => this.dispatchMethods().length > 0 && canSendOrder(order),
+    disabled: () => this.sendingOrderId() !== null,
   };
 
   readonly printAction: TableAction = {
@@ -812,11 +827,11 @@ export class OrdersListComponent {
       order.cancellation_policy?.can_cancel === true,
   };
 
-  actions: TableAction[] = [this.viewAction, this.printAction, this.cancelAction];
+  actions: TableAction[] = [this.sendAction, this.printAction, this.cancelAction];
 
   /** Keep desktop configuration intact and mobile core actions ahead of extras. */
   readonly mobileActions = computed<TableAction[]>(() => {
-    const core = [this.viewAction, this.printAction, this.cancelAction];
+    const core = [this.sendAction, this.printAction, this.cancelAction];
     return [...core, ...this.actions.filter((action) => !core.includes(action))];
   });
   readonly mobileDirectActionsCount = computed(() =>
@@ -1072,6 +1087,17 @@ export class OrdersListComponent {
             : o,
         ),
       );
+      // QUI-1460 — al pasar a un estado despachable (p. ej. se pagó), la fila
+      // aún trae la respuesta vieja del servidor: se relee solo esa orden, y
+      // solo si es un domicilio, lo único que ofrece «Enviar».
+      const row = untracked(this.orders).find((o) => o.id === order_id);
+      if (
+        (new_state === 'processing' || new_state === 'pending_payment') &&
+        row?.delivery_type === 'home_delivery' &&
+        untracked(this.dispatchMethods).length > 0 && !canSendOrder(row)
+      ) {
+        untracked(() => this.queueKitchenHydration(order_id));
+      }
       // Limpiar el signal para que el próximo evento vuelva a disparar el effect.
       this.ordersListSse.lastRelevantEvent.set(null);
     });
@@ -1843,10 +1869,11 @@ export class OrdersListComponent {
           };
           this.totalItems.set(paginationInfo.total || 0);
           const lastPage = Math.max(1, this.totalPages());
-          if (this.embedded && rawOrders.length === 0 && (this._filters.page ?? 1) > lastPage) {
+          if ((this.embedded || silent) && rawOrders.length === 0 && (this._filters.page ?? 1) > lastPage) {
             // La página visible se vació en vivo, o la recordada ya no existe:
             // se muestra la última que queda.
             this._filters.page = lastPage;
+            this.updateQuery({ page: lastPage });
             this.loadOrders({ silent });
             return;
           }
@@ -2208,7 +2235,7 @@ export class OrdersListComponent {
       this.saveSeen();
       this.seenVersion.update((v) => v + 1);
     }
-    this.viewOrder.emit(orderId);
+    this.viewOrder.emit(sid);
   }
 
   /** Determina si una orden debe parpadear como "nueva" (creada hace < 5 min y aún no abierta). */
@@ -2226,8 +2253,37 @@ export class OrdersListComponent {
     return this.isNewOrder(item) ? 'order-row--new' : undefined;
   };
 
-  viewOrderDetails(order: Order): void {
-    this.viewOrder.emit(order.id.toString());
+  /**
+   * QUI-1460 — abre el despacho sobre el listado. Las ventanas se descargan en
+   * el primer uso para no pesarle a la pantalla. Al terminar se relee la página
+   * visible en silencio: filtros y página quedan como estaban.
+   */
+  async sendOrder(order: Order): Promise<void> {
+    if (this.sendingOrderId() !== null) return;
+    this.sendingOrderId.set(order.id);
+    try {
+      const { OrderDispatchFlowComponent } = await import(
+        '../order-dispatch-flow/order-dispatch-flow.component'
+      );
+      if (this.destroyRef.destroyed) return;
+      const flow = this.viewContainer.createComponent(OrderDispatchFlowComponent, {
+        bindings: [
+          inputBinding('order', () => order),
+          inputBinding('methods', this.dispatchMethods),
+          outputBinding('finished', () => {
+            flow.destroy();
+            this.sendingOrderId.set(null);
+            this.reloadLive();
+            this.statsChanged.emit();
+          }),
+        ],
+      });
+    } catch {
+      this.sendingOrderId.set(null);
+      this.toastService.error(
+        'No se pudo abrir el envío. Revisa tu conexión e intenta de nuevo.',
+      );
+    }
   }
 
   async cancelOrder(order: Order): Promise<void> {
@@ -2248,6 +2304,11 @@ export class OrdersListComponent {
           ? `${
               (order.retained_money ?? 0) > 0.01
                 ? ` Quedan ${this.currencyService.format(order.retained_money ?? 0)} cobrados sin devolver: se registra su devolución al cliente.`
+                : ''
+            }${
+              // QUI-1398 — una reembolsada solo debe los intereses que se dejaron debiendo.
+              order.state === 'refunded' && (order.pending_balance ?? 0) > 0.01
+                ? ` El cliente deja de deber ${this.currencyService.format(order.pending_balance ?? 0)} de intereses que se decidió que siguiera debiendo.`
                 : ''
             } Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.`
           : (order.wompi_money ?? 0) > 0

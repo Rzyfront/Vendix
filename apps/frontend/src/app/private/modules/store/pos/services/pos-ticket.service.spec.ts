@@ -707,6 +707,19 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).not.toContain('<u>15/10/2026');
   });
 
+  it('QUI-1441: el RNT sale debajo del NIT, escapado; sin RNT el ticket es el de siempre', async () => {
+    const service = createRenderService();
+    (service as any).authFacade.fiscalData = () => ({ nit: '900123456', nit_dv: '8' });
+    (service as any).defaultPrinterConfig = { printHeader: true };
+
+    const html = await service.generateTicketHTML(baseTicket({ rnt: '12345' }));
+    expect(html).toMatch(/NIT 900123456-8<\/p><p[^>]*>RNT 12345<\/p>/);
+    expect(await service.generateTicketHTML(baseTicket({ rnt: '<b>1' }))).toContain('RNT &lt;b&gt;1');
+    const without = await service.generateTicketHTML(baseTicket());
+    expect(without).not.toContain('RNT');
+    expect(await service.generateTicketHTML(baseTicket({ rnt: null }))).toBe(without);
+  });
+
   it('payload malformado: sin sección en vez de romper el papel', async () => {
     const html = await createRenderService().generateTicketHTML(
       baseTicket({ credit: { total: NaN, payments: 'x' } }),

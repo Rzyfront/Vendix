@@ -7,7 +7,7 @@ describe('DispatchNotesService — errores accionables de orden', () => {
   let service: DispatchNotesService;
   let prismaMock: {
     orders: { findFirst: jest.Mock; updateMany: jest.Mock };
-    dispatch_notes: { count: jest.Mock };
+    dispatch_notes: { count: jest.Mock; findFirst: jest.Mock };
   };
 
   beforeEach(() => {
@@ -17,7 +17,7 @@ describe('DispatchNotesService — errores accionables de orden', () => {
     } as any);
     prismaMock = {
       orders: { findFirst: jest.fn(), updateMany: jest.fn() },
-      dispatch_notes: { count: jest.fn() },
+      dispatch_notes: { count: jest.fn(), findFirst: jest.fn() },
     };
     service = new DispatchNotesService(
       prismaMock as any,

@@ -9,6 +9,7 @@ import { OrderStatsComponent } from '../components/order-stats';
 // Import interfaces and services
 import { OrderStats } from '../interfaces/order.interface';
 import { StoreOrdersService } from '../services/store-orders.service';
+import { injectOrderDispatchMethods } from '../utils/order-dispatch.util';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
   VexiUiHost,
@@ -51,6 +52,9 @@ export class OrdersComponent {
   readonly canCreateKitchenFire = computed<boolean>(() =>
     this.authFacade.hasPermission('store:kitchen_fire:create'),
   );
+
+  /** QUI-1460 — formas de despacho para «Enviar» en el listado. */
+  readonly dispatchMethods = injectOrderDispatchMethods();
 
   // Stats data
   orderStats = signal<OrderStats>({

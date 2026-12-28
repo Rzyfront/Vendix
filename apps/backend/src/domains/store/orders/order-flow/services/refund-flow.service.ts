@@ -42,12 +42,14 @@ import {
   RefundCalculationResult,
   REFUND_LEDGER_STATES,
   type CalculateRefundParams,
+  type RefundInterest,
 } from './refund-calculation.service';
+import { formatMoneyEs } from '../../../service-stations/station-booking-charge.util';
 import { RefundCoverageService } from './refund-coverage.service';
 import { cashCancellationNotes } from '../../shared/emptied-order.util';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
-import { CreateRefundDto } from '../dto/create-refund.dto';
+import { CreateRefundDto, PreviewRefundDto } from '../dto/create-refund.dto';
 import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
 import { lockOrderLifecycle } from '../order-lifecycle-lock.util';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -151,6 +153,7 @@ import {
 import { refundTipCents } from '../utils/refund-tip.util';
 import { decidedNotRefunded, decidedUnitsBack } from '../utils/return-decision.util';
 import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
+import { forgiveCreditInterest, interestRefundCents } from '../../shared/credit-interest-return.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -245,6 +248,61 @@ interface OpenGatewayRefund {
   late_void_until?: string;
   /** When the store was told that the gateway returned it (`recordGatewayVoid`). */
   void_noticed_at?: string;
+}
+
+const interestAnswersOf = (
+  dto: Pick<CreateRefundDto, 'interest_owed' | 'interest_paid'>,
+): Pick<CalculateRefundParams, 'interest_answers'> =>
+  dto.interest_owed || dto.interest_paid
+    ? { interest_answers: { interest_owed: dto.interest_owed, interest_paid: dto.interest_paid } }
+    : {};
+
+/**
+ * QUI-1398 — nadie decide por la persona: sin respuesta para los intereses que hay, o
+ * con otros valores que los que vio, no se devuelve nada.
+ */
+export function assertInterestAnswered(
+  interest: RefundInterest | undefined,
+  dto: Pick<CreateRefundDto, 'interest_owed' | 'interest_paid' | 'interest_seen'>,
+): void {
+  const owed = interest?.owed ?? 0;
+  const paid = interest?.paid ?? 0;
+  const seen = dto.interest_seen;
+  if (seen && (toCents(seen.owed) !== toCents(owed) || toCents(seen.paid) !== toCents(paid))) {
+    throw new VendixHttpException(ErrorCodes.REFUND_INTEREST_CHANGED_001, undefined, { owed, paid });
+  }
+  const missing = [
+    ...(owed > 0 && !dto.interest_owed
+      ? [`los que aún debe (${formatMoneyEs(toCents(owed))}): quitarlos o que los siga debiendo`]
+      : []),
+    ...(paid > 0 && !dto.interest_paid
+      ? [`los que ya pagó (${formatMoneyEs(toCents(paid))}): devolverlos o que la tienda los conserve`]
+      : []),
+  ];
+  if (missing.length === 0) return;
+  throw new VendixHttpException(
+    ErrorCodes.REFUND_INTEREST_DECISION_001,
+    `Esta venta a crédito tiene intereses. Elige qué hacemos con ${missing.join(' y con ')}.`,
+    { owed, paid },
+  );
+}
+
+/** Aparta `total` de los tramos, en su orden: lo que queda es lo que sigue. */
+export function splitTramos<T extends { amount: number }>(
+  tramos: readonly T[],
+  total: number,
+): { first: T[]; rest: T[] } {
+  let left = toCents(total);
+  const first: T[] = [];
+  const rest: T[] = [];
+  for (const tramo of tramos) {
+    const cents = toCents(tramo.amount);
+    const part = Math.min(cents, left);
+    left -= part;
+    if (part > 0) first.push({ ...tramo, amount: fromCents(part) });
+    if (cents > part) rest.push({ ...tramo, amount: fromCents(cents - part) });
+  }
+  return { first, rest };
 }
 
 /** What a payment settled of the sale, in cents: its money plus what was withheld. */
@@ -1697,7 +1755,7 @@ export class RefundFlowService {
 
   async previewRefund(
     orderId: number,
-    dto: CreateRefundDto,
+    dto: PreviewRefundDto,
   ): Promise<RefundPreviewResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
@@ -1767,6 +1825,8 @@ export class RefundFlowService {
       ...(paymentType === 'wompi'
         ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
         : {}),
+      ...interestAnswersOf(dto),
+      ...(dto.refunded_before?.length ? { refunded_before: dto.refunded_before } : {}),
     });
     const quote = await this.withRouteReturnQuestion(order, calculated);
     const voided = voidedPaymentsStillHeld(order.payments, order.refunds);
@@ -1786,6 +1846,8 @@ export class RefundFlowService {
       order.order_items.some((line) => returned.has(line.id) && line.delivered_at == null);
     const block = undelivered
       ? ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001
+      : calculation.interest
+      ? ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001
       : this.gatewayReturnBlock(channelPayments, paymentType, calculation);
     return block
       ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
@@ -1892,6 +1954,7 @@ export class RefundFlowService {
       ...(dto.refund_method === 'original_payment' && paymentType === 'wompi'
         ? { whole_payment: 'settle' as const }
         : {}),
+      ...interestAnswersOf(dto),
     };
     let calculation = await this.calculationService.calculate(calculationParams);
     // QUI-1300 — sin productos, el reembolso solo existe para devolver la
@@ -1906,6 +1969,12 @@ export class RefundFlowService {
         'Elige al menos un producto o una propina por devolver.',
       );
     }
+    // QUI-1398 — sin la clave de la ventana «Devolver», repetir la solicitud devolvería
+    // los intereses otra vez: por aquí no se decide, se dice dónde.
+    if (calculation.interest && !onRecorded) {
+      throw new VendixHttpException(ErrorCodes.REFUND_INTEREST_USE_RETURNS_001);
+    }
+    assertInterestAnswered(calculation.interest, dto);
     // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
     // devuelto menos la retención sufrida reversada. Sin retención (o un
     // resultado sin el campo) es exactamente `total_refund`.
@@ -2039,6 +2108,10 @@ export class RefundFlowService {
     if (undeliveredCancels.length > 0 && awaitsReversal) {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
+    // La pasarela devuelve el cobro tal cual y lo cierra sola: no lleva una decisión.
+    if (awaitsReversal && calculation.interest) {
+      throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
+    }
     if (awaitsReversal) {
       this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
       await this.assertSerialsCanReturn(
@@ -2090,6 +2163,12 @@ export class RefundFlowService {
     // no se puede asignar a los pagos, el refund se aborta antes del commit.
     let movementTramos: { payment_id: number | null; amount: number; method: string }[] = [];
     let walletCreditError: HttpException | null = null;
+    /** «Pago original» con billetera de por medio: cada parte vuelve por su canal. */
+    const paysBackToWallet =
+      dto.refund_method === 'original_payment' &&
+      channelPayments.some((p) => refundPaymentType(p) === 'wallet');
+    // QUI-1398 — asiento de los intereses, guardado con la devolución.
+    let interestDeliveryId: number | null = null;
 
     // QUI-1359 — a gateway refund runs this same transaction twice, with the
     // call to the gateway in between and no transaction open:
@@ -2200,6 +2279,14 @@ export class RefundFlowService {
               'El saldo disponible de la orden cambió mientras se procesaba el reembolso. Vuelve a calcular el resumen e intenta de nuevo.',
             );
           }
+          // QUI-1398 — un abono o una devolución que entró antes cambia los intereses.
+          assertInterestAnswered(txCalculation.interest, {
+            ...dto,
+            interest_seen: {
+              owed: calculation.interest?.owed ?? 0,
+              paid: calculation.interest?.paid ?? 0,
+            },
+          });
           calculation = {
             ...txCalculation,
             items: calculation.items,
@@ -2247,6 +2334,15 @@ export class RefundFlowService {
             subtotal_refund: calculation.subtotal_refund,
             tax_refund: calculation.tax_refund,
             shipping_refund: calculation.shipping_refund,
+            // QUI-1398 — aparte de `amount`, que es solo venta.
+            ...(calculation.interest
+              ? {
+                  interest_refund: calculation.interest.refunded,
+                  interest_forgiven: calculation.interest.forgiven,
+                  interest_kept_owed: calculation.interest.kept_owed,
+                  interest_kept_paid: calculation.interest.kept_paid,
+                }
+              : {}),
             reason: dto.reason,
             notes: dto.notes,
             refund_method: dto.refund_method,
@@ -2278,6 +2374,17 @@ export class RefundFlowService {
             refund_id: refund.id,
             refund_method: dto.refund_method,
             is_full_refund: calculation.is_full_refund,
+            ...(calculation.interest
+              ? {
+                  interest: {
+                    refunded: calculation.interest.refunded,
+                    forgiven: calculation.interest.forgiven,
+                    kept_owed: calculation.interest.kept_owed,
+                    kept_paid: calculation.interest.kept_paid,
+                    balance_after: calculation.interest.balance_after,
+                  },
+                }
+              : {}),
             ...(voidedPayments.length > 0 ? { voided_payment_confirmed: true } : {}),
           },
         });
@@ -2443,6 +2550,13 @@ export class RefundFlowService {
           });
         }
 
+        // QUI-1398 — lo que deja de deber sale de la orden, las cuotas y Cartera aquí mismo.
+        await forgiveCreditInterest(
+          tx,
+          { id: orderId, store_id: order.store_id },
+          toCents(calculation.interest?.forgiven),
+        );
+
         // 6. Mark the refund `completed`: the money already left.
         const completedRefund = await tx.refunds.update({
           where: { id: refund.id },
@@ -2494,12 +2608,23 @@ export class RefundFlowService {
             // QUI-576 (P0-2) — sale el dinero NETO: la retención sufrida
             // reversada no se le devuelve al cliente (vuelve a 1355xx en el
             // asiento). Sin retención `cash_refund === total_refund`.
-            total: cashRefund,
+            // QUI-1398 — con los intereses que se le devuelven.
+            total: fromCents(toCents(cashRefund) + interestRefundCents(completedRefund)),
             refundId: completedRefund.id,
             orderId,
           },
           tx,
         );
+        interestDeliveryId = await this.queueInterestEntry(tx, {
+          order,
+          refund: completedRefund,
+          user_id: userId ?? null,
+          payouts:
+            (paysBackToWallet
+              ? splitWalletPayouts(splitTramos(movementTramos, cashRefund).rest, effectiveChannel)
+              : null) ??
+            [{ effective_channel: effectiveChannel, amount: Number(completedRefund.interest_refund ?? 0) }],
+        });
 
         // QUI-457 — `store_credit`: el saldo vuelve a la billetera del cliente. Vía
         // `creditForRefund` (fila durable con reference refund; sin emisión
@@ -2509,7 +2634,7 @@ export class RefundFlowService {
         // transacción: la siguiente devolución de la orden ya ve este abono.
         const walletRefund =
           dto.refund_method === 'store_credit'
-            ? cashRefund
+            ? fromCents(toCents(cashRefund) + interestRefundCents(completedRefund))
             : dto.refund_method === 'original_payment'
               ? fromCents(
                   movementTramos
@@ -2627,9 +2752,8 @@ export class RefundFlowService {
           const refund_tax_total =
             Math.round(product_tax_refund * 100 + shipping_tax_refund * 100) / 100;
           const payouts =
-            dto.refund_method === 'original_payment' &&
-            channelPayments.some((p) => refundPaymentType(p) === 'wallet')
-              ? splitWalletPayouts(movementTramos, effectiveChannel)
+            paysBackToWallet
+              ? splitWalletPayouts(splitTramos(movementTramos, cashRefund).first, effectiveChannel)
               : null;
 
           this.eventEmitter.emit('refund.completed', {
@@ -2687,6 +2811,15 @@ export class RefundFlowService {
         } catch (error) {
           this.logger.error(
             `Failed to emit refund events for order #${orderId}: ${error.message}`,
+          );
+        }
+
+        // Guardado con la devolución: si falla, la cola lo reintenta.
+        if (interestDeliveryId != null) {
+          await this.manualRefundDelivery.deliver(interestDeliveryId).catch((error: unknown) =>
+            this.logger.error(
+              `Refund #${completedRefund.id}: interest entry pending: ${errorText(error)}`,
+            ),
           );
         }
 
@@ -2797,6 +2930,52 @@ export class RefundFlowService {
           ? this.failGatewayRefundClose(order, gatewayClaim.id, channelPayments[0].id, reversal, error)
           : mapTxError(error),
     );
+  }
+
+  /**
+   * QUI-1398 — deja pendiente, en la misma transacción, el asiento de los intereses que
+   * se quitaron o se devolvieron. `null`: no hay nada que asentar.
+   */
+  private async queueInterestEntry(
+    tx: Prisma.TransactionClient,
+    input: {
+      order: { id: number; store_id: number; stores?: { organization_id: number } | null };
+      refund: { id: number; interest_refund?: unknown; interest_forgiven?: unknown };
+      user_id: number | null;
+      payouts: { effective_channel: EffectiveRefundChannel; amount: number }[];
+    },
+  ): Promise<number | null> {
+    const { order, refund } = input;
+    const refunded = interestRefundCents(refund);
+    const forgiven = toCents(refund.interest_forgiven);
+    if (refunded + forgiven <= 0 || !order.stores) return null;
+    const payload: ManualRefundDeliveryPayload = {
+      version: 1,
+      refund_id: refund.id,
+      order_id: order.id,
+      store_id: order.store_id,
+      organization_id: order.stores.organization_id,
+      user_id: input.user_id,
+      payout_channel: input.payouts[0].effective_channel,
+      prior_refund_ids: [],
+      interest: {
+        refunded: fromCents(refunded),
+        payouts: refunded > 0 ? input.payouts : [],
+      },
+    };
+    const row = await tx.accounting_entry_failures.create({
+      data: {
+        organization_id: payload.organization_id,
+        store_id: payload.store_id,
+        handler_key: MANUAL_REFUND_DELIVERY_KEY,
+        source_type: MANUAL_REFUND_DELIVERY_SOURCE,
+        source_id: refund.id,
+        event_payload: payload as unknown as Prisma.InputJsonValue,
+        error_message: 'PENDING_DELIVERY: interest of a returned credit sale not yet posted',
+      },
+      select: { id: true },
+    });
+    return row.id;
   }
 
   /**
@@ -4582,7 +4761,7 @@ export class RefundFlowService {
       where: { order_id: input.orderId, payment_id: { in: payments.map((p) => p.id) } },
       select: {
         id: true, payment_id: true, state: true, refund_method: true, amount: true,
-        withholding_reversed: true,
+        withholding_reversed: true, interest_refund: true,
       },
     });
     if (!refunds.length) return;
@@ -4617,7 +4796,9 @@ export class RefundFlowService {
     const earlier = refunds
       .filter((row) => row.id !== input.refundId && row.state === 'completed')
       .reduce(
-        (sum, row) => sum + toCents(row.amount ?? 0) - toCents(row.withholding_reversed ?? 0),
+        (sum, row) =>
+          sum + toCents(row.amount ?? 0) - toCents(row.withholding_reversed ?? 0) +
+          interestRefundCents(row),
         0,
       );
     const known = payments.reduce((sum, p) => sum + toCents(alreadyRefunded.get(p.id) ?? 0), 0);
