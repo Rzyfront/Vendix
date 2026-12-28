@@ -76,8 +76,9 @@ function hintLabel(kind: AiUsageKind, rates: AiUsageRate[]): string {
   }
 }
 
+/** Only for something that was used: the server rounds, so 0 means «a little». */
 export function percentLabel(percent: number): string {
-  return percent > 0 && percent < 1 ? 'menos de 1 %' : `${Math.round(percent)} %`;
+  return percent < 1 ? 'menos de 1 %' : `${Math.round(percent)} %`;
 }
 
 /** What the month went on, in a fixed order and without what was not used. */

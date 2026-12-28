@@ -107,7 +107,7 @@
         <section class="block-card people-card" aria-labelledby="ai-usage-people">
           <h3 id="ai-usage-people" class="text-sm font-semibold">Por persona</h3>
           <ul class="people mt-1 text-sm">
-            @for (person of people(); track person.user_id) {
+            @for (person of people(); track $index) {
               <li class="flex items-baseline justify-between gap-3">
                 <span class="min-w-0 truncate">{{ person.name }}</span>
                 <span class="shrink-0 font-semibold">{{ percentLabel(person.percent) }}</span>

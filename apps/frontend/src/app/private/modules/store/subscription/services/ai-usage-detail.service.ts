@@ -14,19 +14,19 @@ export interface AiUsageItem {
   quantity: number;
   unit: AiUsageDetailUnit;
   tokens: number;
-  /** Share of what the store has used this month. */
+  /** Whole share of what the store has used this month; 0 with tokens = under 1 %. */
   percent: number;
 }
 
 export interface AiUsageDay {
-  /** `YYYY-MM-DD` in the store's time. */
+  /** `YYYY-MM-DD`, Colombian day. */
   date: string;
   tokens: number;
   messages: number;
 }
 
 export interface AiUsagePerson {
-  /** `null`: the customers of the online store. */
+  /** `null`: customers of the online store or automatic processes. */
   user_id: number | null;
   name: string;
   percent: number;
@@ -34,8 +34,8 @@ export interface AiUsagePerson {
 
 /** What one unit costs from the single balance. */
 export interface AiUsageRate {
-  kind: AiUsageKind;
-  unit: AiUsageDetailUnit;
+  kind: 'image' | 'voice' | 'dictation' | 'classification';
+  unit: 'image' | 'minute' | 'call';
   tokens: number;
   approx_messages: number;
 }
@@ -44,6 +44,8 @@ export interface AiUsageRate {
 export interface AiUsageDetail {
   windows: AiPoolWindowView[];
   month: {
+    /** What `items` and `days` add up to; a top-up does not count here. */
+    tokens: number;
     items: AiUsageItem[];
     days: AiUsageDay[];
     /** `null` for whoever does not manage the plan. */

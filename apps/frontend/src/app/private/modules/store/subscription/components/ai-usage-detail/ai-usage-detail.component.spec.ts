@@ -19,12 +19,13 @@ const windows = [aiWindow('window', 38), aiWindow('week', 42), aiWindow('month',
 const detail = (): AiUsageDetail => ({
   windows,
   month: {
+    tokens: 14_364_000,
     items: [
       { kind: 'voice', quantity: 4, unit: 'minute', tokens: 1_200_000, percent: 8 },
       { kind: 'chat', quantity: 62, unit: 'message', tokens: 11_000_000, percent: 72 },
       { kind: 'image', quantity: 6, unit: 'image', tokens: 2_100_000, percent: 14 },
       { kind: 'document', quantity: 0, unit: 'file', tokens: 0, percent: 0 },
-      { kind: 'other', quantity: 40, unit: 'message', tokens: 64_000, percent: 0.4 },
+      { kind: 'other', quantity: 40, unit: 'message', tokens: 64_000, percent: 0 },
     ],
     days: [
       { date: '2026-12-26', tokens: 4_000_000, messages: 17 },
@@ -34,10 +35,11 @@ const detail = (): AiUsageDetail => ({
     people: [
       { user_id: 1, name: 'Laura', percent: 60 },
       { user_id: null, name: 'Clientes en la tienda', percent: 40 },
+      { user_id: null, name: 'Procesos automáticos', percent: 0 },
     ],
   },
   rates: [
-    { kind: 'image', unit: 'image', tokens: 350_000, approx_messages: 1.75 },
+    { kind: 'image', unit: 'image', tokens: 350_000, approx_messages: 1.8 },
     { kind: 'voice', unit: 'minute', tokens: 320_000, approx_messages: 1.6 },
   ],
 });
@@ -95,6 +97,7 @@ describe('QUI-1476 · detalle del uso de IA', () => {
     ]);
     expect(el.textContent).toContain('Por persona');
     expect(el.textContent).toContain('Laura');
+    expect(el.textContent).toContain('Procesos automáticos');
     expect(el.textContent).toContain('Desde $12000');
     expect(el.textContent).toContain('Recargar');
   });
