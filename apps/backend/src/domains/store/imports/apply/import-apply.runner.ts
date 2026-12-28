@@ -98,6 +98,7 @@ import {
   importItemActionOf,
   isApplyCapableHandler,
   IMPORT_COUNT_EXCLUDED,
+  importResultRecord,
   isImportApprovalRequiredError,
   rowsWithoutStockOwner,
   type ImportDerivedRow,
@@ -1869,8 +1870,7 @@ export class ImportApplyRunner {
       outcomes.set(row.id, {
         row_id: row.id,
         outcome: result.status === 'created' ? 'created' : 'updated',
-        entity: result.entity ?? plan.target,
-        entity_id: typeof result.entity_id === 'number' ? result.entity_id : (result.items?.[0]?.entity_id ?? null),
+        ...importResultRecord(result, plan.target),
       });
       const movement = result.movement ?? plan.table.movement ?? rowMovement(row.action);
       const origin = {
