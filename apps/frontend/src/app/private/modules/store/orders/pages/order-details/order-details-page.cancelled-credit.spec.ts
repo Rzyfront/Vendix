@@ -302,6 +302,28 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     expect(summary).not.toContain('Reembolsado');
   });
 
+  describe('QUI-1398: intereses devueltos', () => {
+    const back = { id: 1, state: 'completed', amount: 2000, interest_refund: '400.00', refund_items: [] };
+    const interest = '[data-testid="interest-refunded"]';
+
+    for (const [name, order] of [
+      ['reembolsada', credit({ state: 'refunded' })],
+      ['cancelada', cancelled()],
+    ] as const) {
+      it(`${name}: salen aparte de «Reembolsado» y solo los completados`, async () => {
+        const { page, text } = await render(order, [back, { ...back, id: 2, state: 'processing' }]);
+        expect(page.totalRefunded()).toBe(2000);
+        expect(page.interestRefunded()).toBe(400);
+        expect(text(interest)).toMatch(/Intereses devueltos.*400/);
+      });
+    }
+
+    it('sin intereses devueltos no agrega la línea', async () => {
+      const { el } = await render(credit({ state: 'refunded' }), [{ ...back, interest_refund: 0 }]);
+      expect(el.querySelector(interest)).toBeNull();
+    });
+  });
+
   it('QUI-1397: si ya volvió a pagar lo devuelto, la orden no dice que debe', async () => {
     const paid = credit({ state: 'finished', payment_form: '1', order_installments: [], remaining_balance: 0 });
     const owed = { id: 1, state: 'completed', amount: 2000, order_effect: 'owed', order_discount_amount: 0, refund_items: [] };

@@ -1508,6 +1508,7 @@ export class SessionsService {
           id: true,
           order_id: true,
           amount: true,
+          interest_refund: true,
           tax_refund: true,
           refund_method: true,
           order_effect: true,
@@ -1779,9 +1780,11 @@ export class SessionsService {
       const method = rf.refund_method || 'unknown';
       const b = refund_map.get(method) ?? { count: 0, total: 0 };
       b.count++;
-      b.total += Number(rf.amount);
+      // Los intereses devueltos salieron de la caja, pero nunca fueron venta (QUI-1398).
+      const given = Number(rf.amount) + Number(rf.interest_refund ?? 0);
+      b.total += given;
       refund_map.set(method, b);
-      refunds_total += Number(rf.amount);
+      refunds_total += given;
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
     // QUI-1397 — lo que el cliente quedó debiendo no baja la venta: es saldo por cobrar.

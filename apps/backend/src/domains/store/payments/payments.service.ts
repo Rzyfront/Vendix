@@ -864,6 +864,7 @@ export class PaymentsService {
         state: true,
         amount: true,
         withholding_reversed: true,
+        interest_refund: true,
         order_effect: true,
         orders: { select: { order_number: true, store_id: true } },
       },
@@ -876,7 +877,10 @@ export class PaymentsService {
       // El dinero que salió: `amount` incluye la retención que solo se reversó.
       amount:
         Math.round(
-          (Number(refund.amount) - Number(refund.withholding_reversed ?? 0)) * 100,
+          (Number(refund.amount) -
+            Number(refund.withholding_reversed ?? 0) +
+            Number(refund.interest_refund ?? 0)) *
+            100,
         ) / 100,
       // Lo que quedó: un descuento que ya no cupo al cerrar se guarda como deuda.
       order_effect: refund.order_effect,
@@ -3342,14 +3346,16 @@ export class PaymentsService {
                   ?.enabled,
               },
             );
+            const creditInterest =
+              Number(createPosPaymentDto.installment_terms?.interest_rate ?? 0) > 0
+                ? await this.creditSaleInterest(tx, order.id)
+                : 0;
             const creditSaleOrderId = order.id;
             const creditSaleOrderNumber = order.order_number;
-            // QUI-540: `createOrderInstallments` corre post-commit sin `await`,
-            // así que al emitir el evento las filas de `order_installments`
-            // aún pueden no existir y el listener de CxC caía al +30 días.
-            // Se envía el vencimiento de la 1ª cuota en el payload (mismo
-            // parseo que `createOrderInstallments`) para no depender de esa
-            // carrera; sin cuotas queda `undefined` y el listener usa su fallback.
+            // QUI-540: el vencimiento de la 1ª cuota va en el payload (mismo
+            // parseo que `createOrderInstallments`): el listener de CxC no
+            // depende de volver a leer las cuotas; sin cuotas queda `undefined`
+            // y el listener usa su fallback.
             const creditSaleDueDate =
               (createPosPaymentDto.credit_type || 'installments') ===
                 'installments' &&
@@ -3383,6 +3389,8 @@ export class PaymentsService {
                 // Propina incluida en grand_total: el asiento la acredita a su
                 // pasivo custodio (sin ella el DR 1305 no cuadra).
                 tip_amount: Number(order.tip_amount || 0),
+                // QUI-1398: lo que el cliente debe por encima de grand_total.
+                ...(creditInterest > 0 ? { interest_amount: creditInterest } : {}),
                 due_date: creditSaleDueDate,
                 user_id: user.id,
               });
@@ -4440,6 +4448,19 @@ export class PaymentsService {
     });
 
     return initialRecord;
+  }
+
+  /** QUI-1398 — intereses de la venta tal como quedaron en la deuda del cliente. */
+  private async creditSaleInterest(db: Prisma.TransactionClient, orderId: number): Promise<number> {
+    const sale = await db.orders.findFirst({
+      where: { id: orderId },
+      select: { grand_total: true, total_with_interest: true },
+    });
+    if (sale?.total_with_interest == null) return 0;
+    return new Prisma.Decimal(sale.total_with_interest)
+      .minus(sale.grand_total)
+      .toDecimalPlaces(2)
+      .toNumber();
   }
 
   /**

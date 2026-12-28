@@ -2085,6 +2085,26 @@ describe('orders.tools · contrato T4', () => {
       );
     });
 
+    it('QUI-1398: con intereses devueltos relee el mismo total que aprobó la persona', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, state: 'completed' });
+      deps.refundFlowService.getOrderRefunds.mockResolvedValue([
+        { id: 9, state: 'completed', amount: '1000000', interest_refund: '40000', refund_method: 'cash' },
+      ]);
+
+      const answer = await run(tools, 'refund_order', ARGS);
+
+      expect(answer.quedo).toEqual({
+        estado: 'completed',
+        monto: 1000000,
+        intereses_devueltos: 40000,
+        total_al_cliente: 1040000,
+        metodo: 'cash',
+      });
+    });
+
     it('QUI-1402: el reembolso deja registrado lo que eligió la persona', async () => {
       const refund = jest.fn().mockResolvedValue({ id: 9, state: 'completed' });
       const { deps, tools } = buildTools({

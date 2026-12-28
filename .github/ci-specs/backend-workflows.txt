@@ -36,6 +36,7 @@ src/ai-engine/tools/domains/planning.tools.spec.ts
 src/ai-engine/tools/domains/product-taxes.tools.spec.ts
 src/ai-engine/tools/domains/products.tools.spec.ts
 src/ai-engine/tools/domains/purchasing.tools.spec.ts
+src/ai-engine/tools/domains/refund-interest.util.spec.ts
 src/ai-engine/tools/domains/reporting.tools.spec.ts
 src/ai-engine/tools/domains/reservations.tools.spec.ts
 src/ai-engine/tools/domains/return-decision.tool.spec.ts
@@ -340,6 +341,7 @@ src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
 src/domains/store/orders/services/order-sse.service.spec.ts
 src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
+src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
@@ -416,6 +418,7 @@ src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
+src/domains/store/print-formats/providers/ticket-refunds-section.spec.ts
 src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
 src/domains/store/print-formats/services/__tests__/print-rnt.spec.ts
 src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts

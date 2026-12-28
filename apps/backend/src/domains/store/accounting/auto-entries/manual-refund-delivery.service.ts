@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { AutoEntryService } from './auto-entry.service';
+import { AutoEntryService, type RefundPayoutPart } from './auto-entry.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { buildManualRefundFiscalPayload } from './manual-refund-accounting.util';
 import type { ReturnedChargeSale } from '../../payments/utils/returned-charge-sale.util';
@@ -38,6 +38,12 @@ export interface ManualRefundDeliveryPayload {
    * una devolución vieja que no guardó su desglose; se lee de su asiento.
    */
   discounted?: { before: ReturnedChargeSale | null; after: ReturnedChargeSale };
+  /**
+   * QUI-1398 — solo los intereses de una venta a crédito que se decidieron en esta
+   * devolución: los devueltos en dinero (`refunded`, por sus canales) y los que dejaron
+   * de deberse. Los productos llevan su asiento de siempre.
+   */
+  interest?: { refunded: number; payouts: RefundPayoutPart[] };
 }
 
 /**
@@ -173,6 +179,7 @@ export class ManualRefundDeliveryService {
       if (prior.length !== payload.prior_refund_ids.length) {
         throw new Error(`Refund #${payload.refund_id} prior snapshot is incomplete`);
       }
+      if (payload.interest) return this.postInterest(tx, failureId, payload, payload.interest);
       if (payload.discounted) return this.postDiscount(tx, failureId, payload, payload.discounted);
       const charge = payload.returned_charge;
       const fiscal = charge
@@ -249,6 +256,38 @@ export class ManualRefundDeliveryService {
         data: { resolved_at: new Date(), error_message: 'DELIVERED: journal posted or covered by posted credit note' } });
       return [];
     }, { timeout: 30_000 });
+  }
+
+  /** QUI-1398 — saca de la contabilidad los intereses que se quitaron o se devolvieron. */
+  private async postInterest(
+    tx: Prisma.TransactionClient,
+    failureId: number,
+    payload: ManualRefundDeliveryPayload,
+    interest: NonNullable<ManualRefundDeliveryPayload['interest']>,
+  ): Promise<number[]> {
+    const { organization_id, store_id, refund_id, order_id } = payload;
+    if (!(await this.fiscalGate.isSubflowEnabled(organization_id, store_id, 'credit_sales'))) {
+      await tx.accounting_entry_failures.update({ where: { id: failureId },
+        data: { error_message: 'SKIPPED_FLOW_DISABLED: credit sales accounting subflow is inactive' } });
+      return [];
+    }
+    const user_id = payload.user_id ?? undefined;
+    const entry = await RequestContextService.run({
+      is_super_admin: false, is_owner: false, store_id, organization_id, user_id,
+      request_id: `manual-refund-delivery-${failureId}`,
+    }, async () => {
+      // Repetirlo no asienta nada otra vez: los dos se comparan con lo que ya está en libros.
+      await this.autoEntry.syncCreditSaleInterest({ order_id, organization_id, store_id, user_id });
+      return this.autoEntry.onReturnedInterest({
+        refund_id, order_id, organization_id, store_id, user_id,
+        amount: interest.refunded, payouts: interest.payouts,
+      }, tx);
+    });
+    await tx.accounting_entry_failures.update({ where: { id: failureId },
+      data: entry || !(interest.refunded > 0)
+        ? { resolved_at: new Date(), error_message: 'DELIVERED: returned interest posted' }
+        : { error_message: 'SKIPPED_NO_ENTRY: fiscal gate or mapping did not post a journal' } });
+    return [];
   }
 
   /** QUI-1397 — asienta que una devolución ya registrada quedó como descuento. */

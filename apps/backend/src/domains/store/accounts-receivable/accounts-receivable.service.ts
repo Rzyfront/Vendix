@@ -10,6 +10,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { keepsOwingInterest } from '../orders/shared/credit-interest-return.util';
 import { isEmptiedOrder } from '../orders/shared/emptied-order.util';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
@@ -329,7 +330,13 @@ export class AccountsReceivableService {
         throw new BadRequestException('No se puede abonar una orden cancelada');
       }
       // El aviso de un pago ya registrado sí baja la cartera: entró antes.
-      if (order.state === 'refunded' && !dto.payment_id) {
+      // QUI-1398 — devolvió los productos, pero la tienda decidió que siga debiendo los
+      // intereses: Cartera es donde los paga.
+      const owes_interest =
+        order.state === 'refunded' &&
+        !dto.payment_id &&
+        (await keepsOwingInterest(tx, ar.source_id));
+      if (order.state === 'refunded' && !dto.payment_id && !owes_interest) {
         throw new BadRequestException('No se puede abonar una orden reembolsada');
       }
       // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden. Un
@@ -338,7 +345,11 @@ export class AccountsReceivableService {
         where: { order_id: ar.source_id },
         select: { cancelled_at: true, quantity: true, refunded_qty: true },
       });
-      if (!dto.payment_id && isEmptiedOrder({ state: order.state, order_items })) {
+      if (
+        !dto.payment_id &&
+        !owes_interest &&
+        isEmptiedOrder({ state: order.state, order_items })
+      ) {
         throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
       }
       // QUI-1287: el aviso del cobro llega después de guardarlo. Si en ese
