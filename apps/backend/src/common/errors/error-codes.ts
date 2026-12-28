@@ -3321,6 +3321,25 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'No hay existencias para reponer. Elige otra opción o repónlo cuando llegue.',
   },
+  // QUI-1398 — intereses de una venta a crédito devuelta: siempre decide una persona.
+  REFUND_INTEREST_DECISION_001: {
+    code: 'REFUND_INTEREST_DECISION_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses. Elige qué hacemos con ellos antes de devolver los productos.',
+  },
+  REFUND_INTEREST_CHANGED_001: {
+    code: 'REFUND_INTEREST_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Los intereses de esta venta cambiaron mientras la revisabas. Mira los valores nuevos y confirma otra vez.',
+  },
+  REFUND_INTEREST_USE_RETURNS_001: {
+    code: 'REFUND_INTEREST_USE_RETURNS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses y así no se puede elegir qué hacer con ellos. En el detalle de la orden usa «Devolver», elige los productos y devuelve todo su dinero, no una parte.',
+  },
   RET_DECISION_CHANGED_001: {
     code: 'RET_DECISION_CHANGED_001',
     httpStatus: 409,

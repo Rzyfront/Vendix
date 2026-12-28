@@ -13,6 +13,13 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import {
+  INTEREST_OWED_ANSWERS,
+  INTEREST_PAID_ANSWERS,
+  type InterestOwedAnswer,
+  type InterestPaidAnswer,
+} from '../../shared/credit-interest-return.util';
+
 export const REFUND_TIP_MODES = ['full', 'amount', 'none'] as const;
 export type RefundTipMode = (typeof REFUND_TIP_MODES)[number];
 
@@ -53,6 +60,17 @@ export class CreateRefundItemDto {
   @IsOptional()
   @IsInt()
   bank_account_id?: number;
+}
+
+/** QUI-1398 — intereses que vio la persona: si cambiaron, revisa otra vez. */
+export class InterestSeenDto {
+  @IsNumber()
+  @Min(0)
+  owed!: number;
+
+  @IsNumber()
+  @Min(0)
+  paid!: number;
 }
 
 export class CreateRefundDto {
@@ -112,7 +130,50 @@ export class CreateRefundDto {
   @IsBoolean()
   confirm_voided_payment?: boolean;
 
+  /**
+   * QUI-1398 — venta a crédito con intereses: qué se hace con los que el cliente
+   * todavía debe de estos productos. Obligatorio si hay (`interest.owed` del resumen).
+   */
+  @IsOptional()
+  @IsIn(INTEREST_OWED_ANSWERS, {
+    message: 'Elige qué hacemos con los intereses que aún debe: quitarlos o que los siga debiendo.',
+  })
+  interest_owed?: InterestOwedAnswer;
+
+  /** Y con los que ya pagó. Obligatorio si hay (`interest.paid` del resumen). */
+  @IsOptional()
+  @IsIn(INTEREST_PAID_ANSWERS, {
+    message: 'Elige qué hacemos con los intereses que ya pagó: devolverlos o que la tienda los conserve.',
+  })
+  interest_paid?: InterestPaidAnswer;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InterestSeenDto)
+  interest_seen?: InterestSeenDto;
+
   @IsOptional()
   @IsString()
   notes?: string;
+}
+
+export class RefundedBeforeDto {
+  @IsInt()
+  order_item_id!: number;
+
+  @IsInt()
+  @Min(1)
+  quantity!: number;
+}
+
+export class PreviewRefundDto extends CreateRefundDto {
+  /**
+   * QUI-1398 — productos de esta misma devolución que salen antes, en otro reembolso
+   * (parte en dinero y parte como saldo a favor): ya se llevan su parte de los intereses.
+   */
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RefundedBeforeDto)
+  refunded_before?: RefundedBeforeDto[];
 }

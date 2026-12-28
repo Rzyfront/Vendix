@@ -101,6 +101,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     notes?: string | null;
     order_effect?: string | null;
     order_discount_amount?: Prisma.Decimal | number | string | null;
+    interest_kept_owed?: Prisma.Decimal | number | string | null;
     refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */

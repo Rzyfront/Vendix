@@ -4549,6 +4549,15 @@ model refunds {
   order_effect_reason     String?
   order_effect_by_user_id Int?
   order_effect_at         DateTime? @db.Timestamp(6)
+  /// QUI-1398 — intereses de una venta a crédito, según lo que se eligió en esta
+  /// devolución. NO van en `amount`: `interest_refund` es dinero que salió aparte.
+  interest_refund         Decimal   @default(0) @db.Decimal(12, 2)
+  /// Dejaron de deberse.
+  interest_forgiven       Decimal   @default(0) @db.Decimal(12, 2)
+  /// El cliente los sigue debiendo.
+  interest_kept_owed      Decimal   @default(0) @db.Decimal(12, 2)
+  /// Ya estaban pagados y la tienda los conserva.
+  interest_kept_paid      Decimal   @default(0) @db.Decimal(12, 2)
   refund_items          refund_items[]
   /// CP-REFUND-FLOW-REDESIGN paso 7 — NCs vinculadas a este refund
   /// (`invoices.refund_id`). Back-relation, sin columna propia.

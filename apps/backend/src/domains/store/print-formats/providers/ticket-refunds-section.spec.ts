@@ -254,6 +254,17 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
         expect(out.net).toContain('>$0<');
       });
 
+      it('QUI-1398: los intereses devueltos salen aparte y no tocan Reembolsado ni Neto', async () => {
+        const out = await print(5000, [refundRow({ interest_refund: '40000.00' })]);
+        expect(out.totals).toMatchObject({ refunded_amount: 2500, interest_refund: 40000 });
+        expect(out.net).toContain(money(2500));
+        expect(out.html).toContain('Intereses devueltos:');
+        expect(out.html).toContain(`-$${money(40000)}<`);
+        const plain = await print(5000, [refundRow({ interest_refund: 0 })]);
+        expect(plain.html).not.toContain('rf_interest');
+        expect(plain.totals).not.toHaveProperty('interest_refund');
+      });
+
       it('línea cancelada antes de entregar: el neto resta solo propina y envío', async () => {
         const cancelled = refundLine({
           refund_amount: 2500,

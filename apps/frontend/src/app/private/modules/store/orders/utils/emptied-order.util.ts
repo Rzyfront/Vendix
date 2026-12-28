@@ -100,7 +100,36 @@ export function retainedOrderMoney(
       const ids = refundedPaymentIds(r);
       return ids.length === 0 || !ids.every((id) => voided.has(id));
     })
-    .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+    // QUI-1398 — los intereses devueltos van aparte de `amount`.
+    .reduce((sum, r) => sum + Number(r.amount || 0) + Number(r.interest_refund || 0), 0);
   const retained = Math.round((received - returned) * 100) / 100;
   return retained > 0.01 ? retained : 0;
+}
+
+/**
+ * QUI-1398 — cancelar una venta a crédito devuelta deshace lo que se decidió con sus
+ * intereses: los que seguía debiendo se anulan y los que la tienda conservó se le
+ * devuelven. Dice cuánto de cada uno; `null` si no hay nada que contradecir.
+ */
+export function keptInterestNotice(
+  order:
+    | (NonNullable<Parameters<typeof retainedOrderMoney>[0]> & Pick<Order, 'remaining_balance'>)
+    | null
+    | undefined,
+  format: (value: number) => string,
+): string | null {
+  if (!order || order.payment_form !== '2') return null;
+  const live = (order.refunds ?? []).filter((r) => r.state !== 'failed' && r.state !== 'cancelled');
+  const keptOwed = live.reduce((sum, r) => sum + Number(r.interest_kept_owed || 0), 0);
+  const keptPaid = live.reduce((sum, r) => sum + Number(r.interest_kept_paid || 0), 0);
+  const owed = Math.min(keptOwed, Number(order.remaining_balance ?? 0));
+  // Los que seguía debiendo y ya pagó también son dinero que la tienda conserva.
+  const paid = Math.min(keptPaid + keptOwed - owed, retainedOrderMoney(order));
+  const parts = [
+    ...(owed > 0.01 ? [`el cliente deja de deber ${format(owed)} de intereses`] : []),
+    ...(paid > 0.01 ? [`se le devuelven ${format(paid)} de intereses que ya pagó`] : []),
+  ];
+  return parts.length > 0
+    ? `Esto cambia lo que se decidió en la devolución: al cancelar, ${parts.join(' y ')}.`
+    : null;
 }

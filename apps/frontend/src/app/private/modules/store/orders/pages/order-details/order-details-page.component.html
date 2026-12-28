@@ -2924,6 +2924,9 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refundInterest(refund); as interest) {
+                      <p class="text-xs text-text-secondary mb-1 tabular-nums" data-testid="refund-interest">{{ interest }}</p>
+                    }
                     @if (refund.order_effect && refund.state === 'completed') {
                       <app-badge
                         [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
@@ -3441,6 +3444,12 @@
                     <span class="font-semibold text-orange-600">-{{ totalRefunded() | currency }}</span>
                   </div>
                 }
+                @if (interestRefunded() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                    <span class="text-text-secondary">Intereses devueltos</span>
+                    <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
+                  </div>
+                }
                 <div class="pt-3 mt-1 border-t border-border flex justify-between items-center">
                   <span class="text-base font-bold text-gray-900">Saldo a cobrar</span>
                   <span class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter">{{ 0 | currency }}</span>
@@ -3691,6 +3700,12 @@
                   >
                     {{ netTotal() | currency }}
                   </span>
+                </div>
+              }
+              @if (interestRefunded() > 0) {
+                <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                  <span class="text-text-secondary">Intereses devueltos</span>
+                  <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
                 </div>
               }
             </div>
@@ -4964,6 +4979,11 @@
                 Quedan {{ cancelRetainedMoney() | currency }} cobrados sin devolver. Al cancelar
                 se registra su devolución al cliente. Si el pago en línea no se puede devolver
                 automáticamente, queda pendiente y te avisamos para devolverlo a mano.
+              </p>
+            }
+            @if (cancelKeptInterest(); as notice) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-kept-interest">
+                {{ notice }}
               </p>
             }
             @if (cancelCustomerCredit() > 0) {

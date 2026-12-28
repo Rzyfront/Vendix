@@ -2305,6 +2305,11 @@ export class OrdersListComponent {
               (order.retained_money ?? 0) > 0.01
                 ? ` Quedan ${this.currencyService.format(order.retained_money ?? 0)} cobrados sin devolver: se registra su devolución al cliente.`
                 : ''
+            }${
+              // QUI-1398 — una reembolsada solo debe los intereses que se dejaron debiendo.
+              order.state === 'refunded' && (order.pending_balance ?? 0) > 0.01
+                ? ` El cliente deja de deber ${this.currencyService.format(order.pending_balance ?? 0)} de intereses que se decidió que siguiera debiendo.`
+                : ''
             } Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.`
           : (order.wompi_money ?? 0) > 0
             ? ` Le pediremos a Wompi que devuelva ${this.currencyService.format(order.wompi_money ?? 0)} al cliente.`
