@@ -241,6 +241,10 @@ const LIST_LIMIT = 20;
                   <app-icon name="info" [size]="14" class="shrink-0 mt-0.5"></app-icon>
                   <span>El IVA devuelto reduce el IVA a pagar; no es una pérdida de la tienda.</span>
                 </p>
+                <p class="mt-3 text-xs text-[var(--color-text-secondary)] flex items-start gap-1.5">
+                  <app-icon name="info" [size]="14" class="shrink-0 mt-0.5"></app-icon>
+                  <span>Incluye lo devuelto de ventas canceladas, y el IVA del envío va dentro de Envío. Por eso el IVA puede ser distinto al de Resumen de Impuestos.</span>
+                </p>
               </div>
             </app-card>
 

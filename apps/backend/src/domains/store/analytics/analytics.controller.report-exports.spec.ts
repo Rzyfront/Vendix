@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { Workbook, type Worksheet } from 'exceljs';
 import type { Response } from 'express';
 import { AnalyticsController } from './analytics.controller';
+import { REFUND_NOTES } from './utils/report-export.helpers';
 import { PaymentsAnalyticsController } from './payments-analytics.controller';
 import { SalesAnalyticsService } from './services/sales-analytics.service';
 import type { SessionProductSalesDb } from './services/session-product-sales.calculator';
@@ -642,6 +643,8 @@ describe('payments/export: detail plus "Por método" and "Por estado"', () => {
       ['desconocido', 1, 5],
     ]);
     expect(getSummary).toHaveBeenCalledWith(expect.objectContaining(RANGE));
+    // Why «Reembolsado» of the sheet and of the screen may differ.
+    expect(cellsOf(book.getWorksheet('Filtros aplicados')!, 2)).toContainEqual(['Nota', REFUND_NOTES.payments]);
   });
 });
 
