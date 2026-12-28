@@ -2,8 +2,17 @@
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { DefaultPanelUIService } from '../../../../common/services/default-panel-ui.service';
+import { StaffProvisioningService } from '../../../../common/services/staff-provisioning.service';
+import { UserRoleAssignmentService } from '../../../../common/services/user-role-assignment.service';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { CustomersService } from '../../customers/customers.service';
+import { CrmSegmentMembersService } from '../../customers/crm/segments/crm-segment-members.service';
+import { MembershipsService } from '../../memberships/memberships.service';
+import { EmployeesService } from '../../payroll/employees/employees.service';
 import { ImportWorld, type WorldCut, type WorldStore } from '../apply/import-apply.load.fakes-spec';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 
 /**
  * u3-22 · empleados, membresías, habitaciones y segmentos: continuar una
@@ -168,5 +177,259 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
     expect((await w.rows(run)).map((row) => row.status)).toEqual(['error', 'error']);
     expect(await membersOf(vip.id)).toEqual([]);
     expect(byDocument.id).not.toBe(byPhone.id);
+  });
+
+  // ─── u5-30: what was left before lighting these targets ───────────────────
+
+  const employee = (extra: Record<string, unknown>) => ({
+    first_name: 'Empleado', last_name: w.uid(), document_type: 'CC', document_number: w.digits(), hire_date: '2026-01-15', contract_type: 'Indefinido', base_salary: 2_500_000, position: 'Mesero', is_user: 'No', email: '', ...extra,
+  });
+
+  describe('un empleado que ya tenía cuenta en la organización', () => {
+    // Outside the graph of the importer: here what it writes is the point.
+    beforeAll(() => {
+      const prisma = w.app.get(GlobalPrismaService, { strict: false });
+      (w.registry.require('employees') as any).writer.staffProvisioning = new StaffProvisioningService(prisma, new DefaultPanelUIService(prisma), new UserRoleAssignmentService(prisma));
+    });
+
+    /** Works in a sister store: starts there, with another app type. */
+    const withAccount = async () => {
+      const store = await w.db().stores.create({ data: { organization_id: a.organization_id, name: `Hermana ${w.uid()}`, slug: `h-${w.uid()}`.toLowerCase(), tax_id: w.digits() } });
+      const tag = w.uid();
+      const user = await w.db().users.create({
+        data: {
+          organization_id: a.organization_id, username: `u-${tag}`, email: `u-${tag}@harness.test`, first_name: 'Ana', last_name: tag, password: 'not-a-real-hash', state: 'active',
+          document_type: 'CC', document_number: w.digits(), main_store_id: store.id,
+        },
+      });
+      await w.db().user_settings.create({ data: { user_id: user.id, app_type: 'ORG_ADMIN', config: {} } });
+      await w.db().store_users.create({ data: { store_id: store.id, user_id: user.id } });
+      return { user, row: employee({ first_name: 'Ana', last_name: tag, document_number: user.document_number, is_user: 'Sí', email: user.email }) };
+    };
+    const defaults = async (id: number) => {
+      const user = await w.db().users.findUniqueOrThrow({ where: { id }, include: { user_settings: true } });
+      return [user.main_store_id, user.user_settings.app_type];
+    };
+
+    it.each([['sin corte', null], ['corte antes', 'before'], ['corte después de escribir', 'after']] as const)(
+      '%s: deshacer le devuelve su tienda de inicio y su tipo de app',
+      async (_how, cut) => {
+        const { user, row } = await withAccount();
+        const run = await w.preview(a, [{ target: 'employees', rows: [row as any, employee({}) as any] }]);
+        if (cut) await w.cut(a, run, 'employees', cut);
+        expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+        expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
+        expect((await w.codes(run)).flat()).not.toContain('account_before_unknown');
+        expect(await w.undo(a, run)).toBe('reverted');
+        expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
+        expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
+      },
+    );
+
+    it('la carga se cortó entre su acceso y su ficha: continuar la crea y deshacer le devuelve lo suyo', async () => {
+      const { user, row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+      const spy = jest.spyOn(EmployeesService.prototype, 'createOrAssociate').mockRejectedValue(new Error('sin conexión'));
+      // The writer that dies does not take back the access it gave.
+      const writer = (w.registry.require('employees') as any).writer;
+      const withdraw = jest.spyOn(writer, 'withdrawFailedRowAccess').mockResolvedValue(false);
+      await w.cut(a, run, 'employees', 'after');
+      spy.mockRestore();
+      withdraw.mockRestore();
+      expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
+      expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
+    });
+
+    it('si nadie puede saber cómo estaba su cuenta, la fila lo dice y no se adivina', async () => {
+      const { user, row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any, employee({}) as any] }]);
+      await w.cut(a, run, 'employees', 'after');
+      await w.db().$executeRaw`UPDATE "import_tables" SET "page_mark" = "page_mark" - 'evidence' WHERE "run_id" = ${run.id}`;
+      await w.load(a, run);
+      expect((await w.codes(run)).map((codes) => codes.includes('account_before_unknown'))).toEqual([true, false]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
+    });
+  });
+
+  it('una cuenta nueva que quedó sin su empleado por el corte: continuar la usa y deshacer la retira', async () => {
+    const row = employee({ is_user: 'Sí', email: `n-${w.uid()}@harness.test` });
+    const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+    const spy = jest.spyOn(EmployeesService.prototype, 'createOrAssociate').mockRejectedValue(new Error('sin conexión'));
+    const withdraw = jest.spyOn((w.registry.require('employees') as any).writer, 'withdrawFailedRowAccess').mockResolvedValue(false);
+    await w.cut(a, run, 'employees', 'after');
+    spy.mockRestore();
+    withdraw.mockRestore();
+    const [user] = await w.db().users.findMany({ where: { document_number: row.document_number } });
+    expect(user).toBeDefined();
+    expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+    expect(await w.db().users.count({ where: { document_number: row.document_number } })).toBe(1);
+    expect(await w.undo(a, run)).toBe('reverted');
+    expect((await w.db().users.findUniqueOrThrow({ where: { id: user.id } })).state).toBe('inactive');
+  });
+
+  it('empleados cortados a mitad de página: cada uno una sola vez', async () => {
+    const rows = [employee({}), employee({}), employee({})] as any[];
+    const run = await w.preview(a, [{ target: 'employees', rows }]);
+    const real = EmployeesService.prototype.createOrAssociate;
+    let calls = 0;
+    const spy = jest.spyOn(EmployeesService.prototype, 'createOrAssociate').mockImplementation(function (this: EmployeesService, ...args) {
+      return ++calls > 1 ? Promise.reject(new Error('sin conexión')) : real.apply(this, args);
+    });
+    await w.cut(a, run, 'employees', 'after');
+    spy.mockRestore();
+    const saved = () => w.db().employees.count({ where: { document_number: { in: rows.map((row) => row.document_number) }, status: 'active' } });
+    expect(await saved()).toBe(1);
+    expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 3, errors: 0 } });
+    expect(await saved()).toBe(3);
+    expect(await w.undo(a, run)).toBe('reverted');
+    expect(await saved()).toBe(0);
+  });
+
+  it('un socio que quedó sin su membresía por el corte: no se repite la persona y deshacer la retira', async () => {
+    const rows = [0, 1].map((i) => ({
+      full_name: `Socio${i} Medio`, document_type: 'CC', document_number: w.digits(), email: `sm-${w.uid()}@harness.test`, plan_name: `Medio ${w.uid()}`, price: 80_000, start_date: '2026-12-01', end_date: '2026-12-31',
+    }));
+    rows[1].plan_name = rows[0].plan_name;
+    const run = await w.preview(a, [{ target: 'memberships', rows }]);
+    const spy = jest.spyOn(MembershipsService.prototype, 'createFromImport').mockRejectedValue(new Error('sin conexión'));
+    await w.cut(a, run, 'memberships', 'after');
+    spy.mockRestore();
+    const people = () => w.db().users.count({ where: { document_number: { in: rows.map((row) => row.document_number) }, state: { not: 'archived' } } });
+    await w.load(a, run);
+    expect(await people()).toBe(2);
+    const plans = await w.db().membership_plans.findMany({ where: { store_id: a.store_id, name: rows[0].plan_name } });
+    expect(plans).toHaveLength(1);
+    expect(await w.db().memberships.count({ where: { plan_id: plans[0].id, status: { not: 'cancelled' } } })).toBe(2);
+    expect(await w.undo(a, run)).toBe('reverted');
+    expect(await people()).toBe(0);
+  });
+
+  describe('segmentos: a quién metió la importación', () => {
+    const sheet = (vip: { name: string }, people: { document_number: string }[]) => ({ target: 'crm_segment_members' as const, rows: people.map((user) => ({ document: user.document_number, segment: vip.name })) });
+    const members = () => w.app.get(CrmSegmentMembersService, { strict: false });
+
+    it('quien subió el archivo agrega a alguien a mano tras el corte: no se le adopta, la fila lo dice y sigue al deshacer', async () => {
+      const vip = await segment(`Mano ${w.uid()}`);
+      const [one, two] = [await w.customer(a), await w.customer(a)];
+      const run = await w.preview(a, [sheet(vip, [one, two])]);
+      await w.cut(a, run, 'crm_segment_members', 'before');
+      await w.inStore(a, () => members().add(one.id, vip.id));
+      await w.load(a, run);
+      expect((await w.items(run)).map((item) => item.entity_id)).toEqual([two.id]);
+      expect((await w.rows(run)).map((row) => row.status === 'error')).toEqual([true, false]);
+      await w.undo(a, run);
+      expect(await membersOf(vip.id)).toEqual([one.id]);
+    });
+
+    it('la quitó y la volvió a agregar a mano tras el corte: ya no es de la importación', async () => {
+      const vip = await segment(`Vuelta ${w.uid()}`);
+      const [one, two] = [await w.customer(a), await w.customer(a)];
+      const run = await w.preview(a, [sheet(vip, [one, two])]);
+      await w.cut(a, run, 'crm_segment_members', 'after');
+      await w.inStore(a, () => members().remove(one.id, vip.id));
+      await w.inStore(a, () => members().add(one.id, vip.id));
+      await w.load(a, run);
+      await w.undo(a, run);
+      expect(await membersOf(vip.id)).toEqual([one.id]);
+    });
+
+    it('varias páginas y un miembro a mano: salen solo los de la importación y el conteo queda bien', async () => {
+      const vip = await segment(`Páginas ${w.uid()}`);
+      const people = await Promise.all(Array.from({ length: 230 }, () => w.customer(a)));
+      const byHand = await w.customer(a);
+      await w.inStore(a, () => members().add(byHand.id, vip.id));
+      const run = await w.preview(a, [sheet(vip, people)]);
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 230, errors: 0 } });
+      expect((await w.db().crm_segments.findUniqueOrThrow({ where: { id: vip.id } })).last_count).toBe(231);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await membersOf(vip.id)).toEqual([byHand.id]);
+      expect((await w.db().crm_segments.findUniqueOrThrow({ where: { id: vip.id } })).last_count).toBe(1);
+    });
+
+    describe('un cliente nuevo del mismo libro que comparte teléfono con un miembro', () => {
+      const setup = async (own: Record<string, string>) => {
+        const vip = await segment(`Casa ${w.uid()}`);
+        const phone = `3${w.digits()}`;
+        const ana = await w.customer(a, { phone });
+        await w.inStore(a, () => members().add(ana.id, vip.id));
+        const fresh = { first_name: 'Hija', last_name: 'Nueva', document_type: 'CC', document_number: w.digits(), ...(own.phone === 'same' ? { phone } : {}) };
+        const run = await w.preview(a, [
+          { target: 'customers', rows: [fresh] },
+          { target: 'crm_segment_members', rows: [{ document: fresh.document_number, phone, segment: vip.name }] },
+        ]);
+        return { vip, ana, fresh, run };
+      };
+      const last = async (run: any) => (await w.codes(run)).at(-1);
+
+      it('su ficha del libro trae los dos datos: entra al segmento, nunca «Ya estaba»', async () => {
+        const { vip, ana, fresh, run } = await setup({ phone: 'same' });
+        expect(await last(run)).toEqual(['customer_in_import']);
+        expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+        const user = await w.db().users.findFirstOrThrow({ where: { document_number: fresh.document_number } });
+        expect(await membersOf(vip.id)).toEqual([ana.id, user.id]);
+        expect(await w.undo(a, run)).toBe('reverted');
+        expect(await membersOf(vip.id)).toEqual([ana.id]);
+      });
+
+      it('los datos apuntan a dos personas: la fila lo pregunta y no entra nadie en silencio', async () => {
+        const { vip, ana, run } = await setup({});
+        expect(await last(run)).toEqual(['match_conflict']);
+        await w.load(a, run);
+        expect(await membersOf(vip.id)).toEqual([ana.id]);
+      });
+
+      it('si su ficha no se pudo cargar, no se agrega a la otra persona', async () => {
+        const { vip, ana, run } = await setup({ phone: 'same' });
+        await w.inStore(a, () => members().remove(ana.id, vip.id));
+        const spy = jest.spyOn(CustomersService.prototype, 'create').mockRejectedValue(new Error('sin conexión'));
+        await w.load(a, run);
+        spy.mockRestore();
+        expect(await membersOf(vip.id)).toEqual([]);
+        expect((await w.rows(run)).at(-1).status).toBe('error');
+      });
+    });
+
+    it('dos tiendas: el mismo archivo mete a los clientes de cada una, y deshacer una no toca la otra', async () => {
+      const b = await w.createStore('B', ['gym']);
+      const document_number = w.digits();
+      const name = `Dos ${w.uid()}`;
+      const [mine, theirs] = [await w.customer(a, { document_number }), await w.customer(b, { document_number })];
+      const [vip, other] = [await segment(name), await w.db().crm_segments.create({ data: { store_id: b.store_id, name, filter: { op: 'and', rules: [] }, is_dynamic: false } })];
+      const [run, another] = [await w.preview(a, [sheet(vip, [mine])]), await w.preview(b, [sheet(vip, [theirs])])];
+      await w.cut(a, run, 'crm_segment_members', 'after');
+      await w.load(a, run);
+      await w.load(b, another);
+      expect([await membersOf(vip.id), await membersOf(other.id)]).toEqual([[mine.id], [theirs.id]]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect([await membersOf(vip.id), await membersOf(other.id)]).toEqual([[], [theirs.id]]);
+    });
+  });
+
+  it('editar un cliente revalida los segmentos y no las existencias, y las filas quedan iguales', async () => {
+    const vip = await segment(`Editar ${w.uid()}`);
+    const product = { name: `Producto ${w.uid()}`, sku: `ED-${w.uid()}`, base_price: 1_000 };
+    const fresh = { first_name: 'Edita', last_name: 'Cliente', document_type: 'CC', document_number: w.digits() };
+    const run = await w.preview(a, [
+      { target: 'products', rows: [product] },
+      { target: 'inventory_adjustments', rows: [{ sku: product.sku, quantity: 5 }] },
+      { target: 'customers', rows: [fresh] },
+      { target: 'crm_segment_members', rows: [{ document: fresh.document_number, segment: vip.name }] },
+    ]);
+    await w.db().import_tables.updateMany({ where: { run_id: run.id, target_key: 'inventory_adjustments' }, data: { movement: 'initial_stock' } });
+    const validation: any = w.app.get(ImportStagingValidationService, { strict: false });
+    const tables = await w.db().import_tables.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+    await w.inStore(a, () => validation.revalidateTable(run, tables[1].id));
+    const photo = async () => (await w.rows(run)).map(({ id, action, status, errors, data }) => ({ id, action, status, errors, data }));
+    const before = await photo();
+    const validated = jest.spyOn(validation, 'validateTable');
+    await w.inStore(a, () => validation.revalidateRows(run, tables[2].id, [before[2].id]));
+    const ids = validated.mock.calls.map(([, id]) => id);
+    expect(ids).toContain(tables[3].id);
+    expect(ids).not.toContain(tables[1].id);
+    expect(await photo()).toEqual(before);
   });
 });
