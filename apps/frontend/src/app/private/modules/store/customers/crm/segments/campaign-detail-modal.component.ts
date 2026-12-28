@@ -11,13 +11,13 @@ import {
   SpinnerComponent,
   ToastService,
 } from '../../../../../../shared/components';
-import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignEstimate,
   CampaignRecipient,
-  CampaignRecipientStatus,
   CrmCampaign,
   CrmCampaignDetail,
   CrmSegment,
@@ -25,32 +25,36 @@ import {
 import { formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignContentComponent } from './campaign-content.component';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
+import { CampaignFollowUpComponent } from './campaign-follow-up.component';
 import { CampaignLaunchComponent } from './campaign-launch.component';
+import { CampaignResultsComponent } from './campaign-results.component';
+import { CampaignRetryComponent } from './campaign-retry.component';
 import {
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_STATUS_META,
+  campaignSenderLabel,
   customerName,
   estimateBlocker,
   formatUsd,
   scheduleProblem,
 } from './segments.utils';
 
-const PAGE_SIZE = 25;
+/** How often an open send is read again: its messages are going out, or answers may still arrive. */
+const SENDING_MS = 10_000;
+const LIVE_MS = 30_000;
+/** Answers count for 7 days: after that nothing changes by itself. */
+const LIVE_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 
-const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant: 'neutral' | 'info' | 'success' | 'error' }> = {
-  queued: { label: 'En cola', variant: 'neutral' },
-  sending: { label: 'Saliendo', variant: 'neutral' },
-  sent: { label: 'Enviado', variant: 'info' },
-  delivered: { label: 'Entregado', variant: 'info' },
-  read: { label: 'Leído', variant: 'success' },
-  failed: { label: 'Fallido', variant: 'error' },
-  bounced: { label: 'Rebotado', variant: 'error' },
-};
+/** «Enviar de nuevo» starts without segments: it is for others. */
+const NO_SEGMENTS: number[] = [];
+
+type SendPanel = 'again' | 'retry' | 'follow';
 
 /**
- * Campaign detail: delivery funnel (sent, delivered, read, failed, opt-outs),
- * recipients, and the actions its status allows (confirm the cost and send a
- * draft; cancel a draft, scheduled or sending campaign).
+ * Campaign detail: what was sent, by whom and to whom, its results customer by
+ * customer, what to do next with them (QUI-1482), and the actions its status
+ * allows (confirm the cost and send a draft; cancel a draft, scheduled or
+ * sending campaign).
  *
  * A scheduled send can move to another date or be cancelled until it starts.
  *
@@ -71,7 +75,10 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
     SpinnerComponent,
     CampaignContentComponent,
     CampaignEstimateComponent,
+    CampaignFollowUpComponent,
     CampaignLaunchComponent,
+    CampaignResultsComponent,
+    CampaignRetryComponent,
   ],
   template: `
     <app-modal
@@ -186,33 +193,86 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
               No salió: {{ c.failure_reason }}
             </p>
           }
-          @if (c.status === 'draft' || c.status === 'scheduled') {
+          @if (c.status !== 'draft') {
+            <div class="grid items-start gap-3 md:grid-cols-2">
+              <dl class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3 text-sm" data-testid="campaign-summary">
+                @for (item of summary(); track item.label) {
+                  <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+                    <dt class="text-xs text-[var(--color-text-secondary)]">{{ item.label }}</dt>
+                    <dd class="min-w-0 break-words text-right font-medium text-[var(--color-text-primary)]">{{ item.value }}</dd>
+                  </div>
+                }
+              </dl>
+              <div class="flex min-w-0 flex-col gap-1">
+                <p class="text-xs text-[var(--color-text-secondary)]">{{ sampleLabel() }}</p>
+                <app-crm-campaign-content [campaign]="c" [sent]="sample()"></app-crm-campaign-content>
+              </div>
+            </div>
+          } @else {
             <app-crm-campaign-content [campaign]="c"></app-crm-campaign-content>
           }
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            @for (metric of metrics(); track metric.label) {
-              <div class="rounded-2xl border border-[var(--color-border)] p-3">
-                <p class="text-xs text-[var(--color-text-secondary)]">{{ metric.label }}</p>
-                <p class="text-xl font-semibold text-[var(--color-text-primary)]">{{ metric.value }}</p>
-              </div>
-            }
-          </div>
 
-          @if (c.channel === 'email') {
-            <p class="text-xs text-[var(--color-text-muted)]">
-              Las aperturas son aproximadas: algunos programas de correo bloquean las imágenes y no se cuentan.
-            </p>
-          }
-
-          @if (failureReasons().length) {
-            <div class="text-sm text-[var(--color-text-secondary)]">
-              <p class="mb-1 font-medium text-[var(--color-text-primary)]">Por qué fallaron</p>
-              <ul class="flex flex-col gap-0.5" role="list">
-                @for (reason of failureReasons(); track reason.reason) {
-                  <li>{{ reason.reason }}: <strong>{{ reason.count }}</strong></li>
+          @if (finished()) {
+            @if (!panel()) {
+              <div class="flex flex-wrap gap-2" data-testid="campaign-send-actions">
+                <app-button variant="outline" size="md" (clicked)="panel.set('again')">
+                  <app-icon name="send" [size]="16" slot="icon"></app-icon>
+                  Enviar de nuevo
+                </app-button>
+                @if (c.retryable) {
+                  <app-button variant="outline" size="md" (clicked)="panel.set('retry')">
+                    <app-icon name="rotate-ccw" [size]="16" slot="icon"></app-icon>
+                    Reintentar fallidos ({{ c.retryable }})
+                  </app-button>
                 }
-              </ul>
-            </div>
+                @if (c.metrics.sent && canFollowUp()) {
+                  <app-button variant="outline" size="md" (clicked)="panel.set('follow')">
+                    <app-icon name="users" [size]="16" slot="icon"></app-icon>
+                    Hacer seguimiento
+                  </app-button>
+                }
+                <app-button variant="outline" size="md" [loading]="exporting()" (clicked)="export()">
+                  <app-icon name="download" [size]="16" slot="icon"></app-icon>
+                  Exportar
+                </app-button>
+              </div>
+            } @else {
+              <section class="flex flex-col gap-3 rounded-2xl border border-primary p-3" [attr.aria-label]="panelTitle()">
+                <h3 class="text-sm font-semibold text-[var(--color-text-primary)]">{{ panelTitle() }}</h3>
+                @switch (panel()) {
+                  @case ('again') {
+                    <p class="text-sm text-[var(--color-text-secondary)]">
+                      Elige a qué segmentos va el mismo mensaje. Queda como un envío aparte, con sus propios resultados.
+                    </p>
+                    <app-crm-campaign-launch
+                      [campaign]="c"
+                      [segments]="segments()"
+                      [initialSegmentIds]="noSegments"
+                      (launched)="onLaunched($event)"
+                    ></app-crm-campaign-launch>
+                    <div class="flex justify-end">
+                      <app-button variant="ghost" size="md" (clicked)="panel.set(null)">Volver</app-button>
+                    </div>
+                  }
+                  @case ('retry') {
+                    <app-crm-campaign-retry
+                      [campaign]="c"
+                      (retried)="onRetried($event)"
+                      (closed)="panel.set(null)"
+                    ></app-crm-campaign-retry>
+                  }
+                  @case ('follow') {
+                    <app-crm-campaign-follow-up
+                      [campaign]="c"
+                      (sendTo)="sendTo.emit($event)"
+                      (segmentCreated)="segmentCreated.emit()"
+                      (outdated)="refresh()"
+                      (closed)="panel.set(null)"
+                    ></app-crm-campaign-follow-up>
+                  }
+                }
+              </section>
+            }
           }
 
           @if (c.status === 'draft') {
@@ -303,56 +363,11 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
             <p class="text-sm text-[var(--color-error)]" role="alert">{{ error() }}</p>
           }
 
-          <div class="flex flex-col gap-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-sm font-medium text-[var(--color-text-primary)]">Destinatarios</span>
-              <select
-                class="h-9 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm"
-                aria-label="Filtrar por estado"
-                [ngModel]="statusFilter()"
-                (ngModelChange)="statusFilter.set($event)"
-              >
-                <option value="">Todos</option>
-                <option value="queued">En cola</option>
-                <option value="sent">Enviados</option>
-                <option value="delivered">Entregados</option>
-                <option value="read">Leídos</option>
-                <option value="failed">Fallidos</option>
-                <option value="bounced">Rebotados</option>
-              </select>
-            </div>
-            @if (recipients().length) {
-              <ul class="flex flex-col divide-y divide-[var(--color-border)]" role="list">
-                @for (row of recipients(); track row.id) {
-                  <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 text-sm">
-                    <span class="font-medium text-[var(--color-text-primary)]">
-                      {{ row.customer ? name(row.customer) : 'Sin nombre' }}
-                    </span>
-                    <span class="text-xs text-[var(--color-text-secondary)]">{{ row.address }}</span>
-                    <app-badge [variant]="recipientStatus(row.status).variant">{{ recipientStatus(row.status).label }}</app-badge>
-                    @if (row.failure_reason || row.error_code) {
-                      <span class="w-full text-xs text-[var(--color-error)]">{{ row.failure_reason || row.error_code }}</span>
-                    }
-                  </li>
-                }
-              </ul>
-              @if (page() < totalPages()) {
-                <div class="flex justify-center">
-                  <app-button variant="outline" size="sm" [loading]="recipientsLoading()" (clicked)="loadMore()">Cargar más</app-button>
-                </div>
-              }
-            } @else if (!recipientsLoading()) {
-              <p class="text-sm text-[var(--color-text-secondary)]">
-                {{
-                  c.status === 'draft' || c.status === 'scheduled'
-                    ? 'Los destinatarios aparecen cuando sale.'
-                    : statusFilter()
-                      ? 'Sin destinatarios con este filtro.'
-                      : 'Sin destinatarios.'
-                }}
-              </p>
-            }
-          </div>
+          @if (c.recipients_total > 0) {
+            <app-crm-campaign-results [campaign]="c"></app-crm-campaign-results>
+          } @else if (c.status === 'draft' || c.status === 'scheduled') {
+            <p class="text-sm text-[var(--color-text-secondary)]">Los clientes y los resultados aparecen cuando sale.</p>
+          }
           }
           @if (c.is_prepared && error()) {
             <p class="text-sm text-[var(--color-error)]" role="alert">{{ error() }}</p>
@@ -392,10 +407,9 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
   `,
 })
 export class CampaignDetailModalComponent {
-  /** Fija mientras está abierta: «Cargar más» sigue con la misma cantidad. */
-  private readonly pageSize = initialPageSize(PAGE_SIZE);
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
 
   readonly isOpen = model(false);
   readonly campaignId = input<number | null>(null);
@@ -410,6 +424,9 @@ export class CampaignDetailModalComponent {
   readonly openCampaign = output<number>();
   readonly editCampaign = output<CrmCampaign>();
   readonly duplicateCampaign = output<CrmCampaign>();
+  /** Follow-up: choose a campaign for this new segment. */
+  readonly sendTo = output<{ id: number; name: string }>();
+  readonly segmentCreated = output<void>();
 
   protected readonly campaign = signal<CrmCampaignDetail | null>(null);
   protected readonly loading = signal(false);
@@ -420,11 +437,40 @@ export class CampaignDetailModalComponent {
   protected readonly costChanged = signal(false);
   protected readonly confirmCancel = signal(false);
 
-  protected readonly recipients = signal<CampaignRecipient[]>([]);
-  protected readonly recipientsLoading = signal(false);
-  protected readonly page = signal(1);
-  protected readonly totalPages = signal(1);
-  protected readonly statusFilter = signal<'' | CampaignRecipientStatus>('');
+  /** What the person is doing with a finished send; meanwhile it is not read again. */
+  protected readonly panel = signal<SendPanel | null>(null);
+  protected readonly exporting = signal(false);
+  /** First customer it reached: shows the message exactly as it left. */
+  protected readonly sample = signal<CampaignRecipient | null>(null);
+  protected readonly noSegments = NO_SEGMENTS;
+  private readonly tick = signal(0);
+
+  protected readonly finished = computed(() => {
+    const c = this.campaign();
+    return !!c && !c.is_prepared && (c.status === 'sent' || c.status === 'failed' || c.status === 'cancelled');
+  });
+  protected readonly canFollowUp = computed(
+    () =>
+      this.auth.isOwner() ||
+      ['store:crm_segments:manage', 'store:crm_tasks:manage', 'store:crm_pipeline:manage'].some((permission) =>
+        this.auth.hasPermission(permission),
+      ),
+  );
+  protected readonly panelTitle = computed(() => {
+    switch (this.panel()) {
+      case 'again':
+        return 'Enviar de nuevo';
+      case 'retry':
+        return 'Reintentar fallidos';
+      default:
+        return 'Hacer seguimiento';
+    }
+  });
+  protected readonly sampleLabel = computed(() => {
+    const sample = this.sample();
+    if (sample) return `Así le llegó a ${sample.customer ? customerName(sample.customer) : 'un cliente'}`;
+    return this.campaign()?.status === 'scheduled' ? 'Lo que se va a enviar' : 'Mensaje';
+  });
 
   /** New date of a scheduled send (QUI-1482). */
   protected readonly moving = signal(false);
@@ -465,7 +511,6 @@ export class CampaignDetailModalComponent {
 
   protected readonly usd = formatUsd;
   protected readonly dateTime = formatDateTime;
-  protected readonly name = customerName;
 
   protected readonly subtitle = computed(() => {
     const c = this.campaign();
@@ -478,35 +523,29 @@ export class CampaignDetailModalComponent {
     return parts.join(' · ');
   });
 
-  protected readonly metrics = computed(() => {
+  /** What was sent, when, by whom, to whom and for how much. */
+  protected readonly summary = computed(() => {
     const c = this.campaign();
     if (!c) return [];
-    const m = c.metrics;
-    return [
-      { label: 'Destinatarios', value: c.recipients_total },
-      { label: 'Enviados', value: m.sent },
-      { label: 'Entregados', value: m.delivered },
-      ...(c.recipients_pending ? [{ label: 'En proceso', value: c.recipients_pending }] : []),
-      c.channel === 'email'
-        ? { label: 'Aperturas', value: `${m.read}${this.openRate(m.read, m.sent)}` }
-        : { label: 'Leídos', value: m.read },
-      { label: 'Respondidos', value: m.replied ?? 0 },
-      { label: 'Fallidos', value: m.failed },
-      { label: 'Bajas', value: m.opted_out },
+    const scheduled = c.status === 'scheduled';
+    const sender = campaignSenderLabel(c.sent_by);
+    const rows: Array<{ label: string; value: string }> = [
+      { label: 'Canal', value: CAMPAIGN_CHANNEL_LABELS[c.channel] },
+      { label: 'Segmentos', value: this.segmentNames(c) },
+      {
+        label: scheduled ? 'Sale el' : 'Fecha',
+        value: formatDateTime(c.started_at || c.scheduled_at || c.created_at),
+      },
     ];
-  });
-
-  /** ` (12 %)` of the sent emails that were opened; empty when nothing was sent. */
-  private openRate(opened: number, sent: number): string {
-    return sent > 0 ? ` (${Math.round((opened / sent) * 100)} %)` : '';
-  }
-
-  protected readonly failureReasons = computed(() => {
-    const metrics = this.campaign()?.metrics;
-    return (
-      metrics?.failures ??
-      Object.entries(metrics?.failed_by_reason ?? {}).map(([reason, count]) => ({ reason, count }))
-    );
+    if (sender) rows.push({ label: c.scheduled_at ? 'La programó' : 'La envió', value: sender });
+    rows.push({ label: 'Costo estimado', value: formatUsd(c.estimated_cost) });
+    if (!scheduled) {
+      rows.push({
+        label: 'Costo real',
+        value: c.charged_cost == null ? 'El proveedor aún no lo informa' : formatUsd(c.charged_cost),
+      });
+    }
+    return rows;
   });
 
   protected readonly canCancel = computed(() => {
@@ -524,27 +563,36 @@ export class CampaignDetailModalComponent {
         this.confirmed.set(false);
         this.costChanged.set(false);
         this.error.set(null);
-        this.statusFilter.set('');
-        this.recipients.set([]);
+        this.panel.set(null);
+        this.sample.set(null);
         this.moving.set(false);
         void this.load(id);
       });
     });
-    effect(() => {
-      this.statusFilter();
-      untracked(() => {
-        if (this.isOpen() && this.campaignId()) void this.loadRecipients(true);
-      });
+    // Statuses and answers keep arriving: an open send shows them by itself.
+    effect((onCleanup) => {
+      this.tick();
+      const wait = this.isOpen() && !this.panel() && !this.moving() && !this.busy() ? this.liveEvery() : null;
+      if (!wait) return;
+      const timer = setTimeout(() => {
+        if (document.hidden) this.tick.update((n) => n + 1);
+        else void this.refresh();
+      }, wait);
+      onCleanup(() => clearTimeout(timer));
     });
+  }
+
+  private liveEvery(): number | null {
+    const c = this.campaign();
+    if (!c || c.is_prepared) return null;
+    if (c.status === 'sending' || c.recipients_pending) return SENDING_MS;
+    if (c.status === 'scheduled') return LIVE_MS;
+    const age = c.started_at ? Date.now() - new Date(c.started_at).getTime() : Infinity;
+    return c.recipients_sent > 0 && age < LIVE_FOR_MS ? LIVE_MS : null;
   }
 
   protected statusMeta(status: keyof typeof CAMPAIGN_STATUS_META) {
     return CAMPAIGN_STATUS_META[status];
-  }
-
-  protected recipientStatus(status: CampaignRecipientStatus) {
-    // An unknown state never breaks the list: it reads as its raw value.
-    return RECIPIENT_STATUS[status] ?? { label: status, variant: 'neutral' as const };
   }
 
   protected launchDate(run: CrmCampaign): string {
@@ -555,6 +603,27 @@ export class CampaignDetailModalComponent {
   protected segmentNames(run: CrmCampaign): string {
     const segments = run.segments?.length ? run.segments : run.segment ? [run.segment] : [];
     return segments.length ? segments.map((s) => s.name).join(', ') : 'segmentos eliminados';
+  }
+
+  /** The failed ones are going out again, in this same send. */
+  protected onRetried(sent: CrmCampaignDetail): void {
+    this.panel.set(null);
+    this.campaign.set(sent);
+    this.changed.emit();
+  }
+
+  async export(): Promise<void> {
+    const id = this.campaignId();
+    if (!id || this.exporting()) return;
+    this.exporting.set(true);
+    try {
+      downloadBlob(await firstValueFrom(this.api.exportCampaign(id)), `envio-campana-${id}.xlsx`);
+    } catch {
+      // The error of a file comes as a file: there is no message to read.
+      this.toast.error('No pudimos exportar este envío. Inténtalo de nuevo.');
+    } finally {
+      this.exporting.set(false);
+    }
   }
 
   /** The new send opens: there it is seen, moved or cancelled. */
@@ -630,11 +699,22 @@ export class CampaignDetailModalComponent {
     const id = this.campaignId();
     if (!id) return;
     void this.load(id);
-    void this.loadRecipients(true);
   }
 
-  loadMore(): void {
-    void this.loadRecipients(false);
+  /** The same, without a spinner; a failed try waits for the next one. */
+  protected async refresh(): Promise<void> {
+    const id = this.campaignId();
+    if (!id) return;
+    try {
+      const detail = await firstValueFrom(this.api.campaign(id));
+      if (this.campaignId() !== id || !this.isOpen()) return;
+      const before = this.campaign()?.status;
+      this.campaign.set(detail);
+      if (!this.sample()) void this.loadSample(detail);
+      if (before && before !== detail.status) this.changed.emit();
+    } catch {
+      this.tick.update((n) => n + 1);
+    }
   }
 
   async loadEstimate(): Promise<void> {
@@ -665,7 +745,6 @@ export class CampaignDetailModalComponent {
       this.campaign.set(sent);
       this.estimate.set(null);
       this.changed.emit();
-      void this.loadRecipients(true);
     } catch (error) {
       await this.onSendError(id, error);
     } finally {
@@ -697,6 +776,7 @@ export class CampaignDetailModalComponent {
       const detail = await firstValueFrom(this.api.campaign(id));
       if (this.campaignId() !== id) return;
       this.campaign.set(detail);
+      void this.loadSample(detail);
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);
     } finally {
@@ -704,23 +784,15 @@ export class CampaignDetailModalComponent {
     }
   }
 
-  private async loadRecipients(reset: boolean): Promise<void> {
-    const id = this.campaignId();
-    if (!id) return;
-    this.recipientsLoading.set(true);
+  private async loadSample(campaign: CrmCampaignDetail): Promise<void> {
+    if (campaign.is_prepared || !campaign.recipients_sent) return;
     try {
-      const page = reset ? 1 : this.page() + 1;
-      const status = this.statusFilter();
-      const result = await firstValueFrom(
-        this.api.campaignRecipients(id, { page, limit: this.pageSize, ...(status ? { status } : {}) }),
+      const { data } = await firstValueFrom(
+        this.api.campaignRecipients(campaign.id, { page: 1, limit: 1, result: 'sent' }),
       );
-      this.recipients.update((rows) => (reset ? result.data : [...rows, ...result.data]));
-      this.page.set(result.page);
-      this.totalPages.set(result.totalPages);
+      if (this.campaignId() === campaign.id) this.sample.set(data[0] ?? null);
     } catch {
-      // The funnel above still shows the campaign; the list stays as it was.
-    } finally {
-      this.recipientsLoading.set(false);
+      // The message of the campaign is shown instead.
     }
   }
 }

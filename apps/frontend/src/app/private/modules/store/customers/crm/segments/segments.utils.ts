@@ -3,6 +3,8 @@ import { RFM_GROUPS as RFM_SEGMENTS } from './segment-conditions.utils';
 import {
   CampaignChannel,
   CampaignEstimate,
+  CampaignRecipientStatus,
+  CampaignSender,
   CampaignStatus,
   SegmentGroup,
   SegmentOperator,
@@ -304,6 +306,28 @@ export const CAMPAIGN_STATUS_META: Record<
   cancelled: { label: 'Cancelada', variant: 'neutral' },
   failed: { label: 'Fallida', variant: 'error' },
 };
+
+/** State of the message of one customer. */
+export const CAMPAIGN_RECIPIENT_META: Record<
+  CampaignRecipientStatus,
+  { label: string; variant: 'neutral' | 'info' | 'success' | 'error' }
+> = {
+  queued: { label: 'En cola', variant: 'neutral' },
+  sending: { label: 'Saliendo', variant: 'neutral' },
+  sent: { label: 'Enviado', variant: 'info' },
+  delivered: { label: 'Entregado', variant: 'info' },
+  read: { label: 'Leído', variant: 'success' },
+  failed: { label: 'Fallido', variant: 'error' },
+  bounced: { label: 'Rebotado', variant: 'error' },
+};
+
+/** Who sent it, also when it was asked to an assistant; empty when it is not known. */
+export function campaignSenderLabel(sender: CampaignSender | null | undefined): string {
+  if (!sender) return '';
+  if (sender.via === 'vex') return `Vex, a nombre de ${sender.name}`;
+  if (sender.via === 'external_ai') return `IA conectada, a nombre de ${sender.name}`;
+  return sender.name;
+}
 
 export const CAMPAIGN_PLACEHOLDERS = ['{first_name}', '{last_name}', '{store_name}'];
 

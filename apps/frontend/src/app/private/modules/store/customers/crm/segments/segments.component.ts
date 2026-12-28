@@ -1,4 +1,6 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
   BadgeComponent,
@@ -22,6 +24,7 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmCampaign, CrmSegment } from '../shared/crm-segments.interface';
 import { formatDateTime } from '../shared/crm.utils';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
+import { CampaignHistoryComponent } from './campaign-history.component';
 import { CampaignPickerModalComponent } from './campaign-picker-modal.component';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 import { SegmentFormModalComponent } from './segment-form-modal.component';
@@ -30,7 +33,7 @@ import { SegmentNameModalComponent } from './segment-name-modal.component';
 import { SegmentRowActionComponent } from './segment-row-action.component';
 import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS, CAMPAIGN_STATUS_META } from './segments.utils';
 
-type SegmentsTab = 'segments' | 'campaigns';
+type SegmentsTab = 'segments' | 'campaigns' | 'history';
 
 /** Item of a segment row's «⋯» menu. */
 const MENU_ITEM =
@@ -40,7 +43,7 @@ const PAGE_SIZE = 25;
 
 /**
  * Clientes → Segmentos: saved rule-based segments (with a live count) and the
- * marketing campaigns sent to them. Writing needs `store:crm_segments:manage`;
+ * saved campaigns, and the history of what was sent (QUI-1482). Writing needs `store:crm_segments:manage`;
  * campaigns need `store:crm_campaigns:send` (the API enforces both).
  */
 @Component({
@@ -59,6 +62,7 @@ const PAGE_SIZE = 25;
     StickyHeaderComponent,
     TooltipComponent,
     CampaignDetailModalComponent,
+    CampaignHistoryComponent,
     CampaignPickerModalComponent,
     CampaignWizardModalComponent,
     SegmentFormModalComponent,
@@ -75,7 +79,7 @@ const PAGE_SIZE = 25;
         [actions]="headerActions()"
         [tabs]="headerTabs()"
         [activeTab]="tab()"
-        tabsAriaLabel="Segmentos o campañas"
+        tabsAriaLabel="Segmentos, campañas o historial de envíos"
         (actionClicked)="onHeaderAction($event)"
         (tabChanged)="tab.set($any($event))"
       ></app-sticky-header>
@@ -161,6 +165,14 @@ const PAGE_SIZE = 25;
                       "
                       (pressed)="openMembers(segment)"
                     ></app-crm-segment-row-action>
+                    @if (canSend()) {
+                      <app-crm-segment-row-action
+                        icon="history"
+                        [label]="'Campañas enviadas a ' + segment.name"
+                        hint="Campañas enviadas a este segmento"
+                        (pressed)="openHistory(segment)"
+                      ></app-crm-segment-row-action>
+                    }
                     @if (canManage()) {
                       <app-crm-segment-row-action
                         icon="pencil"
@@ -223,6 +235,13 @@ const PAGE_SIZE = 25;
               }
             </ul>
           }
+        } @else if (tab() === 'history') {
+          <app-crm-campaign-history
+            [segments]="segments()"
+            [(segmentId)]="historySegmentId"
+            [version]="historyVersion()"
+            (opened)="showCampaign($event, 'detail', false)"
+          ></app-crm-campaign-history>
         } @else {
           @if (campaignsError()) {
             <app-empty-state
@@ -238,8 +257,8 @@ const PAGE_SIZE = 25;
           } @else if (!campaigns().length) {
             <app-empty-state
               icon="send"
-              title="Aún no hay campañas"
-              description="Crea una desde un segmento, o prediseña una para enviarla cuando quieras a uno o varios segmentos."
+              title="Aún no tienes campañas guardadas"
+              description="Prediseña una para enviarla cuando quieras a uno o varios segmentos. Lo que ya enviaste está en «Historial de envíos»."
               actionButtonText="Nueva campaña prediseñada"
               [showActionButton]="true"
               (actionClick)="openPrepared()"
@@ -266,17 +285,8 @@ const PAGE_SIZE = 25;
                         @if (campaign.is_prepared) {
                           <span>{{ campaign._count?.launches ?? 0 }} {{ campaign._count?.launches === 1 ? 'envío' : 'envíos' }}</span>
                         }
-                        @if (campaign.launched_from) {
-                          <span class="inline-flex items-center gap-1">
-                            <app-icon name="layers" [size]="12"></app-icon>
-                            Envío de «{{ campaign.launched_from.name }}»
-                          </span>
-                        }
-                        <span>{{ campaign.status === 'scheduled' ? 'Sale el ' : '' }}{{ dateTime(campaign.scheduled_at || campaign.created_at) }}</span>
+                        <span>Creada el {{ dateTime(campaign.created_at) }}</span>
                       </span>
-                      @if (campaign.failure_reason) {
-                        <span class="mt-0.5 block text-xs text-[var(--color-error)]">No salió: {{ campaign.failure_reason }}</span>
-                      }
                     </span>
                     <span class="flex shrink-0 flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
                       @if (campaign.is_prepared) {
@@ -284,14 +294,6 @@ const PAGE_SIZE = 25;
                           {{ campaign.status === 'draft' ? 'Prediseñada' : 'Archivada' }}
                         </app-badge>
                       } @else {
-                        <span>{{ campaign.recipients_total }} {{ campaign.recipients_total === 1 ? 'destinatario' : 'destinatarios' }}</span>
-                        <span>{{ campaign.recipients_sent }} enviados</span>
-                        @if (campaign.recipients_pending) {
-                          <span>{{ campaign.recipients_pending }} en proceso</span>
-                        }
-                        @if (campaign.recipients_failed) {
-                          <span class="text-[var(--color-error)]">{{ campaign.recipients_failed }} fallidos</span>
-                        }
                         <app-badge [variant]="statusMeta[campaign.status].variant">{{ statusMeta[campaign.status].label }}</app-badge>
                       }
                     </span>
@@ -373,7 +375,7 @@ const PAGE_SIZE = 25;
         [segment]="campaignSegment()"
         [campaign]="editingCampaign()"
         [segments]="segments()"
-        (created)="onCampaignCreated()"
+        (created)="onCampaignCreated($event)"
         (sendRequested)="openSend($event.campaign, $event.schedule)"
       ></app-crm-campaign-wizard-modal>
 
@@ -388,15 +390,17 @@ const PAGE_SIZE = 25;
 
       <app-crm-campaign-detail-modal
         [isOpen]="detailOpen()"
-        (isOpenChange)="detailOpen.set($event)"
+        (isOpenChange)="onDetailOpenChange($event)"
         [campaignId]="detailId()"
         [segments]="segments()"
         [mode]="detailMode()"
         [scheduleFirst]="scheduleFirst()"
-        (changed)="loadCampaigns(true)"
+        (changed)="onCampaignChanged()"
         (openCampaign)="detailMode.set('detail'); detailId.set($event)"
         (editCampaign)="openEditCampaign($event)"
         (duplicateCampaign)="duplicateCampaign($event)"
+        (segmentCreated)="loadSegments()"
+        (sendTo)="sendToSegment($event.id)"
       ></app-crm-campaign-detail-modal>
 
       <app-confirmation-modal
@@ -430,10 +434,15 @@ export class SegmentsComponent {
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  /** `?envio=ID`: the notice of a finished send and the profile open its result. */
+  private readonly params = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
 
   private readonly tabs: StickyHeaderTab[] = [
     { id: 'segments', label: 'Segmentos', icon: 'users' },
     { id: 'campaigns', label: 'Campañas', icon: 'send' },
+    { id: 'history', label: 'Historial de envíos', icon: 'history' },
   ];
   protected readonly channelIcons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly channelLabels = CAMPAIGN_CHANNEL_LABELS;
@@ -457,13 +466,16 @@ export class SegmentsComponent {
         ? [{ id: 'new-prepared', label: 'Nueva campaña prediseñada', icon: 'plus', variant: 'primary' }]
         : [];
     }
-    return this.canManage()
+    return this.canManage() && this.tab() === 'segments'
       ? [{ id: 'new', label: 'Nuevo segmento', icon: 'plus', variant: 'primary' }]
       : [];
   });
 
   protected readonly tab = signal<SegmentsTab>('segments');
   protected readonly search = signal('');
+  protected readonly historySegmentId = signal<number | null>(null);
+  /** The history is read again when it changes. */
+  protected readonly historyVersion = signal(0);
 
   // Pagination exception: the segments API returns every saved segment of the store.
   protected readonly segments = signal<CrmSegment[]>([]);
@@ -509,6 +521,14 @@ export class SegmentsComponent {
     void this.loadSegments();
     effect(() => {
       if (this.tab() === 'campaigns') untracked(() => void this.loadCampaigns(true));
+    });
+    effect(() => {
+      const send = Number(this.params().get('envio'));
+      if (!Number.isInteger(send) || send < 1 || !this.canSend()) return;
+      untracked(() => {
+        this.tab.set('history');
+        this.showCampaign(send, 'detail', false);
+      });
     });
   }
 
@@ -582,7 +602,38 @@ export class SegmentsComponent {
     this.showCampaign(campaign.id, 'send', schedule);
   }
 
-  private showCampaign(id: number, mode: 'detail' | 'send', schedule: boolean): void {
+  /** What was sent to one segment. */
+  openHistory(segment: CrmSegment): void {
+    this.historySegmentId.set(segment.id);
+    this.tab.set('history');
+  }
+
+  /** The address stops pointing to the send, so the same notice opens it again. */
+  protected onDetailOpenChange(open: boolean): void {
+    this.detailOpen.set(open);
+    if (open || !this.params().has('envio')) return;
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { envio: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+  }
+
+  protected onCampaignChanged(): void {
+    this.historyVersion.update((n) => n + 1);
+    if (this.tab() === 'campaigns') void this.loadCampaigns(true);
+  }
+
+  /** Follow-up of a send: the new segment comes chosen; the campaign is picked there. */
+  async sendToSegment(id: number): Promise<void> {
+    await this.loadSegments();
+    const segment = this.segments().find((row) => row.id === id);
+    this.onDetailOpenChange(false);
+    if (segment) this.openCampaign(segment);
+  }
+
+  protected showCampaign(id: number, mode: 'detail' | 'send', schedule: boolean): void {
     this.detailMode.set(mode);
     this.scheduleFirst.set(schedule);
     this.detailId.set(id);
@@ -590,7 +641,7 @@ export class SegmentsComponent {
   }
 
   onPickerLaunched(sent: CrmCampaign): void {
-    this.onCampaignCreated();
+    this.onCampaignCreated(sent);
     this.openDetail(sent);
   }
 
@@ -632,9 +683,10 @@ export class SegmentsComponent {
     this.deleteOpen.set(true);
   }
 
-  onCampaignCreated(): void {
-    this.tab.set('campaigns');
-    void this.loadCampaigns(true);
+  /** What was sent or scheduled is in the history; what can still be edited, in the campaigns. */
+  onCampaignCreated(campaign: CrmCampaign): void {
+    this.tab.set(campaign.is_prepared || campaign.status === 'draft' ? 'campaigns' : 'history');
+    this.onCampaignChanged();
   }
 
   async confirmDelete(): Promise<void> {
@@ -666,7 +718,7 @@ export class SegmentsComponent {
     this.campaignsError.set(null);
     try {
       const page = reset ? 1 : this.campaignsPage() + 1;
-      const result = await firstValueFrom(this.api.campaigns({ page, limit: this.pageSize }));
+      const result = await firstValueFrom(this.api.campaigns({ kind: 'saved', page, limit: this.pageSize }));
       this.campaigns.update((rows) => (reset ? result.data : [...rows, ...result.data]));
       this.campaignsPage.set(result.page);
       this.campaignsTotalPages.set(result.totalPages);

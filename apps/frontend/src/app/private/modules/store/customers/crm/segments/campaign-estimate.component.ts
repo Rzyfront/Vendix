@@ -21,7 +21,12 @@ import { estimateBlocker, formatUsd } from './segments.utils';
           <p class="text-xs text-[var(--color-text-secondary)]">Destinatarios</p>
           <p class="text-2xl font-semibold text-[var(--color-text-primary)]">{{ est.recipients }}</p>
           <p class="text-xs text-[var(--color-text-secondary)]">
-            de {{ est.segment_total }} {{ est.segment_total === 1 ? 'cliente' : 'clientes' }}
+            de {{ est.segment_total }}
+            @if (est.excluded_not_retryable !== undefined) {
+              {{ est.segment_total === 1 ? 'fallido' : 'fallidos' }}
+            } @else {
+              {{ est.segment_total === 1 ? 'cliente' : 'clientes' }}
+            }
             @if (est.segments_overlap) {
               · {{ est.segments_overlap }} en más de un segmento: un solo mensaje
             }
@@ -52,6 +57,9 @@ import { estimateBlocker, formatUsd } from './segments.utils';
         <li>Sin {{ est.channel === 'email' ? 'correo' : 'teléfono' }}: <strong>{{ est.excluded_no_address }}</strong></li>
         @if (est.excluded_duplicate) {
           <li>Con el mismo contacto que otro cliente: <strong>{{ est.excluded_duplicate }}</strong></li>
+        }
+        @if (est.excluded_not_retryable) {
+          <li>Volverían a fallar por el mismo motivo: <strong>{{ est.excluded_not_retryable }}</strong></li>
         }
       </ul>
 

@@ -4,7 +4,7 @@ import { IconComponent } from '../../../../../../shared/components';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { WhatsappTemplatePreviewComponent } from '../../../settings/templates/whatsapp/lib/whatsapp-template-preview.component';
 import type { WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
-import { CrmCampaign } from '../shared/crm-segments.interface';
+import { CampaignRecipient, CrmCampaign } from '../shared/crm-segments.interface';
 import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.utils';
 
 /** Channel and message of a saved campaign; a WhatsApp one shows its template (QUI-1482). */
@@ -26,14 +26,16 @@ import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.util
         @if (design(); as shown) {
           <app-wa-template-preview [design]="shown"></app-wa-template-preview>
         }
-        @if (c.template_variables?.length) {
-          <p class="break-words text-xs text-[var(--color-text-secondary)]">Datos: {{ c.template_variables!.join(' · ') }}</p>
+        @if (variables().length && !(sent() && design())) {
+          <p class="break-words text-xs text-[var(--color-text-secondary)]">Datos: {{ variables().join(' · ') }}</p>
         }
       } @else {
-        @if (c.subject) {
-          <p class="break-words font-semibold text-[var(--color-text-primary)]">{{ c.subject }}</p>
+        @if (sent()?.subject || c.subject; as subject) {
+          <p class="break-words font-semibold text-[var(--color-text-primary)]">{{ subject }}</p>
         }
-        @if (usesTemplate()) {
+        @if (sent()?.body; as body) {
+          <p class="whitespace-pre-line break-words text-[var(--color-text-primary)]">{{ body }}</p>
+        } @else if (usesTemplate()) {
           <p class="text-[var(--color-text-primary)]">Plantilla {{ c.email_template_name }}</p>
         } @else {
           <p class="whitespace-pre-line break-words text-[var(--color-text-primary)]">{{ c.body }}</p>
@@ -46,23 +48,39 @@ export class CampaignContentComponent {
   private readonly templates = inject(WhatsappTemplatesService);
 
   readonly campaign = input.required<CrmCampaign>();
+  /** One customer of a send: the message shows with their data, as it left. */
+  readonly sent = input<CampaignRecipient | null>(null);
 
   protected readonly icons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly labels = CAMPAIGN_CHANNEL_LABELS;
-  protected readonly design = signal<WaTemplateDesign | null>(null);
+  private readonly template = signal<WaTemplateDesign | null>(null);
+  protected readonly variables = computed(
+    () => this.sent()?.template_variables ?? this.campaign().template_variables ?? [],
+  );
+  /** What the customer got takes the place of the examples of the template. */
+  protected readonly design = computed<WaTemplateDesign | null>(() => {
+    const design = this.template();
+    const values = this.sent()?.template_variables;
+    return design && values?.length ? { ...design, body: { ...design.body, examples: values } } : design;
+  });
   protected readonly usesTemplate = computed(
     () => !!this.campaign().email_template_name && this.campaign().email_template_enabled !== false,
   );
 
   constructor() {
+    // A live campaign is read again and again: its template only when it is another one.
+    const key = computed(() => {
+      const { id, channel, template_name, template_language } = this.campaign();
+      return [id, channel, template_name, template_language].join('|');
+    });
     effect(() => {
-      const campaign = this.campaign();
-      untracked(() => void this.loadDesign(campaign));
+      key();
+      untracked(() => void this.loadDesign(this.campaign()));
     });
   }
 
   private async loadDesign(campaign: CrmCampaign): Promise<void> {
-    this.design.set(null);
+    this.template.set(null);
     if (campaign.channel !== 'whatsapp' || !campaign.template_name) return;
     try {
       const rows = await firstValueFrom(this.templates.list({ search: campaign.template_name }));
@@ -70,7 +88,7 @@ export class CampaignContentComponent {
       const same = rows.filter(
         (row) => row.name === campaign.template_name && row.language === campaign.template_language,
       );
-      this.design.set((same.find((row) => row.status === 'APPROVED') ?? same[0])?.design ?? null);
+      this.template.set((same.find((row) => row.status === 'APPROVED') ?? same[0])?.design ?? null);
     } catch {
       // The name and its data are still shown.
     }

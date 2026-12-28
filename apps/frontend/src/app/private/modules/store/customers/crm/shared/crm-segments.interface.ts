@@ -221,6 +221,8 @@ export interface CampaignEstimate {
   excluded_unknown?: number;
   excluded_no_address: number;
   excluded_duplicate: number;
+  /** Retry only: failed messages that would fail again (QUI-1482). */
+  excluded_not_retryable?: number;
   /** USD, up to 4 decimals. */
   estimated_cost: number;
   currency: 'USD';
@@ -230,6 +232,14 @@ export interface CampaignEstimate {
   exceeds_max_recipients: boolean;
   template_verified: boolean | null;
   sample: CampaignSample | null;
+}
+
+/** Person who sent or scheduled a campaign; internal, the customer never sees it. */
+export interface CampaignSender {
+  id: number;
+  name: string;
+  /** Through Vex or an AI connected by the store; `null` = from the screen. */
+  via: 'vex' | 'external_ai' | null;
 }
 
 export interface CrmCampaign {
@@ -255,6 +265,13 @@ export interface CrmCampaign {
   /** Why a send that failed before starting did not go out. */
   failure_reason?: string | null;
   estimated_cost: string | number | null;
+  recipients_read?: number;
+  /** What the provider charged, when it reports it. */
+  charged_cost?: number | null;
+  /** `charged_cost`, or the confirmed estimate while there is none. */
+  cost?: number | null;
+  cost_is_estimated?: boolean;
+  sent_by?: CampaignSender | null;
   /** Prepared campaign: content only, launched to segments later. */
   is_prepared: boolean;
   launched_from_id: number | null;
@@ -279,8 +296,11 @@ export interface CampaignMetrics {
   sent: number;
   delivered: number;
   read: number;
-  /** Any customer message within 72 h, or the template button. */
+  /** First message of the customer in the same channel within 7 days. */
   replied?: number;
+  /** Follow-up groups: unread + read_no_reply + replied = sent. */
+  unread?: number;
+  read_no_reply?: number;
   /** Failed plus bounced: every recipient whose email did not arrive. */
   failed: number;
   /** Of `failed`, the ones the mail server bounced (QUI-1198 r5 H1). */
@@ -293,6 +313,8 @@ export interface CampaignMetrics {
 
 export interface CrmCampaignDetail extends CrmCampaign {
   metrics: CampaignMetrics;
+  /** Failed messages that «Reintentar fallidos» can send again. */
+  retryable?: number;
   /** Launches of a prepared campaign, newest first; empty for a send. */
   launches: CrmCampaign[];
 }
@@ -331,7 +353,16 @@ export interface CampaignRecipient {
   read_at: string | null;
   failed_at: string | null;
   cost_amount: string | number | null;
-  conversation_id: number;
+  /** `null` when the viewer may not open that chat (QUI-1482). */
+  conversation_id: number | null;
+  /** The message as it left for this customer. */
+  subject?: string | null;
+  body?: string | null;
+  template_variables?: string[];
+  replied_at?: string | null;
+  /** First answer; only for whoever may open the chat. */
+  reply_text?: string | null;
+  opted_out_at?: string | null;
   customer: { id: number; first_name: string | null; last_name: string | null } | null;
   /** Masked unless the viewer has `store:customers:contact:read`. */
   address: string;
@@ -339,6 +370,74 @@ export interface CampaignRecipient {
 
 export interface CampaignRecipientsPage {
   data: CampaignRecipient[];
+  total: number;
+  page: number;
+  totalPages: number;
+}
+
+/** One figure of a send: the list filtered by it has exactly that many rows. */
+export type CampaignResult =
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'replied'
+  | 'failed'
+  | 'pending'
+  | 'opted_out'
+  | 'unread'
+  | 'read_no_reply'
+  | 'no_reply';
+
+export type CampaignHistoryStatus = Exclude<CampaignStatus, 'draft'>;
+
+/** Filters of «Historial de envíos» (QUI-1482). */
+export interface CampaignHistoryQuery {
+  page?: number;
+  limit?: number;
+  search?: string;
+  channel?: CampaignChannel | '';
+  segment_id?: number | null;
+  status?: CampaignHistoryStatus | '';
+  date_from?: string;
+  date_to?: string;
+}
+
+export type CampaignFollowUpGroup = 'unread' | 'read_no_reply' | 'no_reply' | 'replied';
+export type CampaignFollowUpAction = 'segment' | 'task' | 'opportunity';
+
+export interface CampaignFollowUpInput {
+  group: CampaignFollowUpGroup;
+  action: CampaignFollowUpAction;
+  /** Name of the segment, or title of each task or opportunity. */
+  name: string;
+  confirm_customers: number;
+  assigned_user_id?: number;
+  due_at?: string;
+}
+
+export interface CampaignFollowUpResult {
+  created: number;
+  failed: number;
+  segment: { id: number; name: string } | null;
+}
+
+/** A campaign one customer received. */
+export interface CustomerCampaignMessage {
+  id: number;
+  status: CampaignRecipientStatus;
+  channel: CampaignChannel;
+  created_at: string;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  failed_at: string | null;
+  failure_reason: string | null;
+  conversation_id: number | null;
+  campaign: { id: number; name: string } | null;
+}
+
+export interface CustomerCampaignsPage {
+  data: CustomerCampaignMessage[];
   total: number;
   page: number;
   totalPages: number;
