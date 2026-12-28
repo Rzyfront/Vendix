@@ -1124,9 +1124,19 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     }
     const before = await this.watermark(ctx);
     const written = await this.callApply(ready, ctx, results);
+    /** Customers the writer did not name, by row: already there before the page, and found by their document. */
+    const unnamed = new Map<number, number>();
+    for (const { row, prepared } of ready) {
+      const result = written.get(prepared.row_number);
+      if (result?.status !== 'skipped' || result.id || row.existing_id) continue;
+      const id = await this.adapter.customerOfDocument(row, ctx);
+      if (id !== null && id <= page.user_id) unnamed.set(row.id, id);
+    }
+    const customerOf = (row: ImportStagingRow, result: BulkImportApplyRowResult | undefined): number | null =>
+      result?.id ?? row.existing_id ?? unnamed.get(row.id) ?? null;
     const linked = await this.linkedSince(
       ready.flatMap(({ row, prepared }) => {
-        const id = written.get(prepared.row_number)?.id ?? row.existing_id;
+        const id = customerOf(row, written.get(prepared.row_number));
         return id ? [id] : [];
       }),
       before.link_id,
@@ -1134,7 +1144,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     );
     const touched = ready.flatMap(({ row, prepared }) => {
       const result = written.get(prepared.row_number);
-      const id = result && result.status !== 'failed' && result.status !== 'created' ? (result.id ?? row.existing_id) : null;
+      const id = result && result.status !== 'failed' && result.status !== 'created' ? customerOf(row, result) : null;
       return id && id <= page.user_id ? [Number(id)] : [];
     });
     const ofRun = await this.createdByRun(touched, page, ctx);
@@ -1142,7 +1152,11 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     starts.forEach((start, id) => page.starts.set(id, start));
     const traces = await CustomerTraces.read(starts, ctx, page.effects);
     const withoutConsents = await this.consentsNotSaved(
-      ready.flatMap(({ row, prepared }) => (written.get(prepared.row_number)?.status === 'skipped' && row.existing_id ? [row] : [])),
+      ready.flatMap(({ row, prepared }) => {
+        const result = written.get(prepared.row_number);
+        const id = result?.status === 'skipped' ? (row.existing_id ?? unnamed.get(row.id)) : undefined;
+        return id ? [{ row, customer_id: Number(id) }] : [];
+      }),
       ctx,
     );
     const reported = new Set<number>();
@@ -1177,7 +1191,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
         ]);
         continue;
       }
-      const id = result.id ?? row.existing_id ?? null;
+      const id = customerOf(row, result);
       const out: PartyApplyRowResult[] = [];
       const start = id === null ? undefined : starts.get(id);
       // The address and the permissions are not columns of the customer: without
@@ -1210,12 +1224,12 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
   }
 
   /** Rows whose permissions are not the ones of the customer after the writer answered with a warning. */
-  private async consentsNotSaved(rows: readonly ImportStagingRow[], ctx: ApplyCtx): Promise<Set<number>> {
-    const asking = rows.filter((row) => Object.values(consentCells(row.data)).some((value) => value !== undefined));
-    const records = await this.savedCustomers(asking.map((row) => Number(row.existing_id)), ctx);
+  private async consentsNotSaved(rows: readonly { row: ImportStagingRow; customer_id: number }[], ctx: ApplyCtx): Promise<Set<number>> {
+    const asking = rows.filter(({ row }) => Object.values(consentCells(row.data)).some((value) => value !== undefined));
+    const records = await this.savedCustomers(asking.map(({ customer_id }) => customer_id), ctx);
     return new Set(
-      asking.flatMap((row) => {
-        const record = records.get(Number(row.existing_id));
+      asking.flatMap(({ row, customer_id }) => {
+        const record = records.get(customer_id);
         return record && !savedConsents(row.data, record) ? [row.id] : [];
       }),
     );

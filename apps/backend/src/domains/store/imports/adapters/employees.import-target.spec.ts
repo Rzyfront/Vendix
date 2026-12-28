@@ -258,7 +258,8 @@ describe('EmployeesImportTarget · validateRows', () => {
 });
 
 describe('EmployeesImportTarget · applyPage (writer double)', () => {
-  const ctx = (tx: unknown = rawDouble()): ApplyCtx => ({
+  // Nobody of the file had an account before.
+  const ctx = (tx: unknown = { ...rawDouble(), users: { findMany: jest.fn().mockResolvedValue([]) } }): ApplyCtx => ({
     tx: tx as never,
     snapshot: {
       run_id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 11,

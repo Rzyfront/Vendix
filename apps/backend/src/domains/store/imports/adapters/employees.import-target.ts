@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Prisma, app_type_enum } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { StaffProvisioningService } from '../../../../common/services/staff-provisioning.service';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
   BulkEmployeeItemDto,
@@ -34,8 +35,9 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../contracts/imports-contract';
+import type { ImportApplyRowResult } from '../apply/import-apply.types';
 import type { ExistingRawClient } from '../match/import-existing.reader';
-import { createdInWindow, pageAttempts, type AdoptedRows, type ImportAdoptionHook, type InterruptedRows } from '../match/import-interrupted';
+import { createdInWindow, keepEvidence, pageAttempts, type AdoptedRows, type ImportAdoptionHook, type ImportOriginals, type InterruptedRows } from '../match/import-interrupted';
 import {
   cellText,
   isEmailText,
@@ -288,10 +290,41 @@ export type EmployeeProvisioningReceipt = ImportProvisioningReceipt & {
   defaults_changed?: ProvisioningDefaultsChanged;
 };
 
+/** Where the mark of a page keeps how the accounts of its people were (`import_tables.page_mark`, `evidence`). */
+const ACCOUNTS = 'employee_accounts';
+
+/** Start store and app type of an account the store already had, before the page. */
+type AccountBefore = { main_store_id: number | null; app_type: app_type_enum | null; high_privilege: boolean };
+
 const APP_TYPES = new Set<string>(Object.values(app_type_enum));
 
 const isStoreRef = (v: unknown): v is number | null =>
   v === null || (Number.isSafeInteger(v) && (v as number) > 0);
+
+const ACCOUNT_BEFORE_UNKNOWN: ImportRowIssue = {
+  field: 'is_user',
+  code: 'account_before_unknown',
+  message:
+    'Esta persona ya tenía cuenta y la carga se interrumpió: no se pudo comprobar cuáles eran su tienda de inicio y su tipo de acceso. Si deshaces la importación, revísalos en Usuarios.',
+  severity: 'warning',
+};
+
+/** App type the writer gives to who works in the store. */
+const WRITER_APP_TYPE: app_type_enum = 'STORE_ADMIN';
+
+/**
+ * What the writer changed of an account that was as `before` says: always the
+ * start store and the app type, except of an owner or administrator, who only
+ * gets the start store when it had none.
+ */
+function defaultsGiven(before: Partial<AccountBefore> | undefined, storeId: number): ProvisioningDefaultsChanged | undefined {
+  if (!before) return undefined;
+  const { main_store_id = null, app_type = null, high_privilege = false } = before;
+  const out: ProvisioningDefaultsChanged = {};
+  if (main_store_id !== storeId && (!high_privilege || main_store_id === null)) out.main_store_id = { before: main_store_id, after: storeId };
+  if (!high_privilege && app_type !== null && app_type !== WRITER_APP_TYPE) out.app_type = { before: app_type, after: WRITER_APP_TYPE };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 /** `defaults_changed` when well formed; `undefined` when absent; `null` when malformed. */
 function defaultsChanged(value: unknown): ProvisioningDefaultsChanged | undefined | null {
@@ -877,6 +910,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     // Accounts an earlier attempt of the page left without their employee: the
     // writer takes them for people the store already had.
     const left = await this.accessLeft(pending, ctx);
+    // Said before the writer touches them: a page that is cut leaves no receipt.
+    const accounts = await this.keepAccounts(pending, ctx);
 
     const user = { id: snapshot.user_id, store_id: snapshot.store_id, organization_id: snapshot.organization_id };
     for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
@@ -897,7 +932,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         continue;
       }
       chunk.forEach(({ row }, j) => {
-        results.set(row.id, this.toApplyResult(row, written[j], left));
+        results.set(row.id, this.toApplyResult(row, written[j], left, accounts, snapshot.store_id));
       });
     }
     return stagingRows.map((row) => results.get(row.id) as ApplyRowResult);
@@ -907,6 +942,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     row: ImportStagingRow,
     written: BulkEmployeeItemResultDto | undefined,
     left: ReadonlyMap<number, AccessLeft>,
+    accounts: ImportOriginals[string],
+    storeId: number,
   ): ApplyRowResult {
     const rowId = BigInt(row.id);
     if (!written) {
@@ -933,7 +970,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       const recovered = written.receipt?.user_id != null ? left.get(written.receipt.user_id) : undefined;
       // That access is of this import too: its undo has to take it away. The
       // writer invites only the accounts it creates, so nobody was invited.
-      const receipt =
+      const given: EmployeeProvisioningReceipt | undefined =
         written.receipt && recovered
           ? {
               employee_id: written.receipt.employee_id,
@@ -944,6 +981,9 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
               ...(recovered.user_created ? { invitation_requested: false } : {}),
             }
           : written.receipt;
+      // An earlier attempt may have changed the start store before it was cut.
+      const defaults = given?.user_id != null && !given.user_created ? defaultsGiven(accounts[given.user_id], storeId) : undefined;
+      const receipt = given && defaults ? { ...given, defaults_changed: { ...defaults, ...given.defaults_changed } } : given;
       return {
         row_id: rowId,
         status: 'created',
@@ -975,7 +1015,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
    * one transaction. The receipt is read back from what is there: only the
    * access the page is known to have given, never the rest.
    */
-  async adoptCreated({ unmatched, createdByPage }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
+  async adoptCreated({ unmatched, createdByPage, evidence }: InterruptedRows, ctx: ApplyCtx): Promise<AdoptedRows> {
     const out: AdoptedRows = new Map();
     const { store_id, organization_id } = ctx.snapshot;
     const numbers = unmatched.flatMap((row) => text(row.data.document_number) ?? []);
@@ -996,19 +1036,20 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         current.in_store &&
         !current.inactive_in_store &&
         columns.every((column) => sameValue(column, (dto as Record<string, unknown>)[column], record[column]));
-      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, ctx) : null;
-      out.set(
-        row.id,
-        receipt
-          ? {
-              row_id: BigInt(row.id),
-              status: 'created',
-              entity_id: current.id,
-              receipt,
-              effects: receipt.user_id !== null && (receipt.user_created || receipt.store_user_created) ? [accessEffect(receipt.user_id)] : [],
-            }
-          : null,
-      );
+      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, evidence?.[ACCOUNTS] ?? {}, ctx) : null;
+      const unsure =
+        !!receipt?.user_id && !receipt.user_created && !evidence?.[ACCOUNTS]?.[receipt.user_id] && (await this.defaultsMayHaveChanged(receipt.user_id, ctx));
+      const answer: ImportApplyRowResult | null = receipt
+        ? {
+            row_id: BigInt(row.id),
+            status: 'created',
+            entity_id: current.id,
+            receipt,
+            effects: receipt.user_id !== null && (receipt.user_created || receipt.store_user_created) ? [accessEffect(receipt.user_id)] : [],
+            ...(unsure ? { notices: [ACCOUNT_BEFORE_UNKNOWN] } : {}),
+          }
+        : null;
+      out.set(row.id, answer);
     }
     return out;
   }
@@ -1023,6 +1064,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     employeeId: number,
     asked: boolean,
     createdByPage: InterruptedRows['createdByPage'],
+    accounts: ImportOriginals[string],
     ctx: ApplyCtx,
   ): Promise<(EmployeeProvisioningReceipt & { invitation_requested?: boolean }) | null> {
     const { store_id, organization_id } = ctx.snapshot;
@@ -1035,14 +1077,65 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const userCreated = (await createdByPage('users', [userId])).has(userId);
     const linkCreated = link !== null && (await createdByPage('store_users', [link.id])).has(link.id);
     const roles = userCreated || linkCreated ? await this.storeRoles([userId], ctx) : new Map<number, number[]>();
+    const defaults = userCreated ? undefined : defaultsGiven(accounts[userId], store_id);
     return {
       employee_id: employeeId,
       user_id: userId,
       user_created: userCreated,
       store_user_created: linkCreated,
       role_ids_added: roles.get(userId) ?? [],
+      ...(defaults ? { defaults_changed: defaults } : {}),
       ...(userCreated ? { invitation_requested: (await ctx.tx.password_reset_tokens.count({ where: { user_id: userId } })) > 0 } : {}),
     };
+  }
+
+  /**
+   * How the accounts of `pending` the organization already had are before the
+   * page, found as the writer does (its document), kept in the mark. Answers
+   * the ones an earlier attempt already changed: of the rest, the receipt of
+   * the writer says it.
+   */
+  private async keepAccounts(
+    pending: readonly { row: ImportStagingRow; dto: BulkEmployeeItemDto }[],
+    ctx: ApplyCtx,
+  ): Promise<ImportOriginals[string]> {
+    const asked = pending.filter(({ row, dto }) => dto.is_user && row.action === 'create');
+    if (asked.length === 0) return {};
+    const found = await ctx.tx.users.findMany({
+      where: { organization_id: ctx.snapshot.organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number.trim()) } },
+      select: { id: true, main_store_id: true, user_settings: { select: { app_type: true } }, user_roles: { select: { roles: { select: { name: true } } } } },
+    });
+    if (found.length === 0) return {};
+    const now = Object.fromEntries(
+      found.map((user): [number, AccountBefore] => [
+        user.id,
+        {
+          main_store_id: user.main_store_id,
+          app_type: user.user_settings?.app_type ?? null,
+          high_privilege: StaffProvisioningService.hasHighPrivilege(user.user_roles.flatMap(({ roles }) => roles?.name ?? [])),
+        },
+      ]),
+    );
+    const first = await keepEvidence(this.prisma.withoutScope() as unknown as ExistingRawClient, asked[0].row.table_id, ACCOUNTS, now, 'first', ctx);
+    return Object.fromEntries(
+      Object.entries(first).filter(([id, before]) => {
+        const current = now[Number(id)];
+        return current && (before.main_store_id !== current.main_store_id || before.app_type !== current.app_type);
+      }),
+    );
+  }
+
+  /**
+   * Without what the page said of an account, whether the writer may have
+   * changed its start store or its app type: one of them is today what the
+   * writer gives.
+   */
+  private async defaultsMayHaveChanged(userId: number, ctx: ApplyCtx): Promise<boolean> {
+    const user = await ctx.tx.users.findFirst({
+      where: { id: userId, organization_id: ctx.snapshot.organization_id },
+      select: { main_store_id: true, user_settings: { select: { app_type: true } } },
+    });
+    return user?.main_store_id === ctx.snapshot.store_id || user?.user_settings?.app_type === WRITER_APP_TYPE;
   }
 
   /** The `employee` role each user has in the store, the only one the writer gives. */

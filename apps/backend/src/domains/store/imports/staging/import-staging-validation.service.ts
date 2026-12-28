@@ -474,7 +474,10 @@ export class ImportStagingValidationService {
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
     await this.syncCounts(ctx);
-    if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    // The same table with other cells: no stock sheet reads the customers.
+    if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) {
+      await this.revalidateStockSheets(run, ctx.table, undefined, { stock: ctx.table.target_key !== 'customers' });
+    }
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
@@ -564,12 +567,13 @@ export class ImportStagingValidationService {
    * first, and never twice for one product. A stock sheet only decides about
    * the ones after it. `null`: a whole file left the run. `answered`: the
    * person answered D17, which every stock and portfolio sheet reads.
+   * `stock: false`: nothing the stock sheets read changed, only the others go.
    */
   async revalidateStockSheets(
     run: StagingRunRecord,
     table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
     checkpoint?: () => Promise<void>,
-    { answered = false } = {},
+    { answered = false, stock = true } = {},
   ): Promise<void> {
     const asked = (await this.syncSubledgersCard(run)) || answered;
     // With another answer, no sheet keeps what it said before.
@@ -580,6 +584,7 @@ export class ImportStagingValidationService {
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
+      if (from && !stock) break;
       if (from && (sheet.id === from.id || (isInitialStockSheet(from) && sheet.id < from.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
