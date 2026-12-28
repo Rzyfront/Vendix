@@ -1,9 +1,14 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import {
   buildEstablishmentResolutionMissing,
   resolveEstablishmentFilter,
 } from '../utils/establishment-resolution.util';
 import { establishmentCondition } from '../utils/resolution-selection.util';
+import {
+  currentFiscalEntityId,
+  UNTRANSLATED_ENTITY_WHERE,
+} from '../utils/current-fiscal-entity.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { certificateNitMatches } from '../dian-config/certificates/nit-match.util';
@@ -642,20 +647,40 @@ export class FiscalProductionReadinessService {
     return process.env.NODE_ENV === 'production';
   }
 
-  async resolveOwnSoftwareConfig(params: ResolveConfigParams) {
+  /**
+   * QUI-1451: un documento anterior al modo de la organización se juzga con la
+   * habilitación, el certificado y la numeración que hoy tiene su NIT.
+   */
+  private async withCurrentEntity(
+    params: ResolveConfigParams,
+  ): Promise<ResolveConfigParams> {
+    return {
+      ...params,
+      accounting_entity_id: await currentFiscalEntityId(
+        this.prisma.withoutScope(),
+        params,
+      ),
+    };
+  }
+
+  async resolveOwnSoftwareConfig(requested: ResolveConfigParams) {
     const requireProduction =
-      params.requireProduction ?? this.isProductionRuntime();
+      requested.requireProduction ?? this.isProductionRuntime();
     const allowedStatuses = requireProduction
       ? (['enabled'] as const)
       : (['testing', 'test_set_passed', 'enabled'] as const);
 
-    const config = await this.prisma
-      .withoutScope()
-      .dian_configurations.findFirst({
+    const findConfig = (
+      entity: Pick<
+        Prisma.dian_configurationsWhereInput,
+        'accounting_entity_id' | 'accounting_entity'
+      >,
+    ) =>
+      this.prisma.withoutScope().dian_configurations.findFirst({
         where: {
-          organization_id: params.organization_id,
-          accounting_entity_id: params.accounting_entity_id,
-          configuration_type: params.configuration_type,
+          organization_id: requested.organization_id,
+          ...entity,
+          configuration_type: requested.configuration_type,
           operation_mode: 'own_software',
           enablement_status: { in: [...allowedStatuses] },
           ...(requireProduction && { environment: 'production' }),
@@ -666,6 +691,31 @@ export class FiscalProductionReadinessService {
         // gate lo trae `readTestSetProof`.
         omit: { enablement_evidence: true, last_test_result: true },
       });
+
+    // Casi siempre la entidad pedida es la vigente: se comprueba en la misma
+    // lectura. Solo si no sale nada se busca la entidad actual (QUI-1451).
+    let params = requested;
+    let config = await findConfig({
+      accounting_entity_id: requested.accounting_entity_id,
+      accounting_entity: UNTRANSLATED_ENTITY_WHERE,
+    });
+    if (!config) {
+      params = await this.withCurrentEntity(requested);
+      config = await findConfig({
+        accounting_entity_id: params.accounting_entity_id,
+      });
+      // Organizaciones que ya facturaban con un NIT antes del traslado: si la
+      // suya no está habilitada, sigue sirviendo la de la tienda (mismo NIT).
+      if (
+        !config &&
+        params.accounting_entity_id !== requested.accounting_entity_id
+      ) {
+        config = await findConfig({
+          accounting_entity_id: requested.accounting_entity_id,
+        });
+        if (config) params = requested;
+      }
+    }
 
     if (!config) {
       throw new VendixHttpException(
@@ -1111,7 +1161,7 @@ export class FiscalProductionReadinessService {
    * debe disfrazarse de «todo listo».
    */
   async collectIssuerReadiness(
-    params: ResolveConfigParams,
+    requested: ResolveConfigParams,
   ): Promise<EmitReadinessFinding[]> {
     const findings: EmitReadinessFinding[] = [];
     const push = (error: unknown): void => {
@@ -1120,16 +1170,27 @@ export class FiscalProductionReadinessService {
       findings.push(finding);
     };
 
-    const issuer_entity = startRead(() => this.loadIssuerEntity(params));
+    const requested_entity = startRead(() => this.loadIssuerEntity(requested));
     let config: Awaited<
       ReturnType<FiscalProductionReadinessService['resolveOwnSoftwareConfig']>
     >;
     try {
-      config = await this.resolveOwnSoftwareConfig(params);
+      // Con la entidad del documento: es ella quien decide si sirve la de la
+      // organización o, si no está habilitada, la de la tienda (QUI-1451).
+      config = await this.resolveOwnSoftwareConfig(requested);
     } catch (error) {
       if (this.isProductionRuntime()) push(error);
       return findings;
     }
+    // El emisor es el dueño de la configuración que va a firmar.
+    const params = {
+      ...requested,
+      accounting_entity_id: config.accounting_entity_id ?? requested.accounting_entity_id,
+    };
+    const issuer_entity =
+      params.accounting_entity_id === requested.accounting_entity_id
+        ? requested_entity
+        : this.loadIssuerEntity(params);
 
     // En producción `resolveOwnSoftwareConfig` ya corrió `assertProductionReady`.
     // Fuera de ella sólo se juzga el certificado, que firma igual.

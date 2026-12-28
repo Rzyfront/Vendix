@@ -358,6 +358,7 @@
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
+**/organization/settings/fiscal-scope/components/change-fiscal-scope-wizard.component.spec.ts
 **/organization/settings/fiscal-scope/components/same-nit-guide.component.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
@@ -379,8 +380,8 @@
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
-**/payroll/pages/org-payroll-runs.component.spec.ts
 **/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
+**/payroll/pages/org-payroll-runs.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts

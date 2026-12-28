@@ -85,7 +85,10 @@ describe('QUI-995 F1 production sale COGS (sale finished before production)', ()
 describe('D.2 prepared dish disposition reclassification', () => {
   // La fecha del asiento sale en la hora de la tienda.
   const prisma = {
-    withoutScope: () => ({ stores: { findUnique: async () => ({ timezone: 'America/Bogota' }) } }),
+    withoutScope: () => ({
+      stores: { findUnique: async () => ({ timezone: 'America/Bogota' }) },
+      fiscal_scope_audit_log: { findFirst: async () => null },
+    }),
   } as any;
 
   it.each([
@@ -376,8 +379,8 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
         opts.postedLines ?? opts.previousEntry?.accounting_entry_lines ?? [],
       );
     const prisma = {
-      accounting_entries: { findFirst: accEntriesFindFirst },
       withoutScope: () => ({
+        accounting_entries: { findFirst: accEntriesFindFirst },
         accounting_entities: {
           findFirst: jest.fn().mockResolvedValue({ id: entityId }),
         },
@@ -1090,7 +1093,10 @@ describe('AutoEntryService postAutoEntry — omisiones instrumentadas (C.9)', ()
         ...overrides.prisma,
       } as any,
       { resolveForPosting: jest.fn().mockResolvedValue(null) } as any,
-      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      {
+        resolveAccountingEntityForFiscal: jest.fn(),
+        getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+      } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),
@@ -1434,6 +1440,7 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
         ),
       },
       accounting_entry_failures: { findMany: jest.fn(async () => []) },
+      fiscal_scope_audit_log: { findFirst: jest.fn(async () => null) },
       payroll_items: {
         findMany: jest.fn(async () => [
           {

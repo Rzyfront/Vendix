@@ -14,7 +14,7 @@ describe('asiento de una devolución sin devolver dinero', () => {
 
   /** Pedido 8, línea 801, con las decisiones 4 y 5. */
   function build(
-    opts: { entries?: Entry[]; tray?: Entry[]; dish?: boolean; lines?: object[]; cancelled_units?: object[] } = {},
+    opts: { entries?: Entry[]; tray?: Entry[]; dish?: boolean; lines?: object[]; cancelled_units?: object[]; book?: number } = {},
   ) {
     const rows = (entries: Entry[]) =>
       jest.fn(async ({ where }: any) =>
@@ -24,6 +24,7 @@ describe('asiento de una devolución sin devolver dinero', () => {
           )
           .map(([source_type, source_id, amount, description = '']) => ({
             source_type, source_id, total_debit: String(amount), description,
+            accounting_entity_id: opts.book, accounting_entity: { store_id: null },
             event_payload: { description, lines: [{ debit_amount: amount, credit_amount: 0 }] },
           })),
       );
@@ -34,6 +35,8 @@ describe('asiento de una devolución sin devolver dinero', () => {
           : null,
       );
     const db = {
+      // Con `book`, la empresa cambió de modo fiscal y esos asientos quedaron en ese libro.
+      fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(opts.book ? { id: 1 } : null) },
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       // Dos reembolsos de una unidad; sus renglones son 71 y 72.
@@ -232,6 +235,15 @@ describe('asiento de una devolución sin devolver dinero', () => {
           { key: 'order_item.prepared_disposition.cogs', credit_amount: 5000 },
         ],
       });
+    });
+
+    it('tras cambiar de modo fiscal, vuelva o se deseche, va al libro donde lo cargó la cocina', async () => {
+      const service = build({ dish: true, book: 90, entries: [['kitchen.fired', 60, 10000]] });
+      for (const event of [refund, waste]) {
+        expect(await service.onPreparedDishDisposition(event)).toMatchObject({
+          accounting_entity_id: 90, entry_date: NOV_30,
+        });
+      }
     });
 
     it.each(['entries', 'tray'] as const)('con la línea ya asentada completa (%s) no agrega nada', async (table) => {

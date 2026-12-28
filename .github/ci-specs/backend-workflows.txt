@@ -71,6 +71,9 @@ src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
 src/common/platform-alerts/platform-alert.service.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
+src/common/services/fiscal-scope-migration.service.spec.ts
+src/common/services/fiscal-scope-schedule.service.spec.ts
+src/common/services/fiscal-scope-transfer.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
 src/common/utils/start-read.util.spec.ts
@@ -89,6 +92,7 @@ src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.p3.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
+src/domains/fiscal-operations/services/declared-entities.util.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
 src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
 src/domains/organization/accounts-payable/org-accounts-payable.purchase-notice.spec.ts
@@ -98,6 +102,7 @@ src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
 src/domains/organization/payroll/org-payroll.service.spec.ts
+src/domains/organization/settings/fiscal-scope-events.listener.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
 src/domains/platform-crm/platform-crm-links.service.spec.ts
@@ -108,12 +113,15 @@ src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
 src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.ar-payment.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.credit-initial-payment.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.document-date.spec.ts
-src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
-src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.previous-book-advances.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-restocked.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
@@ -121,6 +129,7 @@ src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.service.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
+src/domains/store/accounting/auto-entries/payment-invoice-branch.util.spec.ts
 src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
@@ -262,6 +271,7 @@ src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.order-refund-race.spec.ts
 src/domains/store/invoicing/invoicing.guest-request-emission.spec.ts
 src/domains/store/invoicing/invoicing.service.calculator-wiring.spec.ts
 src/domains/store/invoicing/invoicing.service.line-taxes.spec.ts
@@ -276,6 +286,7 @@ src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.t
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
+src/domains/store/invoicing/utils/current-fiscal-entity.util.spec.ts
 src/domains/store/invoicing/utils/establishment-address.util.spec.ts
 src/domains/store/invoicing/utils/invoice-number-generator.spec.ts
 src/domains/store/invoicing/utils/note-prefix-cross-account.spec.ts

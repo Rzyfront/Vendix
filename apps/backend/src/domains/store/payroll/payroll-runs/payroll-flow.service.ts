@@ -33,6 +33,7 @@ import {
 } from '../../workflows/gates/approval-gate';
 import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
 import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
+import { voidAdvanceDeductionCarries } from '../../accounting/auto-entries/advance-deduction-books.util';
 import { livePayrollAccrualWhere } from '../../accounting/auto-entries/payroll-accrual.util';
 import {
   MANUAL_ENTRY_NO_RETRY,
@@ -1809,6 +1810,17 @@ export class PayrollFlowService {
           entry_number: voided.reversal_entry.entry_number,
         };
       }
+      // QUI-1451: y los anticipos que esta nómina pasó de un libro a otro.
+      await voidAdvanceDeductionCarries(
+        tx,
+        this.prisma.withoutScope(),
+        {
+          organization_id: run.organization_id,
+          payroll_run_id: run.id,
+          user_id: context.user_id,
+        },
+        (carry) => this.accrualReversalPlacement(tx, carry, run.store_id),
+      );
 
       await this.dropPendingAccrual(tx, run);
 

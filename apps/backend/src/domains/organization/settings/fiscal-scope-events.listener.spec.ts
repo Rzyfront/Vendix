@@ -91,4 +91,58 @@ describe('FiscalScopeEventsListener — correo según el flujo de las tiendas', 
     expect(flowPolicy.resolveFlow).not.toHaveBeenCalled();
     expect(email.sendEmail).toHaveBeenCalledTimes(1);
   });
+
+  // QUI-1451 — el programado se aplica de madrugada: el aviso dice qué queda por hacer.
+  it('al aplicarse, la campana y el correo dicen lo que falta', async () => {
+    const { listener, notifications, email } = setup([{ id: 10, email_enabled: true }]);
+    const pending = ['Asignar una numeración a «Sur».'];
+    await listener.handleFiscalScopeChanged({
+      ...EVENT,
+      pending,
+      applied_at: '2027-02-01T05:15:00.000Z',
+    });
+    expect(notifications.createAndBroadcast.mock.calls[0][3]).toContain(pending[0]);
+    expect(email.sendEmail.mock.calls[0][2]).toContain(pending[0]);
+    expect(email.sendEmail.mock.calls[0][3]).toContain(pending[0]);
+    for (const text of email.sendEmail.mock.calls[0].slice(2, 4)) {
+      expect(text).toContain('1 de febrero de 2027, 00:15 (hora de Colombia)');
+    }
+  });
+
+  // QUI-1451 — el cambio programado se avisa un día antes y si algo lo impide.
+  it.each([
+    ['reminder' as const, 'Mañana cambia la forma de facturar', 'El 1 de febrero de 2027'],
+    ['failed' as const, 'El cambio de facturación no se hizo', 'todo sigue igual'],
+  ])('aviso «%s» del cambio programado: campana y correo con lo que falta', async (kind, title, text) => {
+    const { listener, notifications, email } = setup([{ id: 10, email_enabled: true }]);
+    await listener.handleScheduleNotice({
+      kind,
+      organization_id: 5,
+      scheduled_for: '2027-02-01',
+      pending: ['Hay 2 asientos por contabilizar.'],
+      afterwards: [],
+    });
+    const [store_id, type, sent_title, body] = notifications.createAndBroadcast.mock.calls[0];
+    expect([store_id, type, sent_title]).toEqual([10, 'fiscal_scope_changed', title]);
+    expect(body).toContain(text);
+    expect(body).toContain('Hay 2 asientos por contabilizar.');
+    expect(email.sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('cambio programado con el correo apagado en todas las tiendas: solo campana', async () => {
+    const { listener, notifications, email, flowPolicy } = setup([
+      { id: 10, email_enabled: false },
+      { id: 11, email_enabled: false },
+    ]);
+    await listener.handleScheduleNotice({
+      kind: 'scheduled',
+      organization_id: 5,
+      scheduled_for: '2027-02-01',
+      pending: [],
+      afterwards: [],
+    });
+    expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(10, 'fiscal_scope_changed');
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(2);
+    expect(email.sendEmail).not.toHaveBeenCalled();
+  });
 });

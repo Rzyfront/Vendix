@@ -52,6 +52,8 @@ describe('orden de los asientos de un mismo documento', () => {
     const payroll: any = { id: 50, organization_id: ORG, status: 'approved', period_end: NOV, payment_date: DEC };
     const state = { closed: true, closed_for: [] as string[], cause: "Fiscal period '2026-11' is closed; auto-entry rejected." };
     const db = {
+      // Nunca cambió de modo fiscal: un solo libro.
+      fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
       accounting_entries: table(entries),
       accounting_entry_failures: table(tray),
       accounting_entry_lines: {

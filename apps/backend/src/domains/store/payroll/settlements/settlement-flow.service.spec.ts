@@ -66,7 +66,12 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       withoutScope: () => ({
         employee_stores: { findFirst: other_store },
         accounting_entry_failures: tray,
-        accounting_entries: { findMany: jest.fn().mockResolvedValue([]) },
+        accounting_entries: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+        // Nunca cambió de modo fiscal: un solo libro.
+        fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
       }),
       employees: {
         findFirst: jest
@@ -725,6 +730,14 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         events.emitAsync.mock.calls.find(([event]) => event === name)![1];
       const auto: any = Object.create(AutoEntryService.prototype);
       auto.store_tz_cache = new Map([[70, 'America/Bogota']]);
+      // Organización que nunca cambió de modo: no hay libros anteriores (QUI-1451).
+      auto.prisma = {
+        withoutScope: () => ({
+          fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
+        }),
+      };
       auto.getProvisionAvailableBalance = jest.fn().mockResolvedValue(500_000);
       auto.resolveAccountLine = jest.fn(
         async (
@@ -740,11 +753,6 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         }),
       );
       auto.createAutoEntry = jest.fn(async (entry: any) => entry);
-      auto.prisma = {
-        withoutScope: () => ({
-          accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
-        }),
-      };
 
       const accrual = await auto.onSettlementApproved(
         payload('settlement.approved'),
