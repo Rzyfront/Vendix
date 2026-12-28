@@ -734,6 +734,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El servicio de IA está saturado en este momento. Ya avisamos al equipo de Vendix; intenta de nuevo en unos minutos.',
   AI_REQUEST_001: 'La solicitud al proveedor de IA falló.',
   AI_CONFIG_002: 'Ya existe una configuración con ese proveedor y modelo.',
+  AI_KEY_001: 'Esa clave guardada ya no existe.',
+  AI_KEY_002:
+    'La clave no se guardó: a este servidor le falta la llave con la que se protegen las claves.',
+  AI_KEY_003: 'La clave guardada y el modelo son de proveedores distintos.',
+  AI_KEY_004: 'La clave está en uso. Cámbiala en sus modelos antes de eliminarla.',
+  AI_KEY_005: 'El proveedor rechazó la clave. No se guardó.',
   AI_APP_001: 'Aplicación de IA no encontrada.',
   AI_APP_002: 'Ya existe una aplicación con esa clave.',
   AI_APP_003: 'La aplicación de IA está deshabilitada.',

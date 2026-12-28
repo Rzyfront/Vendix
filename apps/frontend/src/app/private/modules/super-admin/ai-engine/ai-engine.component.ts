@@ -38,6 +38,7 @@ import {
   AICostReportPanelComponent,
   AISkillsPanelComponent,
   AiVoicesPanelComponent,
+  AiApiKeysPanelComponent,
 } from './components/index';
 
 import {
@@ -80,6 +81,7 @@ export const SYSTEM_APP_DELETE_TOOLTIP =
 
 type ActiveTab =
   | 'configs'
+  | 'api-keys'
   | 'apps'
   | 'tools'
   | 'jobs'
@@ -104,6 +106,7 @@ type ActiveTab =
     AICostReportPanelComponent,
     AISkillsPanelComponent,
     AiVoicesPanelComponent,
+    AiApiKeysPanelComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
     ListSearchBarComponent,

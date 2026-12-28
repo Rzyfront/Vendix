@@ -3,6 +3,7 @@ import { AIEngineConfigService } from './ai-engine.service';
 describe('AIEngineConfigService', () => {
   let service: AIEngineConfigService;
   let prisma: {
+    ai_api_keys: { findFirst: jest.Mock };
     ai_engine_configs: {
       findUnique: jest.Mock;
       update: jest.Mock;
@@ -18,6 +19,7 @@ describe('AIEngineConfigService', () => {
 
   beforeEach(() => {
     prisma = {
+      ai_api_keys: { findFirst: jest.fn().mockResolvedValue(null) },
       ai_engine_configs: {
         findUnique: jest.fn(),
         update: jest.fn(),

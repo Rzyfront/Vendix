@@ -3,7 +3,13 @@ import { randomUUID } from 'crypto';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../common/context/request-context.service';
 import { AgentTraceService } from '../observability/agent-trace.service';
-import { checkAiBaseUrl, resolveConfigApiKey } from '../ai-config-security';
+import { OnEvent } from '@nestjs/event-emitter';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  AI_CONFIGURATIONS_RELOADED,
+  checkAiBaseUrl,
+  resolveConfigApiKey,
+} from '../ai-config-security';
 
 /**
  * Generic typed-choice classifier client (OpenRouter: Decisions API or chat
@@ -471,6 +477,8 @@ function parseChatAnswer(body: unknown, questions: WireQuestion[]): ChatParse {
 export class ClassifierClientService {
   private readonly logger = new Logger(ClassifierClientService.name);
   private readonly cached = new Map<string, { value: Resolved; expiresAt: number }>();
+  /** Avoids caching a read that started before the last reload. */
+  private configRevision = 0;
   private readonly turnCalls = new Map<string, { count: number; at: number }>();
   /** Models that answered 400 to `response_format`: resend never paid twice. */
   private readonly jsonModeRejected = new Set<string>();
@@ -488,6 +496,13 @@ export class ClassifierClientService {
           status: res.status,
           json: () => res.json() as Promise<unknown>,
         })));
+  }
+
+  /** A model or a saved key changed (here or in another process). */
+  @OnEvent(AI_CONFIGURATIONS_RELOADED)
+  onConfigurationsReloaded(): void {
+    this.configRevision += 1;
+    this.invalidate();
   }
 
   /** Drop the cached application(s) so the next call re-reads the row. */
@@ -921,13 +936,15 @@ export class ClassifierClientService {
     const now = Date.now();
     const hit = this.cached.get(profile.appKey);
     if (hit && hit.expiresAt > now) return hit.value;
+    const revision = this.configRevision;
     let value: Resolved;
     try {
       value = await this.load(profile);
     } catch {
       value = { ok: false, reason: 'config_error' };
     }
-    this.cached.set(profile.appKey, { value, expiresAt: now + SETTINGS_TTL_MS });
+    if (revision === this.configRevision)
+      this.cached.set(profile.appKey, { value, expiresAt: now + SETTINGS_TTL_MS });
     return value;
   }
 
@@ -935,7 +952,7 @@ export class ClassifierClientService {
     if (!profile?.appKey) return { ok: false, reason: 'config_error' };
     const app = await this.prisma.ai_engine_applications.findUnique({
       where: { key: profile.appKey },
-      include: { config: true },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
     });
     if (!app) return { ok: false, reason: 'not_configured' };
     if (!app.is_active) return { ok: false, reason: 'inactive' };
@@ -959,9 +976,13 @@ export class ClassifierClientService {
       adapter = 'decisions';
     } else return { ok: false, reason: 'config_error', model };
 
-    // Same semantics as the engine: literal key, then AI_<PROVIDER>_API_KEY.
-    // Never an arbitrary environment variable named by the row.
-    const apiKey = resolveConfigApiKey(config, (name) => process.env[name]).trim();
+    // Same semantics as the engine: saved key, literal key, then
+    // AI_<PROVIDER>_API_KEY. Never an environment variable named by the row.
+    const apiKey = resolveConfigApiKey(
+      config,
+      (name) => process.env[name],
+      config.base_url?.trim() || OPENROUTER_ORIGIN,
+    ).trim();
     if (!apiKey) return { ok: false, reason: 'no_api_key', adapter, model };
 
     let origin = OPENROUTER_ORIGIN;

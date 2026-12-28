@@ -16,3 +16,8 @@ export {
   CreateAIVoiceProfileDto,
   UpdateAIVoiceProfileDto,
 } from './ai-voice-profile.dto';
+export {
+  AssignAIApiKeyDto,
+  CreateAIApiKeyDto,
+  UpdateAIApiKeyDto,
+} from './ai-api-key.dto';
