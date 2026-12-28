@@ -53,6 +53,8 @@ Agentic transport (Anthropic history contract, H streaming selection, cache hint
 
 - Rate limit key `ai:ratelimit:${app.key}` (incr + expire), only when `rate_limit.maxRequests` and `windowSeconds` exist; global per app, not per user/store.
 - `AILoggingService.logRequest()` writes `ai_engine_logs` (request id from ALS, `input_preview` truncated) and swallows its own errors. Cost from `settings.pricing.input_per_1k/output_per_1k`; `cost_usd=0` is not proof of a free call (check usage/cost measurement fields).
+- `ai_engine_logs.prompt_tokens` EXCLUDES the cached part (`logTokenColumns`); the whole prompt = prompt + cache_read + cache_creation. `provider` = who served behind OpenRouter. Voice cost: `settings.pricing.speech_per_1k_chars`, else it is asked to OpenRouter after the audio (`completeCost`).
+- OpenRouter routing per config: `cacheSessionKey` → `session_id` (off with `settings.cache_session: false`); `settings.fixed_provider = { enabled, order, allow_fallbacks }` is OFF by default and replaces the session. A call with `providerPreferences` wins over both.
 
 ## Standard autonomy operation (canonical for all agent skills)
 

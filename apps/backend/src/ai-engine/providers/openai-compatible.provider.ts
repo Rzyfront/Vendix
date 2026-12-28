@@ -100,10 +100,48 @@ export class OpenAICompatibleProvider implements AIProvider {
    */
   private providerRouting(options?: AIRequestOptions): Record<string, unknown> {
     const prefs = options?.providerPreferences;
-    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return {};
-    if (Object.keys(prefs).length === 0) return {};
-    if (!this.isOpenRouterConfig()) return {};
-    return { provider: { ...prefs } };
+    if (prefs !== undefined && prefs !== null) {
+      if (typeof prefs !== 'object' || Array.isArray(prefs)) return {};
+      if (Object.keys(prefs).length === 0) return {};
+      if (!this.isOpenRouterConfig()) return {};
+      return { provider: { ...prefs } };
+    }
+    return this.fixedProvider() ?? this.cacheSession(options);
+  }
+
+  /**
+   * QUI-1474: OFF unless the config says `settings.fixed_provider =
+   * { "enabled": true, "order": ["…"] }`. Same model, always the same provider
+   * behind OpenRouter; the rest stay as backup unless `allow_fallbacks` is
+   * false. Never applies to a call with its own `providerPreferences`.
+   */
+  private fixedProvider(): Record<string, unknown> | undefined {
+    const fixed = this.config.settings?.fixed_provider;
+    if (fixed?.enabled !== true || !this.isOpenRouterConfig()) return undefined;
+    const order = Array.isArray(fixed.order)
+      ? fixed.order.filter(
+          (name: unknown): name is string =>
+            typeof name === 'string' && !!name.trim(),
+        )
+      : [];
+    if (!order.length) return undefined;
+    return {
+      provider: { order, allow_fallbacks: fixed.allow_fallbacks !== false },
+    };
+  }
+
+  /**
+   * OpenRouter `session_id`: calls with the same key go back to where their
+   * beginning is cached, from the first successful one (without it, only after
+   * a lucky hit). It picks no provider. `settings.cache_session: false` turns
+   * it off.
+   */
+  private cacheSession(options?: AIRequestOptions): Record<string, unknown> {
+    return options?.cacheSessionKey &&
+      this.config.settings?.cache_session !== false &&
+      this.isOpenRouterConfig()
+      ? { session_id: options.cacheSessionKey.slice(0, 256) }
+      : {};
   }
 
   private async withReasoningFallback<T>(
@@ -228,7 +266,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           })
         : undefined;
       const completedCalls = options?.agenticStream
-        ? validateAgentToolCalls(toolCalls ?? [], tools)
+        ? validateAgentToolCalls(toolCalls ?? [], tools, options.deferredTools)
         : toolCalls;
       if (
         options?.agenticStream &&
@@ -253,10 +291,12 @@ export class OpenAICompatibleProvider implements AIProvider {
                 promptTokens: response.usage.prompt_tokens || 0,
                 completionTokens: response.usage.completion_tokens || 0,
                 totalTokens: response.usage.total_tokens || 0,
+                ...cachedPromptTokens(response.usage),
                 ...providerReportedCost(response.usage),
               }
             : undefined,
         model: response.model,
+        ...servedBy(response),
         tool_calls: completedCalls?.length ? completedCalls : undefined,
         finish_reason:
           (options?.agenticStream && completedCalls?.length) ||
@@ -575,6 +615,32 @@ export class OpenAICompatibleProvider implements AIProvider {
         error: error.message || 'OpenAI-compatible speech request failed',
       };
     }
+  }
+
+  /**
+   * OpenRouter returns the audio without its price and settles it afterwards in
+   * `GET /generation?id=…`. `null` = not there yet, or not OpenRouter.
+   */
+  async lookupGenerationCost(
+    generationId: string,
+  ): Promise<{ cost: number; served_by?: string } | null> {
+    if (!this.isOpenRouterConfig()) return null;
+    const response = await fetch(
+      this.buildProviderUrl(`/generation?id=${encodeURIComponent(generationId)}`),
+      {
+        method: 'GET',
+        headers: this.buildProviderHeaders(false),
+        signal: AbortSignal.timeout(5_000),
+      },
+    );
+    if (!response.ok) return null;
+    const { data } = ((await response.json()) ?? {}) as {
+      data?: { total_cost?: unknown; provider_name?: unknown };
+    };
+    const { cost } = providerReportedCost({ cost: data?.total_cost });
+    return cost === undefined
+      ? null
+      : { cost, ...servedBy({ provider: data?.provider_name }) };
   }
 
   /**
@@ -1218,7 +1284,8 @@ export class OpenAICompatibleProvider implements AIProvider {
       let totalPromptTokens = 0;
       let totalCompletionTokens = 0;
       let observedUsage: Partial<NonNullable<AIResponse['usage']>> | undefined;
-      let streamCost: { cost?: number } = {};
+      let streamCost: { cost?: number; cachedPromptTokens?: number } = {};
+      let served: { served_by?: string } = {};
 
       // Tool calls arrive as deltas keyed by `index`, with `function.arguments`
       // split across chunks — often a few characters at a time. They have to be
@@ -1232,6 +1299,7 @@ export class OpenAICompatibleProvider implements AIProvider {
 
       for await (const chunk of agentDeadlineStream(stream, deadline)) {
         if (chunk.model) model = chunk.model;
+        served = { ...served, ...servedBy(chunk) };
         const finish = chunk.choices[0]?.finish_reason;
         if (finish)
           finishReason =
@@ -1284,7 +1352,10 @@ export class OpenAICompatibleProvider implements AIProvider {
             ...providerReportedCost(chunk.usage),
           };
           totalPromptTokens = chunk.usage.prompt_tokens || 0;
-          streamCost = providerReportedCost(chunk.usage);
+          streamCost = {
+            ...cachedPromptTokens(chunk.usage),
+            ...providerReportedCost(chunk.usage),
+          };
           totalCompletionTokens = chunk.usage.completion_tokens || 0;
         }
       }
@@ -1310,6 +1381,7 @@ export class OpenAICompatibleProvider implements AIProvider {
               function: { name: slot.name, arguments: slot.args },
             })),
           tools,
+          options.deferredTools,
         );
         deadline?.assertCanStart();
         yield {
@@ -1317,6 +1389,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           ...(calls.length && { tool_calls: calls }),
           finish_reason: calls.length ? 'tool_calls' : finishReason,
           model,
+          ...served,
           usage: reportedUsage,
           usage_state: reportedUsage ? 'reported' : 'unknown',
         };
@@ -2477,5 +2550,23 @@ export function providerReportedCost(usage: unknown): { cost?: number } {
   const cost = (usage as { cost?: unknown } | null | undefined)?.cost;
   return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0
     ? { cost }
+    : {};
+}
+
+/** Tokens of the prompt served from cache, when the provider counts them. */
+function cachedPromptTokens(usage: unknown): { cachedPromptTokens?: number } {
+  const cached = (
+    usage as { prompt_tokens_details?: { cached_tokens?: unknown } } | undefined
+  )?.prompt_tokens_details?.cached_tokens;
+  return typeof cached === 'number' && Number.isSafeInteger(cached) && cached > 0
+    ? { cachedPromptTokens: cached }
+    : {};
+}
+
+/** OpenRouter names in `provider` who really answered; nobody else sends it. */
+function servedBy(response: unknown): { served_by?: string } {
+  const name = (response as { provider?: unknown } | undefined)?.provider;
+  return typeof name === 'string' && name.trim()
+    ? { served_by: name.trim().slice(0, 80) }
     : {};
 }
