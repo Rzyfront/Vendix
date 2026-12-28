@@ -9263,6 +9263,7 @@ describe('OrderFlowService.settleFinancialSplitSource — guardia de stock (docs
   const build = () => {
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
