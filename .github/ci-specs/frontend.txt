@@ -35,6 +35,7 @@
 **/core/models/fiscal-status.model.spec.ts
 **/core/services/ai-pool-notice.service.spec.ts
 **/core/services/ai-scan-job.service.spec.ts
+**/core/services/ai-usage-status.service.spec.ts
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts
 **/core/services/breadcrumb.service.accounting-taxes.spec.ts
@@ -483,6 +484,7 @@
 **/print-formats/services/print-formats.facade.spec.ts
 **/print-properties-panel/__tests__/logo-panel.component.spec.ts
 **/private/layouts/store-admin/apps-menu.util.spec.ts
+**/private/layouts/store-admin/plan-chip-card/plan-chip-card.component.spec.ts
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
 **/private/layouts/store-admin/store-admin-employee-menu.spec.ts
@@ -670,6 +672,7 @@
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
+**/shared/components/ai-usage/ai-usage.util.spec.ts
 **/shared/components/attachment-list/attachment-list.util.spec.ts
 **/shared/components/badge/badge.component.spec.ts
 **/shared/components/bank-picker/bank-picker.component.spec.ts
@@ -691,6 +694,7 @@
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts
 **/shared/components/forms/legal-data-form/legal-data-form.component.spec.ts
+**/shared/components/hover-card/hover-card.component.spec.ts
 **/shared/components/image-source-modal/image-source-modal.component.spec.ts
 **/shared/components/item-cancellation-modal/item-cancellation-modal.component.spec.ts
 **/shared/components/item-cancellation-modal/item-cancellation-modal.quantity.spec.ts
@@ -881,6 +885,8 @@
 **/store/vex/components/vex-followup-chip/vex-followup-chip.spec.ts
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
+**/store/vex/components/vex-usage-bar/vex-usage-bar.component.spec.ts
+**/store/vex/components/vex-user-menu/vex-user-menu.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts
@@ -894,6 +900,7 @@
 **/stores/components/store-create-modal/store-create-modal.component.spec.ts
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts
+**/subscription/components/ai-usage-detail/ai-usage-detail.component.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts
 **/super-admin/ai-engine/ai-engine.component.spec.ts
 **/super-admin/dashboard/dashboard.stats-layout.spec.ts

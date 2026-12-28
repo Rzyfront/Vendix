@@ -2,6 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { VexiRealtimeService } from '../../../../../../core/services/vexi-realtime.service';
+import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-status.service';
 import { VexiVoicePipelineService } from '../../../../../../core/services/vexi-voice-pipeline.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { VexConversation, VexMessage } from '../../models/vex.models';
@@ -80,6 +81,10 @@ describe('VexComposerComponent status line', () => {
         { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(false) } },
         { provide: VexApiService, useValue: {} },
         { provide: ToastService, useValue: {} },
+        {
+          provide: AiUsageStatusService,
+          useValue: { pool: signal(null), ensure: () => Promise.resolve(), refresh: () => Promise.resolve() },
+        },
       ],
     });
     fixture = TestBed.createComponent(VexComposerComponent);
@@ -94,7 +99,6 @@ describe('VexComposerComponent status line', () => {
     const context = row.querySelector('[data-testid="vex-composer-context"]');
     expect(presenceEl).not.toBeNull();
     expect(context).not.toBeNull();
-    expect(row.lastElementChild).toBe(context);
     expect(presenceEl!.compareDocumentPosition(context!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(context!.textContent).toContain('Contexto 19 %');
     expect(el.querySelectorAll('[role="meter"]').length).toBe(1);

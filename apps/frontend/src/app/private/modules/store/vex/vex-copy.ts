@@ -175,7 +175,7 @@ export const VEX_COPY = {
     empty_title: 'Aún no hay chats',
     empty_search_description: 'Prueba con otra palabra.',
     empty_description: 'Tu primer chat con Vex aparecerá aquí.',
-    user_fallback: 'Usuario',
+    user_menu: (name: string) => `Menú de ${name}`,
     delete_title: 'Borrar conversación',
     delete_confirm: 'Borrar definitivamente',
     running_title: 'No se puede borrar todavía',

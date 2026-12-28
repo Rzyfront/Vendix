@@ -1,0 +1,141 @@
+@if (noAi()) {
+  <section class="block-card">
+    <p class="text-sm text-text-secondary">Tu plan no incluye IA.</p>
+  </section>
+} @else {
+  <section class="block-card" aria-label="Cuánto llevas">
+    @if (windows().length) {
+      <div class="windows">
+        @for (w of windows(); track w.key) {
+          <div [attr.data-window]="w.key">
+            <div class="flex items-baseline justify-between gap-3">
+              <span class="text-sm text-text-secondary">{{ w.label }}</span>
+              <span class="text-lg font-bold leading-tight">{{ w.percent }} %</span>
+            </div>
+            <app-ai-usage-track class="my-2" [percent]="w.percent" [level]="w.level" />
+            <p class="text-xs text-text-secondary">
+              {{ w.messages }} mensajes
+              @if (w.renews) {
+                <span aria-hidden="true">· </span><span class="sr-only">, se renueva </span>{{ w.renews }}
+              }
+            </p>
+          </div>
+        }
+      </div>
+    } @else if (status.failed()) {
+      <p class="text-sm text-text-secondary" role="alert">No pudimos leer tu uso de IA.</p>
+    } @else {
+      <p class="text-sm text-text-secondary" role="status">Cargando…</p>
+    }
+    @if (notice(); as text) {
+      <p class="mt-3 text-xs text-text-secondary" role="status" data-testid="ai-usage-detail-notice">{{ text }}</p>
+    }
+  </section>
+
+  <section class="block-card" aria-labelledby="ai-usage-kinds">
+    <div class="flex items-baseline justify-between gap-3">
+      <h3 id="ai-usage-kinds" class="text-sm font-semibold">En qué se fue este mes</h3>
+      @if (rows().length) {
+        <span class="text-xs text-text-secondary">Todo sale del mismo saldo</span>
+      }
+    </div>
+    @if (rows().length) {
+      <ul class="mt-2">
+        @for (row of rows(); track row.kind) {
+          <li class="kind text-sm" [attr.data-kind]="row.kind">
+            <span class="kind-name font-semibold">{{ row.label }}</span>
+            <span class="kind-quantity text-text-secondary">{{ row.quantity }}</span>
+            <span class="kind-hint text-text-secondary">{{ row.hint }}</span>
+            @if (row.percent >= 1) {
+              <app-ai-usage-track class="kind-track" [percent]="row.percent" />
+            }
+            <span
+              class="kind-percent"
+              [class]="row.percent >= 1 ? 'font-semibold' : 'text-text-secondary'"
+              >{{ row.percentLabel }}</span
+            >
+          </li>
+        }
+      </ul>
+    } @else if (loading()) {
+      <p class="mt-2 text-sm text-text-secondary" role="status">Cargando…</p>
+    } @else if (failed()) {
+      <div class="mt-2 flex flex-wrap items-center gap-3">
+        <p class="text-sm text-text-secondary" role="alert">No pudimos cargar el detalle.</p>
+        <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
+      </div>
+    } @else {
+      <p class="mt-2 text-sm text-text-secondary">Aún no has usado IA este mes.</p>
+    }
+  </section>
+
+  @if (rows().length || canTopup()) {
+    <div class="bottom">
+      @if (rows().length && days().length) {
+        <section class="block-card days-card" aria-labelledby="ai-usage-days">
+          <div class="flex items-baseline justify-between gap-3">
+            <h3 id="ai-usage-days" class="text-sm font-semibold">Por día</h3>
+            <span class="text-xs text-text-secondary" data-testid="ai-usage-day">{{ days()[day()].text }}</span>
+          </div>
+          <div
+            class="days"
+            role="slider"
+            tabindex="0"
+            aria-labelledby="ai-usage-days"
+            aria-valuemin="1"
+            [attr.aria-valuemax]="days().length"
+            [attr.aria-valuenow]="day() + 1"
+            [attr.aria-valuetext]="days()[day()].text"
+            (keydown)="onDaysKey($event)"
+          >
+            @for (bar of days(); track bar.date; let i = $index) {
+              <div
+                class="day"
+                [class.day--picked]="i === day()"
+                (pointerenter)="pickDay(i)"
+                (click)="pickDay(i)"
+              >
+                <span class="day-bar"><span [style.height.%]="bar.height"></span></span>
+                <span class="day-number text-text-secondary">{{ bar.showDay ? bar.day : '' }}</span>
+              </div>
+            }
+          </div>
+        </section>
+      }
+
+      @if (people().length) {
+        <section class="block-card people-card" aria-labelledby="ai-usage-people">
+          <h3 id="ai-usage-people" class="text-sm font-semibold">Por persona</h3>
+          <ul class="people mt-1 text-sm">
+            @for (person of people(); track person.user_id) {
+              <li class="flex items-baseline justify-between gap-3">
+                <span class="min-w-0 truncate">{{ person.name }}</span>
+                <span class="shrink-0 font-semibold">{{ percentLabel(person.percent) }}</span>
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
+      @if (canTopup()) {
+        <section class="block-card topup-card" aria-labelledby="ai-usage-topup">
+          <h3 id="ai-usage-topup" class="text-sm font-semibold">¿Necesitas más?</h3>
+          <p class="mb-3 mt-1 text-xs text-text-secondary">
+            @if (topupPrice(); as price) {
+              Desde {{ price | currency: 0 }}.
+            }
+            Se usa cuando se acaba lo de tu plan.
+            @if (topupBalance(); as balance) {
+              Te queda recarga para {{ balance }}.
+            }
+          </p>
+          <app-button variant="primary" size="sm" (clicked)="topupOpen.set(true)">Recargar</app-button>
+        </section>
+      }
+    </div>
+  }
+}
+
+@defer (when topupOpen()) {
+  <app-ai-topup-modal [(isOpen)]="topupOpen" (purchased)="load()" />
+}

@@ -1,0 +1,184 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  color: var(--color-text-primary);
+}
+
+.block-card {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: 1rem;
+  background: var(--color-surface);
+}
+
+/* Inside the plan page the card is the page's: only thin lines between parts. */
+:host(.embedded) {
+  gap: 1.25rem;
+
+  .block-card {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+}
+
+.windows {
+  display: grid;
+  gap: 1rem;
+}
+
+.kind {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.125rem 0.75rem;
+  align-items: center;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--color-border);
+
+  &:last-child {
+    padding-bottom: 0;
+  }
+}
+
+/* On a phone: name and percent, then how much, then the line. */
+.kind-percent {
+  grid-area: 1 / 2;
+  text-align: right;
+}
+
+.kind-quantity,
+.kind-hint {
+  font-size: var(--fs-xs);
+}
+
+.kind-hint {
+  text-align: right;
+}
+
+.kind-track {
+  grid-column: 1 / -1;
+  margin-top: 0.25rem;
+}
+
+.bottom {
+  display: grid;
+  gap: inherit;
+}
+
+.days {
+  display: flex;
+  gap: 0.25rem;
+  height: 6rem;
+  margin-top: 0.5rem;
+  border-radius: 0.375rem;
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 0.25rem;
+  }
+}
+
+.day {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  cursor: default;
+}
+
+.day-bar {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+
+  > span {
+    width: 100%;
+    border-radius: 0.25rem;
+    background: color-mix(in srgb, var(--color-primary) 65%, transparent);
+  }
+}
+
+.day--picked .day-bar > span {
+  background: var(--color-primary);
+}
+
+.day-number {
+  height: 1rem;
+  overflow: visible;
+  font-size: var(--fs-xs);
+  line-height: 1rem;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.people li {
+  padding: 0.5rem 0;
+
+  + li {
+    border-top: 1px solid var(--color-border);
+  }
+
+  &:last-child {
+    padding-bottom: 0;
+  }
+}
+
+@media (min-width: 48em) {
+  .windows {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.25rem;
+  }
+
+  .kind {
+    grid-template-columns: 1.6fr 1fr 2fr 1.4fr 6rem;
+
+    > * {
+      grid-row: 1;
+    }
+  }
+
+  .kind-quantity,
+  .kind-hint {
+    font-size: inherit;
+    text-align: left;
+  }
+
+  .kind-track {
+    grid-column: 4;
+    margin-top: 0;
+  }
+
+  .kind-percent {
+    grid-area: 1 / 5;
+  }
+
+  .bottom {
+    display: flex;
+    align-items: stretch;
+  }
+
+  .days-card {
+    flex: 1.45;
+  }
+
+  .people-card {
+    flex: 1;
+  }
+
+  .topup-card {
+    flex: 0.85;
+  }
+
+  :host(.embedded) .bottom {
+    gap: 2.25rem;
+  }
+}
+
+@media (min-width: 64em) {
+  .block-card {
+    padding: 1.25rem 1.5rem;
+  }
+}

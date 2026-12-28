@@ -14,12 +14,19 @@ const TRUSTED_ROLES = [
 
 const DENIED_MESSAGE = 'Solo el propietario puede gestionar la suscripción.';
 
+/** Whoever manages the plan: sees prices, top-ups and usage per person. */
+export function canManageSubscription(
+  auth: Pick<AuthFacade, 'isOwner' | 'hasAnyRole'>,
+): boolean {
+  return auth.isOwner() || auth.hasAnyRole(TRUSTED_ROLES);
+}
+
 export const subscriptionManagementGuard: CanActivateFn = () => {
   const authFacade = inject(AuthFacade);
   const router = inject(Router);
   const toast = inject(ToastService);
 
-  if (authFacade.isOwner() || authFacade.hasAnyRole(TRUSTED_ROLES)) {
+  if (canManageSubscription(authFacade)) {
     return true;
   }
 

@@ -20,6 +20,7 @@ import {
 } from '../user-avatar/user-avatar.component';
 import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { UserUiService } from '../../services/user-ui.service';
+import type { MyProfileSectionId } from '../my-profile/my-profile-sections';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
@@ -238,7 +239,7 @@ export class UserDropdownComponent implements OnInit {
 
   readonly isOpen = signal(false);
   readonly isFullscreen = signal(false);
-  private authFacade = inject(AuthFacade);
+  protected authFacade = inject(AuthFacade);
   private authService = inject(AuthService);
   private menuFilter = inject(MenuFilterService);
   private globalFacade = inject(GlobalFacade);
@@ -469,8 +470,7 @@ export class UserDropdownComponent implements OnInit {
   }
 
   private elementContains(target: HTMLElement): boolean {
-    const element = document.querySelector('.user-dropdown-container');
-    return element?.contains(target) || false;
+    return this.host.nativeElement.contains(target);
   }
 
   /**
@@ -530,14 +530,14 @@ export class UserDropdownComponent implements OnInit {
     this.closeDropdown.emit();
   }
 
-  private goToProfile() {
-    this.userUiService.openProfile();
+  protected goToProfile(section?: MyProfileSectionId) {
+    this.userUiService.openProfile(section);
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
     this.closeDropdown.emit();
   }
 
-  private async logout(): Promise<void> {
+  protected async logout(): Promise<void> {
     if (await this.userUiService.canLeave()) this.authFacade.logout();
     this.isOpen.set(false);
     // TODO: The 'emit' function requires a mandatory void argument
