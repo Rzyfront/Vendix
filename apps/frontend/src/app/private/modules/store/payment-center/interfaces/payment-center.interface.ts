@@ -144,6 +144,9 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     payer_bank?: string | null;
     destination_account_last4: string | null;
     reference: string | null;
+    /** Mail it came through and account that received the money. */
+    source?: { name: string; email: string | null } | null;
+    destination_account_name?: string | null;
     used_at: string | null;
     method: string | null;
   } | null;
@@ -185,6 +188,8 @@ export interface BankNotice {
   review?: { needed: boolean; label: string | null; reason: string | null };
   /** Original email (.eml) download, while it is kept. */
   raw?: { available: boolean; expires_at: string | null };
+  /** Mail it came through; null for the ones from before having several. */
+  source?: { id: number; name: string; email: string | null } | null;
 }
 
 export interface CandidatesResult {
@@ -390,6 +395,11 @@ export const HISTORY_LABELS: Record<string, string> = {
   state_changed: 'Cambio de estado de la orden',
 };
 
+/** The copy of a payment already received through another mail (QUI-1467). */
+export const DUPLICATE_SOURCE_REASON = 'duplicate_source';
+
+export const isSourceCopy = (notice: BankNotice): boolean => notice.trust?.reason === DUPLICATE_SOURCE_REASON;
+
 /** Motivo legible de un aviso no confiable o descartado (`status_reason`). */
 export const NOTICE_REASON_LABELS: Record<string, string> = {
   not_bank_sender: 'No viene de un banco admitido',
@@ -397,14 +407,19 @@ export const NOTICE_REASON_LABELS: Record<string, string> = {
   bank_not_supported: 'De un banco que todavía no se admite',
   not_payment_notice: 'No es un aviso de transferencia',
   unsigned: 'Sin firma del banco',
-  forwarder_not_authorized: 'Reenviado desde un correo no autorizado',
+  forwarder_not_authorized: 'Reenviado desde un correo que no está en la lista',
   manual: 'Descartado a mano',
+  source_paused: 'Llegó por un correo que está en pausa',
+  source_removed: 'Llegó por un correo que quitaste',
+  [DUPLICATE_SOURCE_REASON]: 'El mismo pago ya había llegado por otro correo: cuenta una sola vez',
 };
 
 /** Why a notice is not trusted, in plain words, next to the suggestion (T153). */
 export const UNTRUSTED_WHY: Record<string, string> = {
   unsigned: 'No pudimos comprobar que el correo lo haya firmado el banco.',
-  forwarder_not_authorized: 'Llegó reenviado desde un correo distinto al autorizado en el asistente.',
+  forwarder_not_authorized: 'Llegó reenviado desde un correo que no está en la lista del asistente.',
+  source_paused: 'Llegó por un correo que está en pausa.',
+  source_removed: 'Llegó por un correo que quitaste de la lista.',
 };
 
 /** «25 de 25», «opcional, hasta +15» for a reinforcement that is not there, or «−30». */

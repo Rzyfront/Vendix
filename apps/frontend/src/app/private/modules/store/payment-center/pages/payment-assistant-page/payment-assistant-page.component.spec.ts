@@ -7,16 +7,11 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
-import { AssistantSettings, AssistantTestResult } from '../../interfaces/payment-assistant.interface';
+import { AssistantSettings } from '../../interfaces/payment-assistant.interface';
 import { AssistantAiUsage } from '../../interfaces/payment-ai.interface';
 import { PaymentAiService } from '../../services/payment-ai.service';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
-import { PaymentCenterService } from '../../services/payment-center.service';
-import {
-  PaymentAssistantPageComponent,
-  connectionText,
-  testResultText,
-} from './payment-assistant-page.component';
+import { PaymentAssistantPageComponent } from './payment-assistant-page.component';
 
 const TZ = 'America/Bogota';
 const MAILBOX = { address: 'pagos-abc@in.vendix.com', rotated_at: null };
@@ -72,69 +67,8 @@ async function flush(times = 6): Promise<void> {
   for (let i = 0; i < times; i++) await Promise.resolve();
 }
 
-describe('payment assistant texts (QUI-1197 F3)', () => {
-  it('a read notice says which bank and when, in the store time zone', () => {
-    const text = testResultText(
-      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: true, received_at: '2026-12-08T15:04:00.000Z' },
-      TZ,
-    );
-    expect(text).toBe('Recibimos tu aviso de Bancolombia (08/12/2026 10:04).');
-  });
-
-  it('an unreadable notice uses the message of the brief', () => {
-    const text = testResultText(
-      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: false, trusted: true, received_at: '2026-12-08T15:04:00.000Z' },
-      TZ,
-    );
-    expect(text).toContain('Llegó un correo pero no lo pudimos leer; quedó guardado para revisión');
-  });
-
-  it('an untrusted notice explains the authorized sender', () => {
-    const text = testResultText(
-      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: false, received_at: '2026-12-08T15:04:00.000Z' },
-      TZ,
-    );
-    expect(text).toContain('no confiable');
-    expect(text).toContain('remitente autorizado');
-  });
-
-  it('an unsigned notice blames the missing bank signature, not the sender', () => {
-    const text = testResultText(
-      { state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: false, untrusted_reason: 'unsigned', received_at: '2026-12-08T15:04:00.000Z' },
-      TZ,
-    );
-    expect(text).toContain('firma del banco');
-    expect(text).not.toContain('remitente autorizado');
-  });
-
-  it('a mail discarded by hand says so', () => {
-    expect(testResultText({ state: 'discarded', reason: 'manual', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain(
-      'una persona lo descartó',
-    );
-  });
-
-  it('a discarded mail explains why, and the Gmail confirmation points to the guide', () => {
-    expect(testResultText({ state: 'discarded', reason: 'not_payment_notice', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain(
-      'no es un aviso de transferencia recibida',
-    );
-    expect(testResultText({ state: 'discarded', reason: null, received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('se descartó');
-    expect(testResultText({ state: 'gmail_code', received_at: '2026-12-08T15:04:00.000Z' }, TZ)).toContain('Llegó la confirmación de Gmail');
-  });
-
-  it('connection status texts (ticket 18)', () => {
-    const name = (key: string | null) => (key === 'bancolombia' ? 'Bancolombia' : 'tu banco');
-    expect(connectionText({ state: 'waiting_first_notice' }, TZ, name)).toBe('Esperando el primer correo.');
-    expect(connectionText({ state: 'receiving', last_notice_at: '2026-12-08T15:04:00.000Z', last_bank: 'bancolombia' }, TZ, name)).toBe(
-      'Recibiendo avisos. Último aviso de Bancolombia: 08/12/2026 10:04.',
-    );
-    expect(connectionText({ state: 'stale', last_notice_at: '2026-12-01T15:04:00.000Z', days_without_notices: 7 }, TZ, name)).toContain('7 días');
-    expect(connectionText({ state: 'disabled' }, TZ, name)).toContain('Apagado');
-  });
-});
-
 describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   let api: jasmine.SpyObj<PaymentAssistantService>;
-  let center: jasmine.SpyObj<PaymentCenterService>;
   let aiApi: jasmine.SpyObj<PaymentAiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
@@ -145,14 +79,8 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', [
       'settings',
       'update',
-      'rotateMailbox',
-      'gmailCode',
-      'status',
-      'testResult',
     ]);
     api.settings.and.returnValue(of(initial));
-    api.status.and.returnValue(of({ state: 'waiting_first_notice' }));
-    api.gmailCode.and.returnValue(of({ available: false, code: null, expires_at: null }));
     aiApi = jasmine.createSpyObj<PaymentAiService>('PaymentAiService', ['getAssistantAiUsage']);
     aiApi.getAssistantAiUsage.and.returnValue(
       of(
@@ -161,15 +89,12 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
           : usage(),
       ),
     );
-    center = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['bankAccounts']);
-    center.bankAccounts.and.returnValue(of([{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '4321' }]));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     TestBed.configureTestingModule({
       imports: [PaymentAssistantPageComponent],
       providers: [
         { provide: PaymentAssistantService, useValue: api },
-        { provide: PaymentCenterService, useValue: center },
         { provide: PaymentAiService, useValue: aiApi },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
@@ -187,15 +112,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     aiUsageBlocked = false;
   });
 
-  afterEach(() => {
-    try {
-      jasmine.clock().uninstall();
-    } catch {
-      /* not installed */
-    }
-  });
-
-  it('starts off by default, loads accounts and shows the limits in the form (hours for the after window)', async () => {
+  it('starts off by default and shows the limits in the form (hours for the after window)', async () => {
     const fixture = setup(settings());
     await flush();
     const page = fixture.componentInstance;
@@ -204,9 +121,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     expect(page.emailCtrl.value).toBeFalse();
     expect(page.aiCtrl.disabled).toBeTrue();
     expect(page.form.controls.window_after_hours.value).toBe(72);
-    expect(page.accountOptions()).toEqual([{ value: 3, label: 'Principal · Bancolombia · ••4321' }]);
     expect(page.settings()?.mode).toBe('indicator');
-    expect(api.gmailCode).not.toHaveBeenCalled();
   });
 
   it('without the validate permission everything is read-only and no edit endpoints are called', async () => {
@@ -217,14 +132,8 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
     expect(page.form.disabled).toBeTrue();
     expect(page.enabledCtrl.disabled).toBeTrue();
-    // The configured destination accounts are visible read-only.
-    expect(center.bankAccounts).toHaveBeenCalled();
-    expect(page.accountOptions()).toEqual([{ value: 3, label: 'Principal · Bancolombia · ••4321' }]);
-    expect(api.gmailCode).not.toHaveBeenCalled();
     await page.onToggle('enabled', false);
-    page.startTest();
     expect(api.update).not.toHaveBeenCalled();
-    expect(page.test().phase).toBe('idle');
   });
 
   describe('automatic validation (QUI-1449)', () => {
@@ -428,15 +337,13 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     expect(toast.error).toHaveBeenCalled();
   });
 
-  it('saving sends minutes for the after window, a lower-case sender and null for an empty sender', async () => {
+  it('saving sends minutes for the after window and nothing of the mails (each one is saved on its own)', async () => {
     const fixture = setup(settings({ enabled: true }));
     await flush();
     const page = fixture.componentInstance;
     api.update.and.callFake((changes) => of(settings({ enabled: true, ...(changes as Partial<AssistantSettings>) })));
 
     page.form.patchValue({
-      destination_bank_account_ids: [3],
-      authorized_forwarder_email: 'Pagos@Tienda.co',
       window_after_hours: 48,
       amount_tolerance_abs: 100,
     });
@@ -445,8 +352,6 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
     expect(api.update).toHaveBeenCalledWith(
       jasmine.objectContaining({
-        destination_bank_account_ids: [3],
-        authorized_forwarder_email: 'pagos@tienda.co',
         window_after_minutes: 2880,
         window_before_minutes: 10,
         pos_window_minutes: 15,
@@ -456,9 +361,9 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       }),
     );
 
-    page.form.patchValue({ authorized_forwarder_email: '' });
-    await page.save();
-    expect(api.update.calls.mostRecent().args[0].authorized_forwarder_email).toBeNull();
+    const sent = api.update.calls.mostRecent().args[0];
+    expect('authorized_forwarder_email' in sent).toBeFalse();
+    expect('destination_bank_account_ids' in sent).toBeFalse();
   });
 
   it('an out-of-range value blocks saving', async () => {
@@ -473,141 +378,23 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     expect(toast.error).toHaveBeenCalledWith('Revisa los campos marcados.');
   });
 
-  it('«Probar» polls until a notice arrives, then stops and shows it', async () => {
-    jasmine.clock().install();
-    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(
-      settings({ enabled: true, notices_email_enabled: true, mailbox: { address: 'pagos-abc@in.vendix.com', rotated_at: null } }),
-    );
-    await flush();
-    const page = fixture.componentInstance;
-    const notice: AssistantTestResult = {
-      state: 'notice',
-      notice_id: 5,
-      bank: 'bancolombia',
-      bank_name: 'Bancolombia',
-      readable: true,
-      trusted: true,
-      received_at: '2026-12-08T15:00:20.000Z',
-    };
-    const results: AssistantTestResult[] = [{ state: 'waiting', since: '2026-12-08T14:57:00.000Z' }, notice];
-    api.testResult.and.callFake(() => of(results.shift() ?? notice));
-
-    page.startTest();
-    jasmine.clock().tick(1);
-    await flush();
-    expect(page.test().phase).toBe('waiting');
-    // The first poll lets the server pick the start; later polls reuse it (browser clock ignored).
-    expect(api.testResult.calls.first().args[0]).toBeUndefined();
-
-    jasmine.clock().tick(5_000);
-    await flush();
-    expect(api.testResult.calls.mostRecent().args[0]).toBe('2026-12-08T14:57:00.000Z');
-    expect(page.test()).toEqual({ phase: 'done', result: notice });
-    expect(page.testText()).toBe('Recibimos tu aviso de Bancolombia (08/12/2026 10:00).');
-
-    const calls = api.testResult.calls.count();
-    jasmine.clock().tick(20_000);
-    await flush();
-    expect(api.testResult.calls.count()).toBe(calls);
-  });
-
-  it('«Probar» gives up after 10 minutes with a clear message', async () => {
-    jasmine.clock().install();
-    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
-    await flush();
-    const page = fixture.componentInstance;
-    api.testResult.and.returnValue(of({ state: 'waiting' }));
-
-    page.startTest();
-    for (let i = 0; i <= 121; i++) {
-      jasmine.clock().tick(5_000);
-      await flush();
-    }
-
-    expect(page.test().phase).toBe('timeout');
-  });
-
-  it('«Probar» survives a network blip and shows the error only after several failures in a row', async () => {
-    jasmine.clock().install();
-    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
-    await flush();
-    const page = fixture.componentInstance;
-    api.testResult.and.returnValue(throwError(() => ({ status: 502 })));
-
-    page.startTest();
-    jasmine.clock().tick(1);
-    await flush();
-    jasmine.clock().tick(5_000);
-    await flush();
-    expect(page.test().phase).toBe('waiting');
-
-    jasmine.clock().tick(5_000);
-    await flush();
-    expect(page.test().phase).toBe('error');
-    const calls = api.testResult.calls.count();
-    jasmine.clock().tick(20_000);
-    await flush();
-    expect(api.testResult.calls.count()).toBe(calls);
-  });
-
-  it('«Probar» stops polling when the page is destroyed or the mailbox is turned off', async () => {
-    jasmine.clock().install();
-    jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
-    await flush();
-    const page = fixture.componentInstance;
-    api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-08T14:59:30.000Z' }));
-    api.update.and.returnValue(of(settings({ enabled: true, notices_email_enabled: false })));
-
-    page.startTest();
-    jasmine.clock().tick(1);
-    await flush();
-    await page.onToggle('notices_email_enabled', false);
-    expect(page.test().phase).toBe('idle');
-    let calls = api.testResult.calls.count();
-    jasmine.clock().tick(20_000);
-    await flush();
-    expect(api.testResult.calls.count()).toBe(calls);
-
-    page.settings.set(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
-    page.startTest();
-    jasmine.clock().tick(1);
-    await flush();
-    calls = api.testResult.calls.count();
-    fixture.destroy();
-    jasmine.clock().tick(20_000);
-    await flush();
-    expect(api.testResult.calls.count()).toBe(calls);
-  });
-
   describe('notices on without an address (the environment receives no email)', () => {
     const on = (mailbox: AssistantSettings['mailbox']) => settings({ enabled: true, notices_email_enabled: true, mailbox });
-    const textOf = (fixture: { nativeElement: HTMLElement }) => fixture.nativeElement.textContent ?? '';
     const emailToggle = (fixture: { nativeElement: HTMLElement }) =>
       fixture.nativeElement.querySelector('app-setting-toggle[label="Correo de avisos bancarios"]') as
         | (HTMLElement & { description?: string })
         | null;
 
-    it('shows a single «no disponible» state: no badge, «Probar» or guide', async () => {
+    const mails = (fixture: { nativeElement: HTMLElement }) =>
+      fixture.nativeElement.querySelector('app-notice-sources') as (HTMLElement & Record<string, unknown>) | null;
+
+    it('the mails are told that nothing can arrive, and the notices can be turned off', async () => {
       const fixture = setup(on({ address: null, rotated_at: null }));
       await flush();
       fixture.detectChanges();
-      const text = textOf(fixture);
 
-      expect(text).toContain('La recepción de correos no está disponible por ahora');
-      expect(text).not.toContain('Esperando el primer correo');
-      expect(text).not.toContain('Probar');
-      expect(text).not.toContain('Guía de configuración');
-      expect(fixture.nativeElement.querySelector('app-assistant-guide')).toBeNull();
+      expect(mails(fixture)?.['unavailable']).toBeTrue();
       expect(emailToggle(fixture)?.description).toContain('Puedes apagarlo');
-      expect(api.gmailCode).not.toHaveBeenCalled();
-
-      fixture.componentInstance.startTest();
-      expect(fixture.componentInstance.test().phase).toBe('idle');
-      expect(api.testResult).not.toHaveBeenCalled();
     });
 
     it('the notices can still be turned off', async () => {
@@ -621,45 +408,36 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       fixture.detectChanges();
 
       expect(api.update).toHaveBeenCalledOnceWith({ notices_email_enabled: false });
-      expect(textOf(fixture)).not.toContain('La recepción de correos no está disponible');
+      expect(mails(fixture)?.['unavailable']).toBeFalse();
     });
 
-    it('with an address the badge, «Probar» and the guide are there', async () => {
+    it('with an address the mails receive and can be changed; a change in one reads the settings again', async () => {
       const fixture = setup(on(MAILBOX));
       await flush();
       fixture.detectChanges();
-      const text = textOf(fixture);
 
-      expect(text).toContain('pagos-abc@in.vendix.com');
-      expect(text).toContain('Esperando el primer correo.');
-      expect(text).toContain('Probar la conexión');
-      expect(text).toContain('Guía de configuración');
-      expect(text).not.toContain('no está disponible por ahora');
-      expect(emailToggle(fixture)?.description).toContain('Te damos una dirección única');
-      expect(api.gmailCode).toHaveBeenCalledTimes(1);
-    });
+      expect(mails(fixture)?.['unavailable']).toBeFalse();
+      expect(mails(fixture)?.['receiving']).toBeTrue();
+      expect(mails(fixture)?.['canEdit']).toBeTrue();
+      expect(emailToggle(fixture)?.description).toContain('avisos de transferencias');
 
-    it('a running test stops when the address disappears', async () => {
-      jasmine.clock().install();
-      jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-      const fixture = setup(on(MAILBOX));
-      await flush();
       const page = fixture.componentInstance;
-      api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-08T14:59:30.000Z' }));
-      page.startTest();
-      jasmine.clock().tick(1);
+      page.form.controls.window_before_minutes.setValue(30);
+      page.form.markAsDirty();
+      api.settings.and.returnValue(of(on({ address: 'pagos-otra@in.vendix.com', rotated_at: null })));
+      mails(fixture)?.dispatchEvent(new CustomEvent('changed'));
       await flush();
-      expect(page.test().phase).toBe('waiting');
+      expect(page.mailboxAddress()).toBe('pagos-otra@in.vendix.com');
+      // What was being written in the general settings stays.
+      expect(page.form.controls.window_before_minutes.value).toBe(30);
+    });
 
-      api.update.and.returnValue(of(on({ address: null, rotated_at: null })));
-      await page.save();
+    it('with the notices off the list is still there, without saying it is unavailable', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
       fixture.detectChanges();
-
-      expect(page.test().phase).toBe('idle');
-      const calls = api.testResult.calls.count();
-      jasmine.clock().tick(20_000);
-      await flush();
-      expect(api.testResult.calls.count()).toBe(calls);
+      expect(mails(fixture)?.['receiving']).toBeFalse();
+      expect(mails(fixture)?.['unavailable']).toBeFalse();
     });
   });
 
@@ -674,27 +452,6 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     page.discard();
     page.form.markAsPristine();
     expect(page.pristine()).toBeTrue();
-  });
-
-  it('rotating the address asks first and clears the Gmail code', async () => {
-    const fixture = setup(
-      settings({ enabled: true, notices_email_enabled: true, mailbox: { address: 'pagos-old@in.vendix.com', rotated_at: null } }),
-    );
-    await flush();
-    const page = fixture.componentInstance;
-    dialog.confirm.and.resolveTo(true);
-    api.rotateMailbox.and.returnValue(of({ address: 'pagos-new@in.vendix.com', rotated_at: '2026-12-08T15:00:00.000Z' }));
-    page.gmailCode.set({ available: true, code: '123456', expires_at: '2026-12-09T15:00:00.000Z' });
-
-    await page.rotate();
-
-    expect(dialog.confirm).toHaveBeenCalled();
-    expect(page.mailboxAddress()).toBe('pagos-new@in.vendix.com');
-    expect(page.gmailCode()).toBeNull();
-
-    dialog.confirm.and.resolveTo(false);
-    await page.rotate();
-    expect(api.rotateMailbox).toHaveBeenCalledTimes(1);
   });
 
   describe('AI switch, balance and usage (QUI-1197 F4)', () => {

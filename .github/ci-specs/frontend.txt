@@ -371,7 +371,8 @@
 **/organization/stores/utils/collect-all-pages.util.spec.ts
 **/organization/stores/utils/store-card-subtitle.util.spec.ts
 **/pages/categories-page/components/category-form-modal.component.spec.ts
-**/payment-center/components/assistant-guide/assistant-guide.component.spec.ts
+**/payment-center/components/held-notices/held-notices.component.spec.ts
+**/payment-center/components/notice-sources/notice-sources.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts

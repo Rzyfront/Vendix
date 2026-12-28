@@ -169,7 +169,14 @@
                   <p class="text-text-secondary text-xs">Pagó desde {{ n.payer_bank }}</p>
                 }
                 @if (n.destination_account_last4) {
-                  <p class="text-text-secondary text-xs">Cuenta ···{{ n.destination_account_last4 }}</p>
+                  <p class="text-text-secondary text-xs">
+                    Entró a {{ n.destination_account_name ? n.destination_account_name + ' ' : 'la cuenta ' }}···{{ n.destination_account_last4 }}
+                  </p>
+                }
+                @if (n.source; as mail) {
+                  <p class="break-words text-text-secondary text-xs" data-testid="notice-source">
+                    Avisó por {{ mail.name }}@if (mail.email) { ({{ mail.email }})}
+                  </p>
                 }
                 <p class="text-text-secondary text-xs">Usado {{ date(n.used_at) }}</p>
               </div>

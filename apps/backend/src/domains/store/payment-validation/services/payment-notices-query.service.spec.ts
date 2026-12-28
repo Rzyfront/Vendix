@@ -172,7 +172,7 @@ describe('PaymentNoticesQueryService', () => {
       row({ status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: 5, source }),
     );
     expect(await run(() => service.detail(1))).toMatchObject({
-      status: 'discarded', payer_name: 'ANA PEREZ', source, duplicate_of_notice_id: 5, signature: { reason: 'duplicate_source' },
+      status: 'discarded', payer_name: 'ANA PEREZ', source, duplicate_of_notice_id: 5, trust: { reason: 'duplicate_source' },
     });
   });
 
