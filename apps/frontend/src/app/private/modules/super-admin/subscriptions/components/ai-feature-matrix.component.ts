@@ -245,17 +245,17 @@ export class AiFeatureMatrixComponent {
       description: 'Permite tareas IA en cola para procesos largos como análisis, clasificación o generación masiva.',
       capField: 'monthly_jobs_cap',
       capLabel: 'Jobs mensuales',
-      capHelp: 'Cupo mensual de jobs asincronos IA.',
+      capHelp: 'Solo referencia: ya no frena. Estos usos gastan el saldo de IA.',
     },
     {
       key: 'realtime_voice',
       label: 'Voz del plan (compartida)',
       description:
-        'Cupo mensual compartido entre Vex, Vexi y la voz de cocina.',
+        'Voz de Vex, Vexi y cocina. Gasta el saldo de IA de la tienda.',
       capField: 'monthly_voice_seconds_cap',
       capLabel: 'Minutos de voz al mes',
       capHelp:
-        'Se guarda en segundos y se configura en minutos (Esencial: 30, Potenciada: 150, Turbo: 300). Cero o vacío significa SIN LÍMITE.',
+        'Solo referencia: ya no frena la voz, que gasta el saldo de IA.',
     },
     {
       key: 'vex_agent',

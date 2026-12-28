@@ -28,7 +28,7 @@ export const VOICE_MODE_OPTIONS: readonly VoiceModeOption[] = [
     id: 'vendix',
     label: 'Voz Vendix',
     description:
-      'Más natural e igual en todos los equipos. Usa minutos de voz de tu plan.',
+      'Más natural e igual en todos los equipos. Gasta el saldo de IA de tu plan.',
   },
   {
     id: 'device',

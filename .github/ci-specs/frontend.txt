@@ -6,6 +6,7 @@
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/adjustment-list/adjustment-list.component.spec.ts
+**/ai-image-cost/ai-image-cost.component.spec.ts
 **/ai-tier-badge/ai-pool-meter.component.spec.ts
 **/ai-tier-badge/ai-tier-badge.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
@@ -907,6 +908,7 @@
 **/super-admin/official-uvt/official-uvt.component.spec.ts
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
+**/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts
 **/super-admin/workflows-ops/**/*.spec.ts

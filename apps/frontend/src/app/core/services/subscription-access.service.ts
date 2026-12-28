@@ -278,6 +278,14 @@ export interface AiPoolStatusView {
   topup_tokens?: number;
 }
 
+/** QUI-1477 — what one use takes from the store's single AI balance. */
+export interface AiPoolRateView {
+  kind: 'image' | 'voice' | 'dictation' | 'classification';
+  unit: 'image' | 'minute' | 'call';
+  tokens: number;
+  approx_messages: number;
+}
+
 /** Un medidor de consumo de un agente (cupo del plan vs usado). */
 export interface AgentUsageMeter {
   /** 'vex.agent' | 'vex.model_tokens' | 'vex.voice_readout' | 'vexi.agent' | ... */
@@ -1016,6 +1024,24 @@ export class SubscriptionAccessService {
       };
     } catch {
       return empty;
+    }
+  }
+
+  /**
+   * QUI-1477 — equivalencias vigentes del saldo de IA (`rates` de `GET
+   * /store/subscriptions/usage/ai-detail`). Nunca lanza: sin respuesta, `[]`.
+   */
+  async getAiPoolRates(): Promise<AiPoolRateView[]> {
+    if (!this.http) return [];
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{ data?: { rates?: AiPoolRateView[] } }>(
+          `${environment.apiUrl}/store/subscriptions/usage/ai-detail`,
+        ),
+      );
+      return res?.data?.rates ?? [];
+    } catch {
+      return [];
     }
   }
 

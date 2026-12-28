@@ -1008,7 +1008,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   SUBSCRIPTION_006: 'Se agotó la cuota de IA para este periodo de facturación.',
   // cuotas-ia-planes: the backend message names the window and when it is back.
   AI_POOL_001:
-    'Tu tienda alcanzó el tope de IA de su plan. La IA se reactiva cuando se renueve esa ventana, o compra una recarga en Suscripción.',
+    'Tu tienda alcanzó el tope de IA de su plan (texto, imágenes y voz usan el mismo saldo). La IA se reactiva cuando se renueve esa ventana, o compra una recarga en Suscripción.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
@@ -1661,7 +1661,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KDS_VOICE_NOT_IN_PLAN:
     'Tu plan no incluye voz con IA. El tablero sigue funcionando sin voz.',
   KDS_VOICE_QUOTA_EXHAUSTED:
-    'Se acabó el cupo de voz con IA de este mes. El tablero sigue funcionando sin voz.',
+    'Tu tienda se quedó sin saldo de IA. El tablero sigue funcionando sin voz.',
   KDS_VOICE_UNAVAILABLE:
     'No se pudo generar la voz en este momento. El tablero sigue funcionando.',
   KITCHEN_FIRE_ALL_ALREADY_CONSUMED: 'Este plato ya se envió a cocina.',

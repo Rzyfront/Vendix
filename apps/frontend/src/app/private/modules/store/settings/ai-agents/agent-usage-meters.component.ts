@@ -30,7 +30,7 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
           Consumo
         </h2>
         <p class="text-sm text-[var(--color-text-secondary)] mb-4">
-          Lo que tu tienda ha usado frente al cupo de IA de tu plan.
+          Lo que tu tienda ha usado de su saldo de IA. Texto, imágenes y voz salen del mismo saldo.
         </p>
         @if (pool()?.tier) {
           <app-ai-pool-meter
@@ -51,13 +51,11 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
                 <span class="text-[var(--color-text-secondary)]">
                   @if (!meter.enabled) {
                     No incluido en tu plan
+                  } @else if (meter.cap === null && meter.unit === 'seconds') {
+                    {{ format(meter, meter.used) }} {{ periodLabel(meter) }}
                   } @else if (meter.cap === null) {
                     {{ format(meter, meter.used) }} · Sin límite ·
                     {{ periodLabel(meter) }}
-                  } @else if (meter.unit === 'seconds') {
-                    {{ format(meter, meter.used) }} usados ·
-                    {{ format(meter, remaining(meter)) }} disponibles de
-                    {{ format(meter, meter.cap) }} · {{ periodLabel(meter) }}
                   } @else {
                     {{ format(meter, meter.used) }} /
                     {{ format(meter, meter.cap) }} · {{ periodLabel(meter) }}
@@ -66,7 +64,7 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
               </div>
               @if (meter.unit === 'seconds' && meter.enabled) {
                 <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  Cupo compartido entre Vex, Vexi y la voz de cocina.
+                  Vex, Vexi y la voz de cocina gastan el mismo saldo de IA.
                 </p>
               }
               @if (meter.enabled && meter.cap !== null) {
@@ -123,11 +121,6 @@ export class AgentUsageMetersComponent {
     } finally {
       this.loaded.set(true);
     }
-  }
-
-  remaining(meter: AgentUsageMeter): number {
-    if (meter.cap === null) return 0;
-    return Math.max(0, meter.cap - meter.used);
   }
 
   percent(meter: AgentUsageMeter): number {

@@ -20,6 +20,7 @@ import {
   ToastService,
 } from '../../../../../shared/components';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { AiImageCostComponent } from '../../../../../shared/components/ai-image-cost/ai-image-cost.component';
 import { AiJobProgressComponent } from '../../../../../shared/components/ai-job-progress/ai-job-progress.component';
 import { injectAiJobProgress } from '../../../../../shared/utils/ai-job-progress';
 import {
@@ -30,7 +31,7 @@ import {
 @Component({
   selector: 'app-product-image-ai-enhance-modal',
   standalone: true,
-  imports: [ModalComponent, ButtonComponent, IconComponent, AiJobProgressComponent],
+  imports: [ModalComponent, ButtonComponent, IconComponent, AiJobProgressComponent, AiImageCostComponent],
   template: `
     <app-modal
       [(isOpen)]="isOpen"
@@ -210,6 +211,9 @@ import {
                 ? 'La IA generará una foto comercial cuadrada (1:1) optimizada para catálogo, POS y tienda virtual.'
                 : 'La IA mantiene la imagen original como referencia y devuelve una alternativa editable antes de guardar.' }}
             </p>
+          }
+          @if (isOpen()) {
+            <app-ai-image-cost />
           }
         </div>
 

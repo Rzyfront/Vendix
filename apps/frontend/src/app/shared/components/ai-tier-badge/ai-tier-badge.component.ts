@@ -32,6 +32,16 @@ export function formatAiTokens(tokens: number): string {
 /** Presentation only: tokens one message is worth (R26: 50 M ≈ 250). */
 export const AI_TOKENS_PER_MESSAGE = 200_000;
 
+/** 350000 → «unos 2 mensajes», 320000 → «1 mensaje y medio» (same text as the API). */
+export function approxAiMessagesText(tokens: number): string {
+  const halves = Math.round((Math.max(0, tokens) / AI_TOKENS_PER_MESSAGE) * 2);
+  if (halves < 1) return 'menos de medio mensaje';
+  if (halves === 1) return 'medio mensaje';
+  const whole = Math.floor(halves / 2);
+  const half = halves % 2 === 1 ? ' y medio' : '';
+  return whole === 1 ? `1 mensaje${half}` : `unos ${whole} mensajes${half}`;
+}
+
 export function approxAiMessages(tokens: number): number {
   if (!Number.isFinite(tokens) || tokens <= 0) return 0;
   return Math.floor(tokens / AI_TOKENS_PER_MESSAGE);
@@ -63,13 +73,13 @@ export function approxAiMessages(tokens: number): number {
           <span class="text-[11px] text-text-secondary">
             Hasta {{ l.week }} por semana y {{ l.window }} cada 5 horas
           </span>
-          @if (voiceMinutes(); as mins) {
-            @if (mins > 0) {
-              <span class="text-[11px] text-text-secondary" data-testid="ai-tier-voice-minutes">
-                {{ mins }} min de voz IA al mes (compartidos)
-              </span>
-            }
-          }
+          <span class="text-[11px] text-text-secondary" data-testid="ai-tier-single-balance">
+            {{
+              includesVoice()
+                ? 'Un solo saldo para texto, imágenes y voz'
+                : 'Un solo saldo para texto e imágenes'
+            }}
+          </span>
         }
       </div>
     }
@@ -82,8 +92,8 @@ export class AiTierBadgeComponent {
   readonly tierOnly = input<AiTier | null | undefined>(null);
   /** Show «50 M tokens al mes (~250 mensajes)» under the badge. */
   readonly showLimits = input<boolean>(false);
-  /** QUI-1297: minutos mensuales de voz incluidos en el plan. */
-  readonly voiceMinutes = input<number | null | undefined>(null);
+  /** QUI-1477: el plan trae voz; gasta el mismo saldo de IA. */
+  readonly includesVoice = input<boolean>(false);
 
   readonly tier = computed<AiTier | null>(
     () => this.pool()?.tier ?? this.tierOnly() ?? null,

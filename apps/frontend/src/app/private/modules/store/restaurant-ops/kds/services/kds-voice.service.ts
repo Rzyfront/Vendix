@@ -443,7 +443,7 @@ export class KdsVoiceService {
 
     const fallbackMessage =
       code === 'KDS_VOICE_QUOTA_EXHAUSTED'
-        ? 'Se agotaron los minutos de voz Vendix; anunciando con la voz de este equipo.'
+        ? 'Tu tienda se quedó sin saldo de IA; anunciando con la voz de este equipo.'
         : code === 'KDS_VOICE_NOT_IN_PLAN'
           ? 'Tu plan no incluye voz Vendix; anunciando con la voz de este equipo.'
           : 'No se pudo usar la voz Vendix; anunciando con la voz de este equipo.';
