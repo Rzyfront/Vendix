@@ -11,7 +11,10 @@ import {
   type CatalogField,
   holdsRoutePermission,
 } from './api-catalog.service';
-import { IRREVERSIBLE_DOMAINS } from './capability-registry.service';
+import {
+  changeRiskWarning,
+  IRREVERSIBLE_DOMAINS,
+} from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
 import {
@@ -240,6 +243,10 @@ function labelOf(field: string): string {
     receipt_url: 'Recibo',
     document_url: 'Documento',
     invoice_url: 'Factura',
+    acknowledge_auto_risk: 'Aceptas el riesgo de la validación automática',
+    auto_max_amount: 'Tope de la validación automática',
+    auto_threshold: 'Puntaje mínimo de la validación automática',
+    ai_enabled: 'Revisar comprobantes con IA',
   };
 
   if (known[field]) return known[field];
@@ -935,6 +942,7 @@ export function createApiBridgeTools({
           undefined;
 
         const irreversible = irreversibleWarning(entry.path);
+        const risk = changeRiskWarning(method, entry.path, body, current);
 
         // Named on the card, because approving a change that attaches a document is
         // approving the document too. Best-effort: a handle that no longer resolves
@@ -959,7 +967,7 @@ export function createApiBridgeTools({
           domain: entry.domain,
           label: summary,
           ...(target ? { target: String(target) } : {}),
-          message: irreversible ?? consequence ?? 'Confírmalo y lo aplico.',
+          message: risk ?? irreversible ?? consequence ?? 'Confírmalo y lo aplico.',
           ...(irreversible ? { irreversible: true } : {}),
           changes,
         } as any;
