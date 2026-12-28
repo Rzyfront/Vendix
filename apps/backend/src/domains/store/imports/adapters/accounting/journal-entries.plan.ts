@@ -19,7 +19,7 @@ import type {
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import type { ImportExclusionCode } from '../../outcomes/import-row-outcomes.types';
 import { IMPORT_TARGET_NOTICES, type ImportTargetCard } from '../../staging/staging.types';
-import type { AccountingCalendar } from './accounting-table-reader';
+import { PARTY_TAX_ID_TOO_LONG, partyTaxIdTooLong, type AccountingCalendar } from './accounting-table-reader';
 import { normalizeChartCode } from './chart-of-accounts.import-target';
 import { formatAmount, formatDay, isIsoDay, monthPeriodOf, type OpeningAccount } from './opening-balances.plan';
 
@@ -203,6 +203,8 @@ export interface InitialStockInput {
 export interface JournalPlanInput {
   /** Every row of the table that is not excluded. */
   rows: readonly ImportStagingRow[];
+  /** Preview only: rows the person left out. An entry that still balances without them is told. */
+  excluded_rows?: readonly ImportStagingRow[];
   accounts: ReadonlyMap<string, OpeningAccount>;
   decisions: Partial<Record<string, string>>;
   calendar: AccountingCalendar;
@@ -369,6 +371,7 @@ function parseRow(row: ImportStagingRow): Parsed {
   const document = text(data.document);
   const tax_id = text(data.third_party_tax_id);
   const party = text(data.third_party_name);
+  if (partyTaxIdTooLong(tax_id)) fail('third_party_too_long', `${PARTY_TAX_ID_TOO_LONG}: corrígelo o deja la celda vacía`);
   return {
     row,
     voucher,
@@ -391,6 +394,8 @@ export const journalGroupKey = (row: ImportStagingRow): string => parseRow(row).
 
 interface Draft extends Omit<JournalEntryPlan, 'period_id'> {
   period_id: number | null;
+  /** Voucher of the file it comes from: several entries may share it. */
+  group_key: string;
   voucher: boolean;
   problem: Problem | null;
 }
@@ -398,7 +403,23 @@ interface Draft extends Omit<JournalEntryPlan, 'period_id'> {
 const sum = (rows: readonly Parsed[], side: 'debit' | 'credit'): Decimal => rows.reduce((total, r) => total.plus(r[side]), ZERO);
 const balanced = (rows: readonly Parsed[]): boolean => sum(rows, 'debit').eq(sum(rows, 'credit'));
 
-/** One entry per voucher; a voucher with several dates is one per date when each date balances by itself. */
+const byPart = (rows: readonly Parsed[], partOf: (date: string) => string): Map<string, Parsed[]> => {
+  const out = new Map<string, Parsed[]>();
+  for (const p of rows) {
+    const key = partOf(p.date ?? '');
+    const part = out.get(key);
+    if (part) part.push(p);
+    else out.set(key, [p]);
+  }
+  return out;
+};
+const yearOf = (date: string): string => date.slice(0, 4);
+
+/**
+ * One entry per voucher; a voucher with several dates is one per date when
+ * each date balances by itself. The numbers start again every year: one that
+ * does not balance never takes with it the one of another year that does.
+ */
 function draftsOf(rows: readonly Parsed[], input: JournalPlanInput): Draft[] {
   const groups = new Map<string, Parsed[]>();
   for (const p of rows) {
@@ -411,26 +432,40 @@ function draftsOf(rows: readonly Parsed[], input: JournalPlanInput): Draft[] {
     const dates = [...new Set(group.flatMap((p) => (p.date ? [p.date] : [])))];
     // A line without its own date is of the only one its voucher has.
     if (dates.length === 1) for (const p of group) p.date ??= dates[0];
-    const undated = group.some((p) => p.date === null);
-    const byDate = new Map<string, Parsed[]>();
-    for (const p of group) {
-      const part = byDate.get(p.date ?? '');
-      if (part) part.push(p);
-      else byDate.set(p.date ?? '', [p]);
-    }
-    if (undated || dates.length === 1 || ![...byDate.values()].every(balanced)) {
-      const draft = draftOf(key, group, dates[0] ?? '', input);
-      if (undated) draft.problem = { code: 'invalid_date', message: draft.problem?.code === 'invalid_date' ? draft.problem.message : 'una línea no trae fecha' };
-      else if (dates.length > 1) draft.problem ??= { code: 'unbalanced', message: `trae ${thousands(dates.length)} fechas y no cuadra en cada una` };
+    if (group.some((p) => p.date === null)) {
+      const draft = draftOf(key, '', group, dates[0] ?? '', input);
+      draft.problem = { code: 'invalid_date', message: draft.problem?.code === 'invalid_date' ? draft.problem.message : 'una línea no trae fecha' };
       out.push(draft);
-    } else {
-      for (const [date, part] of byDate) out.push(draftOf(`${key}@${date}`, part, date, input));
+      continue;
     }
+    const years = byPart(group, yearOf);
+    const eachDate = (rows: readonly Parsed[]): boolean => [...byPart(rows, (date) => date).values()].every(balanced);
+    if (years.size > 1 && !eachDate(group) && [...years.values()].some(eachDate)) {
+      for (const [year, part] of years) {
+        for (const draft of draftsOfGroup(key, part, input, year)) {
+          // The other year keeps the same number: the reason says which one it is.
+          if (draft.problem) draft.problem = { ...draft.problem, message: `en ${year}, ${draft.problem.message}` };
+          out.push(draft);
+        }
+      }
+    } else out.push(...draftsOfGroup(key, group, input, ''));
   }
   return out;
 }
 
-function draftOf(key: string, group: readonly Parsed[], date: string, input: JournalPlanInput): Draft {
+/** Entries of dated rows of one voucher. `year`: only the ones of that year. */
+function draftsOfGroup(key: string, group: readonly Parsed[], input: JournalPlanInput, year: string): Draft[] {
+  const byDate = byPart(group, (date) => date);
+  const [first] = byDate.keys();
+  if (byDate.size > 1 && [...byDate.values()].every(balanced)) {
+    return [...byDate].map(([date, part]) => draftOf(key, date, part, date, input));
+  }
+  const draft = draftOf(key, year, group, first, input);
+  if (byDate.size > 1) draft.problem ??= { code: 'unbalanced', message: `trae ${thousands(byDate.size)} fechas y no cuadra en cada una` };
+  return [draft];
+}
+
+function draftOf(group_key: string, part: string, group: readonly Parsed[], date: string, input: JournalPlanInput): Draft {
   const [head] = group;
   const reference =
     head.voucher ?? [date ? formatDay(date) : 'sin fecha', head.document, head.party ?? head.tax_id].filter(Boolean).join(' · ');
@@ -443,7 +478,8 @@ function draftOf(key: string, group: readonly Parsed[], date: string, input: Jou
   const prefix = input.stock?.prefix;
   const in_stock = (p: Parsed): boolean => !!prefix && !!p.code?.startsWith(prefix);
   return {
-    key,
+    key: part ? `${group_key}@${part}` : group_key,
+    group_key,
     voucher: head.voucher !== null,
     reference,
     date,
@@ -777,9 +813,11 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
   }
   const stock_choice = overlap?.choice.stock ?? readAutoEntriesChoice(decisions.auto_entries_overlap)?.stock;
 
-  const entries = drafts.map(({ voucher: _voucher, problem: _problem, ...entry }): JournalEntryPlan => {
+  leftOutLines(drafts, input.excluded_rows ?? [], (row_id, said) => rows.get(row_id)?.issues.push(said));
+  const entries = drafts.map(({ voucher: _voucher, problem: _problem, group_key: _group, ...entry }): JournalEntryPlan => {
     void _voucher;
     void _problem;
+    void _group;
     return entry;
   });
   for (const entry of entries) {
@@ -796,6 +834,34 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     create_periods: create_periods.filter((p) => entries.some((e) => p.start_date <= e.date && e.date <= p.end_date)),
     revert_groups: stock_choice?.kind === 'revert' && entries.some((e) => e.moves_inventory) ? stock_choice.groups : [],
   });
+}
+
+/** Rows left out of an entry that still balances: it loads without them, and the person knows it. */
+function leftOutLines(drafts: readonly Draft[], excluded_rows: readonly ImportStagingRow[], tell: (row_id: number, said: ImportRowIssue) => void): void {
+  if (excluded_rows.length === 0) return;
+  const out = new Map<string, Parsed[]>();
+  for (const p of excluded_rows.map(parseRow)) {
+    if (p.total || (p.debit.isZero() && p.credit.isZero())) continue;
+    const group = out.get(p.key);
+    if (group) group.push(p);
+    else out.set(p.key, [p]);
+  }
+  const told = new Map<string, Set<string>>();
+  for (const d of drafts) told.set(d.group_key, (told.get(d.group_key) ?? new Set<string>()).add(d.date));
+  const first = new Set<string>();
+  for (const d of drafts) {
+    const left = out.get(d.group_key) ?? [];
+    const dates = byPart(left, (date) => date);
+    // Of another date: loose lines, or an entry of its own that stayed out whole. The number starts again every year.
+    const loose = (date: string): boolean => !told.get(d.group_key)?.has(date) && yearOf(date) === yearOf(d.date) && !balanced(dates.get(date) ?? []);
+    const head = !first.has(d.group_key);
+    first.add(d.group_key);
+    const mine = left.filter((p) => p.date === d.date || (head && (p.date === null || loose(p.date))));
+    if (mine.length === 0) continue;
+    const n = mine.length;
+    tell(d.lines[0].row_id, issue('voucher_rows_left_out',
+      `${d.reference}: dejaste por fuera ${plural(n, 'fila', 'filas')} de este comprobante (débitos ${formatAmount(sum(mine, 'debit'))}, créditos ${formatAmount(sum(mine, 'credit'))}). Sin ${n === 1 ? 'ella' : 'ellas'} sigue cuadrando: el asiento se carga sin ${n === 1 ? 'esa línea' : 'esas líneas'}.`));
+  }
 }
 
 /** «Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados». */

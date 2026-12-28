@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import * as fs from 'fs';
 import * as path from 'path';
+import * as ExcelJS from 'exceljs';
+import { Client as PgClient } from 'pg';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test, type TestingModule } from '@nestjs/testing';
 import type { Prisma } from '@prisma/client';
@@ -30,6 +32,7 @@ import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { ImportReportsService } from '../../reports/import-reports.service';
 import { PrismaImportRevertInterruptedPages } from '../../revert/import-revert-interrupted';
 import { ImportRevertRunner } from '../../revert/import-revert.runner';
 import {
@@ -1097,5 +1100,198 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     const { id } = await october(store);
     await inStore(store, () => module.get(FiscalPeriodLifecycleService).closePeriod(id, { source: 'accounting' } as any), { is_super_admin: true });
     expect((await october(store)).status).toBe('closed');
+  });
+
+  // ── Lo que quedó pendiente (u5-32) ───────────────────────────────────────
+
+  const reportsOf = () => {
+    const access = {
+      visible: (public_id: string) => db().import_runs.findFirstOrThrow({ where: { public_id } }),
+      context: () => ({ ...RequestContextService.getContext(), is_super_admin: true }),
+    };
+    return new ImportReportsService(prisma, access as any, registry);
+  };
+  const downloaded = async (store: SpecStore, job: ImportApplyJobData): Promise<string[][]> => {
+    const { buffer } = await inStore(store, () => reportsOf().imported(job.public_id));
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(buffer as any);
+    const out: string[][] = [];
+    book.worksheets[0].eachRow((row) => out.push((row.values as unknown[]).slice(1).map((v) => String(v ?? ''))));
+    return out.slice(1);
+  };
+  const outcomesOf = async (job: { run_id: number }): Promise<any[]> => db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } });
+
+  it('«Lo importado» y su descarga traen todas las líneas de cada asiento, y cada fila lleva a su asiento', async () => {
+    const store = await readyStore();
+    const job = await load(store, [sheet([...pair('CE-1', 100), ...pair('CE-2', 200), ...pair('CE-3', 300)])]);
+    const ids = (await historical(store)).map((e) => e.id);
+    const items = await itemsOf(job);
+    expect(items.map((i) => i.normalized_row.map((r: any) => r.data.account_code))).toEqual(Array(3).fill(['510506', '110505']));
+    const file = await downloaded(store, job);
+    expect(file.map((r) => r[1].split(':').at(-1))).toEqual(['1', '2', '3', '4', '5', '6']);
+    expect(file.every((r) => r[3] === 'Vigente')).toBe(true);
+    expect((await outcomesOf(job)).map((r) => [r.outcome, r.entity, r.entity_id])).toEqual(ids.flatMap((id) => Array(2).fill(['created', 'journal_entries', id])));
+    // The undo reads the same items: every line says so.
+    await undo(store, job);
+    expect((await downloaded(store, job)).map((r) => r[3])).toEqual(Array(6).fill('Deshecho'));
+  });
+
+  it('documento de 51 caracteres: solo su asiento queda por fuera, con motivo; un nombre de 300 se recorta', async () => {
+    const store = await readyStore();
+    const party = { third_party_tax_id: '9'.repeat(51), third_party_name: 'Largo' };
+    const named = { third_party_tax_id: '900123456-8', third_party_name: 'N'.repeat(300) };
+    const job = await load(store, [sheet([
+      line('CE-1', '510506', 100, null, undefined, party), line('CE-1', '110505', null, 100),
+      line('CE-2', '510506', 50, null, undefined, named), line('CE-2', '110505', null, 50),
+    ])]);
+    const found = await historical(store);
+    expect(found.map((e) => e.description)).toEqual(['Origen: CE-2']);
+    expect(found[0].accounting_entry_lines[0]).toMatchObject({ third_party_name: 'N'.repeat(255), third_party_tax_id: '900123456', third_party_dv: '8' });
+    expect((await outcomesOf(job)).map((r) => [r.outcome, r.failure_code])).toEqual([
+      ['excluded', 'third_party_too_long'], ['excluded', 'third_party_too_long'], ['created', null], ['created', null],
+    ]);
+  });
+
+  it('CE-1 de 2025 descuadrado y CE-1 de 2026 cuadrado: carga el de 2026', async () => {
+    const store = await readyStore();
+    await period(store, 'Octubre 2025', '2025-10-01', '2025-10-31');
+    await load(store, [sheet([line('CE-1', '510506', 100, null, '10/10/2025'), line('CE-1', '110505', null, 90, '10/10/2025'), ...pair('CE-1', 50)])]);
+    expect((await historical(store)).map((e) => [e.entry_date.toISOString().slice(0, 10), Number(e.total_debit)])).toEqual([['2026-10-15', 50]]);
+  });
+
+  it('con la tarjeta del inventario sin responder no se crea ningún periodo', async () => {
+    const store = await readyStore();
+    await stock(store, [1_000]);
+    const file = [sheet([...purchase('FC-1', 1_000), ...pair('CE-1', 10, '10/12/2026')])];
+    const job = await createRun(store, file);
+    expect(await respond(store, job, { ...REVERT, period: 'create' })).toEqual([]);
+    await stock(store, [50]);
+    await execute(store, job);
+    expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+    expect(await db().fiscal_periods.count({ where: { accounting_entity_id: store.entity } })).toBe(2);
+    // Answered, it is created as before.
+    const again = await load(store, file, { ...REVERT, period: 'create' });
+    expect([await statusOf(again), await db().fiscal_periods.count({ where: { accounting_entity_id: store.entity } })]).toEqual(['completed', 3]);
+  });
+
+  it('asientos automáticos que llegan después de responder: la hoja no carga y dice qué pasó y qué hacer', async () => {
+    const store = await readyStore();
+    const job = await createRun(store, [sheet(pair('CE-1', 100))]);
+    expect(await respond(store, job)).toEqual([]);
+    const { id } = await october(store);
+    await db().accounting_entries.create({
+      data: {
+        organization_id: store.organization_id, store_id: store.store_id, accounting_entity_id: store.entity, entry_number: 'AE-2026-900001', entry_type: 'auto_inventory',
+        source_type: 'inventory.adjusted', source_id: 2_000_000_000, status: 'posted', posted_at: new Date(), fiscal_period_id: id, entry_date: new Date('2026-10-20'), total_debit: 5, total_credit: 5,
+      },
+    });
+    await execute(store, job);
+    const [error] = await errorsOf(job);
+    expect(error).toMatchObject({ code: 'decision_required' });
+    expect(error.message).toContain('Después de que revisaste, Vendix contabilizó 1 asiento automático en Octubre 2026');
+    expect(error.message).toContain('Revisa la importación y vuelve a cargar');
+    expect(await historical(store)).toEqual([]);
+  });
+
+  it('con un flujo activo: los mismos eventos, números y orden, con pocas consultas mientras la numeración está tomada', async () => {
+    const store = await readyStore();
+    const scope = { store_id: store.store_id };
+    const flow = await db().workflow_definitions.create({ data: { ...scope, organization_id: store.organization_id, key: 'asientos', name: 'Asientos', status: 'active', created_by_user_id: store.user_id } });
+    const version = await db().workflow_versions.create({
+      data: { ...scope, definition_id: flow.id, version: 1, schema_version: 'vendix.workflow/v1', definition: {}, definition_hash: '0'.repeat(64), published_by_user_id: store.user_id },
+    });
+    await db().workflow_definitions.update({ where: { id: flow.id }, data: { published_version_id: version.id } });
+    const COUNT = 120;
+    const sent = jest.spyOn(PgClient.prototype, 'query');
+    const real = entries.renumberProvisionalEntries.bind(entries);
+    let queries = 0;
+    jest.spyOn(entries, 'renumberProvisionalEntries').mockImplementation(async (...args) => {
+      const before = sent.mock.calls.length;
+      const out = await real(...args);
+      queries = sent.mock.calls.length - before;
+      return out;
+    });
+    await load(store, [sheet(Array.from({ length: COUNT }, (_, i) => pair(`CE-${i + 1}`, 10 + i)).flat())]);
+    process.stdout.write(`[u5-32] consultas con la numeración tomada, ${COUNT} asientos: ${queries}\n`);
+    const found = await historical(store);
+    expect(found.map((e) => [Number(e.total_debit), Number(e.entry_number.split('-')[2])])).toEqual(Array.from({ length: COUNT }, (_, i) => [10 + i, i + 1]));
+    const events = await db().workflow_outbox.findMany({ where: scope, orderBy: { id: 'asc' } });
+    expect(events.map((e: any) => [e.payload.event, e.payload.business_id, e.payload.context.entry_number])).toEqual(found.map((e) => ['journal_entry.posted', String(e.id), e.entry_number]));
+    expect(queries).toBeGreaterThan(0);
+    expect(queries).toBeLessThan(COUNT);
+  });
+
+  it('más de 500 ya revertidas y se cancela: todas vuelven una sola vez, renovando los candados entre páginas', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, Array(700).fill(10));
+    const job = await createRun(store, [sheet(purchase('FC-1', 7_000))]);
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    const renew = jest.spyOn(ImportApplyLockService.prototype, 'renewAll');
+    let settled = 0;
+    const settle = target().settle.bind(target());
+    jest.spyOn(target(), 'settle').mockImplementation(async (...args) => {
+      const before = renew.mock.calls.length;
+      const out = await settle(...args);
+      settled = renew.mock.calls.length - before;
+      return out;
+    });
+    // One look at «Cancelar» per page of 100 loads.
+    signals.arm(7, 'cancel');
+    expect(await execute(store, job)).toBe('cancelled');
+    const { reversed, restored } = await chainsOf(loads.entries);
+    expect(reversed).toBeGreaterThan(500);
+    expect([restored, await inventory(store), await registerOf(job)]).toEqual([reversed, 7_000, []]);
+    expect(settled).toBeGreaterThanOrEqual(5);
+  });
+
+  it('se corta mientras las devuelve: lo que falta queda para el reconciliador, y vuelve una sola vez', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, Array(600).fill(10));
+    const job = await createRun(store, [sheet(purchase('FC-1', 6_000))]);
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    jest.spyOn(entries, 'renumberProvisionalEntries').mockRejectedValue(new Error('se cortó'));
+    const real = ImportApplyLockService.prototype.renewAll;
+    let settling = false;
+    const settle = target().settle.bind(target());
+    jest.spyOn(target(), 'settle').mockImplementation(async (...args) => {
+      settling = true;
+      return settle(...args);
+    });
+    let asked = 0;
+    // Another process took a lock after two pages.
+    jest.spyOn(ImportApplyLockService.prototype, 'renewAll').mockImplementation(function (this: ImportApplyLockService, ...args) {
+      if (settling && (asked += 1) > 1) return Promise.resolve(1);
+      return real.apply(this, args);
+    });
+    await execute(store, job);
+    const half = await chainsOf(loads.entries);
+    expect([half.reversed, half.restored]).toEqual([600, 200]);
+    jest.restoreAllMocks();
+    // What the reconciler calls.
+    expect(await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }))).toEqual({ restored: 400, waiting: 0 });
+    expect([await chainsOf(loads.entries), await inventory(store)]).toEqual([{ originals: 600, reversed: 600, different: 600, restored: 600 }, 6_000]);
+  });
+
+  it('una tienda inactiva no cuenta en «afecta a N tiendas»', async () => {
+    const store = await readyStore({ shared: true });
+    const sister = await createStore({ puc: false, sister: store });
+    const job = await createRun(store, [sheet(pair('CE-1', 100))]);
+    const stores = async () => {
+      const { scope } = await preview(store, job, {}, SHARED);
+      return (await inStore(store, () => target().tableNotices(scope), SHARED)).find((n) => n.key === 'imports.notice.organization_accounting')?.params?.stores;
+    };
+    expect(await stores()).toBe('2');
+    await db().stores.update({ where: { id: sister.store_id }, data: { is_active: false } });
+    expect(await stores()).toBe('1');
+    // Still shared: it keeps asking for the permission of the organization.
+    await execute(store, job, PERMISSIONS);
+    expect(await historical(store)).toEqual([]);
+  });
+
+  it('el mismo NIT en sus tres formas es un solo tercero en los asientos', async () => {
+    const store = await readyStore();
+    const forms = ['900123456-8', '900.123.456', '9001234568', '1020304050'];
+    await load(store, [sheet(forms.flatMap((third_party_tax_id, i) => [line(`CE-${i}`, '510506', 10, null, undefined, { third_party_tax_id }), line(`CE-${i}`, '110505', null, 10)]))]);
+    expect((await historical(store)).map((e) => e.accounting_entry_lines[0].third_party_tax_id)).toEqual(['900123456', '900123456', '900123456', '1020304050']);
   });
 });

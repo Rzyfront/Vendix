@@ -122,6 +122,34 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       expect(codes(plan([line('N-1', '510506', 10, null, ''), line('N-1', '110505', null, 10, '')]))).toEqual(['invalid_date']);
     });
 
+    it('el mismo número en dos años son dos comprobantes: si uno no cuadra, el otro carga (u5-32)', () => {
+      const p = plan(
+        [line('CE-1', '510506', 100, null, '10/10/2025'), line('CE-1', '110505', null, 90, '10/10/2025'), ...pair('CE-1', 50, '15/10/2026')],
+        { decisions: { period: 'create' } },
+      );
+      expect(p.entries.map((e) => [e.reference, e.date, e.debits.toNumber()])).toEqual([['CE-1', '2026-10-15', 50]]);
+      expect(codes(p)).toEqual(['unbalanced']);
+      expect(messagesOf(p, 1)).toEqual(['CE-1: en 2025, no cuadra: débitos 100, créditos 90, diferencia 10. El asiento completo no se carga.']);
+      expect([...p.rows.values()].map((r) => r.action)).toEqual(['skip', 'skip', 'create', 'create']);
+      // One that crosses the year and only balances as a whole is still one, with one reason.
+      const crossing = plan([line('CE-2', '510506', 10, null, '31/12/2025'), line('CE-2', '110505', null, 10, '01/01/2026')]);
+      expect(crossing.excluded).toEqual([expect.objectContaining({ code: 'unbalanced', message: 'trae 2 fechas y no cuadra en cada una' })]);
+    });
+
+    it('sin filas sueltas que la persona excluyó, el comprobante sigue cuadrando: lo dice y carga (u5-32)', () => {
+      const out = rows([...pair('CE-1', 100), ...pair('CE-1', 30), ...pair('CE-2', 5), ...pair('CE-1', 9, '15/10/2025')]);
+      const excluded_rows = [out[2], out[3], out[6], out[7]];
+      const p = plan([], { rows: [out[0], out[1], out[4], out[5]], excluded_rows });
+      expect(p.entries.map((e) => [e.reference, e.debits.toNumber()])).toEqual([['CE-1', 100], ['CE-2', 5]]);
+      const said = (row: number) => p.rows.get(row)!.issues.filter((i) => i.code === 'voucher_rows_left_out').map((i) => i.message);
+      // The CE-1 of 2025 stayed out whole: it is another voucher.
+      expect(said(1)).toEqual(['CE-1: dejaste por fuera 2 filas de este comprobante (débitos 30, créditos 30). Sin ellas sigue cuadrando: el asiento se carga sin esas líneas.']);
+      expect([said(2), said(5)]).toEqual([[], []]);
+      // A loose line of another day too: without it the voucher balances.
+      const loose = rows([...pair('CE-3', 10), line('CE-3', '110505', 7, null, '16/10/2026')]);
+      expect(plan([], { rows: loose.slice(0, 2), excluded_rows: loose.slice(2) }).rows.get(1)!.issues.map((i) => i.code)).toContain('voucher_rows_left_out');
+    });
+
     it('todas las líneas de un comprobante van en el mismo grupo de carga, aunque estén separadas', () => {
       const [a, , b] = rows([...pair('CE-1', 10), line('ce-1', '110505', null, 5)]);
       expect(journalGroupKey(a)).toBe(journalGroupKey(b));
@@ -154,6 +182,7 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
       ['todo en cero', [line('A', '510506', 0), line('A', '110505', null, 0)], 'empty_entry'],
       ['más de 9.999.999.999,99', pair('A', 10_000_000_000), 'amount_too_big'],
       ['fecha que no es fecha', pair('A', 10, 'ayer'), 'invalid_date'],
+      ['documento de tercero de 51 caracteres', [line('A', '510506', 10, null, undefined, { third_party_tax_id: '1'.repeat(51) }), line('A', '110505', null, 10)], 'third_party_too_long'],
     ])('%s', (_name, file, code) => {
       const p = plan([...file, ...pair('BIEN', 5)]);
       expect(codes(p)).toEqual([code]);
