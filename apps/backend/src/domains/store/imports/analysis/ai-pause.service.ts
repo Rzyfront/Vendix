@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Prisma } from '@prisma/client';
@@ -34,7 +35,12 @@ import type {
 } from '../extract/document/generic-document.extractor';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
-import { stagingEditLease } from '../staging/import-run-access.service';
+import {
+  ImportRunAccessService,
+  STAGING_EDIT_LEASE_KEY,
+  STAGING_EDIT_LEASE_MS,
+  stagingEditLease,
+} from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
 import { dropHalfBatch } from './import-half-read';
 import { ImportAiTablesService } from './import-ai-tables.service';
@@ -462,6 +468,8 @@ export class AiPauseService implements ImportAiReadPause {
     @Optional() private readonly rereads?: ImportRereadRescueService,
     /** u4-09: what a reader that died had read keeps its module, or its question. */
     @Optional() private readonly aiTables?: ImportAiTablesService,
+    /** u5-46: lets go of the lease of that last check. */
+    @Optional() private readonly access?: ImportRunAccessService,
   ) {}
 
   // ─── Pause (the reader's port) ────────────────────────────────────────────
@@ -1046,7 +1054,9 @@ export class AiPauseService implements ImportAiReadPause {
    * `analyzing → needs_input/ai_consent` with only the estimate of the pages
    * left (§7.2 E2e). What the dead reader had written of a page goes in the
    * same transaction: whatever the person answers («Seguir sin IA», a range
-   * without that page), half a page is never loaded (u5-29).
+   * without that page), half a page is never loaded (u5-29). The totals are
+   * checked again without those rows, and until then nobody edits nor loads
+   * the run (u5-46): the check before only stays if the process dies here.
    */
   private async askForRest(
     run: PauseRunRow,
@@ -1074,12 +1084,38 @@ export class AiPauseService implements ImportAiReadPause {
     const bySource = resumeAcceptedEstimate(consent, pending, sources)
       .by_source.map((s) => ({ ...s, pages: s.pages.filter((p) => left.get(s.source_id)?.has(p.n)) }))
       .filter((s) => s.pages.length > 0);
+    const context =
+      this.aiTables && this.access && batchesInFlight(sources).some((b) => b.staged_from)
+        ? {
+            ...record(now.context),
+            [STAGING_EDIT_LEASE_KEY]: {
+              token: randomUUID(),
+              revision: run.revision,
+              until: new Date(Date.now() + STAGING_EDIT_LEASE_MS).toISOString(),
+            },
+          }
+        : null;
     return this.leaveAnalyzing(run, silence, { status: 'needs_input', needs_input_reason: 'ai_consent' }, {
       ai_consent: json({ estimate: estimateFrom(consent.estimate, bySource) }),
       ai_usage: json(usageWithOrphans(now.ai_usage, sources)),
       ai_resume_job_id: null,
       stage_progress: json(markRunningWaiting(stagesOf(run))),
-    }, (tx) => this.dropHalfRead(run, sources, tx));
+      ...(context ? { context: json(context) } : {}),
+    }, {
+      within: (tx) => this.dropHalfRead(run, sources, tx),
+      ...(context ? { after: () => this.recheck(run, context) } : {}),
+    });
+  }
+
+  /** What was read, checked without the half page that just left. Never throws: the run is already the person's. */
+  private async recheck(run: PauseRunRow, context: Record<string, unknown>): Promise<void> {
+    try {
+      await this.aiTables?.recheckStopped(run.id);
+    } catch (error) {
+      this.logger.error(`[AiPause] run=${run.public_id} back with the totals of before: ${(error as Error)?.message ?? error}`);
+    } finally {
+      await this.access?.release({ id: run.id, context }).catch(() => undefined);
+    }
   }
 
   /**
@@ -1118,14 +1154,15 @@ export class AiPauseService implements ImportAiReadPause {
 
   /**
    * Compare-and-set out of `analyzing`; with `cutoff`, only if the run is
-   * still silent. `also`: what changes with it, all or nothing.
+   * still silent. `within`: what changes with it, all or nothing; `after`:
+   * what follows once it is saved, before anybody is told.
    */
   private async leaveAnalyzing(
     run: PauseRunRow,
     cutoff: Date | null,
     to: ImportRunPosition,
     data: Prisma.import_runsUpdateManyMutationInput,
-    also?: (tx: Prisma.TransactionClient) => Promise<void>,
+    { within, after }: { within?: (tx: Prisma.TransactionClient) => Promise<void>; after?: () => Promise<void> } = {},
   ): Promise<boolean> {
     const check = checkImportRunTransition({ status: 'analyzing' }, to, {
       pages_done: 0,
@@ -1144,15 +1181,16 @@ export class AiPauseService implements ImportAiReadPause {
       },
       data: { ...data, status: to.status, needs_input_reason: to.needs_input_reason ?? null },
     };
-    const moved = also
+    const moved = within
       ? await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
           const left = await tx.import_runs.updateMany(move);
-          if ((left?.count ?? 0) > 0) await also(tx);
+          if ((left?.count ?? 0) > 0) await within(tx);
           return left;
         })
       : await this.prisma.import_runs.updateMany(move);
     if ((moved?.count ?? 0) === 0) return false;
     this.logger.warn(`[AiPause] run=${run.public_id} had no reader → ${to.status}/${to.needs_input_reason ?? '-'}`);
+    await after?.();
     await this.afterMove(run, { status: 'analyzing' }, to);
     await this.tell(run);
     return true;
