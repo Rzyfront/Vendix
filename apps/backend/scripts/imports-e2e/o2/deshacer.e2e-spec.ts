@@ -174,7 +174,7 @@ it('D2 · con ventas después: lo vendido se queda y dice por qué; el resto que
   };
   const enElArchivo = hojas.Bloqueados.slice(1).map((f) => f.slice(-2)).sort();
   expect(enElArchivo).toEqual(r.previa.blocked_records.map((b: any) => [b.label, MOTIVOS[b.revert_reason]]).sort());
-  expect(enElArchivo.map(([quien]) => quien)).toEqual(['1054000051', 'Artículo NUEVO 1', 'Artículo YA 1 plus', 'Nuevos 51 SAS']);
+  expect(enElArchivo.map(([quien]) => quien)).toEqual(['Artículo NUEVO 1', 'Artículo YA 1 plus', 'Nuevo Paz 51', 'Nuevos 51 SAS']);
 
   // Volver a intentar los bloqueados no los fuerza.
   const otra = await deshacer(imp, { scope: 'all', retry: 'blocked' });
@@ -193,10 +193,8 @@ interface Corte {
   escritos: string;
   /** Qué es la columna Cantidad en «Crear y actualizar»; sin decirlo, «Stock inicial», que no toca lo que ya hay. */
   conteo?: true;
-  /** Trae otra dirección, que hoy no vuelve al deshacer: hallazgo H1. */
+  /** Trae otra dirección: volver a la anterior se exige en H1. */
   direcciones?: true;
-  /** De un cliente al que solo se le agregó una dirección no se sabe si lo escribió la página: pide «Continuar» (§13.4). */
-  pideContinuar?: true;
 }
 const deProductos = {
   modulo: 'products' as const, n: 120,
@@ -208,7 +206,7 @@ const CORTES: Corte[] = [
   { nombre: 'productos', ...deProductos },
   { nombre: 'productos con conteo', conteo: true, ...deProductos },
   {
-    nombre: 'clientes', modulo: 'customers', n: 30, direcciones: true, pideContinuar: true,
+    nombre: 'clientes', modulo: 'customers', n: 30, direcciones: true,
     antes: () => clientes(serie(30, (n) => filaCliente(n, 'Rosa Gil', '310111'))),
     despues: () => clientes(serie(30, (n) => filaCliente(n, 'Lina Mora', '320999', ['Cali', 'Valle del Cauca']))),
     // «Crear y actualizar» solo le agrega la dirección a un cliente que ya está.
@@ -258,7 +256,7 @@ describe.each(CORTES)('«Crear y actualizar» y cortes del servidor · $nombre',
     return imp;
   }
 
-  it.each(VARIANTES)('D3 · carga %s y deshecha: igual a su foto (las direcciones, en H1), o pide «Continuar»', async (variante) => {
+  it.each(VARIANTES)('D3 · carga %s y deshecha: igual a su foto (las direcciones, en H1)', async (variante) => {
     const { t, base, antes } = await tiendaCargada();
     const imp = await crearYActualizar(t);
     const escritos = () => base.numero(c.escritos, [t.store_id]);
@@ -272,17 +270,6 @@ describe.each(CORTES)('«Crear y actualizar» y cortes del servidor · $nombre',
       expect(quedaron).toBeGreaterThan(0); // el corte dejó escrito algo que ninguna fila cuenta
     }
     const contados = imp.vista.tally.total.outcomes.updated;
-    if (variante === 'cortada sin continuar' && c.pideContinuar) {
-      const alCortar = await foto(e, t);
-      for (const ruta of ['/revert/preview', '/revert']) {
-        const res = await imp.pedir('POST', ruta, { scope: 'all' });
-        expect([ruta, res.status, res.body.details?.reason]).toEqual([ruta, 409, 'continue_first']);
-        expect(res.body.message).toContain('Pulsa «Continuar» primero');
-      }
-      expect(await foto(e, t)).toEqual(alCortar);
-      anotar(`D3 ${c.nombre} · ${variante}`, imp, { quedaron, contados, respuesta: 'continue_first' });
-      return; // la variante siguiente continúa y deshace
-    }
     if (variante === 'cortada y después de «Continuar»') {
       await imp.exigir('POST', '/continue', {});
       await imp.asentar();
@@ -323,7 +310,7 @@ describe.each(CORTES)('«Crear y actualizar» y cortes del servidor · $nombre',
   // Hallazgo H1 del informe, corregido en u6-35.
   // Solo comparan lo que dejó D3: si algo falla al prepararlo, el rojo sale en D3 y no se esconde aquí.
   if (c.direcciones) {
-    it.each(VARIANTES.filter((v) => !(c.pideContinuar && v === 'cortada sin continuar')))('H1 · carga %s y deshecha: igual a su foto, con sus direcciones', (variante) => {
+    it.each(VARIANTES)('H1 · carga %s y deshecha: igual a su foto, con sus direcciones', (variante) => {
       const { antes, final, previstos, deshechos } = hechos[variante];
       expect(final).toEqual(antes);
       expect(deshechos).toBe(previstos); // lo que prometió la vista previa
