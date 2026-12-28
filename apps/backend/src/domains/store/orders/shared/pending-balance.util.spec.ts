@@ -48,18 +48,48 @@ describe('QUI-1314 — saldo por cobrar de una orden', () => {
 
   it('el filtro excluye anuladas y une saldo > 0 con «total sin ningún pago saldado» (no crédito)', () => {
     expect(pendingBalanceOrderWhere()).toEqual({
-      state: { notIn: ['cancelled', 'refunded'] },
       OR: [
-        { remaining_balance: { gt: 0 } },
         {
-          grand_total: { gt: 0 },
-          OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-          payments: {
-            none: { state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
+          state: { notIn: ['cancelled', 'refunded'] },
+          OR: [
+            { remaining_balance: { gt: 0 } },
+            {
+              grand_total: { gt: 0 },
+              OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
+              payments: {
+                none: { state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
+              },
+            },
+          ],
+        },
+        // QUI-1398 — devuelta, pero se decidió que siga debiendo los intereses.
+        {
+          state: 'refunded',
+          payment_form: '2',
+          remaining_balance: { gt: 0 },
+          refunds: {
+            some: { interest_kept_owed: { gt: 0 }, state: { notIn: ['failed', 'cancelled'] } },
           },
         },
       ],
     });
+  });
+
+  it('QUI-1398 — venta a crédito devuelta: debe los intereses que se decidió que siga debiendo', () => {
+    const returned = (refund: object, over: object = {}) => ({
+      state: 'refunded', grand_total: 1_000_000, remaining_balance: '60000.00', payment_form: '2',
+      payments: [], refunds: [{ state: 'completed', amount: 1_000_000, ...refund }], ...over,
+    });
+    const both = (order: ReturnType<typeof returned>) => [
+      computeOrderPendingBalance(order), orderBalanceDue(order),
+    ];
+    expect(both(returned({ interest_kept_owed: '60000.00' }))).toEqual([60_000, 60_000]);
+    // Ya los pagó en Cartera, se los quitaron, o la devolución no se completó.
+    expect(both(returned({ interest_kept_owed: 60_000 }, { remaining_balance: 0 }))).toEqual([0, 0]);
+    expect(both(returned({ interest_kept_owed: 0 }))).toEqual([0, 0]);
+    expect(both(returned({ interest_kept_owed: 60_000, state: 'failed' }))).toEqual([0, 0]);
+    // Cancelarla sí anula la deuda.
+    expect(both(returned({ interest_kept_owed: 60_000 }, { state: 'cancelled' }))).toEqual([0, 0]);
   });
 });
 

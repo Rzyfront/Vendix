@@ -547,6 +547,8 @@ export class AccountingEventsListener {
     total_amount: number;
     /** Propina (sin IVA) incluida en total_amount; se acredita a su pasivo. */
     tip_amount?: number;
+    /** QUI-1398 — intereses pactados; no van en total_amount. */
+    interest_amount?: number;
     user_id?: number;
   }) {
     try {
@@ -582,6 +584,34 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for credit_sale.created order #${event.order_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+    if (Number(event.interest_amount ?? 0) > 0) await this.postCreditSaleInterest(event);
+  }
+
+  /** Aparte: si el asiento de la venta falla, el de los intereses entra igual. */
+  private async postCreditSaleInterest(event: {
+    order_id: number;
+    organization_id: number;
+    store_id?: number;
+    order_number?: string;
+    interest_amount?: number;
+    user_id?: number;
+  }): Promise<void> {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'credit_sales', event.organization_id))) return;
+      await this.auto_entry_service.onCreditSaleInterest({
+        order_id: event.order_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        order_number: event.order_number,
+        interest_amount: Number(event.interest_amount),
+        user_id: event.user_id,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create interest auto-entry for credit sale #${event.order_id}: ${error.message}`,
         error.stack,
       );
     }

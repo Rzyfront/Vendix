@@ -282,6 +282,14 @@ export class ReturnDecisionService {
               reason: dto.reason,
               notes: dto.notes,
               confirm_voided_payment: dto.money?.confirm_voided_payment,
+              // QUI-1398 — la respuesta vale para toda la devolución; cada reembolso lleva
+              // los intereses de sus productos.
+              interest_owed: dto.money?.interest_owed,
+              interest_paid: dto.money?.interest_paid,
+              interest_seen:
+                method === 'store_credit'
+                  ? dto.money?.credit_interest_seen
+                  : dto.money?.interest_seen,
             },
             record([...lines, ...carried]),
             Number(own.subtotal_amount),

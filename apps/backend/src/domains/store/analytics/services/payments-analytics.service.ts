@@ -36,7 +36,7 @@ import {
 const REFUNDED_JOIN_SQL = Prisma.sql`LEFT JOIN LATERAL (
   SELECT
     COALESCE((
-      SELECT SUM(r.amount - r.withholding_reversed)
+      SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)
       FROM refunds r
       WHERE r.payment_id = p.id
         AND r.state IN (${sqlStateList([...REFUND_CASH_OUT_STATES])})

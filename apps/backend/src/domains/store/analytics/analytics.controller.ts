@@ -2968,6 +2968,9 @@ export class AnalyticsController {
           ['Subtotal', summary.subtotal_refunds],
           ['Impuestos', summary.tax_refunds],
           ['Envíos', summary.shipping_refunds],
+          ...(summary.interest_refunds > 0
+            ? [['Intereses', summary.interest_refunds] as [string, number]]
+            : []),
           ['Costo de reposiciones asumido por la tienda', summary.without_refund.store_cost],
         ], tz, { informative: true }),
       ],

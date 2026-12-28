@@ -356,6 +356,8 @@ export interface RefundsSummary {
   subtotal_refunds: number;
   tax_refunds: number;
   shipping_refunds: number;
+  /** Interest of credit sales given back: in `total_refunds`, not in `return_rate`. */
+  interest_refunds: number;
   refunds_count: number;
   average_refund: number;
   /** % of the period's operating revenue. `null` = no revenue base (never 0 %). */
