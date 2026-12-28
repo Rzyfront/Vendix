@@ -4,6 +4,7 @@ import {
   type DeliveryReasonCode,
 } from '../../../../../email/outbound-log/delivery-reason';
 import { whatsappFailureText } from '../conversations/whatsapp-failure-text';
+import { isUnconfirmedProviderError } from './campaign-retry';
 
 /** QUI-1482 · Why a campaign never started, by the reason its audit row keeps. */
 const CAMPAIGN_FAILURES: Record<string, string> = {
@@ -34,6 +35,19 @@ export function campaignFailureText(metadata: unknown): string | null {
   return CAMPAIGN_FAILURES[reason] ?? null;
 }
 
+/**
+ * Why «Reintentar fallidos» could not send again, by the reason a campaign
+ * would record. Kept in the message: the inbox shows it as it is.
+ */
+export const RETRY_FAILURES = {
+  crm_campaign_whatsapp_switch_off:
+    '«Enviar este WhatsApp» estaba apagado al reintentar. No se volvió a enviar.',
+  crm_campaign_template_unavailable:
+    'La plantilla ya no estaba aprobada o disponible al reintentar. No se volvió a enviar.',
+  crm_campaign_template_media_unavailable:
+    'No se pudo abrir la imagen, el video o el documento de la plantilla al reintentar. No se volvió a enviar.',
+} as const;
+
 const CONNECT = 'Revísalo en Configuración → Conectores.';
 
 /** SMS and email: normalized codes (`MessagingErrorCode`) and the ones Vendix writes. */
@@ -60,6 +74,7 @@ export function campaignMessageFailureText(
     status_reason_code?: string | null;
   },
 ): string {
+  if (isUnconfirmedProviderError(row)) return UNCONFIRMED;
   for (const code of [row.status_reason_code, row.error_code]) {
     if (code && Object.prototype.hasOwnProperty.call(DELIVERY_REASON_TEXT, code)) {
       return deliveryReasonText(code as DeliveryReasonCode);

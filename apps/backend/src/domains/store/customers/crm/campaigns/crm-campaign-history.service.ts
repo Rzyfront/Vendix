@@ -12,6 +12,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { chatAccess } from '../conversations/crm-inbox-viewer';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { buildAudience, type CampaignAudience, type CampaignChannel } from './crm-campaign-audience';
+import { sendCost, type SendCostRow } from './campaign-cost';
 import { campaignMessageFailureText } from './campaign-failure-text';
 import { isRetryableFailure } from './campaign-retry';
 import { campaignSenders, personName } from './campaign-senders';
@@ -213,7 +214,11 @@ export class CrmCampaignHistoryService {
       rows.push(...data);
       if (data.length < EXPORT_BATCH) break;
     }
-    const message = [send.subject, send.body ?? send.template_name].filter(Boolean).join(' · ');
+    // An email with a template keeps only its name as `body`.
+    const body = send.email_template_enabled
+      ? `Plantilla «${send.email_template_name ?? send.body}»`
+      : (send.body ?? send.template_name);
+    const message = [send.subject, body].filter(Boolean).join(' · ');
     const buffer = await buildReportBuffer({
       sheets: [
         {
@@ -270,8 +275,9 @@ export class CrmCampaignHistoryService {
             ['Fallidos', send.recipients_failed],
             ['Se dieron de baja', send.metrics.opted_out],
             ['En proceso', send.recipients_pending],
-            ['Costo estimado (USD)', send.estimated_cost ?? ''],
-            ['Costo real (USD)', send.charged_cost ?? 'El proveedor no lo informa'],
+            ['Costo estimado al confirmar (USD)', send.estimated_cost ?? ''],
+            ['Costo estimado de lo enviado (USD)', send.cost ?? ''],
+            ['Costo real (USD)', 'El proveedor no lo informa'],
             ['No salió', send.failure_reason ?? ''],
           ].map(([item, value]) => ({ item, value: String(value) })),
         },
@@ -511,27 +517,19 @@ export class CrmCampaignHistoryService {
     );
   }
 
-  /** Who confirmed each send, and its cost: the real one, or the confirmed estimate. */
+  /** Who confirmed each send, and the cost of what left (an estimate, see `sendCost`). */
   private async withPeople<
-    T extends {
-      id: number;
-      status: string;
-      created_by_user_id: number | null;
-      estimated_cost: number | null;
-      charged_cost: number | null;
-      recipients_total: number;
-    },
+    T extends SendCostRow & { id: number; created_by_user_id: number | null },
   >(storeId: number, rows: T[]) {
     const senders = await campaignSenders(this.prisma, storeId, rows);
     return rows.map((row) => {
       const neverLeft =
         row.recipients_total === 0 && (row.status === 'failed' || row.status === 'cancelled');
-      const cost = neverLeft ? 0 : (row.charged_cost ?? row.estimated_cost);
       return {
         ...row,
         sent_by: senders.get(row.id) ?? null,
-        cost,
-        cost_is_estimated: !neverLeft && row.charged_cost === null,
+        cost: sendCost(row),
+        cost_is_estimated: !neverLeft,
       };
     });
   }

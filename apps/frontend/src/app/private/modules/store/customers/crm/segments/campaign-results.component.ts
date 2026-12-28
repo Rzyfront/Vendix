@@ -91,7 +91,7 @@ interface Figure {
           <p class="mb-1 font-medium text-[var(--color-text-primary)]">Por qué fallaron</p>
           <ul class="flex flex-col gap-0.5" role="list">
             @for (reason of campaign().metrics.failures; track reason.reason) {
-              <li>{{ reason.reason }}: <strong>{{ reason.count }}</strong></li>
+              <li><strong>{{ reason.count }}</strong> · {{ reason.reason }}</li>
             }
           </ul>
         </div>

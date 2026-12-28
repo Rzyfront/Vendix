@@ -1,7 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 
 /** Audit reasons that say who sent or scheduled a campaign. */
-const SENT_REASONS = ['crm_campaign_send', 'crm_campaign_scheduled'];
+const SENT_REASONS = ['crm_campaign_send', 'crm_campaign_scheduled', 'crm_campaign_rescheduled'];
 
 /** Who the person confirmed the send through; `null` = the Vendix screen. */
 export type CampaignSendVia = 'vex' | 'external_ai' | null;
@@ -39,7 +39,7 @@ interface SenderReader {
 /**
  * Person who confirmed each send, from its audit trail (QUI-1482): a draft may
  * be created by one person and sent by another; a scheduled one shows who
- * scheduled it. Sends without that trail show who created them. With
+ * scheduled it, or moved its date, last. Sends without that trail show who created them. With
  * `includeRetries`, whoever asked to retry the failed ones last.
  */
 export async function campaignSenders(

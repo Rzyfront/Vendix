@@ -8,6 +8,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
+import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignEstimate, CampaignRecipient, CrmCampaignDetail } from '../shared/crm-segments.interface';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
@@ -97,6 +98,10 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
         provideHttpClientTesting(),
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
         { provide: CrmSegmentsService, useValue: api },
+        {
+          provide: CrmEmailsService,
+          useValue: { preview: () => of({ html: '<p>Hola Ana</p>', inline_image_origins: [], remote_images: false }) },
+        },
         {
           provide: AuthFacade,
           useValue: {
@@ -199,14 +204,38 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
   });
 
   describe('QUI-1482 · seguimiento del envío', () => {
-    it('dice quién lo envió, el costo estimado y el real', async () => {
+    it('dice quién lo envió, el costo confirmado y el de lo que salió, sin llamarlo real', async () => {
       await open(
-        campaign({ sent_by: { id: 5, name: 'Laura Mesa', via: 'vex' }, estimated_cost: 0.5, charged_cost: null }),
+        campaign({ sent_by: { id: 5, name: 'Laura Mesa', via: 'vex' }, estimated_cost: 0.5, charged_cost: 0.3, cost: 0.4 }),
       );
       const summary = host().querySelector('[data-testid="campaign-summary"]')!.textContent!;
       expect(summary).toContain('Vex, a nombre de Laura Mesa');
       expect(summary).toContain('0,5000');
-      expect(summary).toContain('aún no lo informa');
+      expect(summary).toContain('0,4000');
+      expect(summary).toContain('El proveedor no lo informa');
+      expect(summary).not.toContain('0,3000');
+    });
+
+    it('un correo con plantilla se ve como le llegó al cliente, no como el nombre de la plantilla', async () => {
+      await open(campaign(), [
+        recipient({ body: 'Bienvenida\n\nDarse de baja: x', email_templated: true, email_preview: true }),
+      ]);
+      const content = host().querySelector('[data-testid="campaign-content"]')!;
+      expect(content.querySelector('app-crm-email-preview-frame')).not.toBeNull();
+      expect(content.textContent).not.toContain('Darse de baja: x');
+    });
+
+    it('sin permiso para abrir el chat no pide el correo y lo explica', async () => {
+      await open(campaign(), [
+        recipient({ body: 'Bienvenida', email_templated: true, email_preview: false, conversation_id: null }),
+      ]);
+      expect(host().querySelector('app-crm-email-preview-frame')).toBeNull();
+      expect(text()).toContain('necesitas permiso para abrir este chat');
+    });
+
+    it('cancelar un reintento dice que el envío conserva sus resultados', async () => {
+      await open(campaign({ status: 'sending' }));
+      expect(text()).toContain('Cancelar reintento');
     });
 
     it('tocar una cifra filtra los clientes y tocarla otra vez quita el filtro', async () => {

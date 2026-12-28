@@ -44,6 +44,7 @@ import {
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 import { campaignRecipientTokens } from './campaign-recipient-tokens';
+import { sendCost } from './campaign-cost';
 import { campaignFailureText, campaignMessageFailureText } from './campaign-failure-text';
 import {
   campaignAnswersSql,
@@ -76,8 +77,10 @@ export interface CampaignResults {
   read: number;
   failed: number;
   pending: number;
-  /** What the provider charged, only when it said so for every message that left. */
+  /** Sum of the price Vendix kept for each message, only when every one that left has it (SMS). */
   charged: number | null;
+  /** Not delivered, but maybe charged: bounced, or never confirmed by the provider. */
+  maybe_charged: number;
 }
 
 /** What saving a campaign needs once its content was checked. */
@@ -207,6 +210,11 @@ export const RECIPIENT_SELECT = {
   subject: true,
   body: true,
   template_variables: true,
+  template_key: true,
+  email_template_id: true,
+  storage_status: true,
+  html_s3_key: true,
+  content_protected: true,
   conversation: {
     select: {
       id: true,
@@ -358,6 +366,7 @@ function totalCost(sends: Array<{ estimated_cost: number }>): number {
 
 interface CampaignCounters {
   id: number;
+  channel: string;
   status: string;
   recipients_total: number;
   recipients_sent: number;
@@ -366,12 +375,21 @@ interface CampaignCounters {
 
 interface StatusGroup {
   status: string;
+  error_code?: string | null;
   _count: { _all: number; cost_amount?: number };
   _sum?: { cost_amount: Prisma.Decimal | number | null };
 }
 
+/**
+ * The provider never confirmed it. `UNKNOWN` counts only for SMS, whose monthly
+ * cap keeps its price; for WhatsApp it is also a refusal Vendix has no code for.
+ */
+function isUnconfirmed(channel: string, errorCode: string | null | undefined): boolean {
+  return errorCode === 'TIMEOUT' || (channel === 'sms' && errorCode === 'UNKNOWN');
+}
+
 /** `null` when the send has no messages. `read` implies delivered and sent. */
-function resultsOf(groups: StatusGroup[]): CampaignResults | null {
+function resultsOf(channel: string, groups: StatusGroup[]): CampaignResults | null {
   if (!groups.length) return null;
   const count = (...statuses: string[]) =>
     groups
@@ -388,9 +406,16 @@ function resultsOf(groups: StatusGroup[]): CampaignResults | null {
     pending: count('queued', 'sending'),
     charged: priced
       ? Number(
-          groups.reduce((sum, group) => sum + Number(group._sum?.cost_amount ?? 0), 0).toFixed(4),
+          left.reduce((sum, group) => sum + Number(group._sum?.cost_amount ?? 0), 0).toFixed(4),
         )
       : null,
+    maybe_charged: groups
+      .filter(
+        (group) =>
+          group.status === 'bounced' ||
+          (group.status === 'failed' && isUnconfirmed(channel, group.error_code)),
+      )
+      .reduce((sum, group) => sum + group._count._all, 0),
   };
 }
 
@@ -412,6 +437,7 @@ function applyResults<T extends CampaignCounters>(row: T, results: CampaignResul
       recipients_delivered: 0,
       recipients_read: 0,
       recipients_pending: 0,
+      recipients_maybe_charged: 0,
       charged_cost: null,
     };
   }
@@ -424,6 +450,7 @@ function applyResults<T extends CampaignCounters>(row: T, results: CampaignResul
     recipients_read: results.read,
     recipients_failed: results.failed,
     recipients_pending: results.pending,
+    recipients_maybe_charged: results.maybe_charged,
     charged_cost: results.charged,
   };
 }
@@ -890,6 +917,10 @@ export class CrmCampaignsService {
   async cancel(id: number) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
     const campaign = await this.findOrFail(id);
+    // Only a retry leaves a sending campaign with an end date.
+    if (campaign.status === 'sending' && campaign.finished_at) {
+      return this.cancelRetry(id, viewer);
+    }
     // A discarded draft never was a send: without a date it stays out of the
     // history of sends (QUI-1482).
     const discarded = campaign.status === 'draft';
@@ -920,6 +951,43 @@ export class CrmCampaignsService {
       resource: 'crm_campaigns',
       resourceId: id,
       metadata: { reason: 'crm_campaign_cancelled', dropped_messages: dropped.count },
+    });
+    return this.get(id);
+  }
+
+  /**
+   * Stops «Reintentar fallidos»: what was still waiting goes back to failed and
+   * may be retried later, and the send keeps what it had achieved instead of
+   * reading «Cancelada». With a message in hands of the provider the dispatcher
+   * closes it, as always.
+   */
+  private async cancelRetry(id: number, viewer: { user_id: number; store_id: number }) {
+    const now = new Date();
+    const dropped = await this.prisma.crm_messages.updateMany({
+      where: { campaign_id: id, status: 'queued' },
+      data: {
+        status: 'failed',
+        error_code: 'CAMPAIGN_CANCELLED',
+        error_message: 'El reintento se canceló antes del envío',
+        failed_at: now,
+      },
+    });
+    const count = (statuses: Array<'sending' | 'sent' | 'delivered' | 'read'>) =>
+      this.prisma.crm_messages.count({ where: { campaign_id: id, status: { in: statuses } } });
+    if ((await count(['sending'])) === 0) {
+      const sent = await count(['sent', 'delivered', 'read']);
+      await this.prisma.crm_campaigns.updateMany({
+        where: { id, status: 'sending' },
+        data: { status: sent > 0 ? 'sent' : 'failed', finished_at: now },
+      });
+    }
+    await this.audit.log({
+      userId: viewer.user_id,
+      storeId: viewer.store_id,
+      action: 'CUSTOM',
+      resource: 'crm_campaigns',
+      resourceId: id,
+      metadata: { reason: 'crm_campaign_retry_cancelled', dropped_messages: dropped.count },
     });
     return this.get(id);
   }
@@ -985,10 +1053,15 @@ export class CrmCampaignsService {
         failed: metrics.failed,
         pending: metrics.queued,
         charged: metrics.charged,
+        maybe_charged: metrics.maybe_charged,
       }),
       ...templates(campaign.id),
       failure_reason: reasons.get(campaign.id) ?? null,
-      launches: launches.map((run) => ({ ...run, failure_reason: reasons.get(run.id) ?? null })),
+      launches: launches.map((run) => ({
+        ...run,
+        cost: sendCost(run),
+        failure_reason: reasons.get(run.id) ?? null,
+      })),
       metrics,
     };
   }
@@ -1004,7 +1077,7 @@ export class CrmCampaignsService {
       .map((row) => row.id);
     const grouped = ids.length
       ? await this.prisma.crm_messages.groupBy({
-          by: ['campaign_id', 'status'],
+          by: ['campaign_id', 'status', 'error_code'],
           where: { campaign_id: { in: ids } },
           _count: { _all: true, cost_amount: true },
           _sum: { cost_amount: true },
@@ -1013,7 +1086,10 @@ export class CrmCampaignsService {
     return rows.map((row) =>
       applyResults(
         row,
-        resultsOf(grouped.filter((group) => group.campaign_id === row.id)),
+        resultsOf(
+          row.channel,
+          grouped.filter((group) => group.campaign_id === row.id),
+        ),
       ),
     );
   }
@@ -1093,7 +1169,10 @@ export class CrmCampaignsService {
       sent,
       delivered,
       read,
-      charged: resultsOf(grouped)?.charged ?? null,
+      charged: resultsOf(campaign.channel, grouped)?.charged ?? null,
+      maybe_charged: failures
+        .filter((row) => isUnconfirmed(campaign.channel, row.error_code))
+        .reduce((sum, row) => sum + row._count._all, by('bounced')),
       replied,
       // Who to follow up: unread + read_no_reply + replied = sent.
       unread: sent - read - (replied - repliedRead),
@@ -1156,11 +1235,26 @@ export class CrmCampaignsService {
     const data = found.flatMap((result) => {
       const message = byId.get(result.id);
       if (!message) return [];
-      const { conversation, error_message, status_reason_code, template_variables, ...row } = message;
+      const {
+        conversation,
+        error_message,
+        status_reason_code,
+        template_variables,
+        template_key,
+        email_template_id,
+        storage_status,
+        html_s3_key,
+        content_protected,
+        ...row
+      } = message;
       const open = canOpen(conversation);
       return [
         {
           ...row,
+          // With a template the row only keeps its name: the email the customer
+          // got is the stored one, for whoever may open that chat.
+          email_templated: campaign.channel === 'email' && !!(template_key || email_template_id),
+          email_preview: open && !content_protected && storage_status === 'stored' && !!html_s3_key,
           template_variables: sentVariables(template_variables),
           failure_reason:
             row.status === 'failed' || row.status === 'bounced'

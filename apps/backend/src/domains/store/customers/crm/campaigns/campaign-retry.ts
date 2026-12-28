@@ -10,6 +10,8 @@ const RETRYABLE_CODES = new Set([
   'WINDOW_CLOSED',
   'template_unavailable',
   'ENQUEUE_FAILED',
+  // Dropped from the queue when a retry was cancelled: it never left.
+  'CAMPAIGN_CANCELLED',
 ]);
 /** Email reasons that would fail again, or that never confirmed the send. */
 const FINAL_REASONS = new Set([
@@ -22,6 +24,30 @@ const FINAL_REASONS = new Set([
 ]);
 /** Meta: the customer cannot or does not want to receive it. */
 const FINAL_META_CODES = new Set(['130472', '131026', '131050']);
+
+/** Raised before a connection existed: the provider never saw the message. */
+const PRE_CONNECT = /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/;
+/** The connection broke, or Vendix failed, with the message maybe already accepted. */
+const BROKEN_SEND =
+  /^Network error|^Unexpected error|\b(ECONNRESET|ETIMEDOUT|ESOCKET|EPIPE|UND_ERR_\w+)\b|socket hang up|time(d )?out/i;
+
+/**
+ * A `PROVIDER_ERROR` that does not prove the provider refused the message.
+ * The row does not keep whether it was safe to repeat, only its text; Meta's
+ * own refusals start with their code in brackets.
+ */
+export function isUnconfirmedProviderError(row: {
+  error_code: string | null;
+  error_message?: string | null;
+}): boolean {
+  const message = row.error_message ?? '';
+  return (
+    row.error_code === 'PROVIDER_ERROR' &&
+    !/^\[\d+\]/.test(message) &&
+    !PRE_CONNECT.test(message) &&
+    BROKEN_SEND.test(message)
+  );
+}
 
 /**
  * Whether «Reintentar fallidos» may send this message again (QUI-1482). A
@@ -39,6 +65,7 @@ export function isRetryableFailure(row: {
   if (row.status_reason_code && FINAL_REASONS.has(row.status_reason_code)) return false;
   const metaCode = /^\[(\d+)\]/.exec(row.error_message ?? '')?.[1];
   if (metaCode && FINAL_META_CODES.has(metaCode)) return false;
+  if (isUnconfirmedProviderError(row)) return false;
   if (RETRYABLE_CODES.has(row.error_code ?? '')) return true;
   return row.error_code === 'UNKNOWN' && !!metaCode;
 }

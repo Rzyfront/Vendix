@@ -131,6 +131,9 @@ describeDestructiveE2E('Resultados de un envío de campaña (QUI-1482)', () => {
     expect(await names(campaign, 'unread')).toEqual(['Dora']);
     expect(await names(campaign, undefined, 'BETO pru')).toEqual(['Beto']);
     expect(await names(campaign, undefined, '%')).toEqual([]);
+    // A company is shown by its legal name, so it is found by it.
+    await db.users.update({ where: { id: dora.customer }, data: { first_name: '', last_name: '', legal_name: 'Panadería Sol' } });
+    expect(await names(campaign, undefined, 'panadería')).toEqual(['Panadería Sol']);
 
     const { data } = await asOwner(() => campaigns.recipients(campaign, { search: 'ana' }));
     expect(data[0]).toMatchObject({ reply_text: 'Me interesa', replied_at: after(1), conversation_id: ana.chat });

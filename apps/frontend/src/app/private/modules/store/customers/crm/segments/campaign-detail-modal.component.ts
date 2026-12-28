@@ -170,8 +170,8 @@ type SendPanel = 'again' | 'retry' | 'follow';
                           @if (run.recipients_failed) {
                             <span class="text-[var(--color-error)]">{{ run.recipients_failed }} fallidos</span>
                           }
-                          @if (run.estimated_cost !== null) {
-                            <span>{{ usd(run.estimated_cost) }}</span>
+                          @if (run.cost ?? run.estimated_cost; as cost) {
+                            <span>{{ usd(cost) }} estimado</span>
                           }
                           <app-badge [variant]="statusMeta(run.status).variant">{{ statusMeta(run.status).label }}</app-badge>
                         </span>
@@ -490,9 +490,15 @@ export class CampaignDetailModalComponent {
     if (!c) return 'Campaña';
     return this.sendOnly() ? `Enviar «${c.name}»` : c.name;
   });
+  /** Sending again only what failed: just a retry leaves an end date behind. */
+  private readonly retrying = computed(() => {
+    const c = this.campaign();
+    return c?.status === 'sending' && !!c.finished_at;
+  });
   protected readonly cancelLabel = computed(() => {
     const c = this.campaign();
     if (c?.is_prepared) return 'Archivar campaña';
+    if (this.retrying()) return 'Cancelar reintento';
     return c?.status === 'draft' ? 'Descartar borrador' : 'Cancelar envío';
   });
   protected readonly cancelMessage = computed(() => {
@@ -506,6 +512,9 @@ export class CampaignDetailModalComponent {
     }
     if (c?.status === 'draft') return 'El borrador no se podrá enviar.';
     if (c?.status === 'scheduled') return 'No le llegará a nadie.';
+    if (this.retrying()) {
+      return 'Los mensajes que sigan en cola no se volverán a enviar. El envío conserva sus resultados.';
+    }
     return 'Los mensajes que sigan en cola no se enviarán. Los ya enviados no se pueden recuperar.';
   });
 
@@ -540,10 +549,11 @@ export class CampaignDetailModalComponent {
     if (sender) rows.push({ label: c.scheduled_at ? 'La programó' : 'La envió', value: sender });
     rows.push({ label: 'Costo estimado', value: formatUsd(c.estimated_cost) });
     if (!scheduled) {
-      rows.push({
-        label: 'Costo real',
-        value: c.charged_cost == null ? 'El proveedor aún no lo informa' : formatUsd(c.charged_cost),
-      });
+      // Of what left: a failed or cancelled send did not spend it all.
+      if (c.status !== 'sending' && !c.recipients_pending && c.cost != null) {
+        rows.push({ label: 'Costo estimado de lo enviado', value: formatUsd(c.cost) });
+      }
+      rows.push({ label: 'Costo real', value: 'El proveedor no lo informa' });
     }
     return rows;
   });
@@ -758,10 +768,14 @@ export class CampaignDetailModalComponent {
     this.busy.set(true);
     this.error.set(null);
     try {
-      const prepared = this.campaign()?.is_prepared;
+      const done = this.campaign()?.is_prepared
+        ? 'Campaña archivada'
+        : this.retrying()
+          ? 'Reintento cancelado'
+          : 'Campaña cancelada';
       this.campaign.set(await firstValueFrom(this.api.cancelCampaign(id)));
       this.stopMoving();
-      this.toast.success(prepared ? 'Campaña archivada' : 'Campaña cancelada');
+      this.toast.success(done);
       this.changed.emit();
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);

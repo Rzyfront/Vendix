@@ -305,6 +305,12 @@ export class CampaignHistoryComponent {
     return row.segments.length ? row.segments.map((segment) => segment.name).join(', ') : 'Segmentos eliminados';
   }
 
+  private readLabel(row: CrmCampaign): string {
+    const one = row.recipients_read === 1;
+    if (row.channel === 'email') return one ? 'apertura' : 'aperturas';
+    return one ? 'leído' : 'leídos';
+  }
+
   protected figures(row: CrmCampaign): Array<{ label: string; value: string | number; bad?: boolean }> {
     const cost = {
       label: row.cost_is_estimated ? 'costo estimado' : 'costo',
@@ -314,12 +320,12 @@ export class CampaignHistoryComponent {
     if (row.status === 'scheduled') return [cost];
     return [
       { label: row.recipients_total === 1 ? 'destinatario' : 'destinatarios', value: row.recipients_total },
-      { label: 'enviados', value: row.recipients_sent },
-      { label: 'entregados', value: row.recipients_delivered ?? 0 },
+      { label: row.recipients_sent === 1 ? 'enviado' : 'enviados', value: row.recipients_sent },
+      { label: row.recipients_delivered === 1 ? 'entregado' : 'entregados', value: row.recipients_delivered ?? 0 },
       ...(row.channel === 'sms'
         ? []
-        : [{ label: row.channel === 'email' ? 'aperturas' : 'leídos', value: row.recipients_read ?? 0 }]),
-      { label: 'fallidos', value: row.recipients_failed, bad: row.recipients_failed > 0 },
+        : [{ label: this.readLabel(row), value: row.recipients_read ?? 0 }]),
+      { label: row.recipients_failed === 1 ? 'fallido' : 'fallidos', value: row.recipients_failed, bad: row.recipients_failed > 0 },
       ...(row.recipients_pending ? [{ label: 'en proceso', value: row.recipients_pending }] : []),
       cost,
     ];

@@ -973,6 +973,25 @@ describe('CrmCampaignDispatcher', () => {
       expect(prisma.crm_messages.create).not.toHaveBeenCalled();
     });
 
+    it('si la plantilla ya no sirve, cada cliente lleva el motivo en palabras', async () => {
+      const { dispatcher, prisma, outbound } = setup({
+        row: campaign({ channel: 'whatsapp', template_name: 'promo', template_language: 'es', body: null }),
+      });
+      jest
+        .spyOn(dispatcher as unknown as { templateParts: () => Promise<string> }, 'templateParts')
+        .mockResolvedValue('template_unavailable');
+      prisma.crm_messages.findMany.mockResolvedValueOnce(retried as never);
+      await dispatcher.onRetry(event);
+      expect(outbound.enqueue).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [100, 101] }, campaign_id: 30, status: 'queued' },
+        data: expect.objectContaining({
+          error_code: 'template_unavailable',
+          error_message: expect.stringContaining('ya no estaba aprobada'),
+        }),
+      });
+    });
+
     it('si la cola falla, los que siguen esperando terminan fallidos con su motivo', async () => {
       const { dispatcher, prisma, outbound } = setup();
       prisma.crm_messages.findMany.mockResolvedValueOnce(retried as never);

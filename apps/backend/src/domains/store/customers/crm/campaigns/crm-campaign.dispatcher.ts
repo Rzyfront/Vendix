@@ -40,7 +40,7 @@ import {
   type CampaignRetryEvent,
 } from './crm-campaign-history.service';
 import { campaignSenders } from './campaign-senders';
-import { campaignFailureText } from './campaign-failure-text';
+import { campaignFailureText, RETRY_FAILURES } from './campaign-failure-text';
 
 /** Messages per second one store's campaign hands to the outbound queue. */
 export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
@@ -67,7 +67,7 @@ const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
  */
 /** Why a WhatsApp campaign cannot start, and the reason its audit records. */
 type TemplatePartFailure = 'switch_off' | 'template_unavailable' | 'media_unavailable';
-const TEMPLATE_PART_FAILURES: Record<TemplatePartFailure, string> = {
+const TEMPLATE_PART_FAILURES: Record<TemplatePartFailure, keyof typeof RETRY_FAILURES> = {
   switch_off: 'crm_campaign_whatsapp_switch_off',
   template_unavailable: 'crm_campaign_template_unavailable',
   media_unavailable: 'crm_campaign_template_media_unavailable',
@@ -356,7 +356,11 @@ export class CrmCampaignDispatcher {
       if (content.template_name) {
         const loaded = await this.templateParts(campaign, content);
         if (typeof loaded === 'string') {
-          await this.endRetry(event, 'template_unavailable', TEMPLATE_PART_FAILURES[loaded]);
+          await this.endRetry(
+            event,
+            'template_unavailable',
+            RETRY_FAILURES[TEMPLATE_PART_FAILURES[loaded]],
+          );
           return;
         }
         parts = loaded;

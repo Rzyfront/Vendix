@@ -4,6 +4,7 @@ import { IconComponent } from '../../../../../../shared/components';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { WhatsappTemplatePreviewComponent } from '../../../settings/templates/whatsapp/lib/whatsapp-template-preview.component';
 import type { WaTemplateDesign } from '../../../../../../shared/constants/whatsapp-templates';
+import { EmailPreviewFrameComponent } from '../inbox/components/email-preview-frame.component';
 import { CampaignRecipient, CrmCampaign } from '../shared/crm-segments.interface';
 import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.utils';
 
@@ -11,7 +12,7 @@ import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.util
 @Component({
   selector: 'app-crm-campaign-content',
   standalone: true,
-  imports: [IconComponent, WhatsappTemplatePreviewComponent],
+  imports: [IconComponent, EmailPreviewFrameComponent, WhatsappTemplatePreviewComponent],
   template: `
     @let c = campaign();
     <div class="flex flex-col gap-2 rounded-2xl border border-[var(--color-border)] p-3 text-sm" data-testid="campaign-content">
@@ -33,7 +34,20 @@ import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS } from './segments.util
         @if (sent()?.subject || c.subject; as subject) {
           <p class="break-words font-semibold text-[var(--color-text-primary)]">{{ subject }}</p>
         }
-        @if (sent()?.body; as body) {
+        @if (sent()?.email_templated && sent(); as email) {
+          <p class="text-xs text-[var(--color-text-secondary)]">Plantilla {{ c.email_template_name || c.body }}</p>
+          @if (email.email_preview) {
+            <app-crm-email-preview-frame [messageId]="email.id"></app-crm-email-preview-frame>
+          } @else {
+            <p class="text-[var(--color-text-primary)]" data-testid="campaign-email-unavailable">
+              {{
+                email.conversation_id
+                  ? 'El contenido de este correo no quedó guardado, así que no hay vista previa.'
+                  : 'Para ver el correo como le llegó necesitas permiso para abrir este chat.'
+              }}
+            </p>
+          }
+        } @else if (sent()?.body; as body) {
           <p class="whitespace-pre-line break-words text-[var(--color-text-primary)]">{{ body }}</p>
         } @else if (usesTemplate()) {
           <p class="text-[var(--color-text-primary)]">Plantilla {{ c.email_template_name }}</p>

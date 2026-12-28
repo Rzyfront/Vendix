@@ -154,7 +154,7 @@ export function campaignRecipientsSql(
   const words = (query.search ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const named = words.map(
     (word) =>
-      Prisma.sql`AND strpos(lower(concat_ws(' ', u."first_name", u."last_name")), ${word}) > 0`,
+      Prisma.sql`AND strpos(lower(concat_ws(' ', u."first_name", u."last_name", u."legal_name")), ${word}) > 0`,
   );
   return Prisma.sql`${recipientsCte(storeId, campaignId, channel)}
     SELECT r."id", r."conversation_id", r."customer_id", r."reply_id", r."replied_at", r."opted_out_at",

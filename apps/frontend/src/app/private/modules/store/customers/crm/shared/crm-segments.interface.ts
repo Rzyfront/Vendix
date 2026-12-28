@@ -266,9 +266,9 @@ export interface CrmCampaign {
   failure_reason?: string | null;
   estimated_cost: string | number | null;
   recipients_read?: number;
-  /** What the provider charged, when it reports it. */
+  /** Sum of the price Vendix kept for each SMS; no provider reports what it charged. */
   charged_cost?: number | null;
-  /** `charged_cost`, or the confirmed estimate while there is none. */
+  /** Estimated cost: the confirmed one, and only of what left once it ended. */
   cost?: number | null;
   cost_is_estimated?: boolean;
   sent_by?: CampaignSender | null;
@@ -359,6 +359,10 @@ export interface CampaignRecipient {
   subject?: string | null;
   body?: string | null;
   template_variables?: string[];
+  /** Email with a template: `body` only has its name. */
+  email_templated?: boolean;
+  /** The email as it left was kept and the viewer may open it. */
+  email_preview?: boolean;
   replied_at?: string | null;
   /** First answer; only for whoever may open the chat. */
   reply_text?: string | null;

@@ -1,5 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors';
+import { sendCost } from './campaign-cost';
+import { campaignMessageFailureText } from './campaign-failure-text';
 import { isRetryableFailure } from './campaign-retry';
 import { CRM_CAMPAIGN_RETRY_EVENT, CrmCampaignHistoryService } from './crm-campaign-history.service';
 
@@ -27,6 +29,9 @@ const send = (overrides: Record<string, unknown> = {}) => ({
   scheduled_at: null,
   created_at: new Date('2026-12-01T09:00:00Z'),
   recipients_total: 3,
+  recipients_sent: 3,
+  recipients_pending: 0,
+  recipients_maybe_charged: 0,
   estimated_cost: 0.02,
   charged_cost: null,
   ...overrides,
@@ -142,6 +147,24 @@ describe('CrmCampaignHistoryService (QUI-1482)', () => {
       expect(isRetryableFailure({ ...row, status_reason_code: 'invalid_address' })).toBe(false);
       expect(isRetryableFailure({ ...row, status: 'bounced' })).toBe(false);
     });
+
+    it.each([
+      ['Network error ECONNRESET: fetch failed', false],
+      ['Network error UND_ERR_SOCKET: fetch failed', false],
+      ['Network error: fetch failed', false],
+      ['Unexpected error while sending', false],
+      ['read ECONNRESET', false],
+      ['Network error ECONNREFUSED: fetch failed', true],
+      ['Network error ENOTFOUND: fetch failed', true],
+      ['[131000] Something went wrong: request timed out', true],
+      ['Meta answered HTTP 500', true],
+    ])('un corte sin confirmar no se repite: «%s» → %s', (error_message, retryable) => {
+      const row = { status: 'failed', error_code: 'PROVIDER_ERROR', error_message, status_reason_code: null };
+      expect(isRetryableFailure(row)).toBe(retryable);
+      const reason = campaignMessageFailureText('whatsapp', row);
+      if (retryable) expect(reason).not.toContain('no confirmó');
+      else expect(reason).toContain('no confirmó');
+    });
   });
 
   it('el historial ordena por la fecha del envío y dice quién lo hizo y cuánto costó', async () => {
@@ -156,7 +179,25 @@ describe('CrmCampaignHistoryService (QUI-1482)', () => {
     expect(total).toBe(3);
     expect(data.map((row) => row.id)).toEqual([2, 3]);
     expect(data[0]).toMatchObject({ cost: 0.02, cost_is_estimated: true, sent_by: { name: 'Laura Mesa', via: null } });
-    expect(data[1]).toMatchObject({ cost: 0.03, cost_is_estimated: false });
+    // The price kept for each SMS is a quote of Vendix, not a charge of the provider.
+    expect(data[1]).toMatchObject({ cost: 0.03, cost_is_estimated: true });
+  });
+
+  it('el costo es solo el de lo que salió', () => {
+    const row = {
+      status: 'cancelled', estimated_cost: 5, charged_cost: null,
+      recipients_total: 500, recipients_sent: 10, recipients_pending: 0, recipients_maybe_charged: 0,
+    };
+    expect(sendCost(row)).toBe(0.1);
+    expect(sendCost({ ...row, status: 'failed', recipients_sent: 0 })).toBe(0);
+    expect(sendCost({ ...row, status: 'sent', recipients_sent: 500 })).toBe(5);
+    // Never confirmed by the provider, but it may charge them.
+    expect(sendCost({ ...row, recipients_maybe_charged: 2 })).toBe(0.12);
+    expect(sendCost({ ...row, charged_cost: 0.09, recipients_maybe_charged: 2 })).toBe(0.11);
+    expect(sendCost({ ...row, recipients_total: 0, recipients_sent: 0 })).toBe(0);
+    // Still going out, or scheduled: the confirmed one.
+    expect(sendCost({ ...row, status: 'sending', recipients_pending: 490 })).toBe(5);
+    expect(sendCost({ ...row, status: 'scheduled', recipients_total: 0, recipients_sent: 0 })).toBe(5);
   });
 
   it('en la ficha del cliente, sin permiso de chats no va la conversación', async () => {
