@@ -183,6 +183,8 @@ export const KNOWN_SECTIONS = [
   'bank_reconciliation',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
+  // Voz de toda la tienda (QUI-1466). Sección + DTO, ver `scheduled_orders`.
+  'voice',
   // `app` is intentionally accepted here because the service maps it to
   // branding via updateStoreBranding(); the migrator strips persisted `app`
   // afterwards. The legacy alias should not break update calls.
@@ -860,6 +862,22 @@ export class SettingsService {
       }
     }
 
+    // La voz de la tienda puede gastar saldo de IA: misma regla de dueño/admin.
+    if (dto.voice !== undefined) {
+      const roles = RequestContextService.getRoles();
+      const canConfigure = roles.some((role) =>
+        ['owner', 'admin', 'STORE_OWNER', 'ORG_OWNER', 'super_admin'].includes(
+          role,
+        ),
+      );
+      if (!canConfigure) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_FORBIDDEN_001,
+          'Solo el propietario o un administrador de la tienda pueden elegir la voz de toda la tienda.',
+        );
+      }
+    }
+
     // El interruptor de Apps reordena el menú lateral de toda la tienda, así
     // que es exclusivo del propietario (apps-module T8): ni `admin` ni
     // `manager`, aunque tengan `store:settings:update`.
@@ -1107,6 +1125,14 @@ export class SettingsService {
       (updatedSettings as any).vexi_public = {
         ...((currentSettings as any).vexi_public ?? {}),
         ...dto.vexi_public,
+      };
+    }
+
+    // `voice` se mezcla por clave, como `vex`.
+    if (dto.voice !== undefined) {
+      (updatedSettings as any).voice = {
+        ...((currentSettings as any).voice ?? {}),
+        ...dto.voice,
       };
     }
 

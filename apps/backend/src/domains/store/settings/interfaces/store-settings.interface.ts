@@ -654,6 +654,9 @@ export interface StoreSettings {
   // Panel Principal de la tienda (QUI-967): sin clave = Resumen (tiendas existentes)
   home_panel?: HomePanelSettings;
 
+  // Voz de toda la tienda (QUI-1466): sin clave = la del dispositivo, gratis
+  voice?: VoiceSettings;
+
   // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
   crm?: CrmSettings;
 
@@ -1769,4 +1772,13 @@ export interface EcommerceCrossSellSettings {
   category_ids?: number[];
   /** Máximo de productos a mostrar; ausente ⇒ 6. */
   max_items?: number;
+}
+
+/** Voces del panel: `vendix` y `auto` gastan saldo de IA y se eligen a mano. */
+export const VOICE_MODES = ['device', 'vendix', 'auto'] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/** QUI-1466 · Voz de los equipos que no eligieron la suya. */
+export interface VoiceSettings {
+  default_mode?: VoiceMode;
 }

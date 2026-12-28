@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  IsIn,
   IsOptional,
   ValidateNested,
   IsObject,
@@ -40,7 +41,16 @@ import {
   BankReconciliationSettingsDto,
   CrmSettingsDto,
 } from './settings-schemas.dto';
+import { VOICE_MODES, type VoiceMode } from '../interfaces/store-settings.interface';
 import { EcommerceSettingsDto } from '../../ecommerce/dto/ecommerce-settings.dto';
+
+/** QUI-1466 · Voz de toda la tienda. Cada equipo puede tener la suya. */
+export class VoiceSettingsDto {
+  @ApiProperty({ enum: VOICE_MODES, required: false })
+  @IsOptional()
+  @IsIn(VOICE_MODES)
+  default_mode?: VoiceMode;
+}
 
 /**
  * Vex master switch. Declared here (not in `settings-schemas.dto.ts`) so the
@@ -293,6 +303,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => HomePanelSettingsDto)
   home_panel?: HomePanelSettingsDto;
+
+  @ApiProperty({ type: VoiceSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => VoiceSettingsDto)
+  voice?: VoiceSettingsDto;
 
   @ApiProperty({ type: CreditRemindersSettingsDto, required: false })
   @IsOptional()

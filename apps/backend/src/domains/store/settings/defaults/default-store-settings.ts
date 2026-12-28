@@ -703,6 +703,12 @@ export function getDefaultStoreSettings(): StoreSettings {
       enabled: false,
     },
 
+    // Voz (QUI-1466): la del dispositivo, gratis. Las que gastan saldo de IA
+    // solo suenan si alguien las activa.
+    voice: {
+      default_mode: 'device',
+    },
+
     // Módulo Apps (apps-module D3/T8; apps-vistas-f1 S1) — estándar, encendido
     // por defecto. El interruptor se conserva: con `false` el menú lateral queda
     // exactamente como antes del módulo (garantía de rollback).
