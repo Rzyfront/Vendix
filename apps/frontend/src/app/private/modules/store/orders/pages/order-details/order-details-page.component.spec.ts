@@ -111,35 +111,26 @@ describe('Fase 2 (paso 8) — isManualPaymentPending', () => {
 
 describe('OrderDetailsPageComponent — destino de cancelación', () => {
   it('uses the backend-supported canonical type for a fired dish sent to waste', () => {
-    expect(cancellationBody('cancel', 'Plato caído', 'waste', true)).toEqual({
+    expect(cancellationBody('Plato caído', 'waste', true)).toEqual({
       reason: 'Plato caído', cancellation_type: 'after_fire_waste',
     });
   });
 
   it('does not send a destination/type for an unfired item', () => {
-    expect(cancellationBody('cancel', 'Error de comanda', 'waste', false)).toEqual({
+    expect(cancellationBody('Error de comanda', 'waste', false)).toEqual({
       reason: 'Error de comanda',
     });
   });
 
   it('does not label an unfired item as reused even if the modal retains that choice', () => {
-    expect(cancellationBody('cancel', 'Error de comanda', 'reuse', false)).toEqual({
+    expect(cancellationBody('Error de comanda', 'reuse', false)).toEqual({
       reason: 'Error de comanda',
     });
   });
 
   it('sends the canonical reuse type for a fired dish', () => {
-    expect(cancellationBody('cancel', 'Reutilizar plato', 'reuse', true)).toEqual({
+    expect(cancellationBody('Reutilizar plato', 'reuse', true)).toEqual({
       reason: 'Reutilizar plato', cancellation_type: 'after_fire_reused',
-    });
-  });
-
-  it('maps the modal choice to the delivered-reversal destination contract', () => {
-    expect(cancellationBody('reverse', 'Plato intacto', 'reuse', true)).toEqual({
-      reason: 'Plato intacto', destination: 'restock',
-    });
-    expect(cancellationBody('reverse', 'Plato contaminado', 'waste', true)).toEqual({
-      reason: 'Plato contaminado', destination: 'waste',
     });
   });
 
@@ -195,6 +186,16 @@ describe('ItemCancellationModal — preview D.4 (espejo del recálculo backend)'
     expect(rederivePercentageTip('percentage', 0, 100, 19)).toBeNull();
     expect(rederivePercentageTip('fixed', 10, 100, 19)).toBeNull();
     expect(rederivePercentageTip(null, 10, 100, 19)).toBeNull();
+  });
+
+  it('QUI-1440 · lo entregado se lleva el descuento guardado en su línea', () => {
+    const discounted = [
+      { id: 1, total_price: 20000, discount_amount: 2000 },
+      { id: 2, total_price: 60000, discount_amount: 6000 },
+    ];
+    const order = { discount_amount: 8000 };
+    expect(previewItemCancellation(discounted, 1, order, null, true)?.previewTotal).toBe(54000);
+    expect(previewItemCancellation(discounted, 1, order)?.previewTotal).toBe(52000);
   });
 
   it('clamps the preview total at zero and returns null without the target line', () => {
@@ -968,7 +969,7 @@ describe('T8 — cancelar un plato con el sistema ocupado (503)', () => {
 
   it('modal: muestra el 503, queda abierto, bloquea el doble envío y permite reintentar', () => {
     const { self, pending } = build();
-    self.cancellationTarget.set({ item: preparedItem, mode: 'cancel' });
+    self.cancellationTarget.set({ item: preparedItem });
     const submit = { reason: 'Cliente se fue', destination: 'reuse' };
 
     proto.submitItemCancellation.call(self, submit);

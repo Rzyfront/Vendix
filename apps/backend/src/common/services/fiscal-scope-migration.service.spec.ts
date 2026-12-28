@@ -215,7 +215,7 @@ describe('FiscalScopeMigrationService', () => {
       const client = upClient({
         accounting_entry_failures: {
           count: jest.fn(async ({ where }: any) => failures.filter((r) => matches(r, where)).length),
-          findMany: jest.fn(async ({ where }: any) => failures.filter((r) => matches(r, where))),
+          findMany: jest.fn(async ({ where, take }: any) => failures.filter((r) => matches(r, where)).slice(0, take)),
         },
       });
       const can_post = new Map<number, boolean | Error>();
@@ -252,6 +252,15 @@ describe('FiscalScopeMigrationService', () => {
       );
       expect(await pending()).toEqual(blocks(4));
       expect(noticeCanPost.mock.calls.map(([row]) => row.id)).not.toContain(4);
+      // Se comprueban 500 como máximo; los que pasan de ahí frenan sin comprobarse.
+      can_post.clear();
+      failures.length = 0;
+      failures.push(
+        ...Array.from({ length: 503 }, (_, i) => ({ id: i + 1, store_id: 10, error_message: 'SKIPPED_ORIGIN_UNPOSTED: sin origen' })),
+      );
+      noticeCanPost.mockClear();
+      expect(await pending()).toEqual(blocks(3));
+      expect(noticeCanPost).toHaveBeenCalledTimes(500);
     });
 
     it('si solo lo impide la fecha, ofrece dejarlo listo para el primer día del mes siguiente', async () => {

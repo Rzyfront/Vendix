@@ -55,6 +55,11 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         ]),
       },
       production_orders: { findMany: jest.fn().mockResolvedValue(books.productions ?? []) },
+      // Dos cancelaciones por unidades de la línea 801 (QUI-1440).
+      order_events: {
+        findMany: jest.fn().mockResolvedValue([{ id: 701 }, { id: 702 }]),
+        findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
+      },
       refunds: {
         findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
         findMany: jest.fn().mockResolvedValue([{ id: 30, refund_items: [] }, { id: 31, refund_items: [] }]),
@@ -132,6 +137,19 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       ],
     });
     expect(ORDER_ITEM_RESTOCK_COST_EVENT).toBe('order_item.accounting.restocked');
+  });
+
+  it('cancelar unidades dos veces: un asiento por cancelación y entre todas no pasan de lo cargado', async () => {
+    const { refund_id: _refund, ...cost } = refundOf({ order_item_id: 801, cost: 3000 });
+    const units = (cancel_event_id: number) => ({ ...cost, order_item_id: 801, cancel_event_id });
+    const first = build({ entries: [['order.completed', 8, 5000]] });
+    expect(await first.service.onOrderItemRestocked(units(701))).toMatchObject({
+      source_type: 'order_item.restocked_units', source_id: 701, ...amount(3000),
+    });
+    const second = build({ entries: [['order.completed', 8, 5000], ['order_item.restocked_units', 701, 3000]] });
+    const entry = await second.service.onOrderItemRestocked(units(702));
+    expect(entry).toMatchObject({ source_type: 'order_item.restocked_units', source_id: 702, ...amount(2000) });
+    expect(await second.service.postRetriedEntry(entry)).toMatchObject(amount(2000));
   });
 
   it('si el aviso se repite, la llave es la misma y el motor no lo contabiliza dos veces', async () => {

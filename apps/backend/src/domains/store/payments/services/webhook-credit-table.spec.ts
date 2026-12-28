@@ -90,6 +90,39 @@ describe('Pago en línea de lo que falta en una venta de contado (QUI-1360)', ()
   );
 });
 
+describe('Entregas automáticas: la mesa pagada en línea desde su QR (QUI-1458)', () => {
+  const NOTICE = 'order.auto_delivery_requested';
+  const check = (state: string) => ({ state, payment_form: '1', total_paid: 0, remaining_balance: 100000 });
+
+  it('la cuenta abierta sigue en borrador: avisa una vez y solo entrega si ya no debe', async () => {
+    const h = build({ amount: 100000, abono: 0, order: check('draft') });
+    await h.approve();
+    await h.approve(); // la pasarela repite su aviso
+    expect(h.events(NOTICE)).toEqual([
+      { store_id: 3, order_id: 12, trigger: 'added', whole_order: true, only_if_paid: true },
+    ]);
+    expect(h.order.remaining_balance).toBe(0);
+  });
+
+  it('un pago parcial deja saldo: el aviso no entrega nada', async () => {
+    const h = build({ amount: 40000, abono: 0, order: check('draft') });
+    await h.approve();
+    expect(h.events(NOTICE)).toEqual([expect.objectContaining({ only_if_paid: true })]);
+    expect(h.order.remaining_balance).toBe(60000);
+  });
+
+  it('si la orden se confirma con el pago, avisa la confirmación; un rechazo no avisa', async () => {
+    const paid = build({ amount: 100000, abono: 0, order: check('pending_payment') });
+    await paid.approve();
+    expect(paid.confirm).toHaveBeenCalledTimes(1);
+    expect(paid.events(NOTICE)).toEqual([]);
+
+    const declined = build({ amount: 100000, abono: 0, order: check('draft') });
+    await declined.decline();
+    expect(declined.events(NOTICE)).toEqual([]);
+  });
+});
+
 describe('Un cobro devuelto sin quitar productos no paga la venta (QUI-1360)', () => {
   const online = (id: number, amount: number, state = 'succeeded') =>
     ({ id, order_id: 12, state, amount, withheld_amount: 0 });

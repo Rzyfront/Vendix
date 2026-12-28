@@ -68,6 +68,12 @@ export class ItemCancellationModalComponent {
    */
   readonly preview = input<ItemCancellationPreview | null>(null);
 
+  /** QUI-1440 — ya se entregó: la pregunta es qué pasó con el producto, sea plato o no. */
+  readonly delivered = input(false);
+  /** Falta una decisión del contenido proyectado (`cancellationExtra`). */
+  readonly confirmBlocked = input(false);
+  readonly confirmLabel = input('Confirmar cancelación');
+
   /** Título del modal (los productos que no son platos usan su propio texto). */
   readonly title = input('Destino del plato');
   /**
@@ -144,7 +150,7 @@ export class ItemCancellationModalComponent {
   }
 
   onConfirm(): void {
-    if (this.inFlight()) return;
+    if (this.inFlight() || this.confirmBlocked()) return;
     const reason = this.reason().trim();
     if (reason.length < 3 || reason.length > 500) {
       this.localError.set('El motivo debe tener entre 3 y 500 caracteres.');

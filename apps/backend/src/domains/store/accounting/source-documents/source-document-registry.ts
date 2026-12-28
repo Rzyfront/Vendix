@@ -193,6 +193,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Pagos
   'payment.received': doc('Pago', 'payment'),
   'payment.voided': doc('Pago anulado', 'payment'),
+  // Su source_id es el evento del historial; la orden va en source_document.
+  'payment.sale_corrected': doc('Abonos corregidos por un producto cancelado', null),
   'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
   installment_payment: doc('Abono a cuota', 'payment'),
   'installment_payment.unapplied': doc('Saldo a favor por pago en línea', 'payment'),
@@ -244,6 +246,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'financial_account.payment_revenue': doc('Cuenta financiera', null),
   'financial_account.payment_receivable': doc('Cuenta financiera', null),
   'order_item.restocked': doc('Costo de lo devuelto', null),
+  // Su source_id es el evento del historial de la cancelación por unidades.
+  'order_item.restocked_units': doc('Costo de lo devuelto', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
   'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
   // Su source_id es el renglón del reembolso (`refund_items.id`).

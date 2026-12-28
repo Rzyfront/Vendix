@@ -3,6 +3,7 @@ import { PaymentType } from './dto';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { mockRequestContext } from 'src/testing/prisma-mock';
+import { AUTO_DELIVERY_EVENT } from '../../kitchen-fire/auto-delivery.util';
 import { POS_SALE_COMPLETED_EVENT } from '../../invoicing/pos/pos-sale-completed.event';
 
 /**
@@ -116,6 +117,7 @@ describe('OrderFlowService — emisión de factura POS al completar el pago', ()
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       coupon_uses: { findFirst: jest.fn().mockResolvedValue(null) },
       coupons: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
     eventEmitter = { emit: jest.fn() };
@@ -310,6 +312,35 @@ describe('OrderFlowService — emisión de factura POS al completar el pago', ()
     } as any);
 
     expect(posEmits()).toHaveLength(0);
+  });
+
+  describe('QUI-1458 — cobrar una orden guardada entrega lo que no se prepara', () => {
+    const deliveries = () =>
+      eventEmitter.emit.mock.calls.filter(([name]) => name === AUTO_DELIVERY_EVENT);
+
+    it.each([
+      ['sin nada en cocina', false],
+      ['con platos en cocina', true],
+    ])('%s: lo pide una vez, para toda la venta', async (_name, pendingKitchen) => {
+      (service as any).hasPendingKitchenItems.mockResolvedValue(pendingKitchen);
+      await service.payOrder(ORDER_ID, DIRECT_DTO);
+      expect(deliveries()).toHaveLength(1);
+      expect(deliveries()[0][1]).toMatchObject({
+        store_id: STORE_ID, order_id: ORDER_ID, trigger: 'added', whole_order: true,
+      });
+    });
+
+    it('«Procesar orden completa» no lo pide: ella misma entrega todo', async () => {
+      await service.payOrder(ORDER_ID, DIRECT_DTO, { strictKitchenPending: true });
+      expect(deliveries()).toHaveLength(0);
+    });
+
+    it('un pago en línea que sigue pendiente no entrega nada', async () => {
+      await service.payOrder(ORDER_ID, {
+        store_payment_method_id: 1, payment_type: PaymentType.ONLINE,
+      } as any);
+      expect(deliveries()).toHaveLength(0);
+    });
   });
 
   it('guarda de cocina (modo estricto, fast-track): cancela el pago, RESTAURA el estado previo al claim y rechaza con el errorCode de superficie', async () => {

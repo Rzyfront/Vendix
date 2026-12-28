@@ -36,6 +36,18 @@
     />
   </app-setting-row>
   <app-setting-row
+    settingId="entregas-automaticas"
+    entry="mesas-cobro"
+    name="Entregas automáticas"
+    hint="Lo que no se prepara queda entregado al agregarlo. Lo de cocina y barra, apenas le den Listo"
+  >
+    <app-toggle
+      [formControl]="autoDeliveryControl"
+      ariaLabel="Entregas automáticas"
+      (changed)="onFieldChange()"
+    />
+  </app-setting-row>
+  <app-setting-row
     settingId="mesa-por-categorias"
     entry="mesas-cobro"
     name="Buscar productos por categorías"

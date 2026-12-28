@@ -39,7 +39,7 @@ describe('OrderFlowService — cancelOrderItemInTx / recalc (QUI-650)', () => {
     const recalc = jest
       .spyOn(service as any, 'recalcOrderTotalsAfterItemCancelInTx')
       .mockResolvedValue(undefined);
-    return { service, tx, order, recalc };
+    return { service, tx, order, recalc, stock, item };
   };
 
   it('skipTotalsRecalc=true no recalcula; sin el flag sí', async () => {
@@ -220,6 +220,89 @@ describe('OrderFlowService — cancelOrderItemInTx / recalc (QUI-650)', () => {
       const data = await cancelOne(null);
       expect(data.discount_amount).toBeUndefined();
       expect(Number(data.grand_total)).toBeCloseTo(48403.36 - 16806.72, 2);
+    });
+  });
+
+  describe('QUI-1458: cancelar una bebida cuya entrega se deshizo', () => {
+    /** `delivered_at` volvió a null, pero la unidad ya salió del inventario. */
+    const reopened = (
+      events: Array<{ event_type: string; payload: unknown }>,
+      closing: Array<{ id: number; event_type: string; payload: unknown }> = [],
+    ) => {
+      const h = build();
+      h.stock.getDefaultLocationForProduct.mockResolvedValue(9);
+      h.tx.order_items.findFirst.mockResolvedValue({ ...h.item, quantity: 2, inventory_committed: true });
+      h.tx.order_events = { findMany: jest.fn().mockResolvedValue(events) };
+      h.tx.inventory_transactions = {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 1, notes: 'Entrega de item de orden', quantity_change: -2, total_cost: 1200 },
+        ]),
+      };
+      h.tx.orders = {
+        findFirst: jest.fn().mockResolvedValue({
+          order_events: [...events.map((event, index) => ({ id: index + 1, ...event })), ...closing],
+        }),
+      };
+      h.stock.updateStock.mockResolvedValue({ cost_snapshot: { unit_cost: 900, total_cost: 1800 } });
+      return h;
+    };
+    const cancel = (h: ReturnType<typeof build>, extra: object = {}) =>
+      h.service.cancelOrderItemInTx(h.tx, {
+        order: h.order, orderItemId: ITEM_ID, reason: 'cliente cambió', ...extra,
+      });
+    const DELIVERED = [{ event_type: 'item_delivered', payload: { stock_cost: 1200 } }];
+
+    it('devuelve las unidades una vez y no suelta la reserva de otra línea', async () => {
+      const h = reopened(DELIVERED);
+      await cancel(h);
+      expect(h.stock.updateStock).toHaveBeenCalledTimes(1);
+      expect(h.stock.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product_id: 1, location_id: 9, quantity_change: 2, movement_type: 'return',
+          // QUI-1419 — al costo con el que salió, no al de hoy.
+          restores_cost: true, movement_unit_cost: 600,
+        }),
+        h.tx,
+      );
+      expect(h.stock.releaseReservationQuantity).not.toHaveBeenCalled();
+    });
+
+    it('avisa a Contabilidad solo si la venta ya asentó ese costo', async () => {
+      const told = async (h: ReturnType<typeof build>) => {
+        const announce = jest.spyOn(h.service as any, 'announceRestockedCost').mockReturnValue(undefined);
+        const effects = await cancel(h);
+        effects.preparedStockAfterCommit.forEach((run) => run());
+        return announce.mock.calls.map(([, lineId, exits]: any[]) => [lineId, exits]);
+      };
+      // Venta sin cerrar: nada que regresar. Una entrega sin costo guardado nunca se asentó.
+      const closed = [{ id: 9, event_type: 'state_changed', payload: null }];
+      expect(await told(reopened(DELIVERED))).toEqual([]);
+      expect(await told(reopened([{ event_type: 'item_delivered', payload: null }], closed))).toEqual([]);
+      expect(await told(reopened(DELIVERED, closed))).toEqual([
+        [ITEM_ID, [{ order_item_id: ITEM_ID, cost: 1200 }]],
+      ]);
+    });
+
+    it('no devuelve lo que salió en una remisión ni lo que el reembolso ya repuso', async () => {
+      const shipped = reopened([]);
+      await cancel(shipped);
+      expect(shipped.stock.updateStock).not.toHaveBeenCalled();
+
+      const refunded = reopened(DELIVERED);
+      await cancel(refunded, { stockHandled: true });
+      expect(refunded.stock.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('si se entregó mientras se cancelaba, no la cancela', async () => {
+      const h = build();
+      const classification = await h.service.classifyOrderItemCancellation(h.tx, h.order as any, ITEM_ID);
+      h.tx.order_items.findFirst.mockResolvedValue({
+        cancelled_at: null, delivered_at: new Date(), inventory_committed: true, addons_consumed_at: null,
+      });
+      await expect(cancel(h, { classification })).rejects.toMatchObject({
+        errorCode: 'ITEM_ALREADY_DELIVERED',
+      });
+      expect(h.tx.order_items.update).not.toHaveBeenCalled();
     });
   });
 });

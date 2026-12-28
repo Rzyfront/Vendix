@@ -75,6 +75,7 @@ describe('orden de los asientos de un mismo documento', () => {
         { id: 5, order_id: 8, subtype: 'customer_return', related_dispatch_id: null, dispatch_note_items: [] },
       ]),
       production_orders: table([]),
+      order_events: table([{ id: 31, order_id: 8, event_type: 'item_cancelled' }]),
     };
     const prisma = {
       withoutScope: () => db,
@@ -247,7 +248,7 @@ describe('orden de los asientos de un mismo documento', () => {
     },
   );
 
-  it.each(['refund.restocked', 'order_item.restocked'])('%s: reintentar no salta la comprobación del costo de la venta', async (type) => {
+  it.each(['refund.restocked', 'order_item.restocked', 'order_item.restocked_units'])('%s: reintentar no salta la comprobación del costo de la venta', async (type) => {
     const k = build();
     k.tray.push({
       id: 1, source_type: type, source_id: 31, organization_id: ORG, resolved_at: null,

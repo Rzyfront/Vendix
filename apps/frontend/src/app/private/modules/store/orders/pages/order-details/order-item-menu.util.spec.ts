@@ -24,7 +24,7 @@ function ctx(overrides: Partial<OrderItemMenuContext> = {}): OrderItemMenuContex
     showRefund: false,
     canReverse: false,
     canUseReverse: true,
-    reverseDisabledReason: 'Solo un encargado puede reversar entregas',
+    reverseDisabledReason: 'Ya se entregó: lo cancela un encargado',
     canCancel: false,
     cancelling: false,
     reversing: false,
@@ -142,7 +142,7 @@ describe('buildOrderItemMenu', () => {
   it('keeps reverse disabled with the permission reason', () => {
     const [rev] = buildOrderItemMenu(ctx({ canReverse: true, canUseReverse: false }));
     expect(rev.disabled).toBeTrue();
-    expect(rev.reason).toBe('Solo un encargado puede reversar entregas');
+    expect(rev.reason).toBe('Ya se entregó: lo cancela un encargado');
   });
 
   it('offers nothing to cancel on an already cancelled line', () => {

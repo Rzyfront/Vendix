@@ -66,7 +66,7 @@ export const REFUND_NOTES = {
   taxes:
     'Los impuestos devueltos no incluyen las ventas canceladas, porque su impuesto tampoco está en lo cobrado, y sí incluyen el IVA del envío. Por eso pueden ser distintos a los de Resumen de Reembolsos.',
   financial:
-    'Las devoluciones totales incluyen las ventas canceladas; los impuestos devueltos no, porque su impuesto tampoco está en lo recaudado.',
+    'Las devoluciones totales incluyen las ventas canceladas; los impuestos devueltos no, porque su impuesto tampoco está en lo recaudado. El IVA del envío devuelto está en la línea de impuestos y también en la de envíos: por eso las líneas pueden sumar más que el total.',
   payments:
     'La hoja Pagos muestra también lo reembolsado de ventas canceladas. La tarjeta Reembolsado de la pantalla no lo suma, porque esos cobros tampoco están en Recaudado.',
 } as const;

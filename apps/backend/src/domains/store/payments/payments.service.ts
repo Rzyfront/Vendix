@@ -132,6 +132,7 @@ import { WithholdingFlowService } from '../withholding-tax/withholding-flow.serv
 import type { WithholdingResolution } from '../withholding-tax/withholding-flow.service';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
+import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
@@ -484,6 +485,18 @@ export class PaymentsService {
           )
         : await charge();
 
+      // QUI-1458 — la orden guardada que se cobra por aquí entrega igual que la
+      // venta de caja; con un abono todavía no.
+      if (createPaymentDto.orderId && ['succeeded', 'captured'].includes(result.status)) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: createPaymentDto.storeId,
+          order_id: createPaymentDto.orderId,
+          trigger: 'added',
+          whole_order: true,
+          only_if_paid: true,
+        });
+      }
+
       return {
         success: true,
         data: result,
@@ -655,6 +668,7 @@ export class PaymentsService {
         user?.id ?? RequestContextService.getUserId(),
       );
 
+      let chargedOrderId: number | undefined;
       const result = await this.chargeAtCounter(user?.id, (counterSale) => this.paymentGateway.processPaymentWithNewOrder({
         orderId: createOrderPaymentDto.orderId,
         customerId: createOrderPaymentDto.customerId,
@@ -678,7 +692,25 @@ export class PaymentsService {
         billingAddressId: createOrderPaymentDto.billingAddressId,
         shippingAddressId: createOrderPaymentDto.shippingAddressId,
         ...(options?.lineTaxes && { lineTaxes: options.lineTaxes }),
-      }, counterSale), !options?.announcedByCaller);
+      }, {
+        ...counterSale,
+        onSucceeded: async (ctx) => {
+          await counterSale.onSucceeded(ctx);
+          chargedOrderId = ctx.orderId;
+        },
+      }), !options?.announcedByCaller);
+
+      // QUI-1458: la venta nace y se cobra aquí, así que nadie más avisa. La
+      // renovación de una membresía no entrega productos.
+      if (chargedOrderId && !options?.announcedByCaller) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: createOrderPaymentDto.storeId,
+          order_id: chargedOrderId,
+          trigger: 'added',
+          whole_order: true,
+          only_if_paid: true,
+        });
+      }
 
       return {
         success: true,
@@ -3957,6 +3989,19 @@ export class PaymentsService {
           ctxStoreId,
           result.kds_delivery_ticket_ids,
         );
+      }
+
+      // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la
+      // venta. En mesas y estaciones solo lo que esperaba confirmación (QR). Un
+      // borrador no es una venta: no entrega ni descuenta.
+      if (result.success && result.order?.id && !createPosPaymentDto.is_draft) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: ctxStoreId,
+          order_id: result.order.id,
+          trigger: 'added',
+          whole_order: true,
+          settings,
+        });
       }
 
       // Restaurant Suite (Obj 4): if the POS payment closed out a table

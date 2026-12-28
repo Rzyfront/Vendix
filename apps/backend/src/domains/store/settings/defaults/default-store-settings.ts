@@ -584,6 +584,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       // QUI-1321 — apagado: el modal de agregar productos a la mesa sigue
       // listando y buscando productos como hoy (sin vista de categorías).
       table_search_by_categories: false,
+      // QUI-1458 — apagado: cada línea se entrega a mano, como hoy.
+      auto_delivery: false,
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

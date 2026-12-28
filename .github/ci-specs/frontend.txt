@@ -327,6 +327,7 @@
 **/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
 **/orders/pages/order-details/order-history-audit.util.spec.ts
 **/orders/pages/order-details/order-item-row-summary.util.spec.ts
+**/orders/pages/order-details/order-refund-availability.util.spec.ts
 **/orders/pages/order-details/order-seller.util.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.receipt-serials.spec.ts
 **/orders/purchase-orders/pages/detail/purchase-order-detail.support-action.spec.ts
@@ -817,6 +818,7 @@
 **/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
+**/store/orders/components/delivered-item-cancellation/delivered-item-cancellation.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts
 **/store/orders/purchase-orders/components/purchase-order-list.date-range.spec.ts
 **/store/orders/purchase-orders/purchase-order-approve-tax.spec.ts

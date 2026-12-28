@@ -29,6 +29,8 @@ export interface RestaurantSettings {
    * cuenta» de las mesas. Missing resolves to off (busca por productos).
    */
   table_search_by_categories?: boolean;
+  /** QUI-1458 — «Entregas automáticas». Missing resolves to off. */
+  auto_delivery?: boolean;
 }
 
 interface QrScanBehaviorOption {
@@ -101,6 +103,10 @@ export class RestaurantSettingsForm {
     table_search_by_categories: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
+    // QUI-1458 — nada queda pendiente de «Entregar».
+    auto_delivery: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
     qr_scan_behavior: new FormControl<QrScanBehavior>('menu_only', {
       nonNullable: true,
     }),
@@ -122,6 +128,10 @@ export class RestaurantSettingsForm {
 
   get tableSearchByCategoriesControl(): FormControl<boolean> {
     return this.form.get('table_search_by_categories') as FormControl<boolean>;
+  }
+
+  get autoDeliveryControl(): FormControl<boolean> {
+    return this.form.get('auto_delivery') as FormControl<boolean>;
   }
 
   get qrScanBehaviorControl(): FormControl<QrScanBehavior> {
@@ -147,6 +157,7 @@ export class RestaurantSettingsForm {
               current.block_close_without_payment === true,
             table_search_by_categories:
               current.table_search_by_categories === true,
+            auto_delivery: current.auto_delivery === true,
           },
           { emitEvent: false },
         );

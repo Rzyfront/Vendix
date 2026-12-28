@@ -546,7 +546,7 @@ export class AdvancesService {
 
   // ─── STATE TRANSITIONS ───────────────────────────────
 
-  async approve(id: number, dto: ApproveAdvanceDto) {
+  async approve(id: number, dto: Partial<ApproveAdvanceDto>) {
     const context = this.getContext();
     const advance = await this.findOne(id);
 

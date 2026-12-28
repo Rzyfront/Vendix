@@ -1,5 +1,6 @@
 import { OrderHistoryService } from '../../../orders/order-history/order-history.service';
 import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -11,6 +12,7 @@ import { OrderStockCommitService } from '../../../inventory/shared/services/orde
 import { StockValidatorService } from '../../../inventory/shared/services/stock-validator.service';
 import { TableSessionsService } from '../../../tables/table-sessions.service';
 import { KitchenFireService } from '../../../kitchen-fire/kitchen-fire.service';
+import { requestAutoDelivery } from '../../../kitchen-fire/auto-delivery.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { SettingsService } from '../../../settings/settings.service';
 import { CreateRoomChargeDto, InHouseRoomsQueryDto } from './room-charges.dto';
@@ -74,6 +76,7 @@ export class LodgingRoomChargesService {
     private readonly settings: SettingsService,
     private readonly orderHistory: OrderHistoryService,
     private readonly kitchenFire: KitchenFireService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /** Rooms with a guest in house and an open folio (the room picker). */
@@ -147,6 +150,8 @@ export class LodgingRoomChargesService {
     const origin = (source.table_name ? `${label} · ${source.table_name}` : label).slice(0, 80);
 
     const afterCommit: Array<() => void> = [];
+    /** Lines this call moved to the folio; empty when another click already charged them. */
+    const movedItemIds: number[] = [];
     let fired: Awaited<ReturnType<KitchenFireService['fireOrderItemsInTx']>> | null = null;
     const charge = await this.prisma.$transaction(
       async (tx) => {
@@ -212,6 +217,7 @@ export class LodgingRoomChargesService {
           where: { id: { in: item_ids }, order_id: order.id },
           data: { order_id: folioOrder.id, updated_at: new Date() },
         });
+        movedItemIds.push(...item_ids);
         await this.orderFlow.recalcOrderTotalsFromActiveLinesInTx(tx, folioOrder, folioOrder.id);
         await this.orderFlow.recalcOrderTotalsFromActiveLinesInTx(tx, order, order.id);
         const after = await tx.orders.findUnique({ where: { id: folioOrder.id }, select: { grand_total: true } });
@@ -278,6 +284,16 @@ export class LodgingRoomChargesService {
       // Frees the table with the same close (and staff notification) as a paid check.
       await this.tableSessions.closeSession(source.table_session_id).catch((error: Error) => {
         this.logger.warn(`Room charge ${charge.id}: table session not closed: ${error.message}`);
+      });
+    }
+    // QUI-1458: in the background, once per charge. What is not prepared is delivered now; a dish waits for its
+    // «Listo». The stock already left above, so delivering never takes it again.
+    if (movedItemIds.length > 0) {
+      requestAutoDelivery(this.eventEmitter, {
+        store_id,
+        order_id: room.folio.order_id,
+        order_item_ids: movedItemIds,
+        trigger: 'added',
       });
     }
     return this.toResult(charge, room);

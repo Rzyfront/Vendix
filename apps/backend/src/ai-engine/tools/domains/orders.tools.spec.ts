@@ -1813,6 +1813,17 @@ describe('orders.tools · contrato T4', () => {
       expect(answer.error).toContain("'cancelled'");
       expect(deps.orderFlowService.cancelOrder).not.toHaveBeenCalled();
     });
+
+    it('QUI-1440: con un producto ya entregado y sin el permiso, dice que lo cancela un encargado', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue({ ...ORDER_ROW, state: 'processing' });
+      deps.orderFlowService.cancelOrder.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_DELIVERED_PERM_001),
+      );
+      const answer = await run(tools, 'cancel_order', { order_id: 301, reason: 'Ya no lo quiere' });
+      expect(answer.error).toContain('lo cancela un encargado');
+      expect(answer.next_step).toContain('No lo intentes por otro camino');
+    });
   });
 
   // ─── O-25 preview_refund ────────────────────────────────────────────────

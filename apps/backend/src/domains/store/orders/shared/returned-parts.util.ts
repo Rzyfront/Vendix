@@ -2,12 +2,14 @@ import type { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import { soldUnitCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { deliveredStockCostOf } from '../../inventory/shared/helpers/delivered-stock-cost.helper';
 import { lineAddonsNote, lineAddonsSold } from '../../kitchen-fire/addon-return';
 import { REFUND_LEDGER_STATES } from '../order-flow/services/refund-calculation.service';
 import { isMoneyDecision } from '../order-flow/utils/return-decision.util';
 import {
   deliveryNoteOf,
   dispatchOfNote,
+  ITEM_DELIVERY_NOTE,
   PRODUCTION_COST_NOTES,
   replacementNoteOf,
   UNBOOKED_SALE_NOTES,
@@ -78,6 +80,8 @@ export async function saleExit(tx: Tx, line: ReturnedLine): Promise<LineExit> {
   const by_production =
     line.fulfillment_destination === 'production' && has_note(PRODUCTION_COST_NOTES);
   const addons_sold = lineAddonsSold(line);
+  // Lo entregado línea por línea entra con el cierre de su venta (QUI-1458).
+  const unbooked = has_note(UNBOOKED_SALE_NOTES) && !(await closedWithItsCost(tx, line, live));
   return {
     is_sale: true,
     sold: {
@@ -86,13 +90,72 @@ export async function saleExit(tx: Tx, line: ReturnedLine): Promise<LineExit> {
     },
     addons_sold,
     // Un combo agrega su nombre después de la nota.
-    exit: has_note(UNBOOKED_SALE_NOTES)
+    exit: unbooked
       ? null
       : dispatch_note_id !== null
         ? { dispatch_note_id }
         : { order_item_id: line.id, ...(by_production && { by_production }) },
     addons_exit: (await addonsLeftUnbooked(tx, line, addons_sold)) ? null : { order_item_id: line.id },
   };
+}
+
+/**
+ * QUI-1458 — la entrega de una línea guarda su costo en el historial y el cierre de la venta
+ * (entregada o finalizada) lo asienta con el de las demás. ¿Ese cierre ya pasó? Antes de él
+ * no hay asiento que regresar: `OrderStockCommitService` resta lo que haya vuelto. Una
+ * entrega sin ese costo guardado es anterior a la regla: nunca se contabilizó.
+ */
+async function closedWithItsCost(
+  tx: Tx,
+  line: ReturnedLine,
+  left: ReadonlyArray<{ notes: string }>,
+): Promise<boolean> {
+  const delivery_notes = [ITEM_DELIVERY_NOTE, lineAddonsNote(line.id, ITEM_DELIVERY_NOTE)];
+  if (!left.some((row) => delivery_notes.some((note) => row.notes.startsWith(note)))) return false;
+  const deliveredWithCost = { order_item_id: line.id, event_type: 'item_delivered' };
+  const order = await tx.orders.findFirst({
+    where: { id: line.order_id },
+    select: {
+      order_events: {
+        where: {
+          OR: [
+            deliveredWithCost,
+            { event_type: 'state_changed', to_state: { in: ['delivered', 'finished'] } },
+          ],
+        },
+        select: { id: true, event_type: true, payload: true },
+      },
+      // Lo cargado a una habitación se entregó en su orden de origen.
+      lodging_folio: {
+        select: {
+          room_charges: {
+            where: { item_ids: { has: line.id } },
+            select: {
+              source_order: {
+                select: {
+                  order_events: {
+                    where: deliveredWithCost,
+                    select: { id: true, event_type: true, payload: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const events = [
+    ...(order?.order_events ?? []),
+    ...(order?.lodging_folio?.room_charges ?? []).flatMap((row) => row.source_order.order_events),
+  ];
+  const delivered = events.find(
+    (event) => event.event_type === 'item_delivered' && deliveredStockCostOf([event]) > 0,
+  );
+  return (
+    delivered != null &&
+    events.some((event) => event.event_type === 'state_changed' && event.id > delivered.id)
+  );
 }
 
 /** ¿Las adiciones de la línea salieron sin que su costo llegara a Contabilidad? */
@@ -103,7 +166,10 @@ async function addonsLeftUnbooked(tx: Tx, line: ReturnedLine, sold: Movements): 
     where: { ...sold, quantity_change: { lt: 0 } },
     select: { notes: true },
   });
-  return rows.some((row) => unbooked.includes(row.notes ?? ''));
+  const left = rows.map((row) => ({ notes: row.notes ?? '' }));
+  return (
+    left.some((row) => unbooked.includes(row.notes)) && !(await closedWithItsCost(tx, line, left))
+  );
 }
 
 interface NoteItem {

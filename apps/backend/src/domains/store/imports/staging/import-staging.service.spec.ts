@@ -1829,6 +1829,121 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.db.rows('import_tables', { id: tableId })[0].layout_ops).toEqual([{ op: 'parse', col: priceCol, decimal: value === 'dot' ? '.' : ',' }]);
   });
 
+  describe('decimales de una columna de cifras', () => {
+    const PRICE = '2';
+    const target = fakeHandler({
+      key: 'products',
+      fields: products.fields.map((f) => (f.key === 'quantity' ? { ...f, type: 'integer' as const } : f)),
+      matchKeys: [['sku']],
+      movements: ['create', 'upsert'],
+    });
+    const world = () => build({ handlers: [target, accounts, customers, suppliers] });
+    const revision = (w: World, run: any) => fresh(w, run).revision;
+    const cardOf = async (w: World, run: any, tableId: bigint, column: string) =>
+      (await asUser(AUTHOR, () => w.decisions.list(run.id, tableId))).find((d) => d.kind === 'format' && (d.suggested as any).column === column);
+    const answer = async (w: World, run: any, tableId: bigint, column: string, value: string) => {
+      const card = (await cardOf(w, run, tableId, column))!;
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: revision(w, run), value }));
+    };
+    const edit = (w: World, run: any, tableId: bigint, column: string, value: string) =>
+      asUser(AUTHOR, () =>
+        w.staging.editRow(run.public_id, tableId, rowsOf(w, tableId)[1].row_ref, { revision: revision(w, run), cells: { [column]: value } }),
+      );
+    /** Lo que la persona ve y lo que se carga de la segunda fila. */
+    const second = async (w: World, run: any, tableId: bigint, column = PRICE, key = 'price') => {
+      const page = await asUser(AUTHOR, async () => w.view.rowsPage(await w.access.reload(run), tableId, { page: 1 }));
+      return [Number(page.rows[1].cells.find((c) => c.column === column)!.value), Number(rowsOf(w, tableId)[1].data[key])];
+    };
+
+    it.each([
+      ['dot', '12.000', 12, 12_000],
+      ['comma', '12.000', 12_000, 12],
+      ['dot', '12,000', 12_000, 12],
+      ['comma', '12,000', 12, 12_000],
+    ])('con «%s» respondido, escribir «%s» es %d; si cambia la respuesta, se ve y se carga %d', async (value, typed, now, later) => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { price: '5.000' }), productRow(2, { price: '8.000' })]);
+      await answer(w, run, tableId, PRICE, value);
+      await edit(w, run, tableId, PRICE, typed);
+      expect(await second(w, run, tableId)).toEqual([now, now]);
+      await answer(w, run, tableId, PRICE, value === 'dot' ? 'comma' : 'dot');
+      expect(await second(w, run, tableId)).toEqual([later, later]);
+    });
+
+    it('corregir antes de responder también sigue la respuesta', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { price: '5.000' }), productRow(2, { price: '8.000' })]);
+      await edit(w, run, tableId, PRICE, '12.000');
+      expect((await second(w, run, tableId))[1]).toBe(12_000);
+      await answer(w, run, tableId, PRICE, 'dot');
+      expect(await second(w, run, tableId)).toEqual([12, 12]);
+    });
+
+    it('sin pregunta, «12,000» se lee como las demás cifras del archivo; sin pistas, sigue como hoy', async () => {
+      const w = world();
+      const known = await analyzed(w, AUTHOR, [productRow(1, { price: '1,5' }), productRow(2, { price: '7,25' })]);
+      expect(await cardOf(w, known.run, known.tableId, PRICE)).toBeUndefined();
+      await edit(w, known.run, known.tableId, PRICE, '12,000');
+      expect(await second(w, known.run, known.tableId)).toEqual([12, 12]);
+      const plain = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+      await edit(w, plain.run, plain.tableId, PRICE, '12.000');
+      expect((await second(w, plain.run, plain.tableId))[1]).toBe(12_000);
+    });
+
+    it('un texto escrito a mano queda tal cual, aunque su columna tenga respuesta', async () => {
+      const w = world();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
+        layout_ops: [{ op: 'parse', col: 1, decimal: '.' }],
+      });
+      await edit(w, run, tableId, '1', '12.000');
+      expect(rowsOf(w, tableId)[1].data.name).toBe('12.000');
+    });
+
+    it('poner el mismo valor a varias filas sigue la misma respuesta', async () => {
+      const strict = fakeHandler({
+        key: 'products',
+        fields: target.fields,
+        matchKeys: [['sku']],
+        movements: ['create', 'upsert'],
+        rule: (row) => (row.data.price === undefined ? [{ code: 'no_price', field: 'price', message: 'Sin precio', severity: 'error' }] : []),
+      });
+      const v = build({ handlers: [strict, accounts, customers, suppliers] });
+      const { run, tableId } = await analyzed(v, AUTHOR, [
+        productRow(1, { price: '5.000' }),
+        productRow(2, { price: '' }),
+        productRow(3, { price: '' }),
+      ]);
+      await answer(v, run, tableId, PRICE, 'dot');
+      const { updated } = await asUser(AUTHOR, () =>
+        v.staging.bulk(run.public_id, tableId, { revision: revision(v, run), filter: { error_code: 'no_price' }, set: { column: PRICE, value: '12.000' } }),
+      );
+      expect(updated).toBe(2);
+      expect(rowsOf(v, tableId).map((r) => Number(r.data.price))).toEqual([5, 12, 12]);
+    });
+
+    it('con muchas palabras en la columna también pregunta, según el campo al que va', async () => {
+      const w = world();
+      const rows = ['12,000', '8,000', 'Agotado'].map((qty, i) => productRow(i + 1, { qty }));
+      const { run, tableId } = await analyzed(w, AUTHOR, rows);
+      expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open' });
+      await answer(w, run, tableId, '4', 'comma');
+      expect(rowsOf(w, tableId).map((r) => Number(r.data.quantity))).toEqual([12, 8, NaN]);
+    });
+
+    it('la pregunta sale al asignar el campo a mano y se retira si la columna pasa a un texto', async () => {
+      const w = world();
+      const map = PRODUCT_MAP.map((c) => (c.column_index === 4 ? { ...c, field: null } : c));
+      const rows = ['12,000', '8,000', 'N/A'].map((qty, i) => productRow(i + 1, { qty }));
+      const { run, tableId } = await analyzed(w, AUTHOR, rows, { column_map: map });
+      const assign = (field: string) => asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '4', { revision: revision(w, run), field }));
+      expect(await cardOf(w, run, tableId, '4')).toBeUndefined();
+      await assign('quantity');
+      expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open' });
+      await assign('supplier');
+      expect(await cardOf(w, run, tableId, '4')).toBeUndefined();
+    });
+  });
+
   it('responder «partir en dos» crea la columna nueva y «dejar como está» la quita', async () => {
     const w = build();
     const nameCol = PRODUCT_MAP.find((c) => c.field === 'name')!.column_index;

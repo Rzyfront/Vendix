@@ -50,7 +50,9 @@ import {
 import {
   loadPendingKdsDeliveryLines,
   normalizeKdsDeliveryMode,
+  DELIVERY_REOPENED_ACTION,
 } from './kds-delivery.util';
+import { loadAutoDeliveryStore, requestAutoDelivery } from './auto-delivery.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import {
   kitchenTicketRevertTimes,
@@ -319,6 +321,8 @@ export interface KdsDeliverySendResult {
   joinedTicketIds: number[];
   /** Líneas enviadas. */
   orderItemIds: number[];
+  /** Ajustes de la tienda leídos aquí, para que quien llama no los lea otra vez. */
+  settings?: unknown;
 }
 
 /**
@@ -3726,6 +3730,8 @@ export class KitchenFireService {
     try {
       this.eventEmitter.emit('kitchen.fired', {
         kitchen_ticket_id: result.ticketId,
+        // Todas las estaciones del envío, como el disparo manual (QUI-1458).
+        kitchen_ticket_ids: result.ticketIds,
         order_id: orderId,
         organization_id: effective_organization_id,
         store_id,
@@ -3822,6 +3828,9 @@ export class KitchenFireService {
     };
     const client = tx as any;
     const pending = await loadPendingKdsDeliveryLines(client, store_id, orderId, {
+      onSettings: (settings) => {
+        empty.settings = settings;
+      },
       orderItemIds: opts.orderItemIds,
       allowScheduled: opts.allowScheduled,
       onlyScheduled: opts.onlyScheduled,
@@ -3878,6 +3887,7 @@ export class KitchenFireService {
       createdTicketIds: [],
       joinedTicketIds: [],
       orderItemIds: lines.map((l) => l.id),
+      settings,
     };
     const createdKdsIds: number[] = [];
     const createdItemIds: number[] = [];
@@ -4016,6 +4026,13 @@ export class KitchenFireService {
       }
     }
     await this.emitDeliveryTicketsAfterCommit(store_id, sent.createdTicketIds);
+    // QUI-1458: el pedido se envió sin platos (no hay `kitchen.fired` que avise).
+    requestAutoDelivery(this.eventEmitter, {
+      store_id,
+      order_id: orderId,
+      order_item_ids: sent.orderItemIds,
+      trigger: 'sent',
+    });
     return {
       kitchen_ticket_id: sent.createdTicketIds[0],
       kitchen_ticket_ids: sent.createdTicketIds,
@@ -4202,7 +4219,8 @@ export class KitchenFireService {
         status: true,
         is_delivery_only: true,
         kitchen_ticket_id: true,
-        kitchen_ticket: { select: { kds_id: true, status: true } },
+        order_item_id: true,
+        kitchen_ticket: { select: { kds_id: true, status: true, order_id: true } },
       },
     });
     if (!row) throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_NOT_FOUND);
@@ -4211,6 +4229,18 @@ export class KitchenFireService {
     const deliveryOnly = row.is_delivery_only === true;
     const to = ready ? 'ready' : deliveryOnly ? 'pending' : 'in_preparation';
     await this.kdsSessionsService.assertCanMutateStationTicket(row.kitchen_ticket.kds_id);
+    if (!ready && row.status === 'delivered' && row.kitchen_ticket.order_id != null) {
+      this.assertTicketNotExpired(row.kitchen_ticket.status, to);
+      const reopened = await this.reopenAutoDeliveredItem({
+        store_id,
+        ticketId,
+        ticketItemId,
+        ticketOrderId: row.kitchen_ticket.order_id,
+        orderItemId: row.order_item_id,
+        to: deliveryOnly ? 'pending' : 'in_preparation',
+      });
+      if (reopened) return reopened;
+    }
     this.assertTicketItemCanToggle(row.kitchen_ticket.status, row.status, to);
 
     // QUI-1301 — si este plato inicia el ticket, la impresión al pasar a
@@ -4304,8 +4334,125 @@ export class KitchenFireService {
         ts: Date.now(),
         ...(result.reopened && { meta: { from: 'ready', to: result.reopened } }),
       });
+      // QUI-1458: plato por plato, cada uno se entrega con su propio «Listo».
+      if (ready && ticket.order_id != null) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id,
+          order_id: ticket.order_id,
+          order_item_ids: [row.order_item_id],
+          trigger: 'ready',
+        });
+      }
     }
     return withPrint(ticket);
+  }
+
+  /** ¿«Entregas automáticas» encendida? Si no se puede leer, todo sigue a mano. */
+  private async autoDeliveryIsOn(store_id: number): Promise<boolean> {
+    try {
+      return (await loadAutoDeliveryStore(this.prisma, store_id)) != null;
+    } catch (err) {
+      this.logger.warn(`Could not read auto delivery of store ${store_id}: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * QUI-1458 — deshacer el «Listo» de un plato que se entregó solo: vuelve a
+   * preparación y su línea deja de estar entregada. Las existencias ya
+   * descontadas no se tocan: el próximo «Listo» no descuenta otra vez
+   * (`inventory_committed`). `null` = lo entregó una persona; rige la regla de
+   * siempre.
+   */
+  private async reopenAutoDeliveredItem(params: {
+    store_id: number;
+    ticketId: number;
+    ticketItemId: number;
+    /** Orden del ticket: su entrega pudo quedar anotada ahí antes de pasar a otra. */
+    ticketOrderId: number;
+    orderItemId: number;
+    to: 'pending' | 'in_preparation';
+  }) {
+    const { store_id, ticketId, ticketItemId, ticketOrderId, orderItemId, to } = params;
+    // La línea pudo pasar a la cuenta de una habitación; el ticket no cambia. Se
+    // lee solo al deshacer: marcar «Listo» no paga esta consulta.
+    const line = await this.prisma.order_items.findFirst({
+      where: { id: orderItemId },
+      select: { order_id: true },
+    });
+    const orderId = line?.order_id ?? ticketOrderId;
+    const lastDelivery = await this.prisma.order_events.findFirst({
+      where: { order_id: { in: [orderId, ticketOrderId] }, order_item_id: orderItemId, event_type: 'item_delivered' },
+      orderBy: { id: 'desc' },
+      select: { payload: true },
+    });
+    if ((lastDelivery?.payload as { automatic?: boolean } | null)?.automatic !== true) return null;
+
+    const from = await this.prisma.$transaction(async (tx) => {
+      // Mismo orden de candados que cancelar y entregar: orden → ticket.
+      const order = await lockOrderLifecycle(tx, orderId, store_id);
+      if (['finished', 'refunded', 'cancelled'].includes(order.state)) {
+        throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_REVERT_ORDER_FINISHED, undefined, {
+          orderState: order.state,
+        });
+      }
+      await tx.$executeRaw`SELECT id FROM kitchen_tickets WHERE id = ${ticketId} AND store_id = ${store_id} FOR UPDATE`;
+      const ticket = await tx.kitchen_tickets.findFirst({
+        where: { id: ticketId, store_id },
+        select: { status: true, items: { select: { is_delivery_only: true } } },
+      });
+      if (!ticket) throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_NOT_FOUND);
+      const claim = await tx.kitchen_ticket_items.updateMany({
+        where: { id: ticketItemId, kitchen_ticket_id: ticketId, status: 'delivered' },
+        data: { status: to, updated_at: new Date() },
+      });
+      if (claim.count !== 1) throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_ITEM_CHANGED);
+      const ticketTo = this.isDeliveryOnlyTicket(ticket) ? 'pending' : 'in_preparation';
+      const closed = ticket.status === 'ready' || ticket.status === 'delivered';
+      await tx.kitchen_tickets.update({
+        where: { id: ticketId },
+        data: {
+          ...(closed && { status: ticketTo, ...kitchenTicketRevertTimes(ticketTo) }),
+          updated_at: new Date(),
+        },
+      });
+      await tx.order_items.updateMany({
+        where: { id: orderItemId, order_id: orderId },
+        data: { delivered_at: null, delivered_by_user_id: null, updated_at: new Date() },
+      });
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: store_id,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        type: 'item_delivery_reverted',
+        orderItemId,
+        payload: { automatic: true, ticket_id: ticketId },
+      });
+      // QUI-1440 — la misma constancia que deja `revertTicket`: deshacer un plato
+      // no lo vuelve algo que cualquiera pueda cancelar.
+      await tx.audit_logs?.create({
+        data: {
+          user_id: RequestContextService.getUserId() ?? null,
+          organization_id: RequestContextService.getOrganizationId() ?? null,
+          store_id,
+          action: DELIVERY_REOPENED_ACTION,
+          resource: AuditResource.ORDERS,
+          resource_id: orderId,
+          metadata: { ticket_id: ticketId, order_item_ids: [orderItemId] } as Prisma.InputJsonValue,
+        },
+      });
+      return ticket.status;
+    }, { timeout: 20_000, maxWait: 5_000 });
+
+    const { ticket } = await this.getTicketForStore(ticketId);
+    this.pushKitchenEvent(store_id, {
+      type: 'ticket.reverted',
+      ticket,
+      ts: Date.now(),
+      meta: { from, to: ticket.status },
+    });
+    this.eventEmitter.emit('kitchen.order_delivery_reverted', { orderId, storeId: store_id });
+    return ticket;
   }
 
   /** QUI-1327 — un plato cerrado (o de un ticket cerrado) ya no cambia en cocina. */
@@ -5857,7 +6004,11 @@ export class KitchenFireService {
    * (which emits its own event). No station-lock guard: it is an order-side
    * consequence, not a cook action.
    */
-  async emitTicketUpdatedEvent(ticketId: number): Promise<void> {
+  async emitTicketUpdatedEvent(
+    ticketId: number,
+    /** QUI-1458: `auto_delivered` pinta «Entregado automáticamente» en el tablero. */
+    meta?: { auto_delivered: true },
+  ): Promise<void> {
     try {
       const { ticket, store_id } = await this.getTicketForStore(ticketId);
       const lines = ticket.items ?? [];
@@ -5889,6 +6040,7 @@ export class KitchenFireService {
         type: 'ticket.updated',
         ticket,
         ts: Date.now(),
+        ...(meta && { meta }),
       });
     } catch (err) {
       this.logger.warn(
@@ -5932,7 +6084,9 @@ export class KitchenFireService {
    *   pending        → (sin estado previo) → error KITCHEN_TICKET_CANNOT_REVERT
    *   in_preparation → pending
    *   ready          → in_preparation
-   *   delivered      → ready
+   *   delivered      → ready (con «Entregas automáticas», directo a
+   *                      in_preparation: en «Listo» no quedaría nadie que lo
+   *                      entregue; QUI-1458)
    *   cancelled      → ready only for legacy tickets without a persisted
    *                      inventory/COGS disposition
    *
@@ -5969,8 +6123,12 @@ export class KitchenFireService {
     // QUI-1366 — un ticket solo de líneas «Por entregar» no tiene preparación:
     // su paso anterior a «Listo» es «Pendiente».
     const deliveryOnlyTicket = this.isDeliveryOnlyTicket(ticket);
-    const target =
-      deliveryOnlyTicket && ticket.status === 'ready' ? 'pending' : REVERT_MAP[ticket.status];
+    const undoesReady =
+      ticket.status === 'ready' ||
+      (ticket.status === 'delivered' && (await this.autoDeliveryIsOn(store_id)));
+    const target = undoesReady
+      ? deliveryOnlyTicket ? 'pending' : 'in_preparation'
+      : REVERT_MAP[ticket.status];
 
     if (target == null) {
       throw new VendixHttpException(
@@ -6103,7 +6261,13 @@ export class KitchenFireService {
       if (ticket.status === 'delivered') {
         await tx.order_items.updateMany({
           where: {
-            kitchen_ticket_items: { some: { kitchen_ticket_id: ticketId } },
+            kitchen_ticket_items: {
+              some: {
+                kitchen_ticket_id: ticketId,
+                // Las bebidas de un ticket con platos siguen entregadas, como su fila.
+                ...(target === 'ready' || deliveryOnlyTicket ? {} : { is_delivery_only: false }),
+              },
+            },
             delivered_at: { not: null },
           },
           data: {
@@ -6112,6 +6276,26 @@ export class KitchenFireService {
             updated_at: new Date(),
           },
         });
+        // QUI-1440 — devolver el ticket no convierte lo entregado en algo que
+        // cualquiera pueda cancelar: `assertMayCancelReopenedDelivery` lo lee.
+        if (orderId != null) {
+          await tx.audit_logs?.create({
+            data: {
+              user_id: RequestContextService.getUserId() ?? null,
+              organization_id: RequestContextService.getOrganizationId() ?? null,
+              store_id,
+              action: DELIVERY_REOPENED_ACTION,
+              resource: AuditResource.ORDERS,
+              resource_id: orderId,
+              metadata: {
+                ticket_id: ticketId,
+                order_item_ids: (ticket.items ?? [])
+                  .filter((item) => item.status !== 'cancelled')
+                  .map((item) => Number(item.order_item_id)),
+              } as Prisma.InputJsonValue,
+            },
+          });
+        }
       }
     }, { timeout: 20_000, maxWait: 5_000 });
 

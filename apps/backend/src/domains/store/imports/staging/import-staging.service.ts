@@ -32,6 +32,7 @@ import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingCh
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
+import { separatorUsesOf } from '../normalize/semantic-types';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -41,17 +42,22 @@ import { ImportStagingValidationService } from './import-staging-validation.serv
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
 import {
+  addDecimals,
   answerFormat,
   autoMapColumns,
   columnEntry,
   compileLayout,
+  fieldReadings,
+  figureRefs,
   fileCells,
   isStructuralOp,
   layoutRow,
+  openDecimals,
   readColumnMap,
   readLayoutOps,
   readRaw,
   splitPartsOf,
+  typedFigure,
   validateLayoutOps,
   type CompiledLayout,
   type StagingColumn,
@@ -222,13 +228,14 @@ export class ImportStagingService {
     }
     const unknown = entries.filter(([ref]) => !refs.has(ref)).map(([ref]) => ref);
     if (unknown.length) throw invalid('Alguna columna no existe en esta tabla.', { columns: unknown });
+    const typed = await this.typedCells(run, table, columns, Object.fromEntries(entries));
 
     return this.access.edit(run, body.revision, async (bumped) => {
       const raw = readRaw(row.raw);
       const edits = { ...(raw.edits ?? {}) };
       for (const [ref, value] of entries) {
         if (value === null) delete edits[ref];
-        else edits[ref] = String(value).slice(0, 2_000);
+        else edits[ref] = typed[ref];
       }
       const nextRaw: StagingRaw = { ...raw, edits };
       const moved = await this.prisma.import_staging_rows.updateMany({
@@ -304,6 +311,7 @@ export class ImportStagingService {
     const filterColumn = body.filter.column ? byRef.get(body.filter.column) : undefined;
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
     if (body.set && !byRef.has(body.set.column)) throw invalid('La columna no existe en esta tabla.');
+    const typed = body.set ? await this.typedCells(run, table, columns, { [body.set.column]: body.set.value }) : {};
 
     const where = {
       run_id: run.id,
@@ -339,7 +347,7 @@ export class ImportStagingService {
           })) as StagingRowRecord[];
           if (rows.length === 0) break;
           // One statement for the page's cells and one for its flags (no per-row round trip).
-          const value = String(set.value).slice(0, 2_000);
+          const value = typed[set.column];
           await this.repo.updateRows(
             this.access.tenantOf(run),
             run.id,
@@ -1162,6 +1170,33 @@ export class ImportStagingService {
       });
       split.parts = parts;
     }
+  }
+
+  /**
+   * What the person typed, as it is kept. An answer about the decimals is
+   * applied when the cell is read (`layoutRow`), so a later one still counts;
+   * without a question, a «12,000» is read here as the file reads the figures
+   * of that column. With neither, it stays as typed.
+   */
+  private async typedCells(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    columns: readonly StagingColumn[],
+    cells: Record<string, string | null>,
+  ): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const [ref, value] of Object.entries(cells)) if (value !== null) out[ref] = String(value).slice(0, 2_000);
+    if (isDocumentTable(table)) return out;
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const figures = figureRefs(columns, fieldReadings(this.fields(table)));
+    const doubtful = [...figures].filter((ref) => out[ref] && separatorUsesOf(out[ref]).some((use) => use.endsWith('three')));
+    const decimals = openDecimals(new Set(doubtful), layout);
+    if (decimals.size === 0) return out;
+    await this.forEachRow(run.id, table.id, async (rows) => {
+      for (const row of rows) addDecimals(decimals, row.row_ref, readRaw(row.raw), layout);
+    });
+    for (const [ref, { separator }] of decimals) if (separator) out[ref] = typedFigure(out[ref], separator);
+    return out;
   }
 
   private async forEachRow(runId: number, tableId: bigint, fn: (rows: StagingRowRecord[]) => Promise<void>): Promise<void> {

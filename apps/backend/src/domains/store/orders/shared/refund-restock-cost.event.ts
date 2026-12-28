@@ -25,4 +25,6 @@ export interface RefundRestockCostEvent extends RestockCostEvent {
 
 export interface OrderItemRestockCostEvent extends RestockCostEvent {
   order_item_id: number;
+  /** QUI-1440 — `order_events.id` de una cancelación por unidades: un asiento por cancelación. */
+  cancel_event_id?: number;
 }

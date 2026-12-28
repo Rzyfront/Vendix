@@ -176,16 +176,16 @@ export function buildOrderItemMenu(
     const disabled = c.splitLocked || !c.canUseReverse || c.reversing;
     danger({
       code: 'reverse_delivered',
-      label: 'Reversar entrega',
-      icon: 'rotate-ccw',
-      tone: 'warning',
+      label: 'Cancelar ítem',
+      icon: 'x-circle',
+      tone: 'danger',
       disabled,
       reason: c.splitLocked
         ? c.splitLockedReason
         : c.reversing
-          ? 'Reversa en curso…'
+          ? 'Cancelación en curso…'
           : c.canUseReverse
-            ? 'Reversar la entrega de este ítem (pide motivo y destino)'
+            ? 'Cancelar este producto ya entregado (pide motivo y qué pasó con él)'
             : c.reverseDisabledReason,
     });
   }

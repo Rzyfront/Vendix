@@ -40,6 +40,7 @@ describe('asiento de una devolución sin devolver dinero', () => {
       fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(opts.book ? { id: 1 } : null) },
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       // Dos reembolsos de una unidad; sus renglones son 71 y 72.
       refunds: {
         findMany: jest.fn().mockResolvedValue([
@@ -47,7 +48,10 @@ describe('asiento de una devolución sin devolver dinero', () => {
         ]),
       },
       refund_items: { findFirst: jest.fn().mockResolvedValue({ refunds: { order_id: 8 } }) },
-      audit_logs: { findMany: jest.fn().mockResolvedValue(opts.cancelled_units ?? []) },
+      audit_logs: {
+        findMany: jest.fn().mockResolvedValue(opts.cancelled_units ?? []),
+        findFirst: jest.fn().mockResolvedValue({ resource_id: 8 }),
+      },
       order_return_decisions: {
         findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
         findMany: jest.fn().mockResolvedValue([{ id: 4 }, { id: 5 }]),
@@ -345,6 +349,24 @@ describe('asiento de una devolución sin devolver dinero', () => {
       expect(await books([]).onReturnDecisionCost(retail)).toMatchObject(amount(5000));
       // Cargó 4.000 y ya regresaron: del plato no queda nada; del producto, todo.
       expect(await books([['kitchen.fired', 60, 4000]]).onReturnDecisionCost(retail)).toMatchObject(amount(5000));
+    });
+
+    it('unidades canceladas de un plato entregado: hasta lo que cargó la cocina, también al reintentar', async () => {
+      const PARTIAL = 'order_item.prepared_disposition_partial';
+      const { refund_item_id: _refund, ...cancelled } = { ...refund, partial_disposition_id: 991 };
+      const books = (before: Entry[]) =>
+        build({
+          dish: true, cancelled_units: [{ id: 990 }, { id: 991 }],
+          entries: [['kitchen.fired', 60, 5000], ...before],
+        });
+      const first = books([]);
+      const entry: any = await first.onPreparedDishDisposition(cancelled);
+      expect(entry).toMatchObject({ source_type: PARTIAL, source_id: 991, ...amount(5000) });
+      expect(await first.retryHoldReason(entry)).toBeNull();
+      // Otra cancelación de la misma línea ya regresó una parte.
+      const second = books([[PARTIAL, 990, 3000, 'Reuso plato preparado — orden #8, ítem #801']]);
+      expect(await second.onPreparedDishDisposition(cancelled)).toMatchObject(amount(2000));
+      expect(await second.postRetriedEntry(entry)).toMatchObject(amount(2000));
     });
 
     it('si espera en la bandeja y se reintenta otro mes, conserva su día y su tope', async () => {

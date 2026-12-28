@@ -73,6 +73,7 @@ import { forcedTransitionTooltip } from './order-forced-transition.util';
 import { shippingQuoteAddress, shippingQuoteItems } from '../../utils/order-shipping-quote.util';
 import {
   auditEventLabel,
+  awaitingDeliveryLabel,
   matchesOrderHistoryFilter,
   legacyAuditRow,
   ORDER_HISTORY_FILTERS,
@@ -103,7 +104,7 @@ import {
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { defer, EMPTY, forkJoin, firstValueFrom, Observable, of, Subject, timer } from 'rxjs';
+import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer } from 'rxjs';
 import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
@@ -366,6 +367,14 @@ import {
   type ItemCancellationSubmit,
 } from '../../../../../../shared/components';
 import {
+  DeliveredItemCancellationComponent,
+  type DeliveredCancellationTarget,
+} from '../../components/delivered-item-cancellation/delivered-item-cancellation.component';
+import {
+  CANCEL_DELIVERED_BY_MANAGER,
+  canCancelDelivered,
+} from '../../components/delivered-item-cancellation/delivered-cancel.util';
+import {
   OrderPaymentModalComponent,
   type OrderPendingPaymentPreset,
 } from '../../components/order-payment-modal/order-payment-modal.component';
@@ -387,6 +396,7 @@ import {
   type MoneyRefundOutcome,
   OrderMoneyRefundModalComponent,
 } from '../../components/order-money-refund-modal/order-money-refund-modal.component';
+import { MONEY_REFUND_ISSUE_TEXT } from '../../components/order-money-refund-modal/money-refund-notice.util';
 import { OrderReturnDecisionsComponent } from '../../components/order-return-decisions/order-return-decisions.component';
 import { OrderRefundModalComponent } from '../../components/order-refund-modal/order-refund-modal.component';
 import {
@@ -653,7 +663,6 @@ interface PaymentReceiptPreview {
 }
 
 type ItemCancellationDestination = 'waste' | 'reuse';
-type ItemCancellationMode = 'cancel' | 'reverse';
 
 /** Contra entrega is a collection promise, never the final tender. */
 export function isCodAwaitingConfirmation(
@@ -882,21 +891,13 @@ export function orderHasScheduledBookings(
 }
 
 export function cancellationBody(
-  mode: ItemCancellationMode,
   reason: string,
   destination: ItemCancellationDestination,
   preparedFired: boolean,
 ): {
   reason: string;
   cancellation_type?: 'after_fire_reused' | 'after_fire_waste';
-  destination?: 'waste' | 'restock';
 } {
-  if (mode === 'reverse') {
-    return {
-      reason,
-      destination: destination === 'reuse' ? 'restock' : 'waste',
-    };
-  }
   return preparedFired
     ? {
         reason,
@@ -1465,6 +1466,22 @@ export function orderEventLabel(
     const base = `Listo en ${typeof station === 'string' && station ? station : 'barra'}`;
     return typeof product === 'string' && product ? `${base} — ${product}` : base;
   }
+  if (evt.event_type === 'item_delivered' && evt.payload?.['automatic'] === true) {
+    return 'Entregado automáticamente';
+  }
+  if (
+    evt.event_type === 'item_auto_delivery_failed' ||
+    evt.event_type === 'item_awaiting_confirmation'
+  ) {
+    const base =
+      evt.event_type === 'item_auto_delivery_failed'
+        ? 'No se pudo entregar automáticamente'
+        : awaitingDeliveryLabel(evt.payload?.['waits_for']);
+    const product = evt.payload?.['product_name'];
+    const reason = evt.payload?.['reason'];
+    const named = typeof product === 'string' && product ? `${base} — ${product}` : base;
+    return typeof reason === 'string' && reason ? `${named}: ${reason}` : named;
+  }
   if (evt.event_type === 'credit_debt_reduced') {
     return `La deuda bajó ${formatAmount(evt.amount)} por el producto cancelado`;
   }
@@ -1616,6 +1633,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     ModalComponent,
     CurrencyPipe,
     ItemCancellationModalComponent,
+    DeliveredItemCancellationComponent,
     OrderPaymentModalComponent,
     OrderCouponSectionComponent,
     CreditInvoiceModalComponent,
@@ -6210,7 +6228,8 @@ export class OrderDetailsPageComponent {
             return;
           }
           // 403 (permiso de cancelar comandas) → copy fijo, sin romper
-          // la vista: el modal queda abierto para reintentar o salir.
+          // la vista: el modal queda abierto para reintentar o salir. Con un
+          // producto ya entregado, el mensaje dice quién lo cancela (QUI-1440).
           // 422 (p. ej. decisión requerida) u otro → mensaje del backend
           // tal cual llega vía `parseApiError`.
           const wrapped = err as {
@@ -6220,8 +6239,9 @@ export class OrderDetailsPageComponent {
           const parsed = parseApiError(err);
           const code = wrapped?.errorCode ?? parsed.errorCode ?? '';
           const forbidden =
-            wrapped?.cause?.status === 403 ||
-            /forbid|permission|denied/i.test(code);
+            code !== 'ORD_ITEM_CANCEL_DELIVERED_PERM_001' &&
+            (wrapped?.cause?.status === 403 ||
+              /forbid|permission|denied/i.test(code));
           this.toastService.error(
             forbidden
               ? 'Requiere permiso de cancelar comandas (owner/admin)'
@@ -6619,14 +6639,8 @@ export class OrderDetailsPageComponent {
       this.toastService.warning(
         'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
       );
-    } else if (outcome === 'wallet_failed') {
-      this.toastService.warning(
-        'La devolución quedó registrada, pero el saldo no entró a la billetera del cliente. Revisa su billetera antes de confirmárselo.',
-      );
-    } else if (outcome === 'cash_pending') {
-      this.toastService.warning(
-        'El dinero se devolvió, pero la salida todavía no aparece en la caja. Revisa los movimientos antes de cerrarla.',
-      );
+    } else if (outcome === 'wallet_failed' || outcome === 'cash_pending') {
+      this.toastService.warning(MONEY_REFUND_ISSUE_TEXT[outcome]);
     } else if (outcome === 'accounting_review') {
       this.toastService.warning(
         'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',
@@ -8337,10 +8351,8 @@ export class OrderDetailsPageComponent {
   readonly splitLockedReason =
     'Cuenta dividida: los productos y montos están fijados. Para cambiarlos, quita la división.';
 
-  readonly canUseReverseDelivered = computed(() =>
-    this.hasNamedPermission('store:orders:order_flow:cancel_delivered'),
-  );
-  readonly reverseDisabledReason = 'Solo un encargado puede reversar entregas';
+  readonly canUseReverseDelivered = computed(() => canCancelDelivered(this.authFacade));
+  readonly reverseDisabledReason = CANCEL_DELIVERED_BY_MANAGER;
 
   /** Patrón `hasPermission` de `pos-cart.component.ts` (con bypass super_admin). */
   private hasNamedPermission(permission: string): boolean {
@@ -8765,6 +8777,8 @@ export class OrderDetailsPageComponent {
       (!!item.delivered_at || !item.cancelled_at) &&
       !this.splitLocked() &&
       this.cancellationPaid() &&
+      // QUI-1440 — con saldo por pagar, lo entregado se cancela, no se reembolsa.
+      !this.canReverseDeliveredItem(item) &&
       this.lineHasRefundableBalance(item) &&
       // QUI-1210 — offered when the refund can open, or when cancelling is
       // not available either (the line never ends without a way out).
@@ -9068,10 +9082,7 @@ export class OrderDetailsPageComponent {
    * del botón Cancelar mientras corre el backend.
    */
   readonly cancellingItemId = signal<number | null>(null);
-  readonly cancellationTarget = signal<{
-    item: OrderItem;
-    mode: ItemCancellationMode;
-  } | null>(null);
+  readonly cancellationTarget = signal<{ item: OrderItem } | null>(null);
   // D.4 — motivo/destino viven en el modal compartido (dueño del form);
   // acá solo quedan target, error de red y preview.
   readonly cancellationError = signal<string | null>(null);
@@ -9081,14 +9092,14 @@ export class OrderDetailsPageComponent {
   /** QUI-1333 — unidades elegibles: >1 muestra el selector del modal. */
   readonly cancellationMaxUnits = computed(() => {
     const target = this.cancellationTarget();
-    return target?.mode === 'cancel'
+    return target
       ? partialCancelMaxUnits(target.item, this.order())
       : 1;
   });
   /** QUI-1333 r3 — promoción/cupón/descuento: solo se cancela la línea entera. */
   readonly cancellationPartialNotice = computed(() => {
     const target = this.cancellationTarget();
-    return target?.mode === 'cancel'
+    return target
       ? partialCancelPromoNotice(target.item, this.order())
       : null;
   });
@@ -9096,8 +9107,7 @@ export class OrderDetailsPageComponent {
   readonly cancellationQuantity = signal(1);
   /** Platos: «Destino del plato»; el resto de productos: «Cancelar ítem». */
   readonly cancellationTitle = computed(() =>
-    this.cancellationTarget()?.item?.products?.product_type === 'prepared' ||
-    this.cancellationTarget()?.mode === 'reverse'
+    this.cancellationTarget()?.item?.products?.product_type === 'prepared'
       ? 'Destino del plato'
       : 'Cancelar ítem',
   );
@@ -9121,12 +9131,6 @@ export class OrderDetailsPageComponent {
     );
   });
 
-  readonly canReuseCancellation = computed(
-    () =>
-      this.cancellationTarget()?.mode === 'reverse' ||
-      this.cancellationNeedsDisposition(),
-  );
-
   /**
    * D.4 — preview del modal "Destino del plato": nuevo total y nueva propina
    * calculados sobre los valores vivos del Order cargado (el payload de
@@ -9144,14 +9148,11 @@ export class OrderDetailsPageComponent {
     );
   });
 
-  private cancellationBlockedByPayment(target?: {
-    item: OrderItem;
-    mode: ItemCancellationMode;
-  }): boolean {
+  private cancellationBlockedByPayment(target?: { item: OrderItem }): boolean {
     if (!isOrderItemCancellationPaid(this.order())) return false;
     // QUI-1210 S3.3 — with a partial payment the backend keeps `cancel`
     // enabled while what was paid fits in what remains: cancel, no refund.
-    if (target?.mode === 'cancel' && this.canCancelItem(target.item)) return false;
+    if (target && this.canCancelItem(target.item)) return false;
     this.closeItemCancellationModal();
     this.toastService.warning(
       'La orden ya fue cobrada. Usa Reembolso para devolver el plato.',
@@ -9191,7 +9192,7 @@ export class OrderDetailsPageComponent {
     // otro flujo (dos tx sobre la misma orden compiten por el pool).
     if (this.cancellingItemId() !== null || this.reversingItemId() !== null)
       return;
-    if (this.cancellationBlockedByPayment({ item, mode: 'cancel' })) return;
+    if (this.cancellationBlockedByPayment({ item })) return;
     if (!this.canCancelItem(item)) return;
     const orderId = this.order()?.id;
     if (!orderId) return;
@@ -9201,7 +9202,7 @@ export class OrderDetailsPageComponent {
       partialCancelMaxUnits(item, this.order()) > 1 ||
       partialCancelPromoNotice(item, this.order()) !== null
     ) {
-      this.openItemCancellationModal(item, 'cancel');
+      this.openItemCancellationModal(item);
       return;
     }
     const firedPending = this.kitchenStateFor(item)?.status === 'pending';
@@ -9281,49 +9282,51 @@ export class OrderDetailsPageComponent {
       });
   }
 
-  // ─── Plan 1060 (reversa) — reversar un ítem entregado ──────────
-  /**
-   * Ítem actualmente en tránsito de reversión (POST en vuelo). `null`
-   * cuando ninguna reversión está pendiente. Misma forma que
-   * `deliveringItemId` / `cancellingItemId`: un solo ítem a la vez;
-   * alimenta el `[loading]` del botón Reversar mientras corre el backend.
-   */
+  // ─── QUI-1440 — cancelar un producto ya entregado ──────────
+  /** Producto entregado cuya cancelación está en vuelo: bloquea los demás botones. */
   readonly reversingItemId = signal<number | null>(null);
+  readonly deliveredCancellation = signal<DeliveredCancellationTarget | null>(null);
 
   /**
-   * order-truth-and-invoice-tz plan — reemplaza el predicado local inline;
-   * la visibilidad viene de `item.available_actions` (code
-   * `reverse_delivered`, backend `canReverseDeliveredItem`). El permiso
-   * (`store:orders:order_flow:cancel_delivered`) se sigue gateando en el
-   * llamador: sin él, el botón queda visible pero deshabilitado con motivo
-   * en vez de ofrecer un 403 por sorpresa.
+   * La visibilidad viene de `item.available_actions` (code `reverse_delivered`,
+   * backend `canReverseDeliveredItem`: queda saldo por pagar). Sin el permiso la
+   * opción se ve deshabilitada y dice quién lo hace.
    */
   canReverseDeliveredItem(item: OrderItem): boolean {
     return isItemActionEnabled(item, 'reverse_delivered');
   }
 
-  /**
-   * Acción: reversa la entrega vía
-   * POST /store/orders/:orderId/flow/items/:orderItemId/cancel-delivered
-   * con body `{ reason, destination: 'restock' | 'waste' }`.
-   * Motivo y destino se capturan en un único modal accesible de la app.
-   * Tras éxito, toast + refreshOrder() (patrón de `deliverItem`).
-   */
+  /** Abre la misma ventana que la mesa y la estación (`app-delivered-item-cancellation`). */
   reverseDeliveredItem(item: OrderItem): void {
-    if (this.splitLocked()) return;
-    if (this.cancellationBlockedByPayment({ item, mode: 'reverse' })) return;
-    if (!this.canReverseDeliveredItem(item) || !this.canUseReverseDelivered())
-      return;
-    this.openItemCancellationModal(item, 'reverse');
+    const order = this.order();
+    if (!order?.id || this.splitLocked() || this.deliveredCancellation()) return;
+    if (this.cancellingItemId() !== null || this.reversingItemId() !== null) return;
+    if (!this.canReverseDeliveredItem(item) || !this.canUseReverseDelivered()) return;
+    this.deliveredCancellation.set({
+      orderId: Number(order.id),
+      itemId: item.id,
+      itemName: item.product_name,
+      quantity: Number(item.quantity) || 1,
+      maxUnits: partialCancelMaxUnits(item, order),
+      partialNotice: partialCancelPromoNotice(item, order),
+      currentTotal: Number(order.grand_total) || 0,
+      preview: (units) => previewItemCancellation(order.order_items ?? [], item.id, order, units, true),
+      serverPreview: Number(order.discount_amount) > 0,
+    });
   }
 
-  private openItemCancellationModal(
-    item: OrderItem,
-    mode: ItemCancellationMode,
-  ): void {
+  /** Se pagó mientras la ventana estaba abierta: sigue por Reembolso. */
+  onDeliveredRefundRequired(message: string): void {
+    this.deliveredCancellation.set(null);
+    this.toastService.warning(message);
+    this.refreshOrder();
+    this.openRefundModal();
+  }
+
+  private openItemCancellationModal(item: OrderItem): void {
     if (!this.order()?.id || this.cancellationTarget()) return;
     this.cancellationError.set(null);
-    this.cancellationTarget.set({ item, mode });
+    this.cancellationTarget.set({ item });
   }
 
   submitItemCancellation(result: ItemCancellationSubmit): void {
@@ -9350,7 +9353,6 @@ export class OrderDetailsPageComponent {
     };
     try {
       body = cancellationBody(
-        target.mode,
         reason,
         result.destination,
         this.cancellationNeedsDisposition(),
@@ -9367,26 +9369,11 @@ export class OrderDetailsPageComponent {
       body = { ...body, ...partialCancelFields(lineQuantity, units) };
     }
     const partial = units < lineQuantity;
-    // La reversa de una entrega no cancela unidades: sin corrección ni «stale».
-    const request: Observable<{
-      kitchen_correction_document_ids?: string[];
-      item_cancel_stale?: boolean;
-    } | null> =
-      target.mode === 'reverse'
-        ? this.http
-            .post<unknown>(
-              `${environment.apiUrl}/store/orders/${orderId}/flow/items/${target.item.id}/cancel-delivered`,
-              body,
-            )
-            .pipe(map(() => null))
-        : this.ordersFlowService.cancelOrderItem(orderId, target.item.id, body);
-    const inFlight =
-      target.mode === 'reverse' ? this.reversingItemId : this.cancellingItemId;
-    inFlight.set(target.item.id);
+    this.cancellingItemId.set(target.item.id);
     this.cancellationError.set(null);
-    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.ordersFlowService.cancelOrderItem(orderId, target.item.id, body).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (result) => {
-        inFlight.set(null);
+        this.cancellingItemId.set(null);
         this.closeItemCancellationModal();
         // QUI-1333 — petición vieja: no se canceló nada, no se anuncia éxito.
         if (result?.item_cancel_stale) {
@@ -9395,18 +9382,16 @@ export class OrderDetailsPageComponent {
           return;
         }
         this.toastService.success(
-          target.mode === 'reverse'
-            ? 'Entrega reversada'
-            : partial
-              ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`
-              : 'Plato cancelado',
+          partial
+            ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`
+            : 'Plato cancelado',
         );
         // QUI-1333 — la comanda ya impresa cambió: sale la de corrección.
         this.kitchenTicketPrint.printCorrection(result?.kitchen_correction_document_ids);
         this.refreshOrder();
       },
       error: (err: unknown) => {
-        inFlight.set(null);
+        this.cancellingItemId.set(null);
         const parsed = parseApiError(err);
         if (parsed.errorCode === 'ORD_ITEM_CANCEL_PAID_001') {
           this.closeItemCancellationModal();

@@ -1887,6 +1887,16 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsBoolean()
   table_search_by_categories?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1458 — «Entregas automáticas». Default false: every line is delivered by hand. When true, lines that are not prepared are delivered when added, and kitchen/bar lines when their station marks them «Listo» (when sent, with a paper kitchen).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  auto_delivery?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {
