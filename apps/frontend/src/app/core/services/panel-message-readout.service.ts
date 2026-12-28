@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
 import { parseApiError } from '../utils/parse-api-error';
 import { PanelVoicePreferencesService } from './panel-voice-preferences.service';
+import { VoiceMoveNoticeService } from './voice-move-notice.service';
 import { VexiVoicePipelineService } from './vexi-voice-pipeline.service';
 import { autoFallbackNotice } from './voice-readout.types';
 
@@ -84,6 +85,7 @@ export function extractVoiceFallbackReason(error: unknown): string | null {
 export class PanelMessageReadoutService {
   private readonly panelVoice = inject(PanelVoicePreferencesService);
   private readonly pipeline = inject(VexiVoicePipelineService);
+  private readonly moveNotice = inject(VoiceMoveNoticeService);
 
   async readMessage(options: PanelMessageReadoutOptions): Promise<void> {
     const text = options.text.trim();
@@ -93,6 +95,7 @@ export class PanelMessageReadoutService {
     const voiceMode = this.panelVoice.mode();
 
     if (voiceMode === 'device') {
+      void this.moveNotice.tellOnce();
       const turnId = `${options.turnPrefix}device:${options.messageId}:${Date.now()}`;
       options.onStartTurn(turnId);
       void this.pipeline.speakWithDevice?.(

@@ -1514,7 +1514,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'ia',
     label: 'Inteligencia artificial',
-    hint: 'Vex, memoria y uso',
+    hint: 'Vex, voz, memoria y uso',
     icon: 'sparkles',
     groups: [
       {
@@ -1534,6 +1534,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           { id: 'vexi', name: 'Vexi', hint: 'Atiende a tus clientes', keywords: 'chat agente', labels: ['Vexi en tus apps públicas'] },
           { id: 'memoria-ia', name: 'Memoria', hint: 'Lo que recuerda de tu tienda' },
           { id: 'uso-ia', name: 'Uso e historial', hint: 'Consumo y conversaciones' },
+        ],
+      },
+      {
+        id: 'voz',
+        label: 'Voz',
+        hosted: true,
+        menu: AI_AGENTS,
+        route: AI_AGENTS,
+        settings: [
+          {
+            id: 'voz-tienda', name: 'Voz de toda la tienda', hint: 'La que usan todos los equipos',
+            keywords: 'hablar leer escuchar dispositivo vendix automática gratis saldo',
+          },
+          { id: 'voz-equipo', name: 'Voz de este equipo', hint: 'Solo en este navegador', keywords: 'hablar leer escuchar velocidad volumen español' },
+          { id: 'uso-voz', name: 'Voz gastada este mes', hint: 'Minutos de la Voz de Vendix', keywords: 'consumo saldo minutos' },
         ],
       },
     ],

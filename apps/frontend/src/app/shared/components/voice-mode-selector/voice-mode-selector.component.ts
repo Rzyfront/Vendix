@@ -1,10 +1,12 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  Injector,
   computed,
   inject,
   input,
   output,
+  signal,
 } from '@angular/core';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
@@ -12,21 +14,27 @@ import { BrowserSpeechService } from '../../../core/services/browser-speech.serv
 import {
   MAX_DEVICE_VOICE_RATE,
   MIN_DEVICE_VOICE_RATE,
-  NO_SPANISH_VOICE_MESSAGE,
   ONLINE_VOICE_NOTICE,
   UNSUPPORTED_BROWSER_SPEECH_MESSAGE,
   VOICE_MODE_OPTIONS,
-  activeVoiceSourceLabel,
+  spanishVoiceSteps,
+  voiceInUseLabel,
   type ActiveVoiceSource,
   type VoiceReadoutMode,
 } from '../../../core/services/voice-readout.types';
+import {
+  VOICE_COST_MESSAGE,
+  VoiceUsageService,
+  voiceBalanceMessage,
+  type VoiceUsage,
+} from '../../../core/services/voice-usage.service';
 
 /**
  * QUI-1298 — selector reutilizable de modo de voz para todo módulo del panel
  * que hable (KDS, Vex, Vexi del panel y módulos futuros).
  *
- * Explica cada modo en una frase (habla de minutos del plan, nunca de dinero),
- * lista voces en español (instaladas y español latino primero, avisando las que
+ * Explica cada modo en una frase (habla de minutos del plan, nunca de dinero) y,
+ * antes de activar uno que gasta, dice cuánto gasta y cuánto queda (QUI-1466). Lista voces en español (instaladas y español latino primero, avisando las que
  * requieren internet), ofrece velocidad, volumen y botón «Probar voz».
  */
 @Component({
@@ -60,13 +68,47 @@ import {
         }
       </div>
 
-      @if (activeSource(); as source) {
-        @if (mode() === 'auto') {
-          <div class="vms__active" role="status" data-testid="voice-active-source">
-            <app-icon name="volume-2" [size]="14" />
-            <span>Usando ahora: <strong>{{ sourceLabel(source) }}</strong></span>
+      @if (asking(); as wanted) {
+        <div class="vms__alert" role="alert" data-testid="voice-cost-confirm">
+          <app-icon name="alert-triangle" [size]="16" />
+          <div class="vms__alert-body">
+            <p><strong>Esta voz gasta saldo de IA.</strong> {{ costMessage }}</p>
+            <p>{{ balance() ?? 'Mirando cuánto saldo queda…' }}</p>
+            <div class="vms__actions">
+              <app-button
+                variant="primary"
+                size="sm"
+                [disabled]="!canActivate()"
+                (clicked)="activate(wanted)"
+              >
+                Activar
+              </app-button>
+              <app-button variant="outline" size="sm" (clicked)="asking.set(null)">
+                Seguir gratis
+              </app-button>
+            </div>
           </div>
-        }
+        </div>
+      }
+
+      @if (activeSource(); as source) {
+        <div class="vms__active" role="status" data-testid="voice-active-source">
+          <app-icon name="volume-2" [size]="14" />
+          <span>Usando ahora: <strong>{{ inUse(source) }}</strong></span>
+        </div>
+      }
+
+      @if (inherited() !== null) {
+        <div class="vms__active" data-testid="voice-store-choice">
+          @if (inherited()) {
+            <span>Es la voz elegida para toda la tienda.</span>
+          } @else {
+            <span>Este equipo tiene su propia voz.</span>
+            <app-button variant="ghost" size="sm" (clicked)="useStoreRequested.emit()">
+              Usar la de la tienda
+            </app-button>
+          }
+        </div>
       }
 
       @if (usesDeviceVoice()) {
@@ -76,27 +118,15 @@ import {
               <app-icon name="alert-triangle" [size]="16" />
               <div class="vms__alert-body">
                 <p>{{ unsupportedMessage }}</p>
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  (clicked)="selectMode('vendix')"
-                >
-                  Usar Voz Vendix
-                </app-button>
               </div>
             </div>
           } @else if (browserSpeech.voicesLoaded() && !browserSpeech.hasSpanishVoices()) {
             <div class="vms__alert" role="alert" data-testid="voice-no-spanish-alert">
               <app-icon name="alert-triangle" [size]="16" />
               <div class="vms__alert-body">
-                <p>{{ noSpanishMessage }}</p>
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  (clicked)="selectMode('vendix')"
-                >
-                  Cambiar a Voz Vendix
-                </app-button>
+                <p>Este equipo no tiene una voz en español. Instálala así:</p>
+                <p>{{ installSteps }}</p>
+                <p>Después cierra y vuelve a abrir el navegador.</p>
               </div>
             </div>
           } @else {
@@ -371,6 +401,10 @@ export class VoiceModeSelectorComponent {
   readonly volume = input<number>(80);
   readonly showVolume = input<boolean>(true);
   readonly showTestButton = input<boolean>(true);
+  /** Voz y velocidad del equipo; se quita al elegir la de toda la tienda. */
+  readonly showDeviceControls = input<boolean>(true);
+  /** ¿Usa la de la tienda? `null` = aquí no aplica. */
+  readonly inherited = input<boolean | null>(null);
   readonly testing = input<boolean>(false);
   readonly activeSource = input<ActiveVoiceSource | null>(null);
   readonly notice = input<string | null>(null);
@@ -381,11 +415,27 @@ export class VoiceModeSelectorComponent {
   readonly rateChange = output<number>();
   readonly volumeChange = output<number>();
   readonly testRequested = output<void>();
+  readonly useStoreRequested = output<void>();
+
+  private readonly injector = inject(Injector);
+  /** Voz que gasta y espera el sí de la persona. */
+  protected readonly asking = signal<VoiceReadoutMode | null>(null);
+  /** `undefined` mientras se lee; `null` si no se pudo leer. */
+  private readonly usage = signal<VoiceUsage | null | undefined>(undefined);
+  protected readonly balance = computed(() => {
+    const usage = this.usage();
+    return usage === undefined ? null : voiceBalanceMessage(usage);
+  });
+  protected readonly canActivate = computed(() => {
+    const usage = this.usage();
+    return usage !== undefined && usage?.enabled !== false;
+  });
 
   readonly modeOptions = VOICE_MODE_OPTIONS;
   readonly minRate = MIN_DEVICE_VOICE_RATE;
   readonly maxRate = MAX_DEVICE_VOICE_RATE;
-  readonly noSpanishMessage = NO_SPANISH_VOICE_MESSAGE;
+  readonly costMessage = VOICE_COST_MESSAGE;
+  readonly installSteps = spanishVoiceSteps(navigator.userAgent, navigator.maxTouchPoints);
   readonly unsupportedMessage = UNSUPPORTED_BROWSER_SPEECH_MESSAGE;
   readonly onlineVoiceNotice = ONLINE_VOICE_NOTICE;
 
@@ -394,7 +444,7 @@ export class VoiceModeSelectorComponent {
   readonly volumeId = computed(() => `vms-volume-${this.uid}`);
 
   readonly usesDeviceVoice = computed(
-    () => this.mode() === 'device' || this.mode() === 'auto',
+    () => this.showDeviceControls() && this.mode() !== 'vendix',
   );
 
   readonly resolvedVoice = computed(() =>
@@ -418,15 +468,27 @@ export class VoiceModeSelectorComponent {
           !this.browserSpeech.hasSpanishVoices())),
   );
 
-  sourceLabel(source: ActiveVoiceSource): string {
-    return activeVoiceSourceLabel(source);
+  protected inUse(source: ActiveVoiceSource): string {
+    return voiceInUseLabel(this.mode(), source);
   }
 
   selectMode(mode: VoiceReadoutMode): void {
     this.browserSpeech.unlock();
-    if (mode !== this.mode()) {
-      this.modeChange.emit(mode);
-    }
+    this.asking.set(null);
+    if (mode === this.mode()) return;
+    if (this.mode() === 'device') void this.askBeforeSpending(mode);
+    else this.modeChange.emit(mode);
+  }
+
+  protected activate(mode: VoiceReadoutMode): void {
+    this.asking.set(null);
+    this.modeChange.emit(mode);
+  }
+
+  private async askBeforeSpending(mode: VoiceReadoutMode): Promise<void> {
+    this.usage.set(undefined);
+    this.asking.set(mode);
+    this.usage.set(await this.injector.get(VoiceUsageService).load());
   }
 
   onVoiceSelect(event: Event): void {

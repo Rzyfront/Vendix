@@ -71,11 +71,11 @@ export class PanelVoiceTestService {
       }
 
       // QUI-1298 (M3): un 401/403 de permisos o agente apagado nunca debe
-      // marcar respaldo ni mentir que ahora se usa «Voz de este equipo».
+      // marcar respaldo ni mentir que ahora se usa «Voz del dispositivo».
       if (outcome.kind === 'permission') {
         this.notice.set(
           outcome.message ||
-            'No tienes permiso para probar la voz Vendix desde aquí.',
+            'No tienes permiso para probar la Voz de Vendix desde aquí.',
         );
         return;
       }
@@ -84,7 +84,7 @@ export class PanelVoiceTestService {
         const msg =
           outcome.kind === 'quota_or_plan'
             ? autoFallbackNotice(outcome.message)
-            : 'No se pudo usar la voz Vendix; probando con la voz de este equipo.';
+            : 'No se pudo usar la Voz de Vendix; probando con la voz del dispositivo.';
         this.prefs.markFallbackToDevice(msg);
         this.notice.set(msg);
         await this.testDevice(false);
@@ -92,7 +92,7 @@ export class PanelVoiceTestService {
         this.notice.set(
           outcome.kind === 'quota_or_plan' && outcome.message
             ? outcome.message
-            : 'No se pudo reproducir la voz Vendix en este momento. Puedes probar la voz de este equipo.',
+            : 'No se pudo reproducir la Voz de Vendix en este momento. Puedes probar la voz del dispositivo.',
         );
       }
     } finally {
@@ -115,7 +115,7 @@ export class PanelVoiceTestService {
     } else if (result.reason === 'unsupported') {
       this.notice.set(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
     } else if (result.reason !== 'cancelled') {
-      this.notice.set('No se pudo reproducir la voz de este equipo.');
+      this.notice.set('No se pudo reproducir la voz del dispositivo.');
     }
   }
 

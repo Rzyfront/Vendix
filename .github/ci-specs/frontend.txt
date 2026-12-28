@@ -63,6 +63,8 @@
 **/core/services/vex-voice-announcer.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
+**/core/services/vexi-voice-pipeline.service.spec.ts
+**/core/services/voice-move-notice.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
@@ -725,6 +727,7 @@
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
 **/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
+**/shared/components/voice-mode-selector/voice-mode-selector.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
 **/shared/constants/module-industries.spec.ts

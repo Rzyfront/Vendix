@@ -82,6 +82,8 @@ export interface StoreSettings {
   bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
+  /** QUI-1466 — Voz de los equipos que no eligieron la suya. Sin clave = la del dispositivo. */
+  voice?: { default_mode?: 'device' | 'vendix' | 'auto' };
   /**
    * Master switch for the Vexi assistant. Mirrors backend `VexiSettings`.
    *

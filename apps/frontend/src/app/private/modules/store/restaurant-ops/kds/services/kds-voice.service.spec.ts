@@ -94,6 +94,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
 
   beforeEach(() => {
     localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
+    localStorage.removeItem(KdsVoicePreferencesService.LEGACY_STORAGE_KEY);
     finishPlaying = null;
     settings = signal<any>({ restaurant: { kds_voice_enabled: true } });
     player = {
@@ -149,6 +150,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     http.verify();
     voice.leave();
     localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
+    localStorage.removeItem(KdsVoicePreferencesService.LEGACY_STORAGE_KEY);
   });
 
   it('apagada por defecto, con los cinco avisos de fábrica', () => {
@@ -428,24 +430,35 @@ describe('KdsVoiceService (QUI-1272)', () => {
   });
 
   describe('modos de voz en KDS (QUI-1298)', () => {
-    it('pantalla nueva arranca en «voz de este equipo»; pantalla ya encendida sin modo conserva «Voz Vendix»', () => {
+    it('pantalla nueva arranca en «voz de este equipo»; la que hablaba con Vendix sin elegirla pasa a ella y se avisa una vez (QUI-1466)', () => {
       localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
       const fresh = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
       expect(fresh.mode()).toBe('device');
 
       localStorage.setItem(
-        KdsVoicePreferencesService.STORAGE_KEY,
+        KdsVoicePreferencesService.LEGACY_STORAGE_KEY,
         JSON.stringify({ enabled: true, kinds: ['new'], volume: 90 }),
       );
       const legacyOn = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
-      expect(legacyOn.mode()).toBe('vendix');
+      expect(legacyOn.mode()).toBe('device');
+      expect(legacyOn.enabled()).toBeTrue();
+      expect(legacyOn.moved()).toBeTrue();
 
       localStorage.setItem(
-        KdsVoicePreferencesService.STORAGE_KEY,
+        KdsVoicePreferencesService.LEGACY_STORAGE_KEY,
         JSON.stringify({ enabled: false, kinds: ['new'], volume: 90 }),
       );
       const legacyOff = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
       expect(legacyOff.mode()).toBe('device');
+      expect(legacyOff.moved()).toBeFalse();
+
+      localStorage.setItem(
+        KdsVoicePreferencesService.LEGACY_STORAGE_KEY,
+        JSON.stringify({ enabled: true, mode: 'auto' }),
+      );
+      const chosen = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
+      expect(chosen.mode()).toBe('auto');
+      expect(chosen.moved()).toBeFalse();
     });
 
     it('en modo «este equipo» no llama a POST /store/kds/voice y lee varios tickets en orden', async () => {

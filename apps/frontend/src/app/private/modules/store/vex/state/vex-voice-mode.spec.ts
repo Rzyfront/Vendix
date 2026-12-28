@@ -29,6 +29,9 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
     finishTurn: jasmine.Spy;
     notice: jasmine.Spy;
     speakWithDevice: jasmine.Spy;
+    startDeviceTurn: jasmine.Spy;
+    pushDeviceText: jasmine.Spy;
+    finishDeviceTurn: jasmine.Spy;
     interrupt: jasmine.Spy;
     cancelRecording: jasmine.Spy;
   };
@@ -115,6 +118,11 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
           activeTurnId.set(id);
           return Promise.resolve({ ok: true });
         }),
+      startDeviceTurn: jasmine
+        .createSpy('startDeviceTurn')
+        .and.callFake((id: string) => activeTurnId.set(id)),
+      pushDeviceText: jasmine.createSpy('pushDeviceText'),
+      finishDeviceTurn: jasmine.createSpy('finishDeviceTurn'),
       interrupt: jasmine
         .createSpy('interrupt')
         .and.callFake(() => activeTurnId.set(null)),
@@ -158,6 +166,8 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
         },
       ],
     });
+    // La Voz de Vendix se activa a mano (QUI-1466); aquí ya está activada.
+    TestBed.inject(PanelVoicePreferencesService).setMode('vendix');
     store = TestBed.inject(VexChatStore);
     await Promise.resolve();
     seedConversations();
@@ -390,10 +400,11 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
       expect(voice.speakWithDevice.calls.argsFor(0)[1]).toBe(msg.content);
     });
 
-    it('en modo «este equipo» el modo voz no pide speak al servidor y lee al cerrar el turno', async () => {
+    it('en modo «este equipo» el modo voz no gasta IA y lee frase por frase mientras llega la respuesta', async () => {
       const panelVoice = TestBed.inject(PanelVoicePreferencesService);
       panelVoice.setMode('device');
       store.toggleVoiceMode();
+      expect(voice.warm).not.toHaveBeenCalled();
       store.sendMessage('Hola Vex');
       await settle();
 
@@ -403,13 +414,19 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
         { attachmentIds: undefined },
       );
 
-      stream$.next({ type: 'text', content: 'Respuesta de prueba.' });
+      stream$.next({ type: 'text', content: 'Respuesta de prueba. ' });
+      expect(voice.startDeviceTurn).toHaveBeenCalledTimes(1);
+      expect(voice.pushDeviceText.calls.mostRecent().args[1]).toContain('Respuesta de prueba.');
+      expect(voice.finishDeviceTurn).not.toHaveBeenCalled();
+
       stream$.next({ type: 'done' });
       stream$.complete();
       await Promise.resolve();
 
-      expect(voice.speakWithDevice).toHaveBeenCalledTimes(1);
-      expect(voice.speakWithDevice.calls.argsFor(0)[1]).toBe('Respuesta de prueba.');
+      expect(voice.finishDeviceTurn).toHaveBeenCalledTimes(1);
+      expect(voice.finishDeviceTurn.calls.argsFor(0)[1]).toContain('Respuesta de prueba.');
+      expect(voice.startTurn).not.toHaveBeenCalled();
+      expect(api.synthesizeSpeech).not.toHaveBeenCalled();
     });
 
     it('en modo automático si «Escuchar» falla con Voz Vendix pasa una sola vez a la voz del equipo', async () => {
@@ -424,6 +441,20 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
 
       expect(voice.speakWithDevice).toHaveBeenCalledTimes(1);
       expect(panelVoice.activeSource()).toBe('device');
+    });
+
+    it('en automático, si el servidor avisa que no hay saldo, sigue la voz del dispositivo sin esperar el final', async () => {
+      const panelVoice = TestBed.inject(PanelVoicePreferencesService);
+      panelVoice.setMode('auto');
+      store.toggleVoiceMode();
+      store.sendMessage('Hola Vex');
+      await settle();
+      expect(voice.startDeviceTurn).not.toHaveBeenCalled();
+
+      stream$.next({ type: 'voice_notice', message: 'Se acabó la lectura en voz de este mes.' });
+      expect(voice.startDeviceTurn).toHaveBeenCalledTimes(1);
+      expect(panelVoice.activeSource()).toBe('device');
+      expect(store.voice_in_use()).toBe('Automática · Voz del dispositivo · gratis');
     });
   });
 });

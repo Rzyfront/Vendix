@@ -57,7 +57,7 @@ describe('KdsVoiceBarComponent (QUI-1272)', () => {
 
   it('indica la voz activa cuando la voz está encendida', () => {
     activeSource.set('device');
-    expect(createBar().activeSourceChip()).toBe('Voz de este equipo');
+    expect(createBar().activeSourceChip()).toBe('Voz del dispositivo · gratis');
     enabled.set(false);
     expect(createBar().activeSourceChip()).toBeNull();
   });

@@ -1,4 +1,5 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { StoreVoiceModeService } from '../../../../../../core/services/store-voice-mode.service';
 import {
   DEFAULT_DEVICE_VOICE_RATE,
   DEFAULT_VOICE_VOLUME,
@@ -11,8 +12,6 @@ import { KDS_VOICE_KINDS, type KdsVoiceKind } from '../utils/kds-voice-phrases.u
 
 /** Lo que marca quien está frente a la pantalla viene apagado. */
 const DEFAULT_KINDS: readonly KdsVoiceKind[] = ['new', 'ready', 'cancelled', 'delayed', 'expired'];
-/** QUI-1298 — pantalla nueva de cocina arranca en «Voz de este equipo». */
-const DEFAULT_KDS_MODE: VoiceReadoutMode = 'device';
 
 /**
  * QUI-1272 / QUI-1298 — preferencias de voz de ESTA pantalla: encendida, modo
@@ -20,24 +19,33 @@ const DEFAULT_KDS_MODE: VoiceReadoutMode = 'device';
  * volumen. Viven en `localStorage`, como `KdsDisplayService`. El interruptor de
  * la tienda (`restaurant.kds_voice_enabled`) es aparte.
  *
- * Regla de compatibilidad (QUI-1298):
- * - Pantalla nueva: modo `'device'` (voz de este equipo).
- * - Pantalla con preferencia previa guardada SIN `mode` y `enabled: true`:
- *   conserva `'vendix'` hasta que la persona lo cambie.
+ * Sin elegir, la pantalla usa la voz de la tienda, que empieza en la del
+ * dispositivo. Al pasar de la versión 1 (QUI-1466), «device» y «auto» se
+ * conservan porque alguien los eligió; la de Vendix pudo ser heredada: pasa a
+ * la del dispositivo y se avisa una vez (`moved`), con la opción de volver.
  */
 @Injectable({ providedIn: 'root' })
 export class KdsVoicePreferencesService {
-  static readonly STORAGE_KEY = 'vendix:kds-voice/v1';
+  static readonly STORAGE_KEY = 'vendix:kds-voice/v2';
+  static readonly LEGACY_STORAGE_KEY = 'vendix:kds-voice/v1';
+
+  readonly storeMode = inject(StoreVoiceModeService).mode;
 
   private readonly _enabled = signal(false);
   private readonly _kinds = signal<ReadonlySet<KdsVoiceKind>>(new Set(DEFAULT_KINDS));
-  private readonly _mode = signal<VoiceReadoutMode>(DEFAULT_KDS_MODE);
+  /** `null` = la de la tienda. */
+  private readonly _ownMode = signal<VoiceReadoutMode | null>(null);
+  private readonly _moved = signal(false);
   private readonly _voiceURI = signal<string | null>(null);
   private readonly _rate = signal<number>(DEFAULT_DEVICE_VOICE_RATE);
   private readonly _volume = signal<number>(DEFAULT_VOICE_VOLUME);
 
   readonly enabled = this._enabled.asReadonly();
-  readonly mode = this._mode.asReadonly();
+  readonly mode = computed<VoiceReadoutMode>(() => this._ownMode() ?? this.storeMode());
+  /** Esta pantalla no eligió voz: usa la de la tienda. */
+  readonly inherited = computed(() => this._ownMode() === null);
+  /** Falta avisar que la voz pasó a ser la del dispositivo. */
+  readonly moved = computed(() => this._moved() && this.mode() === 'device');
   readonly voiceURI = this._voiceURI.asReadonly();
   readonly rate = this._rate.asReadonly();
   /** 0-100. */
@@ -57,7 +65,20 @@ export class KdsVoicePreferencesService {
   }
 
   setMode(mode: VoiceReadoutMode): void {
-    this._mode.set(mode);
+    this._ownMode.set(mode);
+    this._moved.set(false);
+    this.persist();
+  }
+
+  /** Vuelve a la voz de la tienda. */
+  useStoreMode(): void {
+    this._ownMode.set(null);
+    this.persist();
+  }
+
+  /** «Entendido»: el aviso del cambio de voz no se repite. */
+  acknowledgeMove(): void {
+    this._moved.set(false);
     this.persist();
   }
 
@@ -87,12 +108,14 @@ export class KdsVoicePreferencesService {
 
   private restore(): void {
     try {
-      const raw = localStorage.getItem(KdsVoicePreferencesService.STORAGE_KEY);
+      const current = localStorage.getItem(KdsVoicePreferencesService.STORAGE_KEY);
+      const raw = current ?? localStorage.getItem(KdsVoicePreferencesService.LEGACY_STORAGE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as {
         enabled?: unknown;
         kinds?: unknown;
         mode?: unknown;
+        moved?: unknown;
         voiceURI?: unknown;
         rate?: unknown;
         volume?: unknown;
@@ -100,13 +123,12 @@ export class KdsVoicePreferencesService {
       const wasEnabled = saved.enabled === true;
       this._enabled.set(wasEnabled);
 
-      if (isVoiceReadoutMode(saved.mode)) {
-        this._mode.set(saved.mode);
-      } else {
-        // Preferencia guardada antes de QUI-1298: quien ya tenía voz encendida
-        // conserva Voz Vendix; quien no, usa voz de este equipo.
-        this._mode.set(wasEnabled ? 'vendix' : DEFAULT_KDS_MODE);
+      if (isVoiceReadoutMode(saved.mode) && (current || saved.mode !== 'vendix')) {
+        this._ownMode.set(saved.mode);
       }
+      // En la versión 1, encendida y sin modo guardado, también sonaba Vendix.
+      const spokeVendix = saved.mode === 'vendix' || (wasEnabled && !isVoiceReadoutMode(saved.mode));
+      this._moved.set(current ? saved.moved === true : spokeVendix);
 
       if (typeof saved.voiceURI === 'string' && saved.voiceURI.trim()) {
         this._voiceURI.set(saved.voiceURI.trim());
@@ -133,7 +155,8 @@ export class KdsVoicePreferencesService {
         KdsVoicePreferencesService.STORAGE_KEY,
         JSON.stringify({
           enabled: this._enabled(),
-          mode: this._mode(),
+          mode: this._ownMode(),
+          moved: this._moved(),
           voiceURI: this._voiceURI(),
           rate: this._rate(),
           kinds: [...this._kinds()],
