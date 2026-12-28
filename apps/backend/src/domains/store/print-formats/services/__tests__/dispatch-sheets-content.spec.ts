@@ -86,6 +86,14 @@ describe('Guía de ruta', () => {
     external_carrier: null,
     origin_location: { name: 'Bodega Norte', code: 'BOD-1' },
     assistants: [{ external_name: 'Luis Gil', external_id_number: '80111', role: 'cargue' }],
+    store: {
+      name: 'Mi Tienda',
+      legal_name: null,
+      tax_id: null,
+      logo_url: 'stores/1/logo.png',
+      addresses: [{ address_line1: 'Cll 10 # 5-20', city: 'Bogotá' }],
+      organizations: { legal_name: 'Mi Tienda S.A.S.', tax_id: '900123456-7', logo_url: null },
+    },
     stops: [
       stop(1, {
         customer_name: 'Ana <Ruiz>',
@@ -124,8 +132,20 @@ describe('Guía de ruta', () => {
     new DispatchRouteDataProvider({
       dispatch_routes: { findFirst: async () => row },
       dispatch_route_stops: { findMany: async () => [] },
-    } as never).fetchDocumentData(1, 7);
+    } as never, { signUrl: async (key: string) => `https://s3.test/${key}` } as never).fetchDocumentData(1, 7);
   const sheet = async (over?: object) => htmlOf('dispatch_route', await dataOf(route(over)));
+
+  it('dice de qué tienda es, con su logo, y que es una guía de ruta', async () => {
+    const html = await sheet();
+    const text = textOf(html);
+    for (const piece of [
+      'Mi Tienda', 'NIT: 900123456-7', 'Cll 10 # 5-20, Bogotá', 'Guía de ruta #RUT-7',
+    ]) {
+      expect(text).toContain(piece);
+    }
+    expect(html).toContain('src="https://s3.test/stores/1/logo.png"');
+    expect(html).not.toContain('vlogomono.png');
+  });
 
   it('trae vehículo, conductor y cada parada con su cliente, dirección y valor', async () => {
     const html = await sheet();

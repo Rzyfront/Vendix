@@ -9,7 +9,7 @@ import { PrintTemplateCompilerService } from './print-template-compiler.service'
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
 import { KitchenSheet, kitchenSheetVariables } from '../lib/kitchen-sheet';
 import { usesKitchenSheet } from '../lib/kitchen-sheet-definition';
-import { routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
+import { ROUTE_SHEET_TITLE, routeArticlesBlock, routeSheetBlock } from '../lib/route-sheet-html';
 import { RollTableColumn, fitRollTableColumns } from '../lib/roll-table-columns';
 import {
   PRINT_LOGO_DEFAULT_SIZE_MM,
@@ -522,6 +522,9 @@ export class PrintLayoutComposerService {
         (date) => `${formatStoreDate(date, zone)} ${formatStoreTime(date, zone)}`,
       );
       if (block !== null) return block;
+      if (section.type === 'document_info') {
+        return ROUTE_SHEET_TITLE + this.renderDocumentInfoSection(section, data, mode);
+      }
     }
 
     switch (section.type) {

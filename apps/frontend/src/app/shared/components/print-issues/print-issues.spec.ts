@@ -223,6 +223,19 @@ describe('Avisos de falla de Vendix Print', () => {
     expect(row(2).textContent).toContain('Usar otra impresora');
   });
 
+  it('si su impresora cambió de papel, ofrece las del papel de la hoja y no «Reintentar»', async () => {
+    await show([job({ format_type: 'quotation', paper: 'sheet', error_code: 'paper_changed' })], {
+      printers: [printer(7, 'Cocina'), printer(8, 'Barra'), printer(9, 'Láser', true, 216)],
+    });
+    expect(button('Reintentar')).toBeUndefined();
+    expect(button('Imprimir desde el navegador')).toBeDefined();
+    button('Usar otra impresora')!.click();
+    await settle();
+    const options = page().querySelector('app-selector')!.textContent;
+    expect(options).toContain('Láser');
+    expect(options).not.toContain('Barra');
+  });
+
   it('si el reintento falla lo dice y vuelve a pedir la lista', async () => {
     await show([job({})]);
     api.retry.and.returnValue(throwError(() => new Error('x')));

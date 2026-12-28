@@ -26,4 +26,5 @@
 
 - 2026-12-28: servidor, app 1.1, pantallas y guías hechos. Las pruebas corren en GitHub (PR #2352).
 - 2026-12-28, revisión r1: la guía de ruta sale con paradas, cobros, vehículo, conductor y artículos (los mismos datos y cuentas del PDF, en `dispatch-routes/utils/route-sheet.util.ts`); la remisión de fábrica trae número, fecha, cliente, dirección y quién la lleva; una regla de un área borrada ya no estorba; todas las copias comparten un límite de nueve minutos.
+- 2026-12-28, revisión r2: la guía de ruta dice la tienda, su NIT, su logo y «Guía de ruta»; cada trabajo de la lista trae el papel con el que se armó, y con ese se ofrecen las impresoras y «Reintentar»; «Imprimir ruta» muestra que está trabajando.
 - Falta: probar en papel con una impresora de hojas real (`apps/print/PRUEBA.md`, punto 7).

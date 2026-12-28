@@ -38,6 +38,9 @@ const table = (columns: Column[], rows: string[][]) =>
     )
     .join('')}</tbody></table>`;
 
+/** Qué hoja es, encima de su número: la plantilla de fábrica solo trae el número. */
+export const ROUTE_SHEET_TITLE = '<div class="doc-number">Guía de ruta</div>';
+
 /**
  * QUI-1455 — los bloques propios de la guía de ruta, con lo mismo que su PDF
  * (`dispatch-routes/route-flow/pdf-export.service.ts`). Ni las paradas ni los

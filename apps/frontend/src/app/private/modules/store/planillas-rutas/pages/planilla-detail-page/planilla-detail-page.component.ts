@@ -358,7 +358,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
                   [filters]="[]"
                   [actions]="documentalActions()"
                   [showActions]="true"
-                  triggerLabel="Acciones"
+                  [triggerLabel]="printingRoute() ? 'Imprimiendo…' : 'Acciones'"
                   triggerIcon="more-horizontal"
                   (actionClick)="onDocumentalAction($event)"
                 ></app-options-dropdown>
@@ -729,6 +729,9 @@ export class PlanillaDetailPageComponent {
     return i < 0 ? 0 : i;
   });
 
+  /** Mientras el servidor decide si la guía sale por su impresora o por el visor. */
+  readonly printingRoute = signal(false);
+
   /** True while the route's remisiones are being rendered and printed. */
   readonly printingNotes = signal(false);
 
@@ -749,7 +752,12 @@ export class PlanillaDetailPageComponent {
 
   /** Documental / AI actions surfaced in the Paradas options dropdown. */
   readonly documentalActions = computed<DropdownAction[]>(() => [
-    { label: 'Imprimir ruta', icon: 'printer', action: 'print' },
+    {
+      label: this.printingRoute() ? 'Imprimiendo ruta…' : 'Imprimir ruta',
+      icon: 'printer',
+      action: 'print',
+      disabled: this.printingRoute(),
+    },
     {
       label: this.printingNotes() ? 'Imprimiendo remisiones…' : 'Imprimir remisiones',
       icon: 'printer',
@@ -1393,8 +1401,14 @@ export class PlanillaDetailPageComponent {
   /** Por su impresora de hojas, si tiene; si no, en el visor de PDF como siempre. */
   async print(): Promise<void> {
     const route = this.route();
-    if (route && (await this.dispatchNotePrint.printRouteDirect(route.id))) return;
-    this.showPdfViewer.set(true);
+    if (this.printingRoute()) return;
+    this.printingRoute.set(true);
+    try {
+      if (route && (await this.dispatchNotePrint.printRouteDirect(route.id))) return;
+      this.showPdfViewer.set(true);
+    } finally {
+      this.printingRoute.set(false);
+    }
   }
 
   /** Prints every remisión of the route in one dialog (S3), configured format. */

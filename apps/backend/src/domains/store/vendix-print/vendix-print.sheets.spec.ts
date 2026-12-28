@@ -171,6 +171,20 @@ describe('Vendix Print — hojas carta y media carta', () => {
       await paper(roll, 216);
       expect(t.db.rows('print_jobs')[0]).toMatchObject({ status: 'failed', error_code: 'paper_changed' });
     });
+
+    it('la lista dice el papel de cada trabajo, aunque su impresora ya tenga otro', async () => {
+      t.route(STORE, 'quotation', sheets);
+      await print('quotation', '5');
+      t.db.rows('print_routes').length = 0;
+      await paper(sheets, 80);
+      await store(() => t.jobs.printTest(roll.id, 'a'));
+      const { data } = await store(() => t.jobs.list({}));
+      expect(data.map((j) => [j.status, j.paper, j.printer.paper_width_mm])).toEqual([
+        ['pending', 'roll', 80],
+        ['failed', 'sheet', 80],
+      ]);
+      expect(data[0]).not.toHaveProperty('content_meta');
+    });
   });
 
   describe('si falla', () => {

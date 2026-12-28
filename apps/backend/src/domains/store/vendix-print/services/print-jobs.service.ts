@@ -23,7 +23,7 @@ import {
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintDestination, PrintDestinationsService, PrintTarget } from './print-destinations.service';
 import { assertCanPrint, visibleJobs } from '../utils/print-access.util';
-import { SheetPage, isSheetPaper, sheetPageOf } from '../utils/print-paper.util';
+import { PaperKind, SheetPage, isSheetPaper, sheetPageOf } from '../utils/print-paper.util';
 import {
   finishSheet,
   isSafeLocalSheet,
@@ -275,11 +275,17 @@ export class PrintJobsService {
         orderBy: { id: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
-        select: JOB_VIEW,
+        select: { ...JOB_VIEW, content_meta: true },
       }),
       this.prisma.print_jobs.count({ where }),
     ]);
-    return { data, total, page, limit };
+    return {
+      // El papel de la hoja, no el de su impresora: a esa le pudieron cambiar el papel.
+      data: data.map(({ content_meta, ...job }) => ({ ...job, paper: paperOf(content_meta) })),
+      total,
+      page,
+      limit,
+    };
   }
 
   /**
@@ -380,7 +386,7 @@ export class PrintJobsService {
       page?: SheetPage;
     } | null;
     const sheetPrinter = isSheetPaper(paperWidthMm);
-    if (sheetPrinter !== !!saved?.page) {
+    if (sheetPrinter !== (paperOf(job.content_meta) === 'sheet')) {
       // La hoja de prueba sirve en cualquiera; lo demás, solo en su papel.
       if (job.format_type === null && !saved?.local) return testSheet(paperWidthMm);
       throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PAPER_MISMATCH_001);
@@ -591,6 +597,10 @@ export class PrintJobsService {
     return storeId;
   }
 }
+
+/** Papel con el que se armó un trabajo: solo una hoja guarda su página. */
+const paperOf = (contentMeta: Prisma.JsonValue): PaperKind =>
+  (contentMeta as { page?: SheetPage } | null)?.page ? 'sheet' : 'roll';
 
 const sheetMeta = (page: SheetPage) => ({
   width_mm: page.width_mm,

@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { S3Service } from '../../../../common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
 import { withLiveRouteTotals } from '../../dispatch-routes/utils/release-note-stops';
@@ -15,12 +16,23 @@ import { IDocumentDataProvider } from '../interfaces/document-data-provider.inte
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+import { signStoreLogoUrl } from '../lib/print-logo.util';
 
 const { select: PDF_NOTE_SELECT } = ROUTE_PDF_INCLUDE.stops.include.dispatch_note;
 
-/** Lo mismo que lee el PDF de la ruta, más el transportista y el teléfono del cliente. */
+/** Lo mismo que lee el PDF de la ruta, más la tienda, el transportista y el teléfono del cliente. */
 const ROUTE_SHEET_INCLUDE = {
   ...ROUTE_PDF_INCLUDE,
+  store: {
+    select: {
+      name: true,
+      legal_name: true,
+      tax_id: true,
+      logo_url: true,
+      addresses: { take: 1, select: { address_line1: true, city: true } },
+      organizations: { select: { legal_name: true, tax_id: true, logo_url: true } },
+    },
+  },
   external_carrier: { select: { name: true, code: true, contact_person: true } },
   stops: {
     ...ROUTE_PDF_INCLUDE.stops,
@@ -97,7 +109,13 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
   readonly formatType: print_format_type_enum =
     'dispatch_route' as unknown as print_format_type_enum;
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  private readonly logger = new Logger(DispatchRouteDataProvider.name);
+
+  // `s3Service` opcional como en `quotation.provider.ts`: Nest siempre lo inyecta.
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly s3Service?: S3Service,
+  ) {}
 
   async fetchDocumentData(
     storeId: number,
@@ -124,7 +142,10 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
     }
 
     const [live] = await withLiveRouteTotals(this.prisma, [route]);
-    return this.mapRouteToPrintData(withDerivedStops(live));
+    return {
+      ...this.mapRouteToPrintData(withDerivedStops(live)),
+      store: await this.storeIdentity(route.store),
+    };
   }
 
   async getSampleData(_storeId?: number): Promise<StandardPrintDataModel> {
@@ -257,7 +278,25 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
   // Mapeo interno
   // ============================================================
 
-  private mapRouteToPrintData(route: any): StandardPrintDataModel {
+  /** Quién despacha, con los mismos respaldos que la vista previa de Plantillas. */
+  private async storeIdentity(store: any): Promise<StandardPrintDataModel['store']> {
+    const org = store?.organizations;
+    const address = store?.addresses?.[0];
+    return {
+      name: store?.name || '',
+      legal_name: org?.legal_name || store?.legal_name || undefined,
+      tax_id: store?.tax_id || org?.tax_id || '',
+      address: address?.address_line1 || undefined,
+      city: address?.city || undefined,
+      logo_url: await signStoreLogoUrl(
+        this.s3Service,
+        store?.logo_url || org?.logo_url,
+        this.logger,
+      ),
+    };
+  }
+
+  private mapRouteToPrintData(route: any): Omit<StandardPrintDataModel, 'store'> {
     const vehicle = route.vehicle || {};
     const driver = route.driver_user || {};
     const carrier = route.external_carrier || {};
@@ -294,10 +333,6 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
     });
 
     return {
-      store: {
-        name: '',
-        tax_id: '',
-      },
       document: {
         id: route.id,
         number: String(route.route_number),

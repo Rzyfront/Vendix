@@ -134,6 +134,8 @@ export interface PrintJob {
   error_message: string | null;
   created_at: string;
   printed_at: string | null;
+  /** Papel con el que se armó. Solo viene en la lista de trabajos. */
+  paper?: PaperKind;
   printer: { id: number; name: string; agent_id: number; paper_width_mm: number };
 }
 
