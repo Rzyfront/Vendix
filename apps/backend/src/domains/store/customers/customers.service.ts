@@ -92,7 +92,7 @@ const CUSTOMER_PRIVATE_COLUMNS = {
  * gastó. Lo usan el resumen de la ficha (`findOne`: Pedidos, Gasto total,
  * Última compra) y el saldo abierto del agente (`getOpenBalanceForAgent`).
  */
-const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
+export const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
   order_state_enum.cancelled,
   order_state_enum.refunded,
   order_state_enum.draft,

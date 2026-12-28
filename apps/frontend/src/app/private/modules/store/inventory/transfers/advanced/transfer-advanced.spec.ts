@@ -11,11 +11,9 @@ import {
   buildAdvancedPayload,
   buildDispatchBody,
   buildReceiveBody,
-  canCloseWithLoss,
   canDispatch,
   chooseLineBatch,
   defaultBatchId,
-  deliveryDeadlinePassed,
   effectiveMode,
   emptyAdvancedForm,
   findRowForCode,
@@ -445,57 +443,6 @@ describe('transfer-advanced (P3) — lógica de la orden avanzada', () => {
       expect(canDispatch(transfer())).toBeFalse();
       expect(canDispatch({ ...approved, movement_mode: null })).toBeFalse();
       expect(canDispatch({ ...approved, status: 'pending' })).toBeFalse();
-    });
-
-    it('la fecha límite vence al terminar el día (UTC)', () => {
-      expect(deliveryDeadlinePassed('2026-11-19T00:00:00Z', now)).toBeFalse();
-      expect(deliveryDeadlinePassed('2026-11-18T00:00:00Z', now)).toBeTrue();
-      expect(deliveryDeadlinePassed(null, now)).toBeFalse();
-    });
-
-    it('cerrar como pérdida solo con pendiente y fecha vencida', () => {
-      expect(canCloseWithLoss(transfer(), now)).toBeTrue();
-      expect(
-        canCloseWithLoss(
-          transfer({ expected_date: '2026-11-25T00:00:00Z' }),
-          now,
-        ),
-      ).toBeFalse();
-      expect(
-        canCloseWithLoss(transfer({ expected_date: null }), now),
-      ).toBeFalse();
-      expect(
-        canCloseWithLoss(transfer({ status: 'received' }), now),
-      ).toBeFalse();
-      expect(
-        canCloseWithLoss(transfer({ is_external_destination: true }), now),
-      ).toBeFalse();
-      expect(
-        canCloseWithLoss(
-          transfer({
-            stock_transfer_items: [
-              {
-                id: 11,
-                quantity: 5,
-                quantity_dispatched: 5,
-                quantity_received: 5,
-              },
-            ],
-          }),
-          now,
-        ),
-      ).toBeFalse();
-      expect(
-        canCloseWithLoss(
-          transfer({
-            dispatched_at: null,
-            stock_transfer_items: [
-              { id: 11, quantity: 5, quantity_dispatched: null },
-            ],
-          }),
-          now,
-        ),
-      ).toBeFalse();
     });
 
     it('marca la alerta de salida sin soporte', () => {

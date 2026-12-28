@@ -49,6 +49,7 @@ export const CONSENT_SOURCE_LABELS: Record<string, string> = {
   whatsapp_keyword: 'Respondió una palabra de baja por WhatsApp',
   whatsapp_button: 'Botón de baja de la plantilla de WhatsApp',
   unsubscribe_link: 'Enlace de baja',
+  bulk_edit: 'Edición masiva',
 };
 
 /** Labels of `crm_consent_events.consent`. */

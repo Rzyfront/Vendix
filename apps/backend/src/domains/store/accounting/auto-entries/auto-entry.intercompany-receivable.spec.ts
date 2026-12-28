@@ -210,7 +210,11 @@ describe('AutoEntryService · CxC intercompañía leída del asiento (r2 H5)', (
       expect(await service.retryIntercompanyTransfer(pending())).toEqual({ id: 11 });
       expect(amounts(post.mock.calls[0][0])).toEqual([[600, 0], [0, 600]]);
       expect(post.mock.calls[0][0].entry_date).toEqual(entry_date);
-      expect(link).toHaveBeenCalledWith({ organization_id: 1, transfer_id: 7 });
+      expect(link).toHaveBeenCalledWith({
+        organization_id: 1,
+        transfer_id: 7,
+        source_type: 'intercompany_transfer.received',
+      });
     });
 
     it('usa el valor que ya registró la otra tienda', async () => {
