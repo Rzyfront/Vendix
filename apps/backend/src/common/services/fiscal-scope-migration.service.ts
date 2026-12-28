@@ -46,6 +46,24 @@ const FISCAL_SCOPE_TX_LIMITS = {
 };
 
 /**
+ * Avisos de la bandeja contable que no dejan un asiento por registrar en este
+ * cambio: el movimiento cuelga de una venta, un costo o una entrega que no está en
+ * la contabilidad, o el asiento ya existe. Si ese origen está fallando, tiene su
+ * propia fila, que sí cuenta. Reintentados después, entran al libro de su origen.
+ */
+const NOTICES_WITHOUT_ENTRY = [
+  { error_message: { startsWith: 'SKIPPED_SALE_COST_NOT_BOOKED' } },
+  {
+    AND: [
+      { error_message: { startsWith: 'SKIPPED_ORIGIN_UNPOSTED' } },
+      // El origen no se pudo leer: todavía puede faltar el asiento.
+      { NOT: { error_message: { contains: 'No se pudo comprobar el origen' } } },
+    ],
+  },
+  { error_message: { startsWith: 'DETECTED_' } },
+];
+
+/**
  * Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo.
  * Las retenciones pendientes no están: no se quitan solas y el día 1 lo frenarían.
  */
@@ -609,7 +627,7 @@ export class FiscalScopeMigrationService {
     }
 
     const pendingEntries = await client.accounting_entry_failures.count({
-      where: { organization_id, resolved_at: null },
+      where: { organization_id, resolved_at: null, NOT: NOTICES_WITHOUT_ENTRY },
     });
     if (pendingEntries > 0) {
       const store_names = await this.storesWithPendingEntries(
@@ -651,7 +669,12 @@ export class FiscalScopeMigrationService {
   ): Promise<string[]> {
     const rows: Array<{ store_id: number | null }> =
       await client.accounting_entry_failures.findMany({
-        where: { organization_id, resolved_at: null, store_id: { not: null } },
+        where: {
+          organization_id,
+          resolved_at: null,
+          store_id: { not: null },
+          NOT: NOTICES_WITHOUT_ENTRY,
+        },
         distinct: ['store_id'],
         select: { store_id: true },
       });
