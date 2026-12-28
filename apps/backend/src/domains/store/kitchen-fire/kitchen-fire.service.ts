@@ -4220,7 +4220,6 @@ export class KitchenFireService {
         is_delivery_only: true,
         kitchen_ticket_id: true,
         order_item_id: true,
-        order_item: { select: { order_id: true } },
         kitchen_ticket: { select: { kds_id: true, status: true, order_id: true } },
       },
     });
@@ -4236,8 +4235,6 @@ export class KitchenFireService {
         store_id,
         ticketId,
         ticketItemId,
-        // La línea pudo pasar a la cuenta de una habitación; el ticket no cambia.
-        orderId: row.order_item?.order_id ?? row.kitchen_ticket.order_id,
         ticketOrderId: row.kitchen_ticket.order_id,
         orderItemId: row.order_item_id,
         to: deliveryOnly ? 'pending' : 'in_preparation',
@@ -4371,14 +4368,19 @@ export class KitchenFireService {
     store_id: number;
     ticketId: number;
     ticketItemId: number;
-    /** Orden donde está hoy la línea. */
-    orderId: number;
     /** Orden del ticket: su entrega pudo quedar anotada ahí antes de pasar a otra. */
     ticketOrderId: number;
     orderItemId: number;
     to: 'pending' | 'in_preparation';
   }) {
-    const { store_id, ticketId, ticketItemId, orderId, ticketOrderId, orderItemId, to } = params;
+    const { store_id, ticketId, ticketItemId, ticketOrderId, orderItemId, to } = params;
+    // La línea pudo pasar a la cuenta de una habitación; el ticket no cambia. Se
+    // lee solo al deshacer: marcar «Listo» no paga esta consulta.
+    const line = await this.prisma.order_items.findFirst({
+      where: { id: orderItemId },
+      select: { order_id: true },
+    });
+    const orderId = line?.order_id ?? ticketOrderId;
     const lastDelivery = await this.prisma.order_events.findFirst({
       where: { order_id: { in: [orderId, ticketOrderId] }, order_item_id: orderItemId, event_type: 'item_delivered' },
       orderBy: { id: 'desc' },

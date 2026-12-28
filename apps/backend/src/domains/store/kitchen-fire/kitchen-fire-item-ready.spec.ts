@@ -370,7 +370,10 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       t.prisma.order_events = {
         findFirst: jest.fn().mockResolvedValue({ payload: automatic ? { automatic: true } : null }),
       };
-      t.prisma.order_items = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+      t.prisma.order_items = {
+        findFirst: jest.fn().mockResolvedValue({ order_id: 7 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
       t.prisma.audit_logs = { create: jest.fn().mockResolvedValue({}) };
       return t;
     }
@@ -402,11 +405,7 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
 
     it('si el plato ya pasó a la cuenta de una habitación, se deshace en esa cuenta', async () => {
       const t = delivered(true);
-      const findItem = t.prisma.kitchen_ticket_items.findFirst.getMockImplementation();
-      t.prisma.kitchen_ticket_items.findFirst.mockImplementation(async (args: any) => ({
-        ...(await findItem(args)),
-        order_item: { order_id: 500, is_takeaway: false },
-      }));
+      t.prisma.order_items.findFirst.mockResolvedValue({ order_id: 500 });
       await t.service.unmarkTicketItemReady(1);
       expect(t.prisma.order_events.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: expect.objectContaining({ order_id: { in: [500, 7] } }) }),
