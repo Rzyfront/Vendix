@@ -641,7 +641,11 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
           status: 'warning',
           action: 'skip',
           existing_id: resolution.customer_id,
-          issues: [issue(undefined, 'already_member', CRM_SEGMENT_MEMBER_TEXTS.alreadyMember, 'warning')],
+          // Found by one datum while another is of nobody: the member may be somebody else.
+          issues: [
+            issue(undefined, 'already_member', CRM_SEGMENT_MEMBER_TEXTS.alreadyMember, 'warning'),
+            ...loadable.warnings.filter((i) => i.code === 'partial_match'),
+          ],
         };
       }
       return {
