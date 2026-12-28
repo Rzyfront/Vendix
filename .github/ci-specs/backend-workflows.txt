@@ -6,10 +6,13 @@ src/ai-engine/ai-agent.parallel-reads.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
 src/ai-engine/ai-engine.pool-dedup.spec.ts
 src/ai-engine/ai-engine.pool-uses.spec.ts
+src/ai-engine/ai-config-security.spec.ts
+src/ai-engine/ai-engine.reload.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
 src/ai-engine/ai-engine.service.plan-gate.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
 src/ai-engine/guardrail/agent-guardrail.service.spec.ts
+src/ai-engine/classifier/classifier-client.service.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
 src/ai-engine/sandbox/codemode-bridge.service.spec.ts
 src/ai-engine/tasks/agent-durable-session.service.spec.ts
@@ -64,6 +67,7 @@ src/ai-engine/tools/tool-router.agent-core.spec.ts
 src/ai-engine/tools/tool-router.service.spec.ts
 src/ai-engine/tools/tool-sheets.spec.ts
 src/ai-engine/vex-classifier.service.spec.ts
+src/ai-engine/vex-classifier.regression.spec.ts
 src/common/access/home-panels.parity.spec.ts
 src/common/access/module-industries.parity.spec.ts
 src/common/access/store-module-gate.service.spec.ts
@@ -566,6 +570,7 @@ src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
+src/domains/store/vex/services/plan-approval.service.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts
@@ -670,9 +675,11 @@ src/domains/store/workflows/secrets/workflow-secrets.service.spec.ts
 src/domains/store/workflows/templates/workflow-templates.catalog.spec.ts
 src/domains/store/workflows/templates/workflow-templates.service.spec.ts
 src/domains/store/workflows/workflows.controllers.spec.ts
+src/domains/superadmin/ai-engine/ai-api-keys.service.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
 src/domains/superadmin/subscriptions/services/active-subscriptions.service.spec.ts
 src/domains/superadmin/subscriptions/services/ai-pool-rates-admin.service.spec.ts
+src/domains/superadmin/ai-engine/ai-engine.service.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts
 src/domains/superadmin/support/support.service.stats.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-alerts.service.spec.ts

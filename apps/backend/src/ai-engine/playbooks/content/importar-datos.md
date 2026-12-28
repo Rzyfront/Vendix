@@ -269,4 +269,4 @@ Verificador puro `importar-datos:v1` sobre `import_status` después de `confirm`
 ## alternative
 Si este proceso llega sin pasos, no sabes cuál de estas dos es la causa: importar desde el chat aún no está disponible, o el rol no incluye `store:imports:use`. Di las dos, sin culpar al rol.
 Mientras tanto: si hay un proceso `carga-masiva-*` para ese módulo, síguelo; si no, la persona puede subir el archivo en Configuración > Importación inteligente o con «Carga con plantilla» en el módulo.
-Los archivos de Excel, CSV, TSV o TXT que no entran por el chat se suben en Configuración > Importación inteligente. Ahí no se reciben imágenes: las fotos se agregan al editar cada producto.
+Los archivos de Excel, CSV, TSV o TXT que no entran por el chat se suben en Configuración > Importación inteligente. Ahí no se reciben imágenes: las fotos se agregan en Productos, con «Carga de Imágenes» o al editar cada producto.

@@ -222,11 +222,11 @@
           @if (hours().length) {
             <section>
               <h2 class="mb-3 text-lg font-bold text-text-primary">A qué hora pasan</h2>
-              <div class="flex h-40 items-stretch gap-1 sm:gap-2">
+              <div class="flex h-40 items-stretch gap-1 overflow-x-auto sm:gap-2">
                 @for (hour of hours(); track hour.hour) {
                   <button
                     type="button"
-                    class="flex min-w-0 flex-1 flex-col text-center text-xs text-text-secondary"
+                    class="flex min-w-7 flex-1 flex-col text-center text-xs text-text-secondary"
                     [attr.aria-label]="hourLabel(hour.hour) + ': ' + count(hour.count, 'intento', 'intentos')"
                     [title]="hourLabel(hour.hour) + ' · ' + count(hour.count, 'intento', 'intentos') + ' · ' + money(hour.amount)"
                     (click)="openList('Frenado a la(s) ' + hourLabel(hour.hour), { kind: 'blocked', hour: hour.hour })"

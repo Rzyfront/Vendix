@@ -3652,6 +3652,34 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'AI configuration already exists (duplicate provider+model)',
   },
+  // QUI-1479: API Keys guardadas del motor de IA.
+  AI_KEY_001: {
+    code: 'AI_KEY_001',
+    httpStatus: 404,
+    devMessage: 'Esa clave guardada ya no existe.',
+  },
+  AI_KEY_002: {
+    code: 'AI_KEY_002',
+    httpStatus: 503,
+    devMessage:
+      'La clave no se guardó: a este servidor le falta la llave con la que se protegen las claves. Hay que configurarla antes de guardar.',
+  },
+  AI_KEY_003: {
+    code: 'AI_KEY_003',
+    httpStatus: 400,
+    devMessage: 'La clave guardada y el modelo son de proveedores distintos.',
+  },
+  AI_KEY_004: {
+    code: 'AI_KEY_004',
+    httpStatus: 409,
+    devMessage:
+      'La clave está en uso. Cámbiala en sus modelos antes de eliminarla.',
+  },
+  AI_KEY_005: {
+    code: 'AI_KEY_005',
+    httpStatus: 400,
+    devMessage: 'El proveedor rechazó la clave. No se guardó.',
+  },
   AI_CONFIG_003: {
     code: 'AI_CONFIG_003',
     httpStatus: 400,

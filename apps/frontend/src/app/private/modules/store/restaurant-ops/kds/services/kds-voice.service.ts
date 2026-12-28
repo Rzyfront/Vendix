@@ -649,8 +649,9 @@ export class KdsVoiceService {
 
   private stopPlayback(): void {
     this.player.stop();
-    // El anuncio de un pago no es de la cocina: termina de sonar.
-    if (this.spoken.owner() !== 'payments') this.browserSpeech.stop();
+    // El anuncio de un pago o lo que lee Vex no es de la cocina: termina de sonar.
+    const speaker = this.spoken.owner();
+    if (!speaker || speaker === 'kitchen') this.browserSpeech.stop();
   }
 
   private silence(): void {

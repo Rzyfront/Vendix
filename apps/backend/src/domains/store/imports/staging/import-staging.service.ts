@@ -1187,7 +1187,8 @@ export class ImportStagingService {
    * applied when the cell is read (`layoutRow`), so a later one still counts.
    * Without the person's answer, what the file does with its decimals never
    * decides a «12.900»: if it would make it 12,9 the cell is not saved and the
-   * message says how to write it. The rest stays as it always read.
+   * message says how to write it. Neither is a «2,500», with any separator.
+   * The rest stays as it always read.
    */
   private async typedCells(
     run: StagingRunRecord,
@@ -1212,7 +1213,9 @@ export class ImportStagingService {
       const suggested = layout.parses.find((op) => op.decimal && op.suggested_by && columnRef(op.col) === ref)?.decimal;
       const separator = decimals.get(ref)?.separator ?? suggested;
       if (!separator) continue;
-      if (separatorUsesOf(out[ref]).includes(`${separator}three`)) throw invalid(twoReadingsMessage(out[ref]), { reason: 'two_readings', column: ref });
+      const uses = separatorUsesOf(out[ref]);
+      // «2,500» in a file with decimal points: its comma may be the decimal one of who types.
+      if (uses.includes(`${separator}three`) || uses.includes(',three')) throw invalid(twoReadingsMessage(out[ref]), { reason: 'two_readings', column: ref });
       out[ref] = typedFigure(out[ref], separator);
     }
     return out;

@@ -127,6 +127,8 @@ export class PaymentDisclaimerService {
         { dedupe_key: `payment_disclaimer:${version}` },
       );
     } catch (error) {
+      // Sin avisar todavía: la vuelta siguiente lo intenta otra vez.
+      this.told.delete(storeId);
       this.logger.warn(`PAYVAL_DISCLAIMER notification failed store=${storeId}: ${(error as Error)?.message}`);
     }
   }

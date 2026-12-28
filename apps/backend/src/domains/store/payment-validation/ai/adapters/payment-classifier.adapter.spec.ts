@@ -10,6 +10,7 @@ jest.mock('../../../../../ai-engine/decisions/decisions-choice.client', () => ({
 
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { ClassificationInput } from '../../payment-validation.types';
+import { AI_CONFIG_KEY_INCLUDE } from '../../../../../ai-engine/ai-config-security';
 import { PaymentClassifierAdapter, estimateDecisionsTokens } from './payment-classifier.adapter';
 import { PROMPT_INJECTION_GUARD, SOURCE_BANK_GUIDANCE } from './payment-ai.schemas';
 
@@ -45,7 +46,7 @@ function build(opts: { allowed?: boolean; target?: boolean; app?: Record<string,
     },
   };
   const adapter = new PaymentClassifierAdapter(decisions as never, extraction as never, aiPool as never, prisma as never);
-  return { adapter, decisions, extraction, aiPool };
+  return { adapter, decisions, extraction, aiPool, prisma };
 }
 
 describe('PaymentClassifierAdapter', () => {
@@ -80,6 +81,16 @@ describe('PaymentClassifierAdapter', () => {
       ['CONSISTENT', 'FRAUD_SUSPECTED', 'INCONSISTENT', 'INSUFFICIENT_DATA'],
     );
     expect(JSON.parse(call.state)).toEqual(JSON.parse(JSON.stringify(DATA)));
+  });
+
+  it('QUI-1479: reads the model with its saved key', async () => {
+    const { adapter, decisions, prisma } = build();
+    decisions.askChoice.mockResolvedValue({ ok: true, choice: 'CONSISTENT', confidence: 0.9, tokens: 40, cost: 0 });
+    await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
+    expect(prisma.ai_engine_applications.findUnique).toHaveBeenCalledWith({
+      where: { key: 'payment_validation_classifier' },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
+    });
   });
 
   it('QUI-1477: decisions ok without usage still charges one classification, with the same key', async () => {

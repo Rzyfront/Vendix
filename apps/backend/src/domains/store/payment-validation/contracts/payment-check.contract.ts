@@ -34,6 +34,8 @@ export interface PaymentCheckSaleOption {
   order_label: string;
   amount: number;
   registered_at: string;
+  /** El comprobante guardado en la venta dice otro valor que el aviso. Solo advierte. */
+  receipt_warning?: string;
 }
 
 export interface PaymentCheckAnswer {

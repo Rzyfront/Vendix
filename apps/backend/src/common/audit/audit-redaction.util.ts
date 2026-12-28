@@ -19,6 +19,7 @@ const SECRET_KEYS: ReadonlySet<string> = new Set([
   'token',
   'api_key',
   'apikey',
+  'api_key_ref',
   'private_key',
   'technical_key',
   'p12',

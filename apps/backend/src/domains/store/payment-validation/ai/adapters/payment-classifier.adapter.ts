@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { AI_CONFIG_KEY_INCLUDE } from '../../../../../ai-engine/ai-config-security';
 import { DecisionsChoiceClient } from '../../../../../ai-engine/decisions/decisions-choice.client';
 import { AiExtractionService } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
@@ -118,7 +119,7 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
     try {
       app = await this.prisma.ai_engine_applications.findUnique({
         where: { key: appKey },
-        include: { config: true },
+        include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
       });
     } catch {
       return notConfigured();

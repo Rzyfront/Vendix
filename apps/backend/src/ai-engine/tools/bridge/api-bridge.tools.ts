@@ -14,6 +14,7 @@ import {
 import {
   changeRiskWarning,
   IRREVERSIBLE_DOMAINS,
+  typedToolRefusal,
 } from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
@@ -247,12 +248,24 @@ function labelOf(field: string): string {
     auto_max_amount: 'Tope de la validación automática',
     auto_threshold: 'Puntaje mínimo de la validación automática',
     ai_enabled: 'Revisar comprobantes con IA',
+    disclaimer_version: 'Aviso de responsabilidad, versión',
+    payment_source: 'De dónde sale la plata',
   };
 
   if (known[field]) return known[field];
 
   const spaced = field.replace(/_/g, ' ');
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** Current value of a field; some reads group it («ai_enabled» comes as `ai.enabled`). */
+function currentValue(current: Record<string, unknown>, field: string): unknown {
+  if (current[field] !== undefined) return current[field];
+  const [group, ...rest] = field.split('_');
+  const nested = current[group];
+  return nested && typeof nested === 'object'
+    ? (nested as Record<string, unknown>)[rest.join('_')]
+    : undefined;
 }
 
 /**
@@ -859,6 +872,9 @@ export function createApiBridgeTools({
           };
         }
 
+        const typed = typedToolRefusal(method, entry.path);
+        if (typed) return { status: 'error' as const, message: typed };
+
         const scopes = callerScopes();
         if (!holdsRoutePermission(entry.requiredPermissions, scopes)) {
           return {
@@ -929,7 +945,7 @@ export function createApiBridgeTools({
               .map(([field, value]) => ({
                 field,
                 label: labelOf(field),
-                from: current ? (current[field] ?? null) : undefined,
+                from: current ? (currentValue(current, field) ?? null) : undefined,
                 to: typeof value === 'object' ? JSON.stringify(value) : value,
               }))
           : undefined;
@@ -1002,6 +1018,11 @@ export function createApiBridgeTools({
             error: `No encontré esa operación en el sistema.`,
             next_step: 'Revisa las rutas válidas con list_endpoints.',
           });
+        }
+
+        const typed = typedToolRefusal(method, entry.path);
+        if (typed) {
+          return JSON.stringify({ applied: false, error: typed, next_step: typed });
         }
 
         const attachmentId = args.attachment_id

@@ -16,8 +16,8 @@ import {
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router } from '@angular/router';
-import { catchError, concatMap, filter, finalize } from 'rxjs/operators';
-import { EMPTY, forkJoin, from, Observable, of } from 'rxjs';
+import { catchError, concatMap, filter, finalize, takeUntil } from 'rxjs/operators';
+import { concat, EMPTY, forkJoin, from, merge, Observable, of, Subject, timer } from 'rxjs';
 import {
   DialogService,
   StickyHeaderComponent,
@@ -1286,6 +1286,10 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   private readonly confirmSentTarget = signal<KitchenTicket['status'] | null>(null);
   /** Numera los envíos: uno nuevo, o cerrar, deja sin efecto lo que faltaba del anterior. */
   private confirmAttempt = 0;
+  /** Envíos de esta ventana que siguen sin respuesta. */
+  private readonly confirmSends = new Set<Subject<never>>();
+  /** Se corrigió una marca después de enviar. */
+  private confirmEdited = false;
 
   /** El ticket de la ventana, en vivo. Si sale de memoria queda el último, ya cerrado. */
   readonly confirmTicket = linkedSignal<
@@ -1338,6 +1342,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   onConfirmEdited(): void {
     if (this.confirmSaving()) return;
     this.confirmAttempt += 1;
+    this.confirmEdited = true;
     this.confirmSentTarget.set(null);
   }
 
@@ -1392,7 +1397,17 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       }, KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS);
     };
 
-    from(requests)
+    // Una corrección sale cuando el servidor respondió lo anterior: si llegaran al
+    // revés, la marca vieja le ganaría. Sin respuesta en ese tiempo, sale igual.
+    const earlier = this.confirmEdited ? [...this.confirmSends] : [];
+    this.confirmEdited = false;
+    const answered = new Subject<never>();
+    this.confirmSends.add(answered);
+    const earlierAnswered = earlier.length
+      ? merge(...earlier).pipe(takeUntil(timer(KdsBoardPageComponent.MUTATION_SSE_TIMEOUT_MS)))
+      : EMPTY;
+
+    concat(earlierAnswered, from(requests))
       .pipe(
         concatMap((send) => {
           if (!isCurrent()) return EMPTY;
@@ -1401,6 +1416,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         }),
         finalize(() => {
           clearTimeout(slow);
+          this.confirmSends.delete(answered);
+          answered.complete();
           this.finishMutation(ticketId);
         }),
         takeUntilDestroyed(this.destroyRef),
