@@ -289,7 +289,6 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['Hoja1', ['Nombre', 'Cedula', 'Anticipo de nomina', 'Fecha']],
       ['Hoja1', ['Trabajador', 'Vale', 'Fecha']],
       ['Hoja1', ['Funcionario', 'Cédula', 'Anticipo']],
-      ['Movimientos', ['Producto', 'Entradas', 'Salidas', 'Empleado', 'Vale']],
     ])('una hoja visible con anticipos («%s»: %s), aunque se deje por fuera: 403 sin permiso de nómina, 200 con él', async (sheet, headers) => {
       const { run, source } = await loaded();
       await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '1020304050', 'x', '200000', '4'][i])]], undefined, sheet);
@@ -301,6 +300,14 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       const { run, source } = await loaded();
       const [staff] = await analyze(run, source, [[[...STAFF[0], 'Préstamo'], [...STAFF[1], '200000']]]);
       expect(staff).toMatchObject({ deferred_kind: 'employees', column_map: [], is_payroll: true });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('un kardex con lo que se le dio a un empleado sigue siendo kardex: la marca pide los dos permisos', async () => {
+      const { run, source } = await loaded();
+      const [stock] = await analyze(run, source, [[['Producto', 'Entradas', 'Salidas', 'Empleado', 'Vale'], ['Arroz', '4', '0', 'Ana Ruiz', '200000']]], undefined, 'Movimientos');
+      expect(stock).toMatchObject({ target_key: null, unsupported_kind: 'inventory_movements', is_payroll: true });
       expect(await status(run, source, EMPLOYEES)).toBe(403);
       expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
