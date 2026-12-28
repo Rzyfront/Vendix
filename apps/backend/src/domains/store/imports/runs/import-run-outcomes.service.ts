@@ -6,7 +6,6 @@ import { formatStoreDate, resolveStoreTimezoneOrDefault } from '@common/utils/st
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import {
-  importCancelKey,
   type ImportNotificationType,
   type ImportRunStatus,
   type NeedsInputReason,
@@ -25,6 +24,7 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
+import { clearImportCancel } from '../common/import-cancel-signal';
 import { renewImportDraftLife } from './import-run-draft-life';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
@@ -187,8 +187,9 @@ const counter = (counters: unknown, key: string): number => {
  *   unique, so the call is made once per exit.
  * - The first end of the run (`importRunMoveFinishes`): `import.run.finished`
  *   with the Vex reservation taken and cleared in the same statement.
- * - Leaving the load: the cooperative cancel key `import:cancel:{public_id}`
- *   is deleted, so a later «Continuar» does not stop on a stale request.
+ * - Leaving the load: what was asked in `import:cancel:{public_id}` for this
+ *   launch is deleted. If Redis fails there, a later «Continuar» does not
+ *   stop on it either: it is another launch (u6-02).
  * - A load that ends `cancelled` (nothing was ever applied) loses its
  *   staging at once (§13.3 «borra el staging»), whoever moved it: the
  *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
@@ -229,7 +230,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval';
     // Each effect is independent: one that fails (a slow staging delete)
     // never takes away the bell nor `import.run.finished` of the move.
-    if (fromLoad) await this.step(move, 'cancel-key', () => this.clearCancelKey(facts.public_id));
+    if (fromLoad) await this.step(move, 'cancel-key', () => clearImportCancel(this.redis, facts.public_id, move.job_id ?? facts.apply_job_id));
     if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
       await this.step(move, 'staging', () => this.discardStaging(facts));
     }
@@ -481,9 +482,5 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       );
       if (deleted < IMPORT_STAGING_DELETE_CHUNK) return;
     }
-  }
-
-  private async clearCancelKey(publicId: string): Promise<void> {
-    await this.redis.del(importCancelKey(publicId)).catch(() => 0);
   }
 }

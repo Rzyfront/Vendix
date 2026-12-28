@@ -1222,6 +1222,7 @@ export class ImportApplyRepository {
       from: { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
       to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
       sets_completion: check.sets_completion,
+      job_id: from.job_id,
     };
   }
 

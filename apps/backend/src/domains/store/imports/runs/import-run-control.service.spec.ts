@@ -162,7 +162,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       const { run, job } = await setupRun(h, h.a, skus('Z', 3), { status: 'applying', heartbeat_at: new Date() });
       // The run is applying (job claimed): the API only leaves the request.
       expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('requested');
-      expect(await env.redis.get(importCancelKey(run.public_id))).toBe('1');
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBe(JOB);
       const asked = await runRow(h, run.id);
       expect(asked.status).toBe('applying');
       // When the person asked stays on the run (audit, §13.3).
@@ -519,6 +519,119 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     });
   });
 
+  // ─── u6-02: the signal of one load never stops the next one ─────────────
+
+  /** Redis answers nothing the next time the signal is deleted (its last step when a load ends). */
+  const redisFailsOnDelete = (env: Env, publicId: string) => {
+    for (const method of ['del', 'eval'] as const) {
+      const real = (env.redis as any)[method].bind(env.redis);
+      let failed = false;
+      jest.spyOn(env.redis as any, method).mockImplementation(async (...args: any[]) => {
+        if (!failed && args.includes(importCancelKey(publicId))) {
+          failed = true;
+          throw new Error('Connection is closed.');
+        }
+        return real(...args);
+      });
+    }
+  };
+
+  it('u6-02 · Redis falla al borrar la señal al terminar una carga cancelada: «Continuar» carga lo que faltaba, sin repetir', async () => {
+    await withTwoStores(async (h) => {
+      const { env, w, run, loaded } = await cancellable(h, 'RF', [1]);
+      redisFailsOnDelete(env, run.public_id);
+      await w.confirm(run.public_id);
+      expect(await w.work()).toBe('partial');
+      expect(await loaded()).toEqual(loadedAll(100));
+      // The signal of the first load is still in Redis.
+      expect(await env.redis.get(importCancelKey(run.public_id))).not.toBeNull();
+
+      env.clock.current += 1;
+      await w.resume(run.public_id);
+      expect(await w.work()).toBe('completed');
+      expect(await loaded()).toEqual(loadedAll(250));
+    });
+  });
+
+  it('u6-02 · con la señal vieja todavía en Redis, cancelar después de «Continuar» se detiene: en espera y ya cargando', async () => {
+    await withTwoStores(async (h) => {
+      const { env, w, run, loaded } = await cancellable(h, 'RC', [1, 2]);
+      redisFailsOnDelete(env, run.public_id);
+      await w.confirm(run.public_id);
+      expect(await w.work()).toBe('partial');
+      await w.resume(run.public_id);
+      // Waiting in the queue.
+      expect(await w.cancel(run.public_id)).toBe('stopped');
+      expect(await w.work()).toBe('skipped');
+      expect(await loaded()).toEqual(loadedAll(100));
+      // Already loading: page 2 is written while «Cancelar» arrives.
+      await w.resume(run.public_id);
+      expect(await w.work()).toBe('partial');
+      expect(await loaded()).toEqual(loadedAll(200));
+      await w.resume(run.public_id);
+      expect(await w.work()).toBe('completed');
+      expect(await loaded()).toEqual(loadedAll(250));
+    });
+  });
+
+  it('u6-02 · una señal con el formato viejo (la API anterior durante el despliegue) detiene la carga', async () => {
+    await withTwoStores(async (h) => {
+      const { env, w, run, loaded } = await cancellable(h, 'RO', []);
+      await w.confirm(run.public_id);
+      await env.redis.set(importCancelKey(run.public_id), '1', 'EX', 600);
+      // Nothing written yet: it ends discarded.
+      expect(await w.work()).toBe('cancelled');
+      expect(await loaded()).toEqual(loadedAll(0));
+    });
+  });
+
+  it('u6-02 · el worker muere en la primera página de un relanzamiento: la señal de la carga anterior no lo descarta', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('RD', 2), {
+        status: 'applying',
+        apply_job_id: `${JOB}-2`,
+        heartbeat_at: new Date(env.clock.now()),
+      });
+      await env.redis.set(importCancelKey(run.public_id), JOB, 'EX', 600);
+      const later = new Date(env.clock.now() + 3 * 60_000);
+      expect(await env.reconciler.reconcile(later)).toMatchObject({ back_to_ready: 1, cancelled: 0 });
+
+      // The same death with the signal of THIS load: it ends discarded.
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'applying' WHERE id = $1`, run.id);
+      await env.redis.set(importCancelKey(run.public_id), `${JOB}-2`, 'EX', 600);
+      expect(await env.reconciler.reconcile(later)).toMatchObject({ back_to_ready: 0, cancelled: 1 });
+    });
+  });
+
+  it('u6-02 · «Cancelar» de la carga anterior llega tarde, con otra ya en marcha: no la detiene ni borra su cancelación', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('RL', 2), { status: 'applying', heartbeat_at: new Date() });
+      const key = importCancelKey(run.public_id);
+      const relaunchedBeforeSet = (asked: boolean) => {
+        const set = env.redis.set.bind(env.redis);
+        jest.spyOn(env.redis, 'set').mockImplementationOnce(async (...args: any[]) => {
+          await h.tx.$executeRawUnsafe(
+            `UPDATE import_runs SET apply_job_id = $2, cancel_requested_at = ${asked ? 'now()' : 'NULL'} WHERE id = $1`,
+            run.id,
+            asked ? `${JOB}-3` : `${JOB}-2`,
+          );
+          return (set as any)(...args);
+        });
+      };
+      const late = () => asAuthor(h.a, () => env.control.cancel(run.public_id));
+      relaunchedBeforeSet(false);
+      await expect(late()).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_CANCELLABLE' });
+      expect(await env.signals.cancelRequested(run.public_id, `${JOB}-2`)).toBe(false);
+      expect((await runRow(h, run.id)).cancel_requested_at).toBeNull();
+
+      relaunchedBeforeSet(true);
+      await expect(late()).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_CANCELLABLE' });
+      expect(await env.redis.get(key)).toBe(`${JOB}-3`);
+    });
+  });
+
   // ─── Analysis cancellation (another process) ────────────────────────────
 
   it('cancelar con el job de análisis en otro proceso: el siguiente trozo escribe 0 filas y la clave se borra al confirmar', async () => {
@@ -542,7 +655,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       env.analyzeQueue.getJob.mockResolvedValue({ getState: async () => 'active', remove: jest.fn() } as any);
       const view = await asAuthor(h.a, () => env.runs.cancel(run.public_id));
       expect(view.status).toBe('cancelled');
-      expect(await env.redis.get(importCancelKey(run.public_id))).toBe('1');
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBe('analysis');
       expect((await runRow(h, run.id)).cancel_requested_at).not.toBeNull();
 
       // Between two chunks: the conditioned INSERT writes nothing, nor a new table.

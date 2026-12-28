@@ -23,6 +23,7 @@ import {
   type NeedsInputReason,
   type StageProgress,
 } from '../contracts/imports-contract';
+import { IMPORT_CANCEL_ANALYSIS } from '../common/import-cancel-signal';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { importAnalyzeJobId } from '../analysis/import-analyze.types';
 import { ImportRunLimitsService } from './import-run-limits.service';
@@ -201,7 +202,8 @@ export class ImportRunsService {
 
     let moved: boolean;
     if (from === 'analyzing') {
-      await this.redis.set(importCancelKey(run.public_id), '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
+      // Its own value: if it stays behind, it never stops a later load (u6-02).
+      await this.redis.set(importCancelKey(run.public_id), IMPORT_CANCEL_ANALYSIS, 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
       const result = await this.prisma.import_runs.updateMany({
         where: { id: run.id, status: 'analyzing' },
         data: { status: 'cancelled', needs_input_reason: null, cancel_requested_at: new Date() },

@@ -592,7 +592,7 @@ export class ImportApplyRunner {
         : computed;
 
     if (run.status === 'queued') {
-      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id))) {
+      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id, jobId))) {
         return this.stopQueued(run, jobId, keys, 'cancel');
       }
       const got = await this.locks.acquireAll(run.public_id, keys);
@@ -667,7 +667,7 @@ export class ImportApplyRunner {
       // «Descartar» that arrived before the first page of this job (u2-07,
       // §13.3): nothing written yet → `cancelled` (or `partial` for a
       // continuation); otherwise the check runs between pages.
-      const early = (await this.signals.cancelRequested(run.public_id)) ? ({ kind: 'cancel' } as const) : null;
+      const early = (await this.signals.cancelRequested(run.public_id, jobId)) ? ({ kind: 'cancel' } as const) : null;
       let stop: LoopStop | null;
       try {
         stop = early ?? (await this.loadTables(plans, state));
@@ -690,7 +690,7 @@ export class ImportApplyRunner {
   private async saveOnly(run: ImportApplyRunRow, jobId: string): Promise<ImportApplyOutcome> {
     const db = this.tx.base();
     if (run.status === 'queued') {
-      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id))) {
+      if (run.cancel_requested_at || (await this.signals.cancelRequested(run.public_id, jobId))) {
         return this.stopQueued(run, jobId, [], 'cancel');
       }
       if (!(await this.repo.claimApplying(db, run.store_id, run.id, jobId, new Date(this.clock.now())))) return 'skipped';
@@ -2475,7 +2475,7 @@ export class ImportApplyRunner {
 
   /** Between pages: «Descartar», then the 55-minute plan and SIGTERM. */
   private async yieldPoint(state: LoadState): Promise<LoopStop | null> {
-    if (await this.signals.cancelRequested(state.run.public_id)) return { kind: 'cancel' };
+    if (await this.signals.cancelRequested(state.run.public_id, state.jobId)) return { kind: 'cancel' };
     if (this.signals.shutdownRequested()) return { kind: 'chain' };
     if (this.clock.now() - state.started >= IMPORT_LIMITS.applyChainAfterMs) return { kind: 'chain' };
     return null;

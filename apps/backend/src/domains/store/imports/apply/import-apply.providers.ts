@@ -12,7 +12,8 @@ import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { withJobOrigin, type JobOriginSource } from '@common/queue/job-origin';
 import { buildActiveUserRolesWhere } from '@common/utils/role-scope.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { IMPORT_APPLY_QUEUE, importCancelKey } from '../contracts/imports-contract';
+import { IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
+import { importCancelAsked } from '../common/import-cancel-signal';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
 import type { ImportApplyDb } from './import-apply.repository';
@@ -146,9 +147,9 @@ export class ImportApplyShutdownSignals
     return this.stopping;
   }
 
-  async cancelRequested(publicId: string): Promise<boolean> {
+  async cancelRequested(publicId: string, jobId: string): Promise<boolean> {
     try {
-      return (await this.redis.exists(importCancelKey(publicId))) > 0;
+      return await importCancelAsked(this.redis, publicId, jobId);
     } catch {
       return false;
     }

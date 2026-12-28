@@ -8,13 +8,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
   IMPORT_APPLY_QUEUE,
-  importCancelKey,
   isNeedsInputReason,
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
+import { importCancelAsked } from '../common/import-cancel-signal';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -239,7 +239,7 @@ export class ImportApplyReconciler {
     private readonly repo: ImportApplyRepository,
     private readonly locks: ImportApplyLockService,
     private readonly jobs: ImportApplyJobProbe,
-    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'set'>,
+    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'get' | 'set'>,
     private readonly registry: ImportTargetRegistry,
     private readonly launcher: ImportApplyLauncher,
   ) {}
@@ -383,7 +383,7 @@ export class ImportApplyReconciler {
     now: Date,
   ): Promise<'alive' | 'partial' | 'ready' | 'cancelled' | null> {
     if (await this.alive(run, now)) return 'alive';
-    const cancelAsked = await this.cancelRequested(run.public_id);
+    const cancelAsked = await this.cancelRequested(run);
     // Before holding the run row: a long hidden sheet takes its time (u6-17).
     // If the run goes back to `ready` or is cancelled, the move deletes them.
     await this.repo.prepareLoadEnd(this.tx.base(), run);
@@ -460,9 +460,9 @@ export class ImportApplyReconciler {
     return silence <= IMPORT_RECONCILER_QUEUED_GRACE_MS;
   }
 
-  private async cancelRequested(publicId: string): Promise<boolean> {
+  private async cancelRequested(run: CandidateRun): Promise<boolean> {
     try {
-      return (await this.redis.exists(importCancelKey(publicId))) > 0;
+      return await importCancelAsked(this.redis, run.public_id, run.apply_job_id);
     } catch {
       return false;
     }
