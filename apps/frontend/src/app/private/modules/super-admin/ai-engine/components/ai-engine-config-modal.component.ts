@@ -276,6 +276,7 @@ export function applyPricingPerMillion(
 
             @if (keySource() === 'saved') {
               <app-selector
+                class="block"
                 ariaLabel="Clave guardada"
                 placeholder="Selecciona una clave"
                 [options]="savedKeyOptions()"

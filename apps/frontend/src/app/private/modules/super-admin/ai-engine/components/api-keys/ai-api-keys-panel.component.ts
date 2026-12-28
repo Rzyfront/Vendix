@@ -181,7 +181,9 @@ const STATUS: Record<
                     variant="outline"
                     (clicked)="openAssign(key)"
                   >
-                    Usar en todos los modelos de este proveedor
+                    Usar en todos los modelos<span class="hidden sm:inline"
+                      >&nbsp;de este proveedor</span
+                    >
                   </app-button>
                   <app-button
                     size="sm"
