@@ -1056,7 +1056,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         expect(subledgersCard).toHaveBeenLastCalledWith(expect.anything(), run.id, [7]);
-        const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open');
+        const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open')!;
         stock.validateRows.mockClear();
         await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'yes' } as any));
         expect(stock.validateRows).toHaveBeenCalledTimes(1);

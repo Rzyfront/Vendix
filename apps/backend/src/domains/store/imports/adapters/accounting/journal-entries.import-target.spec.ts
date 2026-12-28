@@ -68,7 +68,7 @@ const plan = (data: Data[], extra: Partial<JournalPlanInput> = {}): JournalPlan 
 const line = (voucher: string | null, account_code: string, debit: unknown, credit: unknown = null, entry_date = '15/10/2026', extra: Data = {}): Data =>
   ({ voucher, account_code, debit, credit, entry_date, ...extra });
 /** A balanced entry of two lines. */
-const pair = (voucher: string | null, amount: number, date = '15/10/2026', [debit, credit] = ['510506', '110505']): Data[] =>
+const pair = (voucher: string | null, amount: number, date = '15/10/2026', [debit, credit]: readonly string[] = ['510506', '110505']): Data[] =>
   [line(voucher, debit, amount, null, date), line(voucher, credit, null, amount, date)];
 const codes = (p: JournalPlan) => p.excluded.map((e) => e.code);
 const kinds = (p: JournalPlan) => p.cards.map((c) => c.kind);

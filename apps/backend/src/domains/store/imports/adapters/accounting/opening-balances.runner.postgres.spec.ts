@@ -2728,7 +2728,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       ['proveedores', 'payables_opening', 'accounts_payable'],
     ] as const;
     /** One document of 100 in the portfolio, as `change` left it, and the file with `extra`. */
-    async function against([, target, kind]: (typeof portfolios)[number], change: Row, extra: Row = {}) {
+    async function against([, target, kind]: readonly [string, 'receivables_opening' | 'payables_opening', 'accounts_receivable' | 'accounts_payable'], change: Row, extra: Row = {}) {
       const { store, customer, supplier } = await ready();
       const theirs = target === 'receivables_opening';
       await db()[kind].create({
@@ -2817,7 +2817,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       ['clientes', 'receivables_opening', '1305', '130505', 1],
       ['proveedores', 'payables_opening', '2205', '220505', -1],
     ] as const;
-    async function owing([, target]: (typeof sides)[number]) {
+    async function owing([, target]: readonly [string, 'receivables_opening' | 'payables_opening', ...unknown[]]) {
       const { store, customer, supplier } = await ready();
       const file = (amount = 100) => (target === 'receivables_opening' ? receivables([doc('FV-1', customer.document_number, amount)]) : payables([doc('FC-1', supplier.tax_id, amount)]));
       const loaded = async () => (await documents(store, target === 'receivables_opening' ? 'accounts_receivable' : 'accounts_payable')).filter((d) => d.status !== 'cancelled').length;
@@ -3131,7 +3131,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(await booked(store, '1435')).toBe(60);
       await closeMonth(store, 'Mes del inventario');
 
-      const blocked = async () => (await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true })).preview.blocked_records;
+      const blocked = async () => (await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true })).preview.blocked_records!;
       const [said] = await blocked();
       expect(said.message).toContain(`asiento ${initial.entry_number} por $60`);
       expect(said.message).toContain('Mes del inventario');

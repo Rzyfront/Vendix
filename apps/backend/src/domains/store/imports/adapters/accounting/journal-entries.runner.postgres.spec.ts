@@ -1751,7 +1751,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       const seen = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
       const [entry] = await historical(store);
       // The other one may wait too, if no open month covers today.
-      expect(seen.preview.blocked_records[0].message).toMatch(new RegExp(`${entry.entry_number}.*\\$1.000.*Octubre 2026.*Reabre Octubre 2026`));
+      expect(seen.preview.blocked_records![0].message).toMatch(new RegExp(`${entry.entry_number}.*\\$1.000.*Octubre 2026.*Reabre Octubre 2026`));
 
       await undo(store, job);
       // The one that moves no inventory goes out as always, with the date of today or in its month.
@@ -1826,7 +1826,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
         expect([await cuts(store), await chainOf(initial)]).toEqual([{ by_date: [1_000, 1_000, 0], by_period: [0, 0, 0] }, ['posted']]);
 
         // «Deshacer» before that says the same and stays available.
-        expect((await see(store, job)).blocked_records.map((b) => b.message)).toEqual([expect.stringMatching(new RegExp(`${entry.entry_number} por \\$1\\.000 es de Octubre 2026.*anula en Contabilidad esa anulación`))]);
+        expect((await see(store, job)).blocked_records!.map((b) => b.message)).toEqual([expect.stringMatching(new RegExp(`${entry.entry_number} por \\$1\\.000 es de Octubre 2026.*anula en Contabilidad esa anulación`))]);
         await undo(store, job);
         expect([await stateOf(job), await chainOf(initial)]).toEqual([['blocked/changed_after_import'], ['posted']]);
 
@@ -1851,7 +1851,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
         await annul(store, reversal.id);
         await undo(store, job);
         expect([await stateOf(job), await chainOf(entry.id), await chainOf(initial)]).toEqual([['blocked/period_closed'], ['voided', 'posted'], ['posted']]);
-        expect((await see(store, job)).blocked_records.map((b) => b.message)).toEqual([expect.stringContaining('Reabre Octubre 2026')]);
+        expect((await see(store, job)).blocked_records!.map((b) => b.message)).toEqual([expect.stringContaining('Reabre Octubre 2026')]);
 
         await reopen(store, 'Octubre 2026');
         await undo(store, job);
