@@ -4,11 +4,11 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { supportedBank } from '../payment-validation.types';
+import { neverSendsAccount, supportedBank } from '../payment-validation.types';
 import type { PaymentNoticeOutcome } from '../inbound/payment-notice.types';
 import { LoadedPayment, PaymentMatchingService, lastDigits } from '../services/payment-matching.service';
 import { amountMatches, noticeBankAgrees, withinWindow } from '../services/payment-scoring';
-import { onlyAccountOfBank } from '../services/recipient-account.util';
+import { accountsThatMayReceive, provenLast4 } from '../services/recipient-account.util';
 import { accountsVisibleTo, manageableStores } from './notice-source.access';
 import {
   canReplaceHeld,
@@ -34,6 +34,10 @@ interface StoreAnswer {
   /** Tiene una venta pendiente por ese valor. */
   has_sale: boolean;
   last4: string | null;
+  /** El aviso no dice la cuenta (Nequi) y pudo entrar a una que esta tienda ve. */
+  may_own: boolean;
+  /** El correo tiene más de una cuenta posible, entre todas sus tiendas. */
+  several_accounts: boolean;
 }
 
 type Route = { store: StoreAnswer } | { reason: HoldReason; candidates: number[] };
@@ -62,7 +66,9 @@ function choicesOf(candidates: number[], linked: Array<{ store_id: number }>, ac
 /**
  * QUI-1467 — un correo de la organización sirve a varias tiendas y el aviso no
  * dice de cuál es la venta. Va a la única dueña de la cuenta o, si la comparten,
- * a la única con una venta pendiente por ese valor. Con duda no lo recibe
+ * a la única con una venta pendiente por ese valor. Dos tiendas con su propia
+ * Nequi en el mismo correo siempre son duda: tener la venta no prueba que el
+ * dinero sea de esa tienda. Con duda no lo recibe
  * ninguna: queda aquí hasta que una persona elige. Nunca se copia a varias. Si
  * el mismo pago ya llegó por otro correo de la organización, es su copia.
  */
@@ -130,7 +136,12 @@ export class PaymentNoticeHoldsService {
     if (data.amount == null || !data.occurred_at) return { reason: 'unreadable', candidates: source.store_ids };
     const owners = answers.filter((answer) => answer.owns_account);
     if (owners.length === 1) return this.ifOn(owners[0], 'no_sale');
-    const candidates = owners.length ? owners : answers;
+    const possible = answers.filter((answer) => answer.may_own);
+    // La otra tienda puede no haber registrado su venta todavía: aquí la venta no decide.
+    if (!owners.length && possible.length > 1 && possible.some((answer) => answer.several_accounts)) {
+      return { reason: 'several_accounts', candidates: possible.map((answer) => answer.store_id) };
+    }
+    const candidates = owners.length ? owners : possible.length ? possible : answers;
     const selling = candidates.filter((answer) => answer.has_sale);
     if (selling.length === 1) return this.ifOn(selling[0], 'no_sale');
     return {
@@ -153,32 +164,32 @@ export class PaymentNoticeHoldsService {
 
   /** Corre con el contexto de esa tienda. */
   private async ask(storeId: number, { source, data, recipientProven }: Delivery): Promise<StoreAnswer> {
-    const sources = await storeSources(this.prisma, storeId);
-    const last4 =
-      data.destination_account_last4 ??
-      (recipientProven
-        ? await onlyAccountOfBank(this.prisma, data.bank, source.account_ids, sourceAccounts(sources, source.id))
-        : null);
+    const mail =
+      !data.destination_account_last4 && neverSendsAccount(data.bank)
+        ? await sourceAccounts(this.prisma, await storeSources(this.prisma, storeId), source.id)
+        : undefined;
+    const possible = mail ? await accountsThatMayReceive(this.prisma, data.bank, mail) : [];
+    const last4 = data.destination_account_last4 ?? (recipientProven ? provenLast4(possible, source.account_ids, mail) : null);
     const accounts: Array<{ id: number; account_number: string; bank_name: string; bank_code: string | null }> =
       await this.prisma.bank_accounts.findMany({
         where: accountsVisibleTo(storeId, source.organization_id),
         select: { id: true, account_number: true, bank_name: true, bank_code: true },
       });
-    const reached = accounts.filter(
-      (account) =>
-        !!last4 &&
-        lastDigits(account.account_number) === last4 &&
-        noticeBankAgrees(data.bank, account.bank_name, account.bank_code) !== false,
-    );
+    const ofBank = accounts.filter((account) => noticeBankAgrees(data.bank, account.bank_name, account.bank_code) !== false);
+    const reached = last4 ? ofBank.filter((account) => lastDigits(account.account_number) === last4) : [];
+    // Sin saber la cuenta, una venta a otro banco tampoco es de este aviso.
+    const saleAccounts = last4 ? reached : ofBank;
     return {
       store_id: storeId,
       last4,
       owns_account: reached.length > 0,
-      has_sale: await this.hasSale(data, last4 ? new Set(reached.map((account) => account.id)) : null),
+      has_sale: await this.hasSale(data, new Set(saleAccounts.map((account) => account.id))),
+      may_own: accounts.some((account) => possible.some((each) => each.id === account.id)),
+      several_accounts: possible.length > 1,
     };
   }
 
-  private async hasSale(data: NoticeData, accountIds: Set<number> | null): Promise<boolean> {
+  private async hasSale(data: NoticeData, accountIds: Set<number>): Promise<boolean> {
     if (data.amount == null || !data.occurred_at) return false;
     const settings = await this.matching.getSettings();
     const pending = await this.matching.loadPendingPayments();
@@ -186,7 +197,7 @@ export class PaymentNoticeHoldsService {
       (payment: LoadedPayment) =>
         amountMatches(payment.amount, data.amount as number, settings) &&
         withinWindow(payment, data.occurred_at as Date, settings) &&
-        (payment.bank_account_id == null || !accountIds || accountIds.has(payment.bank_account_id)),
+        (payment.bank_account_id == null || accountIds.has(payment.bank_account_id)),
     );
   }
 

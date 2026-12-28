@@ -38,7 +38,7 @@ export type NoticeSourceUpdate = Partial<{
 
 export interface HeldNotice {
   id: number;
-  reason: 'no_sale' | 'several_stores' | 'unreadable';
+  reason: 'no_sale' | 'several_stores' | 'several_accounts' | 'unreadable';
   bank_name: string | null;
   amount: number | null;
   occurred_at: string | null;
@@ -62,5 +62,6 @@ export const SOURCE_STATE: Record<NoticeSourceState, { label: string; variant: '
 export const HELD_REASON_TEXT: Record<HeldNotice['reason'], string> = {
   no_sale: 'Ninguna tienda tiene todavía una venta por ese valor.',
   several_stores: 'Más de una tienda tiene una venta por ese valor.',
+  several_accounts: 'El aviso no dice a qué cuenta entró, y ese correo avisa de cuentas de varias tiendas.',
   unreadable: 'No pudimos leer el valor o la hora del aviso.',
 };

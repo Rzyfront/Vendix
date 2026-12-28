@@ -542,7 +542,8 @@ export class PaymentMatchingService {
   /**
    * La cuenta de un aviso de Nequi se comprobó al recibirlo; aquí se confirma
    * que siga siendo la única del correo por el que entró (o de la tienda, si el
-   * aviso es de antes de tener varios correos). Si ya no lo es, queda sin cuenta.
+   * aviso es de antes de tener varios correos). Un correo de varias tiendas
+   * cuenta las de todas. Si ya no lo es, queda sin cuenta.
    */
   async withProvenAccount<
     T extends { bank?: string | null; destination_account_last4: string | null; source_id?: number | null },
@@ -559,7 +560,7 @@ export class PaymentMatchingService {
     const proven = new Map<string, string | null>();
     for (const [id, notice] of byKey) {
       const source: SourceAccounts | undefined =
-        notice.source_id != null ? sourceAccounts(sources, notice.source_id) : undefined;
+        notice.source_id != null ? await sourceAccounts(this.prisma, sources, notice.source_id) : undefined;
       proven.set(
         id,
         await onlyAccountOfBank(this.prisma, notice.bank as string, settings.destination_bank_account_ids, source),

@@ -11,6 +11,7 @@ import type { NoticeSource } from '../contracts/notice-source.contract';
 import type { CreateNoticeSourceDto, UpdateNoticeSourceDto } from '../dto/notice-sources.dto';
 import { normalizeForwarder } from '../inbound/email-headers.util';
 import { lastDigits } from '../services/payment-matching.service';
+import type { HeldNotice } from './held-copies';
 import { assertCanEditSource, manageableStores, syncStoreAccounts, visibleAccountIds } from './notice-source.access';
 import {
   asSettingsFields,
@@ -176,13 +177,37 @@ export class PaymentNoticeSourcesService {
         take: 10,
       });
     const known = new Set(listed.map((source) => normalizeForwarder(source.email)));
-    return rows
-      .filter((row) => !known.has(row.unlisted_forwarder_email))
-      .map((row) => ({
-        email: row.unlisted_forwarder_email,
-        last_notice_at: row.received_at.toISOString(),
-        verified: row.signature_verified,
-      }));
+    const latest = new Map<string, (typeof rows)[number]>();
+    const newestFirst = [...rows, ...(await this.heldUnlisted(listed))].sort((a, b) => b.received_at.getTime() - a.received_at.getTime());
+    for (const row of newestFirst) {
+      if (!known.has(row.unlisted_forwarder_email) && !latest.has(row.unlisted_forwarder_email)) latest.set(row.unlisted_forwarder_email, row);
+    }
+    return [...latest.values()].slice(0, 10).map((row) => ({
+      email: row.unlisted_forwarder_email,
+      last_notice_at: row.received_at.toISOString(),
+      verified: row.signature_verified,
+    }));
+  }
+
+  /** Lo mismo, en los avisos de un correo compartido que todavía esperan tienda. */
+  private async heldUnlisted(listed: StoreSource[]) {
+    const shared = listed.filter((source) => source.scope === 'organization').map((source) => source.id);
+    if (!shared.length) return [];
+    const rows = await this.prisma.withoutScope().payment_notice_holds.findMany({
+      where: {
+        source_id: { in: shared },
+        status: { in: ['pending', 'duplicate'] },
+        received_at: { gte: new Date(Date.now() - UNLISTED_DAYS * DAY_MS) },
+        notice: { path: ['unlisted_forwarder_email'], string_contains: '@' },
+      },
+      orderBy: { received_at: 'desc' },
+      select: { notice: true, received_at: true },
+      take: 100,
+    });
+    return rows.map(({ notice, received_at }) => {
+      const held = notice as unknown as HeldNotice;
+      return { unlisted_forwarder_email: held.unlisted_forwarder_email as string, received_at, signature_verified: held.signature_verified };
+    });
   }
 
   private async one(id: number): Promise<NoticeSourceView> {
@@ -351,7 +376,8 @@ export class PaymentNoticeSourcesService {
       if (!unchanged) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORES_FORBIDDEN);
     }
     // Desde esta tienda se reparte: para sacarla se hace desde otra.
-    if (!storeIds.includes(this.storeId())) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORES_INVALID);
+    if (!storeIds.length) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORES_INVALID);
+    if (!storeIds.includes(this.storeId())) throw new VendixHttpException(ErrorCodes.PAYVAL_SOURCE_STORE_CURRENT);
     return storeIds;
   }
 

@@ -61,7 +61,12 @@ export type SourceDb = Pick<StorePrismaService, 'payment_notice_source_stores'>;
  * `payment_notice_source_stores`, que lleva `store_id`: así nunca sale uno de
  * otra tienda.
  */
-export async function storeSources(db: SourceDb, storeId: number): Promise<StoreSource[]> {
+export const storeSources = (db: SourceDb, storeId: number): Promise<StoreSource[]> => readSources(db, storeId);
+
+/** Los de varias tiendas. `db` va sin alcance: quien llama ya sabe que son de un mismo correo. */
+const sourcesOfStores = (db: unknown, storeIds: number[]): Promise<StoreSource[]> => readSources(db as SourceDb, { in: storeIds });
+
+async function readSources(db: SourceDb, storeId: number | { in: number[] }): Promise<StoreSource[]> {
   const rows = (await db.payment_notice_source_stores.findMany({
     where: { store_id: storeId },
     include: { source: { include: SOURCE_RELATIONS } },
@@ -95,14 +100,23 @@ export function noticesOf(source: Pick<StoreSource, 'id' | 'is_primary'>): Recor
 }
 
 /**
- * Las cuentas de un correo y las que avisan a los demás. Un correo que no es de
- * la tienda no tiene ninguna. Las de uno quitado siguen siendo de otro: quitarlo
- * no puede volver dudosas las de los que quedan.
+ * Las cuentas de un correo y las que avisan a los demás. `sources` son los de la
+ * tienda actual; si el correo atiende a varias, se leen también los de las otras.
+ * Un correo que no es de la tienda no tiene ninguna. Las de uno quitado siguen
+ * siendo de otro: quitarlo no puede volver dudosas las de los que quedan.
  */
-export function sourceAccounts(sources: StoreSource[], id: number): SourceAccounts {
+export async function sourceAccounts(
+  prisma: Pick<StorePrismaService, 'withoutScope'>,
+  sources: StoreSource[],
+  id: number,
+): Promise<SourceAccounts> {
+  const source = sources.find((each) => each.id === id);
+  const storeIds = source?.linked_store_ids ?? [];
+  const all = storeIds.length > 1 ? await sourcesOfStores(prisma.withoutScope(), storeIds) : sources;
   return {
-    own: sources.find((source) => source.id === id)?.account_ids ?? [],
-    others: sources.filter((source) => source.id !== id).flatMap((source) => source.account_ids),
+    own: source?.account_ids ?? [],
+    others: all.filter((each) => each.id !== id).flatMap((each) => each.account_ids),
+    store_ids: storeIds,
   };
 }
 

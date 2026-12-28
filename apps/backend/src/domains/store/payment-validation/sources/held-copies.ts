@@ -14,7 +14,7 @@ import {
 } from './notice-copies';
 import { SOURCE_RELATIONS, StoreSource, toStoreSource } from './notice-source.store';
 
-export type HoldReason = 'no_sale' | 'several_stores' | 'unreadable';
+export type HoldReason = 'no_sale' | 'several_stores' | 'several_accounts' | 'unreadable';
 
 /** Lo que se guarda para poder registrar el aviso en la tienda elegida. */
 export interface HeldNotice extends Omit<NoticeData, 'occurred_at' | 'raw_expires_at' | 'received_at'> {

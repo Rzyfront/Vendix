@@ -358,7 +358,7 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     if (repeated || (await this.holds.alreadySeen(source.id, { content_hash }))) return { status: 'duplicate' };
     const sources = await storeSources(this.prisma, store_id);
     const last4 = recipientProven
-      ? await onlyAccountOfBank(this.prisma, data.bank, source.account_ids, sourceAccounts(sources, source.id))
+      ? await onlyAccountOfBank(this.prisma, data.bank, source.account_ids, await sourceAccounts(this.prisma, sources, source.id))
       : null;
     // Without the store scope: the same payment may already be in another store.
     const noticeId = await this.prisma.withoutScope().$transaction(

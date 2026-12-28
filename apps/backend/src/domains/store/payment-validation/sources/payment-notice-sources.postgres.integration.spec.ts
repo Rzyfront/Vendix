@@ -25,6 +25,7 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
   const DOMAIN = 'avisos.example';
   /** Hora de Bogotá de todos los avisos: fija, para que dos envíos nunca caigan en minutos distintos. */
   const [TODAY, NOW] = new Date(run - 5 * 3600_000).toISOString().slice(0, 16).split('T');
+  const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   let sequence = 0;
   let organizationId: number;
   let userId: number;
@@ -39,8 +40,9 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
   };
   const config = { get: (key: string, def?: string) => reception[key] ?? def };
   const signed = { method: 'dkim', verified: true, signing_domain: 'notificacionesbancolombia.com', reason: 'ok' };
-  const signatures = { verify: jest.fn(async () => signed) };
-  const holds = new PaymentNoticeHoldsService(prisma, new PaymentMatchingService(prisma), audit as any);
+  const signatures = { verify: jest.fn(async (): Promise<Record<string, unknown>> => signed) };
+  const matching = new PaymentMatchingService(prisma);
+  const holds = new PaymentNoticeHoldsService(prisma, matching, audit as any);
   /** Otra instancia, como otro servidor. */
   const receiver = () => new PaymentNoticeReceiverService(prisma, {} as any, signatures as any, holds);
   const sources = new PaymentNoticeSourcesService(prisma, audit as any, config as any);
@@ -67,12 +69,12 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
     }
   }
 
-  /** Una tienda con el asistente encendido, una cuenta Bancolombia y ningún correo todavía. */
-  async function seedStore(last4: string, settings: Record<string, unknown> = {}) {
+  /** Una tienda con el asistente encendido, una cuenta (Bancolombia si no se dice otra) y ningún correo todavía. */
+  async function seedStore(last4: string, settings: Record<string, unknown> = {}, bank = 'Bancolombia') {
     const tag = `correos-${run}-${++sequence}`;
     const store = await db.stores.create({ data: { name: tag, slug: tag, organization_id: organizationId } });
     const account = await db.bank_accounts.create({
-      data: { organization_id: organizationId, store_id: store.id, name: 'Ahorros', account_number: `${run}${last4}`, bank_name: 'Bancolombia' },
+      data: { organization_id: organizationId, store_id: store.id, name: 'Ahorros', account_number: `${run}${last4}`, bank_name: bank },
     });
     await db.payment_assistant_settings.create({
       data: {
@@ -101,19 +103,36 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
 
   /** El aviso del banco, reenviado por ese correo. */
   function send(mail: Mail, amount: number, last4: string) {
-    const id = `${run}-${++sequence}`;
     const day = TODAY.split('-').reverse().join('/');
     const text =
       `Bancolombia: Recibiste una transferencia por $${amount.toLocaleString('en-US')} de ANA RUIZ en tu cuenta *${last4}, ` +
       `el ${day} a las ${NOW}.`;
+    return deliverMail(mail, 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>', text);
+  }
+
+  /** Un aviso de Nequi: nunca dice la cuenta. `recipient` es a quién lo firmó el banco. */
+  function sendNequi(mail: Mail, amount: number, recipient = mail.email) {
+    const [year, month, day] = TODAY.split('-').map(Number);
+    const [hour, minute] = NOW.split(':');
+    const time = `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? 'a.m' : 'p.m'}`;
+    signatures.verify.mockResolvedValueOnce({ ...signed, signed_recipient: recipient });
+    return deliverMail(
+      mail,
+      'notificaciones@nequi.com.co',
+      `Recibiste plata por Bre-B. Recibiste ${amount.toLocaleString('de-DE')} de ANA RUIZ el ${day} de ${MONTHS[month - 1]} de ${year} a las ${time}, desde el banco Daviplata.`,
+    );
+  }
+
+  function deliverMail(mail: Mail, from: string, text: string) {
+    const id = `${run}-${++sequence}`;
     const raw = Buffer.from(
-      `From: Avisos <alertasynotificaciones@notificacionesbancolombia.com>\r\nSubject: Notificacion\r\n` +
+      `From: ${from}\r\nSubject: Notificacion\r\n` +
       `Message-ID: <${id}@banco.example>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n`,
     );
     return receiver().receive({
       recipient: `${mail.mailbox_local_part}@${DOMAIN}`,
       ses_message_id: id,
-      from_header: 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>',
+      from_header: from,
       envelope_sender: mail.email ?? 'nadie@example.com',
       spf_status: 'PASS',
       received_at: new Date(),
@@ -254,8 +273,8 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
 
   describe('un correo para varias tiendas', () => {
     /** Dos tiendas que reciben en la misma cuenta. */
-    async function sharedPair(last4: string) {
-      const [a, b] = [await seedStore(last4), await seedStore('0000')];
+    async function sharedPair(last4: string, bank?: string) {
+      const [a, b] = [await seedStore(last4, {}, bank), await seedStore('0000')];
       await db.bank_account_stores.create({
         data: { bank_account_id: a.accountId, store_id: b.storeId, organization_id: organizationId },
       });
@@ -396,6 +415,86 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       const amount = nextAmount();
       await send(mail, amount, '7772');
       expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+    });
+
+    describe('Nequi, que no dice a qué cuenta entró', () => {
+      /** El correo del dueño atiende a Centro y a Norte, cada una con su propia Nequi. */
+      async function twoNequis(last4s: [string, string]) {
+        const [a, b] = [await seedStore(last4s[0], {}, 'Nequi'), await seedStore(last4s[1], {}, 'Nequi')];
+        return { a, b, mail: await addMail([a.storeId, b.storeId], [a.accountId, b.accountId]) };
+      }
+      const candidateOf = (storeId: number, paymentId: number) =>
+        asOwner(storeId, async () => (await matching.candidatesForPayment(`order_payment:${paymentId}`)).candidates[0]);
+
+      it('dos tiendas con su Nequi en el mismo correo: pregunta, aunque una sola tenga la venta', async () => {
+        const { a, b, mail } = await twoNequis(['8811', '8822']);
+        const amount = nextAmount();
+        await pendingSale(a.storeId, a.accountId, amount);
+        await sendNequi(mail, amount);
+        await holds.retry();
+        expect(await both(a, b, amount)).toHaveLength(0);
+        const [held] = await asOwner(a.storeId, () => holds.list());
+        expect(held).toMatchObject({ reason: 'several_accounts', destination_account_last4: null, trusted: true });
+        expect(held.stores.map((store) => store.id).sort()).toEqual([a.storeId, b.storeId].sort());
+
+        // Era de Norte, que todavía no había registrado su venta.
+        await asOwner(a.storeId, () => holds.assign(held.id, b.storeId));
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId, destination_account_last4: null }]);
+      });
+
+      it('ninguna de las dos lo ve como «Verificado», ni uno que ya se había guardado con la cuenta', async () => {
+        const { a, mail } = await twoNequis(['8833', '8844']);
+        const amount = nextAmount();
+        const order = await pendingSale(a.storeId, a.accountId, amount);
+        const payment = await db.payments.findFirstOrThrow({ where: { order_id: order.id } });
+        await sendNequi(mail, amount);
+        const [held] = await asOwner(a.storeId, () => holds.list());
+        const { notice_id } = await asOwner(a.storeId, () => holds.assign(held.id, a.storeId));
+        expect(await candidateOf(a.storeId, payment.id)).toMatchObject({ notice_id, band: 'review' });
+        await db.bank_payment_notices.update({ where: { id: notice_id }, data: { destination_account_last4: a.last4 } });
+        expect(await candidateOf(a.storeId, payment.id)).toMatchObject({ notice_id, band: 'review' });
+      });
+
+      it('con una sola Nequi entre las dos tiendas va a su dueña, aunque la otra tenga una venta igual', async () => {
+        const [a, b] = [await seedStore('8855'), await seedStore('8866', {}, 'Nequi')];
+        const mail = await addMail([a.storeId, b.storeId], [a.accountId, b.accountId]);
+        const amount = nextAmount();
+        await pendingSale(a.storeId, a.accountId, amount);
+        await sendNequi(mail, amount);
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId, destination_account_last4: '8866' }]);
+      });
+
+      it('la Nequi de la otra tienda que avisa a su propio correo no confunde', async () => {
+        const [a, b] = [await seedStore('8877', {}, 'Nequi'), await seedStore('8888', {}, 'Nequi')];
+        const mail = await addMail([a.storeId, b.storeId], [a.accountId]);
+        await addMail([b.storeId], [b.accountId]);
+        const amount = nextAmount();
+        await sendNequi(mail, amount);
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: a.storeId, destination_account_last4: '8877' }]);
+      });
+
+      it('sin saber la cuenta, una venta a otro banco no decide la tienda', async () => {
+        const { a, b, mail } = await sharedPair('8899', 'Nequi');
+        const other = await db.bank_accounts.create({
+          data: { organization_id: organizationId, store_id: a.storeId, name: 'Ahorros', account_number: `${run}8800`, bank_name: 'Bancolombia' },
+        });
+        const amount = nextAmount();
+        await pendingSale(a.storeId, other.id, amount);
+        await sendNequi(mail, amount, 'otra@example.com');
+        expect(await both(a, b, amount)).toHaveLength(0);
+        // La venta de Norte sí es a Nequi: se entrega sola.
+        await pendingSale(b.storeId, a.accountId, amount);
+        await holds.retry();
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
+      });
+    });
+
+    it('ofrece agregar el correo desconocido aunque el aviso todavía espere tienda', async () => {
+      const { a, mail } = await sharedPair('7774');
+      const email = `nuevo-${run}@example.com`;
+      await send({ ...mail, email }, nextAmount(), '7774');
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(1);
+      expect((await asOwner(a.storeId, () => sources.list())).unlisted).toMatchObject([{ email }]);
     });
 
     it('al desactivar una tienda, el correo se puede pausar y sus avisos en duda los ve la que sigue', async () => {

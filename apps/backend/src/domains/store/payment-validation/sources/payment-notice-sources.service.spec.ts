@@ -15,7 +15,7 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     gmail_code_received_at: null, gmail_code_expires_at: null, connection_guide: null, stores: [STORE], accounts: [], ...over,
   });
 
-  function build(opts: { mails?: any[]; settings?: any; unlisted?: any[]; owner?: boolean; storesOfUser?: any[]; reception?: boolean; inactive?: number[] } = {}) {
+  function build(opts: { mails?: any[]; settings?: any; unlisted?: any[]; owner?: boolean; storesOfUser?: any[]; reception?: boolean; inactive?: number[]; held?: any[] } = {}) {
     const context = { store_id: STORE, organization_id: 1, user_id: 9, is_owner: opts.owner ?? true };
     mockRequestContext(context);
     const mails: any[] = opts.mails ?? [];
@@ -87,6 +87,7 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
       },
       bank_accounts: { findMany: jest.fn(async ({ where }: any) => accounts.filter((a) => where.id.in.includes(a.id))) },
       bank_payment_notices: { findMany: jest.fn(async () => opts.unlisted ?? []) },
+      payment_notice_holds: { findMany: jest.fn(async () => opts.held ?? []) },
       stores: {
         findMany: jest.fn(async () => opts.storesOfUser ?? [{ id: STORE, name: 'Centro' }, { id: OTHER_STORE, name: 'Norte' }]),
       },
@@ -136,6 +137,22 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     expect((await service.list()).unlisted).toEqual([
       { email: 'nuevo@example.com', last_notice_at: received_at.toISOString(), verified: false },
     ]);
+  });
+
+  it('en un correo compartido también lo ofrece mientras el aviso espera tienda, una sola vez y con el más reciente', async () => {
+    const [old, recent] = [new Date(Date.now() - 86_400_000), new Date()];
+    const held = [{ received_at: recent, notice: { unlisted_forwarder_email: 'nuevo@example.com', signature_verified: true } }];
+    const { service } = build({
+      mails: [mail(1, { scope: 'organization', store_id: null, stores: [STORE, OTHER_STORE] })],
+      unlisted: [{ unlisted_forwarder_email: 'nuevo@example.com', received_at: old, signature_verified: false }],
+      held,
+    });
+    expect((await service.list()).unlisted).toEqual([
+      { email: 'nuevo@example.com', last_notice_at: recent.toISOString(), verified: true },
+    ]);
+    // Un correo de una sola tienda no tiene avisos en espera propios.
+    const own = build({ mails: [mail(1)], held });
+    expect((await own.service.list()).unlisted).toEqual([]);
   });
 
   it('agregar otro correo le da su propia dirección y no toca el primero', async () => {
@@ -210,6 +227,8 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     const { service, mails } = build({ mails: [mail(1)] });
     expect(await service.update(1, { store_ids: [STORE, OTHER_STORE] })).toMatchObject({ scope: 'organization', store_ids: [STORE, OTHER_STORE] });
     expect(mails[0].store_id).toBeNull();
+    // Desde Centro no se saca a Centro: el mensaje dice cómo hacerlo.
+    await expect(service.update(1, { store_ids: [OTHER_STORE] })).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_STORE_CURRENT' });
     expect(await service.update(1, { store_ids: [STORE] })).toMatchObject({ scope: 'store', store_ids: [STORE] });
 
     const limited = build({ mails: [mail(1)], owner: false, storesOfUser: [{ id: STORE, name: 'Centro' }] });

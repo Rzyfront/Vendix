@@ -1757,6 +1757,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.',
   PAYVAL_SOURCE_STORES_INVALID:
     'Elige al menos una tienda activa de tu organización.',
+  PAYVAL_SOURCE_STORE_CURRENT:
+    'Para que este correo deje de atender la tienda en la que estás, cámbialo desde otra de sus tiendas.',
   PAYVAL_SOURCE_NAME_REQUIRED:
     'Escribe un nombre fácil para el correo.',
   PAYVAL_HOLD_NOT_FOUND:
