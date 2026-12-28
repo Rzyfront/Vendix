@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
@@ -24,6 +24,7 @@ import { ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './import-apply.repository';
 import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
 import type { ImportApplyHandler } from './import-apply.types';
+import { ImportArchiveQueue } from './import-archive-job';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -81,6 +82,19 @@ const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`
  */
 export const IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS = 15 * 60;
 const settleGuardKey = (publicId: string): string => `import:settle:${publicId}`;
+
+/**
+ * A historical archive that failed (S3 down, a secret missing) is tried again
+ * at once, then after 2, 6, 18… minutes, up to every 6 hours: it never stops.
+ */
+const ARCHIVE_BACKOFF_SECONDS = 2 * 60;
+const ARCHIVE_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
+const ARCHIVE_TRIES_TTL_SECONDS = 7 * 24 * 60 * 60;
+const archiveGuardKey = (publicId: string): string => `import:archive-wait:${publicId}`;
+const archiveTriesKey = (publicId: string): string => `import:archive-tries:${publicId}`;
+/** Seconds until the attempt after number `tries` (0 = the first one again). */
+export const importArchiveBackoffSeconds = (tries: number): number =>
+  Math.min(ARCHIVE_BACKOFF_SECONDS * 3 ** Math.min(tries, 10), ARCHIVE_BACKOFF_MAX_SECONDS);
 
 /** Statuses whose `emit_pending` effects belong to a job still at work. */
 const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'reverting'];
@@ -147,6 +161,8 @@ export interface ImportReconcileSummary {
   finished_reclaimed: number;
   /** Runs whose initial stock counts again after a cut (§6.5.1). */
   settled: number;
+  /** Historical archives queued again (§18.2, u6-02). */
+  archives: number;
 }
 
 /** A run that waits for approvals, as «Revisar aprobaciones» needs it. */
@@ -170,6 +186,7 @@ interface CandidateRun extends ImportApprovalRun {
   expires_at: Date | null;
   created_at: Date;
   context: unknown;
+  archive_status: string | null;
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -227,6 +244,9 @@ const record = (value: unknown): Record<string, unknown> | null =>
  * 6. **Initial stock taken out** by a load that never published its entries,
  *    or by one already undone (§6.5.1, u3-11): its target makes it count again.
  *
+ * 7. **Historical archive** (§18.2, u6-02): `archive_status` `pending`,
+ *    `writing` or `failed` without a live job gets its job again.
+ *
  * `reverting` runs belong to the undo engine (u3-13).
  */
 @Injectable()
@@ -242,6 +262,7 @@ export class ImportApplyReconciler {
     @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'get' | 'set'>,
     private readonly registry: ImportTargetRegistry,
     private readonly launcher: ImportApplyLauncher,
+    @Optional() private readonly archives?: ImportArchiveQueue,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'import-apply-reconciler' })
@@ -269,6 +290,7 @@ export class ImportApplyReconciler {
       reemitted: 0,
       finished_reclaimed: 0,
       settled: 0,
+      archives: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -366,12 +388,19 @@ export class ImportApplyReconciler {
         if (await this.settle(run)) summary.settled += 1;
       });
     }
+    if (this.archives) {
+      for await (const run of this.candidates({ archive_status: { in: ['pending', 'writing', 'failed'] } })) {
+        await this.isolated(run, async () => {
+          if (await this.requeueArchive(run)) summary.archives += 1;
+        });
+      }
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
           `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
           `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
-          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled}`,
+          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled} archives=${summary.archives}`,
       );
     }
     return summary;
@@ -612,6 +641,15 @@ export class ImportApplyReconciler {
     return (await this.redis.set(key, '1', 'EX', seconds, 'NX').catch(() => 'OK')) === 'OK';
   }
 
+  private async requeueArchive(run: CandidateRun): Promise<boolean> {
+    if (run.archive_status === 'failed') {
+      const tries = Number(await this.redis.get(archiveTriesKey(run.public_id)).catch(() => null)) || 0;
+      if (!(await this.firstIn(archiveGuardKey(run.public_id), importArchiveBackoffSeconds(tries)))) return false;
+      await this.redis.set(archiveTriesKey(run.public_id), String(tries + 1), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
+    }
+    return this.archives!.enqueue(run);
+  }
+
   private async settle(run: CandidateRun): Promise<boolean> {
     if (!(await this.firstIn(settleGuardKey(run.public_id), IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS))) return false;
     let restored = 0;
@@ -697,6 +735,7 @@ export class ImportApplyReconciler {
         created_at: true,
         error_detail: true,
         context: true,
+        archive_status: true,
       },
       orderBy: { id: 'asc' },
       take: IMPORT_RECONCILER_BATCH,

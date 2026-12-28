@@ -445,7 +445,8 @@ export class ImportRunControlService {
             ...(reason === 'auto_closed' ? { undo_until: { lte: now } } : {}),
           },
         ),
-        data: { status: 'completed', close_reason: reason },
+        // What the close recognises of a cut page changes the state of its archived rows (u6-02).
+        data: { status: 'completed', close_reason: reason, archive_status: 'pending' },
       });
       return moved.count === 0 ? null : { adoption: await this.adoptInterrupted(tx, run, now) };
     }, IMPORT_LIMITS.tx.accountingTable);

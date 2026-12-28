@@ -7,6 +7,9 @@ import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportApplyRunner } from './import-apply.runner';
 import { IMPORT_REVERT_JOB_NAME, type ImportRevertJobData } from '../revert/import-revert.service';
 import { ImportRevertRunner, type ImportRevertOutcome } from '../revert/import-revert.runner';
+import { ImportArchiveWriterService, type ImportArchiveOutcome } from '../archive/import-archive-writer.service';
+import { ImportApplySignals } from './import-apply.ports';
+import { IMPORT_ARCHIVE_JOB_NAME, type ImportArchiveJobData } from './import-archive-job';
 import {
   IMPORT_APPLY_CHAIN_DEADLINE_MS,
   IMPORT_APPLY_CHAIN_DELAY_MS,
@@ -22,7 +25,8 @@ import {
  * Worker of `import-apply` (§3.2): the load (stage 9) of confirmed runs; the
  * undo of u3-13 shares the queue and the locks (jobs named
  * `IMPORT_REVERT_JOB_NAME` go to `ImportRevertRunner`, same snapshot, same
- * `queued` / `chained` handling).
+ * `queued` / `chained` handling), and so do the historical archives of u6-02
+ * (`IMPORT_ARCHIVE_JOB_NAME`), without locks: they write no business data.
  *
  * - Tenant restored ONLY from the job snapshot with `runIsolated` — never
  *   `run` (§4.5; same pattern as `bulk-upload-jobs.processor.ts`).
@@ -51,14 +55,16 @@ export class ImportApplyProcessor extends WorkerHost {
   constructor(
     private readonly runner: ImportApplyRunner,
     @Optional() private readonly revertRunner?: ImportRevertRunner,
+    @Optional() private readonly archives?: ImportArchiveWriterService,
+    @Optional() private readonly signals?: ImportApplySignals,
   ) {
     super();
   }
 
   async process(
-    job: Job<ImportApplyJobData | ImportRevertJobData>,
+    job: Job<ImportApplyJobData | ImportRevertJobData | ImportArchiveJobData>,
     token?: string,
-  ): Promise<{ outcome: ImportApplyOutcome | ImportRevertOutcome }> {
+  ): Promise<{ outcome: ImportApplyOutcome | ImportRevertOutcome | ImportArchiveOutcome }> {
     const data = job.data;
     const revert = job.name === IMPORT_REVERT_JOB_NAME ? this.revertRunner : null;
     if (revert === undefined) throw new Error('import-apply: no runner for the undo jobs');
@@ -73,16 +79,18 @@ export class ImportApplyProcessor extends WorkerHost {
         permissions: data.permissions ?? [],
         request_id: data.request_id,
       },
-      (): Promise<ImportApplyOutcome | ImportRevertOutcome> =>
-        revert
+      (): Promise<ImportApplyOutcome | ImportRevertOutcome | ImportArchiveOutcome> => {
+        if (job.name === IMPORT_ARCHIVE_JOB_NAME) return this.archive(data);
+        return revert
           ? revert.execute(data as ImportRevertJobData, String(job.id))
-          : this.runner.execute(data as ImportApplyJobData, String(job.id)),
+          : this.runner.execute(data as ImportApplyJobData, String(job.id));
+      },
     );
     if (outcome === 'queued') {
       const at = Date.now() + IMPORT_LIMITS.queuedRetryDelayMs;
       await job.updateData({
         ...data,
-        queued_attempts: (data.queued_attempts ?? 0) + 1,
+        queued_attempts: ((data as ImportApplyJobData).queued_attempts ?? 0) + 1,
         deadline_at: importApplyDeadline(at, IMPORT_APPLY_JOB_DEADLINE_MS),
       });
       await job.moveToDelayed(at, token);
@@ -103,5 +111,15 @@ export class ImportApplyProcessor extends WorkerHost {
     }
     this.logger.log(`[ImportApply] run=${data.public_id} job=${job.id} → ${outcome}`);
     return { outcome };
+  }
+
+  /** Between two chunks of 500 rows it stops for a deploy, or at 55 min like a load. */
+  private archive(data: ImportArchiveJobData): Promise<ImportArchiveOutcome> {
+    if (!this.archives) throw new Error('import-apply: no writer for the archive jobs');
+    const started = Date.now();
+    return this.archives.execute(
+      { id: data.run_id, store_id: data.store_id },
+      () => !!this.signals?.shutdownRequested() || Date.now() - started >= IMPORT_LIMITS.applyChainAfterMs,
+    );
   }
 }

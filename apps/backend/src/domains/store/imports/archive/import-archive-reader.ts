@@ -1,0 +1,107 @@
+import { gunzipSync } from 'node:zlib';
+import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
+import type { S3Service } from '@common/services/s3.service';
+import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
+import { IMPORT_FREE_TEXT_HEADER } from '../extract/tabular/tabular-limits';
+import { NORMALIZER_DEFAULT_LOCALE } from '../normalize';
+import type { ImportReadRow } from './import-rows-archive';
+
+/**
+ * Reads what an import kept, to archive it (§18.2, u6-02): the original file,
+ * by parts, or the copy of the rows of a document (u6-23). Never the staging
+ * and never the AI.
+ *
+ * The original is read whole: hidden sheets, every sheet and every column,
+ * past the caps of the analysis, and every cell with its text, also the one
+ * the normalizer refused.
+ */
+
+/** A row of the file with its physical number (1 = the first). `c` ends in its last cell with a value. */
+export interface ArchiveRow {
+  n: number;
+  c: string[];
+}
+
+/** Consecutive rows of one sheet or list of the file. */
+export interface ArchiveFilePart {
+  /** Key of the extractor («s1»): the tables of a sheet are `s1`, `s1-t2`… */
+  raw_key: string;
+  locator: string;
+  /** Names that come apart from the rows (JSON, XML): the rows are only data. */
+  headers: string[] | null;
+  /** Figures and dates written by the spreadsheet reader (en-US). */
+  rendered: boolean;
+  rows: ArchiveRow[];
+  done: boolean;
+}
+
+export interface ArchiveFile {
+  file_name: string;
+  mime: string | null;
+}
+
+/** Workbook inside a ZIP, by its locator («libro.xlsx · Hoja1»). */
+const ZIP_WORKBOOK = /\.(xlsx|xlsm|xls|ods) · /i;
+
+/** The text of a cell as it came. */
+export function archiveCellText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString();
+  return typeof value === 'object' ? JSON.stringify(value) : String(value as number | boolean | bigint);
+}
+
+/** Without the empty cells at the end; a blank row is `[]`. */
+export function archiveCells(row: readonly unknown[]): string[] {
+  const cells = Array.from(row, archiveCellText);
+  let width = cells.length;
+  while (width > 0 && cells[width - 1].trim() === '') width -= 1;
+  return cells.slice(0, width);
+}
+
+export class ImportArchiveReader {
+  private readonly extractors = new TabularExtractorRegistry();
+
+  constructor(private readonly s3: Pick<S3Service, 'downloadFile'>) {}
+
+  /** The kept rows of a document, by table, in the order they were read. */
+  async copy(key: string): Promise<Map<string, ImportReadRow[]>> {
+    const tables = new Map<string, ImportReadRow[]>();
+    for (const line of gunzipSync(await this.s3.downloadFile(key)).toString('utf8').split('\n')) {
+      if (line === '') continue;
+      const row = JSON.parse(line) as ImportReadRow;
+      const rows = tables.get(row.table_key);
+      if (rows) rows.push(row);
+      else tables.set(row.table_key, [row]);
+    }
+    return tables;
+  }
+
+  /** The original, chunk by chunk; `null` when it has no columns of its own (PDF, photo, pasted text). */
+  async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal): Promise<AsyncIterable<ArchiveFilePart> | null> {
+    return this.parts(await this.s3.downloadFile(key), file, storeId, signal);
+  }
+
+  parts(buffer: Buffer, file: ArchiveFile, storeId: number, signal?: AbortSignal): AsyncIterable<ArchiveFilePart> | null {
+    const detected = detectImportFile({ buffer, originalName: file.file_name, mimeType: file.mime ?? undefined });
+    if (!detected) return null;
+    const meta = { source_id: 0, file_name: file.file_name, mime: detected.mime, format: detected.format, size_bytes: buffer.length };
+    const extractor = this.extractors.pick(meta);
+    if (!extractor) return null;
+    const chunks = extractor.extract({ ...meta, buffer }, { store_id: storeId, locale: NORMALIZER_DEFAULT_LOCALE, signal, whole: true });
+    return (async function* () {
+      for await (const chunk of chunks) {
+        // Free text inside a Word, a text or a ZIP: only the document lane reads it.
+        if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
+        yield {
+          raw_key: chunk.table_key,
+          locator: chunk.locator,
+          headers: chunk.headers ?? null,
+          rendered: extractor.key === 'xlsx' || ZIP_WORKBOOK.test(chunk.locator),
+          rows: chunk.rows.map((cells, i) => ({ n: chunk.first_row_number + i, c: archiveCells(cells) })),
+          done: chunk.done,
+        };
+      }
+    })();
+  }
+}

@@ -24,6 +24,7 @@ import {
   ImportApplySignals,
   ImportApplyTransactions,
 } from './import-apply.ports';
+import { BullImportArchiveQueue, ImportArchiveQueue } from './import-archive-job';
 import {
   IMPORT_APPLY_JOB_NAME,
   IMPORT_APPLY_JOB_RETENTION_SECONDS,
@@ -174,4 +175,5 @@ export const IMPORT_APPLY_PORT_PROVIDERS: Provider[] = [
   { provide: ImportApplyPermissionsReader, useClass: PrismaImportApplyPermissions },
   { provide: ImportApplySignals, useClass: ImportApplyShutdownSignals },
   { provide: ImportApplyClock, useClass: SystemImportApplyClock },
+  { provide: ImportArchiveQueue, useClass: BullImportArchiveQueue },
 ];

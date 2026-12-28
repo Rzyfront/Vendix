@@ -26,6 +26,7 @@ import {
 } from '../common/import-tenant-sql';
 import { clearImportCancel } from '../common/import-cancel-signal';
 import { renewImportDraftLife } from './import-run-draft-life';
+import { ImportArchiveQueue } from '../apply/import-archive-job';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
@@ -162,6 +163,9 @@ interface RunFacts {
   ai_pause_seq?: number | null;
   context: unknown;
   tally: unknown;
+  organization_id: number;
+  /** u6-02: `pending` = its historical archive is due. */
+  archive_status: string | null;
 }
 
 const isSaveOnly = (context: unknown): boolean =>
@@ -197,6 +201,9 @@ const counter = (counters: unknown, key: string): number => {
  *   resume (§13.3, u4-05). One that cannot be removed reads nothing: its
  *   barrier no longer finds the pause (§8.5.1).
  *
+ * - A move that leaves `archive_status = 'pending'` (a load or an undo that
+ *   ended, a partial that was closed) queues its historical archive (u6-02).
+ *
  * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
  * the run. Never throws.
  */
@@ -211,6 +218,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     /** u4-05: the scheduled resume of an `ai_quota` pause goes with its run. */
     @Optional() private readonly aiLane?: ImportAiLaneDispatcher,
+    /** u6-02: the historical archive starts when its load, or its undo, ends. */
+    @Optional() private readonly archives?: ImportArchiveQueue,
   ) {
     super();
   }
@@ -263,6 +272,10 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     if (move.from.status === 'applying' && IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)) {
       await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
     }
+    if (facts.archive_status === 'pending') {
+      // If the queue does not answer, the reconciler asks again.
+      await this.step(move, 'archive', async () => this.archives?.enqueue(facts));
+    }
     if (importRunMoveFinishes(move)) {
       await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));
     }
@@ -300,6 +313,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         ai_pause_seq: true,
         context: true,
         tally: true,
+        organization_id: true,
+        archive_status: true,
       },
     })) as RunFacts | null;
   }
@@ -429,7 +444,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         context: true,
         status: true,
       },
-    })) as (Omit<RunFacts, 'tally'> & { status: ImportRunStatus }) | null;
+    })) as (Omit<RunFacts, 'tally' | 'organization_id' | 'archive_status'> & { status: ImportRunStatus }) | null;
     if (!run) return false;
     return this.emitFinished(run, run.status, { onlyWithReservation: true });
   }
@@ -439,7 +454,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
    * second mover could only find `NULL` (the adjustment happens once).
    */
   private async emitFinished(
-    run: Omit<RunFacts, 'tally'>,
+    run: Omit<RunFacts, 'tally' | 'organization_id' | 'archive_status'>,
     status: ImportRunStatus,
     options: { onlyWithReservation?: boolean } = {},
   ): Promise<boolean> {

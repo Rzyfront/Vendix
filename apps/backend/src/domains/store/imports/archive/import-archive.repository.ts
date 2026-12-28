@@ -1,0 +1,355 @@
+import { Injectable } from '@nestjs/common';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
+import type { ImportRowLedger } from '../normalize/row-ledger';
+import type { ArchiveRowIndex } from './import-archive-index';
+
+/**
+ * Rows of `import_archives` and `import_archive_entries` (§18.2, u6-02): the
+ * index of the historical archive. Every write is idempotent by
+ * `(archive_id, row_number)`, and no route of the person writes here: the
+ * content never changes after it is archived, only its state.
+ *
+ * `import_runs.archive_status` is the durable request of the work: `pending`
+ * (its rows or their results changed), `writing`, `complete`, `failed`. It is
+ * written without touching `updated_at`, which other sweeps read as a clock.
+ */
+
+export type ImportArchiveStatus = 'pending' | 'writing' | 'complete' | 'failed';
+
+/** `reason` of the only entry of a document that was not read whole: its original says the rest. */
+export const IMPORT_ARCHIVE_NOT_FULLY_READ = 'not_fully_read';
+/** `table_key` of that entry's archive. */
+export const IMPORT_ARCHIVE_ORIGINAL_KEY = 'original';
+
+export interface ArchiveRun {
+  id: number;
+  public_id: string;
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+  parent_run_id: number | null;
+  split_group_id: string | null;
+  split_part: number | null;
+  archive_status: ImportArchiveStatus | null;
+}
+
+export interface ArchiveSource {
+  id: number;
+  sha256: string;
+  file_name: string;
+  mime: string | null;
+  archive_key: string | null;
+  archive_deleted_at: Date | null;
+  archive_rows_key: string | null;
+  pages_pending: number[];
+  pages_failed_ai: unknown;
+}
+
+/** `retried`: the rows a retry brought, once the ones written by hand in it count too. */
+export type ArchiveLedger = ImportRowLedger & { retry?: boolean; retried?: Pick<ImportRowLedger, 'received' | 'last_row'> };
+
+export interface ArchiveTable {
+  source_id: number;
+  table_key: string;
+  locator: string | null;
+  target_key: string | null;
+  deferred_kind: string | null;
+  unsupported_kind: string | null;
+  source_system: string | null;
+  column_map: unknown;
+  decided_by: unknown;
+  row_ledger: ArchiveLedger | null;
+}
+
+export interface ArchiveHead {
+  source_id: number;
+  table_key: string;
+  kind: string;
+  source_system: string | null;
+  name: string;
+  columns: { name: string }[];
+}
+
+export interface ArchiveEntry extends ArchiveRowIndex {
+  row_number: number;
+  /** `null`: the entry is the original itself. */
+  chunk: number | null;
+  reason: string | null;
+}
+
+type RunRef = Pick<ArchiveRun, 'id' | 'store_id'>;
+
+const TABLE_SELECT = {
+  source_id: true,
+  table_key: true,
+  locator: true,
+  target_key: true,
+  deferred_kind: true,
+  unsupported_kind: true,
+  source_system: true,
+  column_map: true,
+  decided_by: true,
+  row_ledger: true,
+} as const;
+
+/** Rows whose state is written per statement. */
+const STATE_STRETCH_ROWS = 5_000;
+
+@Injectable()
+export class ImportArchiveRepository {
+  constructor(private readonly prisma: StorePrismaService) {}
+
+  /** A worker has no request scope: the store goes in every query. */
+  private get db() {
+    return this.prisma.withoutScope();
+  }
+
+  // ─── The run ────────────────────────────────────────────────────────────
+
+  run(ref: RunRef): Promise<ArchiveRun | null> {
+    return this.db.import_runs.findFirst({
+      where: tenantWhere({ store_id: ref.store_id }, { id: ref.id }),
+      select: {
+        id: true,
+        public_id: true,
+        store_id: true,
+        organization_id: true,
+        user_id: true,
+        parent_run_id: true,
+        split_group_id: true,
+        split_part: true,
+        archive_status: true,
+      },
+    }) as Promise<ArchiveRun | null>;
+  }
+
+  /** Compare-and-set of `archive_status`; `false` when it was in none of `from`. */
+  async move(ref: RunRef, from: readonly ImportArchiveStatus[], to: ImportArchiveStatus): Promise<boolean> {
+    const moved = await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`UPDATE "import_runs" SET "archive_status" = ${to}
+        WHERE "id" = ${ref.id} AND ${tenantSql({ store_id: ref.store_id })} AND "archive_status" = ANY(${[...from]}::text[])`,
+    );
+    return moved > 0;
+  }
+
+  sources(run: RunRef): Promise<ArchiveSource[]> {
+    return this.db.import_sources.findMany({
+      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id }),
+      select: {
+        id: true,
+        sha256: true,
+        file_name: true,
+        mime: true,
+        archive_key: true,
+        archive_deleted_at: true,
+        archive_rows_key: true,
+        pages_pending: true,
+        pages_failed_ai: true,
+      },
+      orderBy: { id: 'asc' },
+    }) as Promise<ArchiveSource[]>;
+  }
+
+  async originalDeleted(run: RunRef, sourceId: number): Promise<boolean> {
+    const source = await this.db.import_sources.findFirst({
+      where: tenantWhere({ store_id: run.store_id }, { id: sourceId, run_id: run.id }),
+      select: { archive_deleted_at: true },
+    });
+    return !source || source.archive_deleted_at !== null;
+  }
+
+  tables(run: RunRef, sourceId: number): Promise<ArchiveTable[]> {
+    return this.db.import_tables.findMany({
+      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id, source_id: sourceId }),
+      select: TABLE_SELECT,
+      orderBy: { id: 'asc' },
+    }) as unknown as Promise<ArchiveTable[]>;
+  }
+
+  /** Tables of the same file in the other part of «Dividir». */
+  async siblingTables(run: ArchiveRun, source: Pick<ArchiveSource, 'sha256'>): Promise<ArchiveTable[]> {
+    if (!run.split_group_id) return [];
+    const store = { store_id: run.store_id };
+    const parts = await this.db.import_runs.findMany({
+      where: tenantWhere(store, { split_group_id: run.split_group_id, id: { not: run.id } }),
+      select: { id: true },
+    });
+    return this.db.import_tables.findMany({
+      where: tenantWhere(store, { run_id: { in: parts.map((p) => p.id) }, source: { sha256: source.sha256 } }),
+      select: TABLE_SELECT,
+    }) as unknown as Promise<ArchiveTable[]>;
+  }
+
+  /** Rows of a table past `after` that counted in this run. */
+  async rowsWithResult(run: RunRef, sourceId: number, tableKey: string, after: number): Promise<Set<number>> {
+    const rows = await this.db.import_row_outcomes.findMany({
+      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id, source_id: sourceId, table_key: tableKey, row_number: { gt: after } }),
+      select: { row_number: true },
+    });
+    return new Set(rows.map((r) => r.row_number));
+  }
+
+  // ─── The archives ───────────────────────────────────────────────────────
+
+  /** Whether everything of the file is already archived: only states may have changed since. */
+  async isSourceArchived(run: RunRef, sourceId: number): Promise<boolean> {
+    const archives = await this.db.import_archives.findMany({
+      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id, source_id: sourceId }),
+      select: { status: true },
+    });
+    return archives.length > 0 && archives.every((a) => a.status === 'complete');
+  }
+
+  /** The archive of a table, and the chunks an earlier attempt already indexed. */
+  async open(run: ArchiveRun, head: ArchiveHead): Promise<{ id: number; chunks: Set<number> }> {
+    const [archive] = await importScopedQueryRaw<{ id: number }[]>(
+      this.db,
+      importScopedSql`INSERT INTO "import_archives" AS a
+          ("run_id", "store_id", "organization_id", "source_id", "table_key", "kind", "source_system", "name", "columns", "status")
+        SELECT r."id", r."store_id", r."organization_id", ${head.source_id}, ${head.table_key}, ${head.kind}, ${head.source_system},
+          ${head.name}, ${JSON.stringify(head.columns)}::jsonb, 'writing'
+        FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')}
+        ON CONFLICT ("run_id", "source_id", "table_key") DO UPDATE SET "status" = 'writing', "updated_at" = now()
+        RETURNING a."id"`,
+    );
+    const chunks = await importScopedQueryRaw<{ chunk: number }[]>(
+      this.db,
+      importScopedSql`SELECT DISTINCT e."chunk" FROM "import_archive_entries" e
+        WHERE e."archive_id" = ${archive.id} AND ${tenantSql({ store_id: run.store_id }, 'e')} AND e."chunk" IS NOT NULL`,
+    );
+    return { id: archive.id, chunks: new Set(chunks.map((c) => c.chunk)) };
+  }
+
+  /** The rows of one chunk, in one statement: they are all there or none. */
+  async insertEntries(run: ArchiveRun, archiveId: number, entries: readonly ArchiveEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`INSERT INTO "import_archive_entries"
+          ("archive_id", "store_id", "organization_id", "row_number", "chunk", "entry_date", "document_number", "document_hmac", "total", "reason")
+        SELECT a."id", a."store_id", a."organization_id", v.row_number, v.chunk, v.entry_date, v.document_number, v.document_hmac, v.total, v.reason
+        FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) AS v(row_number int, chunk int, entry_date date,
+          document_number text, document_hmac text, total numeric(20,4), reason text)
+        JOIN "import_archives" a ON a."id" = ${archiveId}::int AND a."run_id" = ${run.id}::int AND ${tenantSql({ store_id: run.store_id }, 'a')}
+        ON CONFLICT ("archive_id", "row_number") DO NOTHING`,
+    );
+  }
+
+  async countEntries(run: RunRef, archiveId: number): Promise<number> {
+    return this.db.import_archive_entries.count({ where: tenantWhere({ store_id: run.store_id }, { archive_id: archiveId }) });
+  }
+
+  /** Every table of the file is whole: `counts` = rows by archive. */
+  async closeSource(run: RunRef, sourceId: number, counts: ReadonlyMap<number, { rows: number; columns: { name: string }[] }>): Promise<void> {
+    if (counts.size === 0) return;
+    const values = [...counts].map(([id, { rows, columns }]) => ({ id, rows, columns }));
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`UPDATE "import_archives" a SET "row_count" = v.rows, "columns" = v.columns, "status" = 'complete', "updated_at" = now()
+        FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb) AS v(id int, rows int, columns jsonb)
+        WHERE a."id" = v.id AND a."run_id" = ${run.id} AND a."source_id" = ${sourceId} AND ${tenantSql({ store_id: run.store_id }, 'a')}`,
+    );
+  }
+
+  /** A failed attempt leaves its half-written tables to be seen; the next one takes them again. */
+  async failOpen(run: RunRef): Promise<void> {
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`UPDATE "import_archives" SET "status" = 'failed', "updated_at" = now()
+        WHERE "run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id })} AND "status" = 'writing'`,
+    );
+  }
+
+  // ─── State of the rows ──────────────────────────────────────────────────
+
+  /**
+   * What happened to each archived row, from the results of the load, its
+   * undo and the ones of its retries. A retry shares the original of its
+   * import: its results go to the archive of the import that kept the rows,
+   * so the archives of every import above `run` are looked at too.
+   *
+   * `loaded`: some try loaded it and it is still there; `reverted`: it was
+   * loaded and undone («Carga deshecha»); `archive_only`: the rest, with its
+   * reason. A row whose personal data was erased (u6-14) keeps saying so.
+   */
+  async syncStates(run: RunRef): Promise<void> {
+    const store = { store_id: run.store_id };
+    const archives = await importScopedQueryRaw<{ id: number; first: number | null; last: number | null }[]>(
+      this.db,
+      importScopedSql`WITH RECURSIVE above AS (
+          SELECT r."id", r."parent_run_id" FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql(store, 'r')}
+          UNION
+          SELECT p."id", p."parent_run_id" FROM "import_runs" p JOIN above ON p."id" = above."parent_run_id" WHERE ${tenantSql(store, 'p')}
+        )
+        SELECT a."id", MIN(e."row_number")::int AS first, MAX(e."row_number")::int AS last
+        FROM "import_archives" a
+        JOIN "import_archive_entries" e ON e."archive_id" = a."id" AND e."chunk" IS NOT NULL AND ${tenantSql(store, 'e')}
+        WHERE a."run_id" IN (SELECT "id" FROM above) AND ${tenantSql(store, 'a')}
+        GROUP BY a."id" ORDER BY a."id"`,
+    );
+    for (const archive of archives) {
+      if (archive.first === null || archive.last === null) continue;
+      for (let from = archive.first; from <= archive.last; from += STATE_STRETCH_ROWS) {
+        await this.syncStretch(run.store_id, archive.id, from, Math.min(from + STATE_STRETCH_ROWS - 1, archive.last));
+      }
+    }
+  }
+
+  private async syncStretch(storeId: number, archiveId: number, from: number, to: number): Promise<void> {
+    const store = { store_id: storeId };
+    await importScopedExecuteRaw(
+      this.db,
+      importScopedSql`WITH RECURSIVE target AS (
+          SELECT a."id", a."run_id", a."source_id", a."table_key", s."archive_key"
+          FROM "import_archives" a JOIN "import_sources" s ON s."id" = a."source_id" AND s."run_id" = a."run_id"
+          WHERE a."id" = ${archiveId} AND ${tenantSql(store, 'a')}
+        ), runs AS (
+          SELECT t."run_id" AS id FROM target t
+          UNION
+          SELECT c."id" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs.id WHERE ${tenantSql(store, 'c')}
+        ), tries AS MATERIALIZED (
+          SELECT t."run_id", t."source_id", t."table_key", ${to}::int AS last_row FROM target t
+          UNION ALL
+          SELECT x."run_id", x."source_id", x."table_key",
+            LEAST(${to}::int, COALESCE((x."row_ledger" #>> '{retried,last_row}')::int, (x."row_ledger" ->> 'last_row')::int))
+          FROM target t
+          JOIN runs ON runs.id <> t."run_id"
+          JOIN "import_tables" x ON x."run_id" = runs.id AND x."table_key" = t."table_key" AND ${tenantSql(store, 'x')}
+          JOIN "import_sources" cs ON cs."id" = x."source_id" AND cs."run_id" = x."run_id" AND cs."archive_key" = t."archive_key"
+          WHERE COALESCE((x."row_ledger" ->> 'retry')::boolean, false)
+        ), results AS MATERIALIZED (
+          SELECT DISTINCT ON (q."row_number") q.*
+          FROM (
+            SELECT o."run_id", o."row_number", o."failure_code", o."outcome", o."entity", o."entity_id",
+              CASE WHEN o."outcome" NOT IN ('created', 'updated', 'unchanged') THEN 'archive_only'
+                WHEN i.reverted AND NOT i.live THEN 'reverted' ELSE 'loaded' END AS state
+            FROM tries y
+            JOIN "import_row_outcomes" o ON o."run_id" = y."run_id" AND o."source_id" = y."source_id" AND o."table_key" = y."table_key"
+              AND o."row_number" BETWEEN ${from}::int AND y.last_row AND ${tenantSql(store, 'o')}
+            LEFT JOIN LATERAL (
+              SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted'), false) AS reverted,
+                COALESCE(BOOL_OR(m."revert_status" <> 'reverted'), false) AS live
+              FROM "import_run_items" m
+              WHERE m."run_id" = o."run_id" AND m."entity" = o."entity" AND m."entity_id" = o."entity_id" AND ${tenantSql(store, 'm')}
+            ) i ON true
+          ) q
+          ORDER BY q."row_number", CASE q.state WHEN 'loaded' THEN 0 WHEN 'reverted' THEN 1 ELSE 2 END, q."run_id" DESC
+        ), next AS (
+          SELECT e."id", COALESCE(r.state, 'archive_only') AS state,
+            CASE WHEN r."row_number" IS NULL THEN 'out_of_scope'
+              WHEN r.state = 'archive_only' THEN COALESCE(r."failure_code", r."outcome") ELSE r."failure_code" END AS reason,
+            r."entity", r."entity_id"
+          FROM "import_archive_entries" e LEFT JOIN results r ON r."row_number" = e."row_number"
+          WHERE e."archive_id" = ${archiveId} AND ${tenantSql(store, 'e')} AND e."row_number" BETWEEN ${from}::int AND ${to}::int
+            AND e."chunk" IS NOT NULL AND e."state" <> 'erased'
+        )
+        UPDATE "import_archive_entries" e
+        SET "state" = n.state, "reason" = n.reason, "entity" = n."entity", "entity_id" = n."entity_id", "updated_at" = now()
+        FROM next n
+        WHERE e."id" = n."id" AND ${tenantSql(store, 'e')} AND e."state" <> 'erased'
+          AND (e."state", e."reason", e."entity", e."entity_id") IS DISTINCT FROM (n.state, n.reason, n."entity", n."entity_id")`,
+    );
+  }
+}

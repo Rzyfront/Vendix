@@ -8,6 +8,7 @@ import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
+import { ImportArchiveModule } from './archive/import-archive.module';
 import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -139,6 +140,8 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  *   (`ImportStockEntryCheck`, `stock_entry` of the run view).
  * - u6-01: the kept original (`archive/`): copied before «Importar», then
  *   downloaded or deleted by `ImportSourceArchiveController`.
+ * - u6-02: the historical archive (`archive/import-archive-writer.service.ts`):
+ *   every row of the file, written after the load by a job of `import-apply`.
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
  * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
@@ -169,6 +172,8 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportAiModule,
     // Release of the kept originals (`ImportSourceArchiveService`, u6-01).
     ImportCleanupModule,
+    // Historical archive (u6-02): its job runs in `ImportApplyProcessor`.
+    ImportArchiveModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
     // Accounts of the initial stock (`AccountMappingService`, u6-22) and the
