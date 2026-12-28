@@ -283,12 +283,18 @@ export class StationBookingOfferService {
       return;
     }
     let sharesWith: number | null = null;
+    let keptImage: string | null = null;
     if (offer?.join_station_id != null) {
       const joined = await this.join(station, offer.join_station_id);
       station = joined.station;
       sharesWith = joined.windowsFrom;
     } else if (offer?.join_station_id === null) {
+      const formerProductId = station.booking_product_id;
       station = await this.separate(station);
+      // Its new service keeps the photo of the one it leaves, unless this save brings or removes one.
+      if (offer.image_url === undefined && station.booking_product_id !== formerProductId) {
+        keptImage = await this.mainImage(formerProductId);
+      }
     }
 
     await this.shareWithGroup(station);
@@ -307,7 +313,11 @@ export class StationBookingOfferService {
       await this.products.update(existing.id, dto as UpdateProductDto, { lean: true, from_station: true });
       return;
     }
-    const { id, created } = await this.createProduct(station, { available_for_ecommerce: true, ...data } as CreateProductDto);
+    const { id, created } = await this.createProduct(station, {
+      available_for_ecommerce: true,
+      ...data,
+      ...(keptImage && { images: [{ image_url: keptImage, is_main: true }] }),
+    } as CreateProductDto);
     try {
       await this.publish(station, id, sharesWith);
     } catch (error) {
@@ -336,6 +346,16 @@ export class StationBookingOfferService {
     const station = await this.prisma.service_stations.findFirst({ where: { id, store_id: this.storeId } });
     if (!station) throw new NotFoundException('Estación no encontrada');
     return station;
+  }
+
+  /** Stored key of the main photo. Two services may share the file: it is only deleted when none uses it. */
+  private async mainImage(productId: number | null): Promise<string | null> {
+    if (!productId) return null;
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId, store_id: this.storeId },
+      select: { product_images: { where: { is_main: true }, select: { image_url: true }, take: 1 } },
+    });
+    return product?.product_images?.[0]?.image_url ?? null;
   }
 
   /** The scoped client is untyped: the declared return is what gives these rows their type. */

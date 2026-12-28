@@ -315,6 +315,21 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     expect(products_rows[0].state).toBe('active');
   });
 
+  it.each([
+    ['keeps the photo it had', undefined, [{ image_url: 'stores/7/billar.webp', is_main: true }]],
+    ['takes the photo of this save', 'stores/7/otra.webp', [{ image_url: 'stores/7/otra.webp', is_main: true }]],
+    ['has none when it is removed', null, []],
+  ])('separating a station: its new service %s', async (_name, image_url, images) => {
+    const [one, two] = [station(1), station(2)];
+    const { service, products, products_rows } = setup([one, two]);
+    await service.apply(1, { enabled: true, name: 'Mesa de billar' });
+    await service.apply(2, { enabled: true, join_station_id: 1 });
+    products_rows[0].product_images = [{ image_url: 'stores/7/billar.webp' }];
+    await service.apply(2, { enabled: true, join_station_id: null, ...(image_url !== undefined && { image_url }) } as any);
+    expect(products.create).toHaveBeenCalledTimes(2);
+    expect(products.create.mock.calls[1][0].images).toEqual(images);
+  });
+
   it('separating the last active station hides the service it leaves', async () => {
     const [one, two] = [station(1), station(2)];
     const { service, products_rows } = setup([one, two]);
