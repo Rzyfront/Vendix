@@ -1312,6 +1312,7 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       products: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
+      orders: { findFirst: jest.fn().mockResolvedValue(null) },
       refund_items: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
     };
