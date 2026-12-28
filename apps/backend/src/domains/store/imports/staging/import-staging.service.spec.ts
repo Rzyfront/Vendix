@@ -1003,7 +1003,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         const cards = (kind: string) => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === kind && c.status !== 'obsolete');
-        const decide = (card: { id: number }, value: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value } as any));
+        const decide = (card: any, value: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value } as any));
         const seen = () => (portfolio.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
         return { w, run, tableId, portfolioId, question, subledgersCard, decisionCards, again, cards, decide, seen };

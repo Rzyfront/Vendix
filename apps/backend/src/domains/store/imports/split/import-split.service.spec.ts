@@ -232,7 +232,7 @@ describe('planImportSplit · un documento nunca se reparte (u5-27)', () => {
       const plan = planImportSplit(tables, new Set(), 6);
       expect(plan).toMatchObject({ ok: true, part1_rows: 6, part2_rows: 6 });
       const parts = new Map<string, Set<number>>();
-      for (const t of tables) for (const g of t.groups) if (g.twin) parts.set(g.twin, (parts.get(g.twin) ?? new Set()).add(partOf(plan)(g.key)));
+      for (const t of tables) for (const g of t.groups) if (g.twin) parts.set(g.twin, (parts.get(g.twin) ?? new Set()).add(partOf(plan as Extract<typeof plan, { ok: true }>)(g.key)));
       expect([...parts.values()].map((p) => p.size)).toEqual([...parts].map(() => 1));
     };
     // Two big sets after the lone ones: in file order the second fits nowhere.
