@@ -4,6 +4,7 @@ import { of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { CrmAdsService } from '../shared/crm-ads.service';
+import { CrmSegment } from '../shared/crm-segments.interface';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmService } from '../shared/crm.service';
 import { pipelineSegmentPreset } from './segment-conditions.utils';
@@ -29,7 +30,7 @@ describe('SegmentFormModalComponent desde un pipeline', () => {
     ]);
     api.segmentCities.and.returnValue(of([]));
     api.previewSegment.and.callFake((filter) => of({ count: 2, sample: [], filter }));
-    api.createSegment.and.returnValue(of({ id: 9 } as never));
+    api.createSegment.and.returnValue(of({ id: 9 } as CrmSegment));
     await TestBed.configureTestingModule({
       imports: [SegmentFormModalComponent],
       providers: [

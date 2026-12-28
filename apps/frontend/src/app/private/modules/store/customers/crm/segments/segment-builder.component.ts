@@ -158,7 +158,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
                       [ariaLabel]="def.label"
                       placeholder="Elige uno o varios"
                       [maxSelected]="maxValues"
-                      [options]="options()[def.key] ?? []"
+                      [options]="options()[def.key]"
                       [ngModel]="rule.multi"
                       (ngModelChange)="setMulti(group.uid, rule.uid, $event)"
                     ></app-multi-selector>
@@ -200,7 +200,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
                       [ariaLabel]="def.label"
                       placeholder="Elige una opción"
                       [searchable]="true"
-                      [options]="options()[def.key] ?? []"
+                      [options]="options()[def.key]"
                       [value]="rule.value || null"
                       (valueChange)="patch(group.uid, rule.uid, { value: $event === null ? '' : '' + $event })"
                     ></app-selector>
