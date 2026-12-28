@@ -804,7 +804,8 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
    * here. Only what this attempt turned on, and not if another row placed it.
    */
   private async hideUnplaced(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
-    const now = this.visibility.get(ctx)?.now ?? {};
+    const now = this.visibility.get(ctx)?.now;
+    if (!now) return;
     const statusOf = (unit: ReadyUnit) => results.get(unit.rows[0].id)?.[0]?.status;
     const placed = new Set(ready.flatMap((unit) => (statusOf(unit) === 'created' ? (dishOf(unit) ?? []) : [])));
     const failed = new Set(ready.flatMap((unit) => (statusOf(unit) === 'error' ? (dishOf(unit) ?? []) : [])));
@@ -821,7 +822,9 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
    * leaves it visible and the row says so.
    */
   private async sayShownBefore(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
-    const { before = {}, now = {} } = this.visibility.get(ctx) ?? {};
+    const seen = this.visibility.get(ctx);
+    if (!seen) return;
+    const { before, now } = seen;
     const doubtful = ready.filter((unit) => {
       const product = dishOf(unit);
       return product !== null && VISIBILITY_FLAGS.some((flag) => before[product]?.[flag] === false && now[product]?.[flag] === true);
