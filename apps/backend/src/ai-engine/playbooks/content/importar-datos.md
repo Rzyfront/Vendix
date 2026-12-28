@@ -40,10 +40,10 @@
     "inputs": [],
     "steps": [
       {
-        "id": "start",
+        "id": "run",
         "section": "steps",
         "tool": "import_start",
-        "instruction": "O lo pegado tal cual en text",
+        "instruction": "O pegado tal cual en text",
         "depends_on": [],
         "approval": "individual"
       },
@@ -52,12 +52,10 @@
         "section": "steps",
         "tool": "import_status",
         "instruction": "Repite si analiza",
-        "depends_on": [
-          "start"
-        ],
+        "depends_on": [],
         "approval": "none",
         "arguments": {
-          "public_id": "${steps.start}"
+          "public_id": "${steps.run.public_id}"
         }
       },
       {
@@ -65,27 +63,23 @@
         "section": "steps",
         "tool": "import_resolve",
         "instruction": "Lo que responda la persona",
-        "depends_on": [
-          "review"
-        ],
+        "depends_on": [],
         "approval": "individual",
         "arguments": {
-          "public_id": "${steps.start}",
-          "decisions": []
+          "public_id": "${steps.run.public_id}",
+          "decisions": "${steps.review}"
         }
       },
       {
         "id": "confirm",
         "section": "steps",
         "tool": "import_confirm",
-        "instruction": "Di los conteos antes",
-        "depends_on": [
-          "review"
-        ],
+        "instruction": "Di los conteos",
+        "depends_on": [],
         "approval": "individual",
         "arguments": {
-          "public_id": "${steps.start}",
-          "revision": "${steps.review}"
+          "public_id": "${steps.run.public_id}",
+          "revision": "${steps.review.revision}"
         }
       },
       {
@@ -98,7 +92,7 @@
         ],
         "approval": "none",
         "arguments": {
-          "public_id": "${steps.start.public_id}"
+          "public_id": "${steps.run.public_id}"
         }
       }
     ],
@@ -207,13 +201,14 @@
 # importar-datos
 
 ## steps
-Conteos y ajustes de existencias: por aquí, nunca en lote.
-requires_importer: muestra handoff.url.
-Cambió la revision: repite `review`.
-Sin pasos: aún no disponible o sin permiso; usa `carga-masiva-*`.
+Existencias: aquí, nunca en lote
+requires_importer: muestra handoff.url
+Cambió la revision: repite `review`
+Sin permiso, módulo o adjunto: dilo y para
+Sin pasos: cerrado o sin permiso; usa `carga-masiva-*`
 
 ## activation
-Sigue `steps`.
+Cargar un archivo o lista; no un solo registro
 
 ## inputs
 - `attachment_ids` — archivos adjuntos en el chat.
