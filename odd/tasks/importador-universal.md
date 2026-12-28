@@ -1062,7 +1062,7 @@ Spec de u3-12: CxC de apertura por 1.000.000 → `original_amount = balance = 1.
 
 ### 5.4 Orden topológico de carga y de deshacer
 
-Carga (`import_tables.apply_order`): `chart_of_accounts` → `categories/brands` → `suppliers` → `customers` → `memberships` → `crm_segment_members` → `employees` → `products` (padres → variantes) → stock de la columna «Cantidad» → `service_stations` → `services` → `menu_items` → `recipes` → `price_tier_overrides` → `serial_numbers` → `product_images_zip` → `rooms` → `inventory_adjustments` → `org_inventory_adjustments` → `purchase` → `expenses` → `bank_statement` → `opening_balances` → `receivables_opening` / `payables_opening` → `journal_entries`. `document_lines` y el XML recibido no escriben y van fuera del orden. El balance va antes de la cartera porque D17 = «Sí» exige que esté publicado. La cartera no choca con la unicidad del saldo inicial: sus asientos llevan `import_opening_receivable`/`_payable`, que el predicado de §6.3 no mira.
+Carga (`import_tables.apply_order`): `chart_of_accounts` → `locations` (O6) → `categories/brands` → `suppliers` → `customers` → `memberships` → `crm_segment_members` → `employees` → `products` (padres → variantes) → stock de la columna «Cantidad» → `service_stations` → `services` → `menu_items` → `recipes` → `price_tier_overrides` → `serial_numbers` → `product_images_zip` → `rooms` → `inventory_batches` (O6) → `inventory_adjustments` → `org_inventory_adjustments` → `purchase` → `expenses` → `bank_statement` → `opening_balances` → `receivables_opening` / `payables_opening` → `wallets_opening` → `layaway_opening` → `bookings_opening` (los tres de O6) → `journal_entries`. `document_lines` y el XML recibido no escriben y van fuera del orden. El balance va antes de la cartera porque D17 = «Sí» exige que esté publicado. La cartera no choca con la unicidad del saldo inicial: sus asientos llevan `import_opening_receivable`/`_payable`, que el predicado de §6.3 no mira.
 
 El deshacer recorre el orden inverso **real** (`import_run_items.id`), con el arrastre de `IMPORT_REVERT_DEPENDENCIES` (§9.5).
 
@@ -1102,6 +1102,11 @@ El deshacer recorre el orden inverso **real** (`import_run_items.id`), con el ar
 | Ajustes de organización | `organization:inventory:adjustments:create` (`org-adjustments.controller.ts:81`) | `organization:inventory:adjustments:create` — misma excepción que Ajustes de stock |
 | POP / remisiones (`document_lines`) | `store:orders:purchase_orders:create` / `store:dispatch_notes:create` | — (no escribe) |
 | XML recibidos | el de la recepción de documentos de E12 | — (no se deshace) |
+| Bodegas (O6) | `store:inventory:locations:create` | `store:inventory:locations:update` |
+| Lotes y vencimientos (O6) | `store:inventory:adjustments:create` | `store:inventory:adjustments:create` — misma excepción que Ajustes de stock |
+| Saldos a favor (O6) | `store:wallets:adjust` + `journal_entries:create` + `:post` | `store:wallets:adjust` + `journal_entries:void` |
+| Planes separe vigentes (O6) | `store:layaway:create` + `journal_entries:create` + `:post` | `store:layaway:update` + `journal_entries:void` |
+| Reservas futuras (O6) | `store:reservations:create` | `store:reservations:update` |
 
   - Spec de u0-03: un caso por par destino × {cargar, deshacer}; quien solo tiene `:create` de proveedores, recetas, empleados, platos o servicios no puede deshacer (403).
   - Los dos permisos nuevos se siembran para `owner`, `admin` y `fiscal_supervisor` (`permissions-roles.seed.ts:5263`; no existe rol «contador») con `syncRolePermissions`; u0-03 los declara y u3-12 los siembra.
@@ -1124,9 +1129,9 @@ El deshacer recorre el orden inverso **real** (`import_run_items.id`), con el ar
 | `org_inventory_adjustments` | Varias bodegas de distintas tiendas | Organización → Ajustes masivos | u3-19 |
 | `crm_segment_members` | Identificadores de miembros de segmento | CRM → Segmentos | u3-20 |
 
-Lotes y vencimientos no son un destino: se ignoran con aviso dentro de `initial_stock` (§5.3.2). Criterio de u2-02: con la clave en la lista, un OFX → tabla diferida con el enlace y 0 filas cargables, también con el pool agotado o con plan sin IA (reconocimiento por reglas).
+Desde u6-01b también están apagados `locations`, `inventory_batches`, `wallets_opening`, `layaway_opening` y `bookings_opening` (fase O6, sin vía de hoy; los enciende u6-31). Mientras `inventory_batches` siga apagado, lotes y vencimientos se ignoran con aviso dentro de `initial_stock` (§5.3.2). Criterio de u2-02: con la clave en la lista, un OFX → tabla diferida con el enlace y 0 filas cargables, también con el pool agotado o con plan sin IA (reconocimiento por reglas).
 
-**`IMPORT_UNSUPPORTED_KINDS`** (lista única; en O6 se llama `IMPORT_ARCHIVE_KINDS`, u6-01b): lo que se reconoce y no tiene módulo que lo reciba como operativo. Los tipos y su destino están en §18.3. R/K los marcan: no bloquean, no escriben en módulos, no gastan más IA y nunca pasan a otro módulo por parecido. Desde B1 el original y el resultado por fila quedan guardados, con el texto «Se podrá cargar en la próxima versión. Tu archivo queda guardado.»; desde O6 la tabla se guarda en el archivo histórico, «Se guarda para consulta». Specs: ventas con CUFE nunca caen en facturas y un kardex nunca cae en ajustes; el resto del run se puede confirmar.
+**`IMPORT_ARCHIVE_KINDS`** (lista única; hasta u6-01b se llamaba `IMPORT_UNSUPPORTED_KINDS`; `locations` sigue también aquí mientras Bodegas esté apagado): lo que se reconoce y no tiene módulo que lo reciba como operativo. Los tipos y su destino están en §18.3. R/K los marcan: no bloquean, no escriben en módulos, no gastan más IA y nunca pasan a otro módulo por parecido. Desde B1 el original y el resultado por fila quedan guardados, con el texto «Se podrá cargar en la próxima versión. Tu archivo queda guardado.»; desde O6 la tabla se guarda en el archivo histórico, «Se guarda para consulta». Specs: ventas con CUFE nunca caen en facturas y un kardex nunca cae en ajustes; el resto del run se puede confirmar.
 
 ---
 
@@ -1924,6 +1929,10 @@ Specs de u3-05: `initial_load` con y sin asiento; omisión `SKIPPED_*` resuelta 
 | `products` | `inventory_adjustments`, `org_inventory_adjustments`, `price_tier_overrides`, `recipes`, `menu_items`, `purchase`, `serial_numbers`, `product_images_zip` | — |
 | `membership_plans` | `memberships` | — |
 | `service_stations` | `services` | — |
+| `locations` (O6) | `serial_numbers`, `inventory_batches`, `inventory_adjustments`, `org_inventory_adjustments`, `purchase` | — |
+| `inventory_batches` (O6) | `inventory_adjustments` | — |
+| `chart_of_accounts` · `customers` · `products` · `services`, además (O6) | `wallets_opening` y `layaway_opening` · esos dos y `bookings_opening` · `inventory_batches` y `layaway_opening` · `bookings_opening` | — |
+| `opening_balances`, además (O6) | — | `wallets_opening`, `layaway_opening` cargados sin asiento (§18.6.1) |
 | `opening_balances` | — | `inventory_adjustments`, `receivables_opening`, `payables_opening` cargados **sin asiento** por D17 («Sí»): sin el balance quedan sin contrapartida contable. Aviso «Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá» |
 
 Dos `initial_load` del mismo run sobre el mismo producto en bodegas distintas dejan dos `cost_price_change` encadenados sobre `cost_price`: deshacer el primero arrastra el segundo (orden inverso). Cada adaptador dependiente declara qué registros referencia cada ítem (cuenta de una línea, cliente de una CxC, producto de un ajuste). Elegir un destino arrastra los ítems vivos que lo referencian, de forma transitiva, y el diálogo lo muestra antes de confirmar: «Deshacer Plan de cuentas también deshace Saldos iniciales (1 asiento)».
