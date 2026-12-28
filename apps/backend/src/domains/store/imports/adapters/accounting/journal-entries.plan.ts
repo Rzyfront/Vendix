@@ -1213,6 +1213,8 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
       details: {
         periods: periods.map((p) => ({ id: p.period_id, name: p.name, count: p.count })),
         groups: with_stock ? details_groups : [],
+        // The screen offers to pick loads only to who may revert them; the server decides all the same.
+        can_void: input.may_void,
         ...(with_stock && picked.length > 0 ? { picked: picked.map((g) => g.key) } : {}),
         ...(shown ? { comparison: comparisonOf(shown) } : {}),
       },

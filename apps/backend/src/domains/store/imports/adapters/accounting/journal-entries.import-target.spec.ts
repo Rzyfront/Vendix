@@ -132,6 +132,19 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   });
 });
 
+describe('la tarjeta de cargas iniciales dice si la persona puede anular (u5-44)', () => {
+  const groups: InitialStockGroup[] = [
+    { key: 'r1s1', label: 'Importación #1', store_name: 'Centro', from: '2026-12-20', to: '2026-12-20', count: 1, amounts: [{ date: '2026-12-20', net: D(100) }], blocks: [] },
+  ];
+  const stock: InitialStockInput = { prefix: '1435', groups, books: [{ date: '2026-12-20', net: D(100) }], opening: [] };
+
+  it.each([true, false])('can_void = %s, también cuando no se sugiere ninguna', (may_void) => {
+    const p = plan(pair('FC-1', 100, '15/10/2026', ['143505', '220505']), { stock, may_void });
+    const { groups: listed, can_void } = card(p, 'auto_entries_overlap').details as { groups: { selected: boolean }[]; can_void: boolean };
+    expect([listed.map((g) => g.selected), can_void]).toEqual([[false], may_void]);
+  });
+});
+
 describe('u3-11 · asientos históricos, reglas de §6.5', () => {
   describe('agrupar y cuadrar', () => {
     it('«Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados»: los 3 quedan completos con su motivo', () => {

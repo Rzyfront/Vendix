@@ -436,13 +436,18 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
         details: { groups, ...details },
       });
 
-    it('sin permiso para anular asientos no se ofrece elegir cargas; con otro motivo, sí', () => {
-      const loads = [load('r1s1'), load('d9s2', { selected: false })];
-      const picker = (message: string): Element | null => overlap(loads, { message }).querySelector('app-import-stock-loads-picker');
-      expect(picker('Tu archivo mueve inventario. Revertir la carga inicial dejaría el inventario en −300')).not.toBeNull();
-      for (const books of ['', ' de la organización']) {
-        TestBed.resetTestingModule();
-        expect(picker(`Tu archivo mueve inventario. No tienes permiso para anular asientos${books}: pide a quien lo tenga que revierta la carga inicial`)).toBeNull();
+    describe('elegir cargas depende del permiso que dice el servidor, no de cómo lo redacta (u5-44)', () => {
+      const none = [load('r1s1', { selected: false }), load('d9s2', { selected: false })];
+      const cases: [string, boolean, string, object[]][] = [
+        ['sin permiso y sin ninguna sugerida', false, 'No tienes permiso para anular asientos: pide a quien lo tenga', none],
+        ['sin permiso, con otra redacción', false, 'Pídele a tu contador que revierta la carga inicial', [load('r1s1'), load('d9s2', { selected: false })]],
+        ['con permiso y sin ninguna sugerida', true, 'Tu archivo mueve inventario', none],
+        ['con permiso, aunque el mensaje traiga la frase', true, 'No tienes permiso para anular asientos', none],
+      ];
+      for (const [name, can_void, message, loads] of cases) {
+        it(`${name}: ${can_void ? 'sale' : 'no sale'} el selector`, () => {
+          expect(!!overlap(loads, { message, can_void }).querySelector('app-import-stock-loads-picker')).toBe(can_void);
+        });
       }
     });
 
