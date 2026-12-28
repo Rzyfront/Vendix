@@ -156,7 +156,7 @@ describe('AIEngineController cost-report (T5)', () => {
     const report = { totals: {} };
     const costs = { getReport: jest.fn().mockResolvedValue(report) };
     const responses = { success: jest.fn((data, message) => ({ data, message })) };
-    const controller = new AIEngineController({} as any, {} as any, responses as any, costs as any);
+    const controller = new AIEngineController({} as any, {} as any, responses as any, costs as any, {} as any, {} as any);
     const res: any = await controller.getCostReport({
       date_from: '2026-11-01T05:00:00.000Z',
       date_to: '2026-12-01T04:59:59.999Z',
