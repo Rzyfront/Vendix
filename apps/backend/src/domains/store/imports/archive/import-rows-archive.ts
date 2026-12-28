@@ -63,9 +63,21 @@ export interface ImportRowsSource {
 /** What the person wrote by hand for a file. */
 export interface HandWrittenRows {
   rows: ImportReadRow[];
-  /** Without the tables a retry brought from its parent, whose copy already has them. */
+  /** Without the rows a retry brought from its parent, whose copy already has them. */
   added: ImportReadRow[];
+  /** Tables born in this import: in a retry, a key of the parent may name another one. */
+  own: string[];
 }
+
+/** What a file without anything written by hand has. */
+export const NOTHING_BY_HAND: HandWrittenRows = { rows: [], added: [], own: [] };
+
+/**
+ * Ledger of a table a retry brought (`saveRetryLedger`). `retried`: the rows
+ * it came with, once the ones added in the retry count too. Internal to the
+ * ledger, never in the contract.
+ */
+type RetryLedger = ImportRowLedger & { retry?: boolean; retried?: Pick<ImportRowLedger, 'received' | 'last_row'> };
 
 /** A batch was read and its rows are not in S3 any more: only a new upload helps. */
 export class ImportReadRowsGoneError extends Error {}
@@ -232,7 +244,7 @@ export class ImportRowsArchive {
       locator: string | null;
       column_map: unknown;
       decided_by: unknown;
-      row_ledger: (ImportRowLedger & { retry?: boolean }) | null;
+      row_ledger: RetryLedger | null;
     }[];
     const bySource = new Map<number, HandWrittenRows>();
     for (const table of tables) {
@@ -259,15 +271,33 @@ export class ImportRowsArchive {
         after = staged[staged.length - 1].id;
       }
       rows.sort((a, b) => a.row_number - b.row_number);
-      const written = bySource.get(table.source_id) ?? { rows: [], added: [] };
+      const written = bySource.get(table.source_id) ?? { rows: [], added: [], own: [] };
       bySource.set(table.source_id, written);
       written.rows.push(...rows);
-      // The rows of a retry already have the count of the ones it retries.
-      if (table.row_ledger?.retry) continue;
-      written.added.push(...rows);
+      let ledger: RetryLedger;
+      if (table.row_ledger?.retry) {
+        // The count of the rows it retries is already there; the ones the
+        // person added in the retry come after them, and nobody else has them.
+        const { retried, ...now } = table.row_ledger;
+        const came = retried ?? { received: now.received, last_row: now.last_row };
+        const more = rows.filter((r) => r.row_number > (came.last_row ?? 0));
+        if (!more.length && !retried) continue;
+        written.added.push(...more);
+        ledger = {
+          ...now,
+          received: came.received + more.length,
+          first_row: now.first_row ?? more[0]?.row_number ?? null,
+          last_row: more.length ? more[more.length - 1].row_number : came.last_row,
+          retried: came,
+        };
+      } else {
+        written.own.push(table.table_key);
+        written.added.push(...rows);
+        ledger = ledgerOfRows(rows.map((r) => r.row_number));
+      }
       await this.prisma.import_tables.updateMany({
         where: { ...where, id: table.id },
-        data: { row_ledger: ledgerOfRows(rows.map((r) => r.row_number)) as unknown as Prisma.InputJsonValue },
+        data: { row_ledger: ledger as unknown as Prisma.InputJsonValue },
       });
     }
     return bySource;
@@ -287,19 +317,19 @@ export class ImportRowsArchive {
 
   /**
    * A retry holds the copy of its parent (`parentKey`) and copies nothing,
-   * unless the person wrote another table by hand in it: nobody else has those
-   * rows, so it keeps a copy of its own with the ones of the parent and them.
+   * unless the person wrote something by hand in it (another table, or rows of
+   * one it brought): nobody else has those rows, so it keeps a copy of its own
+   * with the ones of the parent and them.
    */
   async secureRetry(
     run: ImportRowsRun,
     source: ImportRowsSource,
     parentKey: string,
-    added: readonly ImportReadRow[],
+    { added, own }: Pick<HandWrittenRows, 'added' | 'own'>,
   ): Promise<void> {
     if (added.length) {
       // A key the parent also used for another table: here it is the one of this import.
-      const own = new Set(added.map((row) => row.table_key));
-      const parents = (await this.read(parentKey)).filter((row) => !own.has(row.table_key));
+      const parents = (await this.read(parentKey)).filter((row) => !own.includes(row.table_key));
       await this.keep(run, source, [...parents, ...added]);
     } else if (source.archive_rows_key && source.archive_rows_key !== parentKey) {
       // An earlier attempt kept a table that was emptied since then.
@@ -367,23 +397,38 @@ export class ImportRowsArchive {
   }
 
   /**
-   * A table read from a document without the AI (`p3`, never `ai-p3`) leaves
-   * its rows with {@link writeReadBatch} like any other. No lane reads them
-   * yet: the one that connects `PdfTextTableExtractor` finds out here, before
-   * an import loads without a copy of what it read. A retry and the part 2 of
-   * «Dividir» do not carry the batches: the import that read them answers.
+   * Every table read from a document leaves its rows with {@link writeReadBatch}:
+   * the ones of the AI (`ai-p3`) and the ones of a PDF read without it (`p3`;
+   * no lane reads them yet). One with rows and without a saved batch of its
+   * page would load without a copy of what it read: this finds out before. A
+   * retry does not carry the batches: the import that read them answers.
    */
-  async assertReadKept(run: ImportRowsRun, sources: readonly Pick<ImportRowsSource, 'id' | 'ai_batches'>[]): Promise<void> {
+  async assertReadKept(run: ImportRowsRun, sources: readonly Pick<ImportRowsSource, 'id' | 'sha256' | 'ai_batches'>[]): Promise<void> {
     if (run.parent_run_id != null) return;
-    const tables = await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, store_id: run.store_id, is_manual: false, table_key: { startsWith: 'p' } },
-      select: { source_id: true, table_key: true },
-    });
-    for (const { source_id, table_key } of tables) {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: {
+        run_id: run.id,
+        store_id: run.store_id,
+        is_manual: false,
+        OR: [{ table_key: { startsWith: 'p' } }, { table_key: { startsWith: 'ai-p' } }],
+      },
+      select: { source_id: true, table_key: true, row_count: true, row_ledger: true },
+    })) as { source_id: number; table_key: string; row_count: number | null; row_ledger: ImportRowLedger | null }[];
+    const read = new Map<number, ImportAiBatch[]>();
+    for (const { source_id, table_key, row_count, row_ledger } of tables) {
       const page = documentTablePage({ table_key, is_manual: false, locator: null });
       if (page === null) continue;
-      const batches = batchesOf(sources.find((s) => s.id === source_id)?.ai_batches);
-      if (!batches.length && run.split_group_id) continue;
+      const ai = table_key.startsWith('ai-');
+      // Emptied, or only with rows the person added: nothing of it was read.
+      if (ai && (row_ledger?.received ?? row_count ?? 0) === 0) continue;
+      const source = sources.find((s) => s.id === source_id);
+      let batches = read.get(source_id);
+      if (!batches) {
+        const { inherited, own } = source ? await this.batchesFor(run, source) : { inherited: [], own: [] };
+        batches = [...inherited, ...own];
+        read.set(source_id, batches);
+      }
+      if (!ai && !batches.length && run.split_group_id) continue;
       if (batches.some((b) => b.status === 'saved' && b.pages.includes(page))) continue;
       throw new Error(`the rows read in table ${table_key} of source ${source_id} were not kept`);
     }
@@ -410,51 +455,80 @@ export class ImportRowsArchive {
 
   /**
    * What the document lane read of the file. A page read again replaces what
-   * it had; a batch that was never finished or was left out has no say.
+   * it had; a batch that was never finished has no say.
    */
   private async readRows(run: ImportRowsRun, source: ImportRowsSource): Promise<ImportReadRow[]> {
-    let batches = batchesOf(source.ai_batches);
-    let parts: { ai_batches: unknown; archive_rows_key: string | null }[] = [];
-    if (run.split_group_id) {
-      // «Dividir» leaves the batches in the part that was analyzed.
-      parts = await this.samePartsOf(run, source);
-      if (!batches.length) {
-        batches = parts.map((p) => batchesOf(p.ai_batches)).find((b) => b.length > 0) ?? [];
-        // A page that part read again once divided is only of that part.
-        const cut = batches.some((b) => b.mode === 'reread') ? await this.dividedAt(run, source) : null;
-        if (cut) batches = batches.filter((b) => !(b.mode === 'reread' && b.accepted_at && new Date(b.accepted_at) > cut));
-      }
-    }
-    const saved = batches.filter((b) => b.status === 'saved');
+    const { inherited, own, kept } = await this.batchesFor(run, source);
+    let rows: ImportReadRow[];
     try {
-      const rows: ImportReadRow[] = [];
-      for (let i = 0; i < saved.length; i += READ_CONCURRENCY) {
-        const slice = saved.slice(i, i + READ_CONCURRENCY);
-        const read = await Promise.all(
-          slice.map(async (b) => fromNdjson(await this.s3.downloadFile(importReadBatchKey(run, b.dedup_id)))),
-        );
-        slice.forEach((batch, at) => {
-          if (batch.mode === 'reread') {
-            const again = new Set<number | null>(batch.pages);
-            rows.splice(0, rows.length, ...rows.filter((row) => !again.has(row.page)));
-          }
-          // The lost pages of a reread that read only some keep what they had.
-          const pages = new Set<number | null>(batch.pages);
-          rows.push(...(batch.mode === 'reread' ? read[at].filter((row) => pages.has(row.page)) : read[at]));
-        });
-      }
-      return rows;
+      rows = await this.joined(run, inherited, []);
+      if (!inherited.length) return await this.joined(run, own, rows);
     } catch (error) {
       if (!isS3NotFoundError(error)) throw error;
       // The other part already loaded and its working copies went away.
-      const kept = parts.find((p) => p.archive_rows_key)?.archive_rows_key;
-      if (kept) return (await this.read(kept)).filter((row) => !isHandWritten(row));
-      throw new ImportReadRowsGoneError(`rows read from source ${source.id} are not in imports/ any more`);
+      if (!kept) throw this.gone(source);
+      rows = (await this.read(kept)).filter((row) => !isHandWritten(row));
+      if (!inherited.length) return rows;
+    }
+    try {
+      // What this part read again after the cut goes over it.
+      return await this.joined(run, own, rows);
+    } catch (error) {
+      throw isS3NotFoundError(error) ? this.gone(source) : error;
     }
   }
 
+  private gone(source: Pick<ImportRowsSource, 'id'>): ImportReadRowsGoneError {
+    return new ImportReadRowsGoneError(`rows read from source ${source.id} are not in imports/ any more`);
+  }
+
+  /** `rows` with the ones of the saved batches, in the order they were read. */
+  private async joined(run: Owner, batches: readonly ImportAiBatch[], rows: readonly ImportReadRow[]): Promise<ImportReadRow[]> {
+    const saved = batches.filter((b) => b.status === 'saved');
+    let all = [...rows];
+    for (let i = 0; i < saved.length; i += READ_CONCURRENCY) {
+      const slice = saved.slice(i, i + READ_CONCURRENCY);
+      const read = await Promise.all(
+        slice.map(async (b) => fromNdjson(await this.s3.downloadFile(importReadBatchKey(run, b.dedup_id)))),
+      );
+      slice.forEach((batch, at) => {
+        if (batch.mode !== 'reread') {
+          all.push(...read[at]);
+          return;
+        }
+        // The lost pages of a reread that read only some keep what they had.
+        const again = new Set<number | null>(batch.pages);
+        all = [...all.filter((row) => !again.has(row.page)), ...read[at].filter((row) => again.has(row.page))];
+      });
+    }
+    return all;
+  }
+
+  /**
+   * The batches that say what was read of the file. «Dividir» leaves them in
+   * part 1, the one analyzed: part 2 starts from those (`inherited`) and what
+   * it reads again later, saved, replaces them page by page. A reread of part 2
+   * is never of part 1. `kept`: the copy of the other part, if it already loaded.
+   */
+  async batchesFor(
+    run: ImportRowsRun,
+    source: Pick<ImportRowsSource, 'id' | 'sha256' | 'ai_batches'>,
+  ): Promise<{ inherited: ImportAiBatch[]; own: ImportAiBatch[]; kept: string | null }> {
+    const own = batchesOf(source.ai_batches);
+    if (!run.split_group_id) return { inherited: [], own, kept: null };
+    const parts = await this.samePartsOf(run, source);
+    const kept = parts.find((p) => p.archive_rows_key)?.archive_rows_key ?? null;
+    // Part 1 was there before the cut: its id is the lower one.
+    const from = parts.find((p) => p.run_id < run.id && batchesOf(p.ai_batches).length > 0);
+    let inherited = batchesOf(from?.ai_batches);
+    // A page that part read again once divided is only of that part.
+    const cut = inherited.some((b) => b.mode === 'reread') ? await this.dividedAt(run, source) : null;
+    if (cut) inherited = inherited.filter((b) => !(b.mode === 'reread' && b.accepted_at && new Date(b.accepted_at) > cut));
+    return { inherited, own, kept };
+  }
+
   /** When «Dividir» made the part 2: its first table of the file is born in the cut (its run keeps the date of part 1). */
-  private async dividedAt(run: ImportRowsRun, source: ImportRowsSource): Promise<Date | null> {
+  private async dividedAt(run: ImportRowsRun, source: Pick<ImportRowsSource, 'id'>): Promise<Date | null> {
     const first = await this.prisma.import_tables.findFirst({
       where: { run_id: run.id, store_id: run.store_id, source_id: source.id },
       select: { created_at: true },
@@ -465,15 +539,15 @@ export class ImportRowsArchive {
 
   private async samePartsOf(
     run: ImportRowsRun,
-    source: ImportRowsSource,
-  ): Promise<{ ai_batches: unknown; archive_rows_key: string | null }[]> {
+    source: Pick<ImportRowsSource, 'sha256'>,
+  ): Promise<{ run_id: number; ai_batches: unknown; archive_rows_key: string | null }[]> {
     const runs = await this.prisma.import_runs.findMany({
       where: { store_id: run.store_id, split_group_id: run.split_group_id, id: { not: run.id } },
       select: { id: true },
     });
     return this.prisma.import_sources.findMany({
       where: { store_id: run.store_id, sha256: source.sha256, run_id: { in: runs.map((r) => r.id) }, archive_deleted_at: null },
-      select: { ai_batches: true, archive_rows_key: true },
+      select: { run_id: true, ai_batches: true, archive_rows_key: true },
       orderBy: { id: 'asc' },
     });
   }
