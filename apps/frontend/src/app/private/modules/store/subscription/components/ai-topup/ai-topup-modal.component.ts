@@ -30,6 +30,7 @@ import { ApiResponse } from '../../interfaces/store-subscription.interface';
 import {
   AI_TOPUP_CARD_REVOKED_REASON,
   AI_TOPUP_NO_CARD_ERROR,
+  AI_TOPUP_NOT_REJECTED_REASONS,
   AI_TOPUP_OFFER_CHANGED_ERRORS,
   AiTopup,
   AiTopupBalance,
@@ -634,8 +635,12 @@ export class AiTopupModalComponent {
     this.ask(
       this.topups.abandon(topup.id, this.confirmingLeave()),
       (current) => {
-        if (current.state === 'failed') this.chooseAgain();
-        else this.applyResult(current);
+        if (current.state === 'failed') {
+          this.topups.setUnanswered(null);
+          this.chooseAgain();
+        } else {
+          this.applyResult(current);
+        }
       },
       (err) => this.errorMessage.set(extractApiErrorMessage(err)),
     );
@@ -722,7 +727,7 @@ export class AiTopupModalComponent {
     const checkout = topup.checkout;
     if (!checkout) return this.applyResult(topup);
     const session = this.session;
-    this.topups.setUnanswered(topup.idempotency_key);
+    this.topups.setUnanswered(topup.idempotency_key, topup.id);
     this.result.set(topup);
     this.step.set('unfinished');
     this.busy.set(true);
@@ -755,7 +760,8 @@ export class AiTopupModalComponent {
 
   private applyResult(topup: AiTopup): void {
     // Until its end is seen, the next opening looks for this purchase first.
-    this.topups.setUnanswered(topup.state === 'pending' ? topup.idempotency_key : null);
+    if (topup.state === 'pending') this.topups.setUnanswered(topup.idempotency_key, topup.id);
+    else this.topups.setUnanswered(null);
     this.result.set(topup);
     this.confirmingLeave.set(false);
     this.errorMessage.set(null);
@@ -873,8 +879,10 @@ export class AiTopupModalComponent {
           const known =
             topups.find((t) => lost !== null && t.idempotency_key === lost) ??
             topups.find((t) => t.state === 'pending');
-          this.topups.setUnanswered(null);
+          const lostId = this.topups.unansweredId();
           if (known) this.applyResult(known);
+          else if (lostId) this.showLostPurchase(lostId);
+          else this.topups.setUnanswered(null);
         },
         error: () => {
           if (session !== this.session) return;
@@ -882,5 +890,27 @@ export class AiTopupModalComponent {
           this.loadFailed.set(true);
         },
       });
+  }
+
+  /**
+   * The summary only brings live purchases: one that ended otherwise is asked by
+   * its id. A rejection is told above the sizes, ready to try again. If it cannot
+   * be asked, the next opening does.
+   */
+  private showLostPurchase(id: number): void {
+    this.ask(
+      this.topups.confirm(id),
+      (topup) => {
+        if (topup.state !== 'failed' || topup.failure_reason === AI_TOPUP_CARD_REVOKED_REASON) {
+          this.applyResult(topup);
+          return;
+        }
+        this.topups.setUnanswered(null);
+        if (!AI_TOPUP_NOT_REJECTED_REASONS.includes(topup.failure_reason ?? '')) {
+          this.errorMessage.set('Tu pago anterior no fue aprobado. No se sumaron tokens.');
+        }
+      },
+      () => undefined,
+    );
   }
 }

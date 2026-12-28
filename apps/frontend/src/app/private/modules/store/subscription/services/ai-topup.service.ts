@@ -87,11 +87,14 @@ export interface AiTopupHistoryPage {
 /** Backend error when the subscription has no chargeable saved card. */
 export const AI_TOPUP_NO_CARD_ERROR = 'AI_TOPUP_001';
 const UNANSWERED_KEY = 'vendix.ai-topup.unanswered';
+const UNANSWERED_ID_KEY = 'vendix.ai-topup.unanswered-id';
 
 /** The size was turned off or changed after the screen loaded. */
 export const AI_TOPUP_OFFER_CHANGED_ERRORS: readonly string[] = ['AI_TOPUP_005', 'AI_TOPUP_006'];
 /** `failure_reason` when Wompi says the saved card is gone or revoked. */
 export const AI_TOPUP_CARD_REVOKED_REASON = 'payment_source_revoked';
+/** Closed without a rejection: left by the person, or paid for another amount. */
+export const AI_TOPUP_NOT_REJECTED_REASONS: readonly string[] = ['abandoned', 'amount_mismatch'];
 
 /** Approximate tokens per message shown to the customer (R26: 50 M ≈ 250). */
 export const AI_TOKENS_PER_MESSAGE = 200_000;
@@ -163,10 +166,21 @@ export class AiTopupService {
     }
   }
 
-  setUnanswered(key: string | null): void {
+  /** Its id, once the server gave it one: a rejected purchase is asked by id. */
+  unansweredId(): number | null {
+    try {
+      return Number(sessionStorage.getItem(UNANSWERED_ID_KEY)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  setUnanswered(key: string | null, id: number | null = null): void {
     try {
       if (key) sessionStorage.setItem(UNANSWERED_KEY, key);
       else sessionStorage.removeItem(UNANSWERED_KEY);
+      if (key && id) sessionStorage.setItem(UNANSWERED_ID_KEY, String(id));
+      else sessionStorage.removeItem(UNANSWERED_ID_KEY);
     } catch {
       // Storage off: the purchase works the same.
     }

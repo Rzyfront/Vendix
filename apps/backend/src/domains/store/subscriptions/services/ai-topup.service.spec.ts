@@ -71,6 +71,10 @@ function matches(row: Row, where: any): boolean {
     const value = (row as any)[key];
     if (cond !== null && typeof cond === 'object' && !(cond instanceof Date)) {
       const c = cond as any;
+      if ('path' in c) {
+        if (value?.[c.path[0]] !== c.equals) return false;
+        continue;
+      }
       if ('gt' in c && !(value && value > c.gt)) return false;
       if ('lte' in c && !(value && value <= c.lte)) return false;
       if ('gte' in c && !(value && value >= c.gte)) return false;
@@ -1206,6 +1210,106 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
       metadata: { extra_approvals: ['txn-extra'] },
     });
     expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
+  it('the second payment leaves the list for support once Wompi says it was given back', async () => {
+    const { service, client, rows } = setup();
+    await service.purchase(1, window(), T0);
+    const both = (extra: string) =>
+      ({
+        data: [...txn('APPROVED').data, ...txn(extra, { id: 'txn-extra' }).data],
+      }) as any;
+    client.getTransactionsByReference.mockResolvedValue(both('APPROVED'));
+    await service.handleWebhookEvent(rows[0].reference, later);
+    expect(rows[0].metadata.extra_approvals).toEqual(['txn-extra']);
+
+    client.getTransactionsByReference.mockResolvedValue(both('VOIDED'));
+    expect((await service.handleWebhookEvent(rows[0].reference, later))?.state).toBe('paid');
+    expect(rows[0].metadata.extra_approvals).toEqual([]);
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
+  describe('a second payment approved after the first one was returned', () => {
+    const at = (min: number) => new Date(later.getTime() + min * 60_000);
+    const both = (first: string, second: string) =>
+      ({
+        data: [...txn(first).data, ...txn(second, { id: 'txn-b' }).data],
+      }) as any;
+
+    async function returned() {
+      const ctx = setup();
+      await ctx.service.purchase(1, window(), T0);
+      ctx.client.getTransactionsByReference.mockResolvedValue(both('APPROVED', 'PENDING'));
+      await ctx.service.handleWebhookEvent(ctx.rows[0].reference, at(0));
+      ctx.client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'PENDING'));
+      const view = await ctx.service.handleWebhookEvent(ctx.rows[0].reference, at(1));
+      expect(view?.state).toBe('reversed');
+      return ctx;
+    }
+
+    it('is kept for support when Wompi announces it, without giving tokens', async () => {
+      const { Logger } = jest.requireActual('@nestjs/common');
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const { service, client, rows } = await returned();
+        client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'APPROVED'));
+        await service.handleWebhookEvent(rows[0].reference, at(2));
+
+        expect(rows[0]).toMatchObject({
+          state: 'reversed',
+          failure_reason: 'voided',
+          metadata: { extra_approvals: ['txn-b'], reversal: { reason: 'voided' } },
+        });
+        expect(
+          errorSpy.mock.calls.some((c) => String(c[0]).includes('AI_TOPUP_DOUBLE_APPROVAL')),
+        ).toBe(true);
+        expect((await service.getActiveBalance(1, at(2))).tokens).toBe(0);
+
+        // Support gives it back: nothing is left to return.
+        client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'VOIDED'));
+        await service.handleWebhookEvent(rows[0].reference, at(3));
+        expect(rows[0].metadata.extra_approvals).toEqual([]);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('is found by the cron if the announcement never comes, and then it stops asking', async () => {
+      const { service, client, rows } = await returned();
+      expect((await service.reconcilePending(at(5))).checked).toBe(1);
+      client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'APPROVED'));
+      expect((await service.reconcilePending(at(10))).checked).toBe(1);
+      expect(rows[0].metadata.extra_approvals).toEqual(['txn-b']);
+      expect((await service.reconcilePending(at(15))).checked).toBe(0);
+    });
+
+    it('is not taken as processed while Wompi is down, and the cron asks again', async () => {
+      const { service, client, rows } = await returned();
+      client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'DECLINED'));
+      await service.reconcilePending(at(5));
+      expect((await service.reconcilePending(at(6))).checked).toBe(0);
+
+      client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+      await expect(service.handleWebhookEvent(rows[0].reference, at(7))).rejects.toMatchObject({
+        errorCode: 'AI_TOPUP_008',
+      });
+      client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'APPROVED'));
+      await service.reconcilePending(at(10));
+      expect(rows[0].metadata.extra_approvals).toEqual(['txn-b']);
+    });
+
+    it('announced while the cron was asking keeps its own turn', async () => {
+      const { service, client, rows } = await returned();
+      client.getTransactionsByReference.mockImplementationOnce(async () => {
+        client.getTransactionsByReference.mockRejectedValueOnce(new Error('timeout'));
+        await expect(service.handleWebhookEvent(rows[0].reference, at(6))).rejects.toThrow();
+        return both('VOIDED', 'DECLINED');
+      });
+      await service.reconcilePending(at(5));
+      client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'APPROVED'));
+      expect((await service.reconcilePending(at(10))).checked).toBe(1);
+      expect(rows[0].metadata.extra_approvals).toEqual(['txn-b']);
+    });
   });
 
   it('leaving a payment asks the bank first: approved is credited, unknown is not closed', async () => {

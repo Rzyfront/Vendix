@@ -123,11 +123,17 @@ describe('AiTopupModalComponent', () => {
       'confirm',
       'abandon',
       'unanswered',
+      'unansweredId',
       'setUnanswered',
     ]);
     let lost: string | null = null;
     service.unanswered.and.callFake(() => lost);
-    service.setUnanswered.and.callFake((key) => (lost = key));
+    let lostId: number | null = null;
+    service.unansweredId.and.callFake(() => lostId);
+    service.setUnanswered.and.callFake((key, id = null) => {
+      lost = key;
+      lostId = id;
+    });
     service.getSummary.and.callFake(() => of({ success: true, data: summary }));
     service.getHistory.and.returnValue(of({ data: [], meta: { total: 0 } }));
     wompi = jasmine.createSpyObj<WompiCheckoutService>('WompiCheckoutService', ['openWidget']);
@@ -318,6 +324,57 @@ describe('AiTopupModalComponent', () => {
     expect(modal.step()).toBe('offer');
     expect(text()).toContain('Ya tienes 100 M tokens');
     expect(emitted.length).toBe(1);
+  });
+
+  it('reopening after the bank rejected with the modal closed says so once, over the sizes', () => {
+    const modal = create();
+    const reopen = () => {
+      modal.close();
+      fixture.detectChanges();
+      modal.isOpen.set(true);
+      fixture.detectChanges();
+      fixture.detectChanges();
+    };
+    const window = buyInWindow();
+    service.confirm.and.returnValue(answer(topup('pending', { payment_method: 'checkout' })));
+    window.onPending!({ id: 'tx-1', status: 'PENDING' });
+    expect(modal.step()).toBe('pending');
+
+    // Could not be asked: nothing is said yet, and it is asked again.
+    service.confirm.and.returnValue(throwError(() => ({ status: 0 })));
+    reopen();
+    expect(modal.step()).toBe('offer');
+    expect(text()).not.toContain('no fue aprobado');
+
+    service.confirm.and.returnValue(
+      answer(topup('failed', { payment_method: 'checkout', failure_reason: 'Rechazada' })),
+    );
+    reopen();
+    expect(service.confirm.calls.mostRecent().args).toEqual([7]);
+    expect(modal.step()).toBe('offer');
+    expect(text()).toContain('Tu pago anterior no fue aprobado. No se sumaron tokens.');
+    choose('checkout');
+    expect(modal.canPay()).toBeTrue();
+
+    reopen();
+    expect(text()).not.toContain('no fue aprobado');
+  });
+
+  it('a payment the person left is not told as rejected', () => {
+    const modal = create();
+    const window = buyInWindow();
+    service.confirm.and.returnValue(answer(unfinished()));
+    window.onPending!({ status: '' });
+    service.confirm.calls.reset();
+    service.abandon.and.returnValue(
+      answer(topup('failed', { payment_method: 'checkout', failure_reason: 'abandoned' })),
+    );
+    modal.leavePayment();
+    fixture.detectChanges();
+
+    expect(service.confirm).not.toHaveBeenCalled();
+    expect(modal.step()).toBe('offer');
+    expect(text()).not.toContain('no fue aprobado');
   });
 
   it('cannot be closed while the charge is on its way', () => {
