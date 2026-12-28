@@ -5,7 +5,7 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { signerPending, supportedBank } from '../payment-validation.types';
 import { DUPLICATE_SOURCE_REASON } from '../contracts/notice-source.contract';
-import { noticesOf, pickSource, storeSources, StoreSource } from '../sources/notice-source.store';
+import { defaultSource, noticesOf, pickSource, storeSources, StoreSource } from '../sources/notice-source.store';
 
 /** How far back the «Probar» button may look. */
 const MAX_LOOKBACK_MS = 24 * 60 * 60 * 1000;
@@ -80,10 +80,11 @@ export class PaymentAssistantTestService {
     const at = { since: from.toISOString() };
     if (!settings?.enabled || !settings.notices_email_enabled) return { state: 'disabled', ...at };
 
-    const source = sourceId == null ? null : pickSource(await storeSources(this.prisma, storeId), sourceId);
+    const sources = await storeSources(this.prisma, storeId);
+    const source = sourceId == null ? null : pickSource(sources, sourceId);
     const notice = await this.latestNotice(storeId, from, source);
 
-    const gmailAt = source ? source.gmail_code_received_at : settings.gmail_code_received_at;
+    const gmailAt = (source ?? defaultSource(sources) ?? settings).gmail_code_received_at;
     const codeAt = gmailAt ? new Date(gmailAt) : null;
     const codeIsNew = codeAt !== null && codeAt.getTime() >= from.getTime();
     if (codeIsNew && (!notice || codeAt.getTime() >= new Date(notice.received_at).getTime())) {

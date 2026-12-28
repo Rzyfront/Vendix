@@ -753,7 +753,7 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
   const BANCOLOMBIA = { id: 7, account_number: '991111', bank_name: 'Bancolombia' };
   const nequiNotice = (overrides: Record<string, unknown> = {}) => noticeRow(1, { bank: 'nequi', payer_bank: 'Daviplata', ...overrides });
 
-  function setup(o: { accounts?: any[]; notice?: any; payment?: Record<string, unknown> } = {}) {
+  function setup(o: { accounts?: any[]; notice?: any; sources?: any[]; payment?: Record<string, unknown> } = {}) {
     const { prisma, service } = build();
     const accounts = o.accounts ?? [NEQUI];
     prisma.payment_assistant_settings.findFirst.mockResolvedValue(
@@ -769,6 +769,7 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
       where.bank || where.destination_account_last4.in.includes(notice.destination_account_last4) ? [notice] : [],
     );
     prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...notice, use: null, parse_status: 'template' });
+    prisma.payment_notice_source_stores = { findMany: jest.fn(async () => (o.sources ?? []).map((source) => ({ source }))) };
     return service;
   }
   const best = async (service: PaymentMatchingService) => (await service.candidatesForPayment('order_payment:10')).candidates;
@@ -788,6 +789,19 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
       expect(candidate).toMatchObject({ band: 'review', score: 90 });
       expect(candidate.breakdown?.items.find((i) => i.key === 'account')).toMatchObject({ state: 'missing', points: 0 });
     }
+  });
+
+  it('cada Nequi en su propio correo: la cuenta se comprueba por el correo por el que entró (QUI-1467)', async () => {
+    const mail = (id: number, account: number) => ({
+      id, status: 'active', stores: [{ store_id: 100 }], accounts: [{ bank_account_id: account }],
+    });
+    const accounts = [NEQUI, SECOND];
+    const sources = [mail(1, 5), mail(2, 6)];
+    const ok = await best(setup({ accounts, sources, notice: nequiNotice({ source_id: 1 }) }));
+    expect(ok[0]).toMatchObject({ band: 'verified', score: 100 });
+    // Entró por un correo que avisa de otra cuenta: no la prueba.
+    const other = await best(setup({ accounts, sources, notice: nequiNotice({ source_id: 2 }) }));
+    expect(other[0]?.band).not.toBe('verified');
   });
 
   it('no se cruza con un pago a una cuenta de otro banco ni en una tienda sin cuenta Nequi', async () => {

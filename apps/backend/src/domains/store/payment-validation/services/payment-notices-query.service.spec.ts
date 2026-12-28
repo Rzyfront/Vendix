@@ -166,6 +166,16 @@ describe('PaymentNoticesQueryService', () => {
     expect(out).toEqual({ id: 1, status: 'discarded', reason: 'not_bank_sender', received_at: '2027-03-01T09:31:00.000Z' });
   });
 
+  it('dice por qué correo entró; la copia que llegó por otro correo se ve completa (QUI-1467)', async () => {
+    const source = { id: 2, name: 'Correo del local', email: 'local@example.com' };
+    notices.findFirst.mockResolvedValue(
+      row({ status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: 5, source }),
+    );
+    expect(await run(() => service.detail(1))).toMatchObject({
+      status: 'discarded', payer_name: 'ANA PEREZ', source, duplicate_of_notice_id: 5, signature: { reason: 'duplicate_source' },
+    });
+  });
+
   it('404 si el aviso no es de la tienda', async () => {
     notices.findFirst.mockResolvedValue(null);
     await expect(run(() => service.detail(99))).rejects.toMatchObject({ errorCode: 'PAYVAL_NOTICE_NOT_FOUND' });

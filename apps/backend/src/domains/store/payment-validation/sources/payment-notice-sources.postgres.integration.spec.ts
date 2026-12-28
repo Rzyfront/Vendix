@@ -1,0 +1,302 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { Client } from 'pg';
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { PaymentNoticeReceiverService } from '../inbound/payment-notice-receiver.service';
+import { PaymentMatchingService } from '../services/payment-matching.service';
+import { PaymentNoticeHoldsService } from './payment-notice-holds.service';
+import { PaymentNoticeSourcesService } from './payment-notice-sources.service';
+
+/**
+ * QUI-1467 — como dueño, quiero varios correos en el mismo asistente sin que un
+ * pago cuente dos veces ni llegue a otra tienda.
+ *
+ * Aquí corren de verdad la migración, los candados y los índices únicos. Los
+ * dobles en memoria no los ven.
+ */
+describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-1467)', () => {
+  jest.setTimeout(60_000);
+  const prisma = new StorePrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  const DOMAIN = 'avisos.example';
+  /** Hora de Bogotá de todos los avisos: fija, para que dos envíos nunca caigan en minutos distintos. */
+  const [TODAY, NOW] = new Date(run - 5 * 3600_000).toISOString().slice(0, 16).split('T');
+  let sequence = 0;
+  let organizationId: number;
+  let userId: number;
+  let transferId: number;
+
+  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const reception: Record<string, string> = {
+    EMAIL_RECEPTION_ENVIRONMENT: 'staging',
+    EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+    EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+    EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
+  };
+  const config = { get: (key: string, def?: string) => reception[key] ?? def };
+  const signed = { method: 'dkim', verified: true, signing_domain: 'notificacionesbancolombia.com', reason: 'ok' };
+  const signatures = { verify: jest.fn(async () => signed) };
+  const holds = new PaymentNoticeHoldsService(prisma, new PaymentMatchingService(prisma), audit as any);
+  /** Otra instancia, como otro servidor. */
+  const receiver = () => new PaymentNoticeReceiverService(prisma, {} as any, signatures as any, holds);
+  const sources = new PaymentNoticeSourcesService(prisma, audit as any, config as any);
+
+  const asOwner = <T>(storeId: number, fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      { store_id: storeId, organization_id: organizationId, user_id: userId, is_super_admin: false, is_owner: true, permissions: [] } as never,
+      fn,
+    );
+
+  const nextAmount = () => 100_000 + ++sequence * 1_000;
+
+  async function migrate(times: number) {
+    const sql = readFileSync(
+      join(__dirname, '../../../../../prisma/migrations/20270620110000_payment_notice_sources/migration.sql'),
+      'utf8',
+    );
+    const client = new Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    try {
+      for (let i = 0; i < times; i++) await client.query(`BEGIN;\n${sql}\nCOMMIT;`);
+    } finally {
+      await client.end();
+    }
+  }
+
+  /** Una tienda con el asistente encendido, una cuenta Bancolombia y ningún correo todavía. */
+  async function seedStore(last4: string, settings: Record<string, unknown> = {}) {
+    const tag = `correos-${run}-${++sequence}`;
+    const store = await db.stores.create({ data: { name: tag, slug: tag, organization_id: organizationId } });
+    const account = await db.bank_accounts.create({
+      data: { organization_id: organizationId, store_id: store.id, name: 'Ahorros', account_number: `${run}${last4}`, bank_name: 'Bancolombia' },
+    });
+    await db.payment_assistant_settings.create({
+      data: {
+        store_id: store.id, enabled: true, notices_email_enabled: true, ...settings,
+        destination_accounts: { create: [{ store_id: store.id, bank_account_id: account.id }] },
+      },
+    });
+    return { storeId: store.id, accountId: account.id, last4 };
+  }
+
+  async function addMail(storeIds: number[], accountIds: number[], primary = false) {
+    const tag = `${run}${++sequence}`;
+    const shared = storeIds.length > 1;
+    return db.payment_notice_sources.create({
+      data: {
+        organization_id: organizationId, scope: shared ? 'organization' : 'store', store_id: shared ? null : storeIds[0],
+        name: `Correo ${tag}`, email: `correo${tag}@example.com`, status: 'active', is_primary: primary,
+        mailbox_local_part: `pagos-${tag.padStart(32, '0')}`, mailbox_domain: DOMAIN,
+        stores: { create: storeIds.map((store_id) => ({ store_id })) },
+        accounts: { create: accountIds.map((bank_account_id) => ({ bank_account_id })) },
+      },
+    });
+  }
+
+  interface Mail { mailbox_local_part: string; email: string | null }
+
+  /** El aviso del banco, reenviado por ese correo. */
+  function send(mail: Mail, amount: number, last4: string) {
+    const id = `${run}-${++sequence}`;
+    const day = TODAY.split('-').reverse().join('/');
+    const text =
+      `Bancolombia: Recibiste una transferencia por $${amount.toLocaleString('en-US')} de ANA RUIZ en tu cuenta *${last4}, ` +
+      `el ${day} a las ${NOW}.`;
+    const raw = Buffer.from(
+      `From: Avisos <alertasynotificaciones@notificacionesbancolombia.com>\r\nSubject: Notificacion\r\n` +
+      `Message-ID: <${id}@banco.example>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n`,
+    );
+    return receiver().receive({
+      recipient: `${mail.mailbox_local_part}@${DOMAIN}`,
+      ses_message_id: id,
+      from_header: 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>',
+      envelope_sender: mail.email ?? 'nadie@example.com',
+      spf_status: 'PASS',
+      received_at: new Date(),
+      raw_bucket: 'bucket',
+      raw_key: `raw/${id}`,
+      facts: { virus_status: 'PASS', spam_status: 'PASS', gmail_authenticated: false },
+      openRaw: async () => Readable.from([raw]),
+    });
+  }
+
+  const noticesOf = (storeId: number, amount: number) =>
+    db.bank_payment_notices.findMany({ where: { store_id: storeId, amount }, orderBy: { id: 'asc' } });
+  const usable = async (storeId: number, amount: number) =>
+    (await noticesOf(storeId, amount)).filter((notice) => notice.status === 'unassigned');
+
+  async function pendingSale(storeId: number, accountId: number, amount: number) {
+    return db.orders.create({
+      data: {
+        store_id: storeId, order_number: `CO-${run}-${++sequence}`, state: 'pending_payment', channel: 'ecommerce',
+        subtotal_amount: amount, grand_total: amount, remaining_balance: amount,
+        order_items: { create: [{ product_name: 'Camisa', quantity: 1, unit_price: amount, total_price: amount }] },
+        payments: {
+          create: [{ amount, state: 'pending', store_payment_method_id: await methodOf(storeId), bank_account_id: accountId }],
+        },
+      },
+    });
+  }
+  const methodOf = async (storeId: number) =>
+    (await db.store_payment_methods.create({ data: { store_id: storeId, system_payment_method_id: transferId, state: 'enabled' } })).id;
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const organization = await db.organizations.create({
+      data: { name: `Correos ${run}`, slug: `correos-${run}`, email: `correos-${run}@example.com` },
+    });
+    organizationId = organization.id;
+    const user = await db.users.create({
+      data: {
+        organization_id: organizationId, email: `duena-${run}@example.com`, username: `duena-${run}`, password: 'x',
+        first_name: 'Dueña', last_name: 'Prueba',
+      },
+    });
+    userId = user.id;
+    const system = await db.system_payment_methods.create({
+      data: { name: `transfer-${run}`, display_name: 'Transferencia', type: 'bank_transfer', provider: 'internal' },
+    });
+    transferId = system.id;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+  });
+
+  it('la configuración de hoy pasa sola a la lista, una sola vez, y su dirección recibe igual antes y después', async () => {
+    const mail: Mail = { mailbox_local_part: `pagos-${'a'.repeat(19)}${run}`, email: `antes-${run}@example.com` };
+    const old = { mailbox_local_part: mail.mailbox_local_part, mailbox_domain: DOMAIN, authorized_forwarder_email: mail.email, last_notice_at: new Date() };
+    const store = await seedStore('1111', old);
+    const removed = await seedStore('1112', { ...old, mailbox_local_part: `pagos-${'b'.repeat(19)}${run}` });
+    await migrate(1);
+    const listed = await asOwner(store.storeId, () => sources.list());
+    expect(listed.sources).toMatchObject([{ name: 'Correo principal', email: mail.email, state: 'connected', bank_account_ids: [store.accountId] }]);
+
+    // Quitado y aplicada otra vez: no se repite ni vuelve a la lista.
+    const [gone] = (await asOwner(removed.storeId, () => sources.list())).sources;
+    await asOwner(removed.storeId, () => sources.remove(gone.id));
+    await migrate(1);
+    expect((await asOwner(store.storeId, () => sources.list())).sources).toHaveLength(1);
+    expect((await asOwner(removed.storeId, () => sources.list())).sources).toHaveLength(0);
+
+    const amount = nextAmount();
+    await send(mail, amount, '1111');
+    expect(await usable(store.storeId, amount)).toHaveLength(1);
+  });
+
+  it('una dirección que solo está en la configuración de antes también recibe', async () => {
+    const mail: Mail = { mailbox_local_part: `pagos-${'c'.repeat(19)}${run}`, email: `durante-${run}@example.com` };
+    const store = await seedStore('1113', {
+      mailbox_local_part: mail.mailbox_local_part, mailbox_domain: DOMAIN, authorized_forwarder_email: mail.email,
+    });
+    const [amount, second] = [nextAmount(), nextAmount()];
+    await Promise.all([send(mail, amount, '1113'), send(mail, second, '1113')]);
+    expect(await usable(store.storeId, amount)).toHaveLength(1);
+    expect(await usable(store.storeId, second)).toHaveLength(1);
+    expect(await db.payment_notice_source_stores.count({ where: { store_id: store.storeId } })).toBe(1);
+  });
+
+  it('el mismo pago por dos correos a la vez: un solo aviso usable', async () => {
+    const store = await seedStore('2222');
+    const [one, two] = [await addMail([store.storeId], [store.accountId], true), await addMail([store.storeId], [store.accountId])];
+    for (let round = 0; round < 5; round++) {
+      const amount = nextAmount();
+      await Promise.all([send(one, amount, '2222'), send(two, amount, '2222')]);
+      const all = await noticesOf(store.storeId, amount);
+      expect(all).toHaveLength(2);
+      const [kept, copy] = [all.find((n) => n.status === 'unassigned'), all.find((n) => n.status === 'discarded')];
+      expect(copy).toMatchObject({ status_reason: 'duplicate_source', duplicate_of_notice_id: kept?.id });
+    }
+  });
+
+  it('dos transferencias iguales de verdad, avisadas a dos correos: dos usables', async () => {
+    const store = await seedStore('3333');
+    const [one, two] = [await addMail([store.storeId], [store.accountId], true), await addMail([store.storeId], [store.accountId])];
+    const amount = nextAmount();
+    for (const mail of [one, one, two, two]) await send(mail, amount, '3333');
+    expect(await noticesOf(store.storeId, amount)).toHaveLength(4);
+    expect(await usable(store.storeId, amount)).toHaveLength(2);
+  });
+
+  it('quitar un correo lo deja sin valor desde ese momento; el otro sigue igual', async () => {
+    const store = await seedStore('4444');
+    const [one, two] = [await addMail([store.storeId], [store.accountId], true), await addMail([store.storeId], [store.accountId])];
+    const before = nextAmount();
+    await send(one, before, '4444');
+    await asOwner(store.storeId, () => sources.remove(one.id));
+    const [after, other] = [nextAmount(), nextAmount()];
+    await send(one, after, '4444');
+    await send(two, other, '4444');
+    expect(await usable(store.storeId, before)).toHaveLength(1);
+    expect(await noticesOf(store.storeId, after)).toMatchObject([{ status: 'untrusted', status_reason: 'source_removed' }]);
+    expect(await usable(store.storeId, other)).toHaveLength(1);
+  });
+
+  it('una tienda nunca ve los correos ni los avisos de otra', async () => {
+    const [a, b] = [await seedStore('5551'), await seedStore('5552')];
+    const mail = await addMail([b.storeId], [b.accountId], true);
+    const amount = nextAmount();
+    await send(mail, amount, '5552');
+    expect(await noticesOf(a.storeId, amount)).toHaveLength(0);
+    await asOwner(a.storeId, async () => {
+      expect(await sources.list()).toMatchObject({ sources: [], unlisted: [] });
+      expect(await prisma.bank_payment_notices.count({ where: { amount } })).toBe(0);
+      await expect(sources.remove(mail.id)).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_NOT_FOUND' });
+    });
+  });
+
+  describe('un correo para varias tiendas', () => {
+    /** Dos tiendas que reciben en la misma cuenta. */
+    async function sharedPair(last4: string) {
+      const [a, b] = [await seedStore(last4), await seedStore('0000')];
+      await db.bank_account_stores.create({
+        data: { bank_account_id: a.accountId, store_id: b.storeId, organization_id: organizationId },
+      });
+      await db.payment_assistant_destination_accounts.updateMany({ where: { store_id: b.storeId }, data: { bank_account_id: a.accountId } });
+      return { a, b, mail: await addMail([a.storeId, b.storeId], [a.accountId]) };
+    }
+
+    it('va a la única que tiene la venta', async () => {
+      const { a, b, mail } = await sharedPair('6661');
+      const amount = nextAmount();
+      await pendingSale(b.storeId, a.accountId, amount);
+      await send(mail, amount, '6661');
+      expect(await usable(b.storeId, amount)).toHaveLength(1);
+      expect(await noticesOf(a.storeId, amount)).toHaveLength(0);
+    });
+
+    it('si las dos tienen una venta igual, ninguna lo usa hasta que una persona elige, y solo una vez', async () => {
+      const { a, b, mail } = await sharedPair('6662');
+      const amount = nextAmount();
+      await pendingSale(a.storeId, a.accountId, amount);
+      await pendingSale(b.storeId, a.accountId, amount);
+      await send(mail, amount, '6662');
+      expect([...(await noticesOf(a.storeId, amount)), ...(await noticesOf(b.storeId, amount))]).toHaveLength(0);
+      const [held] = await asOwner(a.storeId, () => holds.list());
+      expect(held).toMatchObject({ reason: 'several_stores', amount });
+
+      const chosen = await Promise.allSettled([
+        asOwner(a.storeId, () => holds.assign(held.id, a.storeId)),
+        asOwner(a.storeId, () => holds.assign(held.id, b.storeId)),
+      ]);
+      expect(chosen.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect([...(await usable(a.storeId, amount)), ...(await usable(b.storeId, amount))]).toHaveLength(1);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+    });
+
+    it('la venta se registra después del aviso: se entrega solo', async () => {
+      const { a, b, mail } = await sharedPair('6663');
+      const amount = nextAmount();
+      await send(mail, amount, '6663');
+      expect(await asOwner(a.storeId, () => holds.list())).toMatchObject([{ reason: 'no_sale' }]);
+      await pendingSale(b.storeId, a.accountId, amount);
+      await holds.retry();
+      expect(await usable(b.storeId, amount)).toHaveLength(1);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+    });
+  });
+});
