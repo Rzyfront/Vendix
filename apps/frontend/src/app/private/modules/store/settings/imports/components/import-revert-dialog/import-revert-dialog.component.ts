@@ -308,18 +308,21 @@ export class ImportRevertDialogComponent {
     if (!preview) return [];
     return importRevertSoft(preview, { stock: this.alsoStock(), balance: this.alsoBalance() }).map((soft) => {
       const denied = soft.targets.filter((target) => this.denied().has(target as ImportTargetKey));
+      // «Reintentar…» has no modules to mark: there the balance is only warned about, with the way out of the server.
+      const box = soft.direction === 'opening_only' || this.modules().some(({ key }) => key === 'opening_balances');
       return {
         ...soft,
-        // «Reintentar…» has no modules to mark: there the balance is only warned about.
-        box: soft.direction === 'opening_only' || this.modules().some(({ key }) => key === 'opening_balances'),
-        disabled: denied.length > 0,
+        notice: box ? soft.notice : soft.full || soft.notice,
+        box,
+        // The permission may be known only after ticking it: it can always be taken back.
+        disabled: denied.length > 0 && !soft.checked,
         note: denied.length > 0 ? this.copy.needsPermission(denied.map((t) => IMPORT_REVERT_NODE_LABELS[t]).join(', ')) : '',
       };
     });
   });
-  private readonly addedByBalance = computed<ReadonlySet<ImportRevertNode>>(() => {
+  private readonly addedByBalance = computed<ReadonlyMap<ImportRevertNode, number>>(() => {
     const soft = this.alsoStock() ? (this.preview()?.soft_dependencies ?? []) : [];
-    return new Set(soft.filter(({ direction }) => direction === 'opening_only').map(({ target }) => target));
+    return new Map(soft.filter(({ direction }) => direction === 'opening_only').map(({ target, count }) => [target, count]));
   });
   readonly notices = computed(() => {
     const preview = this.preview();
@@ -529,8 +532,10 @@ export class ImportRevertDialogComponent {
     this.denied.set(denied);
     const left = this.modules().filter(({ key, target }) => this.chosen().has(key) && !denied.has(target));
     // Without the modules this person may not undo, what is left has its own preview.
-    if (left.length < this.chosen().size) this.chosen.set(new Set(left.map(({ key }) => key)));
-    else this.loading.set(false);
+    if (left.length < this.chosen().size) {
+      if (denied.has('opening_balances')) this.alsoBalance.set(null);
+      this.chosen.set(new Set(left.map(({ key }) => key)));
+    } else this.loading.set(false);
   }
 
   private failLoad(text: string): void {

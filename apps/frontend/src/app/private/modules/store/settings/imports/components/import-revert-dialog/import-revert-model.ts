@@ -197,6 +197,8 @@ export interface ImportRevertSoft {
   direction: SoftDependency['direction'];
   /** Empty once ticked: there is nothing left to warn about. */
   notice: string;
+  /** The same warning as the server words it, with the amount and the way out: for where there is no box. */
+  full: string;
   label: string;
   /** Modules the box adds. */
   targets: readonly ImportRevertNode[];
@@ -223,6 +225,7 @@ export function importRevertSoft(
     out.push({
       direction: 'opening_only',
       notice: also.stock ? '' : copy.softOpening(stock > 0, portfolio > 0),
+      full: included[0].notice ?? '',
       label: copy.softAlso(
         importRevertList([...(stock > 0 ? [copy.softStock(stock)] : []), ...(portfolio > 0 ? [copy.softPortfolio(portfolio)] : [])]),
       ),
@@ -230,14 +233,17 @@ export function importRevertSoft(
       checked: also.stock,
     });
   }
-  const entries = also.balance?.entries ?? sum(of('subledger_only'));
+  const outside = of('subledger_only');
+  const entries = also.balance?.entries ?? sum(outside);
   const ticked = also.balance?.ticked ?? false;
-  if (entries > 0) {
-    const nodes = preview.nodes ?? [];
+  // The server names what the balance included of what goes; nothing of it going, there is nothing to warn about.
+  const nodes = outside[0]?.included ?? preview.nodes ?? [];
+  if (entries > 0 && (ticked || outside[0]?.included?.length !== 0)) {
     const portfolio = nodes.some((node) => PORTFOLIO.has(node));
     out.push({
       direction: 'subledger_only',
       notice: ticked ? '' : copy.softSubledger(nodes.includes('inventory_adjustments') || !portfolio, portfolio),
+      full: outside[0]?.notice ?? '',
       label: copy.softAlso(copy.softBalance(entries)),
       targets: ['opening_balances'],
       checked: ticked,
@@ -246,14 +252,9 @@ export function importRevertSoft(
   return out;
 }
 
-/** How the server starts its own texts of D17: the box says the same with the words of §14.4. */
-const SOFT_NOTICES = ['Tu stock y tu cartera se cargaron sin asiento', 'El balance seguirá mostrando '];
-
 /** The notices of the server, without the ones `importRevertSoft` paints with their box. */
 export const importRevertNotices = (preview: Pick<ImportRevertPreview, 'notices' | 'soft_dependencies'>): string[] =>
-  preview.soft_dependencies.length === 0
-    ? preview.notices
-    : preview.notices.filter((text) => !SOFT_NOTICES.some((start) => text.startsWith(start)));
+  preview.notices.filter((text) => !preview.soft_dependencies.some(({ notice }) => notice === text));
 
 /**
  * The accounts stay because the opening balance that uses them stays (§14.4).
@@ -296,8 +297,8 @@ export function importRevertBoxes(
   denied: ReadonlySet<ImportTargetKey>,
   preview: Pick<ImportRevertPreview, 'dragged' | 'records'> | null,
   found: ImportRevertFound | null = null,
-  /** Modules «Deshacer también» adds to the balance. */
-  also: ReadonlySet<ImportRevertNode> = new Set(),
+  /** Modules «Deshacer también» adds to the balance, and how much of each. */
+  also: ReadonlyMap<ImportRevertNode, number> = new Map(),
 ): ImportRevertBox[] {
   const copy = IMPORT_REVERT_COPY;
   const dragged = preview?.dragged ?? [];
@@ -315,7 +316,9 @@ export function importRevertBoxes(
         other !== module && chosen.has(other.key) && module.nodes.some((node) => dependentsOf(other.nodes).has(node)),
     );
     const count = dragged.filter(({ target }) => module.nodes.includes(target)).reduce((sum, d) => sum + d.count, 0);
-    const included = !!parent && (own || count > 0);
+    // Only what the box of the balance added: it does not go for using the accounts, it was loaded without entry.
+    const added = module.nodes.reduce((sum, node) => sum + (also.get(node) ?? 0), 0);
+    const included = !!parent && (own || count > added);
     if (denied.has(module.target)) {
       return { ...module, checked: included, disabled: true, note: copy.needsPermission(module.label) };
     }

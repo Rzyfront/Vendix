@@ -109,10 +109,10 @@ export const IMPORT_REVERT_COPY = {
     const more = total - first.length;
     const names = importRevertList([
       ...first.map(({ number }) => number),
-      ...(more > 0 ? [`${importThousands(more)} ${more === 1 ? 'asiento' : 'asientos'} más`] : []),
+      ...(more > 0 ? [`${plural(more, 'asiento', 'asientos')}${first.length > 0 ? ' más' : ''}`] : []),
     ]);
-    const when = total === 1 ? 'con la misma fecha' : 'con sus mismas fechas';
-    return `Se creará la reversión de ${names}${same_date ? ` ${when}` : '; la de un mes cerrado queda en el mes actual'}`;
+    if (total === 1) return `Se creará la reversión de ${names} ${same_date ? 'con la misma fecha' : 'en el mes actual, porque el suyo está cerrado'}`;
+    return `Se creará la reversión de ${names}${same_date ? ' con sus mismas fechas' : '; la de un mes cerrado queda en el mes actual'}`;
   },
   accountsHeld: (why: string): string => `Las cuentas no se pueden desactivar: el saldo inicial ${why}`,
 
@@ -123,6 +123,7 @@ export const IMPORT_REVERT_COPY = {
   blockedShow: 'Ver cuáles',
   blockedHide: 'Ocultar',
   blockedAll: (n: number): string => `Ver los ${importThousands(n)} en un archivo:`,
+  blockedMore: (n: number): string => `Ver ${importThousands(n)} más`,
   blockedRest: (n: number): string => `y ${importThousands(n)} más`,
   blockedDownload: 'Descargar bloqueados',
   blockedFile: (n: number): string => `importacion-${n}-bloqueados.xlsx`,

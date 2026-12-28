@@ -231,6 +231,22 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
     expect(clean(alert())).toBe('No tienes permiso para deshacer Productos.');
   });
 
+  it('sin permiso para el archivo, los bloqueados que mandó el servidor se pueden ver todos aquí', () => {
+    open(productsRun({ stock_entry: { applies: false } as ImportRunView['stock_entry'] }));
+    const held: Partial<ImportRevertPreview> = {
+      blocked: importRevertBlockedFixture(100),
+      blocked_total: 134,
+      missing_permissions: [{ target: 'inventory_adjustments' }],
+    };
+    answer(held);
+    answer(held);
+    press('blocked-toggle');
+    expect(part('blocked-more')).toBe('Ver 80 más');
+    press('blocked-more');
+    expect(el().querySelectorAll('[data-testid="blocked"] li').length).toBe(101);
+    expect(part('blocked-rest')).toBe('y 34 más');
+  });
+
   it('una aprobación rechazada dice quién y por qué, y no se cuenta como en espera; un bloqueado dice su texto', () => {
     open(productsRun());
     answer({
@@ -443,13 +459,16 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       for (const key of keys) box(key).click();
       fixture.detectChanges();
     };
+    // As the server sends them: the text of the box also goes in `notices`, whatever it says.
+    const OPENING_TEXT = 'Aviso del servidor sobre el balance';
+    const INVERSE_TEXT = 'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.';
     const STOCK_AND_PORTFOLIO: Partial<ImportRevertPreview> = {
       soft_dependencies: [
-        { target: 'inventory_adjustments', count: 412, direction: 'opening_only' },
-        { target: 'receivables_opening', count: 38, direction: 'opening_only' },
+        { target: 'inventory_adjustments', count: 412, direction: 'opening_only', notice: OPENING_TEXT },
+        { target: 'receivables_opening', count: 38, direction: 'opening_only', notice: OPENING_TEXT },
       ],
       notices: [
-        'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+        OPENING_TEXT,
         'Esta reversión afecta la contabilidad de 2 tiendas.',
       ],
     };
@@ -503,8 +522,10 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       const inverse: Partial<ImportRevertPreview> = {
         to_revert: 412,
         nodes: ['inventory_adjustments'],
-        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only' }],
-        notices: ['El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.'],
+        soft_dependencies: [
+          { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice: INVERSE_TEXT },
+        ],
+        notices: [INVERSE_TEXT],
       };
       open(booksRun());
       answer({ to_revert: 451 });
@@ -561,16 +582,77 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       expect(confirmButton().disabled).toBeFalse();
     });
 
-    it('al reintentar los bloqueados no hay módulos que marcar: avisa del balance sin casilla', () => {
+    it('al reintentar los bloqueados no hay módulos que marcar: avisa del balance sin casilla, con el valor y la salida', () => {
       open(booksRun(), 'blocked');
       answer({
         to_revert: 3,
         nodes: ['inventory_adjustments'],
-        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only' }],
+        soft_dependencies: [
+          { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice: INVERSE_TEXT },
+        ],
+        notices: [INVERSE_TEXT],
       });
-      expect(part('soft')).toContain('la contabilidad seguirá mostrándolo');
+      expect(part('soft')).toBe(INVERSE_TEXT);
+      expect(part('notice')).toBe('');
       expect(soft()).toBeNull();
       expect(confirmButton().disabled).toBeFalse();
+    });
+
+    it('al reintentar, si «Deshacer también» trae un módulo sin permiso, se puede desmarcar y seguir', () => {
+      open(booksRun(), 'blocked');
+      answer({ to_revert: 1, ...STOCK_AND_PORTFOLIO });
+      soft()!.click();
+      fixture.detectChanges();
+      expect(answer({ to_revert: 451, ...STOCK_AND_PORTFOLIO, missing_permissions: [{ target: 'receivables_opening' }] })).toEqual({
+        scope: 'all',
+        retry: 'blocked',
+        include_soft: true,
+      });
+      expect(part('soft')).toContain('Necesitas permiso para deshacer');
+      expect(soft()!.checked && !soft()!.disabled).toBeTrue();
+      soft()!.click();
+      fixture.detectChanges();
+      expect(answer({ to_revert: 1, ...STOCK_AND_PORTFOLIO })).toEqual({ scope: 'all', retry: 'blocked' });
+      expect(soft()!.disabled && !soft()!.checked).toBeTrue();
+      expect(confirmButton().disabled).toBeFalse();
+    });
+
+    it('si solo la cartera iba en el balance, el aviso no nombra el inventario que también se deshace', () => {
+      open(booksRun());
+      answer({ to_revert: 451 });
+      pick('opening_balances');
+      answer({
+        to_revert: 450,
+        nodes: ['inventory_adjustments', 'receivables_opening'],
+        soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['receivables_opening'] }],
+      });
+      expect(part('soft')).toContain('incluyen esta cartera');
+      expect(part('soft')).not.toContain('inventario');
+    });
+
+    it('lo que suma «Deshacer también» dice que va con Saldos iniciales, no que usa las cuentas', () => {
+      open(
+        productsRun({
+          tables: ['chart_of_accounts', 'opening_balances', 'receivables_opening'].map((target, index) =>
+            importTableFixture({ table_id: `${index + 1}`, target: target as 'chart_of_accounts' }),
+          ),
+        }),
+      );
+      answer({ to_revert: 51 });
+      pick('receivables_opening', 'opening_balances');
+      const soft_dependencies: ImportRevertPreview['soft_dependencies'] = [
+        { target: 'receivables_opening', count: 38, direction: 'opening_only' },
+      ];
+      answer({ to_revert: 13, dragged: [{ target: 'opening_balances', count: 1 }], soft_dependencies });
+      soft()!.click();
+      fixture.detectChanges();
+      answer({
+        to_revert: 51,
+        dragged: [{ target: 'opening_balances', count: 1 }, { target: 'receivables_opening', count: 38 }],
+        soft_dependencies,
+      });
+      expect(module('receivables_opening')).toContain('Se incluye con Saldos iniciales');
+      expect(module('opening_balances')).toMatch(/se incluye porque usa esas cuentas/i);
     });
 
     it('Plan de cuentas arrastra Saldos iniciales con su motivo, y dice qué asiento se reversa', () => {
@@ -618,6 +700,13 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
       );
       expect(IMPORT_REVERT_COPY.reversal({ total: 42, first, same_date: false })).toBe(
         'Se creará la reversión de AE-1, AE-2 y 40 asientos más; la de un mes cerrado queda en el mes actual',
+      );
+      expect(IMPORT_REVERT_COPY.reversal({ total: 1, first: [first[0]], same_date: false })).toBe(
+        'Se creará la reversión de AE-1 en el mes actual, porque el suyo está cerrado',
+      );
+      // The stock of other stores of the organization: counted, not named.
+      expect(IMPORT_REVERT_COPY.reversal({ total: 12, first: [], same_date: true })).toBe(
+        'Se creará la reversión de 12 asientos con sus mismas fechas',
       );
       open(booksRun());
       answer();
