@@ -68,6 +68,70 @@ interface OrderRef {
   state: order_state_enum;
 }
 
+// El cliente por tienda devuelve filas sin tipo; estos son los que se leen.
+const SELLER_SELECT = {
+  id: true,
+  order_number: true,
+  state: true,
+  store_id: true,
+  users_orders_seller: { select: ORDER_PERSON_SELECT },
+  users_orders_created_by: { select: ORDER_CREATOR_SELECT },
+} satisfies Prisma.ordersSelect;
+type SellerOrder = Prisma.ordersGetPayload<{ select: typeof SELLER_SELECT }>;
+
+const NOTE_SELECT = {
+  id: true,
+  order_number: true,
+  state: true,
+  internal_notes: true,
+} satisfies Prisma.ordersSelect;
+type NoteOrder = Prisma.ordersGetPayload<{ select: typeof NOTE_SELECT }>;
+
+const SCHEDULE_SELECT = {
+  id: true,
+  order_number: true,
+  state: true,
+  fulfillment_schedule: {
+    select: { status: true, scheduled_start: true, scheduled_end: true },
+  },
+} satisfies Prisma.ordersSelect;
+type ScheduleOrder = Prisma.ordersGetPayload<{
+  select: typeof SCHEDULE_SELECT;
+}>;
+
+const carrierSelect = (store_id: number) =>
+  ({
+    id: true,
+    order_number: true,
+    state: true,
+    delivery_type: true,
+    dispatch_notes: {
+      where: { store_id, status: { in: ['draft', 'confirmed'] } },
+      select: {
+        id: true,
+        dispatch_route_stops: {
+          where: {
+            ...activeStopWhere(),
+            route: { status: { notIn: ['closed', 'voided'] } },
+          },
+          select: {
+            route: {
+              select: {
+                route_number: true,
+                driver_user_id: true,
+                is_primary_driver_external: true,
+                external_driver_name: true,
+              },
+            },
+          },
+        },
+      },
+    },
+  }) satisfies Prisma.ordersSelect;
+type CarrierOrder = Prisma.ordersGetPayload<{
+  select: ReturnType<typeof carrierSelect>;
+}>;
+
 type Verdict = Pick<BulkOrderPreviewItemDto, 'status' | 'code' | 'message'>;
 
 interface CarrierPlan {
@@ -202,7 +266,9 @@ export class OrdersBulkEditService {
         () => false,
       ),
     ]);
-    const named = (user: Parameters<typeof personName>[0] & { id: number }) => ({
+    const named = (
+      user: Parameters<typeof personName>[0] & { id: number },
+    ) => ({
       id: user.id,
       name: personName(user) || `Usuario #${user.id}`,
     });
@@ -221,7 +287,11 @@ export class OrdersBulkEditService {
       carriers: carriers.map(({ user }) => named(user)),
       tables: tables.map(({ id, name }) => ({ id, name })),
       table_zones: [
-        ...new Set(tables.flatMap((table) => table.zone?.trim() || [])),
+        ...new Set<string>(
+          tables.flatMap(
+            (table: { zone: string | null }) => table.zone?.trim() || [],
+          ),
+        ),
       ].sort((a, b) => a.localeCompare(b, 'es')),
       categories,
       routes: routes.map((route) => ({
@@ -251,15 +321,16 @@ export class OrdersBulkEditService {
     dto: BulkOrderDocumentsDto,
   ): Promise<BulkOrderDocumentsResultDto> {
     const ids = [...new Set(dto.ids)];
-    const orders = await this.prisma.orders.findMany({
-      where: { id: { in: ids } },
-      select: {
-        id: true,
-        order_number: true,
-        state: true,
-        delivery_type: true,
-      },
-    });
+    const orders: Array<OrderRef & { delivery_type: string | null }> =
+      await this.prisma.orders.findMany({
+        where: { id: { in: ids } },
+        select: {
+          id: true,
+          order_number: true,
+          state: true,
+          delivery_type: true,
+        },
+      });
     const byId = new Map(orders.map((order) => [order.id, order] as const));
     const documents: BulkOrderDocumentsResultDto['documents'] = [];
     let missing = '';
@@ -394,21 +465,16 @@ export class OrdersBulkEditService {
     sellerId: number,
   ): Promise<BulkOrderPreviewItemDto[]> {
     const store_id = this.storeId();
-    const policy = readSellerCodePolicy(await this.settingsService.getSettings());
+    const policy = readSellerCodePolicy(
+      await this.settingsService.getSettings(),
+    );
     if (!policy.enabled) {
       throw new VendixHttpException(ErrorCodes.SELLER_FEATURE_OFF_001);
     }
     const next = await findActiveSellerById(this.prisma, store_id, sellerId);
-    const orders = await this.prisma.orders.findMany({
+    const orders: SellerOrder[] = await this.prisma.orders.findMany({
       where: { id: { in: ids } },
-      select: {
-        id: true,
-        order_number: true,
-        state: true,
-        store_id: true,
-        users_orders_seller: { select: ORDER_PERSON_SELECT },
-        users_orders_created_by: { select: ORDER_CREATOR_SELECT },
-      },
+      select: SELLER_SELECT,
     });
     return this.toItems(ids, orders, (order) => {
       const current = orderSeller(order);
@@ -429,14 +495,9 @@ export class OrdersBulkEditService {
     ids: number[],
     note: string,
   ): Promise<BulkOrderPreviewItemDto[]> {
-    const orders = await this.prisma.orders.findMany({
+    const orders: NoteOrder[] = await this.prisma.orders.findMany({
       where: { id: { in: ids } },
-      select: {
-        id: true,
-        order_number: true,
-        state: true,
-        internal_notes: true,
-      },
+      select: NOTE_SELECT,
     });
     return this.toItems(ids, orders, (order) =>
       hasInternalNote(order.internal_notes, note)
@@ -478,16 +539,9 @@ export class OrdersBulkEditService {
     let dayRoom =
       day?.day_capacity == null ? Infinity : day.day_capacity - day.day_taken;
 
-    const orders = await this.prisma.orders.findMany({
+    const orders: ScheduleOrder[] = await this.prisma.orders.findMany({
       where: { id: { in: dto.ids } },
-      select: {
-        id: true,
-        order_number: true,
-        state: true,
-        fulfillment_schedule: {
-          select: { status: true, scheduled_start: true, scheduled_end: true },
-        },
-      },
+      select: SCHEDULE_SELECT,
     });
     const when = (value: Date) =>
       `${formatStoreDate(value, tz)} ${formatStoreTime(value, tz)}`;
@@ -555,36 +609,9 @@ export class OrdersBulkEditService {
       );
     }
     const name = personName(carrier.user);
-    const orders = await this.prisma.orders.findMany({
+    const orders: CarrierOrder[] = await this.prisma.orders.findMany({
       where: { id: { in: ids } },
-      select: {
-        id: true,
-        order_number: true,
-        state: true,
-        delivery_type: true,
-        dispatch_notes: {
-          where: { store_id, status: { in: ['draft', 'confirmed'] } },
-          select: {
-            id: true,
-            dispatch_route_stops: {
-              where: {
-                ...activeStopWhere(),
-                route: { status: { notIn: ['closed', 'voided'] } },
-              },
-              select: {
-                route: {
-                  select: {
-                    route_number: true,
-                    driver_user_id: true,
-                    is_primary_driver_external: true,
-                    external_driver_name: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: carrierSelect(store_id),
     });
     const freeNotes = new Map<number, number[]>();
     for (const order of orders) {
@@ -695,9 +722,11 @@ export class OrdersBulkEditService {
         await this.ordersService.changeSeller(id, dto.seller_user_id!);
         return 'Vendedor asignado';
       case 'schedule': {
-        const schedule = await this.prisma.order_fulfillment_schedules.findFirst(
-          { where: { order_id: id }, select: { id: true } },
-        );
+        const schedule =
+          await this.prisma.order_fulfillment_schedules.findFirst({
+            where: { order_id: id },
+            select: { id: true },
+          });
         if (!schedule) {
           throw new VendixHttpException(ErrorCodes.SCHED_INVALID_TRANSITION);
         }
@@ -881,7 +910,9 @@ export class OrdersBulkEditService {
 
   private failure(id: number, error: unknown): BulkOrderResultItemDto {
     const { code, message } = this.describe(error);
-    this.logger.warn(`Edición masiva: orden ${id} sin cambio (${code}): ${message}`);
+    this.logger.warn(
+      `Edición masiva: orden ${id} sin cambio (${code}): ${message}`,
+    );
     return { id, status: 'error', code, message };
   }
 
