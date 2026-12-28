@@ -400,18 +400,6 @@ function staleExpectedNow(err: unknown): number | null {
                 }
               }
 
-              @if (summary()?.transfers; as transfers) {
-                <p class="sc-box-subtitle">Transferencias</p>
-                <div class="sc-row" data-testid="transfers-confirmed">
-                  <span class="sc-in">Confirmadas ({{ transfers.confirmed.count }})</span>
-                  <span class="sc-row-value sc-in">{{ transfers.confirmed.total | currency: 0 }}</span>
-                </div>
-                <div class="sc-row" data-testid="transfers-missing">
-                  <span class="sc-warn">Faltan por confirmar ({{ transfers.missing.count }})</span>
-                  <span class="sc-row-value sc-warn">{{ transfers.missing.total | currency: 0 }}</span>
-                </div>
-              }
-
               @if ((summary()?.cash_in ?? 0) > 0) {
                 <div class="sc-row">
                   <span class="sc-in">+ Entradas de efectivo</span>
@@ -449,6 +437,20 @@ function staleExpectedNow(err: unknown): number | null {
                     summary()?.non_cash_total | currency: 0
                   }}</span>
                 </div>
+              }
+              @if (summary()?.transfers; as transfers) {
+                <p class="sc-box-subtitle">Transferencias</p>
+                <div class="sc-row" data-testid="transfers-confirmed">
+                  <span class="sc-in">Confirmadas ({{ transfers.confirmed.count }})</span>
+                  <span class="sc-row-value sc-in">{{ transfers.confirmed.total | currency: 0 }}</span>
+                </div>
+                <div class="sc-row" data-testid="transfers-missing">
+                  <span class="sc-warn">Faltan por confirmar ({{ transfers.missing.count }})</span>
+                  <span class="sc-row-value sc-warn">{{ transfers.missing.total | currency: 0 }}</span>
+                </div>
+                <p class="sc-transfers-note" data-testid="transfers-note">
+                  Solo ventas de este turno. No cambian el efectivo esperado.
+                </p>
               }
             </div>
           </div>
@@ -680,6 +682,12 @@ function staleExpectedNow(err: unknown): number | null {
       letter-spacing: 0.05em;
       color: var(--color-neutral-600);
       margin: 0 0 8px;
+    }
+
+    .sc-transfers-note {
+      margin: 0;
+      font-size: var(--fs-xs);
+      color: var(--color-text-secondary);
     }
 
     .sc-box-subtitle {

@@ -37,6 +37,11 @@ const STORES_AT_ONCE = 3;
 /** Tope de filas por hoja del archivo. */
 const EXPORT_MAX = 50_000;
 
+/** El total siempre suma todo: si las filas se cortaron en el tope, lo dice. */
+export function exportTotalLabel({ data, total }: { data: readonly unknown[]; total: number }): string {
+  return total > data.length ? `Total de ${total} (aquí salen ${data.length})` : 'Total';
+}
+
 const REASON_LABELS: Record<BlockedReason, string> = {
   already_used: 'Comprobante ya usado',
   no_bank_notice: 'Nunca llegó al banco',
@@ -625,7 +630,7 @@ export class PaymentInsightsService {
           tz,
           columns: paymentColumns,
           rows: paymentRows(confirmed.data),
-          totals: { store: 'Total', amount: confirmed.amount },
+          totals: { store: exportTotalLabel(confirmed), amount: confirmed.amount },
         },
         {
           name: 'Frenados',
@@ -645,14 +650,14 @@ export class PaymentInsightsService {
             used_in: item.used_in?.label ?? '',
             notice: item.notice_amount,
           })),
-          totals: { store: 'Total', amount: blocked.amount },
+          totals: { store: exportTotalLabel(blocked), amount: blocked.amount },
         },
         {
           name: 'Por revisar',
           tz,
           columns: paymentColumns,
           rows: paymentRows(pending.data),
-          totals: { store: 'Total', amount: pending.amount },
+          totals: { store: exportTotalLabel(pending), amount: pending.amount },
         },
       ],
     });

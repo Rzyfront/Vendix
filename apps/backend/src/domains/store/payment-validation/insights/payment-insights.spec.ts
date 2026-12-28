@@ -9,7 +9,7 @@ import { groupReceipts } from './blocked-receipts.util';
 import { previousDays, resolveInsightsRange } from './insights-range.util';
 import { PaymentInsightsQueryDto } from './payment-insights-query.dto';
 import { PaymentInsightsScopeService } from './payment-insights-scope.service';
-import { bankOf } from './payment-insights.service';
+import { bankOf, exportTotalLabel } from './payment-insights.service';
 
 const TZ = 'America/Bogota';
 
@@ -54,6 +54,13 @@ describe('Plata protegida · bancos', () => {
   it('sin banco conocido lo dice', () => {
     expect(bankOf(null)).toEqual({ key: 'none', name: 'Sin banco' });
     expect(bankOf('  Cooperativa Inventada ')).toEqual({ key: 'cooperativa inventada', name: 'Cooperativa Inventada' });
+  });
+});
+
+describe('Plata protegida · archivo', () => {
+  it('si no caben todas las filas, el total dice de cuántos pagos es', () => {
+    expect(exportTotalLabel({ data: [1, 2], total: 2 })).toBe('Total');
+    expect(exportTotalLabel({ data: [1, 2], total: 7 })).toBe('Total de 7 (aquí salen 2)');
   });
 });
 
