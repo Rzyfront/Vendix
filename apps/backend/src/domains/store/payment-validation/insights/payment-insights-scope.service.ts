@@ -19,8 +19,8 @@ export class PaymentInsightsScopeService {
 
   async allowedStores(): Promise<{ current: number; stores: InsightStore[] }> {
     const ctx = RequestContextService.getContext();
-    const current = ctx?.store_id;
-    if (!current) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    if (!ctx?.store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const current = ctx.store_id;
     // Lectura entre tiendas deliberada, acotada a la organización del contexto.
     const db = this.prisma.withoutScope();
     // Una llave de API o una IA conectada es de una sola tienda.
