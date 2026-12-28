@@ -38,6 +38,8 @@ export const IMPORT_EXCLUSION_CODES = [
   'invalid_date',
   'account_missing',
   'account_not_postable',
+  'third_party_too_long',
+  'issued_after_cutoff',
   'period_closed',
   'period_missing',
   'declaration_presented',
@@ -66,6 +68,8 @@ export interface ImportStoredTableTally extends ImportTableTally {
   stock_reasons: Record<string, number>;
   /** The same of `updated_without_stock`; missing = none. Apart, so nobody adds them to the created ones. */
   updated_stock_reasons?: Record<string, number>;
+  /** The same of `unchanged_without_stock`; missing = none. */
+  unchanged_stock_reasons?: Record<string, number>;
 }
 
 export interface ImportRunTally extends Omit<ImportRunTallyView, 'tables'> {

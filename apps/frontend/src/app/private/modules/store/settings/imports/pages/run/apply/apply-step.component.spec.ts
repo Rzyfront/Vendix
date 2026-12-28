@@ -71,6 +71,7 @@ const tallyOf = (...tables: ImportTableTallyView[]): ImportRunTallyView => {
       outcomes: total,
       created_without_stock: tables.reduce((sum, t) => sum + t.created_without_stock, 0),
       updated_without_stock: tables.reduce((sum, t) => sum + (t.updated_without_stock ?? 0), 0),
+      unchanged_without_stock: tables.reduce((sum, t) => sum + (t.unchanged_without_stock ?? 0), 0),
       loaded_with_notice: tables.reduce((sum, t) => sum + (t.loaded_with_notice ?? 0), 0),
     },
     uncounted_tables: tables.filter((t) => t.received === null).length,
@@ -332,6 +333,34 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('without-stock')).not.toContain(reason);
       expect(text()).not.toContain('stock_busy');
       expect(stats()[2]).toContain('Actualizados5');
+      expect(button('Descargar errores')).toBeDefined();
+    });
+
+    it('filas de solo cantidad que no se contaron: se dice cuántas, por qué, y se pueden descargar (u5-32)', async () => {
+      const moved = 'Hubo movimientos de este producto durante la carga: su inventario no se cambió.';
+      await open(
+        done({
+          tally: tallyOf(
+            tableTally(5, { updated: 1, unchanged: 4 }, {
+              updated_without_stock: 1,
+              updated_stock_reasons: [{ code: 'stock_moved', count: 1, text: moved }],
+              unchanged_without_stock: 3,
+              unchanged_stock_reasons: [{ code: 'stock_moved', count: 2, text: moved }, { code: 'stock_busy', count: 1, text: 'Estaba ocupado.' }],
+            }),
+          ),
+        }),
+      );
+      const kept = part('updated-without-stock');
+      expect(kept).toContain('4 productos que ya tenías quedaron con el inventario de antes');
+      expect(kept).toContain(`3: ${moved}`);
+      expect(kept).toContain('1: Estaba ocupado.');
+      expect(button('Descargar errores')).toBeDefined();
+      expect(button('Reintentar filas con error')).toBeUndefined();
+    });
+
+    it('solo filas de cantidad sin contar, sin nada más que decir: también salen y se descargan (u5-32)', async () => {
+      await open(done({ tally: tallyOf(tableTally(2, { unchanged: 2 }, { unchanged_without_stock: 1 })) }));
+      expect(part('updated-without-stock')).toContain('1 producto que ya tenías quedó con el inventario de antes');
       expect(button('Descargar errores')).toBeDefined();
     });
 
