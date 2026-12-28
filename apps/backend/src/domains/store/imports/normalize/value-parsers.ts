@@ -46,8 +46,8 @@ export function zeroLedSeparator(text: string): '.' | ',' | null {
 
 /** `parseMoneyCell` for the importer: it reads «0,500» as thousands, here it is a half. */
 function parseFigure(text: string): number | null {
-  const separator = zeroLedSeparator(text);
-  return parseMoneyCell(separator ? text.replace(/[.,]\d+/, (decimals) => `${decimals}0`) : text);
+  // Only three digits read as thousands: a fourth one keeps the value and says decimals.
+  return parseMoneyCell(zeroLedSeparator(text) ? text.replace(/[.,]\d{3}(?!\d)/, '$&0') : text);
 }
 
 /**

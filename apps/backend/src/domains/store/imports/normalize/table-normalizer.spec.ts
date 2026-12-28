@@ -1214,13 +1214,14 @@ describe('TableNormalizer · review 4 fixes', () => {
     expect(read('2030-06-01')).toEqual(['2028-01-01', '1965-03-04']);
   });
 
-  it('flags «1,234.56» next to «0.125» as decimal-ambiguous without the SheetJS hint', () => {
+  it('reads «1,234.56» next to «0.125» with the point as decimal without the SheetJS hint', () => {
     const [table] = normalizer.normalize({
       table_key: 's1',
       locator: 'Hoja1',
       rows: [['Precio'], ['1,234.56'], ['0.125'], ['2,000.00']],
     });
-    expect(column(table, 'Precio').decimal_ambiguous).toBe(true);
+    expect(column(table, 'Precio').decimal_ambiguous).toBeUndefined();
+    expect(values(table, 'Precio')).toEqual([1234.56, 0.125, 2000]);
     const [local] = normalizer.normalize({
       table_key: 's1',
       locator: 'Hoja1',

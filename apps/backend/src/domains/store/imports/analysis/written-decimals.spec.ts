@@ -107,6 +107,12 @@ describe.each(['CSV', 'texto pegado'])('cifras escritas con separador · %s', (k
     expect(figures(table, 2)).toEqual([0.5, 0.5, 0.5]);
   });
 
+  it('con uno, dos o cuatro decimales después del cero también es decimal', async () => {
+    const table = await read(kind, { 1: ['0,5', '0,25', '0,1255'], 300: ['0.5', '0.25', '0.1255'] });
+    expect(figures(table, 1)).toEqual([0.5, 0.25, 0.1255]);
+    expect(figures(table, 300)).toEqual([0.5, 0.25, 0.1255]);
+  });
+
   it('las cifras que ya demuestran su formato no preguntan', async () => {
     const table = await read(kind, { 1: ['1,5', '1.234.567', '1.234,56'], 300: ['2,5', '2.000.000', '7,25'] });
     expect(asked(table)).toEqual([]);
