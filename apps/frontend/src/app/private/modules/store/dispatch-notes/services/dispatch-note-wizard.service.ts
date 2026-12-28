@@ -550,6 +550,7 @@ export class DispatchNoteWizardService {
     this.dismissedImportNotices.set(new Set());
     this.mixedImportCosts.set(new Map());
     this.pendingImportMarks.set(new Map());
+    this.importMarksLoading.set(null);
   }
 
   updateItemQuantity(orderItemId: number, dispatchedQuantity: number): number {
@@ -666,6 +667,7 @@ export class DispatchNoteWizardService {
     this.dismissedImportNotices.set(new Set());
     this.mixedImportCosts.set(new Map());
     this.pendingImportMarks.set(new Map());
+    this.importMarksLoading.set(null);
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);
