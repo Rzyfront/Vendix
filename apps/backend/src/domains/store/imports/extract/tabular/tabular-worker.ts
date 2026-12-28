@@ -54,10 +54,11 @@ type WorkerMessage =
 
 /**
  * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
- * times as much. A smaller one reads the styles of the workbook more often.
- * 0 reads the workbook whole, as xls and ods are read.
+ * times as much. With 100.000 × 40 the thread adds 71 MiB to the worker, 138
+ * with 4 MB in the same time, and 673 when it reads the workbook whole.
+ * 0 reads it whole, as xls and ods are read.
  */
-const XLSX_WINDOW_BYTES = 4 * 1024 * 1024;
+const XLSX_WINDOW_BYTES = 1024 * 1024;
 
 const PARSE_TIMEOUT_MESSAGE =
   'El archivo tarda demasiado en leerse. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
