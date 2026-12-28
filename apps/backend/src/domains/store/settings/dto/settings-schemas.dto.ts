@@ -2858,6 +2858,42 @@ export class BankReconciliationSettingsDto {
   allow_reopen?: boolean;
 }
 
+/** Espejo de `store_settings.settings.payment_voice` (QUI-1465). */
+export class PaymentVoiceSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description: 'La caja anuncia los pagos en voz alta. Apagado por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiProperty({
+    enum: ['amount', 'bank', 'table', 'customer'],
+    required: false,
+    description: 'Qué dice: solo el valor, más el banco, más la mesa, más el cliente.',
+  })
+  @IsOptional()
+  @IsIn(['amount', 'bank', 'table', 'customer'])
+  detail?: 'amount' | 'bank' | 'table' | 'customer';
+
+  @ApiProperty({ example: true, required: false, description: 'Anuncia los pagos confirmados.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_confirmed?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Avisa cuando un pago está repetido.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_repeated?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Avisa cuando un pago no coincide.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_review?: boolean;
+}
+
 /** Espejo de `store_settings.settings.product_options`. */
 export class ProductOptionsSettingsDto {
   @ApiProperty({ example: false, required: false })

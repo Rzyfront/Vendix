@@ -38,6 +38,7 @@ import {
   ProductOptionsSettingsDto,
   CreditRemindersSettingsDto,
   BankReconciliationSettingsDto,
+  PaymentVoiceSettingsDto,
   CrmSettingsDto,
 } from './settings-schemas.dto';
 import { EcommerceSettingsDto } from '../../ecommerce/dto/ecommerce-settings.dto';
@@ -311,6 +312,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => BankReconciliationSettingsDto)
   bank_reconciliation?: BankReconciliationSettingsDto;
+
+  @ApiProperty({ type: PaymentVoiceSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PaymentVoiceSettingsDto)
+  payment_voice?: PaymentVoiceSettingsDto;
 
   @ApiProperty({ type: ProductOptionsSettingsDto, required: false })
   @IsOptional()

@@ -660,6 +660,9 @@ export interface StoreSettings {
   // Conciliación bancaria nueva (QUI-1330): sin clave = encendida (QUI-1438)
   bank_reconciliation?: BankReconciliationSettings;
 
+  // Anuncio de pagos en voz alta (QUI-1465): sin clave = apagado
+  payment_voice?: PaymentVoiceSettings;
+
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
   // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
   purchases?: PurchasesSettings;
@@ -1769,4 +1772,15 @@ export interface EcommerceCrossSellSettings {
   category_ids?: number[];
   /** Máximo de productos a mostrar; ausente ⇒ 6. */
   max_items?: number;
+}
+
+/** QUI-1465 — la caja dice en voz alta cuando entra un pago. */
+export interface PaymentVoiceSettings {
+  /** Ausente = apagado. Cada equipo se puede callar aparte. */
+  enabled?: boolean;
+  /** Qué dice, cada opción suma a la anterior: valor, banco, mesa y cliente. Ausente = solo el valor. */
+  detail?: 'amount' | 'bank' | 'table' | 'customer';
+  announce_confirmed?: boolean;
+  announce_repeated?: boolean;
+  announce_review?: boolean;
 }

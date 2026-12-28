@@ -1,0 +1,266 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type Redis from 'ioredis';
+import { COLOMBIAN_BANKS } from '../../../common/banks/colombian-banks';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { REDIS_CLIENT } from '../../../common/redis/redis.module';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import type { SseNotificationPayload } from '../notifications/interfaces/notification-events.interface';
+import { NotificationsSseService } from '../notifications/notifications-sse.service';
+import { NoticeSilenceService } from '../notifications/silence/notice-silence.service';
+import type {
+  PaymentAttemptBlockedEvent,
+  PaymentConfirmedEvent,
+} from '../payment-validation/contracts/payment-events.contract';
+import { parseValidatableRef } from '../payment-validation/payment-validation.types';
+import {
+  PAYMENT_VOICE_EVENT,
+  type PaymentVoiceClaim,
+  type PaymentVoiceClaimResult,
+  type PaymentVoiceSignal,
+} from './payment-voice.contract';
+import { confirmedPhrase, resolvePaymentVoice, REVIEW_PHRASE } from './payment-voice-phrase.util';
+
+/** Cuánto se guarda un anuncio para poder reclamarlo. */
+const EVENT_TTL_SECONDS = 300;
+/** Un pago más viejo ya no se anuncia. */
+export const MAX_EVENT_AGE_MS = 2 * 60_000;
+
+const SILENT: PaymentVoiceClaimResult = { play: false, text: null, tone: null };
+
+/** El anuncio guardado: el texto ya respeta lo que la tienda eligió decir. */
+interface StoredAnnouncement {
+  text: string;
+  tone: 'confirmed' | 'review';
+  occurred_at: string;
+  cash_session_id: number | null;
+  /** Venta hecha en la tienda; un pedido en línea no suena en una caja cualquiera. */
+  in_store: boolean;
+}
+
+interface PaymentPlace {
+  order_id: number | null;
+  cash_session_id: number | null;
+  created_by_user_id: number | null;
+  in_store: boolean;
+  bank: string | null;
+  table: string | null;
+  customer: string | null;
+}
+
+const NO_PLACE: PaymentPlace = {
+  order_id: null,
+  cash_session_id: null,
+  created_by_user_id: null,
+  in_store: false,
+  bank: null,
+  table: null,
+  customer: null,
+};
+
+/**
+ * QUI-1465 — la caja anuncia en voz alta cuando entra un pago.
+ *
+ * El aviso en vivo llega a toda la tienda sin valor ni nombre; cada equipo
+ * reclama el anuncio y solo el que lo gana recibe el texto. Lo lee la voz del
+ * equipo: aquí no se genera audio ni se gasta IA.
+ */
+@Injectable()
+export class PaymentVoiceService {
+  private readonly logger = new Logger(PaymentVoiceService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly sse: NotificationsSseService,
+    private readonly silence: NoticeSilenceService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+  ) {}
+
+  // ── Publicar ──────────────────────────────────────────────────────────────
+
+  /** Requiere el contexto de la tienda del evento (ver `PaymentVoiceListener`). */
+  async publishConfirmed(event: PaymentConfirmedEvent): Promise<void> {
+    const voice = await this.settings(event.store_id);
+    if (!voice.enabled || !voice.announce_confirmed) return;
+    const place = await this.place(event.store_id, event.payment_ref, event.notice_id);
+    await this.publish(event, place, {
+      tone: 'confirmed',
+      text: confirmedPhrase({ ...place, amount: event.amount, currency: event.currency }, voice.detail),
+    });
+  }
+
+  async publishBlocked(event: PaymentAttemptBlockedEvent): Promise<void> {
+    const voice = await this.settings(event.store_id);
+    const wanted = event.reason === 'already_used' ? voice.announce_repeated : voice.announce_review;
+    if (!voice.enabled || !wanted) return;
+    const place = event.payment_ref ? await this.place(event.store_id, event.payment_ref, null) : NO_PLACE;
+    await this.publish(event, place, { tone: 'review', text: REVIEW_PHRASE });
+  }
+
+  private async publish(
+    event: { event_id: string; store_id: number; occurred_at: string },
+    place: PaymentPlace,
+    announcement: Pick<StoredAnnouncement, 'text' | 'tone'>,
+  ): Promise<void> {
+    const stored: StoredAnnouncement = {
+      ...announcement,
+      occurred_at: event.occurred_at,
+      cash_session_id: place.cash_session_id,
+      in_store: place.in_store,
+    };
+    await this.redis.set(
+      this.eventKey(event.store_id, event.event_id),
+      JSON.stringify(stored),
+      'EX',
+      EVENT_TTL_SECONDS,
+    );
+    const signal: PaymentVoiceSignal = {
+      type: PAYMENT_VOICE_EVENT,
+      event_id: event.event_id,
+      order_id: place.order_id,
+      cash_session_id: place.cash_session_id,
+      created_by_user_id: place.created_by_user_id,
+    };
+    this.sse.push(event.store_id, signal as unknown as SseNotificationPayload);
+  }
+
+  // ── Reclamar ──────────────────────────────────────────────────────────────
+
+  async claim(input: PaymentVoiceClaim, now = Date.now()): Promise<PaymentVoiceClaimResult> {
+    const storeId = RequestContextService.getStoreId();
+    const userId = RequestContextService.getUserId();
+    if (!storeId || !userId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+
+    let raw: string | null;
+    try {
+      raw = await this.redis.get(this.eventKey(storeId, input.event_id));
+    } catch (error) {
+      return this.unavailable(error);
+    }
+    if (!raw) throw new VendixHttpException(ErrorCodes.PAYVOICE_EVENT_NOT_FOUND);
+    const stored = JSON.parse(raw) as StoredAnnouncement;
+
+    if (now - Date.parse(stored.occurred_at) > MAX_EVENT_AGE_MS) return SILENT;
+    if (input.as === 'open_register' && !(await this.isTheRegister(storeId, userId, stored))) return SILENT;
+    // Antes de reclamar: quien está en silencio no le quita el anuncio a otro.
+    if ((await this.silence.silentPeople(storeId, [userId], '', 'device')).has(userId)) return SILENT;
+
+    try {
+      if (!(await this.win(storeId, input, stored))) return SILENT;
+    } catch (error) {
+      return this.unavailable(error);
+    }
+    return { play: true, text: stored.text, tone: stored.tone };
+  }
+
+  /**
+   * Uno por pago entre el equipo que cobró y las cajas; uno por equipo para los
+   * que anuncian todo. El equipo se marca siempre: con dos pestañas, una de cada
+   * clase, suena una sola vez.
+   */
+  private async win(storeId: number, input: PaymentVoiceClaim, stored: StoredAnnouncement): Promise<boolean> {
+    // Con la fecha: un pago revertido y vuelto a validar se anuncia de nuevo.
+    const base = `payvoice:claim:${storeId}:${input.event_id}:${stored.occurred_at}`;
+    const take = async (key: string) =>
+      (await this.redis.set(key, '1', 'EX', EVENT_TTL_SECONDS, 'NX')) === 'OK';
+    if (input.as !== 'announce_all' && !(await take(base))) return false;
+    return take(`${base}:${input.device_id}`);
+  }
+
+  /** La caja que cobró, o cualquier caja abierta de la tienda si esa ya se cerró. */
+  private async isTheRegister(storeId: number, userId: number, stored: StoredAnnouncement): Promise<boolean> {
+    if (!stored.in_store && stored.cash_session_id === null) return false;
+    const sessions = await this.prisma.cash_register_sessions.findMany({
+      where: {
+        store_id: storeId,
+        status: 'open',
+        OR: [{ opened_by: userId }, ...(stored.cash_session_id ? [{ id: stored.cash_session_id }] : [])],
+      },
+      select: { id: true, opened_by: true },
+    });
+    const origin = sessions.find((session) => session.id === stored.cash_session_id);
+    return origin ? origin.opened_by === userId : sessions.length > 0;
+  }
+
+  /** Sin Redis no se sabe si otro equipo ya lo dijo: mejor callar que repetir. */
+  private unavailable(error: unknown): PaymentVoiceClaimResult {
+    this.logger.warn(`Payment voice claim unavailable: ${(error as Error)?.message}`);
+    return SILENT;
+  }
+
+  private eventKey(storeId: number, eventId: string): string {
+    return `payvoice:event:${storeId}:${eventId}`;
+  }
+
+  // ── Datos ─────────────────────────────────────────────────────────────────
+
+  private async settings(storeId: number) {
+    const row = await this.prisma.store_settings.findFirst({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    return resolvePaymentVoice((row?.settings as { payment_voice?: unknown } | null)?.payment_voice);
+  }
+
+  /** Dónde se cobró y qué se puede decir de ese pago. */
+  private async place(storeId: number, ref: string, noticeId: number | null): Promise<PaymentPlace> {
+    const { source_type, source_id } = parseValidatableRef(ref);
+    const notice = noticeId
+      ? await this.prisma.bank_payment_notices.findFirst({
+          where: { id: noticeId, store_id: storeId },
+          select: { bank: true },
+        })
+      : null;
+    const noticeBank = COLOMBIAN_BANKS.find((bank) => bank.code === notice?.bank)?.name ?? null;
+
+    if (source_type !== 'order_payment') {
+      const request = await this.prisma.payment_requests.findFirst({
+        where: { id: source_id, store_id: storeId },
+        select: { created_by_user_id: true },
+      });
+      return { ...NO_PLACE, created_by_user_id: request?.created_by_user_id ?? null, bank: noticeBank };
+    }
+
+    const payment = await this.prisma.payments.findFirst({
+      where: { id: source_id, orders: { store_id: storeId } },
+      select: {
+        bank_account: { select: { bank_name: true } },
+        store_payment_method: {
+          select: { display_name: true, system_payment_method: { select: { display_name: true } } },
+        },
+        orders: {
+          select: {
+            id: true,
+            channel: true,
+            origin_cash_session_id: true,
+            created_by_user_id: true,
+            customer_alias: true,
+            users: { select: { first_name: true, last_name: true } },
+            table_sessions: {
+              orderBy: { id: 'desc' },
+              take: 1,
+              select: { table: { select: { name: true } } },
+            },
+          },
+        },
+      },
+    });
+    if (!payment) return NO_PLACE;
+    const { orders: order, store_payment_method: method } = payment;
+    return {
+      order_id: order.id,
+      cash_session_id: order.origin_cash_session_id,
+      created_by_user_id: order.created_by_user_id,
+      in_store: order.channel === 'pos',
+      bank:
+        noticeBank ??
+        payment.bank_account?.bank_name ??
+        method?.display_name ??
+        method?.system_payment_method?.display_name ??
+        null,
+      table: order.table_sessions[0]?.table?.name ?? null,
+      customer:
+        order.customer_alias ?? [order.users?.first_name, order.users?.last_name].filter(Boolean).join(' '),
+    };
+  }
+}

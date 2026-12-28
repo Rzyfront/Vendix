@@ -181,6 +181,8 @@ export const KNOWN_SECTIONS = [
   'crm',
   // Conciliación bancaria nueva (QUI-1330). Sección + DTO, ver `scheduled_orders`.
   'bank_reconciliation',
+  // Anuncio de pagos en voz alta (QUI-1465). Sección + DTO, ver `scheduled_orders`.
+  'payment_voice',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
   // `app` is intentionally accepted here because the service maps it to
@@ -1116,6 +1118,14 @@ export class SettingsService {
       (updatedSettings as any).bank_reconciliation = {
         ...((currentSettings as any).bank_reconciliation ?? {}),
         ...dto.bank_reconciliation,
+      };
+    }
+
+    // `payment_voice` se mezcla por clave: la pestaña «Voz» guarda un ajuste a la vez.
+    if (dto.payment_voice !== undefined) {
+      (updatedSettings as any).payment_voice = {
+        ...((currentSettings as any).payment_voice ?? {}),
+        ...dto.payment_voice,
       };
     }
 
