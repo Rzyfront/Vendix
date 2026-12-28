@@ -763,7 +763,7 @@ export class AnthropicCompatibleProvider implements AIProvider {
             : 'stop';
 
       const completedCalls = options?.agenticStream
-        ? validateAgentToolCalls(toolCalls, tools)
+        ? validateAgentToolCalls(toolCalls, tools, options.deferredTools)
         : toolCalls;
       if (
         options?.agenticStream &&
@@ -990,6 +990,7 @@ export class AnthropicCompatibleProvider implements AIProvider {
               },
             })),
           tools,
+          options.deferredTools,
         );
         if (
           !finalMessage.stop_reason ||

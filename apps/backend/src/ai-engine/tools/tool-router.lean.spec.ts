@@ -78,6 +78,14 @@ describe('conjunto reducido de Vex (registry real)', () => {
     expect(writes(ordered.loaded).length).toBeGreaterThan(0);
   });
 
+  it.each([
+    ['¿Me apruebas el gasto 12?', 'approve_expense'],
+    ['¿Me reservas una cita para Ana mañana?', 'manage_bookings'],
+    ['transfiere 5 unidades a la bodega 2, ¿sí?', 'create_stock_transfer'],
+  ])('%s deja %s a la mano desde el comienzo', async (message, tool) => {
+    expect(await offer(open(message))).toContain(tool);
+  });
+
   it('dentro del mensaje la lista solo crece por el final', async () => {
     const session = open('¿cuánto vendí esta semana?');
     const first = await offer(session);
@@ -135,6 +143,30 @@ describe('funciones del conjunto reducido', () => {
     ['muéstrame la factura 12 y envíasela a Ana', false],
     ['¿cuántas facturas emití este mes?', true],
     ['¿qué marcas y reservas tengo hoy?', true],
+    // Órdenes con cualquier verbo, no solo los de la lista.
+    ['¿Me apruebas el gasto 12?', false],
+    ['¿Le subes el precio a la gaseosa?', false],
+    ['¿Me cierras la caja?', false],
+    ['¿Me reservas una cita para Ana mañana?', false],
+    ['¿me facturas la orden 45?', false],
+    ['¿me la duplicas?', false],
+    ['transfiere 5 unidades a la bodega 2, ¿sí?', false],
+    ['hola, transfiérele 5 unidades a la bodega 2, ¿sí?', false],
+    ['edita la lista de precios de mayoristas', false],
+    ['dame de alta a Pedro como cliente', false],
+    // Y preguntas que se parecen a una orden.
+    ['¿me muestras las ventas de ayer?', true],
+    ['¿me das el total de la semana?', true],
+    ['¿me dices cuánto debo?', true],
+    ['¿cuánto me deben los clientes?', true],
+    ['¿qué me recomiendas comprar?', true],
+    ['¿la crisis bajó mis ventas?', true],
+    ['venta de hoy por caja, ¿cuánto fue?', true],
+    ['muéstrame las ventas de la caja 2', true],
+    ['mesa 5, ¿cuánto lleva?', true],
+    ['ayer la caja cerró con cuánto?', true],
+    ['busca el producto coca, ¿cuánto queda?', true],
+    ['hasta el lunes, ¿cuánto vendí?', true],
     ['las gaseosas', false],
     ['', false],
   ])('onlyAsks(%s) → %s', (message, expected) => {

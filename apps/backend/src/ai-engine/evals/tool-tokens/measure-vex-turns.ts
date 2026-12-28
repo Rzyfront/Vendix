@@ -8,6 +8,10 @@
  *   npx ts-node --transpile-only --project tsconfig.json -r tsconfig-paths/register \
  *     src/ai-engine/evals/tool-tokens/measure-vex-turns.ts --out <file.json> [--compare <before.json>]
  *
+ * The bank has no result over 6.000 characters, where the compaction starts, so
+ * `long` repeats the tasks that list rows with LONG_ROWS rows each, once when
+ * the first rows answer and once when the whole list is needed.
+ *
  * It only calls APIs that exist on both sides, so the same file runs over the
  * previous code to get the "before". ESTIMATES in bytes, never provider tokens.
  */
@@ -40,6 +44,8 @@ import {
 
 /** What production sends besides tools and the index (rules + context), rounded. */
 const SYSTEM_BYTES = 13_000;
+/** Rows of every list in the long-result cases. */
+const LONG_ROWS = 60;
 /** Conversation text a follow-up carries (assumption). */
 const HISTORY_BYTES = 3_000;
 
@@ -105,6 +111,8 @@ async function measureTask(
   history: string[],
   /** Collects the serialized tool list of every round. */
   lists: string[] = [],
+  /** Long lists: the question needs the first rows (`start`) or all (`whole`). */
+  long?: 'start' | 'whole',
 ): Promise<Measure> {
   const session = router.createSession(task.message, 'measure', [], 'vex', {
     history,
@@ -193,12 +201,18 @@ async function measureTask(
     const calls: Array<{ name: string; args: unknown; result: string }> = [];
     let blindReads = 0;
     for (const call of group) {
-      const raw = fixtureResult(fixtures[call.tool], call.rows);
+      const raw = fixtureResult(
+        fixtures[call.tool],
+        long ? LONG_ROWS : call.rows,
+      );
       const result = await compactRecoverableToolResult(call.tool, raw, {
         persist: () =>
           Promise.resolve({ block_id: 'blk_00000000000000000000' }),
       });
-      if (result !== raw && !('preview' in (JSON.parse(result) as object)))
+      if (
+        result !== raw &&
+        (long === 'whole' || !('preview' in (JSON.parse(result) as object)))
+      )
         blindReads += size(readArtifactPage(JSON.parse(raw)));
       router.markUsed(session, call.tool, authorized);
       calls.push({ name: call.tool, args: call.args ?? {}, result });
@@ -307,6 +321,28 @@ async function main(): Promise<void> {
     previousLists = lists;
   }
 
+  // Same tasks with long lists. Only those with a result that gets compacted.
+  const long: Record<'start' | 'whole', Measure[]> = { start: [], whole: [] };
+  for (const task of tasks) {
+    const compacted = task.oracle.groups
+      .flat()
+      .some((c) => fixtureResult(fixtures[c.tool], LONG_ROWS).length > 6000);
+    if (!compacted) continue;
+    for (const need of ['start', 'whole'] as const)
+      long[need].push(
+        await measureTask(
+          router,
+          authorized,
+          digest,
+          fixtures,
+          task,
+          [],
+          [],
+          need,
+        ),
+      );
+  }
+
   // Golden conversations: is one of the expected tools in hand at round one?
   const golden = readFileSync(
     resolve(
@@ -353,6 +389,11 @@ async function main(): Promise<void> {
       all: total([...first, ...followup]),
     },
     between,
+    long: {
+      tasks: long.start.length,
+      start: total(long.start),
+      whole: total(long.whole),
+    },
     golden: {
       turns: goldenTurns,
       in_hand: goldenTurns - goldenMisses.length,
@@ -368,7 +409,12 @@ async function main(): Promise<void> {
   if (out) writeFileSync(resolve(out), `${JSON.stringify(result, null, 1)}\n`);
   console.log(
     JSON.stringify(
-      { totals: result.totals, between, golden: result.golden },
+      {
+        totals: result.totals,
+        between,
+        long: result.long,
+        golden: result.golden,
+      },
       null,
       1,
     ),
@@ -383,6 +429,7 @@ async function main(): Promise<void> {
 type Result = {
   totals: Record<'first' | 'followup' | 'all', Measure>;
   between: { list: number; repeated: number; whole: number };
+  long: { tasks: number; start: Measure; whole: Measure };
   golden: { turns: number; in_hand: number };
 };
 
@@ -409,9 +456,14 @@ function table(a: Result, b: Result): string {
     b.totals.all.input,
   );
   row(
-    'Total contando relecturas de resultados guardados',
-    a.totals.all.input_with_reads,
-    b.totals.all.input_with_reads,
+    `Listas largas, basta el comienzo (${b.long.tasks} casos, con relecturas)`,
+    a.long.start.input_with_reads,
+    b.long.start.input_with_reads,
+  );
+  row(
+    `Listas largas, hay que abrir el resultado (${b.long.tasks} casos, con relecturas)`,
+    a.long.whole.input_with_reads,
+    b.long.whole.input_with_reads,
   );
   row(
     'Herramientas en la primera llamada (promedio)',

@@ -105,6 +105,31 @@ const ORDER_AS_REQUEST =
 const ORDERS = new RegExp(
   `\\b(?:(?:${ORDER_FORMS})${PRONOUNS}|${ORDER_AS_REQUEST}|quiero|necesito|puedes|podrias)\\b`,
 );
+/** Verbs that ask to be told or shown something: they are not an order. */
+const TELLS =
+  'busca|mira|muestra|ensena|lista|dime|dame|cuenta|explica|analiza|compara|revisa|calcula|resume|consulta|verifica|detalla|describe|ordena|agrupa|filtra|suma|cruza|estima|proyecta';
+/**
+ * «¿me apruebas…?», «¿le subes…?», «¿la cierras?»: a pronoun and a verb in the
+ * second person, whatever the verb. «las»/«los» stay out: they are articles.
+ */
+const REQUEST = new RegExp(
+  `\\b(?:me|te|nos|les?|l[ao])(?: l[aeo]s?)? (?!(?:${TELLS}|dice|da|ayuda|recomienda|sugiere|aconseja|debe)s\\b|(?:demas|antes|despues|menos|ademas|entonces)\\b)[a-z]{3,}[ae]s\\b`,
+);
+/** First words that end like an imperative and are not one. */
+const NOT_IMPERATIVE =
+  'para|hasta|sobre|entre|desde|durante|ante|contra|ayer|ahora|donde|fuera|cerca|sale|sabe|existe|hace|tiene|queda|falta|esta|este|cada|que|caja|mesa|sede|bodega|venta|compra|nomina';
+/**
+ * The message starts by ordering, whatever the verb: «edita la lista…»,
+ * «transfiere 5 unidades…», «dame de alta…». The shape is a word ending like an
+ * imperative or an infinitive plus an article, «a» or a number; a noun is
+ * followed by «de» («venta de hoy») and does not match.
+ */
+const STARTS_ORDERING = new RegExp(
+  '^[^a-z0-9]*(?:(?:hola|oye|vex|buen[oa]s|dias|tardes|noches|gracias|listo|ok|por favor|porfa)[^a-z0-9]+)*' +
+    '(?:da(?:me|les?|nos|r|rles?)? de (?:alta|baja)\\b|' +
+    `(?!(?:(?:${TELLS}|mostra)r?${PRONOUNS}|${NOT_IMPERATIVE})\\b)` +
+    '[a-z]{2,}(?:[ae]|[aei]r)(?:(?:me|se|nos)?l[aeo]s?\\b| (?:el|la|los|las|un|una|unos|unas|al?|\\d+)\\b))',
+);
 
 /**
  * Whether the message only asks for information. It decides LOADING, never
@@ -116,7 +141,10 @@ export function onlyAsks(message: string): boolean {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  return ASKS.test(text) && !ORDERS.test(text);
+  return (
+    ASKS.test(text) &&
+    ![ORDERS, REQUEST, STARTS_ORDERING].some((order) => order.test(text))
+  );
 }
 
 /**
