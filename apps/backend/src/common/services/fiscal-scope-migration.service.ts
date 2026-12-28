@@ -50,6 +50,8 @@ const FISCAL_SCOPE_TX_LIMITS = {
 /** Avisos que esperan a un origen que puede no estar en la contabilidad. */
 const NOTICES_WAITING_FOR_ORIGIN = ['SKIPPED_ORIGIN_UNPOSTED', 'SKIPPED_SALE_COST_NOT_BOOKED'];
 const NOTICES_CHECKED_AT_ONCE = 10;
+/** Tope por comprobación, para caber en la transacción. Los que pasan de aquí siguen frenando. */
+const NOTICES_CHECKED_MAX = 500;
 
 /**
  * Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo.
@@ -674,6 +676,8 @@ export class FiscalScopeMigrationService {
         error_message: true,
         event_payload: true,
       },
+      orderBy: { id: 'asc' },
+      take: NOTICES_CHECKED_MAX,
     });
     const ids: number[] = [];
     for (let i = 0; i < notices.length; i += NOTICES_CHECKED_AT_ONCE) {
