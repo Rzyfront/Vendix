@@ -28,6 +28,10 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     writtenOff?: boolean;
     /** Descuento guardado en cada producto y el de la orden (por defecto, su suma). */
     discounts?: { line?: number; other?: number; header?: number };
+    /** Mesa abierta: `TableSessionsService` de la cuenta. */
+    tables?: any;
+    /** Filas de la comanda, de la más nueva a la más vieja. */
+    kitchen?: Array<{ id: number; status: string; quantity: number; kitchen_ticket_id: number }>;
     /** Plato preparado: con o sin insumos gastados. */
     prepared?: { consumed: boolean };
   }
@@ -44,7 +48,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       inventory_consumed_at_fire: o.prepared?.consumed ?? false, inventory_committed: !o.prepared,
       delivered_at: new Date(), cancelled_at: null, fulfillment_destination: null,
       addons_consumed_at: null, products: { product_type: o.prepared ? 'prepared' : 'physical', is_combo: false },
-      order_item_taxes: [], order_item_options: [], kitchen_ticket_items: [],
+      order_item_taxes: [], order_item_options: [], kitchen_ticket_items: (o.kitchen ?? []).slice(0, 1),
     };
     const other: any = {
       total_price: o.other ?? 60000, tax_amount_item: null, quantity: 1, weight: null,
@@ -104,7 +108,15 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
           }
         }),
       },
-      kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null) },
+      kitchen_ticket_items: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn(async () => (o.kitchen ?? []).map((row) => ({ ...row }))),
+        update: jest.fn(async ({ where, data }: any) => {
+          Object.assign((o.kitchen ?? []).find((row) => row.id === where.id)!, { quantity: data.quantity });
+        }),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      table_sessions: { findFirst: jest.fn(async () => (o.tables ? { id: 5 } : null)) },
       audit_logs: { findFirst: jest.fn().mockResolvedValue(null) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
     };
@@ -154,16 +166,18 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     const service = new OrderFlowService(
       prisma, { emit: jest.fn() } as any, {} as any, {} as any, {} as any, stock as any,
       {} as any, {} as any, { logCustom: jest.fn() } as any, {} as any, undefined,
-      { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? money : null) } as any,
+      { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? money : (o.tables ?? null)) } as any,
       undefined, undefined, undefined, history as any,
     );
+    const kds = { emitTicketUpdatedEvent: jest.fn(), emitTicketCancelledEvent: jest.fn() };
+    (service as any).kitchenFireService = kds;
     jest.spyOn(service, 'getOrder').mockImplementation(async () => readOrder() as any);
     const cancel = (options: any = {}, destination: 'restock' | 'waste' = 'restock') =>
       RequestContextService.runIsolated(
         { user_id: 7, store_id: 4, is_super_admin: false, is_owner: true },
         () => service.cancelDeliveredOrderItem(ORDER, ITEM, 'No le gustó', destination, options),
       ) as Promise<any>;
-    return { service, cancel, line, header, payments, tx, stock, history, money };
+    return { service, cancel, line, header, payments, tx, stock, history, money, kds };
   };
 
   const advance = { id: 1, state: 'succeeded', amount: 50000, transaction_id: 'SVC-9-ADVANCE-1' };
@@ -247,7 +261,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       );
       expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
       expect(ctx.header).toMatchObject({ grand_total: 60000, remaining: 0 });
-      expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash' });
+      expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash', refunds: [{ amount: 10000 }] });
     });
 
     it('si el sobrante cambió, no mueve dinero y vuelve a preguntar', async () => {
@@ -353,6 +367,25 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       expect(ctx.stock.releaseReservationQuantity).not.toHaveBeenCalled();
     });
 
+    it('la comanda baja a lo que queda, sin cambiar su estado ni volver a cocina', async () => {
+      const kitchen = [
+        { id: 31, status: 'delivered', quantity: 3, kitchen_ticket_id: 9 },
+        { id: 30, status: 'ready', quantity: 3, kitchen_ticket_id: 8 },
+        { id: 29, status: 'cancelled', quantity: 3, kitchen_ticket_id: 7 },
+      ];
+      const ctx = build({ line: 30000, quantity: 3, kitchen });
+      await ctx.cancel({ quantity: 1, expectedQuantity: 3 });
+      expect(kitchen.map((row) => [row.id, row.status, row.quantity])).toEqual([
+        [31, 'delivered', 2], [30, 'ready', 2], [29, 'cancelled', 3],
+      ]);
+      expect(ctx.tx.kitchen_ticket_items.update.mock.calls[0][0].data).toEqual({
+        quantity: 2, cancelled_quantity: { increment: 1 }, updated_at: expect.any(Date),
+      });
+      expect(ctx.kds.emitTicketUpdatedEvent.mock.calls).toEqual([[9], [8]]);
+      expect(ctx.kds.emitTicketCancelledEvent).not.toHaveBeenCalled();
+      expect(ctx.stock.updateStock).toHaveBeenCalledTimes(1);
+    });
+
     it('un plato con insumos gastados y sin comanda solo se cancela completo', async () => {
       const ctx = build({ line: 30000, quantity: 3, prepared: { consumed: true } });
       await expect(ctx.cancel({ quantity: 1, expectedQuantity: 3 })).rejects.toMatchObject({
@@ -379,6 +412,94 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     await expect(ctx.cancel()).rejects.toMatchObject({ errorCode: 'ORD_ITEM_PARTIAL_CANCEL_001' });
     expect(ctx.line.cancelled_at).toBeNull();
     expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+  });
+
+  it('la línea entera devuelve las unidades que tiene con la orden bloqueada', async () => {
+    const ctx = build({ line: 30000, quantity: 3 });
+    ctx.tx.order_items.findFirst
+      .mockResolvedValueOnce({ ...ctx.line })
+      .mockResolvedValueOnce({ ...ctx.line, quantity: 1 });
+    await ctx.cancel();
+    expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
+    expect(ctx.stock.updateStock).toHaveBeenCalledWith(
+      expect.objectContaining({ quantity_change: 1 }), expect.anything(),
+    );
+  });
+
+  describe('mesa abierta con cupón', () => {
+    /** El recálculo real del cupón se prueba en `open-order-promotion.service.spec.ts`. */
+    const table = (total: number, lost: { error_code: string; message: string } | null = null) => {
+      const kept = { id: 3, code: 'DIEZ', state: 'draft' };
+      return {
+        readAppliedCouponInTx: jest.fn(async () => kept),
+        repriceAccountInTx: jest.fn(async (tx: any, orderId: number, _opts: any) => {
+          await tx.orders.update({ where: { id: orderId }, data: { grand_total: total, discount_amount: 60000 - total } });
+          return { code: 'DIEZ', discount: 60000 - total, lost };
+        }),
+        announceAccountItemsChanged: jest.fn(),
+      };
+    };
+    const discounts = { line: 2000, other: 6000 };
+    const paid = (amount: number) => [{ id: 1, state: 'succeeded', amount }];
+
+    it('abono sin sobrante: el cupón sigue y el saldo sale del total con cupón', async () => {
+      const tables = table(54000);
+      const ctx = build({ tables, discounts, payments: paid(50000) });
+      await ctx.cancel();
+      expect(tables.repriceAccountInTx).toHaveBeenCalledWith(
+        expect.anything(), ORDER, { keepCoupon: expect.objectContaining({ code: 'DIEZ' }) },
+      );
+      // Se leyó con el producto todavía en la cuenta.
+      expect(tables.readAppliedCouponInTx.mock.invocationCallOrder[0]).toBeLessThan(
+        ctx.tx.order_items.update.mock.invocationCallOrder[0],
+      );
+      expect(ctx.header).toMatchObject({ grand_total: 54000, remaining: 4000 });
+      expect(ctx.money.refund).not.toHaveBeenCalled();
+    });
+
+    it('con sobrante: propone y devuelve lo que sobra del total con cupón', async () => {
+      const ctx = build({ tables: table(54000), discounts, payments: paid(60000) });
+      const asked: any = await ctx.cancel().catch((caught) => caught);
+      expect(asked.getResponse().details).toMatchObject({ surplus: 6000, new_total: 54000 });
+      await ctx.cancel({ surplus: { method: 'cash', amount: 6000 } });
+      expect(ctx.money.refund.mock.calls[0][1]).toMatchObject({ amount: 6000 });
+      expect(ctx.header).toMatchObject({ grand_total: 54000, remaining: 0 });
+    });
+
+    it('si deja de aplicar no cancela hasta que la persona lo acepte', async () => {
+      const lost = { error_code: 'CPN_MIN_001', message: 'mínimo' };
+      const ctx = build({ tables: table(60000, lost), discounts, payments: paid(50000) });
+      const asked: any = await ctx.cancel().catch((caught) => caught);
+      expect(asked.errorCode).toBe('ORD_ITEM_CANCEL_COUPON_001');
+      expect(asked.getResponse().details).toMatchObject({ coupon: { code: 'DIEZ', lost }, new_total: 60000 });
+      expect(ctx.line.cancelled_at).toBeNull();
+      expect(ctx.header.grand_total).toBe(72000);
+
+      await ctx.cancel({ acceptCouponLoss: true });
+      expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
+      expect(ctx.header).toMatchObject({ grand_total: 60000, remaining: 10000 });
+    });
+
+    it('la vista previa da ese mismo total y no guarda nada', async () => {
+      const ctx = build({ tables: table(54000), discounts, payments: paid(50000) });
+      const view = await RequestContextService.runIsolated(
+        { user_id: 7, store_id: 4, is_super_admin: false, is_owner: true },
+        () => ctx.service.previewDeliveredCancel(ORDER, ITEM),
+      );
+      expect(view).toMatchObject({ new_total: 54000, coupon: { code: 'DIEZ', discount: 6000, lost: null } });
+      expect(ctx.line.cancelled_at).toBeNull();
+      expect(ctx.header.grand_total).toBe(72000);
+      expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('una cuenta dividida no ofrece cancelar lo entregado y no hace consultas', async () => {
+    await expect(
+      readDeliveredCancelGate({} as any, {
+        id: ORDER, state: 'draft', grand_total: 100, payments: [], active_financial_split_id: 4,
+        order_items: [{ delivered_at: new Date() }],
+      }),
+    ).resolves.toBe('locked');
   });
 
   it('dos personas a la vez: la segunda no devuelve inventario otra vez', async () => {

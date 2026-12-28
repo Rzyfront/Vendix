@@ -1,5 +1,6 @@
 import { retaxOpenOrderLines } from './open-order-promotion.util';
 import { OpenOrderPromotionService } from './open-order-promotion.service';
+import { CouponsService } from '../coupons/coupons.service';
 
 describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al dividir', () => {
   const line = {
@@ -121,5 +122,90 @@ describe('retaxOpenOrderLines — solo escribe lo que cambia (QUI-1396)', () => 
     expect(second.order_items.update).not.toHaveBeenCalled();
     expect(second.order_item_taxes.update).not.toHaveBeenCalled();
     expect(b).toEqual(a);
+  });
+});
+
+describe('cupón de la mesa al cancelar un producto entregado (QUI-1440)', () => {
+  const ORDER = 100;
+  const coupon = (over: object = {}) => ({
+    id: 3, code: 'DIEZ', name: 'Diez', discount_type: 'PERCENTAGE', discount_value: 10, is_active: true,
+    min_purchase_amount: null, max_discount_amount: null, max_uses: null, max_uses_per_customer: null,
+    current_uses: 0, valid_from: new Date(0), valid_until: new Date(Date.now() + 86_400_000),
+    applies_to: 'ALL_PRODUCTS', coupon_products: [], coupon_categories: [], ...over,
+  });
+  /** Quedan 20.000 y 40.000 con IVA incluido; el cupón ya estaba repartido. */
+  const setup = (row: any, promotion = 0) => {
+    const line = (id: number, gross: number) => {
+      const base = Math.round((gross / 1.19) * 100) / 100;
+      return {
+        id, product_id: 500 + id, quantity: 1, total_price: base, final_unit_price: gross, discount_amount: base / 10,
+        tax_amount_item: 0, order_item_taxes: [{ id: id * 10, tax_rate: 0.19, tax_amount: (gross - base) * 0.9 }],
+      };
+    };
+    const lines: any[] = [line(1, 20000), line(2, 40000)];
+    const order: any = {
+      customer_id: null, state: 'draft', coupon_id: 3, coupon_code: 'DIEZ',
+      discount_amount: lines[0].discount_amount + lines[1].discount_amount,
+    };
+    const tx = {
+      orders: { findFirst: jest.fn(async () => order) },
+      order_items: {
+        findMany: jest.fn(async () => lines.map((l) => ({ ...l, order_item_taxes: l.order_item_taxes.map((r: any) => ({ ...r })) }))),
+        update: jest.fn(async ({ where, data }: any) => { Object.assign(lines.find((l) => l.id === where.id), data); }),
+      },
+      order_item_taxes: { update: jest.fn(async () => undefined) },
+      order_promotions: { findMany: jest.fn(async () => []) },
+      product_categories: { findMany: jest.fn(async () => []) },
+    };
+    const engine = {
+      quoteDiscounts: jest.fn(async () => ({
+        total_discount: promotion, items: [], applied_promotions: [], order_promotions_snapshot: [],
+      })),
+    };
+    const coupons = new CouponsService({
+      coupons: { findFirst: jest.fn(async () => row) }, coupon_uses: { count: jest.fn(async () => 0) },
+    } as any);
+    return { tx, order, service: new OpenOrderPromotionService(engine as any, coupons) };
+  };
+  const keep = async (h: ReturnType<typeof setup>) => {
+    const keepCoupon = await h.service.readAppliedCouponInTx(h.tx, ORDER);
+    expect(h.tx.order_items.update).not.toHaveBeenCalled();
+    return h.service.repriceInTx(h.tx, ORDER, { keepCoupon });
+  };
+
+  it('porcentaje: los demás conservan su 10 %', async () => {
+    const result = await keep(setup(coupon()));
+    expect(result.coupon).toEqual({ code: 'DIEZ', discount: 6000, lost: null });
+    expect(result.items_total).toBeCloseTo(54000, 1);
+  });
+
+  it('valor fijo: se reparte completo entre lo que queda', async () => {
+    const result = await keep(setup(coupon({ discount_type: 'FIXED_AMOUNT', discount_value: 5000 })));
+    expect(result.coupon?.discount).toBe(5000);
+    expect(result.items_total).toBeCloseTo(55000, 1);
+  });
+
+  it.each([
+    ['no llega a la compra mínima', { min_purchase_amount: 70000 }, 'CPN_MIN_001'],
+    ['ya venció', { valid_until: new Date(1) }, 'CPN_EXPIRED_001'],
+    ['lo que queda no es del cupón', { applies_to: 'SPECIFIC_PRODUCTS', coupon_products: [{ product_id: 9 }] }, 'CPN_APPLY_001'],
+  ])('%s: dice que se pierde', async (_label, over, error_code) => {
+    const result = await keep(setup(coupon(over)));
+    expect(result.coupon).toMatchObject({ discount: 0, lost: { error_code } });
+    expect(result.items_total).toBeCloseTo(60000, 1);
+  });
+
+  it('sin pedirlo, recotizar sigue como siempre: sin cupón', async () => {
+    const h = setup(coupon());
+    const result = await h.service.repriceInTx(h.tx, ORDER);
+    expect(result).not.toHaveProperty('coupon');
+    expect(result.discount_amount).toBe(0);
+  });
+
+  it('el código quedó en la orden pero su descuento ya no: no se revive', async () => {
+    const h = setup(coupon(), 6000);
+    const { discount_amount } = await h.service.repriceInTx(h.tx, ORDER);
+    h.order.discount_amount = discount_amount;
+    await expect(h.service.readAppliedCouponInTx(h.tx, ORDER)).resolves.toBeNull();
   });
 });

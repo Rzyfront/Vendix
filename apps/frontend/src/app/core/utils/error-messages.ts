@@ -480,6 +480,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   ORD_ITEM_CANCEL_SURPLUS_001:
     'Al cancelar queda un sobrante: elige si se devuelve o queda a favor del cliente.',
+  ORD_ITEM_CANCEL_COUPON_001:
+    'Sin este producto el cupón de la cuenta deja de aplicar: los demás productos pierden ese descuento. Confirma para cancelar de todas formas.',
   ORD_ITEM_CANCEL_DELIVERED_PERM_001:
     'Este producto ya se había entregado: lo cancela un encargado.',
   ORD_ITEM_CANCEL_CREDIT_PAID_001:

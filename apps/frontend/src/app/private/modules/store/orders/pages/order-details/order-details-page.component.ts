@@ -384,6 +384,7 @@ import {
   type MoneyRefundOutcome,
   OrderMoneyRefundModalComponent,
 } from '../../components/order-money-refund-modal/order-money-refund-modal.component';
+import { MONEY_REFUND_ISSUE_TEXT } from '../../components/order-money-refund-modal/money-refund-notice.util';
 import { OrderReturnDecisionsComponent } from '../../components/order-return-decisions/order-return-decisions.component';
 import { OrderRefundModalComponent } from '../../components/order-refund-modal/order-refund-modal.component';
 import {
@@ -6543,14 +6544,8 @@ export class OrderDetailsPageComponent {
       this.toastService.warning(
         'El dinero se devolvió, pero el pedido cambió y el descuento ya no cabe: el cliente lo sigue debiendo.',
       );
-    } else if (outcome === 'wallet_failed') {
-      this.toastService.warning(
-        'La devolución quedó registrada, pero el saldo no entró a la billetera del cliente. Revisa su billetera antes de confirmárselo.',
-      );
-    } else if (outcome === 'cash_pending') {
-      this.toastService.warning(
-        'El dinero se devolvió, pero la salida todavía no aparece en la caja. Revisa los movimientos antes de cerrarla.',
-      );
+    } else if (outcome === 'wallet_failed' || outcome === 'cash_pending') {
+      this.toastService.warning(MONEY_REFUND_ISSUE_TEXT[outcome]);
     } else if (outcome === 'accounting_review') {
       this.toastService.warning(
         'La devolución quedó como descuento, pero es antigua y no tiene su asiento contable. Pide a contabilidad que la registre.',
@@ -9224,6 +9219,7 @@ export class OrderDetailsPageComponent {
       partialNotice: partialCancelPromoNotice(item, order),
       currentTotal: Number(order.grand_total) || 0,
       preview: (units) => previewItemCancellation(order.order_items ?? [], item.id, order, units, true),
+      serverPreview: Number(order.discount_amount) > 0,
     });
   }
 

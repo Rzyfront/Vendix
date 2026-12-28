@@ -21,6 +21,8 @@ type GateOrder = Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'refun
   id: number;
   state: string;
   payment_form?: string | null;
+  /** Cuenta dividida: ya viene en la lectura de la orden, sin otra consulta. */
+  active_financial_split_id?: number | null;
   /** Facturas que bloquean (`LOCKING_INVOICE_WHERE`) y lo que condonó una ruta
    * (`ROUTE_WRITE_OFF_WHERE`), contados en la misma lectura de la orden. */
   _count?: { invoices: number; order_events: number };
@@ -35,6 +37,7 @@ export async function readDeliveredCancelGate(
   prisma: Pick<StorePrismaService, 'payments' | 'service_deposits' | 'invoices'>,
   order: GateOrder,
 ): Promise<DeliveredCancelGate> {
+  if (order.active_financial_split_id != null) return 'locked';
   const payments = [...(order.payments ?? [])];
   const settled = payments.some((payment) => SETTLED_PAYMENT_STATES.has(payment.state));
   const charged =

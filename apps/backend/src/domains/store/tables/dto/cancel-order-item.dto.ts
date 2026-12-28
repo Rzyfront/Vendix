@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNumber,
@@ -105,4 +106,12 @@ export class CancelDeliveredOrderItemDto extends CancelOrderItemDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   surplus_amount?: number;
+
+  /**
+   * QUI-1440 — la persona vio que el cupón de la mesa deja de aplicar sin este producto.
+   * Sin esto, el servidor responde `ORD_ITEM_CANCEL_COUPON_001` y no cancela.
+   */
+  @IsOptional()
+  @IsBoolean()
+  accept_coupon_loss?: boolean;
 }

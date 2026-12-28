@@ -597,6 +597,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
       maxUnits: partialCancelMaxUnits(item, order),
       partialNotice: partialCancelPromoNotice(item, order),
       currentTotal: Number(order.grand_total) || 0,
+      serverPreview: Number(order.discount_amount) > 0,
     });
   }
 

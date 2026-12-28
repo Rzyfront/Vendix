@@ -295,6 +295,7 @@ import {
 import { syncPendingDeliveryCharge } from '../shared/returned-money.util';
 import type { PaymentResult } from '../../payments/interfaces';
 import type { TableSessionsService } from '../../tables/table-sessions.service';
+import type { KeptCouponResult, OpenOrderCoupon } from '../../promotions/open-order-promotion.service';
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
 import { OrderHistoryService } from '../order-history/order-history.service';
@@ -475,6 +476,37 @@ export interface CancelDeliveredOptions {
   expectedQuantity?: number;
   /** Decisión sobre el sobrante, con el valor que vio la persona. */
   surplus?: { method: CancelSurplusMethod; amount: number };
+  /** La persona ya vio que el cupón de la mesa deja de aplicar y siguió. */
+  acceptCouponLoss?: boolean;
+}
+
+/** Lo que salió como sobrante, con lo que «Devolver dinero» avisa de cada pago devuelto. */
+export interface ReturnedSurplus {
+  amount: number;
+  method: CancelSurplusMethod;
+  refunds: Array<{
+    amount: number;
+    /** `false`: el saldo no entró a la billetera del cliente. */
+    wallet_credited?: boolean;
+    /** `pending`: la salida todavía no está en la caja. */
+    cash_movement?: { status: string };
+  }>;
+}
+
+/** Cómo quedaría la cuenta sin el producto entregado. */
+export interface CancelDeliveredPreview {
+  subtotal: number;
+  tax: number;
+  tip: number;
+  new_total: number;
+  coupon: KeptCouponResult | null;
+}
+
+/** Lleva el resultado de la vista previa y deshace la transacción. */
+class CancelPreviewReady extends Error {
+  constructor(readonly preview: CancelDeliveredPreview) {
+    super('cancel preview');
+  }
 }
 
 /** La cancelación dejaría un sobrante: deshace la transacción para decidir. */
@@ -9617,6 +9649,7 @@ export class OrderFlowService {
     let creditReduced = false;
     let saleCorrected: BookedSaleCorrectedEvent | 'unknown' | null = null;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
+    let kdsReducedTickets: number[] = [];
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
       // Con sobrante corre dos veces: la primera se deshace completa.
@@ -9669,12 +9702,27 @@ export class OrderFlowService {
       // Dos personas a la vez: solo la primera cancela.
       const freshItem = await tx.order_items.findFirst({
         where: { id: orderItemId, order_id: orderId },
-        select: { cancelled_at: true, ...PARTIAL_CANCEL_LINE_SELECT },
+        select: {
+          cancelled_at: true,
+          delivered_at: true,
+          inventory_committed: true,
+          addons_consumed_at: true,
+          ...PARTIAL_CANCEL_LINE_SELECT,
+        },
       });
       if (freshItem?.cancelled_at) {
         alreadyCancelledInTx = true;
         return;
       }
+      if (freshItem?.delivered_at === null) {
+        throw new VendixHttpException(
+          ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
+          `No se puede reversar la entrega del ítem #${orderItemId}: no está entregado`,
+        );
+      }
+      // Cantidades e inventario salen de la línea bloqueada: otra persona pudo cancelar
+      // unidades después de la primera lectura.
+      const line = { ...orderItem, ...freshItem };
       if (
         freshItem &&
         opts.expectedQuantity != null &&
@@ -9700,9 +9748,15 @@ export class OrderFlowService {
           // Sin comanda y sin insumos gastados no hay nada que repartir: se puede.
           preparedFired:
             preparedDish &&
-            !!(orderItem.inventory_consumed_at_fire || orderItem.inventory_committed),
+            !!(line.inventory_consumed_at_fire || line.inventory_committed),
           ticketId,
         });
+        // La comanda baja igual que en la parcial normal, sin hoja nueva para cocina.
+        if (ticketId != null) {
+          kdsReducedTickets = await this.reduceDeliveredKitchenRowsInTx(
+            tx, orderId, orderItemId, partialUnits!,
+          );
+        }
       }
       // Destino restock: devolver las unidades al stock. `waste` no toca
       // stock (la merma queda en la auditoría del paso 7).
@@ -9739,9 +9793,9 @@ export class OrderFlowService {
         // (untracked product, or a legacy order delivered before this plan
         // shipped commit-on-delivery) never removed anything from on_hand —
         // adding stock back would fabricate units that were never taken.
-        const unitsBefore = orderItem.stock_units_consumed ?? orderItem.quantity;
+        const unitsBefore = line.stock_units_consumed ?? line.quantity;
         const restockQty = partial ? partial.split.releaseStockUnits : unitsBefore;
-        if (orderItem.inventory_committed) {
+        if (line.inventory_committed) {
           if (destination === 'restock' && restockQty > 0) {
             const locationId =
               await this.stockLevelManager.getDefaultLocationForProduct(
@@ -9801,11 +9855,11 @@ export class OrderFlowService {
       if (
         destination === 'restock' &&
         orderItem.fulfillment_destination === 'stock' &&
-        orderItem.addons_consumed_at != null
+        line.addons_consumed_at != null
       ) {
         await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItemId,
-          units: partialUnits ?? Number(orderItem.quantity),
+          units: partialUnits ?? Number(line.quantity),
           reason: `reversa de entrega: ${trimmedReason}`,
           source_module: 'order_item_cancel_delivered',
           user_id: userId,
@@ -9818,6 +9872,12 @@ export class OrderFlowService {
         charge && order.payment_form !== '2'
           ? await readBookedSale(tx, orderId, charge.live_advance_ids)
           : null;
+      // El cupón que la mesa tiene descontado, antes de que la línea salga.
+      const coupon = await this.readOpenAccountCouponInTx(tx, order);
+      const settle = () =>
+        this.settleAccountAfterDeliveredCancelInTx(
+          tx, order, settledPayment != null, coupon, opts.acceptCouponLoss,
+        );
 
       if (partial) {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
@@ -9848,7 +9908,7 @@ export class OrderFlowService {
           orderItemIds: [orderItemId],
           partialTax: partial.cancelledMoney.tax_cancelled,
         });
-        await this.settleAccountAfterDeliveredCancelInTx(tx, order, settledPayment != null);
+        await settle();
         if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
         return;
       }
@@ -9888,13 +9948,13 @@ export class OrderFlowService {
         orderItemIds: [orderItemId],
         delivered: true,
       });
-      await this.settleAccountAfterDeliveredCancelInTx(tx, order, settledPayment != null);
+      await settle();
       if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
       // Presupuesto explícito (convención del repo): el default de 5 s vencía
       // en hora pico, cuando la reversa de un plato con receta tarda 7-11 s.
     }, { timeout: 20_000, maxWait: 5_000 });
 
-    let returnedSurplus: { amount: number; method: CancelSurplusMethod } | null = null;
+    let returnedSurplus: ReturnedSurplus | null = null;
     try {
       await cancelLine();
     } catch (error) {
@@ -9908,7 +9968,7 @@ export class OrderFlowService {
         throw new VendixHttpException(
           ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001,
           'El sobrante ya se devolvió, pero el producto no se pudo cancelar: el pedido lo debe de nuevo. Actualiza y vuelve a cancelar el producto.',
-          { surplus_returned: true },
+          { surplus_returned: true, returned_surplus: returnedSurplus },
         );
       });
     }
@@ -9948,6 +10008,20 @@ export class OrderFlowService {
         );
       }
     }
+    for (const reducedTicketId of kdsReducedTickets) {
+      try {
+        await this.kitchenFireService?.emitTicketUpdatedEvent(reducedTicketId);
+      } catch (err) {
+        this.logger.warn(
+          `Failed to emit KDS event for ticket #${reducedTicketId}: ${(err as Error).message}`,
+        );
+      }
+    }
+    // QUI-995: como la cancelación normal, la producción en borrador sigue la cantidad nueva.
+    await requestProductionSaleSync(this.eventEmitter as any, this.logger, {
+      order_id: orderId,
+      store_id: order.store_id,
+    });
     // 7. Auditoría post-commit (best-effort, nunca revierte la reversa).
     if (!preparedDish) try {
       await this.auditService.logCustom(
@@ -10071,8 +10145,125 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1440 — cómo quedaría la cuenta sin el producto entregado: hace las mismas cuentas de
+   * la cancelación dentro de una transacción que siempre se deshace. No guarda nada.
+   */
+  async previewDeliveredCancel(orderId: number, orderItemId: number): Promise<CancelDeliveredPreview> {
+    const order = await this.getOrder(orderId);
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await this.assertUnsplitOrderAfterLock(tx, orderId, order.store_id);
+        const line = await tx.order_items.findFirst({
+          where: { id: orderItemId, order_id: orderId, cancelled_at: null },
+          select: { id: true },
+        });
+        if (!line) {
+          throw new NotFoundException(`Order item #${orderItemId} not found on order #${orderId}`);
+        }
+        const coupon = await this.readOpenAccountCouponInTx(tx, order);
+        await tx.order_items.update({
+          where: { id: orderItemId },
+          data: { cancelled_at: new Date() },
+        });
+        await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId, {
+          orderItemIds: [orderItemId],
+          delivered: true,
+        });
+        const { coupon: kept } = await this.repriceOpenTableInTx(tx, order, coupon);
+        const after = await tx.orders.findFirst({
+          where: { id: orderId },
+          select: { subtotal_amount: true, tax_amount: true, tip_amount: true, grand_total: true },
+        });
+        throw new CancelPreviewReady({
+          subtotal: Number(after?.subtotal_amount ?? 0),
+          tax: Number(after?.tax_amount ?? 0),
+          tip: Number(after?.tip_amount ?? 0),
+          new_total: Number(after?.grand_total ?? 0),
+          coupon: kept,
+        });
+      }, { timeout: 20_000, maxWait: 5_000 });
+    } catch (error) {
+      if (error instanceof CancelPreviewReady) return error.preview;
+      throw error;
+    }
+    throw new InternalServerErrorException('La vista previa no devolvió un resultado');
+  }
+
+  private findOpenTableInTx(tx: Prisma.TransactionClient, orderId: number) {
+    return tx.table_sessions.findFirst({
+      where: { order_id: orderId, closed_at: null },
+      select: { id: true },
+    });
+  }
+
+  /** Solo una mesa abierta recotiza: en las demás cuentas cada producto conserva su descuento. */
+  private async readOpenAccountCouponInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; payment_form?: string | null },
+  ): Promise<OpenOrderCoupon | null> {
+    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
+    if (!tables || !(await this.findOpenTableInTx(tx, order.id))) return null;
+    return tables.readAppliedCouponInTx(tx, order.id);
+  }
+
+  private async repriceOpenTableInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; payment_form?: string | null },
+    keepCoupon: OpenOrderCoupon | null,
+  ): Promise<{ open: boolean; coupon: KeptCouponResult | null }> {
+    const tables = order.payment_form === '2' ? null : this.resolveTableSessions();
+    if (!tables || !(await this.findOpenTableInTx(tx, order.id))) return { open: false, coupon: null };
+    return { open: true, coupon: await tables.repriceAccountInTx(tx, order.id, { keepCoupon }) };
+  }
+
+  /**
+   * QUI-1440 — unidades entregadas que se cancelan: la fila vigente (también `delivered`) y las
+   * que cocina todavía muestra quedan con lo que el cliente conserva. No cambia estados, no
+   * imprime ni toca inventario. Devuelve los tickets que hay que refrescar.
+   */
+  private async reduceDeliveredKitchenRowsInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    orderItemId: number,
+    units: number,
+  ): Promise<number[]> {
+    const where = { order_item_id: orderItemId, kitchen_ticket: { order_id: orderId } };
+    const found = await tx.kitchen_ticket_items.findMany({
+      where,
+      select: { kitchen_ticket_id: true },
+    });
+    // Mismo orden de bloqueo que las demás cancelaciones: tickets por id, luego sus filas.
+    const ticketIds = [...new Set(found.map((row) => row.kitchen_ticket_id))].sort((a, b) => a - b);
+    for (const id of ticketIds) {
+      await tx.$executeRaw`SELECT id FROM kitchen_tickets WHERE id = ${id} FOR UPDATE`;
+    }
+    const rows = await tx.kitchen_ticket_items.findMany({
+      where,
+      orderBy: { id: 'desc' },
+      select: { id: true, status: true, quantity: true, kitchen_ticket_id: true },
+    });
+    const touched = new Set<number>();
+    for (const [index, row] of rows.entries()) {
+      const closed = ['delivered', 'cancelled', 'expired'].includes(row.status);
+      if (row.status === 'cancelled' || (index > 0 && closed)) continue;
+      const keep = Math.max(1, row.quantity - units);
+      if (keep === row.quantity) continue;
+      await tx.kitchen_ticket_items.update({
+        where: { id: row.id },
+        data: {
+          quantity: keep,
+          cancelled_quantity: { increment: row.quantity - keep },
+          updated_at: new Date(),
+        },
+      });
+      touched.add(row.kitchen_ticket_id);
+    }
+    return [...touched];
+  }
+
+  /**
    * QUI-1440 — con la línea ya fuera: la cuenta de una mesa abierta recotiza su
-   * promoción y, si lo pagado supera el nuevo total, se deshace todo para que la
+   * promoción y su cupón y, si lo pagado supera el nuevo total, se deshace todo para que la
    * persona decida. El anticipo sin consumir no es sobrante: lo resuelve la regla
    * de su estación al cerrar.
    */
@@ -10080,17 +10271,19 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     order: { id: number; payment_form?: string | null; payments?: ReadonlyArray<unknown> | null },
     has_payments: boolean,
+    keepCoupon: OpenOrderCoupon | null,
+    acceptCouponLoss = false,
   ): Promise<void> {
     if (order.payment_form === '2') return;
-    const tables = this.resolveTableSessions();
-    const open = tables
-      ? await tx.table_sessions.findFirst({
-          where: { order_id: order.id, closed_at: null },
-          select: { id: true },
-        })
-      : null;
-    if (tables && open) {
-      await tables.repriceAccountInTx(tx, order.id);
+    const { open, coupon } = await this.repriceOpenTableInTx(tx, order, keepCoupon);
+    if (coupon?.lost && !acceptCouponLoss) {
+      // Se deshace todo: nadie pierde el descuento sin saberlo.
+      const after = await tx.orders.findFirst({
+        where: { id: order.id }, select: { grand_total: true },
+      });
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_COUPON_001, undefined, {
+        coupon, new_total: Number(after?.grand_total ?? 0),
+      });
     }
     // El recálculo usó los pagos leídos antes del bloqueo: un abono pudo entrar (o anularse) en medio.
     if (open || has_payments || order.payments?.length) {
@@ -10143,7 +10336,7 @@ export class OrderFlowService {
     found: CancelLeavesSurplusError,
     reason: string,
     decision: CancelDeliveredOptions['surplus'],
-  ): Promise<{ amount: number; method: CancelSurplusMethod }> {
+  ): Promise<ReturnedSurplus> {
     const details = { surplus: found.surplus, new_total: found.newTotal, paid: found.paid };
     const blocked = (message: string) =>
       new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001, message, {
@@ -10192,15 +10385,22 @@ export class OrderFlowService {
     // Un abono puede no alcanzar: se devuelve de varios, del mayor al menor.
     let left = toCents(found.surplus);
     let paid = found.paid;
+    const { method } = decision;
+    const refunds: ReturnedSurplus['refunds'] = [];
+    const returned = (): ReturnedSurplus => ({
+      amount: fromCents(refunds.reduce((sum, row) => sum + toCents(row.amount), 0)),
+      method,
+      refunds,
+    });
     for (const payment of [...options.payments].sort((a, b) => b.available - a.available)) {
       const cents = Math.min(left, toCents(payment.available));
       if (cents <= 0) continue;
-      const refund = money.refund(
+      const result = await money.refund(
         orderId,
         {
           amount: fromCents(cents),
           payment_id: payment.id,
-          refund_method: decision.method,
+          refund_method: method,
           order_effect: 'owed',
           reason: `Sobrante al cancelar un producto: ${reason}`.slice(0, 500),
           expected_paid: paid,
@@ -10208,24 +10408,35 @@ export class OrderFlowService {
         { id: userId },
         undefined,
         openAccount,
-      );
-      await refund.catch((failure: unknown) => {
+      ).catch((failure: unknown) => {
         // Nada había salido: el motivo de siempre (caja cerrada, pago cambiado…).
-        if (left === toCents(found.surplus)) throw failure;
+        if (!refunds.length) throw failure;
         this.logger.error(
           `Order #${orderId}: surplus partly returned, ${fromCents(left)} left: ${(failure as Error).message}`,
         );
         throw new VendixHttpException(
           ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001,
           'Una parte del sobrante ya se devolvió, pero el resto no se pudo devolver y el producto no se canceló. Actualiza y vuelve a cancelarlo: solo se pedirá lo que falta.',
-          { surplus_returned: true },
+          { surplus_returned: true, returned_surplus: returned() },
         );
       });
-      left -= cents;
-      paid = fromCents(toCents(paid) - cents);
+      const notice = result as
+        | (Partial<Omit<ReturnedSurplus['refunds'][number], 'amount'>> & { amount?: unknown })
+        | undefined;
+      refunds.push({
+        amount: fromCents(cents),
+        ...(notice?.wallet_credited === undefined ? {} : { wallet_credited: notice.wallet_credited }),
+        ...(notice?.cash_movement ? { cash_movement: { status: notice.cash_movement.status } } : {}),
+      });
+      // Devolver un pago completo reversa también su retención: lo pagado baja por las dos.
+      // La fila guardada (`amount`) ya trae ese valor.
+      const lowered =
+        notice?.amount == null ? cents : Math.max(cents, toCents(Number(notice.amount)));
+      left -= lowered;
+      paid = fromCents(toCents(paid) - lowered);
       if (left <= 0) break;
     }
-    return { amount: found.surplus, method: decision.method };
+    return returned();
   }
 
   /**

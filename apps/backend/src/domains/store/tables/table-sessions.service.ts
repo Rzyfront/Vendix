@@ -159,7 +159,11 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { nextPosOrderNumber } from '../orders/utils/pos-order-number.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
-import { OpenOrderPromotionService } from '../promotions/open-order-promotion.service';
+import {
+  type KeptCouponResult,
+  type OpenOrderCoupon,
+  OpenOrderPromotionService,
+} from '../promotions/open-order-promotion.service';
 
 // `FullTaxRow` y su resolver viven en orders/utils/catalog-line-pricing.util
 // (compartidos con las cuentas de estaciones de servicio y con
@@ -1782,11 +1786,16 @@ export class TableSessionsService {
   /**
    * Recotiza la promo de la cuenta con las líneas vivas y deja la cabecera al
    * día. Quien llama tiene la orden bloqueada (QUI-1440: también la cancelación
-   * de un producto entregado, antes de calcular el sobrante).
+   * de un producto entregado, antes de calcular el sobrante). Solo esa
+   * cancelación pasa `keepCoupon`; si el cupón ya no aplica, lo dice.
    */
-  async repriceAccountInTx(tx: any, orderId: number): Promise<void> {
+  async repriceAccountInTx(
+    tx: any,
+    orderId: number,
+    opts: { keepCoupon?: OpenOrderCoupon | null } = {},
+  ): Promise<KeptCouponResult | null> {
     const promotion = this.openOrderPromotion;
-    if (!promotion) return;
+    if (!promotion) return null;
     const before = await tx.orders.findFirst({
       where: { id: orderId },
       select: {
@@ -1797,8 +1806,11 @@ export class TableSessionsService {
         payment_form: true,
       },
     });
-    if (!before) return;
-    const repriced = await promotion.repriceInTx(tx, orderId);
+    if (!before) return null;
+    const { keepCoupon } = opts;
+    const repriced = keepCoupon
+      ? await promotion.repriceInTx(tx, orderId, { keepCoupon })
+      : await promotion.repriceInTx(tx, orderId);
     const grandTotal =
       Math.round(
         (repriced.items_total +
@@ -1813,6 +1825,10 @@ export class TableSessionsService {
         tax_amount: new Prisma.Decimal(repriced.tax_amount),
         discount_amount: new Prisma.Decimal(repriced.discount_amount),
         grand_total: new Prisma.Decimal(grandTotal),
+        // Un cupón que ya no descuenta no debe gastar su cupo al cobrar.
+        ...(repriced.coupon?.lost && keepCoupon?.state === 'draft'
+          ? { coupon_id: null, coupon_code: null }
+          : {}),
         // El saldo sigue al total vivo (el de crédito es del plan).
         ...(before.payment_form !== '2' &&
         before.remaining_balance != null
@@ -1830,6 +1846,12 @@ export class TableSessionsService {
         updated_at: new Date(),
       },
     });
+    return repriced.coupon ?? null;
+  }
+
+  /** QUI-1440 — el cupón que la cuenta tiene descontado ahora (ver `repriceAccountInTx`). */
+  async readAppliedCouponInTx(tx: any, orderId: number): Promise<OpenOrderCoupon | null> {
+    return (await this.openOrderPromotion?.readAppliedCouponInTx(tx, orderId)) ?? null;
   }
 
   /**

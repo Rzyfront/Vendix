@@ -1820,7 +1820,7 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
     expect(s.rows('refunds')).toHaveLength(0);
 
     const view = await s.cancelDelivered(ITEM, cash);
-    expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash' });
+    expect(view.returned_surplus).toMatchObject({ amount: 10000, method: 'cash', refunds: [{ amount: 10000 }] });
     expect(s.rows('refunds').map((row) => [row.state, Number(row.amount)])).toEqual([['completed', 10000]]);
     expect(line(s).cancelled_at).toBeInstanceOf(Date);
     expect(s.order().state).toBe(state);
@@ -1884,13 +1884,50 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
     const failed: any = await s.cancelDelivered(ITEM, { method: 'cash', amount: 15000 }).catch((error) => error);
     expect(failed.errorCode).toBe('ORD_ITEM_CANCEL_SURPLUS_001');
     expect(failed.message).toContain('Una parte del sobrante ya se devolvió');
-    expect(failed.getResponse().details).toEqual({ surplus_returned: true });
+    expect(failed.getResponse().details).toMatchObject({
+      surplus_returned: true, returned_surplus: { amount: 6000, method: 'cash', refunds: [{ amount: 6000 }] },
+    });
     expect(s.rows('refunds').map((row) => Number(row.amount))).toEqual([6000]);
     expect(line(s).cancelled_at).toBeNull();
 
     const again: any = await s.cancelDelivered(ITEM).catch((error) => error);
     expect(again.getResponse().details).toMatchObject({ surplus: 9000, paid: 69000 });
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('un abono con retención y otro sin ella: salen los dos y la cuenta queda saldada', async () => {
+    const s = await accountOf({ state: 'processing', withheld: 1000 }, 6000, 5000, 60000);
+    s.rows('payments')[0].withheld_amount = 1000;
+    const options = s.service.getOptions.bind(s.service);
+    jest.spyOn(s.service, 'getOptions').mockImplementation(async (...args) => {
+      const all = await options(...args);
+      return { ...all, payments: all.payments.filter((payment) => payment.available < 10000) };
+    });
+    // Pagó 72.000, 1.000 de ellos en retención: sobran 12.000 y en dinero salen 11.000.
+    const view = await s.cancelDelivered(ITEM, { method: 'cash', amount: 12000 });
+    expect(view.returned_surplus).toMatchObject({ amount: 11000, refunds: [{ amount: 6000 }, { amount: 5000 }] });
+    expect(s.rows('refunds').map((row) => [Number(row.amount), Number(row.withholding_reversed)])).toEqual([
+      [7000, 1000], [5000, 0],
+    ]);
+    expect(line(s).cancelled_at).toBeInstanceOf(Date);
+    expect(s.seen()).toMatchObject({ total: 60000, paid: 60000, owed: 0 });
+  });
+
+  it('la salida de caja quedó pendiente: la respuesta lo dice', async () => {
+    const s = await account('processing', 70000);
+    jest.spyOn(s.flow as any, 'recordRefundCashRegisterMovement').mockResolvedValue({ status: 'pending' });
+    const view = await s.cancelDelivered(ITEM, cash);
+    expect(view.returned_surplus.refunds).toEqual([{ amount: 10000, cash_movement: { status: 'pending' } }]);
+  });
+
+  it('el saldo no entró a la billetera: la respuesta lo dice de esa devolución', async () => {
+    const s = await account('processing', 70000);
+    jest.spyOn(s.flow as any, 'auditCancellationRefundIssue').mockResolvedValue(undefined);
+    s.wallet.creditForRefund.mockRejectedValueOnce(new Error('billetera caída'));
+    const view = await s.cancelDelivered(ITEM, { method: 'store_credit', amount: 10000 });
+    expect(view.returned_surplus.refunds).toEqual([
+      expect.objectContaining({ amount: 10000, wallet_credited: false }),
+    ]);
   });
 
   it('otra persona cambia la línea con el sobrante ya devuelto: la respuesta lo dice', async () => {
@@ -1902,7 +1939,7 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
       return done;
     });
     const view = await s.cancelDelivered(ITEM, cash);
-    expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash' });
+    expect(view.returned_surplus).toMatchObject({ amount: 10000, method: 'cash', refunds: [{ amount: 10000 }] });
     expect(s.rows('refunds')).toHaveLength(1);
   });
 

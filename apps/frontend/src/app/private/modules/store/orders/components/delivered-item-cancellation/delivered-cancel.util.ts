@@ -3,6 +3,7 @@
  * lugar para el detalle de la orden, la mesa y la estación; el servidor vuelve a
  * comprobar todo.
  */
+import type { MoneyRefundNotice } from '../order-money-refund-modal/money-refund-notice.util';
 import {
   partialCancelFields,
   type ItemCancellationSubmit,
@@ -59,6 +60,55 @@ export function readCancelSurplus(details: unknown): CancelSurplus | null {
   };
 }
 
+/** El sobrante que ya salió, pago por pago. */
+export interface ReturnedSurplus {
+  amount: number;
+  method: CancelSurplusMethod;
+  refunds?: Array<MoneyRefundNotice & { amount: number }>;
+}
+
+/** El cupón de la mesa sin ese producto. `lost`: ya no cumple sus condiciones. */
+export interface CancelCoupon {
+  code: string;
+  discount: number;
+  lost: { error_code: string; message: string } | null;
+}
+
+export interface CancelDeliveredPreview {
+  subtotal: number;
+  tax: number;
+  tip: number;
+  new_total: number;
+  coupon: CancelCoupon | null;
+}
+
+/** El cupón deja de aplicar: hay que decirlo antes de confirmar. */
+export interface CancelCouponLoss {
+  code: string;
+  reason: string;
+  new_total: number;
+}
+
+const COUPON_LOSS_REASON: Record<string, string> = {
+  CPN_MIN_001: 'lo que queda no llega a su compra mínima',
+  CPN_APPLY_001: 'lo que queda no son productos del cupón',
+  CPN_EXPIRED_001: 'ya no está vigente',
+  CPN_LIMIT_001: 'ya se usó el máximo de veces',
+  CPN_LIMIT_002: 'este cliente ya lo usó',
+};
+
+export function readCouponLoss(
+  raw: { coupon?: CancelCoupon | null; new_total?: number } | null | undefined,
+): CancelCouponLoss | null {
+  const lost = raw?.coupon?.lost;
+  if (!raw?.coupon || !lost) return null;
+  return {
+    code: raw.coupon.code,
+    reason: COUPON_LOSS_REASON[lost.error_code] ?? 'ya no está disponible',
+    new_total: Number(raw.new_total ?? 0),
+  };
+}
+
 export interface CancelDeliveredBody {
   reason: string;
   destination: 'restock' | 'waste';
@@ -66,12 +116,14 @@ export interface CancelDeliveredBody {
   expected_quantity?: number;
   surplus_method?: CancelSurplusMethod;
   surplus_amount?: number;
+  accept_coupon_loss?: boolean;
 }
 
 export function cancelDeliveredBody(
   result: ItemCancellationSubmit,
   line: { quantity: number; maxUnits: number },
   surplus: { method: CancelSurplusMethod; amount: number } | null,
+  acceptCouponLoss = false,
 ): CancelDeliveredBody {
   return {
     reason: result.reason.trim(),
@@ -80,5 +132,6 @@ export function cancelDeliveredBody(
       ? partialCancelFields(line.quantity, result.quantity ?? line.quantity)
       : {}),
     ...(surplus ? { surplus_method: surplus.method, surplus_amount: surplus.amount } : {}),
+    ...(acceptCouponLoss ? { accept_coupon_loss: true } : {}),
   };
 }

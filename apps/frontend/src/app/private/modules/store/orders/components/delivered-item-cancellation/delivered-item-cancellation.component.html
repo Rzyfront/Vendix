@@ -13,10 +13,26 @@
   [serverError]="error()"
   [currentTotal]="target().currentTotal"
   [preview]="preview()"
-  [confirmBlocked]="surplus() !== null && surplusMethod() === null"
-  [confirmLabel]="surplus() ? 'Cancelar y resolver el sobrante' : 'Confirmar cancelación'"
+  [confirmBlocked]="previewLoading() || (surplus() !== null && surplusMethod() === null)"
+  [confirmLabel]="confirmLabel()"
   (confirmed)="submit($event)"
 >
+  @if (couponLoss(); as loss) {
+    <p
+      cancellationExtra
+      class="rounded-lg border border-border bg-warning-light p-3 text-sm text-text-primary"
+      role="status"
+      data-testid="cancel-coupon-loss"
+    >
+      <strong>El cupón {{ loss.code }} deja de aplicar</strong>: {{ loss.reason }}. Los demás productos pierden ese
+      descuento y la cuenta queda en {{ loss.new_total | currency }}.
+    </p>
+  }
+  @if (keptCoupon(); as kept) {
+    <p cancellationExtra class="text-sm text-text-secondary" data-testid="cancel-coupon-kept">
+      El cupón {{ kept.code }} sigue aplicando: descuenta {{ kept.discount | currency }} de lo que queda.
+    </p>
+  }
   @if (surplus(); as s) {
     <fieldset
       cancellationExtra

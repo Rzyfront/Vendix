@@ -10814,6 +10814,14 @@ export const ErrorCodes = {
     devMessage:
       'Al cancelar queda un sobrante: elige si se devuelve o queda a favor del cliente.',
   },
+  // QUI-1440 — el cupón de la mesa ya no cumple sus condiciones sin ese producto:
+  // no se quita sin que la persona lo acepte (`accept_coupon_loss`).
+  ORD_ITEM_CANCEL_COUPON_001: {
+    code: 'ORD_ITEM_CANCEL_COUPON_001',
+    httpStatus: 409,
+    devMessage:
+      'Sin este producto el cupón de la cuenta deja de aplicar: los demás productos pierden ese descuento. Confirma para cancelar de todas formas.',
+  },
   // QUI-1440 — un producto que ya se entregó lo cancela quien tiene el permiso,
   // aunque su entrega se haya deshecho en cocina.
   ORD_ITEM_CANCEL_DELIVERED_PERM_001: {

@@ -4,6 +4,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ToastService } from '../../../../../../shared/components/index';
 import { DeliveredItemCancellationComponent } from './delivered-item-cancellation.component';
+import { MONEY_REFUND_ISSUE_TEXT } from '../order-money-refund-modal/money-refund-notice.util';
 import { canCancelDelivered } from './delivered-cancel.util';
 
 /** QUI-1440 — cancelar lo entregado: qué se envía y qué pasa con el sobrante. */
@@ -81,6 +82,88 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
     expect(req.request.body).toEqual(jasmine.objectContaining({ surplus_method: 'store_credit', surplus_amount: 10000 }));
     req.flush({ data: { returned_surplus: { amount: 10000, method: 'store_credit' } } });
     expect(toast.success).toHaveBeenCalledWith('El sobrante quedó a favor del cliente');
+  });
+
+  const surplusAnswer = (refunds: object[], method = 'store_credit') => ({
+    returned_surplus: { amount: 10000, method, refunds },
+  });
+
+  it('avisa una vez cada problema del dinero devuelto y no dice que quedó a favor', () => {
+    component.submit(result);
+    request().flush({
+      data: surplusAnswer([
+        { amount: 6000, wallet_credited: false },
+        { amount: 3000, wallet_credited: false },
+        { amount: 1000, cash_movement: { status: 'pending' } },
+      ]),
+    });
+    expect(toast.warning.calls.allArgs().map(([text]) => text)).toEqual([
+      MONEY_REFUND_ISSUE_TEXT.wallet_failed,
+      MONEY_REFUND_ISSUE_TEXT.cash_pending,
+    ]);
+    expect(toast.success).toHaveBeenCalledOnceWith('1 de 3 canceladas; quedan 2');
+  });
+
+  it('el sobrante salió y la cancelación falló: también avisa la salida de caja pendiente', () => {
+    component.submit(result);
+    request().flush(...conflict('ORD_ITEM_CANCEL_SURPLUS_001', {
+      surplus_returned: true,
+      ...surplusAnswer([{ amount: 10000, cash_movement: { status: 'pending' } }], 'cash'),
+    }));
+    expect(toast.warning).toHaveBeenCalledOnceWith(MONEY_REFUND_ISSUE_TEXT.cash_pending);
+    expect(events).toEqual(['changed']);
+    expect(component.error()).toBeTruthy();
+  });
+
+  it('sin respuesta tras enviar el sobrante: no da por hecho nada y vuelve a leer la cuenta', () => {
+    component.surplus.set({ surplus: 10000, new_total: 60000, paid: 70000, methods: [] });
+    component.surplusMethod.set('cash');
+    component.submit(result);
+    request().error(new ProgressEvent('error'));
+    expect(events).toEqual(['changed']);
+    expect(component.surplus()).toBeNull();
+    expect(component.error()).toContain('No supimos si el sobrante');
+  });
+
+  describe('con cupón en la mesa', () => {
+    const lost = {
+      coupon: { code: 'DIEZ', discount: 0, lost: { error_code: 'CPN_MIN_001', message: '' } }, new_total: 60000,
+    };
+    const open = (data: object) => {
+      fixture.componentRef.setInput('target', {
+        orderId: 200, itemId: 7, itemName: 'Gaseosa', quantity: 1, maxUnits: 1, partialNotice: null,
+        currentTotal: 72000, serverPreview: true,
+      });
+      fixture.detectChanges();
+      http.expectOne((r) => r.url.endsWith('/items/7/cancel-delivered/preview')).flush({ data });
+    };
+
+    it('muestra el total del servidor y el descuento que sigue', () => {
+      open({ subtotal: 60000, tax: 0, tip: 0, new_total: 54000, coupon: { code: 'DIEZ', discount: 6000, lost: null } });
+      expect(component.preview()?.previewTotal).toBe(54000);
+      expect(component.keptCoupon()?.discount).toBe(6000);
+      expect(component.couponLoss()).toBeNull();
+    });
+
+    it('si deja de aplicar lo dice antes, y al confirmar envía que se aceptó', () => {
+      open({ subtotal: 60000, tax: 0, tip: 0, ...lost });
+      expect(component.couponLoss()).toEqual({
+        code: 'DIEZ', reason: 'lo que queda no llega a su compra mínima', new_total: 60000,
+      });
+      component.submit(result);
+      const req = request();
+      expect(req.request.body.accept_coupon_loss).toBeTrue();
+      req.flush({ data: {} });
+    });
+
+    it('si el servidor lo descubre al confirmar, no cancela y pregunta', () => {
+      component.submit(result);
+      const first = request();
+      expect(first.request.body.accept_coupon_loss).toBeUndefined();
+      first.flush(...conflict('ORD_ITEM_CANCEL_COUPON_001', lost));
+      expect(component.couponLoss()?.code).toBe('DIEZ');
+      expect(events).toEqual([]);
+    });
   });
 
   it('si el impuesto ya asentado no se pudo ajustar, cancela y lo avisa', () => {
