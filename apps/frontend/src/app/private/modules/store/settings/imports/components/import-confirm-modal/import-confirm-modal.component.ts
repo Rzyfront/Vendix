@@ -30,7 +30,7 @@ import { IMPORT_TARGET_LABELS } from '../../constants/copy/common';
 import { importShortDate } from '../../constants/copy/history';
 import { IMPORT_REVIEW_COPY, importChoicesOn } from '../../constants/copy/review';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
-import { importBlockedTables, importReplacedRows, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
+import { importBlockedTables, importOnlyTarget, importReplacedRows, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
 import { ImportApplyApi } from '../../services/apply.api';
 import { importInLoadOrder } from '../../state/import-run-screen';
 import type { ImportReviewTable, ImportReviewView } from '../../services/review.api';
@@ -79,7 +79,7 @@ const dayText = (iso: string): string => iso.split('-').reverse().join('/');
   template: `
     <app-modal
       [isOpen]="true"
-      [title]="saveOnly() ? copy.saveTitle : copy.title(total())"
+      [title]="saveOnly() ? copy.saveTitle : title()"
       size="md"
       [fullScreenOnMobile]="!saveOnly()"
       [canClose]="canClose"
@@ -150,7 +150,7 @@ const dayText = (iso: string): string => iso.split('-').reverse().join('/');
       <div slot="footer" class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <app-button variant="outline" [disabled]="sending()" (clicked)="closed.emit()">{{ copy.back }}</app-button>
         <app-button variant="primary" [loading]="sending()" data-testid="confirm" (clicked)="confirm()">{{
-          saveOnly() ? copy.saveAction : copy.title(total())
+          saveOnly() ? copy.saveAction : title()
         }}</app-button>
       </div>
     </app-modal>
@@ -185,6 +185,9 @@ export class ImportConfirmModalComponent {
   readonly saveOnly = computed(() => this.mode() === 'save_only');
   readonly summary = computed(() => importReviewSummary(this.view()));
   readonly total = computed(() => this.summary().create + this.summary().update + this.summary().replace);
+
+  /** The same words as the button that opened it. */
+  readonly title = computed(() => IMPORT_REVIEW_COPY.load(this.total(), importOnlyTarget(this.view().tables)));
 
   /** Each option apart, once the person chooses what to do with the repeated ones. */
   readonly tally = computed(() => {

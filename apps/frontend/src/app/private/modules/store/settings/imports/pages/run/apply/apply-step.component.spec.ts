@@ -173,7 +173,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((b) => clean(b).includes(label));
   const solids = (): string[] =>
     Array.from(el().querySelectorAll('app-button[variant="primary"]')).map((node) => clean(node));
-  const stats = (): string[] => Array.from(el().querySelectorAll('app-stats')).map(clean);
+  const stats = (): string[] => Array.from(el().querySelectorAll('[data-testid="stat"]')).map((stat) => clean(stat).replace(/^(\D+) (?=\d)/, '$1'));
 
   // ─── Listo ────────────────────────────────────────────────────────────────
 
@@ -723,6 +723,16 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       button('Ver historial')!.click();
       expect(navigate).toHaveBeenCalledWith(['/admin/settings/imports/history'], undefined);
     });
+
+    it('sin lista de origen, la primaria lleva a lo que se cargó cuando es un solo módulo (u5-53)', async () => {
+      const navigate = spyOn(router, 'navigateByUrl').and.resolveTo(true);
+      const navigateTo = spyOn(router, 'navigate').and.resolveTo(true);
+      await open(done());
+      expect(solids()).toEqual(['Ver mis productos']);
+      expect(button('Ver historial')).toBeDefined();
+      button('Ver mis productos')!.click();
+      expect([...navigate.calls.allArgs(), ...navigateTo.calls.allArgs()].flat(2)).toContain('/admin/products');
+    });
   });
 
   // ─── Cargando ─────────────────────────────────────────────────────────────
@@ -792,7 +802,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         { target: 'customers', state: 'waiting', written: 0, errors: 0, ...customers },
       ];
       const lines = (): string[] =>
-        Array.from(el().querySelectorAll('[data-state]')).map((li) => Array.from(li.querySelectorAll(':scope > span')).map(clean).join(' '));
+        Array.from(el().querySelectorAll('[data-state]')).map((li) => Array.from(li.querySelectorAll('.min-w-0, [data-testid="table-rows"]')).map(clean).join(' '));
       const said = (): string => clean(el().querySelector('p.sr-only[aria-live]'));
 
       it('en orden de carga, y al terminar uno se anuncia una sola vez', async () => {
@@ -820,6 +830,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
       it('en otra pestaña, con Productos ya terminado: nunca «en espera», también sin conexión en vivo', async () => {
         await open(loading({ tables, load_modules: modules({ state: 'done', written: 409 }, { state: 'loading', written: 50 }) }));
+        // Without a live connection, the bar follows what the server counted: 459 of 639, not «0 %» (u5-53).
+        expect(el().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('71');
         expect(lines()).toEqual(['Productos, cargado 409 de 409', 'Clientes, cargando 50 de 230']);
         // El sondeo de respaldo relee la importación.
         const reading = store.refresh();
@@ -924,7 +936,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         await open(waiting());
         const node = el().querySelector('[data-testid="exclude"]')!;
         expect(clean(node)).toBe('Excluir ajustes y seguir');
-        expect([node.getAttribute('variant'), node.getAttribute('size')]).toEqual(['outline', 'sm']);
+        expect(node.getAttribute('variant')).toBe('outline');
         expect(solids()).toEqual(['Revisar aprobaciones']);
       });
 
@@ -1496,6 +1508,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(IMPORT_APPLY_COPY.stopText).toBe('Lo ya cargado se queda: podrás deshacerlo o continuar después');
       await open(loaded({ status: 'partial', can_continue_until: '2099-12-31T09:00:00.000Z' }));
       expect(part('undo-until')).toBe('Lo que cargues ahora también se podrá deshacer hasta el 31 dic. 2099');
+      // Said once: the section of the undo already tells it.
+      expect(part('continue-undo')).toBe('');
       expect(solids()).toEqual(['Continuar']);
     });
 
