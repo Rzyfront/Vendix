@@ -10,7 +10,9 @@ import type { RawTableChunk } from '../../contracts/imports-contract';
 export interface TabularExtractWarning {
   code:
     | 'columns_truncated'
-    | 'zip_entry_skipped';
+    | 'zip_entry_skipped'
+    /** Only when the file is read `whole`: a Word with tables also has text outside them. */
+    | 'text_outside_tables';
   message: string;
   /** Sheet or ZIP entry the warning is about. */
   locator?: string;

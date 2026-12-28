@@ -723,7 +723,7 @@ async function docxMode() {
   if (opts.emit && total > opts.maxRows) return rowLimit(total);
   let text = '';
   let textChars = 0;
-  if (tables.length === 0) {
+  if (tables.length === 0 || opts.whole) {
     const ps = doc.getElementsByTagName('w:p');
     for (let i = 0; i < ps.length; i++) {
       if (insideTable(ps[i])) continue;
@@ -741,6 +741,7 @@ async function docxMode() {
     tables: tables.map((t) => ({ table_key: t.table_key, locator: t.locator, rows: t.rows })),
     rows: total,
     text: tables.length === 0 ? text : null,
+    outside_text: tables.length > 0 && text.trim() !== '',
     text_chars: textChars,
   });
 }

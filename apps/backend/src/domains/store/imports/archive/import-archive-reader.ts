@@ -35,6 +35,17 @@ export interface ArchiveFilePart {
   done: boolean;
 }
 
+/** The original being read. */
+export interface ArchiveFileParts extends AsyncIterable<ArchiveFilePart> {
+  /**
+   * Once read: something of the file nobody reads (the prose around the
+   * tables of a Word, a PDF inside a ZIP). Only its original has it.
+   */
+  readonly left_out: boolean;
+  /** Once read: it has free text, whose rows only the document lane reads. */
+  readonly free_text: boolean;
+}
+
 export interface ArchiveFile {
   file_name: string;
   mime: string | null;
@@ -77,31 +88,55 @@ export class ImportArchiveReader {
     return tables;
   }
 
-  /** The original, chunk by chunk; `null` when it has no columns of its own (PDF, photo, pasted text). */
-  async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal): Promise<AsyncIterable<ArchiveFilePart> | null> {
+  /** The original, chunk by chunk; `null` when it has no columns of its own (PDF, photo). */
+  async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal): Promise<ArchiveFileParts | null> {
     return this.parts(await this.s3.downloadFile(key), file, storeId, signal);
   }
 
-  parts(buffer: Buffer, file: ArchiveFile, storeId: number, signal?: AbortSignal): AsyncIterable<ArchiveFilePart> | null {
+  parts(buffer: Buffer, file: ArchiveFile, storeId: number, signal?: AbortSignal): ArchiveFileParts | null {
     const detected = detectImportFile({ buffer, originalName: file.file_name, mimeType: file.mime ?? undefined });
     if (!detected) return null;
     const meta = { source_id: 0, file_name: file.file_name, mime: detected.mime, format: detected.format, size_bytes: buffer.length };
     const extractor = this.extractors.pick(meta);
     if (!extractor) return null;
-    const chunks = extractor.extract({ ...meta, buffer }, { store_id: storeId, locale: NORMALIZER_DEFAULT_LOCALE, signal, whole: true });
-    return (async function* () {
+    const workbook = extractor.key === 'xlsx';
+    const read = { left_out: false, free_text: false };
+    const chunks = extractor.extract(
+      { ...meta, buffer },
+      {
+        store_id: storeId,
+        locale: NORMALIZER_DEFAULT_LOCALE,
+        signal,
+        whole: true,
+        // Read whole, the only warnings left are about what stays out.
+        onWarning: () => void (read.left_out = true),
+      },
+    );
+    async function* parts(): AsyncGenerator<ArchiveFilePart> {
       for await (const chunk of chunks) {
-        // Free text inside a Word, a text or a ZIP: only the document lane reads it.
-        if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
+        // Free text of a Word, a text or a ZIP: only the document lane reads it.
+        if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) {
+          read.free_text = true;
+          continue;
+        }
         yield {
           raw_key: chunk.table_key,
           locator: chunk.locator,
           headers: chunk.headers ?? null,
-          rendered: extractor.key === 'xlsx' || ZIP_WORKBOOK.test(chunk.locator),
+          rendered: workbook || ZIP_WORKBOOK.test(chunk.locator),
           rows: chunk.rows.map((cells, i) => ({ n: chunk.first_row_number + i, c: archiveCells(cells) })),
           done: chunk.done,
         };
       }
-    })();
+    }
+    return {
+      [Symbol.asyncIterator]: parts,
+      get left_out() {
+        return read.left_out;
+      },
+      get free_text() {
+        return read.free_text;
+      },
+    };
   }
 }

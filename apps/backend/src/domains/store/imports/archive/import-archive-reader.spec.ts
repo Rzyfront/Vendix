@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
-import { buildHandZip, buildWideXlsx, buildXlsx, collect } from '../extract/tabular/tabular.fixtures-spec';
+import { buildDocx, buildHandZip, buildWideXlsx, buildXlsx, collect } from '../extract/tabular/tabular.fixtures-spec';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import {
   ImportArchiveIndexer,
@@ -87,6 +87,25 @@ describe('ImportArchiveReader (u6-02)', () => {
     expect(rows[2].c).toEqual(['A-2', '#N/A', 'ayer']);
   });
 
+  it('avisa de lo que quedó por fuera: el texto libre, y la prosa o el PDF que nadie lee', async () => {
+    const flags = async (file_name: string, buffer: Buffer, mime: string) => {
+      const parts = reader.parts(buffer, { file_name, mime }, 4)!;
+      const rows = (await collect(parts)).flatMap((p) => p.rows).length;
+      return { rows, left_out: parts.left_out, free_text: parts.free_text };
+    };
+    const note = Buffer.from('Buenas tardes, por favor enviar dos cajas de cafe para el lunes');
+    const csv = Buffer.from('sku;nombre\nA-1;Café\n');
+    expect(await flags('pedido.txt', note, 'text/plain')).toEqual({ rows: 0, left_out: false, free_text: true });
+    expect(await flags('lista.csv', csv, 'text/csv')).toEqual({ rows: 2, left_out: false, free_text: false });
+    expect(await flags('todo.zip', buildHandZip([{ name: 'lista.csv', data: csv }, { name: 'pedido.txt', data: note }]), 'application/zip')).toEqual({ rows: 2, left_out: false, free_text: true });
+    expect(await flags('todo.zip', buildHandZip([{ name: 'lista.csv', data: csv }, { name: 'factura.pdf', data: Buffer.from('%PDF-1.4') }]), 'application/zip')).toEqual({ rows: 2, left_out: true, free_text: false });
+
+    const table = [['sku', 'nombre'], ['A-1', 'Café']];
+    const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    expect(await flags('lista.docx', buildDocx({ tables: [table] }), docx)).toEqual({ rows: 2, left_out: false, free_text: false });
+    expect(await flags('lista.docx', buildDocx({ tables: [table], paragraphs: ['Precios del mes'] }), docx)).toEqual({ rows: 2, left_out: true, free_text: false });
+  });
+
   it('una foto no tiene columnas propias: se archiva su copia de filas', () => {
     expect(reader.parts(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1]), { file_name: 'factura.jpg', mime: 'image/jpeg' }, 4)).toBeNull();
   });
@@ -109,7 +128,58 @@ describe('Índice de una fila archivada (u6-02)', () => {
     expect(JSON.stringify(read)).not.toContain('900123456');
   });
 
-  it('«Documento» solo es el de la persona; al lado de un NIT es el de la factura', () => {
+  const hmac = (value: string) => importDocumentHmac(owner.secret, 4, value);
+
+  it.each<[string[], string[], string | null]>([
+    // Headers, row, whose document can be searched.
+    [['NIT', 'Razón social', 'Documento representante legal'], ['900123456', 'Acme', '52123456'], '900123456'],
+    [['Cédula', 'Nombre', 'Documento acudiente'], ['10203040', 'Ana', '52123456'], '10203040'],
+    [['Documento', 'Nombre', 'NIT empresa'], ['52123456', 'Ana', '900123456'], '52123456'],
+    [['Número de documento', 'Nombre', 'NIT empleador'], ['52123456', 'Ana', '900123456'], '52123456'],
+    [['Tipo documento', 'Documento', 'NIT'], ['CC', '52123456', '900123456'], '900123456'],
+    [['Nombre', 'Número de documento', 'NIT', 'Teléfono'], ['Ana', '52123456', '', '300'], '52123456'],
+    [['RUT', 'Número de documento', 'Nombre'], ['Si', '52123456', 'Ana'], '52123456'],
+    [['CC', 'Num Documento', 'Nombre'], ['001', '52123456', 'Ana'], '52123456'],
+    [['CC', 'Num Documento', 'Nombre'], ['1010', '52123456', 'Ana'], '52123456'],
+    [['Fecha', 'Documento', 'NIT empresa', 'Cliente'], ['31/01/2024', '52123456', '900123456', 'Ana'], '52123456'],
+    [['Cédula vendedor', 'Documento', 'Cliente', 'Total'], ['10203040', '52123456', 'Ana', '100'], '52123456'],
+    [['NIT empresa', 'Documento', 'Empleado'], ['900111222', '52123456', 'Ana'], '52123456'],
+    // Passports, a registro civil and a type written in the cell.
+    [['Documento', 'NIT empresa'], ['AB123456', '900123456'], 'AB123456'],
+    [['Documento', 'NIT empresa'], ['FV123456', '900123456'], 'FV123456'],
+    [['Documento', 'NIT empresa'], ['RC 1012345678', '900123456'], 'RC1012345678'],
+    [['Documento', 'NIT empresa'], ['CC 52123456', '900123456'], '52123456'],
+    [['DNI', 'Nombre'], ['52123456', 'Ana'], '52123456'],
+    // Commercial headers with a person, or a number with a document inside.
+    [['Factura', 'Cheque beneficiario'], ['', '52123456'], null],
+    [['Factura', 'Cliente'], ['FV-1 NIT 52123456', 'Ana'], null],
+    [['Factura', 'Cliente'], ['FV-1 C.C. 52.123.456', 'Ana'], null],
+    [['Factura', 'Cliente'], ['900.123.456-7', 'Ana'], null],
+    [['Factura', 'Documento', 'NIT'], ['52123456', '52.123.456', '900123456'], '900123456'],
+  ])('%j · %j: ningún documento de persona queda en claro', (headers, row, searchable) => {
+    const read = indexer(headers, [row]).read(row);
+    expect(read.document_number).toBeNull();
+    expect(read.document_hmac).toBe(searchable === null ? null : hmac(searchable));
+  });
+
+  it.each<[string[], string[], string]>([
+    [['Documento', 'NIT'], ['FV-120', '900123456'], 'FV-120'],
+    [['Documento', 'Tercero'], ['OC 45', 'Acme'], 'OC 45'],
+    [['Factura', 'NIT'], ['1045', '900123456'], '1045'],
+    [['Comprobante', 'NIT'], ['CE-001', '900123456'], 'CE-001'],
+    [['Documento soporte', 'NIT'], ['DSE-7', '900123456'], 'DSE-7'],
+  ])('%j · %j: el número del comprobante sí se puede buscar', (headers, row, number) => {
+    expect(indexer(headers, [row]).read(row).document_number).toBe(number);
+  });
+
+  it('las columnas de SAP Business One dan fecha, número, total y tercero', () => {
+    const row = ['31/01/2024', '1045', '900123456-7', '1190'];
+    expect(indexer(['DocDate', 'DocNum', 'LicTradNum', 'DocTotal'], [row]).read(row)).toEqual({
+      entry_date: '2024-01-31', document_number: '1045', document_hmac: hmac('900123456'), total: '1190.0000',
+    });
+  });
+
+  it('«Documento» solo es el de la persona; con forma de comprobante es el de la factura', () => {
     const alone = indexer(['Documento', 'Nombre'], [['10203040', 'Ana']]).read(['10203040', 'Ana']);
     expect(alone).toMatchObject({ document_number: null, document_hmac: importDocumentHmac(owner.secret, 4, '10203040') });
     const both = indexer(['Documento', 'NIT'], [['FV-1', '900123456']]).read(['FV-1', '900123456']);
@@ -133,6 +203,12 @@ describe('Índice de una fila archivada (u6-02)', () => {
     expect(maskArchiveLabel('Ventas 900.123.456-7')).toBe('Ventas ••••');
     expect(maskArchiveLabel('Ventas 2024-01-31')).toBe('Ventas 2024-01-31');
     expect(maskArchiveLabel('Ventas 2023-2024')).toBe('Ventas 2023-2024');
+    expect(maskArchiveLabel('Ventas 31/01/2024')).toBe('Ventas 31/01/2024');
+    expect(maskArchiveLabel('Ventas 202401')).toBe('Ventas 202401');
+    // A cédula may read like a day.
+    for (const document of ['12051998', '20240131', '12.051.998', 'AB12345', 'AB 123456']) {
+      expect(maskArchiveLabel(`Ventas ${document}`)).toBe('Ventas ••••');
+    }
   });
 
   it('sin IMPORT_ARCHIVE_SECRET solo hay secreto en desarrollo y pruebas', () => {
