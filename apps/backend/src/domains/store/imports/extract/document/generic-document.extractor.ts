@@ -17,7 +17,10 @@ import {
   type ExtractionUsage,
 } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { parseAiJson } from '../../../../../ai-engine/utils/ai-json.util';
-import { DocumentPagesService } from '../../../../../common/ai-ingest/documents/document-pages.service';
+import {
+  DocumentPagesService,
+  type OpenedPdf,
+} from '../../../../../common/ai-ingest/documents/document-pages.service';
 import { HEIC_UNSUPPORTED_MESSAGE } from '../../../../../common/ai-ingest/images/image-prep';
 import { AiPoolService } from '../../../subscriptions/services/ai-pool.service';
 import {
@@ -90,6 +93,7 @@ import {
   HeicUnsupportedError,
   PdfPageRangePreparer,
   preparePhotoPage,
+  releaseDownload,
   writePageObjects,
   type PageObjectsTarget,
   type PreparedReadPage,
@@ -1069,7 +1073,6 @@ class ReadJob {
   private readonly photos = new Map<number, PreparedReadPage>();
   /** PDF pages each source got in the plan (after the 50-page cap). */
   protected readonly planned = new Map<number, number[]>();
-  private readonly opened: { close(): Promise<void> }[] = [];
   /** The tokens add to `since_consent` (a reread has its own ceiling, §7.6). */
   protected readonly countsForConsent: boolean = true;
   private visionChecked = false;
@@ -1096,10 +1099,17 @@ class ReadJob {
       : [];
   }
 
+  /** However the job ends (read, failed, paused, cancelled), nothing of its files stays. */
   async close(): Promise<void> {
-    for (const pdf of this.opened) {
-      await pdf.close().catch(() => undefined);
-    }
+    for (const id of [...this.preparers.keys(), ...this.photos.keys()]) await this.release(id);
+  }
+
+  /** Nothing more is asked of this source: its open PDF, pages and strips go. */
+  protected async release(sourceId: number): Promise<void> {
+    this.photos.delete(sourceId);
+    const preparer = this.preparers.get(sourceId);
+    this.preparers.delete(sourceId);
+    await preparer?.close();
   }
 
   protected get tenant(): PageObjectsTarget & { id: number } {
@@ -1147,6 +1157,9 @@ class ReadJob {
       }
       const next = await this.readItem(item);
       queue.unshift(...next);
+      if (item.source.failedSource || !queue.some((w) => w.source === item.source)) {
+        await this.release(item.source.row.id);
+      }
     }
     if (this.breakerTripped) {
       await this.persistAll();
@@ -1593,14 +1606,11 @@ class ReadJob {
     if (item.mode === 'free_text') return [{ page: 1, images: [], text: item.text ?? '' }];
     let preparer = this.preparers.get(source.row.id);
     if (!preparer) {
-      const buffer = await this.download(source);
-      const pdf = await this.unreadableOn(() => this.d.documents.openPdf(buffer));
-      this.opened.push(pdf);
       // Only the pages of the plan (50-page cap applied) are ever rendered.
       preparer = new PdfPageRangePreparer(
         this.d.documents,
         this.d.s3,
-        pdf,
+        () => this.openPdf(source),
         target,
         this.planned.get(source.row.id) ?? this.acceptedPages(source),
       );
@@ -1644,6 +1654,16 @@ class ReadJob {
   private async download(source: SourceState): Promise<Buffer> {
     if (!source.row.s3_key) throw new SourceUnreadableError(new Error('IMPORT_SOURCE_WITHOUT_OBJECT'));
     return this.unreadableOn(() => this.d.s3.downloadFile(source.row.s3_key as string));
+  }
+
+  /** The PDF of a source, open; the downloaded bytes do not outlive this call. */
+  private async openPdf(source: SourceState): Promise<OpenedPdf> {
+    const buffer = await this.download(source);
+    try {
+      return await this.d.documents.openPdf(buffer);
+    } finally {
+      releaseDownload(buffer);
+    }
   }
 
   /** The text (masked, E2m) and images of one batch for the model. */
@@ -2801,7 +2821,7 @@ class RereadJob extends ReadJob {
     try {
       const units = (await this.steady('plan', () => this.loadUnits())) ?? [];
       await this.reportProgress(units[0]?.source.row.id);
-      for (const unit of units) {
+      for (const [i, unit] of units.entries()) {
         if (this.halted || this.unclosed) break;
         if (unit.source.failedSource) continue;
         await this.checkpoint();
@@ -2810,6 +2830,9 @@ class RereadJob extends ReadJob {
           await this.readUnit(unit);
         } finally {
           this.inBatch = false;
+        }
+        if (unit.source.failedSource || !units.slice(i + 1).some((u) => u.source === unit.source)) {
+          await this.release(unit.source.row.id);
         }
       }
     } catch (error) {

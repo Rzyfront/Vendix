@@ -4,6 +4,8 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 }));
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import * as AdmZip from 'adm-zip';
 import { rawColumnHeaders } from './pdf-text-table.extractor';
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
@@ -44,8 +46,11 @@ import {
   type GenericExtractResult,
 } from './generic-document.extractor';
 import { importReadBatchKey } from '../../archive/import-rows-archive';
-import { contiguousPageRanges } from './page-range.preparer';
+import { contiguousPageRanges, PdfPageRangePreparer, releaseDownload } from './page-range.preparer';
 import { rereadFailedPages } from './reread-pages';
+
+/** The exports themselves, to watch what `preparePhotoPage` hands over. */
+const preparerModule = jest.requireActual<{ -readonly [K in keyof typeof import('./page-range.preparer')]: (typeof import('./page-range.preparer'))[K] }>('./page-range.preparer');
 
 // ─── Harness ────────────────────────────────────────────────────────────────
 
@@ -1820,6 +1825,194 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     expect(h.tables()).toHaveLength(1);
     expect(h.tables()[0]).toMatchObject({ document_header: null, column_map: [] });
     expect(h.rows(11)).toEqual([]);
+  });
+
+  describe('memoria: cada lectura suelta lo suyo (u5-48)', () => {
+    /** Limpieza real de memoria: lo que siga vivo después está retenido, no pendiente de recoger. */
+    const collect = async () => {
+      setFlagsFromString('--expose_gc');
+      const gc = runInNewContext('gc') as () => void;
+      for (let i = 0; i < 3; i++) {
+        await new Promise((r) => setImmediate(r));
+        gc();
+      }
+    };
+    const bigPdf = () => Buffer.alloc(200_000, '%PDF-1.7 ');
+
+    /** Lo que hay en memoria cada vez que el modelo recibe un lote. */
+    function watched(sources: SourceSeed[], answer: Extract | Extract[] = ok()) {
+      const scripts = Array.isArray(answer) ? [...answer] : null;
+      const open = new Set<object>();
+      const downloads: Buffer[] = [];
+      const seen: { pages: number[]; open: number; original_bytes: number; live_pages: number }[] = [];
+      const handed: WeakRef<object>[] = [];
+      const h = setup(sources, async (o) => {
+        await collect();
+        seen.push({
+          pages: payloadOf(o).pages,
+          open: open.size,
+          original_bytes: downloads.reduce((sum, b) => sum + b.byteLength, 0),
+          live_pages: handed.filter((ref) => ref.deref()).length,
+        });
+        return (scripts ? (scripts.shift() ?? ok()) : (answer as Extract))(o);
+      });
+      const download = h.s3.downloadFile.getMockImplementation()!;
+      h.s3.downloadFile.mockImplementation(async (key) => {
+        const copy = Buffer.from(await download(key));
+        downloads.push(copy);
+        return copy;
+      });
+      h.documents.openPdf.mockImplementation(async () => {
+        const pdf = { page_count: 500, close: jest.fn(async () => void open.delete(pdf)) };
+        open.add(pdf);
+        return pdf;
+      });
+      // Without jest.fn: its record of results would keep every page alive.
+      const get = PdfPageRangePreparer.prototype.get;
+      PdfPageRangePreparer.prototype.get = async function (this: PdfPageRangePreparer, asked) {
+        const given = await get.call(this, asked);
+        for (const page of given) handed.push(new WeakRef(page));
+        return given;
+      };
+      const { preparePhotoPage } = preparerModule;
+      preparerModule.preparePhotoPage = async (...args) => {
+        const given = await preparePhotoPage(...args);
+        handed.push(new WeakRef(given));
+        return given;
+      };
+      restore = () => {
+        PdfPageRangePreparer.prototype.get = get;
+        preparerModule.preparePhotoPage = preparePhotoPage;
+      };
+      return { h, open, downloads, seen, handed };
+    }
+    let restore = () => undefined as void;
+    afterEach(() => restore());
+
+    it('un PDF de varias tandas da las mismas filas, páginas, imágenes y llamadas, con una sola descarga', async () => {
+      const { h } = watched([{ id: 11, format: 'pdf', pending: pages(1, 24), body: bigPdf() }]);
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'read' });
+
+      expect(h.s3.downloadFile).toHaveBeenCalledTimes(1);
+      expect(h.documents.openPdf).toHaveBeenCalledTimes(1);
+      expect(h.documents.prepareForAi.mock.calls.map(([, o]) => o.pageRange)).toEqual([
+        { from: 1, to: 10 },
+        { from: 11, to: 20 },
+        { from: 21, to: 24 },
+      ]);
+      expect(h.calls).toHaveLength(12);
+      const images = h.calls.map((o) =>
+        (o.messages[0].content as { type: string; image_url?: { url: string; detail: string } }[])
+          .filter((part) => part.type === 'image_url')
+          .map((part) => part.image_url),
+      );
+      expect(images).toEqual(
+        Array.from({ length: 12 }, (_, i) =>
+          [2 * i + 1, 2 * i + 2].map((n) => ({
+            url: `data:image/jpeg;base64,${Buffer.from(`jpeg-${n}`).toString('base64')}`,
+            detail: 'high',
+          })),
+        ),
+      );
+      expect(h.rows(11).map((r) => r.raw.cells[0])).toEqual(pages(1, 24).map((n) => `Producto pág ${n}`));
+      expect(h.source(11)).toMatchObject({ pages_done: 24, pages_pending: [] });
+      expect(h.written.filter((key) => key.endsWith('.jpg'))).toHaveLength(24);
+    });
+
+    it('el original se suelta al abrir el PDF, y el PDF al dibujar la última página', async () => {
+      const { h, open, seen } = watched([{ id: 11, format: 'pdf', pending: pages(1, 24), body: bigPdf() }]);
+      await h.reader.read(h.ctx());
+
+      expect(seen.map((x) => x.original_bytes)).toEqual(Array(12).fill(0));
+      // Lotes 1 a 10: quedan páginas por dibujar. Lotes 11 y 12: ya no hace falta el archivo.
+      expect(seen.map((x) => x.open)).toEqual([...Array(10).fill(1), 0, 0]);
+      expect(open.size).toBe(0);
+    });
+
+    it('las páginas vivas no crecen con las tandas ni con los archivos (contadas tras limpiar la memoria)', async () => {
+      const { h, seen, handed } = watched([
+        { id: 11, format: 'pdf', pending: pages(1, 30), body: bigPdf() },
+        { id: 12, format: 'pdf', pending: pages(1, 10), body: bigPdf() },
+        { id: 13, format: 'pdf', pending: pages(1, 10), body: bigPdf() },
+      ]);
+      await h.reader.read(h.ctx());
+
+      expect(handed).toHaveLength(50);
+      const live = seen.map((x) => x.live_pages);
+      // Lo entregado del rango en curso: 2, 4, … 10, y vuelve a empezar en cada rango y en cada archivo.
+      expect(live).toEqual(Array.from({ length: 25 }, (_, i) => 2 * (i % 5) + 2));
+      expect(Math.max(...seen.map((x) => x.open))).toBe(1);
+      await collect();
+      expect(handed.filter((ref) => ref.deref())).toHaveLength(0);
+    });
+
+    it('las fotos ya leídas no se guardan hasta el final del trabajo', async () => {
+      const body = await photo(400, 300);
+      const { h, seen } = watched(pages(21, 24).map((id) => ({ id, format: 'image' as const, pending: [1], body })));
+      await h.reader.read(h.ctx());
+      expect(seen.map((x) => x.live_pages)).toEqual([1, 1, 1, 1]);
+    });
+
+    it('un lote que cruza dos rangos y llega cortado se parte sin volver a dibujar ni a descargar', async () => {
+      const cut = () => {
+        const error = new AiExtractionError('truncated', 'cortada', { success: true, content: '' });
+        error.usage = usage(80);
+        return error;
+      };
+      const { h } = watched([{ id: 11, format: 'pdf', pending: [3, 7], body: bigPdf() }], [
+        async () => { throw cut(); },
+        ok(),
+        ok(),
+      ]);
+      await h.reader.read(h.ctx());
+
+      expect(h.calls.map((o) => payloadOf(o).pages)).toEqual([[3, 7], [3], [7]]);
+      expect(h.calls.map((o) => payloadOf(o).images)).toEqual([2, 1, 1]);
+      expect(h.documents.prepareForAi).toHaveBeenCalledTimes(2);
+      expect(h.s3.downloadFile).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['una tanda que falla', async () => { throw new TypeError('inesperado'); }],
+      ['una pausa por cuota', async () => { throw Object.assign(new Error('AI_POOL_001'), { errorCode: 'AI_POOL_001' }); }],
+    ] as [string, Extract][])('%s también suelta el archivo, el PDF y sus páginas', async (_name, fail) => {
+      const { h, open, downloads, handed } = watched([{ id: 11, format: 'pdf', pending: pages(1, 24), body: bigPdf() }], [ok(), fail]);
+      await h.reader.read(h.ctx()).catch(() => undefined);
+
+      expect(h.calls).toHaveLength(2);
+      expect(downloads.map((b) => b.byteLength)).toEqual([0]);
+      expect(open.size).toBe(0);
+      await collect();
+      expect(handed.filter((ref) => ref.deref())).toHaveLength(0);
+    });
+
+    it('al cancelar a mitad de la lectura se suelta todo', async () => {
+      const { h, open, downloads, handed } = watched([{ id: 11, format: 'pdf', pending: pages(1, 24), body: bigPdf() }]);
+      await h.reader.read({ ...h.ctx(), isCancelled: async () => h.calls.length >= 2 });
+
+      expect(h.calls).toHaveLength(2);
+      expect(downloads.map((b) => b.byteLength)).toEqual([0]);
+      expect(open.size).toBe(0);
+      await collect();
+      expect(handed.filter((ref) => ref.deref())).toHaveLength(0);
+    });
+
+    it('un PDF que no abre también suelta el original', async () => {
+      const { h, downloads } = watched([{ id: 11, format: 'pdf', pending: [1, 2], body: bigPdf() }]);
+      h.documents.openPdf.mockRejectedValueOnce(new Error('roto'));
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(0);
+      expect(downloads.map((b) => b.byteLength)).toEqual([0]);
+    });
+
+    it('un archivo pequeño comparte memoria con otros en Node: no se toca', () => {
+      const neighbor = Buffer.from('vecino');
+      const small = Buffer.from('%PDF-1.7');
+      releaseDownload(small);
+      expect(small.toString()).toBe('%PDF-1.7');
+      expect(neighbor.toString()).toBe('vecino');
+    });
   });
 
   describe('volver a leer páginas (u4-06, §7.6)', () => {
