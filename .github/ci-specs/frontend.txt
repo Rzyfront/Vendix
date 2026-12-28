@@ -335,8 +335,8 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
-**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-discount-rows.util.spec.ts
+**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/orders/utils/refund-interest.util.spec.ts
