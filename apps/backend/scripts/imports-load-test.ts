@@ -716,7 +716,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   });
 
   // Lo que agrega el hilo lector por sí solo: la memoria anónima del contenedor sobre la que había antes de leer,
-  // con el libro ya en memoria y las librerías del proceso cargadas.
+  // con el libro ya en memoria. Incluye las librerías que carga el hilo. Para comparar compartido y copiado se suma la
+  // partida: el compartido ya trae su copia, y la del copiado se hace al empezar a leer.
   fase('hilo-solo', async () => {
     const leer = publicar('hilo-solo.cjs', `
       const fs = require('fs');

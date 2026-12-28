@@ -1839,13 +1839,16 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     };
     const bigPdf = () => Buffer.alloc(200_000, '%PDF-1.7 ');
 
+    // `WeakRef` existe en Node, pero no en la `lib` ES2020 del proyecto.
+    const Weak = (globalThis as unknown as { WeakRef: new (o: object) => { deref(): object | undefined } }).WeakRef;
+
     /** Lo que hay en memoria cada vez que el modelo recibe un lote. */
     function watched(sources: SourceSeed[], answer: Extract | Extract[] = ok()) {
       const scripts = Array.isArray(answer) ? [...answer] : null;
       const open = new Set<object>();
       const downloads: Buffer[] = [];
       const seen: { pages: number[]; open: number; original_bytes: number; live_pages: number }[] = [];
-      const handed: WeakRef<object>[] = [];
+      const handed: { deref(): object | undefined }[] = [];
       const h = setup(sources, async (o) => {
         await collect();
         seen.push({
@@ -1871,13 +1874,13 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       const get = PdfPageRangePreparer.prototype.get;
       PdfPageRangePreparer.prototype.get = async function (this: PdfPageRangePreparer, asked) {
         const given = await get.call(this, asked);
-        for (const page of given) handed.push(new WeakRef(page));
+        for (const page of given) handed.push(new Weak(page));
         return given;
       };
       const { preparePhotoPage } = preparerModule;
       preparerModule.preparePhotoPage = async (...args) => {
         const given = await preparePhotoPage(...args);
-        handed.push(new WeakRef(given));
+        handed.push(new Weak(given));
         return given;
       };
       restore = () => {
