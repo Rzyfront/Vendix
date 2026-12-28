@@ -1055,7 +1055,7 @@
 {
 "name": "collect_receivable",
 "domain": "receivables-payables",
-"description": "Registra un abono o pago total de una cuenta por cobrar (monto mayor que cero, sin exceder el saldo; payment_method, reference y notes opcionales). Cadena: get_receivable para confirmar saldo y estado.",
+"description": "Registra un abono o pago total de una cuenta por cobrar (monto mayor que cero, sin exceder el saldo; payment_method obligatorio, reference y notes opcionales). Cadena: get_receivable para confirmar saldo y estado.",
 "readOnly": false,
 "requiresConfirmation": true,
 "clientSide": false,
@@ -1072,7 +1072,12 @@
 },
 "payment_method": {
 "type": "string",
-"description": "Medio de pago (opcional)."
+"enum": [
+"cash",
+"bank_transfer",
+"check"
+],
+"description": "Medio de pago que dijo la persona: cash (efectivo), bank_transfer (transferencia) o check (cheque). Si no lo dijo o fue otro, pregúntale."
 },
 "reference": {
 "type": "string",

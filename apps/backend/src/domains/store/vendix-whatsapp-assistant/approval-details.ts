@@ -1077,5 +1077,7 @@ export function withKnownMethod(action: string, args: Args): Args | null {
   if (!said) return null;
   const known = METHODS.find(([pattern]) => pattern.test(said));
   if (known) return { ...args, payment_method: known[1] };
+  // La cartera solo recibe los tres de su pantalla.
+  if (action === 'collect_receivable') return null;
   return OTHER_METHODS.test(said) && !MAYBE_CASH.test(said) ? args : null;
 }

@@ -164,19 +164,57 @@ describe('receivables-payables.tools · cartera y CxP', () => {
     expect(full.supplier.bank_account_number).toBe('123456789');
   });
 
-  it('collect_receivable abona dentro del saldo', async () => {
-    const { deps, byName } = buildTools();
-    const args = { receivable_id: 31, amount: 100000 };
-    const prev = await preview(byName.collect_receivable, args);
-    expect(prev.status).toBe('ok');
-    expect(prev.target).toContain('Tienda La Esquina');
-    const out = await run(byName.collect_receivable, args);
-    expect(out.resumen).toContain('Abono $100000');
-    expect(deps.accountsReceivableService.registerPayment).toHaveBeenCalledWith(
-      31,
-      expect.objectContaining({ amount: 100000 }),
-      11,
-    );
+  it.each([
+    ['cash', 'Efectivo'],
+    ['bank_transfer', 'Transferencia'],
+    ['check', 'Cheque'],
+  ])(
+    'collect_receivable abona con %s y la tarjeta dice «%s»',
+    async (payment_method, label) => {
+      const { deps, byName } = buildTools();
+      const args = { receivable_id: 31, amount: 100000, payment_method };
+      const prev = await preview(byName.collect_receivable, args);
+      expect(prev.status).toBe('ok');
+      expect(prev.target).toContain('Tienda La Esquina');
+      expect(prev.changes).toContainEqual({
+        field: 'payment_method',
+        label: 'Medio de pago',
+        from: null,
+        to: label,
+      });
+      const out = await run(byName.collect_receivable, args);
+      expect(out.resumen).toContain('Abono $100000');
+      expect(
+        deps.accountsReceivableService.registerPayment,
+      ).toHaveBeenCalledWith(31, { amount: 100000, payment_method }, 11);
+    },
+  );
+
+  it.each([undefined, '', '  ', 'efectivo', 'Nequi', 'card', 3])(
+    'collect_receivable con el medio %p pregunta y no registra nada',
+    async (payment_method) => {
+      const { deps, byName } = buildTools();
+      const args = { receivable_id: 31, amount: 100000, payment_method };
+      const prev = await preview(byName.collect_receivable, args);
+      expect(prev.status).toBe('error');
+      expect(prev.message).toContain('Pregunta a la persona');
+      const out = await run(byName.collect_receivable, args);
+      expect(out.error).toContain('medio de pago');
+      expect(out.next_step).toContain('bank_transfer');
+      expect(
+        deps.accountsReceivableService.registerPayment,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it('collect_receivable pide el medio en su esquema, con los de la pantalla', () => {
+    const { parameters } = buildTools().byName.collect_receivable as any;
+    expect(parameters.required).toContain('payment_method');
+    expect(parameters.properties.payment_method.enum).toEqual([
+      'cash',
+      'bank_transfer',
+      'check',
+    ]);
   });
 
   it('collect_receivable rechaza abono mayor que el saldo', async () => {
@@ -184,12 +222,14 @@ describe('receivables-payables.tools · cartera y CxP', () => {
     const prev = await preview(byName.collect_receivable, {
       receivable_id: 31,
       amount: 999999,
+      payment_method: 'cash',
     });
     expect(prev.status).toBe('error');
     expect(prev.message).toContain('excede el saldo');
     const out = await run(byName.collect_receivable, {
       receivable_id: 31,
       amount: 999999,
+      payment_method: 'cash',
     });
     expect(out.error).toContain('excede el saldo');
     expect(
@@ -209,6 +249,7 @@ describe('receivables-payables.tools · cartera y CxP', () => {
     const out = await run(byName.collect_receivable, {
       receivable_id: 31,
       amount: 1000,
+      payment_method: 'cash',
     });
     expect(out.error).toContain('paid');
     expect(

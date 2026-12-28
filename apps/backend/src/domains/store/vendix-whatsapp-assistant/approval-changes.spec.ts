@@ -400,6 +400,9 @@ describe('lo que se ejecuta y la herramienta no dice (S21)', () => {
     expect(await lines('collect_receivable', { receivable_id: 1, amount: 50000, payment_method: 'cash' }, shown)).toEqual([
       'Medio de pago: efectivo',
     ]);
+    // Si la tarjeta ya lo trae, no se repite.
+    const told = preview({ changes: [change('amount', 50000), change('payment_method', 'Efectivo')] });
+    expect(await lines('collect_receivable', { receivable_id: 1, amount: 50000, payment_method: 'cash' }, told)).toEqual([]);
   });
 
   it('cobro: el nombre del medio y si es efectivo, no su número', async () => {
@@ -595,7 +598,11 @@ describe('el medio de pago de un abono', () => {
     expect(method('Transferencia bancaria')).toBe('bank_transfer');
     expect(method('cheque', 'pay_payable')).toBe('check');
     expect(method('efectivo', 'record_po_payment')).toBe('cash');
-    for (const said of ['Nequi', 'tarjeta débito', 'Banco Caja Social', 'QR de Bancolombia']) expect(method(said)).toBe(said);
+    for (const said of ['Nequi', 'tarjeta débito', 'Banco Caja Social', 'QR de Bancolombia']) {
+      expect(method(said, 'pay_payable')).toBe(said);
+      // Un abono de cartera solo recibe efectivo, transferencia o cheque: se pregunta.
+      expect(method(said)).toBeNull();
+    }
   });
 
   it('si falta, no se reconoce o puede ser efectivo, hay que preguntarlo', () => {

@@ -124,7 +124,9 @@ export class VendixWhatsappApprovalsService {
     const known = withKnownMethod(proposal.tool, proposal.arguments);
     if (!known) {
       return done(
-        'Falta el medio de pago o no lo reconozco. Pídelo otra vez diciendo si fue en efectivo, por transferencia, con tarjeta o con cheque.',
+        `Falta el medio de pago o no lo reconozco. Pídelo otra vez diciendo si fue en efectivo, por transferencia${
+          proposal.tool === 'collect_receivable' ? '' : ', con tarjeta'
+        } o con cheque.`,
         store.id,
       );
     }

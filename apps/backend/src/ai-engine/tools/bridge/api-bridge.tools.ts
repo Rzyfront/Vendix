@@ -249,13 +249,28 @@ function labelOf(field: string): string {
     auto_threshold: 'Puntaje mínimo de la validación automática',
     ai_enabled: 'Revisar comprobantes con IA',
     disclaimer_version: 'Aviso de responsabilidad, versión',
-    payment_source: 'De dónde sale la plata',
+    payment_source: 'Por dónde se mueve la plata',
   };
 
   if (known[field]) return known[field];
 
   const spaced = field.replace(/_/g, ' ');
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** Where the money of an expense or an advance moves, as the screens name it. */
+const PAYMENT_SOURCE_LABELS: Record<string, string> = {
+  cash: 'Caja',
+  bank: 'Banco',
+  other: 'Otro medio',
+};
+
+/** The value as the card shows it. */
+function shownValue(field: string, value: unknown): unknown {
+  if (field === 'payment_source') {
+    return PAYMENT_SOURCE_LABELS[String(value)] ?? value;
+  }
+  return typeof value === 'object' ? JSON.stringify(value) : value;
 }
 
 /** Current value of a field; some reads group it («ai_enabled» comes as `ai.enabled`). */
@@ -946,7 +961,7 @@ export function createApiBridgeTools({
                 field,
                 label: labelOf(field),
                 from: current ? (currentValue(current, field) ?? null) : undefined,
-                to: typeof value === 'object' ? JSON.stringify(value) : value,
+                to: shownValue(field, value),
               }))
           : undefined;
 

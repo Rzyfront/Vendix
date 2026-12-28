@@ -142,12 +142,14 @@ const RISKY_CHANGES: Record<
 };
 
 /**
- * Writes that charge a sale and already have a tool whose card shows the sale
- * and the amount: the generic route cannot show either, so it sends there.
+ * Writes that take money and already have a tool whose card shows what the
+ * generic route cannot, or that asks for data the route leaves optional.
  */
 const TYPED_TOOL_ROUTES: Record<string, string> = {
   'POST store/payment-checks/:id/apply':
     'Cobrar una venta con un pago del banco se hace con apply_payment_check (check_id y payment_ref): su tarjeta muestra la venta y el valor antes de aprobar.',
+  'POST store/accounts-receivable/:id/payment':
+    'Un abono de cartera se registra con collect_receivable (receivable_id, amount y payment_method): pide el medio de pago y lo muestra antes de aprobar.',
 };
 
 /** Why this route is not written through the bridge, when a tool owns it. */

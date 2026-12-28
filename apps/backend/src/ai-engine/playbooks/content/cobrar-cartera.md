@@ -45,7 +45,7 @@
       },
       {
         "key": "payment_method",
-        "description": "Forma de pago explícita.",
+        "description": "Medio de pago que dijo la persona: cash (efectivo), bank_transfer (transferencia) o check (cheque); si falta o es otro, preguntarlo y nunca suponerlo.",
         "source": "user",
         "required": true
       },
@@ -224,7 +224,7 @@ Usar solo por intención explícita del usuario en este proceso. No usar para sa
 ## inputs
 - `receivable_id` — obligatorio, resuelto desde lectura/recibo de dominio: Cuenta por cobrar real.
 - `amount` — obligatorio, confirmado por persona: Abono positivo elegido.
-- `payment_method` — obligatorio, confirmado por persona: Forma de pago explícita.
+- `payment_method` — obligatorio, confirmado por persona: Medio de pago que dijo: `cash` (efectivo), `bank_transfer` (transferencia) o `check` (cheque). Si falta o es otro, preguntarlo; nunca suponerlo.
 - `payment_id` — obligatorio, resuelto desde lectura/recibo de dominio: Recibo devuelto por dominio.
 - `expected_balance` — obligatorio, resuelto desde lectura/recibo de dominio: Saldo observado menos abono confirmado.
 - `discrepancy_reason` — opcional/condicional, confirmado por persona: Motivo de la diferencia entre pago y saldo; nunca inventarlo.

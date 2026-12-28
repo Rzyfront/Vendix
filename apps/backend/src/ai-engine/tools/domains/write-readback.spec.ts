@@ -566,7 +566,7 @@ const CASES: Case[] = [
   ),
   {
     name: 'collect_receivable',
-    args: { receivable_id: 4, amount: 1 },
+    args: { receivable_id: 4, amount: 1, payment_method: 'cash' },
     build: (read) =>
       createReceivablesPayablesTools({
         accountsReceivableService: {
@@ -1396,7 +1396,7 @@ describe('las escrituras responden lo que quedó guardado', () => {
         },
       } as any),
       'collect_receivable',
-      { receivable_id: 4, amount: 1 },
+      { receivable_id: 4, amount: 1, payment_method: 'cash' },
     );
     expect(answer.verificado).toBe(false);
   });

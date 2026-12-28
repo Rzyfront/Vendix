@@ -112,4 +112,30 @@ describe('automatic validation risk on the approval card', () => {
     expect(out).toMatchObject({ applied: false, error: expect.stringContaining('apply_payment_check') });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('a receivable payment goes through the tool that asks for the payment method', async () => {
+    const { write, fetchSpy } = writeOver({ path: 'store/accounts-receivable/:id/payment', method: 'POST', bodySchema: [] });
+    const args = { path: 'store/accounts-receivable/9/payment', method: 'POST', body: { amount: 50000 } };
+    const card: any = await write.preview!(args, {} as never);
+    expect(card).toMatchObject({ status: 'error', message: expect.stringContaining('collect_receivable') });
+    const out = JSON.parse(await write.handler!(args, {} as never));
+    expect(out).toMatchObject({ applied: false, error: expect.stringContaining('collect_receivable') });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('the payment of an advance says where the money moves in Spanish', async () => {
+    const path = 'store/payroll/advances/:id/pay';
+    const { write } = writeOver({
+      path,
+      method: 'POST',
+      bodySchema: [{ name: 'payment_source', type: 'enum', enumValues: ['cash', 'bank', 'other'], required: true }],
+    });
+    const card: any = await write.preview!(
+      { path: 'store/payroll/advances/5/pay', method: 'POST', body: { payment_source: 'cash' } },
+      {} as never,
+    );
+    expect(card.changes).toEqual([
+      expect.objectContaining({ label: 'Por dónde se mueve la plata', to: 'Caja' }),
+    ]);
+  });
 });
