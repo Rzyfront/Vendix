@@ -216,10 +216,11 @@ describe('PaymentAssistantSettingsService', () => {
       });
 
       describe('con ella activa, aceptar más pagos vuelve a pedir el riesgo', () => {
-        const active = { mode: 'auto', auto_enabled_at: new Date(), auto_threshold: 80, auto_max_amount: 2_000_000 };
-        const wider: Array<[string, Record<string, number>]> = [
+        const active = { mode: 'auto', auto_enabled_at: new Date(), auto_threshold: 80, auto_max_amount: 2_000_000, ai_enabled: true };
+        const wider: Array<[string, Record<string, number | boolean>]> = [
           ['subir el tope', { auto_max_amount: 50_000_000 }],
           ['bajar el umbral', { auto_threshold: 60 }],
+          ['apagar la IA', { ai_enabled: false }],
         ];
 
         it.each(wider)('%s: sin aceptarlo no guarda; al aceptarlo conserva la activación', async (_name, dto) => {
@@ -233,6 +234,7 @@ describe('PaymentAssistantSettingsService', () => {
 
         it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
           ['un límite más estricto', active, { auto_threshold: 90, auto_max_amount: 500_000 }],
+          ['la IA que ya estaba apagada', { ...active, ai_enabled: false }, { ai_enabled: false }],
           ['los mismos valores', active, { auto_threshold: 80, auto_max_amount: 2_000_000 }],
           ['subir el tope al apagarla', active, { mode: 'indicator', auto_max_amount: 50_000_000 }],
           ['subir el tope con ella apagada', { ...active, mode: 'indicator' }, { auto_max_amount: 50_000_000 }],

@@ -4,6 +4,7 @@
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
 src/ai-engine/tools/bridge/api-catalog.permissions.spec.ts
 src/ai-engine/tools/bridge/capability.tools.spec.ts
+src/ai-engine/tools/bridge/change-risk-warning.spec.ts
 src/ai-engine/tools/bridge/discovery-pagination.spec.ts
 src/ai-engine/tools/bridge/h-artifact-transport.spec.ts
 src/ai-engine/tools/domains/shipping.tools.spec.ts

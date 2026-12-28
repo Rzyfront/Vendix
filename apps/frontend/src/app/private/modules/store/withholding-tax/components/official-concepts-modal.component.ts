@@ -31,6 +31,7 @@ import {
   OfficialWithholdingConcept,
   WithholdingConcept,
 } from '../interfaces/withholding.interface';
+import { isLaborWithholdingConcept } from '../utils/labor-withholding-concept.util';
 import { followsLapsedOfficial } from '../utils/withholding-rate.util';
 
 /** Tienda y organización consultan rutas distintas con las mismas respuestas. */
@@ -222,6 +223,11 @@ export class OfficialConceptsModalComponent implements OnInit {
   readonly busy = signal<string | null>(null);
   private readonly choices = signal<Record<string, number | null>>({});
 
+  /** Los que el motor usa en compras y ventas: el de salarios es solo de nómina. */
+  private readonly operationConcepts = computed(() =>
+    this.concepts().filter((concept) => !isLaborWithholdingConcept(concept)),
+  );
+
   /** Siguen un valor oficial retirado: no aparecen en la tabla y no se podían soltar. */
   readonly lapsed = computed(() => this.concepts().filter(followsLapsedOfficial));
 
@@ -231,7 +237,7 @@ export class OfficialConceptsModalComponent implements OnInit {
 
   /** Los que hoy compiten por la autorretención de las ventas, con su valor vigente. */
   readonly selfWithholdingConcepts = computed(() =>
-    this.concepts()
+    this.operationConcepts()
       .filter(
         (concept) =>
           concept.is_active && (concept.withholding_type ?? 'retefuente') === 'retefuente',
@@ -242,7 +248,7 @@ export class OfficialConceptsModalComponent implements OnInit {
 
   readonly rows = computed<OfficialRow[]>(() =>
     this.official().map((official) => {
-      const same_operation = this.concepts().filter(
+      const same_operation = this.operationConcepts().filter(
         (concept) =>
           concept.is_active &&
           (concept.withholding_type ?? 'retefuente') === official.withholding_type &&
@@ -345,7 +351,7 @@ export class OfficialConceptsModalComponent implements OnInit {
     const operation = official.applies_to;
     if (official.withholding_type !== 'retefuente' || operation === 'purchase') return '';
     const own = (...operations: string[]) =>
-      this.concepts().find(
+      this.operationConcepts().find(
         (concept) =>
           concept.is_active &&
           (concept.withholding_type ?? 'retefuente') === 'retefuente' &&

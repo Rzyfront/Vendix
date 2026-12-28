@@ -215,6 +215,20 @@ describe('FiscalScopeMigrationService', () => {
       expect(preview.schedulable_for).toBe(startOfNextMonthBogota(new Date()));
     });
 
+    it('con retenciones sin registrar dice desde el comienzo que no se puede, ni programado', async () => {
+      const client = upClient({
+        invoices: { count: jest.fn().mockResolvedValue(3) },
+        $queryRawUnsafe: jest.fn().mockResolvedValue([{ count: 2 }]),
+      });
+      const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
+      expect(preview.can_apply).toBe(false);
+      expect(preview.schedulable_for).toBeNull();
+      const message = (code: string) =>
+        preview.blockers.find((b) => b.code === code)!.message;
+      expect(message('FISCAL_SCOPE_PENDING_WITHHOLDINGS')).toContain('ni dejándolo programado');
+      expect(message('FISCAL_SCOPE_NOT_PERIOD_START')).not.toContain('Déjalo programado');
+    });
+
     it('no ofrece programar si el cambio se puede hacer hoy', async () => {
       const preview = await createService(upClient()).proposeChange(1, 'ORGANIZATION', 10);
       expect(preview.schedulable_for).toBeNull();

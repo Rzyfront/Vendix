@@ -140,6 +140,16 @@ describe('KdsStatusConfirmModalComponent', () => {
     expect(sent).toEqual([{ kind: 'items', changes: [{ itemId: 2, ready: true }] }]);
   });
 
+  it('envía primero los desmarcados y después los marcados', async () => {
+    await open('ready', ticket('in_preparation', [dish(1), dish(2, { status: 'ready' }), dish(3)]));
+    fixture.componentInstance['marks'].set(new Map([[1, true], [2, false]]));
+    await fixture.whenStable();
+    await tap(one('kds-confirm-go'));
+    expect(sent).toEqual([
+      { kind: 'items', changes: [{ itemId: 2, ready: false }, { itemId: 1, ready: true }] },
+    ]);
+  });
+
   it('«Marcar todos» confirma el ticket entero', async () => {
     await open('ready', ticket('in_preparation', [dish(1), dish(2)]));
     await tap(one('kds-confirm-all'));

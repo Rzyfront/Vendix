@@ -140,6 +140,14 @@ describe('OfficialConceptsModalComponent (QUI-1208)', () => {
     expect(host.textContent).not.toContain(cmp.selfWithholdingNotice);
   });
 
+  it('no ofrece el concepto de salarios para una compra', async () => {
+    const labor = { ...own, id: 7, code: 'RTE_SALARIOS', name: 'Salarios y pagos laborales' };
+    const { cmp, api } = await setup([labor, own]);
+    expect(cmp.rows()[0].candidates.map((option) => option.value)).toEqual([5]);
+    cmp.follow(cmp.rows()[0]);
+    expect(api.follow).toHaveBeenCalledOnceWith('COMPRAS', 5);
+  });
+
   it('con dos conceptos posibles la persona debe elegir', async () => {
     const { cmp, api } = await setup([own, { ...own, id: 6 }]);
     cmp.follow(cmp.rows()[0]);

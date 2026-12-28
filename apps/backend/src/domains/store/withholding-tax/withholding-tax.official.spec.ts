@@ -114,8 +114,18 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
     expect(concepts.update).not.toHaveBeenCalled();
   });
 
+  const labor = { ...own, id: 7, code: 'SAL', name: 'Salarios y Pagos  Laborales' };
+
+  it('no enlaza el concepto de salarios a una compra', async () => {
+    concepts.findFirst.mockResolvedValue(labor);
+    await expect(service.followOfficialConcept('RF_COMPRAS', 7)).rejects.toMatchObject({
+      errorCode: 'OFFICIAL_FISCAL_INVALID',
+    });
+    expect(concepts.update).not.toHaveBeenCalled();
+  });
+
   it('no crea uno nuevo que compita con el que ya usa la organización', async () => {
-    concepts.findFirst.mockResolvedValue(own);
+    concepts.findMany.mockResolvedValue([labor, own]);
     await expect(service.followOfficialConcept('RF_COMPRAS')).rejects.toMatchObject({
       errorCode: 'OFFICIAL_FISCAL_INVALID',
     });
@@ -137,10 +147,9 @@ describe('seguir la tabla oficial de retenciones (QUI-1208)', () => {
     const context = jest
       .spyOn(RequestContextService, 'getContext')
       .mockReturnValue({ organization_id: 1 } as any);
-    // Sin rival activo; el del mismo código está inactivo.
-    concepts.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ ...own, code: 'RF_COMPRAS', is_active: false });
+    // El de salarios no compite; el del mismo código está inactivo.
+    concepts.findMany.mockResolvedValue([labor]);
+    concepts.findFirst.mockResolvedValueOnce({ ...own, code: 'RF_COMPRAS', is_active: false });
 
     await expect(with_scope.followOfficialConcept('RF_COMPRAS')).rejects.toMatchObject({
       errorCode: 'OFFICIAL_FISCAL_INVALID',

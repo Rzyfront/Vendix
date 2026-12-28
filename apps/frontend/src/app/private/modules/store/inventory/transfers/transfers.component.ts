@@ -22,8 +22,10 @@ import type {
 } from './advanced/transfer-flow-panel.component';
 import type { TransferFlowNote } from './advanced/transfer-advanced';
 import {
+  isTransferConflict,
   receiveSuccessMessage,
   SHORTAGE_SUCCESS,
+  transferMoved,
   type TransferShortageRequest,
 } from './advanced/transfer-shortage';
 import type {
@@ -357,15 +359,16 @@ loadStats(): void {
    * El listado no trae remisiones ni lotes: el detalle se completa con
    * `GET :id` (mismo shape que devuelven despachar/recibir).
    */
-  private reloadSelected(id: number): void {
+  private reloadSelected(id: number, only_if_moved = false): void {
     this.transfersService
       .getById(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (full) => {
-          if (full && this.selectedTransfer()?.id === id) {
-            this.selectedTransfer.set(full);
-          }
+          const shown = this.selectedTransfer();
+          if (!full || shown?.id !== id) return;
+          if (only_if_moved && !transferMoved(shown, full)) return;
+          this.selectedTransfer.set(full);
         },
         error: () => {
           /* el detalle del listado sigue sirviendo */
@@ -417,6 +420,8 @@ loadStats(): void {
         error: (err) => {
           this.isSubmitting.set(false);
           this.toastService.error(extractApiError(err).message ?? 'No se pudo registrar lo que faltaba');
+          // Otra persona registró algo: la ventana muestra lo que de verdad falta.
+          if (isTransferConflict(err)) this.reloadSelected(transfer.id, true);
         },
       });
   }
@@ -516,6 +521,7 @@ loadStats(): void {
         error: (err) => {
           this.toastService.error(extractApiError(err).message ?? 'Error al completar');
           this.isSubmitting.set(false);
+          if (isTransferConflict(err)) this.reloadSelected(transfer.id, true);
         }});
   }
 
