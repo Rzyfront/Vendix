@@ -315,6 +315,21 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     expect(products_rows[0].state).toBe('active');
   });
 
+  it('separating the last active station hides the service it leaves', async () => {
+    const [one, two] = [station(1), station(2)];
+    const { service, products_rows } = setup([one, two]);
+    await service.apply(1, { enabled: true, name: 'Mesa de billar' });
+    await service.apply(2, { enabled: true, join_station_id: 1 });
+    const shared = one.booking_product_id;
+    one.status = 'inactive';
+    await service.apply(2, { enabled: true, join_station_id: null });
+    expect(two.booking_product_id).not.toBe(shared);
+    expect(products_rows.map((row) => [row.id, row.state])).toEqual([
+      [shared, 'inactive'],
+      [two.booking_product_id, 'active'],
+    ]);
+  });
+
   it('a join that fails leaves the station and its own service visible, as they were', async () => {
     const [one, two] = [station(1), station(2)];
     const { service, products, products_rows } = setup([one, two]);

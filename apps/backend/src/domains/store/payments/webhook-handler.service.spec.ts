@@ -21,25 +21,14 @@ describe('WebhookHandlerService', () => {
   let projectTablePayment: jest.Mock;
   let closeTableSession: jest.Mock;
 
-  const mockStripeEvent: WebhookEvent = {
-    processor: 'stripe',
-    eventType: 'payment_intent.succeeded',
+  const mockWompiEvent: WebhookEvent = {
+    processor: 'wompi',
+    eventType: 'transaction.updated',
     data: {
-      payment_intent: 'pi_1234567890',
+      transaction: { id: 'trx-1', status: 'APPROVED', reference: 'vendix_7_1_1700000000000', amount_in_cents: 10000 },
     },
-    signature: 'stripe_signature',
-    rawBody: '{"type": "payment_intent.succeeded"}',
-  };
-
-  const mockPaypalEvent: WebhookEvent = {
-    processor: 'paypal',
-    eventType: 'PAYMENT.CAPTURE.COMPLETED',
-    data: {
-      resource: {
-        id: 'paypal_payment_123',
-      },
-    },
-    rawBody: '{"event_type": "PAYMENT.CAPTURE.COMPLETED"}',
+    rawBody: '{"event": "transaction.updated"}',
+    storeId: 7,
   };
 
   beforeEach(async () => {
@@ -154,7 +143,7 @@ describe('WebhookHandlerService', () => {
   });
 
   describe('handleWebhook', () => {
-    it('should handle Stripe payment intent succeeded', async () => {
+    it('should handle an approved Wompi transaction', async () => {
       const mockPayment = {
         id: 1,
         order_id: 1,
@@ -168,25 +157,65 @@ describe('WebhookHandlerService', () => {
       });
       jest.spyOn(prisma.orders, 'update').mockResolvedValue({});
 
-      await expect(service.handleWebhook(mockStripeEvent)).resolves.not.toThrow();
+      await expect(service.handleWebhook(mockWompiEvent)).resolves.not.toThrow();
     });
 
-    it('should handle PayPal payment capture completed', async () => {
-      const mockPayment = {
-        id: 1,
-        order_id: 1,
+    it.each(['stripe', 'paypal', 'bank_transfer'])('un aviso de «%s» no se usa: no toca pagos ni órdenes', async (processor) => {
+      const update = jest.spyOn(service as any, 'updatePaymentStatus');
+      await service.handleWebhook({ processor, eventType: 'any', data: { transactionId: 'ref-1' }, rawBody: '{}' });
+      expect(update).not.toHaveBeenCalled();
+      expect(prisma.payments.findFirst).not.toHaveBeenCalled();
+      expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+      expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+    });
+
+    it('looks up the notice among the Wompi payments of the store that received it', async () => {
+      const find = prisma.payments.findFirst as jest.Mock;
+      find.mockResolvedValue(null);
+      await service.handleWebhook(mockWompiEvent);
+      const ofStore = {
+        orders: { store_id: 7 },
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
       };
-
-      jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue(mockPayment);
-      jest.spyOn(prisma.payments, 'update').mockResolvedValue({});
-      jest.spyOn(prisma.orders, 'findUnique').mockResolvedValue({
-        id: 1, store_id: 7, grand_total: 100,
-        payments: [],
-      });
-      jest.spyOn(prisma.orders, 'update').mockResolvedValue({});
-
-      await expect(service.handleWebhook(mockPaypalEvent)).resolves.not.toThrow();
+      const { id, reference } = mockWompiEvent.data.transaction;
+      expect(find.mock.calls.map(([args]) => args.where)).toEqual([
+        { ...ofStore, gateway_reference: reference },
+        { ...ofStore, transaction_id: id },
+        { ...ofStore, transaction_id: reference },
+      ]);
     });
+
+    it('applies nothing without the store of the notice', async () => {
+      await service.handleWebhook({ ...mockWompiEvent, storeId: undefined });
+      const txn = { ...mockWompiEvent.data.transaction, payment_link_id: 'wl_9' };
+      await expect(
+        service.applyWompiTransaction(txn, undefined as unknown as number),
+      ).resolves.toBeNull();
+      expect(prisma.payments.findFirst).not.toHaveBeenCalled();
+      expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('hands the payment link over with the store of the notice', async () => {
+      (prisma.payments.findFirst as jest.Mock).mockResolvedValue(null);
+      const handlePaymentCompleted = jest.fn();
+      (service as any).paymentLinksService = { handlePaymentCompleted };
+      const txn = { ...mockWompiEvent.data.transaction, payment_link_id: 'wl_9' };
+      await service.handleWebhook({ ...mockWompiEvent, data: { transaction: txn } });
+      expect(handlePaymentCompleted).toHaveBeenCalledWith('wl_9', txn, 7);
+    });
+
+    it.each([[{ id: 1 }], [['wl_9']], [9], [true], [''], ['  '], [null], [undefined]])(
+      'ignores a payment link code that is not a non-empty text: %p',
+      async (payment_link_id) => {
+        (prisma.payments.findFirst as jest.Mock).mockResolvedValue(null);
+        const handlePaymentCompleted = jest.fn();
+        (service as any).paymentLinksService = { handlePaymentCompleted };
+        const txn = { ...mockWompiEvent.data.transaction, payment_link_id };
+        await service.handleWebhook({ ...mockWompiEvent, data: { transaction: txn } });
+        expect(handlePaymentCompleted).not.toHaveBeenCalled();
+      },
+    );
 
     it('should handle unknown processor gracefully', async () => {
       const unknownEvent: WebhookEvent = {
@@ -202,7 +231,7 @@ describe('WebhookHandlerService', () => {
     it('should handle payment not found gracefully', async () => {
       jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue(null);
 
-      await expect(service.handleWebhook(mockStripeEvent)).resolves.not.toThrow();
+      await expect(service.handleWebhook(mockWompiEvent)).resolves.not.toThrow();
     });
 
     it('should handle errors gracefully', async () => {
@@ -212,7 +241,7 @@ describe('WebhookHandlerService', () => {
 
       // jest-circus dropped the jasmine `fail` global; a rejects assertion
       // also reports a failure when the call unexpectedly resolves.
-      await expect(service.handleWebhook(mockStripeEvent)).rejects.toThrow(
+      await expect(service.handleWebhook(mockWompiEvent)).rejects.toThrow(
         'Database error',
       );
     });
@@ -476,14 +505,14 @@ describe('WebhookHandlerService', () => {
         return { state: 'processing', payment_confirmation_applied: false };
       });
 
-      await expect(service.handleWebhook(mockStripeEvent)).rejects.toBe(projectionError);
+      await expect(service.handleWebhook(mockWompiEvent)).rejects.toBe(projectionError);
       expect(payment.state).toBe('succeeded');
       expect(dedup).toHaveBeenCalledTimes(2); // insert + release
       expect(receipt).toHaveBeenCalledTimes(1);
       expect(stock).not.toHaveBeenCalled();
       expect(autoSend).not.toHaveBeenCalled();
 
-      await expect(service.handleWebhook(mockStripeEvent)).resolves.toBeUndefined();
+      await expect(service.handleWebhook(mockWompiEvent)).resolves.toBeUndefined();
       expect(confirmationProjection).toHaveBeenCalledTimes(2);
       expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(2);
       expect((prisma as any).payments.updateMany).toHaveBeenCalledTimes(1);
@@ -494,7 +523,7 @@ describe('WebhookHandlerService', () => {
       expect(projectTablePayment).not.toHaveBeenCalled();
       expect(dedup).toHaveBeenCalledTimes(3); // replay re-claims the released event
 
-      await expect(service.handleWebhook(mockStripeEvent)).resolves.toBeUndefined();
+      await expect(service.handleWebhook(mockWompiEvent)).resolves.toBeUndefined();
       expect(dedup).toHaveBeenCalledTimes(4); // successful replay now deduplicates
       expect(confirmationProjection).toHaveBeenCalledTimes(2);
       expect(stock).toHaveBeenCalledTimes(1);

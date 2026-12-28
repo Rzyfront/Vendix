@@ -195,6 +195,19 @@ describe('AddressesService customer locations', () => {
       expect(prisma.addresses.create).not.toHaveBeenCalled();
     });
 
+    it('si el otro cliente está sin nombre, el aviso lo muestra por su teléfono', async () => {
+      const row: any = { id: 303, first_name: '', last_name: '', legal_name: null, phone: '3001234567', email: 'a@b.co' };
+      const findOwner = prisma.users.findFirst.getMockImplementation();
+      prisma.users.findFirst.mockImplementation((args: any) =>
+        args.where.document_number
+          ? Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]))
+          : findOwner(args),
+      );
+      await expect(service.addCustomerLocation(202, dto())).rejects.toMatchObject({
+        message: expect.stringContaining('3001234567'),
+      });
+    });
+
     it('un cliente que ya es de la tienda sigue pudiendo agregar ubicaciones', async () => {
       await expect(service.addCustomerLocation(101, dto())).resolves.toMatchObject({
         created: true,

@@ -56,3 +56,21 @@ export function truncationNotice(shown: number): { label: string; value: string 
   };
 }
 
+/**
+ * Why two reports show different refund figures, for the filters sheet. Same
+ * words as the note of each screen.
+ */
+export const REFUND_NOTES = {
+  refunds:
+    'Incluye lo devuelto de ventas canceladas, y el IVA del envío va dentro de Envíos. Por eso el IVA puede ser distinto al de Resumen de Impuestos.',
+  taxes:
+    'Los impuestos devueltos no incluyen las ventas canceladas, porque su impuesto tampoco está en lo cobrado, y sí incluyen el IVA del envío. Por eso pueden ser distintos a los de Resumen de Reembolsos.',
+  financial:
+    'Las devoluciones totales incluyen las ventas canceladas; los impuestos devueltos no, porque su impuesto tampoco está en lo recaudado.',
+  payments:
+    'La hoja Pagos muestra también lo reembolsado de ventas canceladas. La tarjeta Reembolsado de la pantalla no lo suma, porque esos cobros tampoco están en Recaudado.',
+} as const;
+
+export function noteFilter(value: string): { label: string; value: string } {
+  return { label: 'Nota', value };
+}

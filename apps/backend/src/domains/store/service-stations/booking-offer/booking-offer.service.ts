@@ -410,6 +410,7 @@ export class StationBookingOfferService {
         where: { store_id: this.storeId, station_id: station.id, product_id: productId },
       });
     });
+    await this.refreshState(productId);
     return this.load(station.id);
   }
 

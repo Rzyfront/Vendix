@@ -72,6 +72,11 @@ export interface StagingRaw {
    * file are compared by this text, and a decimal separator applies to it.
    */
   file?: Record<string, string>;
+  /**
+   * Column indexes whose cell is a number of the file, not a text: the decimal
+   * separator the person chooses is for the texts of the column, never for it.
+   */
+  native?: string[];
   /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
   added_from?: string;
   edits?: Record<string, string>;

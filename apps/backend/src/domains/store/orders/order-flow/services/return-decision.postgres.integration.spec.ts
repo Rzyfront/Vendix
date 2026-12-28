@@ -692,7 +692,10 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
           where: { store_id: shop.storeId, source_type: 'return_decision.returned' },
         });
         expect(waiting.error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+        // Quien cambia de modo fiscal solo lo ve pendiente cuando el costo ya entró.
+        expect(await as(shop, () => books.noticeCanPost(waiting))).toBe(false);
         await as(shop, late.post);
+        expect(await as(shop, () => books.noticeCanPost(waiting))).toBe(true);
         const payload = waiting.event_payload as any;
         const event = { ...payload, entry_date: new Date(payload.entry_date) };
         expect(await as(shop, () => books.retryHoldReason(event))).toBeNull();

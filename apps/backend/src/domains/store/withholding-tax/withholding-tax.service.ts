@@ -49,6 +49,7 @@ import {
   buildWithholdingAccountRole,
 } from 'src/common/interfaces/withholding-breakdown.interface';
 import { deriveCounterpartyType } from './withholding-classification.util';
+import { isLaborWithholdingConcept } from './labor-withholding-concept.util';
 import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.interface';
 import {
   assertEntityAccountCode,
@@ -224,6 +225,8 @@ export class WithholdingTaxService {
     if (concept_id !== undefined) {
       const concept = await this.findOneConcept(concept_id);
       if (
+        // El motor nunca usa el laboral en una compra: seguirlo la dejaría sin retención.
+        isLaborWithholdingConcept(concept) ||
         concept.withholding_type !== data.withholding_type ||
         concept.applies_to !== data.applies_to ||
         concept.supplier_type_filter !== data.supplier_type_filter
@@ -244,14 +247,17 @@ export class WithholdingTaxService {
     // Por operación se practica UN solo concepto de cada tipo (la compra le dice
     // al motor si son bienes o servicios): otro de la misma operación
     // competiría con el que ya usa la organización y le cambiaría la retención.
-    const rival = await this.prisma.withholding_concepts.findFirst({
+    // El laboral es solo de nómina y no compite.
+    const active = await this.prisma.withholding_concepts.findMany({
       where: {
         is_active: true,
         withholding_type: data.withholding_type,
         applies_to: data.applies_to,
         supplier_type_filter: data.supplier_type_filter,
       },
+      orderBy: { id: 'asc' },
     });
+    const rival = active.find((concept) => !isLaborWithholdingConcept(concept));
     if (rival) {
       throw new VendixHttpException(
         ErrorCodes.OFFICIAL_FISCAL_INVALID,

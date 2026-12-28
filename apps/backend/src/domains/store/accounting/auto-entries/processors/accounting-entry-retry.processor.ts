@@ -9,7 +9,7 @@ import {
   CREDIT_SALE_INTEREST_SOURCE,
   CREDIT_SALE_LIFECYCLE_SOURCE,
   isIntercompanySource,
-  isTransferLossWithoutCost,
+  isTransferLossToRebuild,
 } from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
@@ -214,7 +214,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           if (isIntercompanySource(payload.source_type)) {
             return this.auto_entry_service.retryIntercompanyTransfer(payload);
           }
-          if (isTransferLossWithoutCost(payload)) {
+          if (isTransferLossToRebuild(payload)) {
             return this.auto_entry_service.retryTransferLoss(payload);
           }
           // QUI-1451: la venta a crédito y sus intereses quedan en un mismo libro,

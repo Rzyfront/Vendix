@@ -183,6 +183,7 @@ export class WompiReconciliationService {
         store_payment_method: {
           include: { system_payment_method: true },
         },
+        orders: { select: { store_id: true } },
       },
       orderBy: { created_at: 'asc' },
       take: WompiReconciliationService.BATCH_SIZE,
@@ -366,10 +367,11 @@ export class WompiReconciliationService {
     // applyWompiTransaction wraps lookup + CAS update + order transition
     // in a single transaction; running it twice on a final-state txn
     // is a no-op.
-    const mappedStatus = await this.webhookHandler.applyWompiTransaction(txn, {
-      transaction: txn,
-      source: 'wompi-reconciliation-cron',
-    });
+    const mappedStatus = await this.webhookHandler.applyWompiTransaction(
+      txn,
+      payment.orders?.store_id,
+      { transaction: txn, source: 'wompi-reconciliation-cron' },
+    );
 
     if (mappedStatus) {
       this.logger.log(

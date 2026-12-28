@@ -58,6 +58,8 @@ function buildSpied(opts: {
   codes?: Record<string, string>;
   autoAccounting?: boolean;
   invoiceLookupError?: Error;
+  /** Filas abiertas de la bandeja. */
+  tray?: Row[];
 } = {}) {
   const codes = opts.codes ?? CODES;
   const mapping = {
@@ -81,6 +83,11 @@ function buildSpied(opts: {
   const unscoped = {
     invoices: { findFirst: invoicesFindFirst },
     accounting_entries: { findFirst: entriesFindFirst },
+    accounting_entry_failures: {
+      findMany: jest.fn(async ({ where }: Row) =>
+        (opts.tray ?? []).filter((row) => matchesWhere(row, where)),
+      ),
+    },
     stores: { findUnique: jest.fn(async () => ({ timezone: 'America/Bogota' })) },
   };
   const prisma = {
@@ -111,6 +118,50 @@ function buildSpied(opts: {
 const argOf = (create: jest.SpyInstance, call = 0) => create.mock.calls[call][0] as Row;
 const linesOf = (create: jest.SpyInstance, call = 0) =>
   (argOf(create, call).lines as Row[]).filter(Boolean);
+
+/** Como quien cambia a un solo NIT, quiero que solo me frene un abono que todavía puede asentarse. */
+describe('AutoEntryService.noticeCanPost — abono de Cartera', () => {
+  const notice = (event: Row = {}) => ({
+    organization_id: ORG,
+    source_type: 'ar_payment',
+    error_message: 'SKIPPED_ORIGIN_UNPOSTED: sin origen',
+    event_payload: { [AutoEntryService.AR_PAYMENT_REPLAY_KEY]: { ...baseEvent, ...event } },
+  });
+  const sale = {
+    organization_id: ORG, source_type: 'credit_sale.created', source_id: 42,
+    resolved_at: null, error_message: 'Cuenta no encontrada',
+  };
+
+  it.each([
+    ['la venta no está en los libros ni pendiente', {}, false],
+    ['la venta ya entró', { creditSalePosted: true }, true],
+    ['la venta tiene factura', { realInvoice: true }, true],
+    ['la venta está pendiente', { tray: [sale] }, true],
+    ['la venta quedó omitida', { tray: [{ ...sale, error_message: 'SKIPPED_FLOW_DISABLED: x' }] }, true],
+    ['lo pendiente es de otra venta', { tray: [{ ...sale, source_id: 43 }] }, false],
+    ['la fila de la venta ya se cerró', { tray: [{ ...sale, resolved_at: new Date() }] }, false],
+  ])('%s', async (_name, opts, expected) => {
+    const { service, create, failures } = buildSpied(opts);
+    await expect(service.noticeCanPost(notice())).resolves.toBe(expected);
+    expect(create).not.toHaveBeenCalled();
+    expect(failures.recordSkip).not.toHaveBeenCalled();
+  });
+
+  it('una cuenta que no nace de una venta no tiene asiento automático', async () => {
+    const { service } = buildSpied();
+    await expect(service.noticeCanPost(notice({ source_type: 'manual' }))).resolves.toBe(false);
+  });
+
+  it('si no se puede leer el origen, falla en vez de decir que no', async () => {
+    const { service } = buildSpied({ invoiceLookupError: new Error('sin conexión') });
+    await expect(service.noticeCanPost(notice())).rejects.toThrow('sin conexión');
+  });
+
+  it('un aviso que no se reconoce cuenta como que sí', async () => {
+    const { service } = buildSpied();
+    await expect(service.noticeCanPost({ ...notice(), event_payload: null })).resolves.toBe(true);
+  });
+});
 
 describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Cartera (u3-21)', () => {
   describe('cuentas por llave', () => {

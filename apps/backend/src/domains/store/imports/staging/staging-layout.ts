@@ -1,4 +1,5 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
 import {
   cellText,
@@ -354,7 +355,7 @@ export function layoutRow(
     if (values[ref] === undefined) continue;
     // A merge or a split leaves another text in the column.
     const whole = !layout.merges.length && !layout.splits.some((s) => s.col === op.col);
-    values[ref] = parseValue(values[ref], op, whole ? raw.file?.[ref] : undefined);
+    values[ref] = parseValue(values[ref], op, whole && !raw.native?.includes(ref) ? raw.file?.[ref] : undefined);
   }
   for (const [ref, value] of Object.entries(raw.edits ?? {})) values[ref] = value;
   return values;
@@ -373,7 +374,7 @@ export function writtenTexts(raw: StagingRaw, layout: CompiledLayout): Record<st
   for (const ref of refs) {
     const col = Number(ref);
     const parses = layout.parses.filter((op) => op.col === col);
-    const answered = parses.some((op) => !op.suggested_by && (op.date_order || op.decimal));
+    const answered = !raw.native?.includes(ref) && parses.some((op) => !op.suggested_by && (op.date_order || op.decimal));
     if (answered || raw.edits?.[ref] !== undefined || layout.splits.some((op) => op.col === col)) continue;
     out[ref] = parses.reduce(
       (text, op) => (op.unit ? parseValue(text, { op: 'parse', col, unit: op.unit }) : text),
@@ -623,7 +624,9 @@ function figureText(text: string, field: FieldReading): string {
   const unit = field.unit ?? (field.type === 'number' || field.type === 'integer' ? 'und' : null);
   const figure = unit && parseQuantityCell(text)?.unit === unit ? text.replace(/[^\d]+$/, '') : text;
   const value = parseNumberCell(figure);
-  return value === null || Number(figure) === value ? figure : canonicalNumberText(value);
+  // «0.500» is a plain number, but the load would read it as thousands.
+  const plain = value === null || (Number(figure) === value && parseMoneyCell(figure) === value);
+  return plain ? figure : canonicalNumberText(value);
 }
 
 /**

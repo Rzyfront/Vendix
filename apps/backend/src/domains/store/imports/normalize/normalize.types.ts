@@ -127,9 +127,9 @@ export interface NormalizedColumn {
    * Numeric columns where a written `,` or `.` reads as thousands in some
    * cells («2,500» → 2500) and as decimals in others («1,5» → 1.5): read
    * with `parseMoneyCell` (same as the writer) but worth the K `format`
-   * question (D19). Native numbers (JSON) never count. In a `sheetjs` source,
-   * also a column whose only figures with a separator are «d.ddd» («5.000»,
-   * «45.900»): Colombian thousands typed as text or en-US decimals.
+   * question (D19). Native numbers (JSON) never count. Also a column whose
+   * only figures with a separator have three digits after it («5.000»,
+   * «12,000»), whatever the source and the row they come in.
    */
   decimal_ambiguous?: boolean;
   /**
@@ -141,7 +141,8 @@ export interface NormalizedColumn {
    * Numeric columns of a `sheetjs` source whose written figures are all in
    * the en-US form SheetJS renders and at least one can only be en-US
    * («1,234.56», «0.125», «1.5»): `.` is the decimal separator, and those figures reach `parseMoneyCell` as numbers, like a
-   * native value. `,`: a source-system profile declared it as the decimal
+   * native value. In any source, the one of a figure that starts with zero
+   * («0,500») when no other contradicts it. `,`: a source-system profile declared it as the decimal
    * separator (D19); figures in the «4.500,50» / «320,125» form are read with
    * it (`.` as thousands) and reach `parseMoneyCell` as numbers.
    * Unset: the text goes to `parseMoneyCell` as written.
@@ -193,6 +194,12 @@ export interface NormalizedCell {
    */
   value: string | number | boolean | null;
   issue?: NormalizeCellIssue;
+  /**
+   * The cell was a number in the source and its text has a separator («12.375»
+   * of a spreadsheet, 0.125 of a JSON): this is the number, whatever its column
+   * reads and whoever answers how its texts are written.
+   */
+  native?: number;
   /** `document` cells. */
   document?: NormalizedDocument;
   /** `quantity` cells whose unit differs from the column's. */
@@ -302,6 +309,8 @@ export interface NormalizeInput {
    * Note: `RawTableChunk` does not carry it yet (u0-03/u1-04).
    */
   text_rendering?: NormalizeTextRendering;
+  /** `TabularChunk.numbers` of `rows`. */
+  numbers?: readonly number[];
   /**
    * Declared column types by `headerKey` (source-system profiles, u2-12).
    * A declared column skips type inference; the rest infer as usual.

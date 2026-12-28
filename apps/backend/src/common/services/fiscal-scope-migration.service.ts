@@ -6,9 +6,11 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { AutoEntryService } from '../../domains/store/accounting/auto-entries/auto-entry.service';
 import { AuditService } from '../audit/audit.service';
 import {
   ErrorCodes,
@@ -45,14 +47,20 @@ const FISCAL_SCOPE_TX_LIMITS = {
   lockTimeout: 5_000,
 };
 
-/** Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo. */
+/** Avisos que esperan a un origen que puede no estar en la contabilidad. */
+const NOTICES_WAITING_FOR_ORIGIN = ['SKIPPED_ORIGIN_UNPOSTED', 'SKIPPED_SALE_COST_NOT_BOOKED'];
+const NOTICES_CHECKED_AT_ONCE = 10;
+
+/**
+ * Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo.
+ * Las retenciones pendientes no están: no se quitan solas y el día 1 lo frenarían.
+ */
 const SCHEDULABLE_BLOCKERS: readonly FiscalScopeBlockerCode[] = [
   FiscalScopeBlockerCodes.NOT_PERIOD_START,
   FiscalScopeBlockerCodes.PREVIOUS_PERIODS_OPEN,
   FiscalScopeBlockerCodes.PENDING_ACCOUNTING_ENTRIES,
   FiscalScopeBlockerCodes.PENDING_PAYROLL_RUNS,
   FiscalScopeBlockerCodes.PENDING_PAYROLL_SETTLEMENTS,
-  FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
 ];
 
 export interface FiscalScopeChangeOptions extends FiscalScopeTransferOptions {
@@ -99,6 +107,8 @@ export class FiscalScopeMigrationService {
     private readonly eventEmitter?: EventEmitter2,
     @Optional()
     private readonly fiscalStatusResolver?: FiscalStatusResolverService,
+    @Optional()
+    private readonly moduleRef?: ModuleRef,
   ) {}
 
   async proposeChange(
@@ -556,6 +566,9 @@ export class FiscalScopeMigrationService {
     const month_start = startOfCurrentMonthBogota(new Date());
 
     const going_up = preview.direction === 'UP';
+    const can_wait = !preview.blockers.some(
+      (b) => b.code === FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
+    );
     const documentsThisMonth = await client.invoices.count({
       where: {
         organization_id,
@@ -571,7 +584,7 @@ export class FiscalScopeMigrationService {
     if (documentsThisMonth > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.NOT_PERIOD_START,
-        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. ${going_up ? 'Déjalo programado para el primer día del próximo mes, o vuelve a hacerlo ese día antes de emitir.' : 'Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.'}`,
+        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. ${going_up && can_wait ? 'Déjalo programado para el primer día del próximo mes, o vuelve a hacerlo ese día antes de emitir.' : 'Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.'}`,
         details: { count: documentsThisMonth, action: 'schedule' },
       });
     }
@@ -603,12 +616,20 @@ export class FiscalScopeMigrationService {
       });
     }
 
+    const pending_where = {
+      organization_id,
+      resolved_at: null,
+      // Su asiento ya existe: no hay nada por registrar.
+      NOT: { error_message: { startsWith: 'DETECTED_' } },
+      id: { notIn: await this.noticesWithoutEntry(organization_id, client) },
+    };
     const pendingEntries = await client.accounting_entry_failures.count({
-      where: { organization_id, resolved_at: null },
+      where: pending_where,
     });
     if (pendingEntries > 0) {
       const store_names = await this.storesWithPendingEntries(
         organization_id,
+        pending_where,
         client,
       );
       preview.blockers.push({
@@ -621,6 +642,55 @@ export class FiscalScopeMigrationService {
         },
       });
     }
+  }
+
+  /**
+   * Avisos abiertos de los que hoy se comprueba que no hay asiento por hacer: su origen no
+   * está en la contabilidad ni pendiente de entrar. Si no se puede comprobar, no está aquí.
+   */
+  private async noticesWithoutEntry(
+    organization_id: number,
+    client: any,
+  ): Promise<number[]> {
+    if (!this.moduleRef) return [];
+    const notices: Array<{
+      id: number;
+      organization_id: number;
+      source_type: string | null;
+      error_message: string;
+      event_payload: unknown;
+    }> = await client.accounting_entry_failures.findMany({
+      where: {
+        organization_id,
+        resolved_at: null,
+        OR: NOTICES_WAITING_FOR_ORIGIN.map((cause) => ({
+          error_message: { startsWith: cause },
+        })),
+      },
+      select: {
+        id: true,
+        organization_id: true,
+        source_type: true,
+        error_message: true,
+        event_payload: true,
+      },
+    });
+    const ids: number[] = [];
+    for (let i = 0; i < notices.length; i += NOTICES_CHECKED_AT_ONCE) {
+      await Promise.all(
+        notices.slice(i, i + NOTICES_CHECKED_AT_ONCE).map(async (notice) => {
+          try {
+            const entries = this.moduleRef!.get(AutoEntryService, { strict: false });
+            if (!(await entries.noticeCanPost(notice))) ids.push(notice.id);
+          } catch (error) {
+            this.logger.warn(
+              `Accounting notice #${notice.id} could not be checked, it still counts: ${(error as Error).message}`,
+            );
+          }
+        }),
+      );
+    }
+    return ids;
   }
 
   /** Tiendas con meses anteriores abiertos, para no buscarlas una por una. */
@@ -642,11 +712,12 @@ export class FiscalScopeMigrationService {
   /** Para nombrar las tiendas: la persona sabe a cuál entrar. */
   private async storesWithPendingEntries(
     organization_id: number,
+    where: object,
     client: any,
   ): Promise<string[]> {
     const rows: Array<{ store_id: number | null }> =
       await client.accounting_entry_failures.findMany({
-        where: { organization_id, resolved_at: null, store_id: { not: null } },
+        where: { ...where, store_id: { not: null } },
         distinct: ['store_id'],
         select: { store_id: true },
       });
@@ -942,6 +1013,11 @@ export class FiscalScopeMigrationService {
     }
   }
 
+  /**
+   * Las retenciones de nómina no cuentan: nunca llevan factura y su asiento es el
+   * de la nómina, que ya bloquea si está sin pagar o si su asiento quedó pendiente.
+   * `IS DISTINCT FROM`: una fila sin tipo de tercero sigue contando.
+   */
   private async collectPendingWithholdingBlockers(
     organization_id: number,
     client: any,
@@ -952,6 +1028,7 @@ export class FiscalScopeMigrationService {
         SELECT COUNT(*)::int AS count
         FROM withholding_calculations wc
         WHERE wc.organization_id = $1
+          AND wc.counterparty_type IS DISTINCT FROM 'employee'
           AND (
             wc.accounting_entity_id IS NULL
             OR wc.invoice_id IS NULL
@@ -971,7 +1048,7 @@ export class FiscalScopeMigrationService {
     if (pendingWithholdings > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
-        message: `Hay ${pendingWithholdings} retenciones sin registrar en la contabilidad. Regístralas antes de cambiar de modo.`,
+        message: `Hay ${pendingWithholdings} retenciones sin registrar en la contabilidad. ${preview.direction === 'UP' ? 'Mientras sigan así no se puede cambiar de modo, ni hoy ni dejándolo programado.' : 'Regístralas antes de cambiar de modo.'}`,
         details: {
           count: pendingWithholdings,
           remediation_link: '/admin/accounting/withholding-tax',

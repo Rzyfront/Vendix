@@ -873,7 +873,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
       ['Zeta', ...headers.slice(0, 4)],
       ['z', 'Azafrán', 'AZ-1', 1000, '1.250'],
       ['z', 'Canela', 'CA-1', 2000, '2.500'],
-      ['z', 'Clavos', 'CL-1', 3000, '1.5'],
+      ['z', 'Clavos', 'CL-1', 3000, '0.125'],
     ];
     await addFile(a, run, 'pesos v2.xlsx', xlsx({ Hoja1: v2 }), source.id);
     expect((await rowsOf(run)).map((r) => [r.data.name, r.data.sku, r.excluded])).toEqual([
@@ -940,11 +940,11 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     await check(4);
   });
 
-  it('pesos de Excel todos «d.ddd»: responder la pregunta de formato cambia el dato, y sigue en la versión corregida', async () => {
+  it('pesos escritos todos «d.ddd»: responder la pregunta de formato cambia el dato, y sigue en la versión corregida', async () => {
     const headers = ['Nombre', 'SKU', 'Precio', 'Peso (kg)'];
-    const list = [['Azafrán', 'AZ-1', 1000, 1.25], ['Canela', 'CA-1', 2000, 2.5]];
+    const list = [['Azafrán', 'AZ-1', 1000, '1.250'], ['Canela', 'CA-1', 2000, '2.500']];
     const tune = (sheet: XLSX.WorkSheet) => {
-      for (const cell of ['D2', 'D3', 'D4']) if (sheet[cell]) sheet[cell].z = '0.000';
+      if (sheet.D4) sheet.D4.z = '0.000';
     };
     const run = await analyzed(a, { 'pesos.xlsx': xlsx({ Hoja1: [headers, ...list] }, tune) });
     const [source] = await sourcesOf(run);
@@ -954,7 +954,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'dot' }));
     expect((await rowsOf(run)).map((r) => Number(r.data.weight))).toEqual([1.25, 2.5]);
 
-    // One more row settles the column by itself: the answer must not distort it.
+    // One more row, a number of Excel: the answer must not distort it.
     await addFile(a, run, 'pesos v2.xlsx', xlsx({ Hoja1: [headers, ...list, ['Clavos', 'CL-1', 3000, 0.125]] }, tune), source.id);
     expect((await rowsOf(run)).map((r) => Number(r.data.weight))).toEqual([1.25, 2.5, 0.125]);
   });

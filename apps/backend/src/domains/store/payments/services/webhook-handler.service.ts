@@ -177,15 +177,6 @@ export class WebhookHandlerService {
       );
 
       switch (event.processor) {
-        case 'stripe':
-          await this.handleStripeWebhook(event);
-          break;
-        case 'paypal':
-          await this.handlePaypalWebhook(event);
-          break;
-        case 'bank_transfer':
-          await this.handleBankTransferWebhook(event);
-          break;
         case 'wompi':
           await this.handleWompiWebhook(event);
           break;
@@ -244,67 +235,10 @@ export class WebhookHandlerService {
     return null;
   }
 
-  private async handleStripeWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'payment_intent.succeeded':
-        await this.updatePaymentStatus(data.payment_intent, 'succeeded', data);
-        break;
-      case 'payment_intent.payment_failed':
-        await this.updatePaymentStatus(data.payment_intent, 'failed', data);
-        break;
-      case 'payment_intent.canceled':
-        await this.updatePaymentStatus(data.payment_intent, 'cancelled', data);
-        break;
-      case 'charge.dispute.created':
-        await this.handleDispute(data.charge, data);
-        break;
-      default:
-        this.logger.log(`Unhandled Stripe event: ${eventType}`);
-    }
-  }
-
-  private async handlePaypalWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'PAYMENT.CAPTURE.COMPLETED':
-        await this.updatePaymentStatus(data.resource.id, 'captured', data);
-        break;
-      case 'PAYMENT.CAPTURE.DENIED':
-        await this.updatePaymentStatus(data.resource.id, 'failed', data);
-        break;
-      case 'PAYMENT.SALE.COMPLETED':
-        await this.updatePaymentStatus(data.resource.id, 'succeeded', data);
-        break;
-      case 'PAYMENT.SALE.DENIED':
-        await this.updatePaymentStatus(data.resource.id, 'failed', data);
-        break;
-      default:
-        this.logger.log(`Unhandled PayPal event: ${eventType}`);
-    }
-  }
-
-  private async handleBankTransferWebhook(event: WebhookEvent): Promise<void> {
-    const { eventType, data } = event;
-
-    switch (eventType) {
-      case 'transfer.confirmed':
-        await this.updatePaymentStatus(data.transactionId, 'succeeded', data);
-        break;
-      case 'transfer.failed':
-        await this.updatePaymentStatus(data.transactionId, 'failed', data);
-        break;
-      default:
-        this.logger.log(`Unhandled bank transfer event: ${eventType}`);
-    }
-  }
-
   /**
-   * Generic, atomic, idempotent payment-state transition. Used by Stripe,
-   * PayPal, bank transfer webhooks AND by the Wompi flow (via
-   * `applyWompiTransaction` -> `handleWompiPaymentLookup`) so the compare-and-swap
+   * Generic, atomic, idempotent payment-state transition. Used by
+   * the Wompi flow (via `applyWompiTransaction` -> `handleWompiPaymentLookup`)
+   * and by Addi, so the compare-and-swap
    * logic lives in exactly one place.
    *
    * Atomicity strategy:
@@ -1751,7 +1685,11 @@ export class WebhookHandlerService {
           return;
         }
 
-        await this.applyWompiTransaction(txn, data);
+        if (!event.storeId) {
+          this.logger.warn(`Wompi notice ${txn.id} without its store: nothing applied`);
+          return;
+        }
+        await this.applyWompiTransaction(txn, event.storeId, data);
         break;
       }
       default:
@@ -1767,6 +1705,9 @@ export class WebhookHandlerService {
    *   2. Frontend-driven force-confirm flow (`CheckoutService.confirmWompiPayment`)
    *      that polls Wompi directly when the user returns from the widget.
    *
+   * `storeId` is the store that received the notice, or the one of the order being
+   * confirmed: only its payments and links are looked up. Without it nothing is applied.
+   *
    * `gatewayResponse` defaults to `{ transaction: txn }` so callers from a
    * polled flow don't need to fabricate an event envelope.
    *
@@ -1776,10 +1717,15 @@ export class WebhookHandlerService {
    */
   async applyWompiTransaction(
     txn: any,
+    storeId: number,
     gatewayResponse?: any,
   ): Promise<string | null> {
     if (!txn?.id) {
       this.logger.warn('applyWompiTransaction called without txn.id');
+      return null;
+    }
+    if (!Number.isInteger(storeId) || storeId <= 0) {
+      this.logger.warn(`Wompi transaction ${txn.id} without its store: nothing applied`);
       return null;
     }
 
@@ -1808,16 +1754,22 @@ export class WebhookHandlerService {
     //
     // Delegating to `updatePaymentStatus` (the unified atomic CAS path) means
     // Wompi shares the exact same atomic state machine + post-commit
-    // confirm/cancel orchestration as Stripe / PayPal / bank transfer.
-    await this.handleWompiPaymentLookup(txn, mappedStatus, payload);
+    // confirm/cancel orchestration as the other gateways.
+    await this.handleWompiPaymentLookup(txn, storeId, mappedStatus, payload);
 
-    // Check if this transaction is linked to a payment link.
+    // Check if this transaction is linked to a payment link. The code comes in the
+    // notice: anything but a non-empty text is ignored before reading the database.
     const paymentLinkId = txn.payment_link_id;
-    if (paymentLinkId && mappedStatus === 'succeeded') {
+    if (
+      typeof paymentLinkId === 'string' &&
+      paymentLinkId.trim() !== '' &&
+      mappedStatus === 'succeeded'
+    ) {
       try {
         await this.paymentLinksService?.handlePaymentCompleted(
           paymentLinkId,
           txn,
+          storeId,
         );
       } catch (error) {
         this.logger.warn(`Failed to update payment link: ${error.message}`);
@@ -1914,27 +1866,32 @@ export class WebhookHandlerService {
    *   1. PRIMARY: gateway_reference == txn.reference  (the canonical match)
    *   2. FALLBACK: transaction_id == txn.id           (real Wompi id, set on prior webhook)
    *   3. LAST RESORT: transaction_id == txn.reference (legacy rows pre-gateway_reference)
+   * Always among the Wompi payments of the store (same rule as the reconciliation).
    */
-  private async findWompiPayment(txn: any): Promise<any | null> {
+  private async findWompiPayment(txn: any, storeId: number): Promise<any | null> {
     const client = this.prisma.withoutScope();
+    const ofStore = {
+      orders: { store_id: storeId },
+      store_payment_method: { system_payment_method: { type: 'wompi' } },
+    } satisfies Prisma.paymentsWhereInput;
 
     if (txn?.reference) {
       const byRef = await client.payments.findFirst({
-        where: { gateway_reference: String(txn.reference) },
+        where: { ...ofStore, gateway_reference: String(txn.reference) },
       });
       if (byRef) return byRef;
     }
 
     if (txn?.id) {
       const byId = await client.payments.findFirst({
-        where: { transaction_id: String(txn.id) },
+        where: { ...ofStore, transaction_id: String(txn.id) },
       });
       if (byId) return byId;
     }
 
     if (txn?.reference) {
       const legacyByRef = await client.payments.findFirst({
-        where: { transaction_id: String(txn.reference) },
+        where: { ...ofStore, transaction_id: String(txn.reference) },
       });
       if (legacyByRef) return legacyByRef;
     }
@@ -1951,10 +1908,11 @@ export class WebhookHandlerService {
    */
   private async handleWompiPaymentLookup(
     txn: any,
+    storeId: number,
     status: string,
     gatewayResponse: any,
   ): Promise<void> {
-    const payment = await this.findWompiPayment(txn);
+    const payment = await this.findWompiPayment(txn, storeId);
     if (!payment) {
       this.logger.warn(
         `Wompi payment not found. reference=${txn?.reference} id=${txn?.id}`,
@@ -2058,34 +2016,5 @@ export class WebhookHandlerService {
       },
     });
     return row?.store_payment_method?.system_payment_method?.type === 'wompi';
-  }
-
-  private async handleDispute(
-    chargeId: string,
-    disputeData: any,
-  ): Promise<void> {
-    try {
-      // Use unscoped client because this is called from webhook context
-      const client = this.prisma.withoutScope();
-      const payment = await client.payments.findFirst({
-        where: {
-          gateway_response: {
-            path: ['charge'],
-            equals: chargeId,
-          },
-        },
-      });
-
-      if (payment) {
-        this.logger.warn(
-          `Dispute created for payment ${payment.id}: ${chargeId}`,
-        );
-      }
-    } catch (error) {
-      this.logger.error(
-        `Error handling dispute: ${error.message}`,
-        error.stack,
-      );
-    }
   }
 }

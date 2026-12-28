@@ -202,6 +202,58 @@ describe('FiscalScopeMigrationService', () => {
       });
     });
 
+    it('un aviso no frena solo si se comprueba que no hay asiento por hacer; la tienda sale de la misma lista', async () => {
+      const failures = [
+        { id: 1, store_id: 10, error_message: 'SKIPPED_ORIGIN_UNPOSTED: sin origen' },
+        { id: 2, store_id: 10, error_message: 'SKIPPED_SALE_COST_NOT_BOOKED: sin costo' },
+        { id: 3, store_id: 10, error_message: 'DETECTED_TAX_MISMATCH: el asiento ya existe' },
+      ];
+      const matches = (row: any, where: any): boolean =>
+        !row.error_message.startsWith(where.NOT?.error_message.startsWith) &&
+        !where.id?.notIn.includes(row.id) &&
+        (where.OR?.some((c: any) => row.error_message.startsWith(c.error_message.startsWith)) ?? true);
+      const client = upClient({
+        accounting_entry_failures: {
+          count: jest.fn(async ({ where }: any) => failures.filter((r) => matches(r, where)).length),
+          findMany: jest.fn(async ({ where }: any) => failures.filter((r) => matches(r, where))),
+        },
+      });
+      const can_post = new Map<number, boolean | Error>();
+      const noticeCanPost = jest.fn(async ({ id }: any) => {
+        const answer = can_post.get(id) ?? false;
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      const pending = async () => {
+        const service = new FiscalScopeMigrationService(
+          { withoutScope: () => client } as any,
+          { invalidateFiscalScopeCache: jest.fn() } as any,
+          { log: jest.fn() } as any,
+          undefined,
+          undefined,
+          { get: () => ({ noticeCanPost }) } as any,
+        );
+        const { blockers } = await service.proposeChange(1, 'ORGANIZATION', 10);
+        return blockers.map(({ code, details }: any) => [code, details.count]);
+      };
+      const blocks = (count: number) => [['FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES', count]];
+
+      expect(await pending()).toEqual([]);
+      // Su origen ya entró o está pendiente.
+      can_post.set(1, true);
+      expect(await pending()).toEqual(blocks(1));
+      // La comprobación falló.
+      can_post.set(2, new Error('sin conexión'));
+      expect(await pending()).toEqual(blocks(2));
+      // Los demás motivos ni se comprueban: siempre frenan.
+      failures.push(
+        { id: 4, store_id: 10, error_message: 'SKIPPED_FLOW_DISABLED: la nómina contable está apagada' },
+        { id: 5, store_id: 10, error_message: 'Cuenta contable no encontrada' },
+      );
+      expect(await pending()).toEqual(blocks(4));
+      expect(noticeCanPost.mock.calls.map(([row]) => row.id)).not.toContain(4);
+    });
+
     it('si solo lo impide la fecha, ofrece dejarlo listo para el primer día del mes siguiente', async () => {
       const client = upClient({
         invoices: { count: jest.fn().mockResolvedValue(3) },
@@ -213,6 +265,20 @@ describe('FiscalScopeMigrationService', () => {
       const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
       expect(preview.can_apply).toBe(false);
       expect(preview.schedulable_for).toBe(startOfNextMonthBogota(new Date()));
+    });
+
+    it('con retenciones sin registrar dice desde el comienzo que no se puede, ni programado', async () => {
+      const client = upClient({
+        invoices: { count: jest.fn().mockResolvedValue(3) },
+        $queryRawUnsafe: jest.fn().mockResolvedValue([{ count: 2 }]),
+      });
+      const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
+      expect(preview.can_apply).toBe(false);
+      expect(preview.schedulable_for).toBeNull();
+      const message = (code: string) =>
+        preview.blockers.find((b) => b.code === code)!.message;
+      expect(message('FISCAL_SCOPE_PENDING_WITHHOLDINGS')).toContain('ni dejándolo programado');
+      expect(message('FISCAL_SCOPE_NOT_PERIOD_START')).not.toContain('Déjalo programado');
     });
 
     it('no ofrece programar si el cambio se puede hacer hoy', async () => {

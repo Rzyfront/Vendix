@@ -29,6 +29,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
   let storeId: number;
   let userId: number;
   let methodId: number;
+  let wompiMethodId: number;
   let sequence = 0;
 
   /** Lo que no es de este ticket (promos, cupón, propina, seriales) va fijo. */
@@ -154,13 +155,13 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const { id } = await db.payments.create({
       data: {
         order_id: orderId, amount, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
     webhookEvents.emit.mockClear();
     await webhook.applyWompiTransaction({
       id: `w-${run}-${tag}`, status: 'APPROVED', reference, amount_in_cents: amount * 100,
-    });
+    }, storeId);
     return db.payments.findUniqueOrThrow({ where: { id } });
   };
 
@@ -205,6 +206,12 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
       data: { store_id: store.id, system_payment_method_id: system.id, state: 'enabled' },
     });
     methodId = method.id;
+    const wompiSystem = await db.system_payment_methods.create({
+      data: { name: `wompi-${run}`, display_name: 'Wompi', type: 'wompi', provider: 'wompi' },
+    });
+    wompiMethodId = (await db.store_payment_methods.create({
+      data: { store_id: store.id, system_payment_method_id: wompiSystem.id, state: 'enabled' },
+    })).id;
   });
 
   afterAll(async () => {
@@ -293,6 +300,25 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     expect(await received(check.orderId)).toBe(0);
   });
 
+  it('el aviso de Wompi se busca dentro de la tienda que lo recibe', async () => {
+    const check = await openCheck();
+    const reference = `vendix_${storeId}_${check.orderId}_tienda`;
+    const wompi = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: TOTAL, state: 'pending',
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
+      },
+    });
+    const state = async () => (await db.payments.findUniqueOrThrow({ where: { id: wompi.id } })).state;
+    const txn = { id: `w-${run}-tienda`, status: 'APPROVED', reference, amount_in_cents: TOTAL * 100 };
+
+    await webhook.applyWompiTransaction(txn, storeId + 1_000_000);
+    expect(await state()).toBe('pending');
+    await webhook.applyWompiTransaction(txn, storeId);
+    expect(await state()).toBe('succeeded');
+    webhookEvents.emit.mockClear();
+  });
+
   it('abre el pago en línea por 50.000, la cuenta sube a 60.000 y Wompi cobra 60.000: saldo 0', async () => {
     const check = await openCheck();
     await db.orders.update({
@@ -307,14 +333,14 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const wompi = await db.payments.create({
       data: {
         order_id: check.orderId, amount: 50_000, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
     webhookEvents.emit.mockClear();
 
     await webhook.applyWompiTransaction({
       id: `w-${run}-crece`, status: 'APPROVED', reference, amount_in_cents: 6_000_000,
-    });
+    }, storeId);
 
     expect(Number((await db.payments.findUniqueOrThrow({ where: { id: wompi.id } })).amount)).toBe(60_000);
     const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
@@ -388,7 +414,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const voided = await db.payments.create({
       data: {
         order_id: check.orderId, amount: TOTAL, state: 'cancelled',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
     if (paid > 0) await addPayment(check.orderId, paid, 'succeeded');
@@ -399,7 +425,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     webhookEvents.emit.mockClear();
     const approve = () => webhook.applyWompiTransaction({
       id: `w-${run}-${state}`, status: 'APPROVED', reference, amount_in_cents: TOTAL * 100,
-    });
+    }, storeId);
     await approve();
     await approve();
 
@@ -485,11 +511,11 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     const wompi = await db.payments.create({
       data: {
         order_id: check.orderId, amount: 59_500, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        store_payment_method_id: wompiMethodId, gateway_reference: reference,
       },
     });
 
-    await webhook.applyWompiTransaction({ id: `w-${run}`, status: 'APPROVED', reference });
+    await webhook.applyWompiTransaction({ id: `w-${run}`, status: 'APPROVED', reference }, storeId);
 
     const entries = webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
     expect(entries).toHaveLength(1);

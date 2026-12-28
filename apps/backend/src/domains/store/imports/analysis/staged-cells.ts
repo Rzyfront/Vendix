@@ -45,8 +45,16 @@ function dateText(raw: string, iso: string, column: NormalizedColumn): string {
   return `${day}/${month}/${year}`;
 }
 
+/** A number of the source, with the unit its format shows («12.375 kg» → «12.3750 kg»). */
+function nativeText(cell: NormalizedCell, value: number, column: NormalizedColumn): string {
+  const text = canonicalNumberText(value);
+  const unit = column.semantic === 'quantity' && parseQuantityCell(cell.raw)?.unit ? /[a-záéíóú][a-záéíóú.]*$/i.exec(cell.raw) : null;
+  return unit ? `${text} ${unit[0]}` : text;
+}
+
 export function stagedCellText(cell: NormalizedCell | undefined, column: NormalizedColumn): string {
   if (!cell) return '';
+  if (cell.native !== undefined && !cell.issue) return nativeText(cell, cell.native, column);
   // Unread, or with its unit («500 g»): as it came. Only the field it goes
   // to knows if that unit is its own (`rowData`).
   if (cell.issue || (column.semantic === 'quantity' && parseQuantityCell(cell.raw)?.unit)) return cell.raw;
@@ -70,12 +78,18 @@ export function stagedCells(row: NormalizedRow, columns: readonly NormalizedColu
 export function stagedRow(
   row: NormalizedRow,
   columns: readonly NormalizedColumn[],
-): { cells: string[]; file?: Record<string, string> } {
+): { cells: string[]; file?: Record<string, string>; native?: string[] } {
   const cells = stagedCells(row, columns);
   const file: Record<string, string> = {};
+  const native: string[] = [];
   columns.forEach((column, i) => {
     const raw = cellText(row.cells[column.index]?.raw);
     if (raw !== cellText(cells[i])) file[i] = raw;
+    if (row.cells[column.index]?.native !== undefined) native.push(String(i));
   });
-  return Object.keys(file).length ? { cells, file } : { cells };
+  return {
+    cells,
+    ...(Object.keys(file).length ? { file } : {}),
+    ...(native.length ? { native } : {}),
+  };
 }

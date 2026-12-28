@@ -93,6 +93,23 @@ function readableUniqueField(meta: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Un error de datos que nadie atrapó y que este filtro responde como 4xx (ya
+ * existe, no está, valor inválido): ese código. `null` si no es uno de ellos.
+ */
+export function uncaughtDataErrorStatus(error: unknown): number | null {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === 'P2020') return ErrorCodes.SYS_VALUE_OUT_OF_RANGE_001.httpStatus;
+    if (error.code === 'P2002') return ErrorCodes.SYS_DUPLICATE_001.httpStatus;
+    if (error.code === 'P2025') return ErrorCodes.SYS_RECORD_MISSING_001.httpStatus;
+    if (error.code === 'P2003') return ErrorCodes.SYS_IN_USE_001.httpStatus;
+  }
+  return error instanceof Prisma.PrismaClientValidationError &&
+    PRISMA_VALUE_TYPE_MISMATCH.test(error.message)
+    ? ErrorCodes.SYS_INVALID_FIELD_VALUE_001.httpStatus
+    : null;
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   /** `failures`: el bot de monitoreo registra cada 5xx (main.ts lo inyecta). */

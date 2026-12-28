@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { Workbook, type Worksheet } from 'exceljs';
 import type { Response } from 'express';
 import { AnalyticsController } from './analytics.controller';
+import { REFUND_NOTES } from './utils/report-export.helpers';
 import { PaymentsAnalyticsController } from './payments-analytics.controller';
 import { SalesAnalyticsService } from './services/sales-analytics.service';
 import type { SessionProductSalesDb } from './services/session-product-sales.calculator';
@@ -642,6 +643,31 @@ describe('payments/export: detail plus "Por método" and "Por estado"', () => {
       ['desconocido', 1, 5],
     ]);
     expect(getSummary).toHaveBeenCalledWith(expect.objectContaining(RANGE));
+    // Why «Reembolsado» of the sheet and of the screen may differ.
+    expect(cellsOf(book.getWorksheet('Filtros aplicados')!, 2)).toContainEqual(['Nota', REFUND_NOTES.payments]);
+  });
+
+  it('«Cobros por usuario» y «Detalle de ventas y cobros» no llevan esa nota: no traen reembolsos', async () => {
+    const controller = new PaymentsAnalyticsController(
+      {
+        getPaymentsByCollector: jest.fn().mockResolvedValue([
+          { collector_name: 'Ana', total_collected: 80, payments_count: 1, by_method: [] },
+        ]),
+        getCollectedPaymentsForExport: jest.fn().mockResolvedValue([{
+          effective_date: '2026-12-05T15:00:00.000Z', order: { order_number: 'ORD-1' }, amount: 80,
+        }]),
+      } as never,
+      new ResponseService(),
+      { store_settings: { findFirst: jest.fn().mockResolvedValue(null) } } as never,
+      { describe: jest.fn().mockResolvedValue([]) } as never,
+    );
+    for (const handler of ['exportPaymentsByCollector', 'exportCollectedPayments'] as const) {
+      const { out, res } = capture();
+      await controller[handler]({ ...RANGE } as never, res);
+      const book = await load(out.body!);
+      const sheet = book.getWorksheet('Filtros aplicados');
+      expect(sheet ? cellsOf(sheet, 2).map(([label]) => label) : []).not.toContain('Nota');
+    }
   });
 });
 

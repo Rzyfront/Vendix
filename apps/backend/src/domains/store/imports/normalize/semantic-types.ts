@@ -36,6 +36,7 @@ import {
   parseRenderedNumber,
   separatorUse,
   unitOf,
+  zeroLedSeparator,
 } from './value-parsers';
 
 /**
@@ -325,6 +326,8 @@ export interface ColumnSemanticsOptions {
   textRendering?: NormalizeTextRendering;
   /** Type declared by a source-system profile: no inference (D19). */
   declared?: NormalizeDeclaredColumn;
+  /** Values that were text in the source: only they can be written two ways. Default: `written`. */
+  typed?: readonly string[];
 }
 
 const NUMERIC_TYPES = new Set<ImportSemanticType>([
@@ -431,17 +434,20 @@ export function inferColumnSemantics(
     return semantics;
   }
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
-  const evidence = rendered ? renderedEvidence(written) : null;
-  if (evidence === 'en-us') {
-    // SheetJS rendered the figures in en-US whatever the system writes.
-    semantics.decimal_separator = '.';
-  } else if (declared?.decimal_separator) {
+  const typed = options.typed ?? written;
+  const enUs = rendered && isRenderedEnUs(typed);
+  const reading = decimalReading(new Set(typed.flatMap(separatorUsesOf)));
+  if (declared?.decimal_separator) {
     // The system's separator is known: the cell reader applies it (`,` as
     // decimal, `.` as thousands, or the strict en-US form), so the column is
-    // never ambiguous and never asked.
-    semantics.decimal_separator = declared.decimal_separator;
-  } else if (evidence === 'ambiguous' || isDecimalAmbiguous(written)) {
+    // never ambiguous and never asked. What SheetJS rendered is en-US anyway.
+    semantics.decimal_separator = enUs ? '.' : declared.decimal_separator;
+  } else if (reading === 'ask') {
     semantics.decimal_ambiguous = true;
+  } else if (enUs) {
+    semantics.decimal_separator = '.';
+  } else if (reading) {
+    semantics.decimal_separator = reading;
   }
   if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
     semantics.percent_scale_mixed = true;
@@ -481,61 +487,90 @@ function declaredSemantics(
 }
 
 /**
- * How the written figures of a `sheetjs` column read:
- * - `en-us`: every figure has the en-US form SheetJS renders and at least one
- *   can only be en-US («1,234.56», «0.125», «1.5», «12,345»): read with `.`
- *   as the decimal separator.
- * - `ambiguous`: the only figures with a separator are «d.ddd» («5.000»,
- *   «45.900»), Colombian thousands as typed text or en-US decimals of a
- *   rendered cell. Read with `parseMoneyCell` (same as the writer) and flagged
- *   for the K `format` question, never decided in silence.
- * - `null`: nothing to decide (integers only) or a figure in the local
- *   convention («1.234,56», «1,5»): the column stays with `parseMoneyCell`.
+ * Whether every written figure of a `sheetjs` column has the en-US form SheetJS
+ * renders («1,234.56», «0.125», «1.5») and at least one has a separator: read
+ * with `.` as the decimal one. «d.ddd» alone («5.000») does not say it.
  */
-function renderedEvidence(
-  written: readonly string[],
-): 'en-us' | 'ambiguous' | null {
+function isRenderedEnUs(written: readonly string[]): boolean {
   let enUs = false;
-  let ambiguous = false;
   for (const value of written) {
     if (!isNumericText(value)) continue;
-    if (parseRenderedNumber(value) === null) return null;
+    if (parseRenderedNumber(value) === null) return false;
     const core = value
       .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
       .replace(/[\s%()+-]/g, '');
-    if (/^[1-9]\d{0,2}\.\d{3}$/.test(core)) ambiguous = true;
-    else if (/[.,]/.test(core)) enUs = true;
+    if (/[.,]/.test(core) && !/^[1-9]\d{0,2}\.\d{3}$/.test(core)) enUs = true;
   }
-  if (enUs) return 'en-us';
-  return ambiguous ? 'ambiguous' : null;
+  return enUs;
+}
+
+/** «1,234.56», «1.234.567,89»: thousands groups, then the decimal part. */
+const BOTH_SEPARATORS = /^\d{1,3}(?:([.,])\d{3})+([.,])\d+$/;
+/** «1.234.567»: the same separator twice can only be thousands. */
+const THOUSANDS_GROUPS = /^\d{1,3}(?:(?:\.\d{3}){2,}|(?:,\d{3}){2,})$/;
+
+/**
+ * What a figure says of a separator, read on its own:
+ * - `three`: exactly three digits after it («5.000», «12,000»): thousands or
+ *   decimals, nobody knows. `unit` when a unit follows («5.000 kg»): only an
+ *   answer reads it, the separator of the column does not reach it.
+ * - `groups` («1.234.567») and `thousands` («1.234,56»): thousands.
+ * - `decimal` («1,5», «1.234,56»), and `zero` when it has three digits after a
+ *   zero («0,500»): the figures like it are decimals too.
+ */
+export type SeparatorUse = `${'.' | ','}${'three' | 'unit' | 'groups' | 'thousands' | 'decimal' | 'zero'}`;
+
+export function separatorUsesOf(value: string): SeparatorUse[] {
+  const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
+  const digits = figure.replace(/[^\d.,]/g, '');
+  if (digits.length <= 40) {
+    const both = BOTH_SEPARATORS.exec(digits);
+    if (both && both[1] !== both[2])
+      return [`${both[1]}thousands`, `${both[2]}decimal`] as SeparatorUse[];
+    if (THOUSANDS_GROUPS.test(digits))
+      return [digits.includes('.') ? '.groups' : ',groups'];
+  }
+  const use = separatorUse(figure);
+  if (!use) return [];
+  if (use.use === 'thousands')
+    return isNumericText(value)
+      ? [`${use.separator}three`]
+      : [`${use.separator}three`, `${use.separator}unit`];
+  return zeroLedSeparator(figure) && /[.,]\d{3}$/.test(digits)
+    ? [`${use.separator}decimal`, `${use.separator}zero`]
+    : [`${use.separator}decimal`];
 }
 
 /**
- * The same separator reads as thousands in some cells and as decimals in
- * others («2,500» and «1,5»): `parseMoneyCell` gives 2500 and 1.5. A figure
- * with both separators («1,234.56») tells which one is the decimal, so next
- * to «0.125» (read as thousands) the column is ambiguous too.
+ * How a column reads its «d.ddd» figures, by everything its cells say:
+ * - `ask`: no other figure tells («12,000» alone), or others say the opposite
+ *   («2,500» next to «1,5»). Never decided in silence.
+ * - a separator: a figure that starts with zero («0,500») says it is the
+ *   decimal one and nothing contradicts it.
+ * - `null`: nothing to decide («1.234,56» next to «5.000», integers only).
  */
-/** «1,234.56», «1.234.567,89»: thousands groups, then the decimal part. */
-const BOTH_SEPARATORS = /^\d{1,3}(?:([.,])\d{3})+([.,])\d+$/;
-
-function isDecimalAmbiguous(written: readonly string[]): boolean {
-  const seen = new Set<string>();
-  for (const value of written) {
-    const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
-    const digits = figure.replace(/[^\d.,]/g, '');
-    const both = digits.length <= 40 ? BOTH_SEPARATORS.exec(digits) : null;
-    if (both && both[1] !== both[2]) {
-      seen.add(`${both[1]}thousands`);
-      seen.add(`${both[2]}decimal`);
-      continue;
-    }
-    const use = separatorUse(figure);
-    if (use) seen.add(`${use.separator}${use.use}`);
+export function decimalReading(
+  seen: ReadonlySet<SeparatorUse>,
+): 'ask' | '.' | ',' | null {
+  let zero: '.' | ',' | null = null;
+  for (const [mark, other] of [['.', ','], [',', '.']] as const) {
+    if (seen.has(`${mark}thousands`) && seen.has(`${mark}decimal`)) return 'ask';
+    const thousands =
+      seen.has(`${mark}groups`) || seen.has(`${mark}thousands`) || seen.has(`${other}decimal`);
+    const decimal =
+      seen.has(`${mark}decimal`) || seen.has(`${other}thousands`) || seen.has(`${other}groups`);
+    const settled = seen.has(`${mark}zero`) && !thousands && !seen.has(`${mark}unit`);
+    if (seen.has(`${mark}three`) && !settled && (decimal || !thousands)) return 'ask';
+    if (settled) zero = mark;
   }
+  return zero;
+}
+
+/** Whether a figure that comes after the sample can change how its column reads. */
+export function readsFigure(text: string, column: Pick<ColumnSemantics, 'semantic'>): boolean {
   return (
-    (seen.has('.thousands') && seen.has('.decimal')) ||
-    (seen.has(',thousands') && seen.has(',decimal'))
+    /[.,]/.test(text) &&
+    (NUMERIC_TYPES.has(column.semantic) || (column.semantic === 'empty' && isNumericText(text)))
   );
 }
 

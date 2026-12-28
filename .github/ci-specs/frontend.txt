@@ -803,9 +803,11 @@
 **/store/inventory/pop/services/pop-cart.service.spec.ts
 **/store/inventory/transfers/advanced/transfer-flow-panel.component.spec.ts
 **/store/inventory/transfers/quick-move/transfer-advanced-page.component.spec.ts
+**/store/inventory/transfers/transfers-conflict.spec.ts
 **/store/inventory/utils/inventory-control-prompt.spec.ts
 **/store/invoicing/components/activation-wizard/steps/activation-company-step.component.spec.ts
 **/store/invoicing/components/activation-wizard/steps/activation-software-step.component.spec.ts
+**/store/invoicing/components/activation-wizard/steps/activation-testing-step.component.spec.ts
 **/store/invoicing/components/invoice-create/invoice-withholding-catalog.service.spec.ts
 **/store/invoicing/components/invoice-list/invoice-list.component.spec.ts
 **/store/invoicing/components/invoice-note-create/invoice-note-create.component.spec.ts
@@ -859,6 +861,7 @@
 **/store/settings/ai-agents/vex-avatar-preferences.component.spec.ts
 **/store/settings/ai-agents/vex-settings.component.spec.ts
 **/store/settings/ai-agents/vex-whatsapp.component.spec.ts
+**/store/settings/center/components/settings-save-bar.component.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts
 **/store/settings/security/security-settings.component.spec.ts
 **/store/settings/shipping/**/*.spec.ts

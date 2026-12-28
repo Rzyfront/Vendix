@@ -169,3 +169,64 @@ describe('PaymentLinksService · Wompi status and connection check', () => {
     expect(bad.checks.find((c) => c.key === 'private_key')).toMatchObject({ ok: false });
   });
 });
+
+describe('PaymentLinksService.handlePaymentCompleted', () => {
+  function build(link: Record<string, unknown> = {}) {
+    const row = {
+      id: 9,
+      store_id: 3,
+      wompi_link_id: 'wl_9',
+      amount_in_cents: 5000000,
+      currency: 'COP',
+      status: 'active',
+      ...link,
+    };
+    const payment_links = {
+      findFirst: jest.fn(async ({ where }: any) =>
+        where.wompi_link_id === row.wompi_link_id && where.store_id === row.store_id ? row : null,
+      ),
+      update: jest.fn(),
+    };
+    const emitter = { emit: jest.fn() };
+    const service = new PaymentLinksService(
+      { withoutScope: () => ({ payment_links }) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      emitter as never,
+    );
+    return { service, payment_links, emitter };
+  }
+  const txn = { id: 'tx-1', amount_in_cents: 5000000, currency: 'COP' };
+
+  it.each([
+    ['its own amount', {}, txn],
+    ['whatever amount when the link is open', { amount_in_cents: null }, { ...txn, amount_in_cents: 1200 }],
+    ['a repeated notice, emitted again', { status: 'paid' }, txn],
+  ])('the store of the link marks it as paid: %s', async (_name, link, data) => {
+    const k = build(link);
+    await k.service.handlePaymentCompleted('wl_9', data, 3);
+    expect(k.payment_links.update).toHaveBeenCalledWith({
+      where: { id: 9 },
+      data: expect.objectContaining({ status: 'paid', transaction_id: 'tx-1' }),
+    });
+    expect(k.emitter.emit).toHaveBeenCalledWith('payment_link.paid', {
+      payment_link_id: 9,
+      store_id: 3,
+      transaction_id: 'tx-1',
+    });
+  });
+
+  it.each([
+    ['another store', txn, 4],
+    ['no store', txn, undefined as unknown as number],
+    ['another amount', { ...txn, amount_in_cents: 100000 }, 3],
+    ['no amount', { id: 'tx-1', currency: 'COP' }, 3],
+    ['another currency', { ...txn, currency: 'USD' }, 3],
+  ])('leaves the link as it was: %s', async (_name, data, store_id) => {
+    const k = build();
+    await k.service.handlePaymentCompleted('wl_9', data, store_id);
+    expect(k.payment_links.update).not.toHaveBeenCalled();
+    expect(k.emitter.emit).not.toHaveBeenCalled();
+  });
+});
