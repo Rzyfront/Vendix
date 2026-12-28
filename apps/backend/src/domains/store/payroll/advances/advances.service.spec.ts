@@ -674,8 +674,17 @@ describe('AdvancesController · a dónde entró el dinero de un abono', () => {
     ]);
   });
 
-  it('aprobar sigue sin exigirlo', async () => {
-    await expect(receive(ApproveAdvanceDto, {})).resolves.toEqual({});
+  it('aprobar también lo exige: sin decir de dónde sale se rechaza, con las opciones', async () => {
+    const [dto] = Reflect.getMetadata('design:paramtypes', AdvancesController.prototype, 'approve').slice(-1);
+    expect(dto).toBe(ApproveAdvanceDto);
+    const error = await receive(dto, { amount_approved: 500_000 }).catch((e) => e);
+    expect(error.getResponse().message).toEqual([
+      'Elige de dónde sale el dinero del anticipo: caja (cash), banco (bank) u otro medio (other).',
+    ]);
+    await expect(receive(dto, { payment_source: 'bank', bank_account_id: '5' })).resolves.toMatchObject({
+      payment_source: 'bank',
+      bank_account_id: 5,
+    });
   });
 
   it.each(routes)('%s: el esquema que lee Vex lo trae obligatorio y explicado', (_n, method) => {

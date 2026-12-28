@@ -35,7 +35,7 @@ import {
 } from '../../../domains/store/payroll/novelties/dto/create-novelty.dto';
 import { QueryNoveltyDto } from '../../../domains/store/payroll/novelties/dto/query-novelty.dto';
 import { QueryAdvanceDto } from '../../../domains/store/payroll/advances/dto/query-advance.dto';
-import { ApproveAdvanceDto } from '../../../domains/store/payroll/advances/dto/approve-advance.dto';
+import { DecideAdvanceDto } from '../../../domains/store/payroll/advances/dto/approve-advance.dto';
 import { CreateSettlementDto } from '../../../domains/store/payroll/settlements/dto/create-settlement.dto';
 import { ApproveSettlementDto } from '../../../domains/store/payroll/settlements/dto/approve-settlement.dto';
 
@@ -1890,7 +1890,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               'action inválida: usa approve, reject o cancel. Revisa el anticipo con list_employee_advances.',
           };
         }
-        const validated = toValidatedDto(ApproveAdvanceDto, {
+        const validated = toValidatedDto(DecideAdvanceDto, {
           ...(args.amount_approved !== undefined && {
             amount_approved: args.amount_approved,
           }),
@@ -2042,7 +2042,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             'Revisa el anticipo con list_employee_advances.',
           );
         }
-        const validated = toValidatedDto(ApproveAdvanceDto, {
+        const validated = toValidatedDto(DecideAdvanceDto, {
           ...(args.amount_approved !== undefined && {
             amount_approved: args.amount_approved,
           }),
