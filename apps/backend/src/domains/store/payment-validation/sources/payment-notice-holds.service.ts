@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
@@ -309,7 +310,7 @@ export class PaymentNoticeHoldsService {
         gte: Math.min(...mine.map((sale) => sale.amount - reach(sale))),
         lte: Math.max(...mine.map((sale) => sale.amount + reach(sale))),
       },
-    };
+    } satisfies Prisma.bank_payment_noticesWhereInput;
     const rivals = await this.prisma.withoutScope().bank_payment_notices.findMany({
       where,
       select: { id: true, amount: true, occurred_at: true, bank: true, destination_account_last4: true },
