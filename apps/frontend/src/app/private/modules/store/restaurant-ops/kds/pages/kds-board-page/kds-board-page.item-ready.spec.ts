@@ -594,6 +594,43 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       expect(markReady).toHaveBeenCalledTimes(3);
     });
 
+    it('corregir una marca tras «Sin confirmar» detiene lo que faltaba y se puede guardar', () => {
+      const page = board(cooking());
+      page.markTicketReady(cooking());
+      page.confirmStatusChange({
+        kind: 'items',
+        changes: [{ itemId: 1, ready: true }, { itemId: 2, ready: true }],
+      });
+      jasmine.clock().tick(5_000);
+      page.onConfirmEdited();
+      const [a, b, c] = cooking().items!;
+      const arrived = ticket('in_preparation', [{ ...a, status: 'ready' }, b, c]);
+      responses[0].next(arrived);
+      responses[0].complete();
+      expect(reconcile).toHaveBeenCalledOnceWith(arrived);
+      expect(setItemReady.calls.allArgs()).toEqual([[1, true]]);
+      expect(page.statusConfirm()).not.toBeNull();
+
+      page.confirmStatusChange({ kind: 'items', changes: [{ itemId: 1, ready: false }] });
+      expect(setItemReady.calls.mostRecent().args).toEqual([1, false]);
+      responses[1].next(cooking());
+      responses[1].complete();
+      expect(page.statusConfirm()).toBeNull();
+    });
+
+    it('con el ticket entero: si llega después de corregir, se aplica y la ventana sigue abierta', () => {
+      const page = board(cooking());
+      page.markTicketReady(cooking());
+      page.confirmStatusChange({ kind: 'ticket' });
+      jasmine.clock().tick(5_000);
+      page.onConfirmEdited();
+      responses[0].next(ticket('ready', [1, 2, 3].map((id) => dish(id, 'ready'))));
+      responses[0].complete();
+      TestBed.tick();
+      expect(page.boardTickets()[0].status).toBe('ready');
+      expect(page.statusConfirm()).not.toBeNull();
+    });
+
     it('si falla a mitad dice cuántos platos alcanzaron a guardarse', () => {
       const page = board(cooking());
       page.markTicketReady(cooking());
