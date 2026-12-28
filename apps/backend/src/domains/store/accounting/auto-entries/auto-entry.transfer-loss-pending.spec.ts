@@ -12,8 +12,9 @@ describe('AutoEntryService · pérdida de un traslado que falla antes del asient
       getFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
       isIntercompanyTransfer: jest.fn().mockResolvedValue(false),
     };
+    const stores = { findUnique: jest.fn().mockResolvedValue({ timezone: 'America/Bogota' }) };
     const service = new AutoEntryService(
-      { withoutScope: () => ({}) } as any,
+      { withoutScope: () => ({ stores }) } as any,
       {} as any,
       scope as any,
       gate as any,
