@@ -6,7 +6,7 @@
 --     bank_payment_notices (+3 columnas opcionales, sin valor).
 --   Expected row changes: INSERT de un «Correo principal» por cada tienda que ya
 --     tiene dirección de avisos, con la MISMA dirección, correo, cuentas, código
---     de Gmail y último aviso. Nadie vuelve a configurar su reenvío.
+--     de Gmail y último aviso auténtico. Nadie vuelve a configurar su reenvío.
 --   Destructive operations: ninguna. payment_assistant_settings no cambia: sus
 --     columnas se conservan para poder volver a la versión anterior.
 --   FK/cascade risk: todas RESTRICT.
@@ -154,12 +154,22 @@ WITH created AS (
   )
   SELECT
     st."organization_id", 'store', s."store_id", 'Correo principal', s."authorized_forwarder_email",
-    CASE WHEN s."authorized_forwarder_email" IS NOT NULL AND s."last_notice_at" IS NOT NULL THEN 'active' ELSE 'pending' END,
+    CASE WHEN ok."received_at" IS NOT NULL THEN 'active' ELSE 'pending' END,
     TRUE, s."mailbox_local_part", s."mailbox_domain", s."mailbox_rotated_at",
-    CASE WHEN s."authorized_forwarder_email" IS NOT NULL THEN s."last_notice_at" END, s."last_notice_at",
+    ok."received_at", ok."received_at",
     s."gmail_code_encrypted", s."gmail_code_received_at", s."gmail_code_expires_at", s."connection_guide", s."updated_by_user_id"
   FROM "payment_assistant_settings" s
   JOIN "stores" st ON st."id" = s."store_id"
+  -- `last_notice_at` también cambiaba con avisos sin comprobar: solo uno auténtico
+  -- prueba la conexión. La firma de Nequi todavía no se puede comprobar.
+  LEFT JOIN LATERAL (
+    SELECT MAX(n."received_at") AS "received_at"
+    FROM "bank_payment_notices" n
+    WHERE n."store_id" = s."store_id"
+      AND s."authorized_forwarder_email" IS NOT NULL
+      AND n."forwarder_authorized"
+      AND (n."signature_verified" OR n."bank" = 'nequi')
+  ) ok ON TRUE
   WHERE s."mailbox_local_part" IS NOT NULL
     AND s."mailbox_domain" IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM "payment_notice_source_stores" x WHERE x."store_id" = s."store_id")

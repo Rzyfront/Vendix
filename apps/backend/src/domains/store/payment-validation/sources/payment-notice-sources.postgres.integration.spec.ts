@@ -101,13 +101,13 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
 
   interface Mail { mailbox_local_part: string; email: string | null }
 
-  /** El aviso del banco, reenviado por ese correo. */
-  function send(mail: Mail, amount: number, last4: string) {
+  /** El aviso del banco, reenviado por ese correo. `messageId` igual = el mismo mensaje. */
+  function send(mail: Mail, amount: number, last4: string, messageId?: string) {
     const day = TODAY.split('-').reverse().join('/');
     const text =
       `Bancolombia: Recibiste una transferencia por $${amount.toLocaleString('en-US')} de ANA RUIZ en tu cuenta *${last4}, ` +
       `el ${day} a las ${NOW}.`;
-    return deliverMail(mail, 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>', text);
+    return deliverMail(mail, 'Avisos <alertasynotificaciones@notificacionesbancolombia.com>', text, messageId);
   }
 
   /** Un aviso de Nequi: nunca dice la cuenta. `recipient` es a quién lo firmó el banco. */
@@ -123,11 +123,11 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
     );
   }
 
-  function deliverMail(mail: Mail, from: string, text: string) {
+  function deliverMail(mail: Mail, from: string, text: string, messageId = `${run}-${++sequence}`) {
     const id = `${run}-${++sequence}`;
     const raw = Buffer.from(
       `From: ${from}\r\nSubject: Notificacion\r\n` +
-      `Message-ID: <${id}@banco.example>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n`,
+      `Message-ID: <${messageId}@banco.example>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n`,
     );
     return receiver().receive({
       recipient: `${mail.mailbox_local_part}@${DOMAIN}`,
@@ -158,6 +158,20 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
           create: [{ amount, state: 'pending', store_payment_method_id: await methodOf(storeId), bank_account_id: accountId }],
         },
       },
+    });
+  }
+  /** Una transferencia de mostrador: nace cobrada, sin pasar por «Por validar». */
+  async function collectedSale(storeId: number, accountId: number, amount: number) {
+    return db.orders.create({
+      data: {
+        store_id: storeId, order_number: `CO-${run}-${++sequence}`, state: 'finished', channel: 'pos',
+        subtotal_amount: amount, grand_total: amount, remaining_balance: 0,
+        order_items: { create: [{ product_name: 'Camisa', quantity: 1, unit_price: amount, total_price: amount }] },
+        payments: {
+          create: [{ amount, state: 'succeeded', store_payment_method_id: await methodOf(storeId), bank_account_id: accountId }],
+        },
+      },
+      include: { payments: true },
     });
   }
   const methodOf = async (storeId: number) =>
@@ -194,7 +208,20 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
     const old = { mailbox_local_part: mail.mailbox_local_part, mailbox_domain: DOMAIN, authorized_forwarder_email: mail.email, last_notice_at: new Date() };
     const store = await seedStore('1111', old);
     const removed = await seedStore('1112', { ...old, mailbox_local_part: `pagos-${'b'.repeat(19)}${run}` });
+    const unproven = await seedStore('1114', { ...old, mailbox_local_part: `pagos-${'d'.repeat(19)}${run}` });
+    const received = (storeId: number, authentic: boolean) =>
+      db.bank_payment_notices.create({
+        data: {
+          store_id: storeId, status: authentic ? 'unassigned' : 'untrusted', bank: 'bancolombia', parse_status: 'template',
+          signature_verified: authentic, forwarder_authorized: true, ses_message_id: `antes-${storeId}`,
+          content_hash: `antes-${storeId}`, received_at: new Date(),
+        },
+      });
+    await received(store.storeId, true);
+    await received(unproven.storeId, false);
     await migrate(1);
+    // Solo le habían llegado avisos sin comprobar: recibe igual, pero no dice «Conectado».
+    expect((await asOwner(unproven.storeId, () => sources.list())).sources).toMatchObject([{ state: 'unconfirmed', last_notice_at: null }]);
     const listed = await asOwner(store.storeId, () => sources.list());
     expect(listed.sources).toMatchObject([{ name: 'Correo principal', email: mail.email, state: 'connected', bank_account_ids: [store.accountId] }]);
 
@@ -258,6 +285,34 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
     expect(await usable(store.storeId, other)).toHaveLength(1);
   });
 
+  it('uno sin comprobar, descartado a mano, no descarta el auténtico que llega por el otro correo', async () => {
+    const store = await seedStore('4545');
+    const [one, two] = [await addMail([store.storeId], [store.accountId], true), await addMail([store.storeId], [store.accountId])];
+    const discard = (id: number) =>
+      db.bank_payment_notices.update({ where: { id }, data: { status: 'discarded', status_reason: 'manual' } });
+    const [doubtful, authentic] = [nextAmount(), nextAmount()];
+    signatures.verify.mockResolvedValueOnce({ ...signed, verified: false });
+    await send(one, doubtful, '4545');
+    await discard((await noticesOf(store.storeId, doubtful))[0].id);
+    await send(two, doubtful, '4545');
+    expect(await usable(store.storeId, doubtful)).toHaveLength(1);
+    // Si el descartado sí era auténtico, su copia tampoco es dinero nuevo.
+    await send(one, authentic, '4545');
+    await discard((await noticesOf(store.storeId, authentic))[0].id);
+    await send(two, authentic, '4545');
+    expect(await usable(store.storeId, authentic)).toHaveLength(0);
+  });
+
+  it('el aviso que llega a la dirección de otro correo de la lista lo dice, y no ofrece agregarlo', async () => {
+    const store = await seedStore('4646');
+    const [one, two] = [await addMail([store.storeId], [store.accountId], true), await addMail([store.storeId], [store.accountId])];
+    const amount = nextAmount();
+    await send({ ...one, email: two.email }, amount, '4646');
+    expect(await noticesOf(store.storeId, amount)).toMatchObject([
+      { status: 'untrusted', status_reason: 'other_mailbox', unlisted_forwarder_email: null },
+    ]);
+  });
+
   it('una tienda nunca ve los correos ni los avisos de otra', async () => {
     const [a, b] = [await seedStore('5551'), await seedStore('5552')];
     const mail = await addMail([b.storeId], [b.accountId], true);
@@ -289,6 +344,53 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       await send(mail, amount, '6661');
       expect(await usable(b.storeId, amount)).toHaveLength(1);
       expect(await noticesOf(a.storeId, amount)).toHaveLength(0);
+    });
+
+    it('si la otra ya cobró una transferencia igual en mostrador, pregunta; con su propio aviso, no', async () => {
+      const { a, b, mail } = await sharedPair('6670');
+      const amount = nextAmount();
+      const sale = await collectedSale(a.storeId, a.accountId, amount);
+      await pendingSale(b.storeId, a.accountId, amount);
+      await send(mail, amount, '6670');
+      expect([...(await noticesOf(a.storeId, amount)), ...(await noticesOf(b.storeId, amount))]).toHaveLength(0);
+      const [held] = await asOwner(a.storeId, () => holds.list());
+      expect(held).toMatchObject({ reason: 'several_stores' });
+      expect(held.stores.map((store) => store.id).sort()).toEqual([a.storeId, b.storeId].sort());
+
+      // Era el de mostrador. El siguiente ya solo puede ser de la otra.
+      const { notice_id } = await asOwner(a.storeId, () => holds.assign(held.id, a.storeId));
+      await db.bank_payment_notice_uses.create({
+        data: { store_id: a.storeId, notice_id, source_type: 'order_payment', source_id: sale.payments[0].id, method: 'manual' },
+      });
+      await send(mail, amount, '6670');
+      expect(await usable(b.storeId, amount)).toHaveLength(1);
+    });
+
+    it('el mismo mensaje entregado dos veces a la vez no queda en espera y además usable', async () => {
+      const { a, b, mail } = await sharedPair('6671');
+      const [amount, id] = [nextAmount(), `${run}-repetido`];
+      await send(mail, amount, '6671', id);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(1);
+      await pendingSale(b.storeId, a.accountId, amount);
+      // La segunda entrega miró antes de que la primera terminara.
+      const seen = jest.spyOn(holds, 'alreadySeen').mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      expect(await send(mail, amount, '6671', id)).toEqual({ status: 'duplicate' });
+      seen.mockRestore();
+      expect(await noticesOf(b.storeId, amount)).toHaveLength(0);
+      expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(1);
+    });
+
+    it('el correo que pasa a una tienda que ya tiene el suyo deja su propia copia', async () => {
+      const [a, b] = [await seedStore('6672'), await seedStore('6673')];
+      const [moved, own] = [await addMail([a.storeId], [a.accountId], true), await addMail([b.storeId], [b.accountId], true)];
+      await asOwner(a.storeId, () =>
+        sources.update(moved.id, { store_ids: [a.storeId, b.storeId], bank_account_ids: [a.accountId, b.accountId] }));
+      await asOwner(b.storeId, () => sources.update(moved.id, { store_ids: [b.storeId], bank_account_ids: [b.accountId] }));
+      const [amount, id] = [nextAmount(), `${run}-movido`];
+      await send(own, amount, '6673', id);
+      await send(moved, amount, '6673', id);
+      const all = await noticesOf(b.storeId, amount);
+      expect(all).toMatchObject([{ source_id: own.id, status: 'unassigned' }, { source_id: moved.id, status: 'discarded' }]);
     });
 
     it('si las dos tienen una venta igual, ninguna lo usa hasta que una persona elige, y solo una vez', async () => {
@@ -387,6 +489,18 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       for (const each of [second, own]) await send(each, amount, '6668');
       expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
       expect(await both(a, b, amount)).toHaveLength(0);
+    });
+
+    it('uno sin comprobar, descartado mientras esperaba, no descarta el auténtico', async () => {
+      const { a, b, mail } = await sharedPair('6674');
+      const second = await addMail([a.storeId, b.storeId], [a.accountId]);
+      const amount = nextAmount();
+      signatures.verify.mockResolvedValueOnce({ ...signed, verified: false });
+      await send(mail, amount, '6674');
+      const [held] = await asOwner(a.storeId, () => holds.list());
+      await asOwner(a.storeId, () => holds.discard(held.id));
+      await send(second, amount, '6674');
+      expect(await asOwner(a.storeId, () => holds.list())).toMatchObject([{ trusted: true }]);
     });
 
     it('el auténtico toma el lugar del que no se pudo comprobar', async () => {

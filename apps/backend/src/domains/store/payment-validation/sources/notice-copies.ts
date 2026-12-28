@@ -29,6 +29,8 @@ export interface NoticeData {
   received_at: Date;
 }
 
+const AUTHENTIC = { signature_verified: true, forwarder_authorized: true } as const;
+
 export interface TwinRow {
   id: number;
   store_id: number;
@@ -59,8 +61,11 @@ export function contentHash(base: string, source: Pick<StoreSource, 'id' | 'is_p
 
 /** Las huellas que ese correo pudo dejar: el primero cambia la suya al compartirse. */
 export function ownHashes(base: string, source: Pick<StoreSource, 'id' | 'is_primary'>): string[] {
-  return source.is_primary ? [base, sourceHash(base, source.id)] : [sourceHash(base, source.id)];
+  return source.is_primary ? sourceHashes(base, source.id) : [sourceHash(base, source.id)];
 }
+
+/** Todas las que pudo dejar, aunque ya no sea el primero de la tienda. Solo para buscar entre los avisos de ese correo. */
+export const sourceHashes = (base: string, sourceId: number): string[] => [base, sourceHash(base, sourceId)];
 
 const plain = (name: string) =>
   name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -176,14 +181,15 @@ export async function findTwin(db: any, source: CopySource, data: NoticeData, ba
         {
           OR: [
             { status: { in: ['unassigned', 'untrusted', 'assigned'] } },
-            // Descartado a mano: su copia tampoco es dinero nuevo.
-            { status: 'discarded', status_reason: 'manual' },
+            // Descartado a mano: su copia tampoco es dinero nuevo. Si no se pudo
+            // comprobar, descartarlo no dice nada del auténtico que llega después.
+            { status: 'discarded', status_reason: 'manual', ...(trusted ? AUTHENTIC : {}) },
           ],
         },
       ],
       // Una copia sin comprobar no ocupa el lugar de la auténtica.
       copies: {
-        none: { source_id: source.id, ...(trusted ? { signature_verified: true, forwarder_authorized: true } : {}) },
+        none: { source_id: source.id, ...(trusted ? AUTHENTIC : {}) },
       },
     },
     orderBy: { id: 'asc' },

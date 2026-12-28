@@ -7,7 +7,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { neverSendsAccount, supportedBank } from '../payment-validation.types';
 import type { PaymentNoticeOutcome } from '../inbound/payment-notice.types';
 import { LoadedPayment, PaymentMatchingService, lastDigits } from '../services/payment-matching.service';
-import { amountMatches, noticeBankAgrees, withinWindow } from '../services/payment-scoring';
+import { hasCollectedWithoutNotice } from '../auto/collected-transfers';
+import { amountMatches, amountRangeForNotice, noticeBankAgrees, withinWindow } from '../services/payment-scoring';
 import { accountsThatMayReceive, provenLast4 } from '../services/recipient-account.util';
 import { accountsVisibleTo, manageableStores } from './notice-source.access';
 import {
@@ -23,7 +24,7 @@ import {
   replaceHeld,
   settleHeld,
 } from './held-copies';
-import { lockPayment, NoticeData, ownHashes, saveNotice } from './notice-copies';
+import { lockPayment, NoticeData, saveNotice, sourceHashes } from './notice-copies';
 import { isListed, sourceAccounts, SOURCE_RELATIONS, storeSources } from './notice-source.store';
 
 /** Lo que cada tienda sabe de un aviso. */
@@ -33,6 +34,8 @@ interface StoreAnswer {
   owns_account: boolean;
   /** Tiene una venta pendiente por ese valor. */
   has_sale: boolean;
+  /** Sus cuentas donde pudo entrar este dinero. */
+  account_ids: number[];
   last4: string | null;
   /** El aviso no dice la cuenta (Nequi) y pudo entrar a una que esta tienda ve. */
   may_own: boolean;
@@ -66,7 +69,8 @@ function choicesOf(candidates: number[], linked: Array<{ store_id: number }>, ac
 /**
  * QUI-1467 — un correo de la organización sirve a varias tiendas y el aviso no
  * dice de cuál es la venta. Va a la única dueña de la cuenta o, si la comparten,
- * a la única con una venta pendiente por ese valor. Dos tiendas con su propia
+ * a la única con una venta pendiente por ese valor, si ninguna otra ya cobró una
+ * transferencia igual sin aviso. Dos tiendas con su propia
  * Nequi en el mismo correo siempre son duda: tener la venta no prueba que el
  * dinero sea de esa tienda. Con duda no lo recibe
  * ninguna: queda aquí hasta que una persona elige. Nunca se copia a varias. Si
@@ -85,8 +89,11 @@ export class PaymentNoticeHoldsService {
   // ==================== Entrega ====================
 
   /** ¿Ese correo ya entregó este mensaje, a cualquiera de sus tiendas o a la espera? */
-  async alreadySeen(sourceId: number, key: { ses_message_id: string } | { content_hash: { in: string[] } }): Promise<boolean> {
-    const db = this.prisma.withoutScope();
+  async alreadySeen(
+    sourceId: number,
+    key: { ses_message_id: string } | { content_hash: { in: string[] } },
+    db: Pick<ReturnType<StorePrismaService['withoutScope']>, 'bank_payment_notices' | 'payment_notice_holds'> = this.prisma.withoutScope(),
+  ): Promise<boolean> {
     const where = { source_id: sourceId, ...key };
     return (
       !!(await db.bank_payment_notices.findFirst({ where, select: { id: true } })) ||
@@ -96,12 +103,15 @@ export class PaymentNoticeHoldsService {
 
   async deliver(delivery: Delivery): Promise<PaymentNoticeOutcome> {
     const { source, data, baseHash } = delivery;
-    if (await this.alreadySeen(source.id, { content_hash: { in: ownHashes(baseHash, source) } })) return { status: 'duplicate' };
+    const key = { content_hash: { in: sourceHashes(baseHash, source.id) } };
+    if (await this.alreadySeen(source.id, key)) return { status: 'duplicate' };
     const answers = await this.askAll(delivery);
     const route = await this.route(delivery, answers);
     const known = { ...data, destination_account_last4: onlyKnown(answers) };
     const noticeId = await this.prisma.withoutScope().$transaction(async (tx) => {
       await lockPayment(tx, source.organization_id, data, baseHash);
+      // Otra entrega del mismo mensaje pudo terminar mientras esta esperaba el candado.
+      if (await this.alreadySeen(source.id, key, tx)) return 'duplicate' as const;
       const { notice: twin, held } = await findOriginal(tx, source, known, baseHash);
       if (held && !canReplaceHeld(held, data)) {
         await joinHeld(tx, delivery, held);
@@ -120,6 +130,7 @@ export class PaymentNoticeHoldsService {
       if (held) await replaceHeld(tx, held, holdId);
       return null;
     }, { timeout: 20_000 });
+    if (noticeId === 'duplicate') return { status: 'duplicate' };
     return { status: 'accepted', notice_id: noticeId, kind: 'notice' };
   }
 
@@ -132,7 +143,8 @@ export class PaymentNoticeHoldsService {
     return answers;
   }
 
-  private async route({ source, data }: Delivery, answers: StoreAnswer[]): Promise<Route> {
+  private async route(delivery: Delivery, answers: StoreAnswer[]): Promise<Route> {
+    const { source, data } = delivery;
     if (data.amount == null || !data.occurred_at) return { reason: 'unreadable', candidates: source.store_ids };
     const owners = answers.filter((answer) => answer.owns_account);
     if (owners.length === 1) return this.ifOn(owners[0], 'no_sale');
@@ -142,12 +154,24 @@ export class PaymentNoticeHoldsService {
       return { reason: 'several_accounts', candidates: possible.map((answer) => answer.store_id) };
     }
     const candidates = owners.length ? owners : possible.length ? possible : answers;
-    const selling = candidates.filter((answer) => answer.has_sale);
-    if (selling.length === 1) return this.ifOn(selling[0], 'no_sale');
-    return {
-      reason: selling.length ? 'several_stores' : 'no_sale',
-      candidates: (selling.length ? selling : candidates).map((answer) => answer.store_id),
-    };
+    if (!candidates.some((answer) => answer.has_sale)) {
+      return { reason: 'no_sale', candidates: candidates.map((answer) => answer.store_id) };
+    }
+    // La que ya cobró una transferencia igual también está en duda: el aviso puede ser de esa venta.
+    const doubtful: StoreAnswer[] = [];
+    for (const answer of candidates) {
+      if (answer.has_sale || (await this.hasCollected(answer, delivery))) doubtful.push(answer);
+    }
+    if (doubtful.length === 1) return this.ifOn(doubtful[0], 'no_sale');
+    return { reason: 'several_stores', candidates: doubtful.map((answer) => answer.store_id) };
+  }
+
+  private hasCollected({ store_id, account_ids }: StoreAnswer, { source, data }: Delivery): Promise<boolean> {
+    return inStore(store_id, source.organization_id, async () => {
+      const settings = await this.matching.getSettings();
+      const range = amountRangeForNotice(data.amount as number, settings);
+      return hasCollectedWithoutNotice(this.prisma, store_id, account_ids, data.occurred_at as Date, range, settings);
+    });
   }
 
   /** Una tienda con el asistente apagado no recibe avisos: queda a la espera. */
@@ -178,12 +202,13 @@ export class PaymentNoticeHoldsService {
     const ofBank = accounts.filter((account) => noticeBankAgrees(data.bank, account.bank_name, account.bank_code) !== false);
     const reached = last4 ? ofBank.filter((account) => lastDigits(account.account_number) === last4) : [];
     // Sin saber la cuenta, una venta a otro banco tampoco es de este aviso.
-    const saleAccounts = last4 ? reached : ofBank;
+    const saleAccounts = (last4 ? reached : ofBank).map((account) => account.id);
     return {
       store_id: storeId,
       last4,
       owns_account: reached.length > 0,
-      has_sale: await this.hasSale(data, new Set(saleAccounts.map((account) => account.id))),
+      has_sale: await this.hasSale(data, new Set(saleAccounts)),
+      account_ids: saleAccounts,
       may_own: accounts.some((account) => possible.some((each) => each.id === account.id)),
       several_accounts: possible.length > 1,
     };

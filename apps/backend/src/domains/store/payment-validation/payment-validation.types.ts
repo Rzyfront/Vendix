@@ -263,6 +263,9 @@ export function signerPending(bank: SupportedBank | null): boolean {
   return bank?.status === 'active' && bank.sender_domains.length === 0;
 }
 
+/** Bancos cuya firma aún no se puede comprobar: sus avisos llegan bien y los revisa una persona. */
+export const SIGNER_PENDING_BANKS = SUPPORTED_BANKS.filter(signerPending).map((bank) => bank.key);
+
 // ===========================================================================
 // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md, H1-H15).
 // Contratos compartidos entre los adaptadores de IA (ai/adapters) y el

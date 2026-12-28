@@ -4,7 +4,7 @@ import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { S3Service } from '../../../../common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { SUPPORTED_BANKS, signerPending, supportedBank } from '../payment-validation.types';
+import { SIGNER_PENDING_BANKS, signerPending, supportedBank } from '../payment-validation.types';
 import type { BankGuideMailProvider, UpdateBankGuideDto } from '../dto/bank-guide.dto';
 import { DUPLICATE_SOURCE_REASON } from '../contracts/notice-source.contract';
 import { assertCanEditSource } from '../sources/notice-source.access';
@@ -60,9 +60,6 @@ interface NoticeRow {
   forwarder_authorized: boolean;
   received_at: Date;
 }
-
-/** Bancos cuya firma aún no se puede comprobar: sus avisos llegan bien y los revisa una persona. */
-const SIGNER_PENDING_BANKS = SUPPORTED_BANKS.filter(signerPending).map((bank) => bank.key);
 
 /**
  * Llegó bien y una persona lo descartó (la transferencia de prueba no es una

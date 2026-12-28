@@ -97,6 +97,8 @@ export async function findHeldTwin(db: any, source: CopySource, data: NoticeData
   ).map(toHeldRow);
   const alike: HeldTwin[] = rows
     .filter((row) => row.status !== 'duplicate' && row.source_id !== source.id)
+    // Descartar uno que no se pudo comprobar no descarta el auténtico que llega después.
+    .filter((row) => row.status !== 'discarded' || isTrusted(row.notice) || !isTrusted(data))
     .filter(
       ({ notice }) =>
         !readable || (notice.bank === data.bank && Number(notice.amount) === Number(data.amount) && sameFacts(notice, data)),

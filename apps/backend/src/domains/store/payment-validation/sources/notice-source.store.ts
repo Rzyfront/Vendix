@@ -3,7 +3,7 @@ import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { NoticeSourceStatus } from '../contracts/notice-source.contract';
-import { PAYMENT_MAILBOX_PREFIX } from '../payment-validation.types';
+import { PAYMENT_MAILBOX_PREFIX, SIGNER_PENDING_BANKS } from '../payment-validation.types';
 import type { SourceAccounts } from '../services/recipient-account.util';
 
 /** Un correo que avisa, como lo ve UNA tienda. */
@@ -167,6 +167,7 @@ export function asSettingsFields(source: StoreSource): Record<string, unknown> {
 
 interface PrimaryDb {
   payment_notice_sources: { create(args: unknown): Promise<SourceRow> };
+  bank_payment_notices: { findFirst(args: unknown): Promise<{ received_at: Date } | null> };
 }
 
 /** «Correo principal»: la conexión que estaba en la configuración de la tienda, tal cual. */
@@ -175,7 +176,20 @@ export async function createPrimarySource(
   args: { storeId: number; organizationId: number; settings: Record<string, any>; accountIds: number[]; isFirst: boolean },
 ): Promise<StoreSource> {
   const { settings } = args;
-  const confirmed = settings.authorized_forwarder_email ? (settings.last_notice_at ?? null) : null;
+  // `last_notice_at` de antes también cambiaba con avisos sin comprobar: no prueba la conexión.
+  const authentic =
+    args.isFirst && settings.authorized_forwarder_email && settings.last_notice_at
+      ? await tx.bank_payment_notices.findFirst({
+          where: {
+            store_id: args.storeId,
+            forwarder_authorized: true,
+            OR: [{ signature_verified: true }, { bank: { in: SIGNER_PENDING_BANKS } }],
+          },
+          orderBy: { received_at: 'desc' },
+          select: { received_at: true },
+        })
+      : null;
+  const confirmed = authentic?.received_at ?? null;
   const row = await tx.payment_notice_sources.create({
     data: {
       organization_id: args.organizationId,
@@ -183,13 +197,13 @@ export async function createPrimarySource(
       store_id: args.storeId,
       name: 'Correo principal',
       email: settings.authorized_forwarder_email ?? null,
-      status: args.isFirst && confirmed ? 'active' : 'pending',
+      status: confirmed ? 'active' : 'pending',
       is_primary: args.isFirst,
       mailbox_local_part: settings.mailbox_local_part,
       mailbox_domain: settings.mailbox_domain,
       mailbox_rotated_at: settings.mailbox_rotated_at ?? null,
-      confirmed_at: args.isFirst ? confirmed : null,
-      last_notice_at: args.isFirst ? (settings.last_notice_at ?? null) : null,
+      confirmed_at: confirmed,
+      last_notice_at: confirmed,
       gmail_code_encrypted: settings.gmail_code_encrypted ?? null,
       gmail_code_received_at: settings.gmail_code_received_at ?? null,
       gmail_code_expires_at: settings.gmail_code_expires_at ?? null,

@@ -408,6 +408,7 @@ export const NOTICE_REASON_LABELS: Record<string, string> = {
   not_payment_notice: 'No es un aviso de transferencia',
   unsigned: 'Sin firma del banco',
   forwarder_not_authorized: 'Reenviado desde un correo que no está en la lista',
+  other_mailbox: 'Llegó a la dirección de otro correo: copia en el reenvío la dirección de Vendix del correo que lo envió',
   manual: 'Descartado a mano',
   source_paused: 'Llegó por un correo que está en pausa',
   source_removed: 'Llegó por un correo que quitaste',
@@ -418,6 +419,7 @@ export const NOTICE_REASON_LABELS: Record<string, string> = {
 export const UNTRUSTED_WHY: Record<string, string> = {
   unsigned: 'No pudimos comprobar que el correo lo haya firmado el banco.',
   forwarder_not_authorized: 'Llegó reenviado desde un correo que no está en la lista del asistente.',
+  other_mailbox: 'El reenvío usa la dirección de Vendix de otro correo de la lista. Copia la del correo que lo envió.',
   source_paused: 'Llegó por un correo que está en pausa.',
   source_removed: 'Llegó por un correo que quitaste de la lista.',
 };

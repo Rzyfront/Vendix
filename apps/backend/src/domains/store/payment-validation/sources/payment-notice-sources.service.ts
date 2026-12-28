@@ -315,6 +315,9 @@ export class PaymentNoticeSourcesService {
         const shared = storeIds.length > 1;
         data.scope = shared ? 'organization' : 'store';
         data.store_id = shared ? null : storeIds[0];
+        // La tienda que se lo queda ya tiene su primero: dos compartirían la huella de sus avisos.
+        const others = shared ? [] : (await storeSources(tx, storeIds[0])).filter((other) => other.id !== id);
+        if (others.some((other) => other.is_primary && other.scope === 'store')) data.is_primary = false;
         if (source.email) await assertEmailFreeIn(tx, source.id, source.email, storeIds);
         await tx.payment_notice_source_stores.deleteMany({ where: { source_id: id, store_id: { notIn: storeIds } } });
         await tx.payment_notice_source_stores.createMany({

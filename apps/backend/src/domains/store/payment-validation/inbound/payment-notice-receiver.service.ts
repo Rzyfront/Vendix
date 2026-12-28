@@ -29,7 +29,7 @@ import {
 import { looksLikeNequiIncoming, readNequiNotice } from './nequi-notice.parser';
 import { onlyAccountOfBank } from '../services/recipient-account.util';
 import { saveFromStoreMail } from '../sources/held-copies';
-import { NoticeData, ownHashes } from '../sources/notice-copies';
+import { NoticeData, ownHashes, sourceHashes } from '../sources/notice-copies';
 import {
   createPrimarySource,
   lockAssistant,
@@ -289,11 +289,15 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     const trusted = signature.verified && forwarderAuthorized && listening;
     // The bank is proven, or Vendix cannot check this bank yet: the mail itself did its job.
     const fromBank = signature.verified || signerPending(bank);
+    const misdirected =
+      listening && fromBank && !!forwarder && !forwarderAuthorized && (await this.isAnotherListedMail(source, forwarder));
     const refusal = !listening
       ? `source_${source.status}`
-      : !signature.verified
-        ? 'unsigned'
-        : 'forwarder_not_authorized';
+      : misdirected
+        ? 'other_mailbox'
+        : !signature.verified
+          ? 'unsigned'
+          : 'forwarder_not_authorized';
     // QUI-1450: Nequi never says which account received the money. It is proven
     // only when the bank signed `To`, it is the registered owner, and that mail
     // has a single account of that bank. Otherwise a person decides.
@@ -320,7 +324,7 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
       forwarder_authorized: forwarderAuthorized,
       status_reason: trusted ? null : refusal,
       // An authentic notice from a mail that is not in the list: the store is offered to add it.
-      ...(listening && fromBank && forwarder && !forwarderAuthorized ? { unlisted_forwarder_email: forwarder } : {}),
+      ...(listening && fromBank && forwarder && !forwarderAuthorized && !misdirected ? { unlisted_forwarder_email: forwarder } : {}),
       ses_message_id: delivery.ses_message_id,
       raw_bucket: delivery.raw_bucket,
       raw_key: delivery.raw_key,
@@ -346,6 +350,21 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     return outcome;
   }
 
+  /** That mail is in the list of these stores: only its forwarding points to the address of another one. */
+  private async isAnotherListedMail(source: StoreSource, forwarder: string): Promise<boolean> {
+    const others = await this.prisma.withoutScope().payment_notice_sources.findMany({
+      where: {
+        id: { not: source.id },
+        organization_id: source.organization_id,
+        status: { not: 'removed' },
+        email: { not: null },
+        stores: { some: { store_id: { in: source.store_ids } } },
+      },
+      select: { email: true },
+    });
+    return others.some((other) => normalizeForwarder(other.email) === forwarder);
+  }
+
   private async store(
     inbox: Inbox,
     data: NoticeData,
@@ -355,7 +374,7 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     const { source, store_id } = inbox;
     const content_hash = { in: ownHashes(baseHash, source) };
     const repeated = await this.prisma.bank_payment_notices.findFirst({ where: { store_id, content_hash }, select: { id: true } });
-    if (repeated || (await this.holds.alreadySeen(source.id, { content_hash }))) return { status: 'duplicate' };
+    if (repeated || (await this.holds.alreadySeen(source.id, { content_hash: { in: sourceHashes(baseHash, source.id) } }))) return { status: 'duplicate' };
     const sources = await storeSources(this.prisma, store_id);
     const last4 = recipientProven
       ? await onlyAccountOfBank(this.prisma, data.bank, source.account_ids, await sourceAccounts(this.prisma, sources, source.id))

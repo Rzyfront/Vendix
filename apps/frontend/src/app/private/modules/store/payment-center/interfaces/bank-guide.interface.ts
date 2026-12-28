@@ -208,6 +208,13 @@ function refusedText(reason: string | null | undefined): NoticeProblem {
       step: GUIDE_STEP.mail,
     };
   }
+  if (reason === 'other_mailbox') {
+    return {
+      title: 'Llegó un aviso de otro correo de tu lista',
+      fix: 'Ese otro correo está reenviando a la dirección de este. Abre su guía en el Asistente de validación, copia su dirección de Vendix y cámbiala en su reenvío.',
+      step: null,
+    };
+  }
   if (reason === 'source_paused') {
     return {
       title: 'Este correo está en pausa',

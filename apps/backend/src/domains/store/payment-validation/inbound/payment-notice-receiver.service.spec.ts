@@ -491,6 +491,13 @@ describe('PaymentNoticeReceiverService', () => {
       expect(unsigned.created[0]).not.toHaveProperty('unlisted_forwarder_email');
     });
 
+    it('a listed mail that forwards to the address of another one is explained, not offered', async () => {
+      const h = build({ others: [{ id: 12, email: 'Otro@gmail.com', stores: [{ store_id: 3 }], accounts: [] }] });
+      await h.service.receive(delivery(bankMail(), { envelope_sender: 'otro+caf_=x@gmail.com' }));
+      expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'other_mailbox', forwarder_authorized: false });
+      expect(h.created[0]).not.toHaveProperty('unlisted_forwarder_email');
+    });
+
     it('the same payment through a second mail is kept as a copy that validates nothing', async () => {
       const h = build({
         source: { id: 12, is_primary: false },

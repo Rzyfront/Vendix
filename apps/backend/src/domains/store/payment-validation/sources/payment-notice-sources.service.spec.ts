@@ -243,6 +243,16 @@ describe('PaymentNoticeSourcesService (QUI-1467)', () => {
     await expect(shared.service.remove(1)).rejects.toMatchObject({ errorCode: 'PAYVAL_SOURCE_STORES_FORBIDDEN' });
   });
 
+  it('el correo que se queda en una tienda con su propio principal deja de ser el primero', async () => {
+    const shared = mail(1, { scope: 'organization', store_id: null, stores: [STORE, OTHER_STORE] });
+    const taken = build({ mails: [{ ...shared }, mail(2, { is_primary: true })] });
+    await taken.service.update(1, { store_ids: [STORE] });
+    expect(taken.mails.map((m) => m.is_primary)).toEqual([false, true]);
+    const alone = build({ mails: [{ ...shared }, mail(2)] });
+    await alone.service.update(1, { store_ids: [STORE] });
+    expect(alone.mails[0].is_primary).toBe(true);
+  });
+
   it('con una de sus tiendas desactivada, quien maneja las demás lo pausa, lo quita y saca esa tienda', async () => {
     const shared = () => build({
       mails: [mail(1, { scope: 'organization', store_id: null, stores: [STORE, OTHER_STORE] })],
