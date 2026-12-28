@@ -166,6 +166,13 @@ describe('CrmSegmentMembersImportTarget · rules of a row', () => {
     expect([row.action, row.status, codes(row.issues)]).toEqual(['skip', 'warning', ['already_member', 'partial_match']]);
   });
 
+  it('that customer repeats another row of the file → enters once, and the row still says a datum is of nobody', async () => {
+    const u = unit([VIP, MAYORISTAS], { 'ana@x.co': 12, [PHONE]: 12 });
+    const [first, again] = await validate(u, [staging(1, { email: 'ana@x.co', segment: 'VIP' }), staging(2, { document: '99', phone: PHONE, segment: 'VIP' })]);
+    expect([first.action, codes(first.issues)]).toEqual(['create', []]);
+    expect([again.action, again.status, codes(again.issues)]).toEqual(['skip', 'warning', ['duplicate_in_file', 'partial_match']]);
+  });
+
   it('segment: column, card, only one of the store; several without either → error', async () => {
     const people = { 'ana@x.co': 11 };
     const row = [staging(1, { email: 'ana@x.co' })];
