@@ -150,7 +150,8 @@ export class AiTopupService {
   }
 
   /**
-   * The key of a purchase whose answer never arrived (network down, page left).
+   * The key of a purchase whose end the person has not seen: its answer never
+   * arrived (network down, page left) or the bank had not confirmed it yet.
    * Kept for the tab, so opening again shows how it ended before offering
    * another one.
    */

@@ -290,6 +290,36 @@ describe('AiTopupModalComponent', () => {
     expect(emitted.length).toBe(1);
   });
 
+  it('reopening after the bank approved with the modal closed says so once, before offering another', () => {
+    const modal = create();
+    const emitted: AiTopup[] = [];
+    modal.purchased.subscribe((t) => emitted.push(t));
+    const reopen = () => {
+      modal.close();
+      fixture.detectChanges();
+      modal.isOpen.set(true);
+      fixture.detectChanges();
+      fixture.detectChanges();
+    };
+    const window = buyInWindow();
+    service.confirm.and.returnValue(answer(topup('pending', { payment_method: 'checkout' })));
+    window.onPending!({ id: 'tx-1', status: 'PENDING' });
+    expect(modal.step()).toBe('pending');
+
+    // The webhook or the cron credited it meanwhile: it comes back as paid.
+    summary.topups = [topup('paid', { payment_method: 'checkout' })];
+    summary.balance = { tokens: 100_000_000, next_expires_at: '2027-01-01T12:00:00Z' };
+    reopen();
+    expect(modal.step()).toBe('paid');
+    expect(text()).toContain('Recarga activa');
+    expect(emitted.length).toBe(1);
+
+    reopen();
+    expect(modal.step()).toBe('offer');
+    expect(text()).toContain('Ya tienes 100 M tokens');
+    expect(emitted.length).toBe(1);
+  });
+
   it('cannot be closed while the charge is on its way', () => {
     service.purchase.and.returnValue(NEVER);
     const modal = create();

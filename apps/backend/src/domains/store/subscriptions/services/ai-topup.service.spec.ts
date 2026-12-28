@@ -1197,6 +1197,31 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     });
   });
 
+  it('a newer rejection does not hide another payment the bank is still working on', async () => {
+    const { service, client, rows } = setup();
+    const { id } = await service.purchase(1, window(), T0);
+    const pse = txn('PENDING', { id: 'txn-pse', created_at: '2026-12-02T12:01:00.000Z' });
+    const nequi = txn('DECLINED', { id: 'txn-nequi', created_at: '2026-12-02T12:03:00.000Z' });
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [...pse.data, ...nequi.data],
+    } as any);
+
+    expect(await service.confirm(1, id, {}, later)).toMatchObject({
+      state: 'pending',
+      awaiting_payment: false,
+    });
+    // Leaving it still needs the person to accept that both could be charged.
+    expect((await service.abandon(1, id, {}, later)).state).toBe('pending');
+    // Another purchase shows the one in process instead of charging.
+    expect((await service.purchase(1, window({ idempotencyKey: 'key-otra-compra' }), later)).id).toBe(id);
+    expect(rows).toHaveLength(1);
+
+    // A rejection noted before the bank took the other payment is reopened.
+    Object.assign(rows[0], { state: 'failed', gateway_transaction_id: 'txn-nequi' });
+    expect(await service.confirm(1, id, {}, later)).toMatchObject({ state: 'pending' });
+    expect(rows[0].gateway_transaction_id).toBe('txn-pse');
+  });
+
   it('a returned payment takes back the unused tokens', async () => {
     const { service, client, rows } = setup();
     await service.purchase(1, window(), T0);

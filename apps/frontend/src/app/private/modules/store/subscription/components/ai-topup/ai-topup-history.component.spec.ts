@@ -61,7 +61,7 @@ describe('AiTopupHistoryComponent (QUI-1475)', () => {
     expect(text()).toContain('PSE');
     expect(text()).toContain('Te quedan 40 M');
     expect(text()).toContain('Vence el 1 ');
-    expect(text()).toContain('Vencida');
+    expect(text()).toContain('Vencida: quedaron 40 M sin usar');
 
     fixture.componentInstance.load();
     fixture.detectChanges();

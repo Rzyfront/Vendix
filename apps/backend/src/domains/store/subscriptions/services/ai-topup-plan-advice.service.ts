@@ -129,16 +129,24 @@ export class AiTopupPlanAdviceService {
     // first and is invoiced with its tax.
     const invoicedPlan = sub.state === 'trial' ? null : sub.plan;
     const fewestTokens = Math.min(...offers.map((o) => o.tokens));
-    const candidates: Candidate[] = await Promise.all(
+    const quoted = await Promise.all(
       listed
         .map((p) => ({
           p,
           extraTokens: aiPoolLimitsFromPlan(p).monthly_tokens - currentTokens,
         }))
         .filter(({ extraTokens }) => extraTokens > fewestTokens)
-        .map(async ({ p, extraTokens }) => {
+        .map(async ({ p, extraTokens }): Promise<Candidate | null> => {
           const override = overrides.find((o) => o.base_plan_id === p.id);
-          const quote = await this.proration.preview(sub.id, p.id);
+          // A plan that cannot be quoted is left out; the others still show.
+          const quote = await this.proration.preview(sub.id, p.id).catch((err) => {
+            this.logger.warn(
+              `AI_TOPUP_PLAN_QUOTE_FAILED storeId=${storeId} planId=${p.id}: ` +
+                `${err instanceof Error ? err.message : err}`,
+            );
+            return null;
+          });
+          if (!quote) return null;
           return {
             code: override?.custom_code ?? p.code,
             name: override?.custom_name ?? p.name,
@@ -154,6 +162,7 @@ export class AiTopupPlanAdviceService {
           };
         }),
     );
+    const candidates = quoted.filter((c): c is Candidate => c !== null);
 
     const better: Record<string, AiTopupBetterPlan> = {};
     for (const offer of offers) {

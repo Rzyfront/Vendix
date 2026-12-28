@@ -32,6 +32,7 @@ import {
   AI_TOPUP_NO_CARD_ERROR,
   AI_TOPUP_OFFER_CHANGED_ERRORS,
   AiTopup,
+  AiTopupBalance,
   AiTopupBetterPlan,
   AiTopupOffer,
   AiTopupPaymentMethod,
@@ -241,6 +242,14 @@ let nextModalId = 0;
                 Por ahora no hay recargas disponibles.
               </p>
             } @else {
+              @if (balance(); as b) {
+                @if (b.tokens > 0) {
+                  <p class="text-sm text-text-secondary">
+                    Ya tienes <strong class="text-text-primary">{{ tokens(b.tokens) }} tokens</strong>
+                    de recargas sin usar.
+                  </p>
+                }
+              }
               <fieldset class="flex flex-col gap-2 min-w-0" [disabled]="busy()">
                 <legend class="mb-2 text-sm font-semibold text-text-primary">Escoge tu recarga</legend>
                 @for (o of offers(); track o.code) {
@@ -467,6 +476,7 @@ export class AiTopupModalComponent {
 
   readonly offers = signal<AiTopupOffer[]>([]);
   readonly savedCard = signal<AiTopupSummary['saved_card']>(null);
+  readonly balance = signal<AiTopupBalance | null>(null);
   readonly loading = signal(false);
   readonly loadFailed = signal(false);
   /** Nothing is chosen for the person: neither the size nor how to pay. */
@@ -567,7 +577,6 @@ export class AiTopupModalComponent {
     this.ask(
       this.topups.purchase(this.idempotencyKey, offer, method),
       (topup) => {
-        this.topups.setUnanswered(null);
         // The store may already have another payment going on: show that one
         // instead of opening a window for something the person did not pick.
         const isThisSale =
@@ -713,6 +722,7 @@ export class AiTopupModalComponent {
     const checkout = topup.checkout;
     if (!checkout) return this.applyResult(topup);
     const session = this.session;
+    this.topups.setUnanswered(topup.idempotency_key);
     this.result.set(topup);
     this.step.set('unfinished');
     this.busy.set(true);
@@ -744,6 +754,8 @@ export class AiTopupModalComponent {
   }
 
   private applyResult(topup: AiTopup): void {
+    // Until its end is seen, the next opening looks for this purchase first.
+    this.topups.setUnanswered(topup.state === 'pending' ? topup.idempotency_key : null);
     this.result.set(topup);
     this.confirmingLeave.set(false);
     this.errorMessage.set(null);
@@ -848,14 +860,15 @@ export class AiTopupModalComponent {
         next: (res) => {
           if (session !== this.session) return;
           this.loading.set(false);
-          const { offers, saved_card, topups } = res.data;
+          const { offers, saved_card, balance, topups } = res.data;
+          this.balance.set(balance);
           this.offers.set(offers);
           this.savedCard.set(saved_card);
           if (!offers.some((o) => o.code === this.selectedCode())) this.selectedCode.set(null);
           if (this.method() === 'card' && !saved_card) this.method.set(null);
           if (this.step() !== 'offer') return;
-          // A purchase whose answer was lost, or one still going on, is shown
-          // before offering another.
+          // A purchase whose end was not seen (even if it is already credited),
+          // or one still going on, is shown before offering another.
           const lost = this.topups.unanswered();
           const known =
             topups.find((t) => lost !== null && t.idempotency_key === lost) ??

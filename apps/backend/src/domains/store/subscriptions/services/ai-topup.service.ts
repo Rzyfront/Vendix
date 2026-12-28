@@ -1247,13 +1247,10 @@ export class AiTopupService {
           `txns=${approvals.map((t) => t.id).join(',')}`,
       );
     }
-    const approved = approvals[0];
-    const latest = txns.reduce<WompiTransactionData | null>(
-      (acc, t) =>
-        !acc || new Date(t.created_at) > new Date(acc.created_at) ? t : acc,
-      null,
-    );
-    const txn = approved ?? latest;
+    // The same reference can be paid from two tabs: a newer rejection does not
+    // settle the purchase while the bank still works on another payment of it.
+    const inProcess = txns.filter((t) => t.status === WompiTransactionStatus.PENDING);
+    const txn = approvals[0] ?? this.latestOf(inProcess) ?? this.latestOf(txns);
 
     if (!txn) {
       if (now.getTime() - row.created_at.getTime() >= AI_TOPUP_PENDING_ORPHAN_MS) {
@@ -1266,6 +1263,14 @@ export class AiTopupService {
       return row;
     }
     return this.applyOutcome(row, this.outcomeFromTransaction(txn), now);
+  }
+
+  private latestOf(txns: WompiTransactionData[]): WompiTransactionData | null {
+    return txns.reduce<WompiTransactionData | null>(
+      (acc, t) =>
+        !acc || new Date(t.created_at) > new Date(acc.created_at) ? t : acc,
+      null,
+    );
   }
 
   /** Wompi's own payment time: `finalized_at`, else `created_at`. */

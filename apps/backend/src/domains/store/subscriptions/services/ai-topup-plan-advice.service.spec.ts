@@ -243,6 +243,16 @@ describe('AiTopupPlanAdviceService', () => {
     expect(await service.forOffers(1, OFFERS)).toEqual({});
   });
 
+  it('a plan that cannot be quoted does not hide the others', async () => {
+    const { service, prisma } = setup([plan(2, 80_000, 500_000_000), plan(3, 75_000, 250_000_000)]);
+    const find = prisma.subscription_plans.findUnique.getMockImplementation();
+    prisma.subscription_plans.findUnique.mockImplementation(async (args: any) => {
+      if (args.where.id === 3) throw new Error('down');
+      return find(args);
+    });
+    expect((await service.forOffers(1, [OFFERS[1]])).medium.plan_code).toBe('plan-2');
+  });
+
   it('a failure never blocks the purchase', async () => {
     const { service, prisma } = setup([]);
     prisma.subscription_plans.findMany.mockRejectedValue(new Error('down'));

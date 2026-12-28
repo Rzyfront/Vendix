@@ -115,7 +115,12 @@ export class AiTopupHistoryComponent {
       return topup.awaiting_payment ? 'Pago sin confirmar' : 'Pago en confirmación';
     }
     if (topup.state === 'reversed') return 'Pago devuelto: lo que quedaba ya no cuenta';
-    if (topup.expired) return 'Vencida';
+    if (topup.expired) {
+      const unused = topup.tokens_purchased - topup.tokens_used;
+      return unused > 0
+        ? `Vencida: quedaron ${formatAiTokens(unused)} sin usar`
+        : 'Usada por completo';
+    }
     return topup.tokens_remaining > 0
       ? `Te quedan ${formatAiTokens(topup.tokens_remaining)}`
       : 'Usada por completo';
