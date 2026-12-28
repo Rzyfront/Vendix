@@ -284,6 +284,11 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                                   <p class="truncate text-xs text-text-secondary">{{ account.name }}</p>
                                 }
                                 <p class="break-all font-medium tabular-nums">{{ account.account_number }}</p>
+                                @if (account.bre_b_key) {
+                                  <p class="break-all text-xs text-text-secondary">
+                                    Llave Bre-B: <span class="font-medium text-text-primary">{{ account.bre_b_key }}</span>
+                                  </p>
+                                }
                               </div>
                             </li>
                           }

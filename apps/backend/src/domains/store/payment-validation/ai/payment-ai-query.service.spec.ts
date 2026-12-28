@@ -524,6 +524,6 @@ describe('T153/T154: nada queda «Pendiente» para siempre', () => {
       readRow(),
     ]);
     expect(out.verdict?.explanation).toBe('Coincide el valor. Pagó desde Nequi.');
-    expect(out.comparison[1]).toMatchObject({ match: 'unknown', note: 'Pagó desde Nequi. Escribe el nombre del banco en la cuenta' });
+    expect(out.comparison[1]).toMatchObject({ match: 'unknown', note: 'Pagó desde Nequi. Elige el banco de la cuenta' });
   });
 });

@@ -42,6 +42,8 @@ export interface PublicBankAccount {
   name: string | null;
   bank_name: string;
   account_number: string;
+  /** Llave Bre-B, si la tienda la tiene (QUI-1461). */
+  bre_b_key?: string | null;
   image_url: string | null;
 }
 

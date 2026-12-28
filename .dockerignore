@@ -8,7 +8,8 @@
 # Docker lee el `.dockerignore` de la RAÍZ DEL CONTEXTO, no el del directorio
 # del Dockerfile: al mover el contexto, `apps/frontend/.dockerignore` dejó de
 # aplicar y el contexto pasó de ~5 MB a 6,4 GB. Este archivo lo devuelve a lo
-# que el build necesita de verdad: `apps/frontend/` y el money-kernel.
+# que el build necesita de verdad: `apps/frontend/`, el money-kernel y la
+# lista de bancos (`@colombian-banks`).
 #
 # NO afecta al backend: `deploy-backend-ec2.yml` hace `cd apps/backend` antes
 # del `docker build .`, así que su contexto sigue siendo `apps/backend/` y su
@@ -36,6 +37,7 @@ apps/backend/src/*
 !apps/backend/src/common
 apps/backend/src/common/*
 !apps/backend/src/common/money-kernel
+!apps/backend/src/common/banks
 
 # --- Documentación y planes (docs/ está gitignored y pesa 25 MB) ---
 docs

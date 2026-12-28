@@ -44,9 +44,19 @@ import {
   ToggleComponent,
   SelectorComponent,
   AlertBannerComponent,
+  BankPickerComponent,
+  type BankChoice,
   ImageSourceModalComponent} from '../../../../../../app/shared/components/index';
 import { ImageUploadService } from '../../../../../../app/shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util';
+import { bankAccountChanges, withTypedData } from '../../../../../../app/shared/utils/bank-account-changes.util';
+import { needsBankChoice } from '@colombian-banks';
+
+/** Una cuenta mientras se edita. */
+interface BankConfigAccount extends BankAccountOption {
+  /** Lo que decía el banco antes de elegirlo de la lista: se ofrece pasarlo a Titular. */
+  previous_bank_name?: string;
+}
 
 @Component({
   selector: 'app-payments-settings',
@@ -65,6 +75,7 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
     ToggleComponent,
     SelectorComponent,
     AlertBannerComponent,
+    BankPickerComponent,
     ImageSourceModalComponent,
     PaymentGatewayModalComponent
 ],
@@ -382,20 +393,31 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
 
             @for (acc of bankConfigAccounts(); track $index) {
               <div class="cfg-bank-row">
+                @if (acc.can_edit === false) {
+                  <div class="cfg-bank-readonly" data-testid="bank-account-readonly">
+                    <strong>{{ acc.bank_name }} · {{ acc.account_number }}</strong>
+                    @if (acc.name) { <span>Titular: {{ acc.name }}</span> }
+                    @if (acc.bre_b_key) { <span>Llave Bre-B: {{ acc.bre_b_key }}</span> }
+                    <span>La administra tu organización: aquí puedes usarla o quitarla.</span>
+                  </div>
+                } @else {
                 <!-- Cada campo lleva su rótulo encima: el placeholder
                      desaparece al escribir y la fila se quedaba sin decir
                      qué es cada casilla. La fila es flex-wrap, no grid, así
                      que el rótulo va dentro del campo (una cabecera común
                      se desalinearía al envolver). -->
-                <label class="cfg-bank-field">
+                <div class="cfg-bank-field cfg-bank-field--bank">
                   <span class="cfg-bank-field-label">Banco</span>
-                  <input
-                    class="cfg-bank-in"
-                    placeholder="Bancolombia, NEQUI, Davivienda..."
-                    [value]="acc.bank_name ?? ''"
-                    (input)="bankConfigAccountInput($event, $index, 'bank_name')"
+                  <app-bank-picker
+                    size="sm"
+                    [bankName]="acc.bank_name"
+                    [bankCode]="acc.bank_code"
+                    [previousName]="acc.previous_bank_name"
+                    [holder]="acc.name"
+                    (bankChange)="chooseBankConfigAccountBank($index, $event)"
+                    (holderChange)="setBankConfigAccountField($index, 'name', $event)"
                   />
-                </label>
+                </div>
                 <label class="cfg-bank-field">
                   <span class="cfg-bank-field-label">Número de cuenta o llave</span>
                   <input
@@ -409,9 +431,19 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
                   <span class="cfg-bank-field-label">Titular</span>
                   <input
                     class="cfg-bank-in"
-                    placeholder="A nombre de quién está la cuenta"
+                    placeholder="Como aparece en el banco"
                     [value]="acc.name ?? ''"
                     (input)="bankConfigAccountInput($event, $index, 'name')"
+                  />
+                </label>
+                <label class="cfg-bank-field">
+                  <span class="cfg-bank-field-label">Llave Bre-B (opcional)</span>
+                  <input
+                    class="cfg-bank-in"
+                    maxlength="100"
+                    placeholder="Celular, correo, cédula o @llave"
+                    [value]="acc.bre_b_key ?? ''"
+                    (input)="bankConfigAccountInput($event, $index, 'bre_b_key')"
                   />
                 </label>
                 <div class="cfg-bank-field cfg-bank-field--image">
@@ -439,6 +471,7 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
                   </button>
                   </div>
                 </div>
+                }
                 <button
                   type="button"
                   class="cfg-bank-remove"
@@ -594,6 +627,22 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
         flex: 1 1 140px;
         min-width: 0;
       }
+      .cfg-bank-field--bank {
+        flex-basis: 220px;
+      }
+      .cfg-bank-readonly {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        flex: 1 1 220px;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--color-text-secondary, #6b7280);
+        overflow-wrap: anywhere;
+      }
+      .cfg-bank-readonly strong {
+        color: var(--color-text-primary);
+      }
       .cfg-bank-field--image {
         flex: 0 0 auto;
       }
@@ -718,7 +767,7 @@ export class PaymentsSettingsComponent implements OnInit {
 
   // QUI-728 — editor multi-cuenta para transferencia bancaria (settings).
   // Lista de cuentas de destino en el `custom_config.accounts` del método.
-  bankConfigAccounts = signal<BankAccountOption[]>([]);
+  bankConfigAccounts = signal<BankConfigAccount[]>([]);
   // QUI-1061 — cuentas ya activas y disponibles para esta tienda (propias o
   // asignadas por la organización), para seleccionarlas sin redigitar.
   availableStoreBankAccounts = signal<BankAccountOption[]>([]);
@@ -738,6 +787,8 @@ export class PaymentsSettingsComponent implements OnInit {
   // para previsualizar la imagen sin esperar al reload del `custom_config`.
   bankAccountImagesCache = signal<Map<number, string>>(new Map());
   uploadingBankAccountImage = false;
+  /** QUI-1461 — cómo está guardada cada cuenta (por id), para enviar solo lo que la persona cambió. */
+  private savedBankAccounts = new Map<number, BankAccountOption>();
 
   // QUI-1405 — conexión de una pasarela, cuando no se puede abrir Conectores.
   readonly gateway = signal<PaymentConnector | null>(null);
@@ -1206,7 +1257,39 @@ onSearchChange(term: string): void {
         ? accounts.map((a: any) => ({ ...a }))
         : [],
     );
+    this.savedBankAccounts = new Map(
+      this.bankConfigAccounts().flatMap((acc) => (acc.id ? [[acc.id, acc] as const] : [])),
+    );
     this.loadAvailableStoreBankAccounts();
+  }
+
+  /**
+   * QUI-1461 — la configuración guarda una copia de cada cuenta y puede estar
+   * vieja: manda la cuenta real, sin pisar lo que la persona ya haya escrito.
+   */
+  private refreshBankConfigAccounts(real: BankAccountOption[]): void {
+    const byId = new Map(real.flatMap((acc) => (acc.id ? [[acc.id, acc] as const] : [])));
+    this.bankConfigAccounts.update((list) =>
+      list.map((acc) => {
+        const current = acc.id ? byId.get(acc.id) : undefined;
+        const saved = acc.id ? this.savedBankAccounts.get(acc.id) : undefined;
+        if (!current || !saved) return acc;
+        // Lo que administra la organización no se corrige desde la tienda.
+        if (current.can_edit === false) return { ...acc, ...current, previous_bank_name: undefined };
+        const bankEdited = acc.bank_name !== saved.bank_name || acc.bank_code !== saved.bank_code;
+        return {
+          ...acc,
+          name: acc.name === saved.name ? current.name : acc.name,
+          account_number:
+            acc.account_number === saved.account_number ? current.account_number : acc.account_number,
+          bank_name: bankEdited ? acc.bank_name : current.bank_name,
+          bank_code: bankEdited ? acc.bank_code : current.bank_code,
+          bre_b_key: (acc.bre_b_key ?? '') === (saved.bre_b_key ?? '') ? current.bre_b_key : acc.bre_b_key,
+          can_edit: current.can_edit,
+        };
+      }),
+    );
+    for (const [id, acc] of byId) this.savedBankAccounts.set(id, acc);
   }
 
   private loadAvailableStoreBankAccounts(): void {
@@ -1219,6 +1302,7 @@ onSearchChange(term: string): void {
         next: (res) => {
           const list = Array.isArray(res?.data) ? res.data : [];
           this.availableStoreBankAccounts.set(list);
+          this.refreshBankConfigAccounts(list);
         },
         error: () => {
           this.availableStoreBankAccounts.set([]);
@@ -1250,17 +1334,33 @@ onSearchChange(term: string): void {
   bankConfigAccountInput(
     event: Event,
     index: number,
-    field: 'name' | 'bank_name' | 'account_number',
+    field: 'name' | 'account_number' | 'bre_b_key',
   ): void {
-    const value = (event.target as HTMLInputElement).value;
+    this.setBankConfigAccountField(index, field, (event.target as HTMLInputElement).value);
+  }
+
+  setBankConfigAccountField(index: number, field: 'name' | 'account_number' | 'bre_b_key', value: string): void {
+    this.bankConfigAccounts.update((list) =>
+      list.map((acc, i) => (i === index ? { ...acc, [field]: value } : acc)),
+    );
+  }
+
+  chooseBankConfigAccountBank(index: number, choice: BankChoice): void {
     this.bankConfigAccounts.update((list) =>
       list.map((acc, i) => {
         if (i !== index) return acc;
-        if (field === 'name') return { ...acc, name: value };
-        if (field === 'bank_name') return { ...acc, bank_name: value };
-        return { ...acc, account_number: value };
+        const previous_bank_name =
+          acc.bank_name?.trim() && needsBankChoice(acc) ? acc.bank_name : acc.previous_bank_name;
+        return { ...acc, ...choice, previous_bank_name };
       }),
     );
+  }
+
+  /** Qué falta en las cuentas de destino para poder guardar, o `null`. */
+  private bankConfigAccountsProblem(): string | null {
+    const accounts = this.bankConfigAccounts();
+    if (accounts.length === 0) return 'Agrega al menos una cuenta bancaria para transferencia.';
+    return accounts.some((acc) => !acc.bank_name?.trim()) ? 'Elige el banco de cada cuenta.' : null;
   }
 
   /**
@@ -1375,16 +1475,19 @@ onSearchChange(term: string): void {
     const resolved: BankAccountOption[] = [];
     for (const acc of accounts) {
       if (acc.id && acc.id > 0) {
-        resolved.push(acc);
+        await this.saveBankAccountChanges(acc);
+        resolved.push(this.bankAccountRef(acc));
         continue;
       }
       const created = await firstValueFrom(
         this.http.post<{ data: BankAccountOption }>(
           `${environment.apiUrl}/store/payments/bank-accounts`,
           {
-            name: acc.name || acc.bank_name || 'Cuenta de transferencia',
+            name: acc.name?.trim() || acc.bank_name || 'Cuenta de transferencia',
             bank_name: acc.bank_name,
+            ...(acc.bank_code && { bank_code: acc.bank_code }),
             account_number: acc.account_number,
+            ...(acc.bre_b_key?.trim() && { bre_b_key: acc.bre_b_key.trim() }),
             ...(acc.image_s3_key && { image_s3_key: acc.image_s3_key }),
           },
         ),
@@ -1395,9 +1498,57 @@ onSearchChange(term: string): void {
           `No se pudo registrar la cuenta "${acc.name || acc.bank_name || acc.account_number}". Revisa los datos e inténtalo de nuevo.`,
         );
       }
-      resolved.push(persisted);
+      resolved.push(this.bankAccountRef(await this.correctExistingAccount(persisted, acc)));
     }
     return resolved;
+  }
+
+  /** Lo que se guarda en el método de pago: sin lo que solo sirve en pantalla. */
+  private bankAccountRef(account: BankConfigAccount): BankAccountOption {
+    const { can_edit: _canEdit, previous_bank_name: _previous, ...ref } = account;
+    return ref;
+  }
+
+  /**
+   * QUI-1461 — lleva a la cuenta real lo que la persona cambió. Antes la
+   * corrección se quedaba en la copia del método de pago y la validación seguía
+   * comparando con el banco viejo. La cuenta es la misma: conserva sus movimientos.
+   */
+  private async saveBankAccountChanges(acc: BankAccountOption): Promise<void> {
+    const saved = this.savedBankAccounts.get(acc.id!);
+    if (!saved || acc.can_edit === false) return;
+    const changes = bankAccountChanges(saved, acc);
+    if (Object.keys(changes).length === 0) return;
+    await firstValueFrom(
+      this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${acc.id}`, changes),
+    );
+    this.savedBankAccounts.set(acc.id!, acc);
+  }
+
+  /**
+   * El alta devuelve la cuenta que ya existía con ese número, con sus datos de
+   * antes: se deja con lo que la persona acaba de escribir. Si la administra la
+   * organización, queda como está y se avisa.
+   */
+  private async correctExistingAccount(
+    persisted: BankAccountOption,
+    typed: BankAccountOption,
+  ): Promise<BankAccountOption> {
+    const corrected = withTypedData(persisted, typed);
+    const changes = bankAccountChanges(persisted, corrected);
+    if (Object.keys(changes).length === 0) return persisted;
+    try {
+      await firstValueFrom(
+        this.http.patch(`${environment.apiUrl}/store/payments/bank-accounts/${persisted.id}`, changes),
+      );
+      return corrected;
+    } catch (error) {
+      if (parseApiError(error).errorCode !== 'BANK_ACCOUNT_ORG_MANAGED') throw error;
+      this.toast_service.warning(
+        `La cuenta ${persisted.account_number} ya existía y la administra tu organización: quedó con los datos que tenía.`,
+      );
+      return persisted;
+    }
   }
 
   buildConfigForm(schema: any, seedBankAccounts = true): void {
@@ -1468,10 +1619,9 @@ onSearchChange(term: string): void {
     // QUI-728 — `bank_transfer` expone una lista dinámica de cuentas, no un
     // campo plano en el form; se valida y se arma el custom_config por separado.
     if (this.isBankTransferConfig()) {
-      if (this.bankConfigAccounts().length === 0) {
-        this.toast_service.error(
-          'Agrega al menos una cuenta bancaria para transferencia.',
-        );
+      const problem = this.bankConfigAccountsProblem();
+      if (problem) {
+        this.toast_service.error(problem);
         return;
       }
     }
@@ -1677,10 +1827,9 @@ onSearchChange(term: string): void {
 
     // QUI-728 — `bank_transfer`: lista dinámica de cuentas.
     if (this.isBankTransferConfig()) {
-      if (this.bankConfigAccounts().length === 0) {
-        this.toast_service.error(
-          'Agrega al menos una cuenta bancaria para transferencia.',
-        );
+      const problem = this.bankConfigAccountsProblem();
+      if (problem) {
+        this.toast_service.error(problem);
         return;
       }
     }

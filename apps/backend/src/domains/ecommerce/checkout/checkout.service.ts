@@ -1077,7 +1077,7 @@ export class CheckoutService {
    * silencio qué cuenta ve el cliente al abrir el modal.
    *
    * Devuelve solo lo necesario para el selector de cuenta del checkout: id,
-   * name, bank_name, account_number, image_url (pre-firmada). Nunca expone
+   * name, bank_name, account_number, bre_b_key, image_url (pre-firmada). Nunca expone
    * balances ni configuración contable.
    *
    * Se lee por `EcommercePrismaService`, NO por `StorePrismaService`: el
@@ -1095,6 +1095,7 @@ export class CheckoutService {
       name: string | null;
       bank_name: string;
       account_number: string;
+      bre_b_key: string | null;
       image_url: string | null;
     }>
   > {
@@ -1141,6 +1142,7 @@ export class CheckoutService {
         name: true,
         bank_name: true,
         account_number: true,
+        bre_b_key: true,
         image_s3_key: true,
       },
     });
@@ -1160,6 +1162,7 @@ export class CheckoutService {
         name: r.name,
         bank_name: r.bank_name,
         account_number: r.account_number,
+        bre_b_key: r.bre_b_key,
         image_url: r.image_s3_key
           ? await this.signImageUrl(r.image_s3_key)
           : null,

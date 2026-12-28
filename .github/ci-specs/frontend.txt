@@ -173,6 +173,7 @@
 **/ecommerce/components/menus-showcase/menus-showcase.component.spec.ts
 **/ecommerce/components/order-detail-sheet/order-detail-sheet.component.spec.ts
 **/ecommerce/components/order-experience-review-modal/order-experience-review-modal.component.spec.ts
+**/ecommerce/components/payment-instructions-modal/payment-instructions-modal.component.spec.ts
 **/ecommerce/components/product-card/product-card.component.spec.ts
 **/ecommerce/components/quick-filters-bar/quick-filters-bar.component.spec.ts
 **/ecommerce/components/see-all-buttons.solid.spec.ts
@@ -660,6 +661,7 @@
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
 **/shared/components/attachment-list/attachment-list.util.spec.ts
 **/shared/components/badge/badge.component.spec.ts
+**/shared/components/bank-picker/bank-picker.component.spec.ts
 **/shared/components/booking-scheduler-modal/booking-scheduler-modal.component.spec.ts
 **/shared/components/button/button.component.icon-slot.spec.ts
 **/shared/components/button/button.component.spec.ts
@@ -742,6 +744,7 @@
 **/shared/services/vendix-print/vendix-print-live.service.spec.ts
 **/shared/utils/account-mapping-defaults.util.spec.ts
 **/shared/utils/ai-job-progress.spec.ts
+**/shared/utils/bank-account-changes.util.spec.ts
 **/shared/utils/batch-progress-clock.spec.ts
 **/shared/utils/booking-note.util.spec.ts
 **/shared/utils/booking-price-edit.util.spec.ts
