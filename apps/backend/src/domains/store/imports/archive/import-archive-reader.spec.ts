@@ -87,6 +87,18 @@ describe('ImportArchiveReader (u6-02)', () => {
     expect(rows[2].c).toEqual(['A-2', '#N/A', 'ayer']);
   });
 
+  it('un número que la celda muestra recortado queda también como venía; un CSV no lo trae (u6-36)', async () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['sku', 'precio'], ['A-1', 1234.5678], ['A-2', 20]]);
+    (sheet.B2 as XLSX.CellObject).z = '#,##0';
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, 'Hoja1');
+    const bytes = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    expect(rowsOf(await readAll('libro.xlsx', bytes), 's1').slice(1)).toEqual([{ n: 2, c: ['A-1', '1,235'], r: { 1: '1234.5678' } }, { n: 3, c: ['A-2', '20'] }]);
+    const inZip = await readAll('todo.zip', buildHandZip([{ name: 'libro.xlsx', data: bytes }]), 'application/zip');
+    expect(inZip.flatMap((p) => p.rows)[1].r).toEqual({ 1: '1234.5678' });
+    expect(rowsOf(await readAll('b.csv', Buffer.from('sku;precio\nA-1;1.234,5678\n'), 'text/csv'), 's1')[1]).toEqual({ n: 2, c: ['A-1', '1.234,5678'] });
+  });
+
   it('avisa de lo que quedó por fuera: el texto libre, y la prosa o el PDF que nadie lee', async () => {
     const flags = async (file_name: string, buffer: Buffer, mime: string) => {
       const parts = reader.parts(buffer, { file_name, mime }, 4)!;
@@ -156,6 +168,26 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Factura', 'Cliente'], ['FV-1 C.C. 52.123.456', 'Ana'], null],
     [['Factura', 'Cliente'], ['900.123.456-7', 'Ana'], null],
     [['Factura', 'Documento', 'NIT'], ['52123456', '52.123.456', '900123456'], '900123456'],
+    // u6-36: the permits and the passport as prefixes, a second figure and a «Documento» of whoever.
+    [['Factura', 'Total'], ['PPT 5212345', '100'], null],
+    [['Factura', 'Total'], ['PEP: 912345678901234', '100'], null],
+    [['Comprobante', 'Total'], ['P.P.T. 5212345', '100'], null],
+    [['Factura', 'Total'], ['PA AB123456', '100'], null],
+    [['Factura', 'Total'], ['FV-1 PA 123456', '100'], null],
+    [['Factura', 'Total'], ['FV-1 - 52123456', '100'], null],
+    [['Factura', 'Total'], ['FV-1 / 52 123 456', '100'], null],
+    [['Factura', 'Total'], ['FV_1_52_123_456', '100'], null],
+    [['Factura', 'Total'], ['CC_52123456', '100'], null],
+    [['Documento externo', 'Total'], ['52123456', '100'], null],
+    [['Documento interno', 'Total'], ['1012345678', '100'], null],
+    [['Documento de referencia', 'Total'], ['52 123 456', '100'], null],
+    [['Documento externo', 'Total'], ['AB123456', '100'], null],
+    [['Factura', 'Código cliente'], ['52123456', '52123456'], null],
+    [['Factura', 'Código cliente'], ['FV-52123456', '52.123.456 Ana'], null],
+    [['Factura', 'Cliente'], ['52123456', '52123456 - Ana Pérez'], null],
+    [['Factura', 'Razón social'], ['52123456', '52123456'], null],
+    [['Factura', 'Id Cliente'], ['52123456', '52123456'], '52123456'],
+    [['Factura', 'Id Cliente'], ['52\u0000123456', '52123456'], '52123456'],
   ])('%j · %j: ningún documento de persona queda en claro', (headers, row, searchable) => {
     const read = indexer(headers, [row]).read(row);
     expect(read.document_number).toBeNull();
@@ -168,8 +200,30 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Factura', 'NIT'], ['1045', '900123456'], '1045'],
     [['Comprobante', 'NIT'], ['CE-001', '900123456'], 'CE-001'],
     [['Documento soporte', 'NIT'], ['DSE-7', '900123456'], 'DSE-7'],
+    [['Factura', 'Código cliente'], ['FV-120', '52123456'], 'FV-120'],
+    [['Documento', 'Código cliente'], ['OC 45', '52123456'], 'OC 45'],
+    [['Factura', 'Id Cliente'], ['SETP 990000001', '52123456'], 'SETP 990000001'],
+    [['Documento', 'NIT'], ['SETP 990000001', '900123456'], 'SETP 990000001'],
+    [['Documento externo', 'NIT'], ['SETP 990000001', '900123456'], 'SETP 990000001'],
+    [['Documento externo', 'NIT'], ['FV-120', '900123456'], 'FV-120'],
+    [['Documento interno', 'NIT'], ['1045', '900123456'], '1045'],
+    [['Factura', 'NIT'], ['FE-01-00012345', '900123456'], 'FE-01-00012345'],
+    [['Factura', 'NIT'], ['990000001', '900123456'], '990000001'],
+    [['Factura', 'Saldo cliente'], ['FV-120000', '120000'], 'FV-120000'],
   ])('%j · %j: el número del comprobante sí se puede buscar', (headers, row, number) => {
     expect(indexer(headers, [row]).read(row).document_number).toBe(number);
+  });
+
+  it('«Id Cliente» deja el HMAC de su documento, y si también hay NIT se busca por el NIT', () => {
+    for (const header of ['Id Cliente', 'ID del cliente', 'Cliente ID', 'Id proveedor']) {
+      expect(indexer([header, 'Total'], [['52.123.456', '100']]).read(['52.123.456', '100']).document_hmac).toBe(hmac('52123456'));
+    }
+    const row = ['100234', '900123456-7'];
+    expect(indexer(['Id Cliente', 'NIT'], [row]).read(row).document_hmac).toBe(hmac('900123456'));
+  });
+
+  it('un documento ya indexado se sigue encontrando: su HMAC no cambia', () => {
+    expect(['PPT 5212345', 'PEP 912345678901234', 'CC 52123456', 'AB123456'].map(canonicalImportDocument)).toEqual(['PPT5212345', 'PEP912345678901234', '52123456', 'AB123456']);
   });
 
   it('las columnas de SAP Business One dan fecha, número, total y tercero', () => {
@@ -205,6 +259,15 @@ describe('Índice de una fila archivada (u6-02)', () => {
     expect(maskArchiveLabel('Ventas 2023-2024')).toBe('Ventas 2023-2024');
     expect(maskArchiveLabel('Ventas 31/01/2024')).toBe('Ventas 31/01/2024');
     expect(maskArchiveLabel('Ventas 202401')).toBe('Ventas 202401');
+    expect(maskArchiveLabel('Ventas_2024_01_31')).toBe('Ventas_2024_01_31');
+    expect(maskArchiveLabel('Mes_202401')).toBe('Mes_202401');
+    expect(maskArchiveLabel('Ventas 52_123_456')).toBe('Ventas ••••');
+    expect(maskArchiveLabel('Ventas_52123456')).toBe('Ventas_••••');
+    for (const document of ['PPT 5212345', 'PEP_912345678901234', 'PA AB_123456', '52\u0000123456']) {
+      expect(maskArchiveLabel(document)).not.toMatch(/\d{3}/);
+    }
+    // Postgres refuses both in a `jsonb`.
+    expect(maskArchiveLabel('Pre\u0000cio \ud83d')).toBe('Precio ');
     // A cédula may read like a day.
     for (const document of ['12051998', '20240131', '12.051.998', 'AB12345', 'AB 123456']) {
       expect(maskArchiveLabel(`Ventas ${document}`)).toBe('Ventas ••••');
