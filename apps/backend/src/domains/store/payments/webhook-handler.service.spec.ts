@@ -979,7 +979,7 @@ describe('WebhookHandlerService', () => {
         });
       });
 
-      it('Addi (QUI-1406): nunca reabre el pedido con reservas; queda para devolverse y no avisa dos veces', async () => {
+      it('Addi (QUI-1406): nunca reabre el pedido con reservas; queda por revisar, sin contar como dinero, y no avisa dos veces', async () => {
         arrange({ bookings: 1, cancelledBookings: 1 });
         (prisma.payments.findUnique as jest.Mock).mockResolvedValue({ id: 8, order_id: 1, state: 'cancelled', gateway_response: {} });
 
@@ -988,8 +988,9 @@ describe('WebhookHandlerService', () => {
         expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
         expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
         expect((prisma.payments.updateMany as jest.Mock).mock.calls[0][0].data).toMatchObject({
-          state: 'succeeded',
-          gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+          // Not money of the order until it is known whether Addi pays it or cancels it.
+          state: 'cancelled',
+          gateway_response: { late_return: { status: 'pending' }, order_state: 'cancelled', previous_payment_state: 'cancelled' },
         });
         const emitted = (service as any).eventEmitter.emit.mock.calls.map(([name]: [string]) => name);
         expect(emitted).not.toContain('payment.received');
