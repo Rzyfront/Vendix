@@ -145,6 +145,30 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     expect(line('stock:2')).toContain('Sin costo no se registra asiento');
   });
 
+  it('stock de varias tiendas (u5-25): los asientos de cada una con sus cuentas, la que no lleva contabilidad y la suma', () => {
+    const north = { code: 'D-1', name: 'Mercancías' };
+    const south = { code: 'D-9', name: 'Mercancías Sur' };
+    const equity = { code: 'C-1', name: 'Apertura' };
+    const none = { debit_account: null, credit_account: null, without_cost: 0 };
+    render(
+      file412({
+        stock_entry: stockEntry({
+          entries_count: 3, total: '13001.00', debit_account: null, credit_account: equity,
+          by_store: [
+            { store_id: 1, store_name: 'Tienda Norte', applies: true, entries_count: 2, total: '3000.00', debit_account: north, credit_account: equity, without_cost: 0 },
+            { store_id: 2, store_name: 'Tienda Sur', applies: true, entries_count: 1, total: '10001.00', debit_account: south, credit_account: equity, without_cost: 0 },
+            { store_id: null, store_name: 'Bodega central', applies: false, entries_count: 0, total: '0.00', ...none },
+          ],
+        }),
+      }),
+    );
+    expect(line('stock:0')).toBe('Se cargan existencias: cambia tu inventario');
+    expect(line('stock:1')).toBe('Tienda Norte: se registrarán 2 asientos, uno por producto o variante, por $3.000 en total: D-1 Mercancías contra C-1 Apertura');
+    expect(line('stock:2')).toBe('Tienda Sur: se registrará 1 asiento por $10.001: D-9 Mercancías Sur contra C-1 Apertura');
+    expect(line('stock:3')).toBe('Bodega central: no registra asientos de inventario: solo cambia la existencia');
+    expect(line('stock:4')).toBe('En total se registrarán 3 asientos por $13.001, en la contabilidad de cada tienda. Si deshaces la carga, también se anulan');
+  });
+
   it('dice cuántas filas quedan sin inventario por no tener bodega; en 0 no se ve', () => {
     render(file412({ stock_entry: stockEntry({ without_location: 12 }) }));
     expect(line('stock:2')).toBe('12 filas no tienen bodega: su inventario no se cargará');

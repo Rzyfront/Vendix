@@ -28,6 +28,9 @@ const HEADER_NAMES: Readonly<Record<string, string>> = {
   total: 'el total',
 };
 
+/** Stock of several stores posts to the accounts of each one: together there is none to name. */
+const entryAccounts = (debit: string, credit: string): string => (debit || credit ? `: ${debit} contra ${credit}` : '');
+
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',
 
@@ -99,13 +102,13 @@ export const IMPORT_REVIEW_COPY = {
   // Initial stock
   stockEntries: (n: number, total: string, debit: string, credit: string): string =>
     n === 1
-      ? `Se registrará 1 asiento por ${total}: ${debit} contra ${credit}`
-      : `Se registrarán ${importThousands(n)} asientos, uno por producto o variante, por ${total} en total: ${debit} contra ${credit}`,
+      ? `Se registrará 1 asiento por ${total}${entryAccounts(debit, credit)}`
+      : `Se registrarán ${importThousands(n)} asientos, uno por producto o variante, por ${total} en total${entryAccounts(debit, credit)}`,
   /** Counts of products the store already had: what is over and what is missing post to different accounts. */
   stockCountEntries: (kind: 'surplus' | 'shrinkage', n: number, total: string, debit: string, credit: string): string =>
     `Productos que ya tienes: ${n === 1 ? 'se registrará 1 asiento' : `se registrarán ${importThousands(n)} asientos`} por las unidades que ${
       kind === 'surplus' ? 'se suman' : 'se restan'
-    }, por ${total}: ${debit} contra ${credit}`,
+    }, por ${total}${entryAccounts(debit, credit)}`,
   stockWithoutCost: (n: number): string =>
     `${plural(n, 'fila de inventario no trae costo', 'filas de inventario no traen costo')}. Sin costo no se registra asiento`,
   stockWithoutLocation: (n: number): string =>

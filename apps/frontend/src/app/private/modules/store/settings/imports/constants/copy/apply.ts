@@ -103,6 +103,12 @@ export const IMPORT_CONFIRM_COPY = {
   get stockEntriesStay(): string {
     return IMPORT_ENABLED_SCOPE.undo ? 'Si deshaces la carga, también se anulan' : 'Esta versión todavía no los anula en bloque';
   },
+  /** «Tienda Norte: se registrarán 3 asientos…» */
+  stockOfStore: (store: string, text: string): string => `${store}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`,
+  /** Stock of several stores: the sum of what each line above says. */
+  stockAllStores: (n: number, total: string): string =>
+    `En total ${n === 1 ? 'se registrará 1 asiento' : `se registrarán ${importThousands(n)} asientos`} por ${total}, en la contabilidad de cada tienda`,
+  stockWithoutBooks: 'No registra asientos de inventario: solo cambia la existencia',
   stockWithoutLocation: (n: number): string =>
     `${plural(n, 'fila no tiene bodega', 'filas no tienen bodega')}: su inventario no se cargará`,
   /** `until`: «15 dic.» */

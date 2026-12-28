@@ -22,7 +22,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { importUndoUntil } from '../../../../../../../shared/constants/import-decisions';
-import type { ImportDecisionView, ImportStockEntryView, ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
+import type { ImportDecisionView, ImportStockEntryStoreView, ImportStockEntryView, ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../shared/utils/date.util';
 import { IMPORT_CONFIRM_COPY } from '../../constants/copy/apply';
@@ -457,6 +457,28 @@ export class ImportConfirmModalComponent {
   }
 
   private stockEntries(entry: ImportStockEntryView): string[] {
+    const texts = entry.by_store ? this.entriesByStore(entry, entry.by_store) : this.entriesOf(entry);
+    if (entry.without_location > 0) texts.push(this.copy.stockWithoutLocation(entry.without_location));
+    return texts;
+  }
+
+  /** Stock of several stores: how many, for how much and in which accounts of each one, and the sum. */
+  private entriesByStore(entry: ImportStockEntryView, stores: readonly ImportStockEntryStoreView[]): string[] {
+    const texts = stores.flatMap((store) =>
+      (store.applies ? this.entriesOf(store, false) : [this.copy.stockWithoutBooks]).map((text) => this.copy.stockOfStore(store.store_name, text)),
+    );
+    const sides = entry.counts ? [entry.counts.surplus, entry.counts.shrinkage] : [];
+    const entries = sides.reduce((sum, side) => sum + side.entries_count, entry.entries_count);
+    if (entries > 0) {
+      const total = sides.reduce((sum, side) => sum + Number(side.total), Number(entry.total));
+      texts.push(`${this.copy.stockAllStores(entries, this.currency.format(total))}. ${this.copy.stockEntriesStay}`);
+    }
+    return texts;
+  }
+
+  /** `closes`: each line says what undoing does with its entries. */
+  private entriesOf(entry: Omit<ImportStockEntryStoreView, 'store_id' | 'store_name'>, closes = true): string[] {
+    const stays = closes ? `. ${this.copy.stockEntriesStay}` : '';
     const account = (value: { code: string; name: string } | null): string => (value ? `${value.code} ${value.name}` : '');
     const texts: string[] = [];
     if (entry.applies && entry.entries_count > 0) {
@@ -466,7 +488,7 @@ export class ImportConfirmModalComponent {
         account(entry.debit_account),
         account(entry.credit_account),
       );
-      texts.push(`${entries}. ${this.copy.stockEntriesStay}`);
+      texts.push(`${entries}${stays}`);
     }
     if (entry.counts) {
       texts.push(this.copy.stockCounts);
@@ -480,12 +502,11 @@ export class ImportConfirmModalComponent {
           account(side.debit_account),
           account(side.credit_account),
         );
-        texts.push(`${entries}. ${this.copy.stockEntriesStay}`);
+        texts.push(`${entries}${stays}`);
       }
     }
     const costless = entry.without_cost + (entry.counts?.without_cost ?? 0);
     if (entry.applies && costless > 0) texts.push(IMPORT_REVIEW_COPY.stockWithoutCost(costless));
-    if (entry.without_location > 0) texts.push(this.copy.stockWithoutLocation(entry.without_location));
     return texts;
   }
 
