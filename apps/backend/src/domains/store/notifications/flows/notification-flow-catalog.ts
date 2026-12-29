@@ -1293,7 +1293,12 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'vendix_account',
     'Saldo de IA bajo o agotado',
     'Cuando la tienda consume el 80 % o el 100 % del saldo de IA de su plan en el periodo. El saldo es uno solo para texto, imágenes y voz.',
-    { keywords: ['ia', 'inteligencia artificial', 'saldo', 'créditos', 'agotado', 'vexi'], new_notice: true },
+    {
+      keywords: ['ia', 'inteligencia artificial', 'saldo', 'créditos', 'agotado', 'vexi'],
+      // QUI-1485: starts on in every store; it goes to whoever can top up or change the plan.
+      delivery: 'targeted',
+      default_recipients: 'store_admins',
+    },
   ),
   admin(
     'crm_sms_spend_limit_reached',

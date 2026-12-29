@@ -130,10 +130,14 @@ src/domains/store/notifications/external/notice-links.service.spec.ts
 src/domains/store/notifications/external/notice-recipients.service.spec.ts
 src/domains/store/notifications/external/notice-whatsapp-templates.spec.ts
 src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+src/domains/store/notifications/flows/notification-flow-policy.service.spec.ts
+src/domains/store/notifications/flows/notification-flows.service.spec.ts
 src/domains/store/notifications/notification-deliveries.job.spec.ts
 src/domains/store/notifications/notification-dispatcher.service.spec.ts
 src/domains/store/notifications/notification-recipients.service.spec.ts
 src/domains/store/notifications/notifications-push.service.spec.ts
+src/domains/store/notifications/notifications.service.spec.ts
+src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/notifications/silence/notice-silence.spec.ts
 src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
@@ -154,6 +158,7 @@ src/domains/store/shipping/controllers/shipping-write-permissions.spec.ts
 src/domains/store/shipping/services/store-shipping-zones.service.spec.ts
 src/domains/store/shipping/shipping-zone-management.spec.ts
 src/domains/store/stores/stores.panel-order.spec.ts
+src/domains/store/subscriptions/services/ai-pool.service.spec.ts
 src/domains/store/taxes/ica.service.spec.ts
 src/domains/store/taxes/taxes.service.sales-tax-type.spec.ts
 src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
