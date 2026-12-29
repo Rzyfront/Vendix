@@ -188,7 +188,7 @@ async function transferEntries(
 /**
  * Costos con los que un traslado entra a una bodega: lo que llega al destino
  * (QUI-1497) y lo que vuelve al origen. El movimiento lleva su costo real y las
- * existencias quedan al promedio, igual que en una compra: su valor sube
+ * existencias quedan al promedio, también con PEPS: su valor sube
  * exactamente lo que dice el asiento. `updateStock` guarda `unit_cost` tal cual
  * como costo de TODO el saldo, por eso nunca se le pasa el costo de lo que llega.
  */
@@ -206,7 +206,13 @@ export async function transferArrivalCosts(
     location_id,
   };
   // El promedio parte del saldo: se lee con la fila bloqueada.
-  await lockStockLevel(tx, identity);
+  if (!(await lockStockLevel(tx, identity))) {
+    // Primera llegada a esta bodega: sin fila no hay nada que bloquear. Otra
+    // llegada del mismo producto espera aquí y después encuentra la fila.
+    const key = `transfer-arrival:${location_id}:${identity.product_id}:${identity.product_variant_id ?? 0}`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))::text`;
+    await lockStockLevel(tx, identity);
+  }
   const level = await tx.stock_levels.findFirst({
     where: identity,
     select: {

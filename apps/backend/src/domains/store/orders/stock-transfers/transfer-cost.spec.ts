@@ -32,6 +32,28 @@ describe('transferArrivalCosts', () => {
     );
   });
 
+  it('bodega sin registro: toma un turno y vuelve a buscar la fila antes de promediar', async () => {
+    const tx = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{}])
+        .mockResolvedValueOnce([{ id: 1 }]),
+      stock_levels: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ quantity_on_hand: 100, cost_per_unit: 1000 }),
+      },
+    };
+    const line = { product_id: 1, product_variant_id: null };
+    const costs = await transferArrivalCosts(tx, line, 9, 1, 2000);
+    expect(tx.$queryRaw.mock.calls[1][0].join('')).toContain(
+      'pg_advisory_xact_lock',
+    );
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(costs.unit_cost! * 101).toBeCloseTo(102_000, 6);
+  });
+
   it.each([
     ['sin registro en la bodega', null],
     ['bodega vacía', { quantity_on_hand: 0, cost_per_unit: 1000 }],

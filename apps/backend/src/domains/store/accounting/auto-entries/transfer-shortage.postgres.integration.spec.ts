@@ -20,6 +20,7 @@ import { InventoryTransactionsService } from '../../inventory/transactions/inven
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { StockTransfersService } from '../../orders/stock-transfers/stock-transfers.service';
+import { transferArrivalCosts } from '../../orders/stock-transfers/transfer-cost';
 import { StoreTransferShortageService } from '../../orders/stock-transfers/store-transfer-shortage.service';
 import { AccountingEventsListener } from './accounting-events.listener';
 import { AutoEntryService } from './auto-entry.service';
@@ -1695,6 +1696,100 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
         });
       },
     );
+
+    it('con PEPS: el inventario se promedia y cada capa conserva su costo', async () => {
+      const shop = await openShop({ inventory: { costing_method: 'fifo' } });
+      const second = await addLocation(shop.storeId);
+      // El promedio del origen ($2.500) no es lo que cuesta la primera unidad.
+      const product_id = await stock(shop, {
+        quantity: 2,
+        cost: 2_500,
+        layers: [
+          [1, 2_000],
+          [1, 3_000],
+        ],
+      });
+      await onHand(product_id, second, 100, 1_000);
+      await db.inventory_cost_layers.create({
+        data: {
+          organization_id: organizationId,
+          product_id,
+          location_id: second,
+          quantity_remaining: 100,
+          unit_cost: 1_000,
+          received_at: new Date(Date.UTC(2026, 0, 1)),
+        },
+      });
+
+      await move('tienda', 'movimiento rápido', shop, second, product_id, 1);
+
+      expect(await level(product_id, second)).toEqual({
+        units: 101,
+        value: 102_000,
+      });
+      const layers = await db.inventory_cost_layers.findMany({
+        where: { product_id, location_id: second },
+        orderBy: { id: 'asc' },
+      });
+      expect(
+        layers.map((l) => [l.quantity_remaining, Number(l.unit_cost)]),
+      ).toEqual([
+        [100, 1_000],
+        [1, 2_000],
+      ]);
+    });
+
+    it('dos primeras llegadas a la vez a una bodega sin registro: la segunda espera y promedia', async () => {
+      const shop = await openShop();
+      const second = await addLocation(shop.storeId);
+      const product_id = await stock(shop, { quantity: 5, cost: 2_000 });
+
+      let arrived!: () => void;
+      const firstArrived = new Promise<void>((resolve) => (arrived = resolve));
+      let commit!: () => void;
+      const release = new Promise<void>((resolve) => (commit = resolve));
+      // La primera llegada (100 a $1.000) ya calculó y guardó, sin confirmar.
+      const first = db.$transaction(
+        async (tx) => {
+          const { unit_cost } = await transferArrivalCosts(
+            tx,
+            { product_id, product_variant_id: null },
+            second,
+            100,
+            1_000,
+          );
+          await tx.stock_levels.create({
+            data: {
+              product_id,
+              location_id: second,
+              quantity_on_hand: 100,
+              quantity_available: 100,
+              cost_per_unit: unit_cost,
+            },
+          });
+          arrived();
+          await release;
+        },
+        { timeout: 20_000 },
+      );
+      // Si la primera falla, la prueba lo dice en vez de quedarse esperando.
+      await Promise.race([firstArrived, first]);
+      const other = move('tienda', 'movimiento rápido', shop, second, product_id, 1);
+      await Promise.race([
+        other.catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 1_000)),
+      ]);
+      commit();
+      await Promise.all([first, other]);
+
+      expect(
+        await db.stock_levels.count({ where: { product_id, location_id: second } }),
+      ).toBe(1);
+      expect(await level(product_id, second)).toEqual({
+        units: 101,
+        value: 102_000,
+      });
+    });
 
     it.each(['organización', 'tienda'] as const)(
       'cancelado desde %s: vuelve al origen al costo con el que salió',
