@@ -25,6 +25,8 @@ export interface CreditNoteRemainingLine {
   remaining_quantity: Prisma.Decimal;
   remaining_base: Prisma.Decimal;
   remaining_total: Prisma.Decimal;
+  /** Notas vigentes que ya tomaron parte de esta línea. */
+  prior_notes?: number;
 }
 
 export interface CreditNoteCandidateDocument {
@@ -172,6 +174,7 @@ const EVER_SUBMITTED_STATUSES = new Set([
 ]);
 
 const ZERO = new Prisma.Decimal(0);
+const CENT = new Prisma.Decimal('0.01');
 
 /**
  * Builds the exact economic candidate used by source-line and invoice limits.
@@ -871,6 +874,7 @@ export class CreditNoteBalanceService {
       quantity: Prisma.Decimal;
       base: Prisma.Decimal;
       total: Prisma.Decimal;
+      notes: number;
     }>();
     for (const note of notes) {
       if (note.id === excludeNoteId) continue;
@@ -901,7 +905,9 @@ export class CreditNoteBalanceService {
           quantity: ZERO,
           base: ZERO,
           total: ZERO,
+          notes: 0,
         };
+        current.notes += 1;
         current.quantity = current.quantity.plus(this.money(line.item.quantity, source.id, sourceItemId));
         current.base = current.base.plus(line.effective_base);
         current.total = current.total.plus(line.effective_total);
@@ -921,6 +927,7 @@ export class CreditNoteBalanceService {
         quantity: ZERO,
         base: ZERO,
         total: ZERO,
+        notes: 0,
       };
       remainingLines.set(sourceItemId, {
         remaining_quantity: this.clampZero(
@@ -928,6 +935,7 @@ export class CreditNoteBalanceService {
         ),
         remaining_base: this.clampZero(sourceLine.effective_base.minus(consumed.base)),
         remaining_total: this.clampZero(sourceLine.effective_total.minus(consumed.total)),
+        ...(consumed.notes > 0 ? { prior_notes: consumed.notes } : {}),
       });
     }
     return {
@@ -1141,9 +1149,14 @@ export class CreditNoteBalanceService {
       const quantity = this.candidateDecimal(line.quantity, sourceId, sourceItemId, 'invalid_candidate_quantity');
       const base = this.candidateDecimal(line.base_amount, sourceId, sourceItemId, 'invalid_candidate_base');
       const total = this.candidateDecimal(line.total_amount, sourceId, sourceItemId, 'invalid_candidate_line_total');
+      // Cada nota reparte su propio valor entre base e impuesto, así que las
+      // bases de N notas pueden sumar hasta N centavos más que la de la
+      // factura (1 + 3 de 4 × $40.000: 134453.79 contra 134453.78). El total y
+      // la cantidad sí son tope exacto: la última nota deja la línea en cero.
+      const base_slack = CENT.times((lineRemaining.prior_notes ?? 0) + 1);
       if (
         quantity.gt(lineRemaining.remaining_quantity) ||
-        base.gt(lineRemaining.remaining_base) ||
+        base.gt(lineRemaining.remaining_base.plus(base_slack)) ||
         total.gt(lineRemaining.remaining_total)
       ) {
         throw this.limitException(sourceId, sourceItemId, {

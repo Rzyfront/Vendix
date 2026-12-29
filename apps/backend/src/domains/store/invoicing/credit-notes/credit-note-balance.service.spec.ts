@@ -321,6 +321,50 @@ describe('CreditNoteBalanceService', () => {
     });
   });
 
+  // QUI-1490 — 4 × $40.000 con IVA incluido, devuelta en dos notas (1 + 3): las
+  // bases suman 134453.79 y la factura declaró 134453.78.
+  describe('centavo de la base entre notas parciales', () => {
+    const parent = invoice({
+      subtotal_amount: decimal('134453.78'),
+      tax_amount: decimal('25546.22'),
+      total_amount: decimal(160000),
+      invoice_items: [
+        item({ quantity: decimal(4), unit_price: decimal(40000), tax_amount: decimal('25546.22'), total_amount: decimal(160000), is_inclusive: true }),
+      ],
+    });
+    const first = note({
+      status: 'accepted',
+      subtotal_amount: decimal('33613.45'),
+      tax_amount: decimal('6386.55'),
+      total_amount: decimal(40000),
+      invoice_items: [
+        item({ id: 171, invoice_id: 91, source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(1), unit_price: decimal(40000), tax_amount: decimal('6386.55'), total_amount: decimal(40000), is_inclusive: true }),
+      ],
+    });
+    const last = (base: string, total: string): CreditNoteCandidate => ({
+      total_amount: decimal(total),
+      lines: [
+        { source_invoice_item_id: SOURCE_ITEM_ID, quantity: decimal(3), base_amount: decimal(base), total_amount: decimal(total) },
+      ],
+    });
+    const attempt = (c: CreditNoteCandidate) => {
+      const harness = createHarness({ parent, notes: [first] });
+      return runInStoreContext(() => harness.service.assertCanCreate(PARENT_ID, c));
+    };
+
+    it('la última nota anula lo que queda, exacto', async () => {
+      await expect(attempt(last('100840.34', '120000'))).resolves.toBeUndefined();
+    });
+
+    it('un centavo de más en el total sigue bloqueado', async () => {
+      await expect(attempt(last('100840.34', '120000.01'))).rejects.toThrow(VendixHttpException);
+    });
+
+    it('la base sólo tiene la holgura del redondeo', async () => {
+      await expect(attempt(last('100840.36', '120000'))).rejects.toThrow(VendixHttpException);
+    });
+  });
+
   describe('credited (cobertura NC de la orden, nc-reembolso)', () => {
     const accepted = { status: 'accepted', transmission_status: 'accepted', dian_status: 'accepted', accepted_at: NOW };
 

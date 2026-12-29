@@ -2190,7 +2190,7 @@ export function derivePartialNoteLinesViaKernel(
     if (!kernel.closed_exactly) {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_CALC_005,
-        `La línea ${index + 1}${item.description ? ` («${item.description}»)` : ''} con precio impuesto-incluido no puede cerrar al total de ${kernel.gross.toString()}: base más cuotas truncadas llega a ${kernel.closed_total.toString()}. Ajusta el precio o el descuento en 1 centavo y vuelve a intentarlo; re-guardar el mismo importe repite el mismo rechazo.`,
+        `La línea ${index + 1}${item.description ? ` («${item.description}»)` : ''}: el valor de ${kernel.gross.toString()} con impuesto incluido no se puede repartir entre base e impuesto con las tarifas elegidas. Revisa la tarifa de cada impuesto de esa línea y vuelve a intentarlo; no se gastó numeración.`,
         {
           line_index: index,
           expected: kernel.gross.toString(),
