@@ -254,7 +254,7 @@ describe('CreditNotesService calculator-backed writer and note context', () => {
     } as never);
 
     const context = await h.service.getNoteContext(7100, 'credit_note');
-    expect(context.items[0]).toMatchObject({ discount_amount: '10000', closing_discounts: [{ quantity: '1', discount_amount: '3333.34' }] });
+    expect(context.items[0]).toMatchObject({ discount_amount: '10000', closing_lines: [{ quantity: '1', discount_amount: '3333.34' }] });
 
     const note = await h.service.createCreditNote({
       related_invoice_id: 7100,
@@ -275,7 +275,7 @@ describe('CreditNotesService calculator-backed writer and note context', () => {
     const with_drafts = await h.service.getNoteContext(7100, 'credit_note');
     expect(with_drafts.items[0]).toMatchObject({
       remaining_quantity: '3',
-      closing_discounts: [{ quantity: '1', discount_amount: '3333.34' }],
+      closing_lines: [{ quantity: '1', discount_amount: '3333.34' }],
     });
     const third = await h.service.createCreditNote({
       related_invoice_id: 7100,
@@ -354,7 +354,7 @@ describe('CreditNotesService calculator-backed writer and note context', () => {
     } as never);
 
     const context = await h.service.getNoteContext(7100, 'credit_note');
-    expect(context.items[0].closing_discounts).toEqual([
+    expect(context.items[0].closing_lines).toEqual([
       { quantity: '1', discount_amount: '0', tax_amount: '25067.24' },
     ]);
     const note = await h.service.createCreditNote({

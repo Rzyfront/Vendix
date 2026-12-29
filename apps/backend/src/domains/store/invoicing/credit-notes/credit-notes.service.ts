@@ -788,7 +788,7 @@ export class CreditNotesService {
       ? await this.credit_note_balance.remaining(source.id)
       : null;
     // Descuento e impuesto de la nota que cierra cada línea, con la misma regla que la crea.
-    const closingDiscounts = (item: CreateInvoiceNoteItemDto) =>
+    const closingLines = (item: CreateInvoiceNoteItemDto) =>
       lineClosings(remaining?.lines.get(item.source_invoice_item_id)).map(({ quantity }) => {
         const [line] = resolveNoteSourceLines(
           source,
@@ -828,7 +828,7 @@ export class CreditNotesService {
           remaining_quantity: remainingLine?.remaining_quantity.toString() ?? null,
           remaining_base: remainingLine?.remaining_base.toString() ?? null,
           remaining_total: remainingLine?.remaining_total.toString() ?? null,
-          closing_discounts: closingDiscounts(selection[index]),
+          closing_lines: closingLines(selection[index]),
           // Cuota copiada de la factura: la pantalla muestra lo que se guardará.
           full_line_tax: line.calculator_input.frozen_quotas
             ? (calculatedLine?.tax_amount ?? null)

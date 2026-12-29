@@ -87,7 +87,7 @@ export function defaultLineDiscount(
 ): number {
   const source_price = num(context?.unit_price ?? item.unit_price);
   const closing = (unit_price ?? source_price) === source_price
-    ? context?.closing_discounts?.find((row) => num(row.quantity) === quantity)
+    ? context?.closing_lines?.find((row) => num(row.quantity) === quantity)
     : undefined;
   if (closing) return num(closing.discount_amount);
   const original = num(context?.quantity ?? item.quantity);
@@ -144,7 +144,7 @@ export function estimateLine(selection: NoteLineSelection): {
         discount_amount: context.discount_amount,
         tax_amount: context.full_line_tax,
       },
-      ...(context.closing_discounts ?? []),
+      ...(context.closing_lines ?? []),
     ].find(
       (row) =>
         row.tax_amount != null &&

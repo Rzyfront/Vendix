@@ -133,7 +133,7 @@ describe('invoice-note-payload.util', () => {
   it('la nota que cierra la línea usa el descuento restante que informa el servidor', () => {
     const closing = {
       ...context, quantity: 3, unit_price: 50000, discount_amount: 10000, price_unit_quantity: 1,
-      remaining_quantity: 1, closing_discounts: [{ quantity: '1', discount_amount: '3333.34' }],
+      remaining_quantity: 1, closing_lines: [{ quantity: '1', discount_amount: '3333.34' }],
       is_inclusive: true, taxes: [{ ...context.taxes[0], is_inclusive: true }],
     };
     const item = { ...source, quantity: 3, unit_price: 50000, discount_amount: 10000 };
@@ -143,7 +143,7 @@ describe('invoice-note-payload.util', () => {
     expect(estimate().total).toBe(46666.66);
     expect(estimate({ unit_price: 40000 }).discount_amount).toBe(3333.33);
     expect(estimate({ discount_amount: 5000 }).discount_amount).toBe(5000);
-    expect(estimateLine({ item, quantity: 1, context: { ...closing, closing_discounts: [] } }).total).toBe(46666.67);
+    expect(estimateLine({ item, quantity: 1, context: { ...closing, closing_lines: [] } }).total).toBe(46666.67);
   });
 
   it('la línea completa de una venta muestra el impuesto que copia el servidor', () => {
@@ -160,7 +160,7 @@ describe('invoice-note-payload.util', () => {
   it('la última nota de una venta muestra el impuesto que queda por acreditar', () => {
     const sale = {
       ...context, quantity: 2, unit_price: 131932.77, discount_amount: 0, price_unit_quantity: 1,
-      remaining_quantity: 1, closing_discounts: [{ quantity: '1', discount_amount: '0', tax_amount: '25067.24' }],
+      remaining_quantity: 1, closing_lines: [{ quantity: '1', discount_amount: '0', tax_amount: '25067.24' }],
     };
     const item = { ...source, quantity: 2, unit_price: 131932.77, discount_amount: 0 };
     expect(estimateLine({ item, quantity: 1, context: sale }).total).toBe(157000.01);

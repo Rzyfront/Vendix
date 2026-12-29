@@ -394,7 +394,7 @@ export interface InvoiceCalculatorLineInput {
    * la recalculada en ese impuesto.
    */
   frozen_quotas?: readonly (DianNumericInput | null)[];
-  /** Centavos que las notas anteriores pudieron dejar por truncado. */
+  /** Centavos que la cuota facturada puede separarse de la recalculada; los fija quien la copia. */
   frozen_quota_cents?: number;
 }
 

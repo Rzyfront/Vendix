@@ -1092,7 +1092,7 @@ export interface InvoiceNoteContextLine {
   remaining_base: number | string | null;
   remaining_total: number | string | null;
   /** Discount and tax of the note that credits exactly that quantity, the last units of the line. */
-  closing_discounts?: Array<{
+  closing_lines?: Array<{
     quantity: number | string;
     discount_amount: number | string;
     tax_amount?: number | string | null;
