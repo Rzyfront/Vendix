@@ -69,6 +69,7 @@ export const isLongTitle = (title: string): boolean => title.length > HEADER_MAX
 /** «NIT: 900…», «Empresa: Ferretería Prueba»: whose the report is or how it was made, not what it lists. */
 const REPORT_DATA =
   /^(nit|rut|empresa|razon social|negocio|compania|direccion|telefonos?|celular|correo|e ?mail|ciudad|sede|sucursal|bodega|fecha.*|hora|periodo|desde|hasta|ano|mes|usuario|vendedora?|asesora?|responsable|elaboro|elaborado.*|generado.*|impreso.*|pagina|version|moneda)$/;
+const ONE_PERSON = /^(cliente|proveedora?|tercero|cajer[oa]|meser[oa]|emplead[oa]|trabajadora?|conductora?|socio|contacto)$/;
 /** «LISTADO: EMPLEADOS»: what it lists comes after. */
 const NAMES_WHAT_FOLLOWS = /^(lista|listado|relacion|reporte|informe|tabla|hoja|titulo|modulo|nombre|archivo)( de(l)?)?$/;
 
@@ -93,6 +94,8 @@ export function tableTitles(above: readonly SourceLine[]): string[] {
     if (texts.length > 3 || isFooterLine(line.cells)) return [];
     // «NIT | 900…», «Empresa | Ferretería Prueba»: a pair in two cells.
     if (texts.length > 1 && REPORT_DATA.test(normalizeLabel(texts[0]))) return [];
+    // «Cliente | Distribuidora ABC»: one person of the report, not whose list it is.
+    if (texts.length > 1 && ONE_PERSON.test(normalizeLabel(texts[0])) && texts.slice(1).some(isTitleText)) return [texts.join(' ')].filter(isTitleText);
     return texts.flatMap((text) => namedBy(text) ?? []);
   });
   return [...new Set(titles)].slice(-MAX_TITLES);

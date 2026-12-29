@@ -211,6 +211,8 @@ export class ImportAiTablesService {
           locator: table.locator ?? '',
           format: (source?.format_class ?? 'pdf') as CascadeTableInput['format'],
           table: sample,
+          // The reader brings the rows, not the title of the page: «EMPLEADOS» may be there.
+          titles_unread: true,
           ...(source?.file_name ? { file_names: [source.file_name] } : {}),
           // Nobody read the rest of the rows: what is in them may not be over.
           ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const, others_beyond_sample: true as const } : {}),

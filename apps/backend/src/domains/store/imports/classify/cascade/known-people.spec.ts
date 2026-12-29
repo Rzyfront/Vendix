@@ -9,6 +9,7 @@ import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { TabularExtractorRegistry } from '../../extract/tabular/tabular-extractors';
 import type { NormalizedTable } from '../../normalize/normalize.types';
 import { TableNormalizer, type TableNormalizerSession } from '../../normalize/table-normalizer';
+import { MappingCacheService } from '../mapping-cache.service';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import type { CascadeRunInput, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import { ImportCascadeService } from './import-cascade.service';
@@ -26,13 +27,13 @@ import { RegistryCascadeTargetCatalog } from './target-catalog';
 const inner = (entity: string) => ({ entity, requiredPermission: `store:${entity}:create`, templateColumns: () => [] }) as never;
 
 /** `all`: also the members, as when their module is on. */
-function service(all = false): ImportCascadeService {
+function service(all = false, cache?: MappingCacheService): ImportCascadeService {
   const registry = new ImportTargetRegistry();
   registry.register(new CustomersImportTarget(new CustomersImportTargetAdapter(inner('customers'), {} as never)));
   registry.register(new SuppliersImportTarget(new SuppliersImportTargetAdapter(inner('suppliers'), {} as never)));
   registry.register(new MembershipsImportTarget(new MembershipsImportTargetAdapter(inner('memberships'), {} as never)));
   registry.register(new ProductsImportTargetAdapter(inner('products'), {} as never, {} as never, {} as never));
-  return new ImportCascadeService(new RegistryCascadeTargetCatalog(registry), {} as never, {} as never, undefined, undefined, all ? {} : IMPORT_DEFERRED_KINDS);
+  return new ImportCascadeService(new RegistryCascadeTargetCatalog(registry), {} as never, {} as never, cache, undefined, all ? {} : IMPORT_DEFERRED_KINDS);
 }
 const today = service();
 const everything = service(true);
@@ -140,6 +141,8 @@ describe('clientes por su documento (u5-54)', () => {
     'Nombres, Apellidos, Número de documento, Celular',
     'Nombre, Tipo de documento, Documento, Teléfono, Ciudad',
     'Nombre, Cédula, Teléfono, Celular, Notas',
+    'Nombre, Cédula, Celular, Dir.',
+    'Nombre, Cédula, Celular, Fecha nac.',
   ])('%s → Clientes, sin preguntar', async (headers) => {
     for (const sheet of ['Hoja1', 'Base 2026']) expect(await first(sheet, list(headers))).toEqual(CUSTOMERS);
     expect(await first('Hoja1', list(headers), {}, everything)).toEqual(CUSTOMERS);
@@ -353,7 +356,7 @@ describe('lo que dicen las celdas, el archivo y la pantalla (u5-54)', () => {
     expect({ key: kindOf(read), asks: asks(read) }).toEqual(expected);
   });
 
-  it.each([['proveedores.xlsx'], ['empleados.xlsx'], ['Lista_Empleados 2026.xlsx'], ['listaProveedores2026.xls'], ['socios.xlsx'], ['terceros.xlsx'], ['clientes y proveedores.xlsx'], ['todo.zip', 'nomina/empleados.xlsx'], ['empleados.zip', 'enero.csv']])(
+  it.each([['proveedores.xlsx'], ['empleados.xlsx'], ['Lista_Empleados 2026.xlsx'], ['listaProveedores2026.xls'], ['socios.xlsx'], ['terceros.xlsx'], ['clientes y proveedores.xlsx'], ['todo.zip', 'nomina/empleados.xlsx'], ['empleados.zip', 'enero.csv'], ['equipo.xlsx'], ['cuadrilla 2.xlsx'], ['aliados.xlsx']])(
     'el archivo «%s» habla de otras personas: «Hoja1» pregunta',
     async (...files) => {
       expect(await inFile(files, 'Hoja1', list('Nombre, Cédula, Celular, Dirección'))).toEqual(ASKED);
@@ -366,13 +369,22 @@ describe('lo que dicen las celdas, el archivo y la pantalla (u5-54)', () => {
     },
   );
 
-  it.each(['negocio-completo.xlsx', 'Ferretería El Paisa.xlsx', 'clientes.xlsx', 'datos personales.xlsx', 'Libro1.xlsx'])('el archivo «%s» no hace dudar', async (file) => {
+  it.each(['negocio-completo.xlsx', 'Ferretería El Paisa.xlsx', 'clientes.xlsx', 'datos personales.xlsx', 'Libro1.xlsx', 'clientes por vendedor.xlsx', 'Equipos El Paisa.xlsx'])('el archivo «%s» no hace dudar', async (file) => {
     expect(await inFile([file], 'Hoja1', list('Nombre, Cédula, Celular'))).toEqual(CUSTOMERS);
   });
 
   it('abierta desde Empleados, Membresías o Proveedores no va sola a Clientes; desde Productos, sí', async () => {
     for (const context_hint of ['employees', 'memberships', 'suppliers'] as const) await everywhere(list(BASE), { context_hint });
     for (const context_hint of ['products', 'customers'] as const) expect(await first('Hoja1', list(BASE), { context_hint })).toEqual(CUSTOMERS);
+  });
+
+  it('un cargo en las notas hace dudar; el número del renglón, no', async () => {
+    for (const note of ['Barbera', 'Mecánico', 'Jefe de planta', 'Nos vende la leche'])
+      expect([note, await first('Hoja1', list(`${BASE}, Notas`, { Notas: [note, 'Paga a tiempo'] }))]).toEqual([note, ASKED]);
+    for (const header of ['#', 'N°', 'Ítem']) {
+      expect([header, await first('Hoja1', list(`${header}, ${BASE}`, { [header]: ['1', '2'] }))]).toEqual([header, CUSTOMERS]);
+    }
+    expect(await first('Hoja1', list(`Ítem, ${BASE}`, { Ítem: ['7', '900'] }))).toEqual(ASKED);
   });
 
   it('«Datos personales» no es el personal; «Referencias» pueden ser las de una persona', async () => {
@@ -532,6 +544,156 @@ describe('el título escrito encima de la tabla (u5-54)', () => {
       const [table] = await classify('Hoja1', [['ANTICIPOS A EMPLEADOS'], ...below, ['Nombre', 'Observación'], ['Ana', 'Enero'], ['Luis', 'Febrero']]);
       expect(table.is_payroll === true || table.unsupported_kind === 'employee_advances').toBe(true);
     }
+  });
+});
+
+/**
+ * Como dueño que sube la lista que le exportó su programa, quiero que el
+ * renglón de arriba («Servicio al cliente: 300…») no cambie de quién es la
+ * lista, y que una de empleados o de dos grupos me pregunte.
+ */
+describe('un título decide solo si es el nombre de la lista (u5-54)', () => {
+  const NIT = 'Nombre, NIT, Teléfono';
+  const DOCUMENT = 'Nombre, Cédula, Celular';
+  const CONTACT = 'Nombre, Celular, Correo';
+  const under = (titles: string[], headers: string, sheet = 'Hoja1') => first(sheet, [...titles.map((title) => title.split(' | ')), ...list(headers)]);
+
+  it.each([
+    ['Línea de atención al cliente 018000123456'],
+    ['Ferretería Prueba', 'Servicio al cliente: 3001234567'],
+    ['Servicio al cliente'],
+    ['Clientes Felices'],
+    ['Nota: precios sujetos a cambio para clientes'],
+    ['Cliente: Distribuidora ABC'],
+    ['Nota: no incluir proveedores'],
+    ['Listado de proveedores'],
+    ['PROVEEDORES'],
+  ])('«%s» no saca de Proveedores lo que las columnas ya dicen que son proveedores', async (...titles) => {
+    for (const headers of ['Código, Nombre, NIT, Teléfono', 'Código, Razón social, NIT, Teléfono'])
+      expect([headers, await under(titles, headers)]).toEqual([headers, SUPPLIERS]);
+  });
+
+  it.each([
+    'CLIENTES Y EMPLEADOS',
+    'Clientes y proveedores',
+    'Vendedores y sus clientes',
+    'Clientes / Empleados',
+    'Listado de empleados y clientes',
+    'PERSONAL DE SERVICIO AL CLIENTE',
+    'EMPLEADOS DE SERVICIO AL CLIENTE',
+    'Equipo de trabajo servicio al cliente',
+    'Nómina servicio al cliente',
+    'Asesores de servicio al cliente',
+    'Equipo de servicio al cliente',
+  ])('«%s»: nunca va sola a Clientes', async (title) => {
+    for (const headers of [DOCUMENT, CONTACT, NIT, `${DOCUMENT}, Horario`, `${DOCUMENT}, Oficio`, `${DOCUMENT}, Banco`, `${DOCUMENT}, Fecha de ingreso`])
+      expect([headers, (await under([title], headers)).key]).not.toEqual([headers, 'customers']);
+    expect(await under([title], DOCUMENT)).toEqual(ASKED);
+    // The code of the supplier already says it: it stays, or two groups are asked about.
+    expect([null, 'suppliers']).toContain((await under([title], 'Código, Nombre, NIT, Teléfono')).key);
+  });
+
+  it.each(['Proveedor: Granos Andinos', 'Cliente: Distribuidora ABC', 'Nota: no incluir proveedores', 'Pagos a proveedores', 'Cajero: Juan'])(
+    '«%s» no habla: decide lo que dicen las columnas',
+    async (title) => {
+      expect(await under([title], NIT)).toEqual(ASKED);
+      expect(await under([title], CONTACT)).toEqual(CUSTOMERS);
+      // A name of persons that is not known never lets the document decide alone.
+      expect(await under([title], DOCUMENT)).toEqual(ASKED);
+      expect(await under([title], CONTACT, 'Clientes')).toEqual(CUSTOMERS);
+    },
+  );
+
+  it.each(['CLIENTES', 'Clientes activos', 'Listado de clientes 2026', 'Base de datos de clientes', 'LISTADO: CLIENTES', 'Clientes frecuentes', 'Clientes VIP', 'Nuestros clientes', 'Directorio de clientes'])(
+    '«%s» es el nombre de la lista: Clientes',
+    async (title) => {
+      for (const headers of [NIT, DOCUMENT, CONTACT]) expect([headers, await under([title], headers)]).toEqual([headers, CUSTOMERS]);
+    },
+  );
+
+  it.each(['PROVEEDORES', 'Listado de proveedores', 'Proveedores activos 2026'])('«%s» es el nombre de la lista: Proveedores', async (title) => {
+    for (const headers of [NIT, DOCUMENT]) expect([headers, await under([title], headers)]).toEqual([headers, SUPPLIERS]);
+  });
+
+  it('la pareja escrita en dos celdas se lee igual que con dos puntos', async () => {
+    const wide = 'Código, Nombre, NIT, Teléfono, Dirección';
+    for (const pair of ['Cliente | Distribuidora ABC', 'Proveedor | Granos Andinos']) expect([pair, await under([pair, ''], wide)]).toEqual([pair, SUPPLIERS]);
+    for (const pair of ['Cajero | Juan', 'Vendedor: Ana']) expect([pair, await under([pair, ''], `${CONTACT}, Dirección, Ciudad`)]).toEqual([pair, CUSTOMERS]);
+  });
+
+  it('el nombre del negocio no hace preguntar por una lista sin documento', async () => {
+    for (const title of ['Gimnasio Los Socios', 'Hotel El Vendedor', 'Taller Los Socios', 'Asesores Contables Ltda', 'Consulte con su asesor'])
+      expect([title, await under([title], CONTACT)]).toEqual([title, CUSTOMERS]);
+  });
+
+  it('una página leída con IA no trae su título: con documento, pregunta', async () => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: 'pág. 1', rows: list(DOCUMENT) });
+    const read = async (extra: Partial<CascadeTableInput>) => {
+      const { tables } = await today.classify({ ...RUN, tables: [{ ...inputOf('', table), sheet_name: undefined, file_names: ['documento.pdf'], ...extra }] });
+      return { key: kindOf(tables[0]), asks: asks(tables[0]) };
+    };
+    expect(await read({ titles_unread: true })).toEqual(ASKED);
+    expect(await read({})).toEqual(CUSTOMERS);
+  });
+});
+
+/**
+ * Como dueño que ya dijo que esas columnas son de sus proveedores, quiero que
+ * la lista del mes siguiente vaya al mismo módulo, sin volver a decirlo.
+ */
+describe('lo que la tienda ya confirmó manda sobre lo deducido (u5-54)', () => {
+  const HEADERS = ['Nombre', 'Cédula', 'Celular'];
+  const FIELDS: Record<string, [string, string, string]> = {
+    suppliers: ['name', 'tax_id', 'phone'],
+    customers: ['first_name', 'document_number', 'phone'],
+    employees: ['first_name', 'document_number', 'phone'],
+  };
+  /** The real memory over rows in memory. */
+  async function remembering(target: string, headers = HEADERS): Promise<ImportCascadeService> {
+    const rows: Record<string, any>[] = [];
+    const match = (row: Record<string, any>, where: Record<string, unknown>) => Object.entries(where).every(([k, v]) => row[k] === v);
+    const cache = new MappingCacheService({
+      import_mapping_cache: {
+        findFirst: async ({ where }: any) => rows.find((row) => match(row, where)) ?? null,
+        findMany: async ({ where }: any) => rows.filter((row) => match(row, where)),
+        updateMany: async ({ where }: any) => ({ count: rows.filter((row) => match(row, where)).length }),
+        create: async ({ data }: any) => void rows.push({ id: rows.length + 1, ...data }),
+      },
+    } as never);
+    await cache.remember({
+      store_id: 1, organization_id: 1, headers, format: 'sheet', target_key: target as never, movement: null,
+      columns: new Map(headers.map((_h, i) => [i, FIELDS[target][i]])),
+    });
+    expect(rows).toHaveLength(1);
+    return service(false, cache);
+  }
+  const PEOPLE = list(HEADERS.join(', '));
+
+  it('recuerda proveedores: van a Proveedores, con sus columnas y sin preguntar', async () => {
+    const [table] = await classify('Hoja1', PEOPLE, {}, await remembering('suppliers'));
+    expect({ key: kindOf(table), asks: asks(table) }).toEqual(SUPPLIERS);
+    expect(table.target.decided_by).toBe('cache');
+    expect(table.column_map.map((c) => c.field)).toEqual(FIELDS.suppliers);
+  });
+
+  it('recuerda clientes: Clientes', async () => {
+    expect(await first('Hoja1', PEOPLE, {}, await remembering('customers'))).toEqual(CUSTOMERS);
+  });
+
+  it('recuerda un módulo que hoy está apagado: queda en Clientes', async () => {
+    expect(await first('Hoja1', PEOPLE, {}, await remembering('employees'))).toEqual(CUSTOMERS);
+  });
+
+  it('otra tienda sin recuerdo, o con uno que no cubre las columnas: Clientes', async () => {
+    const using = await remembering('suppliers');
+    expect(await first('Hoja1', PEOPLE, { store_id: 2 }, using)).toEqual(CUSTOMERS);
+    expect(await first('Hoja1', list('Nombre, Documento, Correo, Dirección, Ciudad'), {}, using)).toEqual(CUSTOMERS);
+  });
+
+  it('solo cede lo deducido: el nombre de la hoja y el título siguen ganando al recuerdo', async () => {
+    const using = await remembering('suppliers');
+    expect(await first('Clientes', PEOPLE, {}, using)).toEqual(CUSTOMERS);
+    expect(await first('Hoja1', [['CLIENTES'], ...PEOPLE], {}, using)).toEqual(CUSTOMERS);
   });
 });
 

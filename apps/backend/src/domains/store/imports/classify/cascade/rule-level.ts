@@ -41,7 +41,9 @@ import {
   mentionsSupplier,
   namesGoods,
   namesRecord,
+  isCrewFile,
   onlyNamesPeople,
+  peopleInTitle,
   openingOf,
   SETTLED_PAYROLL,
   offModuleSignature,
@@ -127,6 +129,8 @@ export type RuleOutcome =
       candidates: RuleCandidate[];
       /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
       undecided?: true;
+      /** Customers only because nothing says otherwise ({@link listedCustomers}): what the store confirmed for these headers wins. */
+      deduced?: true;
       /** Nothing in it is of a module (§18.3): unless a later level names one, it is only kept. */
       unknown?: true;
     };
@@ -392,7 +396,9 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
 /** «empleados.xlsx», «lista_proveedores.zip»: whoever is in its tables, the file does not say they are customers. */
 const isFileOfOthers = (name: string): boolean => {
   const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(?=\d)/g, '$1 ').replace(/[^\p{L}\d]+/gu, ' ');
-  return isListOfOthers(words) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
+  if (isCrewFile(name.replace(/^.*\//, '').replace(/\.\w+$/, ''))) return true;
+  // «clientes por vendedor.xlsx» is of customers.
+  return isListOfOthers(words.replace(/^(.*\bclientes) por \S+/i, '$1')) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
 };
 
 /** The table has no sheet and is called as its file («ferreteria.csv», also inside a ZIP). */
@@ -424,6 +430,7 @@ function listedCustomers(live: readonly RuleCandidate[], input: CascadeTableInpu
   if (others.some((c) => !PARTY_SHEET_NAMES[c.key] && [...c.columns.keys()].some((index) => !customers.columns.has(index)))) return null;
   // A CSV has no sheets: its name is the one of the file, already read above.
   const names = [...(isNamedAsFile(input) ? [] : [tableName(input)]), ...(input.titles ?? [])];
+  if (input.titles_unread) return null;
   return isCustomerList(headers, names, cellsOf(input), input.others_beyond_sample) ? customers : null;
 }
 
@@ -542,8 +549,9 @@ const verdictOf = (rule: RuleOutcome): string =>
  * table for C / K / U.
  *
  * What is written above it is a hint like the name of its sheet (u5-54). A
- * title speaks when it changes what the columns alone say, or names the party
- * they are of; when two of them, or the name of the sheet, say different
+ * title speaks when it changes what the columns alone say, or is the name of a
+ * list of persons ({@link peopleInTitle}): a sentence that only has the word
+ * «cliente» in it changes nothing; when two of them, or the name of the sheet, say different
  * things, the person is asked. It never touches what is already settled (the
  * export of another system, a template, a module that is off, the archive, the
  * module its sheet or its own columns say, {@link isSettled}), it never takes a
@@ -576,17 +584,33 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     const opening = openingOf(title);
     return !!opening && (opening === headerKey(title) || verdictOf(readAs(opening)) === verdictOf(rule));
   };
+  /** It is, or may be, a list of persons by its columns alone. */
+  const ofPeople = plain.kind === 'target' && (!plain.target || !!PARTY_SHEET_NAMES[plain.target]) && plain.candidates.some((c) => PARTY_SHEET_NAMES[c.key] && isStrongCandidate(c));
+  /** The title names somebody who is not a customer: whatever the columns say, it does not go to Clientes alone. */
+  const doubts = (title: string): boolean => {
+    const people = ofPeople ? peopleInTitle(title) : null;
+    if (people?.who !== 'doubt' || (settled === 'people' && !people.clear)) return false;
+    // The code of the supplier already says that they are not customers.
+    return plain.kind === 'target' && (plain.target !== 'suppliers' || people.both);
+  };
+  /** «Servicio al cliente», «Proveedor: Granos Andinos», «Personal de servicio al cliente»: it has the word, and it is not the name of the list. */
+  const isAside = (title: string, rule: RuleOutcome): boolean =>
+    rule.kind === 'target' && !rule.undecided && (peopleInTitle(title)?.who ?? 'doubt') === 'doubt' && (isListOfOthers(title) || Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(title))));
   const said = titles
     .map((title) => {
       const rule = readAs(title);
-      return { title, rule: isLongTitle(title) && rule.kind === 'target' && rule.target && verdictOf(rule) !== plainly ? undecided : rule };
+      if (rule.kind !== 'unsupported' && doubts(title)) return { title, rule: undecided, doubt: true };
+      return { title, rule: isLongTitle(title) && rule.kind === 'target' && rule.target && verdictOf(rule) !== plainly ? undecided : rule, doubt: false };
     })
-    .filter(({ title, rule }) => {
+    .filter(({ title, rule, doubt }) => {
+      if (doubt) return true;
+      if (isAside(title, rule)) return false;
       if (!speaks(title, rule) || leaves(rule)) return false;
       if (settled === 'people') return onlyNamesPeople(title);
       if (isLongTitle(title) && rule.kind !== 'target') return false;
       return !named.target || rule.kind !== 'unsupported' || (!settled && opens(title, rule));
     });
+  if (!named.target && said.some(({ doubt }) => doubt)) return undecided;
   const verdicts = new Set(said.map(({ rule }) => verdictOf(rule)));
   if (verdicts.size === 0 || (verdicts.size === 1 && verdicts.has(verdictOf(named)))) return named;
   const [{ rule: titled }] = said;
@@ -819,7 +843,8 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
   const [best, second] = live;
   if (!best) return { ...empty, candidates, ...unknown } as RuleOutcome;
   const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
-  const party = listedCustomers(live, input, options) ?? partyOf(best, live, [tableName(input), ...headers], input.file_names ?? []);
+  const listed = listedCustomers(live, input, options);
+  const party = listed ?? partyOf(best, live, [tableName(input), ...headers], input.file_names ?? []);
   const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
   let decidedBy: 'rule' | 'context' | null = null;
@@ -851,6 +876,7 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
     exact: winner.exact,
     format_ops: [],
     candidates,
+    ...(listed && winner === listed ? { deduced: true as const } : {}),
   };
 }
 

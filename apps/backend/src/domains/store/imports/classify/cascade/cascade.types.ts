@@ -48,6 +48,8 @@ export interface CascadeTableInput {
   file_names?: readonly string[];
   /** What is written above its header («CLIENTES»), top down: a hint, like the name of the sheet (never sent to K). */
   titles?: readonly string[];
+  /** Nobody read what is written above it (a page read with AI): a list of persons may be of anybody. */
+  titles_unread?: true;
   /**
    * First characters of the source as text (OFX, MT940, UBL XML…): read by
    * the format signatures of R only. Never stored nor sent to K.
