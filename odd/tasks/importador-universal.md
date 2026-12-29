@@ -1272,7 +1272,9 @@ Un balance trae inventario (1435), clientes (1305) y proveedores (2205). Si adem
 - El balance no trae ese saldo → solo se ofrece «No»: genera su asiento.
 - Coinciden → recomienda «Sí». No coinciden → muestra los dos valores y la diferencia, no recomienda nada y «Sí» pide escribir CARGAR.
 - El saldo está en otra cuenta del grupo → aviso: los abonos bajarían la del mapeo.
-- La respuesta lleva las cifras (`yes:<balance>:<carga>`): si cambian, se vuelve a preguntar; al cargar se comprueba otra vez.
+- La respuesta lleva las cifras (`yes:<balance>:<carga>`): si cambian, se vuelve a preguntar.
+- **Al cargar se comprueba otra vez**, igual para inventario y cartera. Con «Sí» sobre un balance que ya estaba en libros, no entra si ese balance ya no está, si es otro o si le queda un saldo distinto del que se revisó (otra importación lo usó; lo de la propia no cuenta). Con «No» porque el balance no traía ese saldo, no entra si ahora hay uno que sí lo trae; un «No» dado viendo ese saldo sigue valiendo. En los dos casos se vuelve a Revisar. El inventario se carga antes que el balance de su misma importación: si ese balance falla, el resultado avisa con `opening_missing`.
+- Cartera en varias hojas contra asientos históricos (`portfolio_overlap`): lo que respondan las otras hojas reabre un «Sí» (cambia el total), nunca un «No».
 
 **Registrado después del corte (u5-39).** Si el stock o la cartera tienen fecha posterior al corte, `opening_double_count` dice desde qué fecha coinciden los reportes.
 
