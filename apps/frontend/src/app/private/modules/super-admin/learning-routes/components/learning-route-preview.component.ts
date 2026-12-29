@@ -1,12 +1,19 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, linkedSignal, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
-import {
-  learningContentText,
-  learningReadingSeconds,
-} from '../../../../../shared/learning-routes/learning-routes.contract';
-import { slideAudio } from '../state/learning-route-doc';
+import type { PlayerCue } from '../../../store/help/learning-routes/components/learning-video.component';
 import { LearningRouteEditorStore } from '../state/learning-route-editor.store';
+import { slideSegments, type SlidePlayback, type SlideVideoEvent } from '../state/learning-route-playback';
 import { LearningSlideCanvasComponent } from './learning-slide-canvas.component';
 
 /**
@@ -48,24 +55,26 @@ import { LearningSlideCanvasComponent } from './learning-slide-canvas.component'
               [slide]="item"
               [media]="store.media()"
               [device]="device()"
-              [autoplay]="playing() && (!voice() || voiceDone())"
+              [playback]="playback()"
               (next)="go(1)"
-              (videoEnded)="finished()"
+              (videoEvent)="onVideo($event)"
             />
           }
           @if (subtitles() && current.script.trim()) {
             <p class="mt-2 rounded-xl border border-border bg-surface px-3 py-2 text-center text-sm text-text-primary" data-testid="preview-subtitles">{{ current.script }}</p>
           }
         </div>
-        @if (playing() && !voiceDone() && voice(); as url) {
-          <audio class="hidden" autoplay [src]="url" (ended)="onVoiceEnd()" (error)="onVoiceEnd()"></audio>
+        @if (loom()) {
+          <p class="text-center text-xs text-text-primary" role="status" data-testid="preview-loom">
+            Loom no avisa cuándo termina el video: para seguir hay que tocar «Siguiente».
+          </p>
         }
         <div class="flex items-center gap-2">
           <app-button variant="outline" [disabled]="index() === 0" (clicked)="go(-1)">
             <app-icon slot="icon" name="chevron-left" [size]="16" /> Anterior
           </app-button>
-          <app-button variant="outline" [ariaPressed]="playing()" data-testid="preview-play" (clicked)="playing.set(!playing())">
-            <app-icon slot="icon" [name]="playing() ? 'pause' : 'play'" [size]="16" /> {{ playing() ? 'Pausar' : 'Reproducir' }}
+          <app-button variant="outline" [ariaPressed]="running()" data-testid="preview-play" (clicked)="toggle()">
+            <app-icon slot="icon" [name]="done() ? 'rotate-ccw' : running() ? 'pause' : 'play'" [size]="16" /> {{ done() ? 'Repetir' : running() ? 'Pausar' : 'Reproducir' }}
           </app-button>
           <app-button variant="outline" data-testid="preview-next" [disabled]="last()" (clicked)="go(1)">
             Siguiente <app-icon name="chevron-right" [size]="16" />
@@ -77,52 +86,155 @@ import { LearningSlideCanvasComponent } from './learning-slide-canvas.component'
       } @else {
         <p class="py-16 text-sm text-text-primary">Agrega una diapositiva para ver la ruta.</p>
       }
+      <audio #voice class="hidden" preload="auto" (ended)="onVoiceEnd()" (error)="onVoiceError()"></audio>
     </div>
   `,
 })
 export class LearningRoutePreviewComponent {
   protected readonly store = inject(LearningRouteEditorStore);
-  /** Solo reproduce mientras se ve: el editor la deja montada. */
-  readonly active = input(true);
+  private readonly player = viewChild<ElementRef<HTMLAudioElement>>('voice');
 
   protected readonly device = signal<'desktop' | 'mobile'>('desktop');
   protected readonly subtitles = signal(true);
-  protected readonly playing = signal(false);
   protected readonly slide = this.store.slide;
   protected readonly index = this.store.selectedIndex;
   protected readonly last = computed(() => this.index() >= this.store.slides().length - 1);
-  protected readonly voice = computed(() => {
-    const slide = this.slide();
-    const audio = slide && slideAudio(slide, this.store.media().audio);
-    return audio?.state === 'current' ? audio.url : null;
-  });
 
-  /** Primero la voz y después el video, como cuenta la duración de la ruta. */
-  protected readonly voiceDone = linkedSignal({ source: this.store.selectedKey, computation: () => false });
+  /** Sigue en `true` al cambiar de diapositiva: la siguiente arranca sola. */
+  protected readonly playing = signal(false);
+  /** Cada «Repetir» suma uno: vuelve al comienzo de la diapositiva. */
+  private readonly attempt = signal(0);
+  private readonly visit = computed(() => ({ key: this.store.selectedKey(), attempt: this.attempt() }));
+  private readonly position = linkedSignal({ source: this.visit, computation: () => 0 });
+  /** La diapositiva terminó y espera un toque. */
+  protected readonly done = linkedSignal({ source: this.visit, computation: () => false });
+  /** La voz no cargó: se da el tiempo de leer, igual que en el visor. */
+  private readonly voiceFailed = linkedSignal({ source: this.visit, computation: () => false });
+  protected readonly running = computed(() => this.playing() && !this.done());
+
+  private readonly segments = computed(() => {
+    const slide = this.slide();
+    return slide ? slideSegments(slide, this.store.media(), !this.voiceFailed()) : [];
+  });
+  private readonly segment = computed(() => this.segments()[this.position()] ?? null);
+  // Valores sueltos: un guardado renueva `media` y no debe reiniciar lo que suena.
+  private readonly voiceUrl = computed(() => {
+    const segment = this.segment();
+    return segment?.kind === 'voice' ? segment.url : null;
+  });
+  private readonly readSeconds = computed(() => {
+    const segment = this.segment();
+    return segment?.kind === 'read' ? segment.seconds : null;
+  });
+  private readonly videoId = computed(() => {
+    const segment = this.segment();
+    return segment?.kind === 'video' ? segment.video.id : null;
+  });
+  protected readonly loom = computed(() => {
+    const segment = this.segment();
+    return segment?.kind === 'video' && segment.video.video_source === 'LOOM';
+  });
+  /** Una orden nueva por tramo: dos voces iguales seguidas también vuelven a cero. */
+  private readonly cue = computed<PlayerCue>(() => {
+    this.visit();
+    this.position();
+    return { at: 0, nonce: this.attempt() };
+  });
+  protected readonly playback = computed<SlidePlayback>(() => ({
+    // Loom no recibe órdenes: se pausa quitándolo.
+    videoId: this.loom() && !this.running() ? null : this.videoId(),
+    playing: this.running(),
+    cue: this.cue(),
+  }));
+
+  private voiceCue: PlayerCue | null = null;
+  private reading: { cue: PlayerCue | null; left: number } = { cue: null, left: 0 };
 
   constructor() {
     effect(() => {
-      if (!this.active()) this.playing.set(false);
+      const player = this.player()?.nativeElement;
+      const url = this.voiceUrl();
+      const cue = this.cue();
+      const running = this.running();
+      if (!player) return;
+      if (!url || !running) {
+        player.pause();
+        return;
+      }
+      if (this.voiceCue !== cue) {
+        this.voiceCue = cue;
+        if (player.getAttribute('src') !== url || player.error) player.src = url;
+        player.currentTime = 0;
+      }
+      // Un archivo que no carga avisa por `error`; aquí solo importa el permiso del navegador.
+      player.play()?.catch((error: DOMException) => {
+        if (error?.name === 'NotAllowedError' && this.voiceCue === cue) this.playing.set(false);
+      });
     });
-    // Sin voz ni video, la diapositiva dura lo que toma leerla.
+    // Sin voz, la diapositiva dura lo que toma leerla; al pausar se guarda lo que falta.
     effect((onCleanup) => {
-      const slide = this.slide();
-      if (!this.playing() || !slide || this.voice() || slide.kind === 'video') return;
-      const seconds = learningReadingSeconds(slide.script || learningContentText(slide.content));
-      const timer = setTimeout(() => this.finished(), seconds * 1000);
-      onCleanup(() => clearTimeout(timer));
+      const seconds = this.readSeconds();
+      const cue = this.cue();
+      if (seconds === null || !this.running()) return;
+      if (this.reading.cue !== cue) this.reading = { cue, left: seconds * 1000 };
+      const reading = this.reading;
+      const startedAt = Date.now();
+      const timer = setTimeout(() => this.segmentEnded(), reading.left);
+      onCleanup(() => {
+        clearTimeout(timer);
+        reading.left = Math.max(0, reading.left - (Date.now() - startedAt));
+      });
     });
+  }
+
+  protected toggle(): void {
+    if (this.done()) {
+      this.attempt.update((attempt) => attempt + 1);
+      this.playing.set(true);
+    } else this.playing.set(!this.playing());
   }
 
   protected onVoiceEnd(): void {
-    this.voiceDone.set(true);
-    if (this.slide()?.kind !== 'video') this.finished();
+    if (this.voiceUrl()) this.segmentEnded();
   }
 
-  protected finished(): void {
-    if (!this.playing() || this.slide()?.advance !== 'auto') return;
+  protected onVoiceError(): void {
+    if (this.voiceUrl()) this.voiceFailed.set(true);
+  }
+
+  protected onVideo({ id, type }: SlideVideoEvent): void {
+    if (type === 'requested') {
+      const index = this.segments().findIndex((segment) => segment.kind === 'video' && segment.video.id === id);
+      if (index < 0) return;
+      this.position.set(index);
+      this.resume();
+      return;
+    }
+    if (id !== this.videoId()) return;
+    if (type === 'ended') this.segmentEnded();
+    else if (type === 'playing') this.resume();
+    else if (type === 'paused') this.playing.set(false);
+    else if (this.position() < this.segments().length - 1) this.position.update((position) => position + 1);
+    // El aviso del video dice que no cargó: espera un toque en vez de pasar de largo.
+    else this.done.set(true);
+  }
+
+  private resume(): void {
+    this.done.set(false);
+    this.playing.set(true);
+  }
+
+  private segmentEnded(): void {
+    if (this.position() < this.segments().length - 1) {
+      this.position.update((position) => position + 1);
+      return;
+    }
+    if (this.slide()?.advance === 'auto' && !this.last()) {
+      this.go(1);
+      return;
+    }
+    this.done.set(true);
     if (this.last()) this.playing.set(false);
-    else this.go(1);
   }
 
   protected step(event: Event, step: 1 | -1): void {

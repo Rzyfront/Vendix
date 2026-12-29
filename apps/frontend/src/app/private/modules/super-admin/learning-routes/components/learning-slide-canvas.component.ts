@@ -6,9 +6,9 @@ import type {
   LearningBlockType,
   LearningSlideInput,
 } from '../../../../../shared/learning-routes/learning-routes.contract';
-import { VideoPlayerComponent } from '../../../store/help/video-library/components/video-player/video-player.component';
-import type { VideoSourceType } from '../../../store/help/video-library/models/video.model';
+import { LearningVideoComponent } from '../../../store/help/learning-routes/components/learning-video.component';
 import { BLOCK_LABELS, clockLabel, type RouteMedia } from '../state/learning-route-doc';
+import { IDLE_PLAYBACK, type SlidePlayback, type SlideVideoEvent } from '../state/learning-route-playback';
 import { LearningSlideBlockComponent, type BlockChange } from './learning-slide-block.component';
 
 /** Id con el que la paleta de bloques encuentra el lienzo. */
@@ -22,7 +22,7 @@ export const CANVAS_DROP_ID = 'learning-canvas-blocks';
 @Component({
   selector: 'app-learning-slide-canvas',
   standalone: true,
-  imports: [CdkDrag, CdkDragHandle, CdkDropList, IconComponent, LearningSlideBlockComponent, VideoPlayerComponent],
+  imports: [CdkDrag, CdkDragHandle, CdkDropList, IconComponent, LearningSlideBlockComponent, LearningVideoComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @let item = slide();
@@ -42,13 +42,16 @@ export const CANVAS_DROP_ID = 'learning-canvas-blocks';
           @if (item.kind === 'video') {
             @if (video(); as clip) {
               @if (mode() === 'play') {
-                <app-video-player
+                <app-learning-video
                   class="ls-player"
-                  [videoUrl]="clip.video_url"
-                  [videoSource]="source(clip.video_source)"
-                  [externalId]="clip.external_id"
-                  [autoplay]="autoplay()"
-                  (ended)="videoEnded.emit()"
+                  [video]="clip"
+                  [turn]="playback().videoId === clip.id"
+                  [playing]="playback().playing"
+                  [cue]="playback().cue"
+                  (ended)="videoEvent.emit({ id: clip.id, type: 'ended' })"
+                  (failed)="videoEvent.emit({ id: clip.id, type: 'failed' })"
+                  (requested)="videoEvent.emit({ id: clip.id, type: 'requested' })"
+                  (playingChange)="videoEvent.emit({ id: clip.id, type: $event ? 'playing' : 'paused' })"
                 />
               } @else {
                 @if (clip.thumbnail_url) {
@@ -121,12 +124,14 @@ export const CANVAS_DROP_ID = 'learning-canvas-blocks';
         </div>
       } @else {
         <div class="ls-body">
-          @for (block of item.content.blocks; track block.id) {
+          @for (block of shownBlocks(); track block.id) {
             <app-learning-slide-block
               [mode]="mode()"
               [block]="block"
               [media]="media()"
+              [playback]="playback()"
               (next)="next.emit()"
+              (videoEvent)="videoEvent.emit($event)"
             />
           }
         </div>
@@ -190,7 +195,7 @@ export const CANVAS_DROP_ID = 'learning-canvas-blocks';
       align-items: center;
       justify-content: center;
       gap: 0.5em;
-      color: var(--ls-muted);
+      color: var(--ls-ink);
       font-size: calc(24 * var(--ls-u));
       text-align: center;
     }
@@ -314,8 +319,8 @@ export class LearningSlideCanvasComponent {
   readonly mode = input<'edit' | 'play' | 'thumb'>('thumb');
   readonly device = input<'desktop' | 'mobile'>('desktop');
   readonly selectedBlockId = input<string | null>(null);
-  /** Solo en `play`: el video empieza solo. */
-  readonly autoplay = input(false);
+  /** Solo en `play`: qué video está de turno. */
+  readonly playback = input<SlidePlayback>(IDLE_PLAYBACK);
 
   readonly blockSelected = output<string | null>();
   readonly blockChanged = output<BlockChange>();
@@ -324,7 +329,7 @@ export class LearningSlideCanvasComponent {
   readonly blockDropped = output<{ type: LearningBlockType; index: number }>();
   readonly mediaRequested = output<void>();
   readonly next = output<void>();
-  readonly videoEnded = output<void>();
+  readonly videoEvent = output<SlideVideoEvent>();
 
   protected readonly dropId = CANVAS_DROP_ID;
   protected readonly labels = BLOCK_LABELS;
@@ -350,15 +355,23 @@ export class LearningSlideCanvasComponent {
     if (slide.layout === 'text_only') return false;
     return this.mode() === 'edit' || !!slide.image_key;
   });
+  /** Al reproducir, un video citado dos veces sale una sola, igual que en el visor. */
+  protected readonly shownBlocks = computed(() => {
+    const { kind, video_id, content } = this.slide();
+    if (this.mode() !== 'play') return content.blocks;
+    const seen = new Set(kind === 'video' ? [video_id] : []);
+    return content.blocks.filter((block) => {
+      if (block.type !== 'video') return true;
+      if (seen.has(block.video_id)) return false;
+      seen.add(block.video_id);
+      return true;
+    });
+  });
   protected readonly mediaAction = computed(() => {
     const slide = this.slide();
     if (slide.kind === 'video') return slide.video_id ? 'Cambiar video' : 'Escoger video';
     return slide.image_key ? 'Cambiar imagen' : 'Agregar imagen';
   });
-
-  protected source(value: string): VideoSourceType {
-    return value as VideoSourceType;
-  }
 
   protected select(event: Event, id: string): void {
     event.stopPropagation();

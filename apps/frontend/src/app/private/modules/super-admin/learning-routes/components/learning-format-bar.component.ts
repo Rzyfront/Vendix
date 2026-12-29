@@ -26,9 +26,11 @@ const MAX_SIZE = 96;
         <span class="px-1 text-xs font-semibold text-text-primary">{{ labels[block.type] }}</span>
         @if (styled(); as text) {
           <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
-          <button type="button" [class]="button" [class.on]="!!text.style?.bold" [attr.aria-pressed]="!!text.style?.bold" aria-label="Negrita" title="Negrita" data-testid="format-bold" (click)="set({ bold: !text.style?.bold })">
-            <app-icon name="bold" [size]="14" />
-          </button>
+          @if (text.type !== 'title' && text.type !== 'eyebrow') {
+            <button type="button" [class]="button" [class.on]="!!text.style?.bold" [attr.aria-pressed]="!!text.style?.bold" aria-label="Negrita" title="Negrita" data-testid="format-bold" (click)="set({ bold: !text.style?.bold })">
+              <app-icon name="bold" [size]="14" />
+            </button>
+          }
           <button type="button" [class]="button" [class.on]="!!text.style?.italic" [attr.aria-pressed]="!!text.style?.italic" aria-label="Cursiva" title="Cursiva" (click)="set({ italic: !text.style?.italic })">
             <app-icon name="italic" [size]="14" />
           </button>

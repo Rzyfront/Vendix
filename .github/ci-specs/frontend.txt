@@ -838,6 +838,7 @@
 **/store/dispatch-notes/dispatch-notes.component.spec.ts
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
+**/store/help/learning-routes/components/learning-video.component.spec.ts
 **/store/integrations/connectors/*.spec.ts
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
@@ -953,8 +954,13 @@
 **/super-admin/fiscal/invoicing/components/platform-invoice-note-modal/platform-invoice-note-payload.util.spec.ts
 **/super-admin/fiscal/invoicing/pages/invoices/platform-invoice-create.component.spec.ts
 **/super-admin/fiscal/invoicing/pages/resolutions/platform-resolutions.component.spec.ts
+**/super-admin/learning-routes/components/learning-route-history.component.spec.ts
+**/super-admin/learning-routes/components/learning-route-preview.component.spec.ts
 **/super-admin/learning-routes/components/learning-slide-canvas.component.spec.ts
+**/super-admin/learning-routes/components/learning-video-picker.component.spec.ts
+**/super-admin/learning-routes/learning-routes.routes.spec.ts
 **/super-admin/learning-routes/pages/learning-route-editor.page.spec.ts
+**/super-admin/learning-routes/pages/learning-routes-list.page.spec.ts
 **/super-admin/learning-routes/state/learning-route-doc.spec.ts
 **/super-admin/learning-routes/state/learning-route-editor.store.spec.ts
 **/super-admin/loyalty/loyalty-admin.component.spec.ts

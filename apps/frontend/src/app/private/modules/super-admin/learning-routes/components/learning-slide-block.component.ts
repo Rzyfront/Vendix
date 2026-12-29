@@ -4,9 +4,9 @@ import {
   LEARNING_LIMITS,
   type LearningBlock,
 } from '../../../../../shared/learning-routes/learning-routes.contract';
-import { VideoPlayerComponent } from '../../../store/help/video-library/components/video-player/video-player.component';
-import type { VideoSourceType } from '../../../store/help/video-library/models/video.model';
+import { LearningVideoComponent } from '../../../store/help/learning-routes/components/learning-video.component';
 import { DEFAULT_TEXT_SIZE, clockLabel, isStyled, type RouteMedia } from '../state/learning-route-doc';
+import { IDLE_PLAYBACK, type SlidePlayback, type SlideVideoEvent } from '../state/learning-route-playback';
 import { InlineTextDirective } from './inline-text.directive';
 
 /** Un cambio de un bloque; `field` junta lo que se escribe seguido en un solo «Deshacer». */
@@ -22,7 +22,7 @@ export interface BlockChange {
 @Component({
   selector: 'app-learning-slide-block',
   standalone: true,
-  imports: [IconComponent, InlineTextDirective, VideoPlayerComponent],
+  imports: [IconComponent, InlineTextDirective, LearningVideoComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @let item = block();
@@ -98,10 +98,15 @@ export interface BlockChange {
       @case ('video') {
         @if (video(); as clip) {
           @if (mode() === 'play') {
-            <app-video-player
-              [videoUrl]="clip.video_url"
-              [videoSource]="source(clip.video_source)"
-              [externalId]="clip.external_id"
+            <app-learning-video
+              [video]="clip"
+              [turn]="playback().videoId === clip.id"
+              [playing]="playback().playing"
+              [cue]="playback().cue"
+              (ended)="videoEvent.emit({ id: clip.id, type: 'ended' })"
+              (failed)="videoEvent.emit({ id: clip.id, type: 'failed' })"
+              (requested)="videoEvent.emit({ id: clip.id, type: 'requested' })"
+              (playingChange)="videoEvent.emit({ id: clip.id, type: $event ? 'playing' : 'paused' })"
             />
           } @else {
             <div class="ls-poster">
@@ -244,9 +249,12 @@ export class LearningSlideBlockComponent {
   readonly block = input.required<LearningBlock>();
   readonly media = input.required<RouteMedia>();
   readonly mode = input<'edit' | 'play' | 'thumb'>('thumb');
+  /** Solo en `play`: qué video está de turno. */
+  readonly playback = input<SlidePlayback>(IDLE_PLAYBACK);
 
   readonly changed = output<BlockChange>();
   readonly next = output<void>();
+  readonly videoEvent = output<SlideVideoEvent>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly injector = inject(Injector);
@@ -280,10 +288,6 @@ export class LearningSlideBlockComponent {
       color: style?.color === 'brand' ? 'var(--ls-accent)' : style?.color === 'muted' ? 'var(--ls-muted)' : null,
     };
   });
-
-  protected source(value: string): VideoSourceType {
-    return value as VideoSourceType;
-  }
 
   protected setText(text: string): void {
     const block = this.block();

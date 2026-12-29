@@ -211,6 +211,63 @@ describe('LearningRouteEditorStore (QUI-1503)', () => {
     expect(store.saveState()).toBe('idle');
   });
 
+  it('deshacer lo que no se pudo guardar quita el aviso', async () => {
+    api.saveDraft.and.returnValue(throwError(() => ({ status: 500 })));
+    store.patch({ title: 'Sin conexión' });
+    await pass(AUTOSAVE_MS);
+    expect(store.saveState()).toBe('error');
+    store.undo();
+    await pass(0);
+    expect(store.dirty()).toBeFalse();
+    expect(store.saveState()).toBe('idle');
+  });
+
+  it('lo deshecho antes de guardarse no se ofrece después', async () => {
+    store.patch({ title: 'Me arrepentí' });
+    await pass(LOCAL_COPY_MS);
+    expect(readLocalDraft(KEY)?.doc.title).toBe('Me arrepentí');
+    store.undo();
+    await pass(LOCAL_COPY_MS);
+    expect(readLocalDraft(KEY)).toBeNull();
+    await store.load(7);
+    expect(store.localOffer()).toBeNull();
+  });
+
+  it('avisa cuando la copia es de antes de la versión guardada', async () => {
+    writeLocalDraft(KEY, { ...store.doc()!, title: 'Lo mío' }, 1);
+    await store.load(7);
+    expect(store.offerOutdated()).toBeFalse();
+    base = route({ title: 'Lo de la otra persona', revision: 9 });
+    await store.load(7);
+    expect(store.localOffer()?.doc.title).toBe('Lo mío');
+    expect(store.offerOutdated()).toBeTrue();
+  });
+
+  it('con la pestaña abierta más de un día, el enlace del video se renueva', async () => {
+    const signed = (signature: string) => {
+      const video = {
+        id: 4,
+        title: 'Video',
+        video_url: `https://archivos.test/v.mp4?f=${signature}`,
+        video_source: 'DIRECT_S3',
+        external_id: null,
+        duration_seconds: 60,
+        thumbnail_url: null,
+      };
+      return route({
+        slides: base.slides.map((slide) => ({ ...slide, kind: 'video' as const, video_id: 4, video })),
+      });
+    };
+    base = signed('1');
+    await store.load(7);
+    base = signed('2');
+    await store.refreshMedia();
+    expect(store.media().videos.get(4)?.video_url).toContain('f=1');
+    jasmine.clock().tick(25 * 60 * 60 * 1000);
+    await store.refreshMedia();
+    expect(store.media().videos.get(4)?.video_url).toContain('f=2');
+  });
+
   it('la copia ofrecida no se pisa mientras la persona no decida', async () => {
     writeLocalDraft(KEY, { ...store.doc()!, title: 'De ayer' });
     await store.load(7);
@@ -237,12 +294,28 @@ describe('LearningRouteEditorStore (QUI-1503)', () => {
     expect(store.busy()).toBeFalse();
   });
 
+  it('un segundo toque mientras se guarda no repite la operación', async () => {
+    const pending = new Subject<LearningRouteDraft>();
+    api.saveDraft.and.returnValue(pending);
+    store.patch({ title: 'Lista' });
+    const run = jasmine.createSpy('run').and.resolveTo('ok');
+    const first = store.exclusive(run);
+    expect(store.busy()).toBeTrue();
+    expect(await store.exclusive(run)).toBeNull();
+    pending.next(echo(api.saveDraft.calls.first().args[1], base));
+    pending.complete();
+    expect(await first).toBe('ok');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(store.busy()).toBeFalse();
+  });
+
   it('sin poder guardar, no publica', async () => {
     api.saveDraft.and.returnValue(throwError(() => ({ status: 500 })));
     store.patch({ title: 'Lista' });
     const run = jasmine.createSpy('run');
     expect(await store.exclusive(run)).toBeNull();
     expect(run).not.toHaveBeenCalled();
+    expect(store.busy()).toBeFalse();
   });
 
   it('una versión restaurada queda guardada y se puede deshacer', async () => {

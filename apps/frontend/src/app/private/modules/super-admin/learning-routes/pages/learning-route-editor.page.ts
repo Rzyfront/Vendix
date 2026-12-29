@@ -135,7 +135,12 @@ type MediaTarget =
           <div class="flex flex-col gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-sm text-text-primary sm:flex-row sm:items-center sm:justify-between" role="status" data-testid="local-offer">
             <span class="flex items-start gap-2">
               <app-icon name="history" [size]="16" class="mt-0.5 shrink-0 text-warning" />
-              Tienes cambios de esta ruta que no llegaron a guardarse ({{ date(offer.saved_at) }}).
+              <span>
+                Tienes cambios de esta ruta que no llegaron a guardarse ({{ date(offer.saved_at) }}).
+                @if (store.offerOutdated()) {
+                  <strong class="block font-semibold" data-testid="local-outdated">Después se guardó otra versión. Si los recuperas, la reemplazan completa en el borrador. Puedes volver con Deshacer mientras sigas aquí.</strong>
+                }
+              </span>
             </span>
             <span class="flex shrink-0 gap-2">
               <app-button size="sm" variant="outline" (clicked)="store.discardLocal()">Descartar</app-button>
@@ -291,7 +296,7 @@ export class LearningRouteEditorPage {
     const state = this.store.saveState();
     if (state === 'error' || state === 'conflict') return 'Cambios sin guardar';
     if (state === 'saving' || this.store.dirty()) return 'Guardando…';
-    return this.store.savedOnce() ? 'Borrador guardado hace un momento' : 'El borrador se guarda solo';
+    return this.store.savedOnce() ? 'Borrador guardado' : 'El borrador se guarda solo';
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
@@ -537,6 +542,7 @@ export class LearningRouteEditorPage {
 
   /** Con lo pendiente ya guardado; el error se dice y no cambia lo que hay en pantalla. */
   private async run(action: (id: number, revision: number) => Promise<void>): Promise<void> {
+    if (this.store.busy()) return;
     try {
       const done = await this.store.exclusive(async (id, revision) => {
         await action(id, revision);

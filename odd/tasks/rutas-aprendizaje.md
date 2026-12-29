@@ -133,6 +133,7 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Editor, corrección 1: la vista previa reproduce por tramos (voz o lectura, y después cada video), como el visor, y usa su misma pieza `store/help/learning-routes/components/learning-video.component.ts`. `rutas-visor` trae ese archivo con `PlayerCue` importado de su store: al juntar las ramas queda la versión de `rutas-visor`.
 - 2026-12-29 · Editor listo en `super-admin/learning-routes`. Espacio para IA: `rutas-ia` entrega tres componentes sin entradas (`panel`, `voiceActions`, `imageActions`) con `LEARNING_EDITOR_AI`, registrados en `learning-routes.routes.ts`, y habla con el editor por `inject(LearningEditorContext)` (`shared/learning-routes/learning-editor-ai.ts`). Antes de generar voz llama `flush()`; al terminar, `refreshMedia()`. Sin proveedor no se ve nada de IA.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.

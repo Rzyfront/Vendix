@@ -13,6 +13,8 @@ import type { RouteDoc } from './learning-route-doc';
 export interface LocalRouteDraft {
   v: 1;
   doc: RouteDoc;
+  /** Revisión del servidor sobre la que se escribió. */
+  revision?: number;
   saved_at: string;
 }
 
@@ -41,9 +43,9 @@ export function readLocalDraft(key: string, now = Date.now()): LocalRouteDraft |
 }
 
 /** `false` si el navegador no la aceptó (lleno o bloqueado). */
-export function writeLocalDraft(key: string, doc: RouteDoc): boolean {
+export function writeLocalDraft(key: string, doc: RouteDoc, revision?: number): boolean {
   try {
-    const draft: LocalRouteDraft = { v: 1, doc, saved_at: new Date().toISOString() };
+    const draft: LocalRouteDraft = { v: 1, doc, revision, saved_at: new Date().toISOString() };
     localStorage.setItem(key, JSON.stringify(draft));
     return true;
   } catch {

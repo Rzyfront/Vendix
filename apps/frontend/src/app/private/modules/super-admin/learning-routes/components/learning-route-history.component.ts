@@ -101,7 +101,7 @@ export class LearningRouteHistoryComponent {
     const confirmed = await this.dialog.confirm({
       title: `Restaurar la versión ${version.version}`,
       message:
-        'El borrador vuelve a como estaba en esa versión. Lo que ven las tiendas no cambia hasta que publiques. Mientras sigas en el editor puedes volver con Deshacer.',
+        'El borrador vuelve a como estaba en esa versión. Lo que ven las tiendas no cambia hasta que publiques. Mientras sigas en el editor puedes volver con Deshacer, pero solo vuelven los textos y el diseño: las voces quedan las de esa versión, y donde el guion sea distinto hay que generar la voz otra vez.',
       confirmText: 'Restaurar',
       cancelText: 'Cancelar',
     });

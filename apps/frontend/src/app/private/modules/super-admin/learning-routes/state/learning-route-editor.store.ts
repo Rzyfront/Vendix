@@ -74,6 +74,8 @@ export class LearningRouteEditorStore extends LearningEditorContext {
 
   private readonly savedDoc = signal<RouteDoc | null>(null);
   private readonly revision = signal(0);
+  /** Hay una operación en marcha, contando el guardado que hace antes. */
+  private readonly operating = signal(false);
   /** Publicar y restaurar usan la revisión guardada: mientras tanto no se guarda. */
   private readonly held = signal(false);
   private readonly past = signal<readonly RouteDoc[]>([]);
@@ -84,7 +86,7 @@ export class LearningRouteEditorStore extends LearningEditorContext {
   private destroyed = false;
 
   readonly routeId = computed(() => this.head()?.id ?? null);
-  readonly busy = this.held.asReadonly();
+  readonly busy = this.operating.asReadonly();
   readonly dirty = computed(() => this.doc() !== this.savedDoc());
   readonly canUndo = computed(() => this.past().length > 0);
   readonly canRedo = computed(() => this.future().length > 0);
@@ -96,6 +98,8 @@ export class LearningRouteEditorStore extends LearningEditorContext {
   readonly block = computed<LearningBlock | null>(
     () => this.slide()?.content.blocks.find((block) => block.id === this.selectedBlockId()) ?? null,
   );
+  /** La copia ofrecida es de antes de la versión que está guardada ahora. */
+  readonly offerOutdated = computed(() => (this.localOffer()?.revision ?? Infinity) < this.revision());
   readonly audio = computed<SlideAudio | null>(() => {
     const slide = this.slide();
     return slide ? slideAudio(slide, this.media().audio) : null;
@@ -120,9 +124,18 @@ export class LearningRouteEditorStore extends LearningEditorContext {
       const doc = this.doc();
       const key = this.localKey();
       // La copia ofrecida no se pisa hasta que la persona decida qué hacer con ella.
-      if (!doc || !key || !this.dirty() || this.localOffer()) return;
-      const timer = setTimeout(() => writeLocalDraft(key, doc), LOCAL_COPY_MS);
+      if (!doc || !key || this.localOffer()) return;
+      if (!this.dirty()) {
+        // Guardado o deshecho: ya no hay nada que recuperar.
+        clearLocalDraft(key);
+        return;
+      }
+      const timer = setTimeout(() => writeLocalDraft(key, doc, this.revision()), LOCAL_COPY_MS);
       onCleanup(() => clearTimeout(timer));
+    });
+    effect(() => {
+      // Se deshizo lo que no se pudo guardar: el aviso ya no aplica.
+      if (this.saveState() === 'error' && !this.dirty()) this.saveState.set('idle');
     });
     effect((onCleanup) => {
       // Lee `savedDoc` y no `dirty`: al terminar un guardado con más cambios escritos,
@@ -403,9 +416,12 @@ export class LearningRouteEditorStore extends LearningEditorContext {
    */
   async exclusive<T>(run: (id: number, revision: number) => Promise<T>): Promise<T | null> {
     const id = this.routeId();
-    if (id === null || this.held() || !(await this.flush())) return null;
-    this.held.set(true);
+    if (id === null || this.operating()) return null;
+    // Desde el primer toque: un segundo toque mientras se guarda no repite la operación.
+    this.operating.set(true);
     try {
+      if (!(await this.flush())) return null;
+      this.held.set(true);
       return await run(id, this.revision());
     } catch (error) {
       if (isConflict(error)) {
@@ -415,6 +431,7 @@ export class LearningRouteEditorStore extends LearningEditorContext {
       throw error;
     } finally {
       this.held.set(false);
+      this.operating.set(false);
     }
   }
 
@@ -460,7 +477,7 @@ export class LearningRouteEditorStore extends LearningEditorContext {
   keepLocal(): void {
     const doc = this.doc();
     const key = this.localKey();
-    if (doc && key && this.dirty()) writeLocalDraft(key, doc);
+    if (doc && key && this.dirty()) writeLocalDraft(key, doc, this.revision());
   }
 
   private localKey(): string | null {
@@ -473,7 +490,8 @@ export class LearningRouteEditorStore extends LearningEditorContext {
 function withoutLinks(media: RouteMedia): RouteMedia {
   return {
     images: new Map(),
-    videos: media.videos,
+    // El video se queda aunque la respuesta no lo traiga: sin él contaría como no publicado.
+    videos: new Map([...media.videos].map(([id, video]) => [id, { ...video, video_url: '', thumbnail_url: null }])),
     audio: new Map([...media.audio].map(([key, voice]) => [key, { ...voice, url: null }])),
   };
 }
