@@ -29,6 +29,22 @@ export function isAwaitingBank(payment: AwaitedPayment): boolean {
   );
 }
 
+/** QUI-1488 — pago por QR de un comensal que ya espera al banco: se confirma en su mesa, con la orden abierta. */
+export function isAwaitedTablePayment(payment: AwaitedPayment): boolean {
+  const sessionId = (payment.gateway_response as { table_session_id?: number | null } | null)?.table_session_id;
+  return sessionId != null && isAwaitingBank(payment);
+}
+
+/** `gateway_response` de un pago del comensal que el mesero confirmó y ahora espera al banco. */
+export function withAwaitedTablePayment(gatewayResponse: unknown, tableSessionId: number): Prisma.InputJsonObject {
+  const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;
+  return {
+    ...response,
+    table_session_id: response.table_session_id ?? tableSessionId,
+    metadata: { ...((response.metadata as Prisma.InputJsonObject) ?? {}), awaiting_bank: true },
+  };
+}
+
 /** `gateway_response` de una transferencia en espera que Pagos acaba de rechazar. */
 export function withBankRejection(gatewayResponse: unknown, at: Date): Prisma.InputJsonObject {
   const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;

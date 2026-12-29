@@ -35,7 +35,7 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
-import { isAwaitingBank } from '../awaited-transfer.util';
+import { isAwaitedTablePayment, isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
 import { paymentSourceSql } from './payment-source.sql';
 import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
@@ -61,6 +61,8 @@ export interface LoadedPayment extends ScorablePayment {
   currency?: string | null;
   /** QUI-1488: transferencia que cobró la tienda con «Esperar la confirmación». */
   awaiting_bank?: boolean;
+  /** QUI-1488: pago por QR que espera al banco; puede cubrir solo una parte de la cuenta. */
+  at_table?: boolean;
 }
 
 /** Cuándo se registraron las transferencias ya cobradas que interesan. */
@@ -434,7 +436,12 @@ export class PaymentMatchingService {
       this.prisma.payments.findMany({
         where: {
           state: 'pending',
-          orders: { ...(storeId ? { store_id: storeId } : {}), state: 'pending_payment' },
+          orders: { ...(storeId ? { store_id: storeId } : {}), state: { notIn: ['cancelled', 'refunded'] } },
+          // El del comensal que espera al banco se verifica con la cuenta de la mesa abierta (QUI-1488).
+          OR: [
+            { orders: { state: 'pending_payment' } },
+            { gateway_response: { path: ['metadata', 'awaiting_bank'], equals: true } },
+          ],
         },
         include: ORDER_PAYMENT_INCLUDE,
       }) as Promise<any[]>,
@@ -468,6 +475,7 @@ export class PaymentMatchingService {
 
   private toLoadedOrderPayment(payment: any): LoadedPayment {
     const order = payment.orders;
+    const atTable = isAwaitedTablePayment(payment) && !['cancelled', 'refunded'].includes(order?.state);
     return {
       ref: formatPaymentRef({ source_type: 'order_payment', source_id: payment.id }),
       source_type: 'order_payment',
@@ -479,10 +487,11 @@ export class PaymentMatchingService {
       bank_account_id: payment.bank_account_id ?? null,
       receipt_reference: null,
       order_id: payment.order_id ?? order?.id ?? null,
-      pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
+      pending_basis: (order?.state === 'pending_payment' || atTable) && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
       receipt_key: payment.receipt_s3_key ?? null,
       awaiting_bank: isAwaitingBank(payment),
+      at_table: atTable,
     };
   }
 

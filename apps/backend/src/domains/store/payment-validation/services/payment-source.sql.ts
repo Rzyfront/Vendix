@@ -78,7 +78,11 @@ export function paymentSourceSql(storeId: number): Prisma.Sql {
           -- D15: solo transferencias (mismo criterio que isValidatableTransfer).
           AND sys.type::text = 'bank_transfer'
           AND sys.processing_mode::text <> 'ON_DELIVERY'
-          AND o.state::text = 'pending_payment'
+          -- QUI-1488: el pago del comensal que espera al banco se verifica con la cuenta de la mesa abierta.
+          AND (o.state::text = 'pending_payment'
+            OR (p.gateway_response ->> 'table_session_id' IS NOT NULL
+                AND p.gateway_response #>> '{metadata,awaiting_bank}' = 'true'
+                AND o.state::text NOT IN ('cancelled', 'refunded')))
           AND (r.id IS NULL OR r.status::text = 'pending'
             OR (r.status::text = 'rejected' AND p.receipt_uploaded_at IS NOT NULL
                 AND (p.receipt_uploaded_at AT TIME ZONE 'UTC') > r.rejected_at))

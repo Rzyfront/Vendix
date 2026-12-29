@@ -108,6 +108,7 @@ import {
 import {
   ORDER_BALANCE_CHANGED_EVENT,
   ORDER_ITEMS_CHANGED_EVENT,
+  ORDER_PAYMENTS_CHANGED_EVENT,
   OrderSseService,
 } from '../services/order-sse.service';
 import {
@@ -382,6 +383,7 @@ import { OrderLineBookingsService } from '../../reservations/order-line-bookings
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 import {
   cancelRejectedAwaitedTransfers,
+  isAwaitedTablePayment,
   isAwaitingBank,
   isRejectedAwaitedTransfer,
   withBankRejection,
@@ -5487,6 +5489,20 @@ export class OrderFlowService {
   ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
+    // QUI-1488: el pago por QR que esperaba al banco se confirma en su mesa, como
+    // cuando lo confirma el mesero: puede ser parcial y la cuenta sigue abierta.
+    const atTable = opts?.manualValidation
+      ? initial.payments.find((payment) => payment.id === opts.paymentId && isAwaitedTablePayment(payment))
+      : undefined;
+    if (atTable) {
+      const tableSessions = this.resolveTableSessions();
+      if (!tableSessions) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
+        automatic: opts?.automatic,
+        onConfirmed: opts?.onConfirmed,
+      });
+      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true };
+    }
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
     // valida debe tener SU sesión abierta), antes de cualquier claim.
@@ -5962,10 +5978,13 @@ export class OrderFlowService {
     const result = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, initial.store_id);
       const order = await this.getOrder(orderId, tx);
-      if (order.state !== 'pending_payment') {
+      const payment = order.payments.find((p) => p.id === paymentId);
+      // QUI-1488: el pago del comensal que espera al banco se rechaza con la mesa abierta.
+      const atTable =
+        !!payment && isAwaitedTablePayment(payment) && !['cancelled', 'refunded'].includes(order.state);
+      if (order.state !== 'pending_payment' && !atTable) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_ORDER_NOT_PENDING_PAYMENT);
       }
-      const payment = order.payments.find((p) => p.id === paymentId);
       if (!payment || !isManualConfirmationPending(payment)) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
@@ -6003,6 +6022,12 @@ export class OrderFlowService {
           reason,
         }),
       );
+      // La mesa abierta en otro equipo deja de mostrarlo «por verificar».
+      if (atTable) {
+        afterCommit.push(() =>
+          this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: order.store_id, order_id: orderId }),
+        );
+      }
       return { order_id: orderId, payment_id: payment.id, order_state: order.state };
     });
     for (const emit of afterCommit) emit();

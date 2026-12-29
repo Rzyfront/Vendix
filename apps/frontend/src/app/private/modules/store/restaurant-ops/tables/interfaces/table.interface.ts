@@ -789,6 +789,10 @@ export interface PaymentPendingView {
   currency: string;
   /** 'pending' por confirmar; 'succeeded' / 'captured' ya recibido. */
   state: string;
+  /** QUI-1488 — ya se confirmó en la mesa y falta verificarla en Pagos: sigue sin cobrarse. */
+  awaiting_bank?: boolean;
+  /** QUI-1488 — en Pagos marcaron que no llegó y no hay un comprobante nuevo. */
+  bank_rejected?: boolean;
   /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
   has_receipt?: boolean;
   receipt_uploaded_at?: string | Date | null;
@@ -811,10 +815,14 @@ export interface PaymentPendingView {
  * The backend returns the bare `{ state: 'succeeded', payment_id }` envelope
  * (no full payment row); we mirror it here so the mesero UI can react to the
  * confirmation without re-fetching the pending list immediately.
+ *
+ * QUI-1488: with «Esperar la confirmación» a transfer comes back `pending` and
+ * `awaiting_transfer`: it is not collected until Pagos verifies it.
  */
 export interface ConfirmTablePaymentResult {
-  state: 'succeeded';
+  state: 'succeeded' | 'pending';
   payment_id: number;
+  awaiting_transfer?: boolean;
 }
 
 /**

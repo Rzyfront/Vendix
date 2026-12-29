@@ -342,8 +342,9 @@ export abstract class TableAccountActions {
    */
   readonly addItemsBlockedReason = computed<string | null>(() => {
     if (this.hasFinancialSplit()) return this.splitLockedAddReason;
-    if (this.awaitsTransfer()) return AWAITING_TRANSFER_REASON;
+    // QUI-1488: si solo espera el pago de un comensal, la cuenta sigue abierta y se le agrega.
     const state = this.session()?.order?.state;
+    if (this.awaitsTransfer() && state !== 'draft') return AWAITING_TRANSFER_REASON;
     return this.isAccountSettled() && state != null && state !== 'draft'
       ? ACCOUNT_CHARGED_ADD_REASON
       : null;

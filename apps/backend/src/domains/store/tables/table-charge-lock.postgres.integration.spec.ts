@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
@@ -6,6 +7,8 @@ import {
 } from '../../../testing/destructive-e2e.guard';
 import { POS_SALE_COMPLETED_EVENT } from '../invoicing/pos/pos-sale-completed.event';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
+import { PaymentMatchingService } from '../payment-validation/services/payment-matching.service';
+import { paymentSourceSql } from '../payment-validation/services/payment-source.sql';
 import { PaymentsService } from '../payments/payments.service';
 import { WebhookHandlerService } from '../payments/services/webhook-handler.service';
 import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
@@ -46,14 +49,16 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     orderHasSerializedItems: async () => false,
   });
 
+  let settings: Record<string, unknown> = {};
+  const sessionEvents = { emit: jest.fn() };
   const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
   const sessions = new TableSessionsService(
     prisma,
     {} as any,
-    { getSettings: async () => ({}) } as any,
+    { getSettings: async () => settings } as any,
     notifications as any,
     { push: jest.fn() } as any,
-    { emit: jest.fn() } as any,
+    sessionEvents as any,
     { assertSessionForSales: async () => undefined } as any,
     {} as any,
     {} as any,
@@ -345,6 +350,120 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
       expect((await db.payments.findUniqueOrThrow({ where: { id: lost.id } })).state).toBe('cancelled');
       await verify(check, next.id);
       expect(await received(check.orderId)).toBe(TOTAL);
+    });
+
+    describe('el comensal pagó con el QR y el mesero toca «Confirmar»', () => {
+      beforeEach(() => {
+        settings = { transfer_verification: { on_charge: 'wait' } };
+        sessionEvents.emit.mockClear();
+        (orderFlow as any).resolveTableSessions = () => sessions;
+      });
+      afterEach(() => {
+        settings = {};
+      });
+      /** La transferencia que el comensal registró desde su celular. */
+      const dinerTransfer = (check: { orderId: number; sessionId: number }, amount = TOTAL) =>
+        db.payments.create({
+          data: {
+            order_id: check.orderId, amount, state: 'pending', store_payment_method_id: transferMethodId,
+            gateway_response: { table_session_id: check.sessionId, suggested_tip: 0 },
+          },
+        });
+      const listed = (paymentId: number) =>
+        asStaff(() => new PaymentMatchingService(prisma).loadMatchablePayment(`order_payment:${paymentId}`));
+      const orderOf = (id: number) => db.orders.findUniqueOrThrow({ where: { id } });
+      const sales = () => sessionEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
+      const waiting = { state: 'pending', awaiting_transfer: true };
+
+      it('no se cobra ni se cierra hasta verificarla en Pagos; al verificarla queda pagada una sola vez', async () => {
+        const check = await openCheck();
+        const transfer = await dinerTransfer(check);
+        // Antes de «Confirmar» no se verifica en Pagos, como hoy.
+        expect((await listed(transfer.id)).pending_basis).toBe(false);
+
+        const both = await Promise.all([confirm(check, transfer.id), confirm(check, transfer.id)]);
+        for (const result of both) expect(result).toMatchObject({ ...waiting, payment_id: transfer.id });
+        expect(await received(check.orderId)).toBe(0);
+        expect((await orderOf(check.orderId)).state).toBe('draft');
+        expect((await db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } })).paid_at).toBeNull();
+        expect(sales()).toHaveLength(0);
+        expect(sessionEvents.emit.mock.calls.filter(([name]) => name === 'payment.awaiting_transfer')).toHaveLength(1);
+        expect(await isAwaiting(check)).toBe(true);
+        await expect(charge(check)).rejects.toMatchObject(awaitingError);
+        expect(await listed(transfer.id)).toMatchObject({ pending_basis: true, awaiting_bank: true, at_table: true });
+        const [row] = await db.$queryRaw<Array<{ validation_state: string }>>(
+          Prisma.sql`SELECT validation_state FROM (${paymentSourceSql(storeId)}) u
+            WHERE u.source_type = 'order_payment' AND u.source_id = ${transfer.id}`,
+        );
+        expect(row.validation_state).toBe('pending');
+
+        await verify(check, transfer.id);
+        expect(await received(check.orderId)).toBe(TOTAL);
+        expect((await db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } })).paid_at).not.toBeNull();
+        expect(sales()).toEqual([[
+          'payment.received', expect.objectContaining({ payment_id: transfer.id, amount: TOTAL, bank_verified: true }),
+        ]]);
+        // Sigue siendo del mesero que la confirmó en la mesa.
+        expect((await db.payments.findUniqueOrThrow({ where: { id: transfer.id } })).collected_by_user_id).toBe(userId);
+        expect(await verify(check, transfer.id)).toMatchObject({ payment_confirmation_applied: false });
+        expect(await received(check.orderId)).toBe(TOTAL);
+      });
+
+      it('si el asistente no la acepta, nada cambia', async () => {
+        const check = await openCheck();
+        const transfer = await dinerTransfer(check);
+        await confirm(check, transfer.id);
+        await expect(asStaff(() => orderFlow.confirmPayment(check.orderId, {
+          source: 'job', paymentId: transfer.id, manualValidation: true,
+          automatic: { guard: async () => { throw new Error('ambiguo'); } },
+        }))).rejects.toThrow('ambiguo');
+        expect(await received(check.orderId)).toBe(0);
+        expect(await isAwaiting(check)).toBe(true);
+      });
+
+      it('cada comensal paga su parte: las dos esperan, no caben tres y la mesa queda pagada con la última', async () => {
+        const check = await openCheck();
+        const first = await dinerTransfer(check, 60_000);
+        const second = await dinerTransfer(check, 40_000);
+        const third = await dinerTransfer(check, 40_000);
+        await confirm(check, first.id);
+        await confirm(check, second.id);
+        await expect(confirm(check, third.id)).rejects.toMatchObject(awaitingError);
+
+        await verify(check, first.id);
+        expect(await received(check.orderId)).toBe(60_000);
+        expect((await db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } })).paid_at).toBeNull();
+        await verify(check, second.id);
+        expect(await received(check.orderId)).toBe(TOTAL);
+        expect((await db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } })).paid_at).not.toBeNull();
+      });
+
+      it('si Pagos la rechaza, no se confirma otra vez y la mesa se cobra con «Cobrar»', async () => {
+        const check = await openCheck();
+        const lost = await dinerTransfer(check);
+        await confirm(check, lost.id);
+        await asStaff(() => orderFlow.rejectManualPayment(check.orderId, lost.id, 'No aparece en el banco'));
+        expect(await isAwaiting(check)).toBe(false);
+        await expect(confirm(check, lost.id)).rejects.toMatchObject(awaitingError);
+        expect(await verify(check, lost.id)).toMatchObject({ payment_confirmation_applied: false });
+        await charge(check);
+        expect(await received(check.orderId)).toBe(TOTAL);
+        expect((await db.payments.findUniqueOrThrow({ where: { id: lost.id } })).state).toBe('cancelled');
+      });
+
+      it('el efectivo se confirma como siempre; con «cerrar y verificar después», la transferencia también', async () => {
+        const cash = await openCheck();
+        const bill = await addPayment(cash.orderId, TOTAL, 'pending');
+        expect(await confirm(cash, bill.id)).toMatchObject({ state: 'succeeded' });
+
+        for (const on_charge of ['close', undefined]) {
+          settings = on_charge ? { transfer_verification: { on_charge } } : {};
+          const check = await openCheck();
+          const transfer = await dinerTransfer(check);
+          expect(await confirm(check, transfer.id)).toEqual({ state: 'succeeded', payment_id: transfer.id });
+          expect(await received(check.orderId)).toBe(TOTAL);
+        }
+      });
     });
   });
 

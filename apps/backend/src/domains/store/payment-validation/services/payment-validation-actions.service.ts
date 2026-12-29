@@ -815,6 +815,9 @@ export class PaymentValidationActionsService {
    * restante o con otro pago manual por confirmar (pagos mixtos), se usa
    * «Registrar pago» en la orden. Devuelve lo que se debe; `null` si no es de una
    * orden o si es a crédito, que ya limita el valor a su cartera.
+   *
+   * El pago por QR de un comensal (QUI-1488) puede cubrir solo su parte: la mesa
+   * sigue abierta por el resto, igual que cuando lo confirma el mesero.
    */
   private async assertCoversOrder(payment: LoadedPayment, db: StorePrismaService = this.prisma): Promise<number | null> {
     if (payment.source_type !== 'order_payment' || payment.order_id == null) return null;
@@ -849,7 +852,7 @@ export class PaymentValidationActionsService {
       (other: any) => other.id !== payment.source_id && isManualConfirmationPending(other),
     );
     const unpaid = getUnpaidBalanceForFinish(order);
-    if (otherManualPending || payment.amount < unpaid - 0.01) {
+    if (!payment.at_table && (otherManualPending || payment.amount < unpaid - 0.01)) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
         remaining_balance: Math.round(unpaid * 100) / 100,
         payment_amount: payment.amount,
