@@ -35,6 +35,7 @@ src/domains/store/imports/archive/import-archive-folded.postgres.spec.ts
 src/domains/store/imports/archive/import-archive-query.service.spec.ts
 src/domains/store/imports/archive/import-archive-writer.service.spec.ts
 src/domains/store/imports/archive/import-rows-archive.postgres.spec.ts
+src/domains/store/imports/archive/sales-history/customer-sales-history.postgres.spec.ts
 src/domains/store/imports/cleanup/import-retention.service.spec.ts
 src/domains/store/imports/cleanup/import-source-disposal.pg.spec.ts
 src/domains/store/imports/cleanup/import-store-purge.spec.ts
