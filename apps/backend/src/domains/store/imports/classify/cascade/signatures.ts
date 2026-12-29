@@ -1615,7 +1615,7 @@ const LISTS_OF_OTHERS: ReadonlySet<string> = new Set(
 /** Names of a sheet or a title that do not say who is in the list: «Hoja2», «Base 2026», «Listado general», «Diciembre de 2026». */
 const NEUTRAL_NAME_WORDS: ReadonlySet<string> = new Set(
   [
-    ...['hoja', 'sheet', 'base', 'dato', 'data', 'tabla', 'lista', 'listado', 'todo', 'junto', 'general', 'completo', 'total', 'libro', 'archivo', 'copia', 'pagina', 'pag', 'csv', 'texto'],
+    ...['hoja', 'sheet', 'base', 'dato', 'data', 'tabla', 'lista', 'listado', 'relacion', 'todo', 'junto', 'general', 'completo', 'total', 'libro', 'archivo', 'copia', 'pagina', 'pag', 'csv', 'texto'],
     ...['nuevo', 'nueva', 'actual', 'actualizado', 'actualizada', 'final', 'version', 'reporte', 'informe', 'exportacion', 'export', 'informacion', 'registro', 'negocio'],
     ...['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre', 'ano', 'mes'],
     ...['de', 'del', 'la', 'el', 'los', 'las', 'y', 'a', 'en', 'mi', 'para', 'importar', 'vendix', 'no'],

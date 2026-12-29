@@ -1338,7 +1338,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
   it('u5-54 · el nombre del archivo, también dentro de un ZIP, frena la regla de Clientes', async () => {
     const people = csv([['Nombre', 'Cédula', 'Celular'], ['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']]);
     const targetOf = async (files: Record<string, Buffer>) => (await tablesOf(await analyzed(a, files))).map((t) => t.target_key);
-    expect(await targetOf({ 'contactos-enero.csv': people })).toEqual(['customers']);
+    expect(await targetOf({ 'ferreteria-el-tornillo.csv': people })).toEqual(['customers']);
     expect(await targetOf({ 'proveedores.csv': people })).not.toContain('customers');
     const zip = new AdmZip();
     zip.addFile('proveedores.csv', people);
