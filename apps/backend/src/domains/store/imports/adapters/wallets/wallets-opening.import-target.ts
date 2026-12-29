@@ -294,7 +294,9 @@ export class WalletsOpeningImportTarget implements ImportTargetHandler, ImportAp
     const booked = entity_id === null ? null : await historyOfPortfolio(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id }, code, until);
     const brought = loading ? null : (await this.deps.history?.()?.comingNet(db, tenant, entity_id, run_id, code, until)) ?? null;
     for (const history of [booked, brought]) if (history) net = net.minus(history.net);
-    if (live.length === 0 && !comes && !booked && !brought) return null;
+    // A balance of this import that cannot be read yet says nothing: it blocks
+    // the import, and once it is corrected its card is asked with its figures.
+    if (live.length === 0 && !coming && !booked && !brought) return null;
     return { net, opening_dates: [...new Set([...live.map((o) => o.entry_date), ...(coming ? [coming.date] : [])])].sort(), history: !!booked || !!brought };
   }
 

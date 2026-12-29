@@ -623,7 +623,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       rows,
       excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       recorded: recorded.amounts,
-      without_entry: openings.some((o) => o.replaceable) ? await this.advancesText(db, tenant, shared, 'Verifica que el balance nuevo también traiga esos anticipos') : null,
+      without_entry: await this.advancesText(db, tenant, shared, openings.filter((o) => o.replaceable).map((o) => o.entry_id), 'Verifica que el balance nuevo también traiga esos anticipos'),
       accounts,
       decisions,
       cutoff,
@@ -1043,13 +1043,26 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const { organization_id } = await db.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: run.store_id }, select: { organization_id: true } });
     const shared = await storesSharingBooks(db, this.fiscalScope, organization_id);
     // The ones of this same import have their own warning, and may go with it (§9.5).
-    const advances = await this.advancesText(db, { store_id: run.store_id, organization_id }, shared, 'Si era este balance, al deshacerlo contabilidad no tendrá esos anticipos', may_read, run.id);
+    const going = await query<{ entry_id: number }>(
+      db,
+      importScopedSql`SELECT i."entity_id" AS entry_id FROM "import_run_items" i
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" = ${this.key} AND i."entity_id" IS NOT NULL
+          AND i."id" = ANY(${undoing.map(BigInt)}::bigint[])`,
+    );
+    const advances = await this.advancesText(db, { store_id: run.store_id, organization_id }, shared, going.map((g) => Number(g.entry_id)), 'Si era este balance, al deshacerlo contabilidad no tendrá esos anticipos', may_read, run.id);
     return [...(await sharedRevertNotices(db, run, undoing)), ...(advances ? [advances] : [])];
   }
 
-  /** The customer balances that count on the balance of these books (PERLA-O6 e.10); `null` = none. */
-  private async advancesText(db: Db, tenant: Tenant, shared: number | null, then: string, may_read = true, not_run_id?: number): Promise<string | null> {
-    const found = await advancesWithoutEntry(db, shared === null ? { store_id: tenant.store_id } : { organization_id: tenant.organization_id }, { not_run_id });
+  /** The customer balances that count on the balance of `entry_ids`, by the accounts it brings (PERLA-O6 e.10); `null` = none. */
+  private async advancesText(db: Db, tenant: Tenant, shared: number | null, entry_ids: readonly number[], then: string, may_read = true, not_run_id?: number): Promise<string | null> {
+    if (entry_ids.length === 0) return null;
+    const brought = await query<{ code: string }>(
+      db,
+      importScopedSql`SELECT DISTINCT c."code" FROM "accounting_entries" e
+        JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')} AND e."id" = ANY(${[...entry_ids]}::int[])`,
+    );
+    const found = await advancesWithoutEntry(db, shared === null ? { store_id: tenant.store_id } : { organization_id: tenant.organization_id }, { account_codes: brought.map((c) => c.code), not_run_id });
     return found.count === 0 ? null : `${advancesWithoutEntryText(found, may_read)} porque tu contabilidad ya ${found.count === 1 ? 'lo' : 'los'} traía. ${then}.`;
   }
 
