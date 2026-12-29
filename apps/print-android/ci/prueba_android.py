@@ -339,12 +339,14 @@ def main():
 
         # 11 · La pantalla con todo
         shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
-        if level < 33:  # después, quitar el permiso cierra la app
-            shell(f"appops set {APP} POST_NOTIFICATION ignore")
+        if level >= 33:  # antes no hay permiso que quitar; quitarlo cierra la app
+            shell(f"pm revoke {APP} android.permission.POST_NOTIFICATIONS")
             shell(f"am start -W -n {APP}/.MainActivity")
             until(lambda: seen("Avisos apagados"), 30, "no dijo que los avisos están apagados")
             picture("avisos-apagados")
-            shell(f"appops set {APP} POST_NOTIFICATION allow; input keyevent KEYCODE_HOME")
+            tap(id="avisos_abrir")
+            until(lambda: "com.android.settings" in {n.get("package") for n in nodes()}, 30, "no abrió los ajustes")
+            shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS; input keyevent KEYCODE_HOME")
             time.sleep(2)
         shell(f"am start -W -n {APP}/.MainActivity")
         until(lambda: nodes() and not seen("Avisos apagados"), 30, "siguió diciendo que los avisos están apagados")
