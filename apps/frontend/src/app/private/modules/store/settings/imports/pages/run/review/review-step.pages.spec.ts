@@ -13,6 +13,7 @@ import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/i
 import { IMPORT_DEFERRED_KINDS, type ImportDecisionView, type ImportSplitView } from '../../../../../../../../shared/constants/imports-contract';
 import { ChartAccountLookupService } from '../../../../../../../../shared/services/chart-account-lookup.service';
 import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
+import { ImportsHeaderComponent } from '../../../components/imports-header/imports-header.component';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import { ImportReviewApi, type ImportReviewColumns, type ImportReviewRow, type ImportReviewTable, type ImportReviewView, type ImportRowErrorGroup } from '../../../services/review.api';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -23,11 +24,14 @@ import {
   importCountsFixture,
   importDecisionFixture,
   importErrorGroupsFixture,
+  importRepeatedFixture,
   importReviewFixture,
   importReviewProviders,
   importRowFixture,
   importRowsFixture,
   importTableFixture,
+  onImportScreen,
+  useImportChoices,
 } from './review.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -148,13 +152,13 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     await settle();
     fixture.detectChanges();
   };
-  const open = async (patch: Partial<ImportReviewView> = {}): Promise<void> => {
+  const open = async (patch: Partial<ImportReviewView> = {}, place: HTMLElement = document.body): Promise<void> => {
     server.view = importReviewFixture(patch);
     const loading = store.load(server.view.public_id);
     http.expectOne(RUN).flush(ok(server.view));
     await loading;
     fixture = TestBed.createComponent(ReviewStepComponent);
-    document.body.appendChild(fixture.nativeElement);
+    place.appendChild(fixture.nativeElement);
     fixture.detectChanges();
     await answerReads();
   };
@@ -1422,6 +1426,255 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           expect(notice()).toBeTrue();
         });
       }
+    });
+  });
+
+  /**
+   * Como dueño que revisa un archivo grande, quiero que la barra de cargar no
+   * me tape las filas ni la celda en la que estoy, en el computador y en el celular.
+   */
+  describe('la barra de cargar no tapa la tabla (u5-53)', () => {
+    useImportChoices();
+    let screen: HTMLElement;
+    let header: ComponentFixture<ImportsHeaderComponent>;
+
+    /** As in the panel: what scrolls is a box inside of the page, with the header of the importer stuck above. */
+    beforeEach(() => {
+      screen = document.createElement('main');
+      screen.style.cssText = 'position:fixed;inset:0;overflow-x:hidden;overflow-y:auto;padding:0 1rem;display:flex;flex-direction:column';
+      header = TestBed.createComponent(ImportsHeaderComponent);
+      header.componentRef.setInput('tabs', [{ id: 'new', label: 'Nueva importación', icon: 'plus', route: '/new' }]);
+      header.componentRef.setInput('activeTab', 'new');
+      header.componentRef.setInput('screen', { step: 1, pending: true });
+      document.body.appendChild(screen);
+      screen.appendChild(header.nativeElement);
+      header.detectChanges();
+    });
+    afterEach(() => screen.remove());
+
+    const paint = async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        fixture.detectChanges();
+      }
+    };
+    /** Three modules; the one opened is an invoice with its data, a missing answer, repeated rows and rows to fix. */
+    const openBusy = async (rows = 50): Promise<void> => {
+      server.rows['10'] = Array.from({ length: rows }, (_, i) => {
+        if (i % 5 === 1) return importRepeatedFixture(i + 2);
+        if (i % 7 !== 3) return importRowFixture(i + 2);
+        const code = `error_${i}`;
+        return importRowFixture(i + 2, {
+          action: 'error', status: 'error',
+          cells: [{ column: '0', value: `Producto ${i}` }, { column: '1', value: '', error: { code, message: 'Falta el SKU' } }, { column: '2', value: '1000' }],
+          issues: [{ field: 'sku', code, message: 'Falta el SKU', severity: 'error' }],
+        });
+      });
+      server.counts = { '*': 3420 };
+      server.columns['10'] = importColumnsFixture({
+        columns: [
+          ...importColumnsFixture().columns,
+          ...Array.from({ length: 12 }, (_, i) => ({ column: String(i + 3), header: `Dato ${i + 1} del archivo`, samples: [], field: 'barcode', decided_by: 'rule' as const })),
+        ],
+      });
+      const other = (table_id: string, target: 'customers' | 'suppliers') =>
+        importTableFixture({ table_id, target, locator: target, counts: importCountsFixture({ total: 4, create: 3, error: 1 }) });
+      await open({
+        status: 'needs_input', can_confirm: false, sources: [invoicePdf],
+        tables: [
+          importTableFixture({
+            extracted_by: 'pdf_text', layout: 'raw', counts: importCountsFixture({ total: 3420, create: 2400, skip: 700, error: 320, warning: 700 }),
+            existing: { existing: 700, possible: 0, other_store: 0 },
+            document_header: {
+              fields: [
+                { key: 'nit', label: 'NIT', value: '900123456', extracted_by: 'pdf_text', required: true },
+                { key: 'invoice_number', label: 'Número de factura', value: 'FV-1', extracted_by: 'pdf_text', required: false },
+                { key: 'total', label: 'Total', value: '90000', extracted_by: 'pdf_text', required: false },
+              ],
+            },
+          }),
+          other('11', 'customers'),
+          other('12', 'suppliers'),
+        ],
+        decisions: [importDecisionFixture()],
+      }, screen);
+      await press(el().querySelector<HTMLButtonElement>('[data-module="10"]')!);
+      await answerReads();
+      await paint();
+    };
+    const box = (selector: string): DOMRect => el().querySelector(selector)!.getBoundingClientRect();
+    const top = (): number => header.nativeElement.getBoundingClientRect().bottom;
+    const bar = (): number => box('app-import-action-bar').top;
+    const key = async (name: string, init: KeyboardEventInit = {}): Promise<void> => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init }));
+      await paint();
+    };
+    /** The cell in focus, the end of the rows and their horizontal scroll, all between the header and the bar. */
+    const clear = (where: string): void => {
+      const cell = (document.activeElement!.closest('td, th') ?? document.activeElement!).getBoundingClientRect();
+      const rows = box('.rows');
+      expect(document.activeElement!.closest('.rows')).withContext(where).not.toBeNull();
+      expect(rows.height).withContext(`${where}: height`).toBeGreaterThan(200);
+      expect(rows.bottom).withContext(`${where}: end of the rows`).toBeLessThanOrEqual(bar() + 0.5);
+      expect(rows.top).withContext(`${where}: start of the rows`).toBeGreaterThanOrEqual(top() - 0.5);
+      // A repeated row with its choices may be taller than the rows on a low screen: then it starts in sight.
+      const names = box('.rows thead').height;
+      if (cell.height < rows.height - names - 20) {
+        expect(cell.bottom).withContext(`${where}: cell`).toBeLessThanOrEqual(rows.bottom + 0.5);
+      } else expect(cell.top).withContext(`${where}: tall cell`).toBeLessThan(rows.top + names + 40);
+      expect(cell.top).withContext(`${where}: cell`).toBeGreaterThanOrEqual(rows.top - 0.5);
+    };
+    const walk = async (where: string): Promise<void> => {
+      screen.scrollTop = 0;
+      el().querySelector<HTMLElement>('.rows [tabindex="0"]')!.focus();
+      await key('ArrowDown');
+      clear(`${where}, first row`);
+      await key('End', { ctrlKey: true });
+      clear(`${where}, last cell`);
+      await key('Home');
+      clear(`${where}, last row`);
+      await key('ArrowUp');
+      clear(`${where}, up`);
+      await key('Home', { ctrlKey: true });
+      clear(`${where}, names of the columns`);
+    };
+
+    it('una tabla en 1440 px: sin mover la página, las filas terminan donde empieza la barra', async () => {
+      await onImportScreen(1440, 900, async () => {
+        server.rows['10'] = Array.from({ length: 50 }, (_, i) => importRowFixture(i + 2));
+        await open({}, screen);
+        await paint();
+        expect(screen.scrollTop).toBe(0);
+        const rows = el().querySelector<HTMLElement>('.rows')!;
+        expect(rows.scrollHeight).toBeGreaterThan(rows.clientHeight);
+        expect(box('.rows').bottom).toBeLessThanOrEqual(bar());
+        // And it takes the room there is: it is not a small table with an empty place below.
+        expect(bar() - box('.rows').bottom).toBeLessThan(48);
+        await walk('one table');
+      });
+    });
+
+    it('varias tablas, factura, repetidos y errores en 1440 px: nada queda debajo de la barra, tampoco si crece', async () => {
+      await onImportScreen(1440, 900, async () => {
+        await openBusy();
+        await walk('all the rows');
+
+        el().querySelector<HTMLButtonElement>('[data-filter="error"]')!.click();
+        await answerReads();
+        await paint();
+        expect(el().querySelectorAll('[aria-label="Motivos de los errores"] li').length).toBeGreaterThan(2);
+        await walk('with the groups of errors');
+
+        const before = box('app-import-action-bar').height;
+        el().querySelector<HTMLElement>('app-import-action-bar')!.style.width = '20rem';
+        await paint();
+        expect(box('app-import-action-bar').height).toBeGreaterThan(before + 20);
+        await walk('bar in two lines');
+      });
+    });
+
+    it('pantalla baja (1440 × 560): la tabla conserva un alto útil y se mueve la página', async () => {
+      await onImportScreen(1440, 560, async () => {
+        await openBusy();
+        await walk('low screen');
+      });
+    });
+
+    it('celular (390 px): al pasar por las filas, la que tiene el foco nunca queda debajo de la barra', async () => {
+      wide.set(false);
+      panel.set(false);
+      await onImportScreen(390, 844, async () => {
+        await openBusy(8);
+        const cards = Array.from(el().querySelectorAll<HTMLElement>('[role="listitem"]'));
+        expect(cards.length).toBe(8);
+        screen.scrollTop = 0;
+        for (const button of cards.flatMap((card) => Array.from(card.querySelectorAll<HTMLElement>('button')))) {
+          button.focus();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const at = button.getBoundingClientRect();
+          expect(at.bottom).withContext(flat(button)).toBeLessThanOrEqual(bar() + 0.5);
+          expect(at.top).withContext(flat(button)).toBeGreaterThanOrEqual(top() - 0.5);
+        }
+        screen.scrollTop = screen.scrollHeight;
+        expect(cards.at(-1)!.getBoundingClientRect().bottom).toBeLessThanOrEqual(bar());
+      });
+    });
+  });
+
+  describe('panorama y preguntas (u5-53, corrección 1)', () => {
+    const location = (id: string, table_id: string): ImportDecisionView =>
+      importDecisionFixture({ id, table_id, kind: 'location', impact: 'high', options: [{ value: '7', label: `Bodega ${id}` }, { value: '8', label: 'Otra' }] });
+    const module = (id: string): string => text(`[data-module="${id}"]`);
+
+    it('un módulo que bloquea no dice «Listo»: le falta un dato de la factura, o está vacío por escribir', async () => {
+      const field = { key: 'nit', label: 'NIT', value: '', extracted_by: 'pdf_text' as const, required: true };
+      server.rows['20'] = [];
+      await open({
+        can_confirm: false, sources: [invoicePdf],
+        tables: [
+          importTableFixture(),
+          importTableFixture({ table_id: '11', extracted_by: 'pdf_text', layout: 'raw', locator: 'pág. 1', document_header: { fields: [field] } }),
+          importTableFixture({ table_id: '20', extracted_by: 'manual', locator: 'pág. 2', counts: importCountsFixture({}) }),
+        ],
+      });
+      expect(module('10')).toContain('Listo');
+      for (const id of ['11', '20']) {
+        expect(module(id)).withContext(id).toContain('Por responder');
+        expect(module(id)).withContext(id).not.toContain('Listo');
+      }
+    });
+
+    it('con pregunta y errores, la tarjeta del módulo dice los dos', async () => {
+      await open({
+        status: 'needs_input', can_confirm: false, decisions: [location('90', '11')],
+        tables: [importTableFixture(), importTableFixture({ table_id: '11', target: 'customers', counts: importCountsFixture({ total: 9, create: 7, error: 2 }) })],
+      });
+      expect(module('11')).toContain('Por responder');
+      expect(module('11')).toContain('2 por corregir');
+      // Vex says what there is to do in the same order.
+      expect(text('[data-testid="mood"]')).toContain('Te hago una pregunta');
+      expect(text('[data-testid="mood"]')).toContain('Después corrige lo que está en rojo');
+    });
+
+    it('al responder la segunda de tres se pasa a la tercera, no a la primera', async () => {
+      const [first, second, third] = [location('90', '10'), location('91', '10'), location('92', '10')];
+      await open({ status: 'needs_input', can_confirm: false, decisions: [first, second, third] });
+      await press(el().querySelector<HTMLButtonElement>('button[aria-label="Pregunta siguiente"]')!);
+      const card = strip('decision:91')!;
+      card.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+      await press(byText('Guardar decisión', card));
+      await accept('PATCH', '/decisions/91', { decisions: [first, { ...second, status: 'resolved', chosen: '7', chosen_by: 'user' }, third] });
+      expect(strip('decision:92')).not.toBeNull();
+      expect(strip('decision:90')).toBeNull();
+      expect(text('[data-testid="question-of"]')).toContain('Pregunta 2 de 2');
+      expect(document.activeElement).toBe(strip('decision:92')!.querySelector('h3'));
+    });
+
+    it('cambiar una decisión contable ya respondida, con otra pregunta abierta: vuelve su tarjeta y toma el foco', async () => {
+      const load = (key: string, selected: boolean) => ({
+        key, label: `Carga ${key}`, store: 'Centro', from: '2026-01-05', to: '2026-01-05', count: 1, amount: '500.00', selected, blocked: [],
+      });
+      const other = location('80', '10');
+      const overlap = importDecisionFixture({
+        kind: 'auto_entries_overlap', impact: 'high', requires_typed_confirmation: true, status: 'resolved', chosen: 'keep', chosen_by: 'user',
+        options: [{ value: 'revert=r1s1~a1b2c3d4e5f6', label: 'Revertir la carga inicial' }, { value: 'keep', label: 'Cargar todo' }],
+        details: { groups: [load('r1s1', true), load('d2s1', false)] },
+      });
+      await open({
+        can_confirm: false, status: 'needs_input', decisions: [other, overlap],
+        tables: [importTableFixture({ target: 'journal_entries', movement: 'journal_entry' })],
+      });
+      await press(el().querySelector<HTMLButtonElement>('[data-change="90"] button')!);
+      await settle();
+      const card = strip('decision:90')!;
+      card.querySelectorAll<HTMLInputElement>('[data-load] input').forEach((input) => input.click());
+      await press(byText('Ver cómo quedaría', card));
+      // The server opens it again: what was picked is not an answer yet.
+      await accept('PATCH', '/decisions/90', {
+        decisions: [other, { ...overlap, status: 'open', chosen: null, chosen_by: null, details: { ...overlap.details, picked: ['d2s1'] } }],
+      });
+      expect(strip('decision:90')).not.toBeNull();
+      expect(document.activeElement).toBe(strip('decision:90')?.querySelector('h3') ?? null);
     });
   });
 

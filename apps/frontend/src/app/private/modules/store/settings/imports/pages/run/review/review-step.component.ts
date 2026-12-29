@@ -7,6 +7,7 @@ import {
   computed,
   effect,
   inject,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -103,6 +104,7 @@ import {
   IMPORT_MOVEMENT_LABELS,
   IMPORT_REVIEW_COPY,
   importChoicesOn,
+  importGroupError,
   importOptionLabel,
   importPageList,
   importPicksLoads,
@@ -158,6 +160,9 @@ const TWO_HOURS_MS = 2 * 3_600_000;
 /** Something to solve before loading; with `table_id`, in that table. */
 interface Pending {
   key: string;
+  /** Module it is about, for its card in the panorama. */
+  module?: string;
+  /** Table to open before going to it. */
   table_id?: string;
 }
 
@@ -510,8 +515,10 @@ interface RereadAsk {
       }
 
       @if (allOut()) {
+        <app-import-vex pose="hello" class="mx-auto flex h-40 justify-center" />
         <app-empty-state
-          icon="ban"
+          class="with-vex"
+          icon="archive"
           [title]="copy.allOutTitle"
           [description]="nothingText()"
           [actionButtonText]="copy.saveFile"
@@ -804,7 +811,7 @@ interface RereadAsk {
                       <li
                         class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error/5 p-2 text-xs text-text-primary"
                       >
-                        <span class="min-w-0">{{ copy.errorGroup(group.count, group.message) }}</span>
+                        <span class="min-w-0">{{ copy.errorGroup(group.count, groupError(group.message)) }}</span>
                         @if (group.account) {
                           <span class="flex flex-wrap gap-2">
                             @if (group.column !== null) {
@@ -1253,6 +1260,11 @@ interface RereadAsk {
       grid-area: more;
     }
 
+    /* Vex takes the place of the icon. */
+    .with-vex ::ng-deep .empty-state-icon {
+      display: none;
+    }
+
     /* The original document takes the place of a third of the rows. */
     .viewer-grid {
       grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
@@ -1293,6 +1305,7 @@ export class ReviewStepComponent {
   readonly canCreateAccount = importTargetEnabled('chart_of_accounts');
   readonly primaryIcons = { analyze: 'arrow-right', save: 'save', load: 'upload', assistant: 'arrow-right' } as const;
   readonly thousands = importThousands;
+  readonly groupError = importGroupError;
   readonly panelId = 'import-review-table';
 
   readonly moduleOptions: SelectorOption[] = IMPORT_TARGET_KEYS.filter(importTargetEnabled).map((target) => ({
@@ -1339,16 +1352,14 @@ export class ReviewStepComponent {
     const loads = new Set(this.review.tables().map((table) => table.table_id));
     return (this.review.view()?.tables ?? []).filter((table) => !loads.has(table.table_id));
   });
-  readonly waitingTables = computed<ReadonlySet<string>>(() => {
-    const columns = this.review.allColumns();
-    return new Set([
-      ...this.open().flatMap((decision) => (decision.table_id ? [decision.table_id] : [])),
-      ...(this.review.view()?.missing_permissions ?? []).map((missing) => missing.table_id),
-      ...(this.saveOnly() ? [] : this.review.tables())
-        .filter((table) => (columns[table.table_id]?.required_missing.length ?? 0) > 0)
-        .map((table) => table.table_id),
-    ]);
-  });
+  /** Modules with something that keeps them from loading: the same list that stops «Cargar». */
+  readonly waitingTables = computed<ReadonlySet<string>>(
+    () =>
+      new Set([
+        ...this.open().flatMap((decision) => (decision.table_id ? [decision.table_id] : [])),
+        ...this.blockers().flatMap(({ module }) => (module ? [module] : [])),
+      ]),
+  );
   readonly panoramaHint = computed(() =>
     this.copy.foundInHint(
       this.review.view()?.sources.length ?? 0,
@@ -1616,8 +1627,17 @@ export class ReviewStepComponent {
       columns,
     })),
   ]);
-  /** The question asked for; the first one while nobody asks for another, or once it is answered. */
-  private readonly asked = signal<string | null>(null);
+  /** The question asked for, or the first one while nobody asks for another. Once answered, the one that followed it. */
+  private readonly asked = linkedSignal<readonly Question[], string | null>({
+    source: this.questions,
+    computation: (questions, previous) => {
+      const key = previous?.value ?? null;
+      if (!key || questions.some((question) => question.key === key)) return key;
+      const at = previous!.source.findIndex((question) => question.key === key);
+      const left = new Set(questions.map((question) => question.key));
+      return previous!.source.slice(at + 1).find((question) => left.has(question.key))?.key ?? null;
+    },
+  });
   readonly questionIndex = computed(() =>
     Math.max(
       0,
@@ -1628,7 +1648,7 @@ export class ReviewStepComponent {
   readonly decisionCount = computed(() => this.questions().length);
   readonly mood = computed(() => {
     const fix = this.blockers().length > 0 || this.summary().errors > 0;
-    if (this.question()) return { title: '', hint: fix && this.summary().errors > 0 ? this.copy.errorsHint : this.copy.questionsHint };
+    if (this.question()) return { title: '', hint: this.summary().errors > 0 ? this.copy.thenErrorsHint : this.copy.questionsHint };
     if (fix) return { title: this.copy.fixTitle, hint: this.summary().errors > 0 ? this.copy.errorsHint : this.copy.blockedHint };
     return { title: this.copy.readyTitle, hint: this.saveOnly() ? this.copy.saveHint : this.copy.readyHint };
   });
@@ -1926,7 +1946,7 @@ export class ReviewStepComponent {
       ...(this.failedPages().length > 0 ? [{ key: 'failed_ai' }] : []),
       ...(this.rowLimitCard() ? [] : this.rowLimits().map((source) => ({ key: `row_limit:${source.source_id}` }))),
       ...(this.pendingAnalysis().length > 0 ? [{ key: 'analysis' }] : []),
-      ...this.permissions().map((entry) => ({ key: entry.key })),
+      ...this.permissions().map((entry) => ({ key: entry.key, module: entry.missing.table_id })),
       ...(this.stockBlock() ? [{ key: 'stock' }] : []),
       ...this.actionCards().map((card) => ({ key: `decision:${card.id}` })),
       ...this.openCards().map((card) => ({ key: `decision:${card.decision.id}` })),
@@ -1935,14 +1955,14 @@ export class ReviewStepComponent {
         .tables()
         .filter((table) => !this.saveOnly() || (toAssistant && table.delivery === 'assistant'))
         .filter((table) => (columns[table.table_id]?.required_missing.length ?? 0) > 0)
-        .map((table) => ({ key: `required:${table.table_id}`, table_id: table.table_id })),
+        .map((table) => ({ key: `required:${table.table_id}`, module: table.table_id, table_id: table.table_id })),
       ...this.review
         .tables()
         .filter((table) => importTableLoads(table) && importMissingHeader(table).length > 0)
-        .map((table) => ({ key: `header:${table.table_id}`, table_id: table.table_id })),
+        .map((table) => ({ key: `header:${table.table_id}`, module: table.table_id, table_id: table.table_id })),
       ...this.emptyManual()
         .filter((empty) => !this.warned().has(empty.table_id))
-        .map((empty) => ({ key: `manual:${empty.table_id}` })),
+        .map((empty) => ({ key: `manual:${empty.table_id}`, module: empty.table_id })),
     ];
   }
 
@@ -2059,7 +2079,7 @@ export class ReviewStepComponent {
       // Nothing was decided: the same card comes back with how the stock would end, or with why those cannot be reverted.
       const back = this.decisions().find(({ id }) => id === decision.id) ?? decision;
       this.review.announcement.set(importOffersLoads(back, answer.value) ? this.copy.stockLoads.picked : this.textOf(back).title);
-      this.afterRender(() => this.focusPending(`decision:${decision.id}`));
+      this.showPending(`decision:${decision.id}`);
       return;
     }
     this.review.announcement.set(this.copy.saved(this.textOf(decision).name, importOptionLabel(decision, answer.value)));
@@ -2067,9 +2087,9 @@ export class ReviewStepComponent {
       this.openRows(decision.table_id);
       this.review.setFilter('repeated');
     }
-    const [next] = this.openCards();
+    const next = this.question();
     if (next) {
-      this.showPending(`decision:${next.decision.id}`);
+      this.showPending(next.key);
       return;
     }
     this.showDecided(decision.id);

@@ -73,6 +73,14 @@ export function importTableName(table: ImportReviewTable, sources: readonly Impo
   return table.locator || file;
 }
 
+/** How an electronic invoice is going in «Documentos recibidos», said the same everywhere. */
+export function importReceivedText({ status, message }: NonNullable<ImportReviewTable['received_document']>): string {
+  const { received } = IMPORT_REVIEW_COPY;
+  if (status === 'registered') return received.registered;
+  if (status === 'registering') return received.registering;
+  return status === 'failed' ? received.failed(message ?? '') : received.pending;
+}
+
 /** Where a table goes, or why it does not load. */
 export function importTableFate(table: ImportReviewTable): string {
   const copy = IMPORT_REVIEW_COPY;

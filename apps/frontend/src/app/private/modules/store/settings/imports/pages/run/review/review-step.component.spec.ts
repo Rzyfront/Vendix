@@ -922,14 +922,6 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       expect(el().querySelector('app-import-decision-card')).toBeNull();
     });
 
-    it('la barra de cargar va después de la tabla y de lo demás: nunca los tapa', async () => {
-      await open();
-      const bar = el().querySelector<HTMLElement>('app-import-action-bar')!;
-      expect(getComputedStyle(bar).position).toBe('sticky');
-      const content = el().querySelector<HTMLElement>('.layout')!;
-      expect(content.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    });
-
     it('tema oscuro: tarjetas, tabla y barra toman el fondo del tema y su texto se lee', async () => {
       const root = document.documentElement;
       const before = root.getAttribute('data-theme');

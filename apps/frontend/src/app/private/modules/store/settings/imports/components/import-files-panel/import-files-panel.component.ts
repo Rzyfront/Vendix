@@ -41,6 +41,7 @@ import {
   importTableName,
   importTableRows,
   importTableStaysOut,
+  importReceivedText,
   importTruncatedText,
 } from '../../pages/run/review/review-model';
 import type { ImportReviewTable } from '../../services/review.api';
@@ -475,8 +476,8 @@ export class ImportFilesPanelComponent {
     if (!document) return null;
     const { received } = this.copy;
     const busy = this.registering() === table.table_id;
-    const line = (text: string, icon: string, css: string, action: string | null = null): ReceivedLine => ({
-      text,
+    const line = (icon: string, css: string, action: string | null = null): ReceivedLine => ({
+      text: importReceivedText(document),
       icon,
       css,
       action,
@@ -484,13 +485,13 @@ export class ImportFilesPanelComponent {
     });
     switch (document.status) {
       case 'registered':
-        return line(received.registered, 'check-circle', 'text-success');
+        return line('check-circle', 'text-success');
       case 'registering':
-        return line(received.registering, 'clock', 'text-text-secondary');
+        return line('clock', 'text-text-secondary');
       case 'failed':
-        return line(received.failed(document.message ?? ''), 'alert-circle', 'text-error', received.retry);
+        return line('alert-circle', 'text-error', received.retry);
       default:
-        return line(received.pending, 'file-text', 'text-text-secondary', received.register);
+        return line('file-text', 'text-text-secondary', received.register);
     }
   }
 }

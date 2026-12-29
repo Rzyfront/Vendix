@@ -54,6 +54,14 @@ export function importCellError(message: string): string {
   return type === 'válido' ? 'Este dato no es válido' : `Escribe ${type}`;
 }
 
+/** The same words of the cell, with the data they are about: «Cantidad»: usa un número entero. */
+export function importGroupError(message: string): string {
+  const field = /^El valor de («.+») no es .+\.$/.exec(message)?.[1];
+  if (!field) return message;
+  const text = importCellError(message);
+  return `${field}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+}
+
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',
   found: (rows: number, target: ImportTargetKey | null): string => {
@@ -191,6 +199,7 @@ export const IMPORT_REVIEW_COPY = {
   questionsHint: 'Lo demás ya lo reconocí.',
   fixTitle: 'Casi listo',
   errorsHint: 'Corrige lo que está en rojo o déjalo por fuera.',
+  thenErrorsHint: 'Después corrige lo que está en rojo o déjalo por fuera.',
   blockedHint: 'Falta resolver lo que ves en los avisos.',
   readyTitle: 'Todo en orden',
   readyHint: 'Dale una mirada a la tabla y carga cuando quieras.',

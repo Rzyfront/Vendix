@@ -6,7 +6,7 @@ import type { ImportSourceView } from '../../../../../../../shared/constants/imp
 import { IMPORT_TARGET_LABELS } from '../../constants/copy/common';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
-import { importTableFate, importTableName, importTableRows } from '../../pages/run/review/review-model';
+import { importReceivedText, importTableFate, importTableName, importTableRows } from '../../pages/run/review/review-model';
 import type { ImportReviewTable } from '../../services/review.api';
 
 type ModuleState = 'ready' | 'errors' | 'waiting';
@@ -53,12 +53,16 @@ const STATES: Readonly<Record<ModuleState, { variant: 'success' | 'error' | 'war
                 }
                 <span class="text-xs tabular-nums text-text-secondary">{{ module.records }}</span>
               </span>
-              <app-badge class="shrink-0" size="sm" [variant]="module.state.variant">
-                <span class="inline-flex items-center gap-1 whitespace-nowrap">
-                  <app-icon [name]="module.state.icon" [size]="12" aria-hidden="true" />
-                  {{ module.status }}
-                </span>
-              </app-badge>
+              <span class="flex shrink-0 flex-col items-end gap-1">
+                @for (state of module.states; track state.icon) {
+                  <app-badge size="sm" [variant]="state.variant">
+                    <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                      <app-icon [name]="state.icon" [size]="12" aria-hidden="true" />
+                      {{ state.text }}
+                    </span>
+                  </app-badge>
+                }
+              </span>
               <app-icon name="chevron-right" [size]="16" class="hidden shrink-0 text-text-secondary sm:block" aria-hidden="true" />
             </button>
           </li>
@@ -99,7 +103,7 @@ export class ImportPanoramaComponent {
   /** What the file brings and stays out of the load. */
   readonly left = input<readonly ImportReviewTable[]>([]);
   readonly sources = input<readonly ImportSourceView[]>([]);
-  /** Tables with something to answer. */
+  /** Tables with something that keeps them from loading. */
   readonly waiting = input<ReadonlySet<string>>(new Set<string>());
   readonly openTable = output<string>();
 
@@ -111,16 +115,18 @@ export class ImportPanoramaComponent {
       const name = importTableName(table, this.sources());
       // Two sheets of the same module are told apart by their name.
       const repeated = tables.filter((other) => other.target === table.target).length > 1;
-      const state: ModuleState =
-        !table.target || this.waiting().has(table.table_id) ? 'waiting' : table.counts.error > 0 ? 'errors' : 'ready';
+      const states: { state: ModuleState; text: string }[] = [
+        ...(!table.target || this.waiting().has(table.table_id) ? [{ state: 'waiting' as const, text: this.copy.toAnswer }] : []),
+        ...(table.counts.error > 0 ? [{ state: 'errors' as const, text: this.copy.toFix(table.counts.error) }] : []),
+      ];
+      if (states.length === 0) states.push({ state: 'ready', text: this.copy.ready });
       return {
         id: table.table_id,
         icon: table.target ? IMPORT_TARGET_ICONS[table.target] : 'help-circle',
         label: table.target ? IMPORT_TARGET_LABELS[table.target] : name,
         sheet: table.target && repeated ? name : null,
         records: this.copy.records(importTableRows(table)),
-        state: STATES[state],
-        status: state === 'ready' ? this.copy.ready : state === 'errors' ? this.copy.toFix(table.counts.error) : this.copy.toAnswer,
+        states: states.map(({ state, text }) => ({ ...STATES[state], text })),
       };
     });
   });
@@ -130,7 +136,7 @@ export class ImportPanoramaComponent {
       id: table.table_id,
       name: importTableName(table, this.sources()),
       records: this.copy.records(importTableRows(table)),
-      why: table.received_document ? IMPORT_REVIEW_COPY.received.pending : importTableFate(table),
+      why: table.received_document ? importReceivedText(table.received_document) : importTableFate(table),
     })),
   );
 }
