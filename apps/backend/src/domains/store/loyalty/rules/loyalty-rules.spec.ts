@@ -1,4 +1,4 @@
-import { cardExpiresAt, expiredCorrection, nextCardStep, rewardExpiresAt } from './card-cycle';
+import { cardExpiresAt, expiredCorrection, expiredFromSale, nextCardStep, rewardExpiresAt } from './card-cycle';
 import type { LoyaltyEarnRules, LoyaltySaleFacts, LoyaltySaleLine } from './loyalty-rules.types';
 import { qualifyingAmount, qualifyingUnits } from './sale-base';
 import { type LoyaltyEarnContext, owedStamps } from './sale-stamps';
@@ -161,6 +161,10 @@ describe('Reglas de los sellos — casos límite', () => {
     const facts = sale([line(66_000, { quantity: 3, earns: true })], { undelivered_amount: 22_000 });
     expect(qualifyingAmount(facts)).toBe(44_000);
     expect(qualifyingUnits(facts)).toBe(2);
+    // Un centavo de redondeo no cuesta una unidad.
+    const three = (undelivered_amount: number) =>
+      qualifyingUnits(sale([line(50_000, { quantity: 3, earns: true })], { undelivered_amount }));
+    expect([33_333.33, 33_333.34, 33_334].map(three)).toEqual([1, 1, 0]);
   });
 
   it('lo que sobra al completar queda para la siguiente, y alcanza para más de un premio', () => {
@@ -183,6 +187,14 @@ describe('Reglas de los sellos — casos límite', () => {
   it('la tarjeta vence por meses sin comprar; sin ese ajuste, nunca', () => {
     expect(cardExpiresAt(NOON, null)).toBeNull();
     expect(cardExpiresAt(new Date('2027-08-31T17:00:00Z'), 6)!.toISOString()).toBe('2028-02-29T17:00:00.000Z');
+  });
+
+  it('al vencer se van los sellos más nuevos: los que ya gastó un premio no vencieron', () => {
+    // 8 compras dieron un premio y después vencieron 3 sueltos.
+    expect(expiredFromSale(1, { expired: 3, later: 10 })).toBe(0);
+    expect(expiredFromSale(1, { expired: 3, later: 2 })).toBe(1);
+    // De los 3 de esta compra, 1 completó la tarjeta y 2 quedaron en la siguiente.
+    expect(expiredFromSale(3, { expired: 2, later: 0 })).toBe(2);
   });
 
   it('devolver una compra con sellos vencidos no deja debiendo, y volver a pagarla no los revive', () => {

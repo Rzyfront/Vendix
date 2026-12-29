@@ -4,7 +4,7 @@ import type {
   LoyaltySaleFacts,
   LoyaltySource,
 } from './loyalty-rules.types';
-import { qualifyingAmount, qualifyingUnits } from './sale-base';
+import { qualifyingAmount, qualifyingUnits, ROUNDING } from './sale-base';
 
 /** El momento de una venta: hora de pago y, si empatan, su número. */
 export interface LoyaltySaleMoment {
@@ -28,8 +28,6 @@ export interface LoyaltyOwedStamps {
 }
 
 const MINUTE = 60_000;
-/** Centavos que separa el redondeo del impuesto por línea: no cuestan un sello. */
-const ROUNDING = 0.05;
 
 /** Negativo si `a` va antes que `b`. */
 export function compareSales(a: LoyaltySaleMoment, b: LoyaltySaleMoment): number {

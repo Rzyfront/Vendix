@@ -41,9 +41,21 @@ export function cardExpiresAt(last_purchase_at: Date, inactivity_months: number 
 }
 
 /**
+ * Sellos de una compra que se fueron en un vencimiento. Un premio gasta primero los más
+ * viejos, así que lo que había al vencer eran los últimos: `later` son los que llegaron
+ * después de esta compra.
+ */
+export function expiredFromSale(
+  sale_stamps: number,
+  { expired, later }: { expired: number; later: number },
+): number {
+  return Math.min(Math.max(expired - Math.max(later, 0), 0), Math.max(sale_stamps, 0));
+}
+
+/**
  * Los sellos vencidos ya no estaban en la tarjeta: devolver una de esas compras no
  * deja debiendo. Devuelve el ajuste del vencimiento que acompaña al movimiento.
- *  - `expired`: sellos que siguen vencidos.
+ *  - `expired`: sellos de esa compra que siguen vencidos.
  *  - `restored`: los que ya se devolvieron así, y vuelven a vencer si la compra vuelve.
  */
 export function expiredCorrection(

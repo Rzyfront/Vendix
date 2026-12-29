@@ -1,5 +1,8 @@
 import type { LoyaltySaleFacts, LoyaltySaleLine } from './loyalty-rules.types';
 
+/** Centavos que separa el redondeo del impuesto por línea: no cuestan un sello. */
+export const ROUNDING = 0.05;
+
 const cents = (value: number): number => Math.round(value * 100);
 const pesos = (value: number): number => value / 100;
 
@@ -35,7 +38,10 @@ export function qualifyingUnits(
     if (!line.earns || kept <= 0) continue;
     let units = Math.max(line.quantity - line.refunded_quantity - line.reward_units, 0);
     if (undelivered > 0 && units > 0) {
-      const lost = Math.min(units, Math.ceil(undelivered / (kept / units)));
+      const lost = Math.min(
+        units,
+        Math.max(Math.ceil((undelivered - cents(ROUNDING)) / (kept / units)), 0),
+      );
       undelivered = Math.max(undelivered - Math.round((kept / units) * lost), 0);
       units -= lost;
     }

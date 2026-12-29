@@ -304,6 +304,88 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     });
   });
 
+  describe('crédito: solo cuenta lo que se pagó', () => {
+    const BY_AMOUNT: Rules = { earn_mode: 'amount', amount_per_stamp: 20_000, max_stamps_per_sale: 10, min_purchase: 0 };
+    const credit = (total_paid: number, remaining_balance: number) => ({
+      order: { payment_form: '2', total_paid, remaining_balance },
+    });
+    const returnMoney = (order: Order, amount: number, over: Partial<Prisma.refundsUncheckedCreateInput> = {}) =>
+      prisma.refunds.create({
+        data: { order_id: order.id, payment_id: order.payments[0].id, amount, state: 'completed', ...over },
+      });
+
+    it.each([
+      [10_000, 0],
+      [60_000, 3],
+    ])('una nota por lo no entregado deja pagados $%i de $100.000: %i sellos', async (paid, stamps) => {
+      const w = await world(BY_AMOUNT);
+      const order = await sell(w, 100_000, { pays: [{ amount: paid }], ...credit(paid, 100_000 - paid) });
+      expect(await evaluate(order)).toMatchObject({ stamps: 0, reason: 'not_paid' });
+      // Lo que hace `applyReturnNotePart`: baja el saldo, no el total ni las líneas.
+      await prisma.orders.update({ where: { id: order.id }, data: { remaining_balance: 0 } });
+      expect(await evaluate(order)).toMatchObject({ stamps });
+      const saved = await prisma.loyalty_evaluations.findFirstOrThrow({ where: { source_type: 'order', source_id: order.id } });
+      expect(Number(saved.qualifying_amount)).toBe(paid);
+    });
+
+    it('una cuota condonada no da sellos, y el abono de Cuentas por cobrar sí', async () => {
+      const w = await world(BY_AMOUNT);
+      const order = await sell(w, 100_000, { pays: [{ amount: 20_000 }], ...credit(60_000, 0) });
+      await prisma.order_installments.create({
+        data: {
+          order_id: order.id, installment_number: 1, amount: 40_000, capital_amount: 40_000, remaining_balance: 0,
+          due_date: NOON, state: 'forgiven',
+        },
+      });
+      await prisma.accounts_receivable.create({
+        data: {
+          store_id: w.store_id, organization_id, customer_id: w.customer_id, source_type: 'credit_sale',
+          source_id: order.id, original_amount: 80_000, paid_amount: 40_000, cancelled_amount: 40_000, balance: 0,
+          issue_date: NOON, due_date: NOON, status: 'paid',
+          ar_payments: { create: { amount: 40_000, payment_date: at(1) } },
+        },
+      });
+      expect(await evaluate(order)).toMatchObject({ stamps: 3 });
+    });
+
+    it('los intereses pagados no suman', async () => {
+      const w = await world(BY_AMOUNT);
+      const order = await sell(w, 100_000, {
+        pays: [{ amount: 120_000 }],
+        order: { payment_form: '2', total_paid: 120_000, remaining_balance: 0, total_with_interest: 120_000 },
+      });
+      expect(await evaluate(order)).toMatchObject({ stamps: 5 });
+    });
+
+    it('lo reembolsado no se resta dos veces', async () => {
+      const w = await world(BY_AMOUNT);
+      const lines = [{ price: 60_000 }, { price: 40_000 }];
+      const order = await sell(w, 100_000, { lines, pays: [{ amount: 80_000 }], ...credit(80_000, 0) });
+      // De los $40.000 no entregados, $20.000 no se debían y $20.000 se le devolvieron.
+      await giveBack(order, 1, 1, 20_000);
+      expect(await evaluate(order)).toMatchObject({ stamps: 3 });
+    });
+
+    it('un abono que no llegó, devuelto y pagado de nuevo, da el sello', async () => {
+      const w = await world(BY_AMOUNT);
+      const order = await sell(w, 100_000, { ...credit(100_000, 0) });
+      await prisma.payment_validation_records.create({
+        data: {
+          store_id: w.store_id, source_type: 'order_payment', source_id: order.payments[0].id,
+          status: 'rejected', collected: true,
+        },
+      });
+      expect(await evaluate(order)).toMatchObject({ stamps: 0, reason: 'not_paid' });
+      // Lo que deja `addReturnedChargeToBalance`: el pago dice cuánto se volvió a deber.
+      await returnMoney(order, 100_000, { order_effect: 'owed' });
+      await prisma.payments.update({
+        where: { id: order.payments[0].id }, data: { gateway_response: { given_back_amount: 100_000 } },
+      });
+      await prisma.payments.create({ data: { order_id: order.id, amount: 100_000, state: 'succeeded', paid_at: at(1) } });
+      expect(await evaluate(order)).toMatchObject({ stamps: 5 });
+    });
+  });
+
   it('evaluar dos veces no escribe nada nuevo', async () => {
     const w = await world();
     const orders = await fill(w, 8);
@@ -433,6 +515,25 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
       lines: [{ price: 0, product_id: burger.id }, { price: 2_000, product_id: soda.id }],
     });
     expect(await evaluate(free)).toMatchObject({ stamps: 0, reason: 'no_products' });
+  });
+
+  it.each([
+    ['primero la pagada', [22_000, 0]],
+    ['primero la del premio', [0, 22_000]],
+  ])('el premio descuenta su línea en $0, no la hamburguesa pagada: %s', async (_, prices) => {
+    const w = await world({ earn_mode: 'product', min_purchase: 0, reward_type: 'product', reward_value: null });
+    const burger = await prisma.products.create({
+      data: { store_id: w.store_id, name: 'Hamburguesa', slug: `linea-${run}-${w.store_id}`, base_price: 22_000 },
+    });
+    await prisma.loyalty_program_items.create({ data: { version_id: w.version_id, product_id: burger.id } });
+    const order = await sell(w, 22_000, { lines: prices.map((price) => ({ price, product_id: burger.id })) });
+    await prisma.loyalty_rewards.create({
+      data: {
+        organization_id, account_id: w.account_id, program_version_id: w.version_id, cycle_no: 90, source: 'manual',
+        earned_store_id: w.store_id, reward_type: 'product', product_id: burger.id, status: 'used', order_id: order.id,
+      },
+    });
+    expect(await evaluate(order)).toMatchObject({ stamps: 1 });
   });
 
   it('una transferencia «No llegó» quita el sello, y al revertirlo vuelve', async () => {
@@ -581,6 +682,29 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
       expect((await card(w)).balance).toBe(1);
     });
 
+    it('si el regalo es el sello que faltaba, entrega el premio de una vez', async () => {
+      const w = await world({ stamps_required: 3 });
+      const [, last] = await fill(w, 2);
+      await ledger.welcome(w.account_id);
+      expect(await card(w)).toEqual({ balance: 0, cycle_no: 2, rewards: ['available'] });
+      expect(await prisma.loyalty_rewards.findFirst({ where: { account_id: w.account_id } })).toMatchObject({
+        earned_source_type: 'order', earned_source_id: last.id, earned_store_id: w.store_id,
+      });
+    });
+
+    it('un vencimiento no perdona los sellos que ya gastó un premio', async () => {
+      const w = await world({ stamps_required: 3, inactivity_months: 1 });
+      const orders = await fill(w, 5);
+      await prisma.loyalty_rewards.updateMany({ where: { account_id: w.account_id }, data: { status: 'used' } });
+      await ledger.expire(w.account_id, new Date('2099-01-01T00:00:00Z'));
+      expect((await card(w)).balance).toBe(0);
+      // La quinta venció: no queda debiendo. La primera pagó el premio usado: sí.
+      await setState(orders[4], 'cancelled');
+      expect(await evaluate(orders[4])).toMatchObject({ stamps: 0, balance: 0 });
+      await setState(orders[0], 'cancelled');
+      expect(await evaluate(orders[0])).toMatchObject({ stamps: 0, balance: -1 });
+    });
+
     it('vence por meses sin comprar; devolver después una compra vencida no deja debiendo', async () => {
       const w = await world({ inactivity_months: 6 });
       const [order] = await fill(w, 3);
@@ -642,6 +766,10 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     };
     await prisma.store_loyalty_settings.update({ where: { store_id: w.store_id }, data: { enabled: false } });
     await untouched();
+    // Apagada, lo ganado queda guardado: no vence.
+    await ledger.welcome(w.account_id);
+    await ledger.expire(w.account_id, new Date('2099-01-01T00:00:00Z'));
+    expect(await rowsOf(w)).toBe(1);
     await prisma.store_loyalty_settings.update({ where: { store_id: w.store_id }, data: { enabled: true } });
     try {
       await settings.updatePlatform({ enabled: false }, null);

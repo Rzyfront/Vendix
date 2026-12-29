@@ -1,6 +1,9 @@
 import { type Prisma, order_state_enum } from '@prisma/client';
 import { orderBalanceDue } from '../../orders/shared/pending-balance.util';
-import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  COMPLETED_REFUNDS_NET_SELECT,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 import { isFinancialSplitSettled } from '../../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { projectOrderInvoiceLines } from '../../invoicing/utils/order-invoice-lines.util';
@@ -8,8 +11,11 @@ import { resolveOrderLinePrintedGross } from '../../taxes/utils/final-price.util
 import { getPaidTowardSale } from '../../payments/services/payment-validator.service';
 import {
   creditOrderBalanceDue,
+  creditPaidAmount,
+  creditSettledCents,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
+import { fromCents } from '../../payments/utils/credit-payment-legs.util';
 import type { LoyaltySaleFacts, LoyaltySource } from '../rules/loyalty-rules.types';
 
 type Tx = Prisma.TransactionClient;
@@ -109,10 +115,11 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
   });
   const abonos = order.payment_form === '2' ? await readAbonos(tx, order) : null;
   const payments = order.payments.filter((payment) => !missing.has(payment.id));
-  const lost = settled
-    .filter((payment) => missing.has(payment.id))
-    .reduce((sum, payment) => sum + Number(payment.amount) + Number(payment.withheld_amount), 0);
-  const unpaid = Number(order.grand_total) - getPaidTowardSale({ ...order, payments }).toNumber();
+  const not_arrived = settled.filter((payment) => missing.has(payment.id));
+  const paid = abonos
+    ? await creditPaidTowardSale(tx, { ...order, payments }, abonos.lost)
+    : getPaidTowardSale({ ...order, payments }).toNumber();
+  const unpaid = Number(order.grand_total) - paid;
   const paid_at = latest([
     ...settled
       .filter((payment) => !missing.has(payment.id))
@@ -121,16 +128,17 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
   ]);
 
   let balance_due: number;
-  if (order.payment_form === '2') {
+  if (abonos) {
+    // El que no llegó y ya se devolvió se volvió a deber: el saldo ya lo cuenta.
     balance_due =
       creditOrderBalanceDue(await withCreditReceivable(tx, order), order.payments) +
-      lost +
-      (abonos?.lost ?? 0);
+      fromCents(Math.max(creditSettledCents(not_arrived), 0)) +
+      abonos.lost;
   } else if (order.active_financial_split_id != null) {
     balance_due = isFinancialSplitSettled({ ...order, payments }) ? 0 : Number(order.grand_total);
   } else {
     // Sin el cobro que no llegó, `remaining_balance` no sirve: sigue en cero.
-    balance_due = lost > 0 ? Math.max(unpaid, 0) : orderBalanceDue(order);
+    balance_due = not_arrived.length > 0 ? Math.max(unpaid, 0) : orderBalanceDue(order);
   }
 
   // El producto del premio en esta sede: el que se ganó o su equivalente.
@@ -139,16 +147,24 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     ...reward.program_version.store_items.filter((row) => row.store_id === order.store_id),
   ]);
   const net = netAmounts(order);
-  const lines = order.order_items.map((item, index) => {
-    const back = returned.find((row) => row.order_item_id === item.id)?._sum;
-    const reward = reward_units.findIndex((options) =>
+  // Primero la línea que quedó en $0: la misma hamburguesa puede ir pagada en otra.
+  const rewarded = new Set<number>();
+  for (const options of reward_units) {
+    const matches = order.order_items.flatMap((item, index) =>
+      !rewarded.has(index) &&
       options.some(
         (row) =>
           row.product_id === item.product_id &&
           (row.variant_id == null || row.variant_id === item.product_variant_id),
-      ),
+      )
+        ? [index]
+        : [],
     );
-    if (reward >= 0) reward_units.splice(reward, 1);
+    const line = matches.find((index) => net[index] <= 0) ?? matches[0];
+    if (line !== undefined) rewarded.add(line);
+  }
+  const lines = order.order_items.map((item, index) => {
+    const back = returned.find((row) => row.order_item_id === item.id)?._sum;
     return {
       product_id: item.product_id,
       variant_id: item.product_variant_id,
@@ -157,9 +173,18 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
       net_amount: net[index],
       refunded_quantity: back?.quantity ?? 0,
       refunded_amount: Number(back?.refund_amount ?? 0),
-      reward_units: reward >= 0 ? 1 : 0,
+      reward_units: rewarded.has(index) ? 1 : 0,
     };
   });
+
+  // Un producto a crédito devuelto entero ya salió de la base, también lo que de él no
+  // se había pagado: no se resta otra vez.
+  const already_out = abonos
+    ? lines
+        .filter((line) => line.refunded_quantity >= line.quantity)
+        .reduce((sum, line) => sum + Math.max(line.net_amount - line.refunded_amount, 0), 0)
+    : 0;
+  const undelivered = Math.round((unpaid - already_out) * 100) / 100;
 
   const enrolled_from_sale = order.loyalty_card_orders.some(
     (row) => order.customer_id != null && row.card.account.customer_id === order.customer_id,
@@ -175,9 +200,9 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     balance_due: Math.round(balance_due * 100) / 100,
     paid_at,
     lines,
-    // Pagada y aun así con dinero de menos: una ruta perdonó lo que no entregó.
-    undelivered_amount:
-      order.payment_form !== '2' && unpaid > 0.05 ? Math.round(unpaid * 100) / 100 : 0,
+    // Sin saldo y aun así con dinero de menos: lo que una ruta no entregó o, a
+    // crédito, lo que una nota o una cuota condonada dejó de cobrar.
+    undelivered_amount: undelivered > 0.05 ? undelivered : 0,
   };
 }
 
@@ -202,7 +227,27 @@ function netAmounts(order: {
   return gross.map((value) => Math.round(value * kept * 100) / 100);
 }
 
-/** Abonos de Cuentas por cobrar que no pasaron por `payments`. */
+/**
+ * Lo que el cliente pagó de una venta a crédito. El total no baja con una nota de lo no
+ * entregado ni al condonar una cuota: lo que falte para llegar a él no se pagó. El dinero
+ * paga primero la venta y después los intereses, así que estos no suman a la base.
+ */
+async function creditPaidTowardSale(
+  tx: Tx,
+  order: Parameters<typeof creditPaidAmount>[1] & {
+    refunds: Parameters<typeof refundedOnCancelledLines>[0];
+  },
+  lost_abonos: number,
+): Promise<number> {
+  // Lo cancelado antes de entregar ya salió del total. Lo devuelto como descuento también,
+  // y ese ya lo resta `creditPaidAmount`.
+  const already_out = refundedOnCancelledLines(
+    order.refunds.map((refund) => ({ ...refund, order_discount_amount: 0 })),
+  ).amount.toNumber();
+  return (await creditPaidAmount(tx, order)) - lost_abonos - already_out;
+}
+
+/** Abonos vigentes de Cuentas por cobrar que no pasaron por `payments`. */
 async function readAbonos(
   tx: Tx,
   order: { id: number; store_id: number },
@@ -215,6 +260,11 @@ async function readAbonos(
         source_type: { in: ['credit_sale', 'order'] },
         source_id: order.id,
       },
+      // Los devueltos no cuentan, igual que en `creditPaidAmount`.
+      OR: [
+        { refunds: { is: null } },
+        { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } },
+      ],
     },
     select: { id: true, amount: true, payment_date: true },
   });

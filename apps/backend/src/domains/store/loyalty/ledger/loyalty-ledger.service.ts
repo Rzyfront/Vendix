@@ -6,6 +6,7 @@ import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
 import {
   cardExpiresAt,
   expiredCorrection,
+  expiredFromSale,
   nextCardStep,
   rewardExpiresAt,
 } from '../rules/card-cycle';
@@ -17,7 +18,6 @@ import type {
 } from '../rules/loyalty-rules.types';
 import { compareSales, owedStamps } from '../rules/sale-stamps';
 import {
-  isLoyaltyAvailable,
   isLoyaltyOpen,
   LoyaltySettingsService,
 } from '../settings/loyalty-settings.service';
@@ -113,7 +113,8 @@ export class LoyaltyLedgerService {
     source: LoyaltySource,
     now: Date,
   ): Promise<LoyaltyEvaluation | null> {
-    const db = this.prisma as unknown as Tx;
+    // `GlobalPrismaService` solo expone los modelos que declara; el cliente, todos.
+    const db = this.prisma.withoutScope();
     const store_id = await this.storeOf(db, source);
     if (store_id == null || !isLoyaltyOpen(await this.settings.switches(store_id))) return null;
 
@@ -157,6 +158,15 @@ export class LoyaltyLedgerService {
         source_type: 'system',
         idempotency_key,
       });
+      // Si se inscribió desde una compra, el regalo puede ser el sello que faltaba. El
+      // premio queda a nombre de la última compra: sin compras, el regalo no alcanza.
+      const last = await tx.loyalty_evaluations.findFirst({
+        where: { account_id: card.id, desired_stamps: { gt: 0 } },
+        orderBy: [{ paid_at: 'desc' }, { id: 'desc' }],
+      });
+      if (!last) return;
+      const trigger = { store_id: last.store_id, source: toMoment(last).source };
+      if (await this.settle(locked, trigger)) await this.reopenFullCard(locked);
     });
   }
 
@@ -196,7 +206,7 @@ export class LoyaltyLedgerService {
 
   // ── La tarjeta y su turno ──────────────────────────────────────────────────
 
-  /** Como `withCard`, si la tienda donde se inscribió puede usar la función. */
+  /** Como `withCard`, si alguna sede del programa tiene la función encendida. */
   private async withOpenCard(
     account_id: number,
     now: Date,
@@ -204,11 +214,15 @@ export class LoyaltyLedgerService {
   ): Promise<void> {
     const account = await this.prisma.loyalty_accounts.findUnique({
       where: { id: account_id },
-      select: { enrolled_store_id: true },
+      select: {
+        program: { select: { stores: { where: { active: true }, select: { store_id: true } } } },
+      },
     });
-    if (!account) return;
-    if (!isLoyaltyAvailable(await this.settings.switches(account.enrolled_store_id))) return;
-    await this.withCard(account_id, now, work);
+    for (const { store_id } of account?.program.stores ?? []) {
+      if (isLoyaltyOpen(await this.settings.switches(store_id))) {
+        return this.withCard(account_id, now, work);
+      }
+    }
   }
 
   private withCard<T>(
@@ -415,7 +429,7 @@ export class LoyaltyLedgerService {
         idempotency_key: movement,
       });
       if (rows.length > 0) {
-        await this.correctExpired(locked, sale.store_id, rows[0].id, difference, movement);
+        await this.correctExpired(locked, sale, difference, movement);
       }
     }
 
@@ -591,26 +605,49 @@ export class LoyaltyLedgerService {
     }
   }
 
-  /** Devolver una compra cuyos sellos ya vencieron no deja debiendo. */
+  /** Devolver una compra cuyos sellos ya vencieron no deja debiendo esos sellos. */
   private async correctExpired(
     locked: LockedCard,
-    store_id: number,
-    first_row: bigint,
+    sale: LoyaltySale,
     difference: number,
     movement: string,
   ): Promise<void> {
+    const key = `${sale.source.type}:${sale.source.id}`;
     const rows = await locked.tx.loyalty_ledger.findMany({
-      where: { account_id: locked.card.id, kind: 'expire' },
-      select: { id: true, stamps: true },
+      where: { account_id: locked.card.id, kind: { notIn: ['complete', 'reward_void'] } },
+      select: { id: true, kind: true, stamps: true, source_type: true, source_id: true, idempotency_key: true },
+      orderBy: { id: 'asc' },
     });
-    if (!rows.some((row) => row.stamps < 0 && row.id > first_row)) return;
-    const stamps = expiredCorrection(difference, {
-      expired: -rows.reduce((sum, row) => sum + row.stamps, 0),
-      restored: rows.reduce((sum, row) => sum + Math.max(row.stamps, 0), 0),
-    });
+    const mine = `expire:${key}:`;
+    const first = rows.find((row) => `${row.source_type}:${row.source_id}` === key);
+    // Los ajustes de otras compras también son `expire`: el vencimiento lleva el número de la tarjeta.
+    const expiry = rows.find(
+      (row) =>
+        first != null &&
+        row.id > first.id &&
+        row.idempotency_key.startsWith(`expire:${locked.card.id}:`),
+    );
+    if (!expiry) return;
+
+    // Sellos que tenía cada origen al vencer, en el orden en que llegaron.
+    const had = new Map<string, number>();
+    for (const row of rows) {
+      if (row.id >= expiry.id) break;
+      if (row.kind === 'expire') continue;
+      const from = row.source_id == null ? `${row.id}` : `${row.source_type}:${row.source_id}`;
+      had.set(from, (had.get(from) ?? 0) + row.stamps);
+    }
+    const origins = [...had];
+    const position = origins.findIndex(([from]) => from === key);
+    const later = origins.slice(position + 1).reduce((sum, [, stamps]) => sum + stamps, 0);
+    const restored = rows
+      .filter((row) => row.idempotency_key.startsWith(mine))
+      .reduce((sum, row) => sum + row.stamps, 0);
+    const expired = expiredFromSale(had.get(key) ?? 0, { expired: -expiry.stamps, later });
+    const stamps = expiredCorrection(difference, { expired: expired - restored, restored });
     if (stamps === 0) return;
     await this.append(locked, {
-      store_id,
+      store_id: sale.store_id,
       kind: 'expire',
       stamps,
       source_type: 'system',
