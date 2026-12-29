@@ -766,28 +766,19 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
     });
 
     it.each([
-      ['usado', { balance: 30_000 }],
-      ['apartado', { held_balance: 1 }],
-    ])('%s en parte: bloqueado completo y nada cambia', async (_what, data) => {
+      ['gastado con la billetera', (store: SpecStore, juan: Customer) => spend(store, juan, 20_000), 2],
+      ['apartado', async (store: SpecStore, juan: Customer) => { await db().wallets.update({ where: { id: (await walletOf(store, juan)).id }, data: { held_balance: 1 } }); }, 1],
+    ])('%s en parte: bloqueado completo y nada cambia', async (_what, use, movements) => {
       const { store, juan } = await ready();
       const job = await load(store, [owes([juan, 50_000])]);
-      const wallet = await walletOf(store, juan);
-      await db().wallets.update({ where: { id: wallet.id }, data });
+      await use(store, juan);
       const before = await available(store, juan);
       const { preview } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
       expect([preview.to_revert, preview.blocked_total]).toEqual([0, 1]);
       await undo(store, job).catch(() => undefined);
-      expect([await available(store, juan), await owed(store), (await ledgerOf(store, juan)).length]).toEqual([before, 50_000, 1]);
+      expect([await available(store, juan), await owed(store), (await ledgerOf(store, juan)).length]).toEqual([before, 50_000, movements]);
       const [item] = await db().import_run_items.findMany({ where: { run_id: job.run_id } });
       expect(item.revert_status).not.toBe('reverted');
-    });
-
-    it('gastado en parte con la billetera: bloqueado completo', async () => {
-      const { store, juan } = await ready();
-      const job = await load(store, [owes([juan, 50_000])]);
-      await spend(store, juan, 20_000);
-      await undo(store, job).catch(() => undefined);
-      expect([await available(store, juan), await owed(store), (await ledgerOf(store, juan)).length]).toEqual([30_000, 50_000, 2]);
     });
 
     // Two of the same customer: the one that still fits goes whole, the other stays whole.
