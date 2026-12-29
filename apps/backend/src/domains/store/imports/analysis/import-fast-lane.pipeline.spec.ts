@@ -592,7 +592,8 @@ describe('ImportFastLanePipeline · «Reintentar análisis» cuando no cupo (u5-
         isEditable: () => true,
         context: () => ({ user_id: 42 }),
       } as any,
-      { sources: async () => sources } as any,
+      // Scoped to the store, as the real one.
+      { sources: async () => sources.filter((s) => s.store_id === run.store_id) } as any,
       {
         list: async () => cards,
         obsolete: async (_run: number, _table: null, kind: string) => {
@@ -675,6 +676,42 @@ describe('ImportFastLanePipeline · «Reintentar análisis» cuando no cupo (u5-
   it('sin la tarjeta de espacio, «Analizar» sigue leyendo solo lo pendiente', async () => {
     const w = world([csv(1), csv(2)], { analysis_sources: [1], pending_analysis_sources: [2] }, [{ source_id: 1, status: 'pending', row_count: 2 }]);
     expect((await w.press(true)).read).toEqual([key(2)]);
+  });
+
+  describe('un PDF con solo la página 1 escrita a mano (u5-43)', () => {
+    /** Como «Escribir a mano» la página 1 deja el PDF: sin lotes, y las otras dos por leer. */
+    const writeFirstPage = (sources: Row[]) =>
+      Object.assign(sources.find((s) => s.id === 1)!, { pages_pending: [2, 3], pages_failed_ai: [{ page: 1, code: 'skipped' }], ai_batches: null });
+    const byHand = { source_id: 1, status: 'ready', is_manual: true, row_count: 2 };
+
+    it('el Excel no cupo: al reintentar se piden solo la 2 y la 3, y el PDF no se vuelve a leer', async () => {
+      const sources = [source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), csv(2)];
+      const w = world(sources, {}, [byHand]);
+      expect((await w.press(false)).read).toEqual([key(1), key(2)]);
+      writeFirstPage(sources);
+      const before = w.h.updates.length;
+      const { result, read } = await w.press(true);
+      expect(read).toEqual([key(2)]);
+      expect(result).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(result.ai_work).toEqual([{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }]);
+      expect(w.h.updates.slice(before).filter((u) => u.id === 1)).toEqual([]);
+      expect(sources[0]).toMatchObject({ pages_pending: [2, 3], pages_failed_ai: [{ page: 1, code: 'skipped' }] });
+      expect(w.h.analysed()).toEqual([[2, []]]);
+    });
+
+    it('si se quitó el Excel y la lista queda vacía, igual; y nunca entra el archivo de otra tienda', async () => {
+      const foreign = { ...csv(8), store_id: 8 };
+      const sources = [source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), csv(2), foreign];
+      const w = world(sources, {}, [byHand]);
+      await w.press(false);
+      writeFirstPage(sources);
+      sources.splice(1, 1);
+      w.run.context = { ...w.run.context, analysis_sources: [] };
+      const { result, read } = await w.press(true);
+      expect(read).toEqual([]);
+      expect(result.ai_work).toEqual([{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }]);
+      expect(w.run.context.analysis_sources).not.toContain(8);
+    });
   });
 
   it('dos tiendas: el reintento no lee ni cuenta los archivos de la otra', async () => {

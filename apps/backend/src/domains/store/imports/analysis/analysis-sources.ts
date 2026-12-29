@@ -56,12 +56,19 @@ export function analysisSourcesOf(context: unknown): number[] {
 const NO_SOURCE = 0;
 
 /** What tells whether the AI, or the person in its place, already went through a file. */
-export type RetriedSource = Pick<FastLaneSourceRow, 'id' | 'lane' | 'pages_pending'> & { ai_batches?: unknown };
+export type RetriedSource = Pick<FastLaneSourceRow, 'id' | 'lane' | 'pages_pending'> & { ai_batches?: unknown; pages_failed_ai?: unknown };
 
-/** Its pages were read, written by hand or left out: starting it over would charge the AI again. */
+const hasAny = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+
+/**
+ * Its pages were read, written by hand or left out: starting it over would
+ * charge the AI again, or ask it for a page somebody already wrote. Also when
+ * only some were: without a batch, a page in `pages_failed_ai` is one the
+ * person wrote (`withUnsolvedPages`). The ones still pending stay pending
+ * ({@link pendingAiWork}).
+ */
 const isSettledByAi = (source: RetriedSource): boolean =>
-  (Array.isArray(source.ai_batches) && source.ai_batches.length > 0) ||
-  (source.lane === 'ai' && !source.pages_pending?.length);
+  hasAny(source.ai_batches) || (source.lane === 'ai' && (!hasAny(source.pages_pending) || hasAny(source.pages_failed_ai)));
 
 /**
  * `analysis_sources` of «Reintentar análisis», after one that did not fit in
