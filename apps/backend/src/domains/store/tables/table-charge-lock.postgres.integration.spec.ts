@@ -552,6 +552,47 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
           expect(await received(check.orderId)).toBe(2 * TOTAL);
           expect(sales()).toHaveLength(0);
         });
+
+        it('también pagó en línea y se cierra la mesa: la transferencia sigue por verificar y se registra el sobrante', async () => {
+          const check = await openCheck();
+          await db.orders.update({ where: { id: check.orderId }, data: { delivery_type: 'dine_in' } });
+          const transfer = await dinerTransfer(check);
+          // La pidió otro comensal y nadie la confirmó: esa sí se anula al cerrar.
+          const unconfirmed = await dinerTransfer(check);
+          await confirm(check, transfer.id);
+          await payOnline(check.orderId, TOTAL, `cierre-${check.orderId}`);
+          const sessionOf = () => db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } });
+          expect((await sessionOf()).paid_at).toBeNull();
+
+          const stubs = (sessions as any).orderFlowService;
+          const kitchen = (sessions as any).kitchenFireService;
+          (sessions as any).orderFlowService = orderFlow;
+          (sessions as any).kitchenFireService = { emitOpenDeliveryTicketsOfOrder: async () => undefined };
+          try {
+            await asStaff(() => sessions.closeSession(check.sessionId));
+          } finally {
+            (sessions as any).orderFlowService = stubs;
+            (sessions as any).kitchenFireService = kitchen;
+          }
+          const stateOf = async (id: number) => (await db.payments.findUniqueOrThrow({ where: { id } })).state;
+          expect((await sessionOf()).closed_at).not.toBeNull();
+          expect((await orderOf(check.orderId)).state).toBe('processing');
+          expect(await stateOf(unconfirmed.id)).toBe('cancelled');
+          expect(await stateOf(transfer.id)).toBe('pending');
+          expect(await listed(transfer.id)).toMatchObject({ pending_basis: true, awaiting_bank: true });
+
+          // Pasado el minuto en que la orden recién cerrada se considera en cobro.
+          await db.orders.update({
+            where: { id: check.orderId }, data: { updated_at: new Date(Date.now() - 5 * 60_000) },
+          });
+          sessionEvents.emit.mockClear();
+          await verifyByHand(check, transfer.id);
+          expect(await received(check.orderId)).toBe(2 * TOTAL);
+          expect(sales()).toHaveLength(0);
+          expect((await db.payments.findUniqueOrThrow({ where: { id: transfer.id } })).gateway_response).toMatchObject({
+            reconciliation_required: true, reconciliation_reason: 'table_overpaid',
+          });
+        });
       });
 
       it('si Pagos la rechaza, no se confirma otra vez y la mesa se cobra con «Cobrar»', async () => {

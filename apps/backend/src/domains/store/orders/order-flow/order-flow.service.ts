@@ -5120,7 +5120,14 @@ export class OrderFlowService {
         await this.commitCouponUseForOrder(orderId);
       }
       const order = await this.getOrder(orderId);
-      const marker = { ...claim.marker, void_marker_ids: settlementPendingIds(order.payments) };
+      // QUI-1488: la transferencia de la mesa que espera al banco no se anula: el dinero puede
+      // llegar, y en Pagos se verifica o se rechaza.
+      const marker = {
+        ...claim.marker,
+        void_marker_ids: settlementPendingIds(
+          order.payments.filter((payment) => !isAwaitedTablePayment(payment)),
+        ),
+      };
       let target: 'finished' | 'processing' | null = null;
       if (!claim.closed && order.state === 'processing') {
         target =
