@@ -172,7 +172,7 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
       const beforeConnect = !!cause && PRE_CONNECT_ERRORS.includes(cause);
       return {
         result: this.failure(
-          'PROVIDER_ERROR',
+          beforeConnect ? 'PROVIDER_ERROR' : 'TIMEOUT',
           beforeConnect,
           `Network error${cause ? ` ${cause}` : ''}: ${(error as Error)?.message ?? 'unknown'}`,
         ),

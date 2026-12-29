@@ -81,11 +81,26 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
     expect(permissionsOf(controller, handler)).toEqual([permission]);
   });
 
+  it.each(['send', 'reschedule', 'cancel'] as const)(
+    'QUI-1482: %s a campaign answers with who sent it and its cost, as the detail does',
+    async (action) => {
+      const service = { [action]: jest.fn().mockResolvedValue({ id: 30 }) };
+      const detail = { id: 30, sent_by: { id: 9, name: 'Laura Mesa' }, cost: 0.02 };
+      const history = { get: jest.fn().mockResolvedValue(detail) };
+      const response = { success: (data: unknown) => data };
+      const controller = new CrmCampaignsController(
+        service as never, {} as never, response as never, history as never, {} as never,
+      );
+      await expect(controller[action](30, { confirm_estimated_cost: 0.02 } as never)).resolves.toEqual(detail);
+      expect(service[action]).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('every campaign endpoint requires store:crm_campaigns:send', () => {
     expect(Reflect.getMetadata(PERMISSIONS_KEY, CrmCampaignsController)).toEqual([
       'store:crm_campaigns:send',
     ]);
-    for (const handler of ['estimate', 'list', 'create', 'get', 'estimateSaved', 'send', 'cancel', 'recipients']) {
+    for (const handler of ['estimate', 'list', 'create', 'get', 'estimateSaved', 'send', 'cancel', 'recipients', 'listHistory', 'listForCustomer', 'export', 'estimateRetry', 'retry', 'createFollowUp']) {
       expect(
         Reflect.getMetadata(
           PERMISSIONS_KEY,

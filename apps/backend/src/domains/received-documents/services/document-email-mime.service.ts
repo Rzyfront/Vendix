@@ -22,6 +22,8 @@ export interface DocumentEmailMimeResult {
   rfc_message_id_hash: string | null;
   /** `In-Reply-To` then `References` ids, without `<>`, deduplicated (max 20). */
   thread_message_ids: string[];
+  /** A program wrote it (vacation notice, auto-responder), by its headers. */
+  auto_reply: boolean;
   parts: DocumentEmailInternalPart[];
 }
 interface MimeBudget { raw_bytes: number; header_bytes: number; header_fields: number; text_bytes: number; parts: number; internal_messages: number; next_message_index: number; }
@@ -133,7 +135,7 @@ export class DocumentEmailMimeService {
     };
     const parser = new MailParser(options);
     const guard = new MimeInputGuard(this.limits, budget, depth === 0);
-    const result: DocumentEmailMimeResult = { sender: '', subject: '', text: '', rfc_message_id_hash: null, thread_message_ids: [], parts: [] };
+    const result: DocumentEmailMimeResult = { sender: '', subject: '', text: '', rfc_message_id_hash: null, thread_message_ids: [], auto_reply: false, parts: [] };
     const streams = new Set<Readable>();
     const attachments = new Set<AttachmentStream>();
     const tasks: Promise<void>[] = [];
@@ -162,6 +164,7 @@ export class DocumentEmailMimeService {
       const messageId = headers.get('message-id');
       if (typeof messageId === 'string' && messageId.trim()) result.rfc_message_id_hash = createHash('sha256').update(messageId.trim()).digest('hex');
       result.thread_message_ids = threadMessageIds(headers.get('in-reply-to'), headers.get('references'));
+      result.auto_reply = isAutoReply(headers);
     });
     parser.on('data', (part: AttachmentStream | ParserText) => {
       if (failure) {
@@ -271,6 +274,21 @@ export class DocumentEmailMimeService {
     const name = this.metadata(raw || `adjunto-${ordinal}`, 120).replace(/[\/\\]/g, '_').replace(/\.\./g, '_');
     return name || `adjunto-${ordinal}`;
   }
+}
+
+/** RFC 3834 `Auto-Submitted`, and what older auto-responders write instead. */
+function isAutoReply(headers: Headers): boolean {
+  const values = (name: string): string[] => {
+    const value: unknown = headers.get(name);
+    return (Array.isArray(value) ? value : [value])
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.split(';', 1)[0].trim().toLowerCase());
+  };
+  return (
+    values('auto-submitted').some((value) => value !== '' && value !== 'no') ||
+    values('precedence').some((value) => ['auto_reply', 'bulk', 'junk'].includes(value)) ||
+    ['x-autoreply', 'x-autorespond'].some((name) => values(name).some((value) => value !== '' && value !== 'no'))
+  );
 }
 
 /** Message ids a reply points to (`In-Reply-To` first), bounded and without `<>`. */
