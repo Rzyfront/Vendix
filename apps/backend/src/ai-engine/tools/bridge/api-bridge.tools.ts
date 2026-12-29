@@ -986,7 +986,10 @@ export function createApiBridgeTools({
             change.field,
             change.from,
           )) as typeof change.from;
-          change.to = await methodName(change.field, change.to);
+          change.to = (await methodName(
+            change.field,
+            change.to,
+          )) as typeof change.to;
         }
 
         // A DELETE has no body, so the card would be empty. Naming the record
