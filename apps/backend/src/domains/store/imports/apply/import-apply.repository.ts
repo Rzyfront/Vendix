@@ -516,7 +516,12 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Stores the group of each row (`group_key`). */
+  /**
+   * Stores the group of each row (`group_key`). The ids go twice on purpose:
+   * with old statistics Postgres crossed the whole sheet with each batch (39 s
+   * for 5.000 of 73.412 rows; 2,4 s with `= ANY`). Without that line 9 of the
+   * 87 cases of `import-split.service.spec` ran out of their 120 s; with it, none.
+   */
   async saveGroupKeys(
     db: ImportApplyDb,
     storeId: number,
