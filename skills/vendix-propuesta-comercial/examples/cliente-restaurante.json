@@ -1,0 +1,37 @@
+{
+  "cliente": {"empresa": "Restaurante de Ejemplo · Riohacha, La Guajira", "empresa_corta": "Restaurante de Ejemplo", "contacto": "Administración", "cargo": ""},
+  "fecha": "29 / 12 / 2026",
+  "fecha_larga": "29 de diciembre de 2026",
+  "plan_actual": {"nombre": "Emprendedor", "ciclo": "Mensual", "precio": 69900, "periodo": "del 23 de diciembre de 2026 al 22 de enero de 2027", "incluye_fe": false},
+  "capacidades": [
+    {"titulo": "Punto de venta y caja", "texto": "Ventas, turnos, cierres de caja y varios medios de pago."},
+    {"titulo": "Pedidos en mesa", "texto": "Cuenta abierta por mesa y pedidos desde el celular del mesero."},
+    {"titulo": "Cocina organizada", "texto": "Cada pedido llega a cocina en comanda impresa o en pantalla."},
+    {"titulo": "Inventario y recetas", "texto": "Insumos, compras y costo de cada plato."},
+    {"titulo": "Tienda en línea y carta digital", "texto": "Pedidos por internet y menú con código QR, sin comisión de Vendix por venta."},
+    {"titulo": "Gestión de envíos", "texto": "Domicilios, recogida en el local y seguimiento de cada pedido."},
+    {"titulo": "Usuarios ilimitados", "texto": "Caja, meseros, cocina y administración, cada uno con sus permisos."},
+    {"titulo": "Clientes y reportes", "texto": "Base de clientes, ventas por día y productos más vendidos."}
+  ],
+  "ten_en_cuenta": ["La contabilidad automatizada viene desde el plan Empresarial Pro.", "La inteligencia artificial está disponible, con límites básicos de uso."],
+  "asistencia": {
+    "gratis_utilizada": true,
+    "estado": ["Tu paquete gratuito ya se utilizó con las dos primeras visitas."]
+  },
+  "plan_sugerido": {
+    "nombre": "IA Business",
+    "intro": "Para negocios que quieren que la inteligencia artificial haga parte del trabajo diario.",
+    "incluye_fe": true,
+    "mensual": 190000,
+    "anual": 2052000,
+    "comparacion": [
+      {"tema": "Usuarios, ventas e inventario", "actual": "Ilimitados", "sugerido": "Ilimitados"},
+      {"tema": "Inteligencia artificial", "actual": "Límites básicos", "sugerido": "Límites ampliados ×100"},
+      {"tema": "Recepción automática de documentos", "actual": "No incluida", "sugerido": "Incluida"},
+      {"tema": "Procesos autónomos de gestión", "actual": "No incluidos", "sugerido": "Incluidos"},
+      {"tema": "Contabilidad automatizada", "actual": "No incluida", "sugerido": "Incluida"},
+      {"tema": "Facturación electrónica DIAN (opcional)", "actual": "No incluida", "sugerido": "Incluida", "nota": "La activas solo si la necesitas"}
+    ],
+    "condiciones": ["La IA tiene un límite de uso por periodo. Al alcanzarlo, Vendix avisa y se restablece en el siguiente."]
+  }
+}

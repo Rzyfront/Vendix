@@ -3,6 +3,7 @@
 
 Usage (through render.sh, which prepares the virtualenv):
     render.sh propuesta --data datos.json [--out salida.pdf]
+    render.sh cliente   --data datos.json [--out salida.pdf]
     render.sh hardware  --data datos.json [--out salida.pdf]
 
 The data JSON only carries the client-specific content. The issuer (Rafael
@@ -35,9 +36,10 @@ REPO_ROOT = SKILLS_ROOT.parent
 ASSETS = SKILL_DIR / "assets"
 TEMPLATES = {
     "propuesta": SKILL_DIR / "templates" / "propuesta.html.j2",
+    "cliente": SKILL_DIR / "templates" / "cliente.html.j2",
     "hardware": SKILLS_ROOT / "vendix-recomendacion-hardware" / "templates" / "hardware.html.j2",
 }
-PREFIX = {"propuesta": "Propuesta_Comercial_Vendix", "hardware": "Recomendacion_Hardware_Vendix"}
+PREFIX = {"propuesta": "Propuesta_Comercial_Vendix", "cliente": "Propuesta_Comercial_Vendix", "hardware": "Recomendacion_Hardware_Vendix"}
 OUT_DIR = REPO_ROOT / "entregables" / "propuestas"
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 
