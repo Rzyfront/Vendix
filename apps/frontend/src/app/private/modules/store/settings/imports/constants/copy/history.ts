@@ -60,6 +60,7 @@ export const IMPORT_HISTORY_COPY = {
   discardedFinished: 'La carga ya había terminado: no se descartó',
   discardImport: (n: number): string => `Descartar importación #${n}`,
   emptyTitle: 'Todavía no has importado nada',
+  emptyDescription: 'Aquí verás cada archivo que importes y lo que se cargó.',
   emptyAction: 'Nueva importación',
   filteredTitle: 'Nada coincide con tu búsqueda',
   filteredDescription: 'Prueba con otro nombre de archivo o quita los filtros.',

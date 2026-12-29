@@ -17,13 +17,13 @@ import { parseApiErrorAsync } from '../../../../../../../../core/utils/parse-api
 import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
-import { StatsComponent } from '../../../../../../../../shared/components/stats/stats.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import {
   IMPORT_ROW_OUTCOMES,
   type ImportRowOutcome,
   type ImportRunStatus,
   type ImportTableTallyView,
+  type ImportTargetKey,
 } from '../../../../../../../../shared/constants/imports-contract';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
@@ -31,6 +31,7 @@ import { formatStoreDate } from '../../../../../../../../shared/utils/date.util'
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
+import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_APPLY_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
@@ -41,6 +42,7 @@ import { ImportApplyApi } from '../../../services/apply.api';
 import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
+import { importTableStaysOut } from '../review/review-model';
 import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
 import { ApplyStockNoticesComponent } from './apply-stock-notices.component';
@@ -48,13 +50,17 @@ import { ApplyStockRowsComponent } from './apply-stock-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
 
-const KIND_ICONS: Readonly<Record<ResultKind, { name: string; css: string }>> = {
-  done: { name: 'check-circle', css: 'bg-success/10 text-success' },
-  saved: { name: 'check-circle', css: 'bg-success/10 text-success' },
-  partial: { name: 'alert-triangle', css: 'bg-warning/10 text-warning' },
-  closed: { name: 'alert-triangle', css: 'bg-warning/10 text-warning' },
-  reverted: { name: 'rotate-ccw', css: 'bg-text-secondary/10 text-text-secondary' },
-  partially_reverted: { name: 'rotate-ccw', css: 'bg-warning/10 text-warning' },
+/** Vex and the tint behind, by how it ended. */
+interface ResultMood {
+  pose: ImportVexPose;
+  background: string;
+}
+
+/** Lists the records went to: «Ver mis productos». */
+const MODULE_ROUTES: Partial<Record<ImportTargetKey, { route: string; label: string }>> = {
+  products: { route: '/admin/products', label: IMPORT_APPLY_COPY.seeModule.products },
+  customers: { route: '/admin/customers/all', label: IMPORT_APPLY_COPY.seeModule.customers },
+  suppliers: { route: '/admin/inventory/suppliers', label: IMPORT_APPLY_COPY.seeModule.suppliers },
 };
 
 /** Entries still being made: the accounting engine answers after the load ends. */
@@ -85,59 +91,165 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
     ButtonComponent,
     IconComponent,
     ImportOriginalFileComponent,
+    ImportVexComponent,
     RouterLink,
-    StatsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
     @if (view(); as run) {
       <div class="flex flex-col gap-3 md:gap-4">
-        <header class="flex items-start gap-3">
-          <span
-            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
-            [class]="icon().css"
-            aria-hidden="true"
+        <!-- How it ended, in figures, and what comes next -->
+        <section class="overflow-hidden rounded-2xl border border-border bg-surface md:flex">
+          <div
+            class="flex shrink-0 items-center justify-center px-6 pt-6 md:w-1/3 md:py-8"
+            [class]="mood().background"
+            data-testid="mood"
           >
-            <app-icon [name]="icon().name" [size]="24" />
-          </span>
-          <div class="flex min-w-0 flex-col gap-1">
-            <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}
-              @if (part(); as split) {
-                <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+            <app-import-vex [pose]="mood().pose" class="h-36 md:h-56" />
+          </div>
+          <div class="flex min-w-0 flex-1 flex-col gap-4 p-4 md:justify-center md:p-8">
+            <div class="flex min-w-0 flex-col gap-1">
+              <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">
+                {{ title() }}
+                @if (part(); as split) {
+                  <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+                }
+              </h1>
+              @for (line of subtitles(); track line) {
+                <p class="text-sm text-text-secondary" data-testid="subtitle">{{ line }}</p>
               }
-            </h1>
-            @for (line of subtitles(); track line) {
-              <p class="text-sm text-text-secondary" data-testid="subtitle">{{ line }}</p>
+              @if (part()?.sibling; as sibling) {
+                <a
+                  class="text-sm font-medium text-text-primary underline"
+                  [routerLink]="[baseRoute, sibling.public_id]"
+                  [queryParams]="returnParams()"
+                  data-testid="sibling"
+                  >{{ reviewCopy.siblingPart(sibling.part, sibling.number) }}</a
+                >
+              }
+              @if (run.retry_of; as parent) {
+                <a
+                  class="text-sm font-medium text-text-primary underline"
+                  [routerLink]="[baseRoute, parent.public_id]"
+                  data-testid="retry-of"
+                  >{{ copy.retryOf(parent.number) }}</a
+                >
+              }
+              @for (child of run.retries ?? []; track child.public_id) {
+                <a
+                  class="text-sm font-medium text-text-primary underline"
+                  [routerLink]="[baseRoute, child.public_id]"
+                  data-testid="retry"
+                  >{{ child.text }}</a
+                >
+              }
+            </div>
+
+            @if (stats().length > 0) {
+              <ul class="flex flex-wrap gap-2 md:gap-3" [attr.aria-label]="copy.countTitle">
+                @for (stat of stats(); track stat.title) {
+                  <li class="min-w-24 flex-1 rounded-2xl p-3 md:p-4" [class]="stat.background" data-testid="stat">
+                    <span class="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
+                      <app-icon [name]="stat.icon" [size]="14" [class]="stat.color" aria-hidden="true" />
+                      {{ stat.title }}
+                    </span>
+                    <span class="block text-2xl font-bold tabular-nums text-text-primary md:text-3xl">{{
+                      stat.value
+                    }}</span>
+                    <span class="block text-xs text-text-secondary">{{ stat.hint }}</span>
+                  </li>
+                }
+              </ul>
             }
-            @if (part()?.sibling; as sibling) {
-              <a
-                class="text-sm font-medium text-text-primary underline"
-                [routerLink]="[baseRoute, sibling.public_id]"
-                [queryParams]="returnParams()"
-                data-testid="sibling"
-                >{{ reviewCopy.siblingPart(sibling.part, sibling.number) }}</a
-              >
-            }
-            @if (run.retry_of; as parent) {
-              <a
-                class="text-sm font-medium text-text-primary underline"
-                [routerLink]="[baseRoute, parent.public_id]"
-                data-testid="retry-of"
-                >{{ copy.retryOf(parent.number) }}</a
-              >
-            }
-            @for (child of run.retries ?? []; track child.public_id) {
-              <a
-                class="text-sm font-medium text-text-primary underline"
-                [routerLink]="[baseRoute, child.public_id]"
-                data-testid="retry"
-                >{{ child.text }}</a
-              >
+
+            <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              @if (canContinue()) {
+                <app-button
+                  variant="primary"
+                  data-testid="continue"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  [loading]="busy() === 'continue'"
+                  (clicked)="continue()"
+                  >{{ copy.continue }}</app-button
+                >
+              } @else if (nextPart(); as next) {
+                <app-button
+                  variant="primary"
+                  data-testid="next-part"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  (clicked)="openPart(next.public_id)"
+                  >{{ copy.nextPart(next.part) }}</app-button
+                >
+              } @else if (moduleLink(); as link) {
+                <app-button
+                  variant="primary"
+                  data-testid="see-module"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  (clicked)="open(link.route)"
+                  >{{ link.label }}</app-button
+                >
+              }
+              @if (canRetry()) {
+                <app-button
+                  variant="outline"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  [loading]="busy() === 'retry'"
+                  (clicked)="retryErrors()"
+                >
+                  <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                  {{ copy.retryErrors }}
+                </app-button>
+              }
+              @if (canContinue() || nextPart() || moduleLink()) {
+                <app-button variant="outline" data-testid="leave" [fullWidth]="true" class="sm:w-auto" (clicked)="leave()">{{
+                  backLabel()
+                }}</app-button>
+              } @else {
+                <app-button variant="primary" data-testid="leave" [fullWidth]="true" class="sm:w-auto" (clicked)="leave()">{{
+                  backLabel()
+                }}</app-button>
+              }
+              @if (!foreign()) {
+                <app-button variant="outline" [fullWidth]="true" class="sm:w-auto" (clicked)="newImport()">{{
+                  copy.newImport
+                }}</app-button>
+              }
+            </div>
+
+            @if (canDownloadErrors() || canDownloadImported()) {
+              <div class="flex flex-wrap gap-x-2 gap-y-1">
+                @if (canDownloadErrors()) {
+                  <app-button variant="ghost" size="sm" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
+                    <app-icon slot="icon" name="download" [size]="14" />
+                    {{ copy.downloadErrors }}
+                  </app-button>
+                }
+                @if (canDownloadImported()) {
+                  <app-button
+                    variant="ghost"
+                    size="sm"
+                    [loading]="busy() === 'imported'"
+                    (clicked)="downloadImported()"
+                  >
+                    <app-icon slot="icon" name="download" [size]="14" />
+                    {{ copy.downloadImported }}
+                  </app-button>
+                }
+              </div>
             }
           </div>
-        </header>
+        </section>
 
+        @if (mismatch(); as text) {
+          <div role="alert" data-testid="mismatch">
+            <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
+          </div>
+        }
         @for (notice of notices(); track notice.code) {
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle" data-testid="notice">{{
             notice.message
@@ -150,56 +262,9 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           <app-import-apply-revert />
         }
 
-        @if (stats().length > 0) {
-          <div class="stats-container">
-            @for (stat of stats(); track stat.title) {
-              <app-stats
-                [title]="stat.title"
-                [value]="stat.value"
-                [smallText]="stat.hint"
-                [iconName]="stat.icon"
-                [iconBgColor]="stat.background"
-                [iconColor]="stat.color"
-              />
-            }
-          </div>
-        }
-
-        <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4" data-testid="count">
-          <h2 class="text-sm font-bold text-text-primary">{{ copy.countTitle }}</h2>
-          @if (run.tally; as tally) {
-            @if (mismatch(); as text) {
-              <div role="alert">
-                <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
-              </div>
-            }
-            <ul class="flex flex-col gap-2 text-sm">
-              @for (table of tables(); track table.id) {
-                <li class="flex flex-col gap-0.5" [attr.data-table]="table.id">
-                  <span class="font-medium text-text-primary">{{ table.name }}</span>
-                  <span class="text-text-secondary">{{ table.text }}</span>
-                </li>
-              }
-              @if (tables().length > 1) {
-                <li class="flex flex-col gap-0.5 border-t border-border pt-2" data-table="total">
-                  <span class="font-medium text-text-primary">{{ copy.countTotal }}</span>
-                  <span class="text-text-secondary">{{ countText(tally.total.received, tally.total.outcomes) }}</span>
-                </li>
-              }
-            </ul>
-            @if (tally.uncounted_tables > 0) {
-              <p class="text-xs text-text-secondary">{{ copy.uncounted(tally.uncounted_tables) }}</p>
-            }
-          } @else {
-            <p class="text-sm text-text-secondary">{{ copy.noCount }}</p>
-          }
-        </section>
-
-        @if (references(); as text) {
-          <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="references">
-            <app-icon name="layers" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
-            <span class="min-w-0">{{ text }}</span>
-          </p>
+        <!-- What needs attention first; the detail of the count and the file, after it -->
+        @if (run.tally; as tally) {
+          <app-import-outcome-rows [publicId]="run.public_id" [outcomes]="tally.total.outcomes" />
         }
 
         @if (withoutStock(); as stock) {
@@ -299,8 +364,36 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           </p>
         }
 
-        @if (run.tally; as tally) {
-          <app-import-outcome-rows [publicId]="run.public_id" [outcomes]="tally.total.outcomes" />
+        <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4" data-testid="count">
+          <h2 class="text-sm font-bold text-text-primary">{{ copy.countTitle }}</h2>
+          @if (run.tally; as tally) {
+            <ul class="flex flex-col gap-2 text-sm">
+              @for (table of tables(); track table.id) {
+                <li class="flex flex-col gap-0.5" [attr.data-table]="table.id">
+                  <span class="font-medium text-text-primary">{{ table.name }}</span>
+                  <span class="text-text-secondary">{{ table.text }}</span>
+                </li>
+              }
+              @if (tables().length > 1) {
+                <li class="flex flex-col gap-0.5 border-t border-border pt-2" data-table="total">
+                  <span class="font-medium text-text-primary">{{ copy.countTotal }}</span>
+                  <span class="text-text-secondary">{{ countText(tally.total.received, tally.total.outcomes) }}</span>
+                </li>
+              }
+            </ul>
+            @if (tally.uncounted_tables > 0) {
+              <p class="text-xs text-text-secondary">{{ copy.uncounted(tally.uncounted_tables) }}</p>
+            }
+          } @else {
+            <p class="text-sm text-text-secondary">{{ copy.noCount }}</p>
+          }
+        </section>
+
+        @if (references(); as text) {
+          <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="references">
+            <app-icon name="layers" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
+            <span class="min-w-0">{{ text }}</span>
+          </p>
         }
 
         @if (showOriginal()) {
@@ -327,47 +420,6 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             <span class="min-w-0">{{ text }}</span>
           </p>
         }
-
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          @if (canDownloadErrors()) {
-            <app-button variant="outline" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
-              <app-icon slot="icon" name="download" [size]="14" />
-              {{ copy.downloadErrors }}
-            </app-button>
-          }
-          @if (canDownloadImported()) {
-            <app-button variant="outline" [loading]="busy() === 'imported'" (clicked)="downloadImported()">
-              <app-icon slot="icon" name="download" [size]="14" />
-              {{ copy.downloadImported }}
-            </app-button>
-          }
-          @if (canRetry()) {
-            <app-button variant="outline" [loading]="busy() === 'retry'" (clicked)="retryErrors()">
-              <app-icon slot="icon" name="refresh-cw" [size]="14" />
-              {{ copy.retryErrors }}
-            </app-button>
-          }
-          @if (!foreign()) {
-            <app-button variant="outline" (clicked)="newImport()">{{ copy.newImport }}</app-button>
-          }
-          @if (canContinue()) {
-            <app-button variant="outline" (clicked)="leave()">{{ backLabel() }}</app-button>
-            <app-button
-              variant="primary"
-              data-testid="continue"
-              [loading]="busy() === 'continue'"
-              (clicked)="continue()"
-              >{{ copy.continue }}</app-button
-            >
-          } @else if (nextPart(); as next) {
-            <app-button variant="outline" (clicked)="leave()">{{ backLabel() }}</app-button>
-            <app-button variant="primary" data-testid="next-part" (clicked)="openPart(next.public_id)">{{
-              copy.nextPart(next.part)
-            }}</app-button>
-          } @else {
-            <app-button variant="primary" data-testid="leave" (clicked)="leave()">{{ backLabel() }}</app-button>
-          }
-        </div>
       </div>
     }
   `,
@@ -431,7 +483,16 @@ export class ApplyResultComponent {
     }
   });
   readonly undone = computed(() => this.kind() === 'reverted' || this.kind() === 'partially_reverted');
-  readonly icon = computed(() => KIND_ICONS[this.kind()]);
+  /** Vex only celebrates when something was loaded, or the file was kept as asked. */
+  readonly mood = computed<ResultMood>(() => {
+    const kind = this.kind();
+    if (kind === 'saved') return { pose: 'done', background: 'bg-primary/10' };
+    if (kind === 'partial' || kind === 'closed') return { pose: 'checklist', background: 'bg-warning/10' };
+    if (this.undone()) return { pose: 'hello', background: 'bg-text-secondary/5' };
+    const { written, errors } = this.figures();
+    if (written > 0) return { pose: 'done', background: 'bg-primary/10' };
+    return errors > 0 ? { pose: 'sorry', background: 'bg-error/5' } : { pose: 'hello', background: 'bg-primary/10' };
+  });
 
   readonly title = computed(() => {
     const titles: Record<ResultKind, string> = {
@@ -485,11 +546,23 @@ export class ApplyResultComponent {
   });
   readonly canContinue = computed(() => this.continueUntil() !== null && !this.foreign());
   /** The 7 days are the ones of the first load: going on does not start them again (D2). */
+  private readonly revertSection = viewChild(ApplyRevertComponent);
   readonly continueUndoText = computed(() => {
     const until = this.view()?.undo_until;
     if (!IMPORT_ENABLED_SCOPE.undo || !this.canContinue() || !until) return '';
+    // The section of the undo already says it.
+    if (this.revertSection()?.showUntil()) return '';
     const tz = this.settings.timezone();
     return this.copy.continueUndo(importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz)));
+  });
+
+  private readonly figures = computed(() => {
+    const view = this.view();
+    const outcomes = view?.tally?.total.outcomes;
+    return {
+      written: (outcomes?.created ?? view?.counters.created ?? 0) + (outcomes?.updated ?? view?.counters.updated ?? 0),
+      errors: outcomes?.error ?? view?.counters.errors ?? 0,
+    };
   });
 
   // ─── Count ────────────────────────────────────────────────────────────────
@@ -748,11 +821,7 @@ export class ApplyResultComponent {
     return failed > 0 && !this.summaryOnly();
   });
   readonly canDownloadImported = computed(() => {
-    const view = this.view();
-    const outcomes = view?.tally?.total.outcomes;
-    const written =
-      (outcomes?.created ?? view?.counters.created ?? 0) + (outcomes?.updated ?? view?.counters.updated ?? 0);
-    return written > 0 && !this.summaryOnly();
+    return this.figures().written > 0 && !this.summaryOnly();
   });
   /** One retry at a time: with one alive or loaded, its link is already above. */
   readonly canRetry = computed(() => {
@@ -775,6 +844,14 @@ export class ApplyResultComponent {
     if (!this.returnTarget()) return IMPORT_COMMON_COPY.seeHistory;
     const module = this.store.contextHint();
     return module ? IMPORT_COMMON_COPY.backTo(IMPORT_TARGET_LABELS[module]) : this.copy.back;
+  });
+
+  /** Where the records are, when they are all of one list and the person did not come from it. */
+  readonly moduleLink = computed(() => {
+    if (this.kind() !== 'done' || this.returnTarget() || this.figures().written === 0) return null;
+    const targets = new Set((this.view()?.tables ?? []).filter((table) => !importTableStaysOut(table)).map((table) => table.target));
+    const [target] = targets;
+    return targets.size === 1 && target ? (MODULE_ROUTES[target] ?? null) : null;
   });
 
   constructor() {
@@ -806,6 +883,10 @@ export class ApplyResultComponent {
 
   openPart(publicId: string): void {
     void this.router.navigate([IMPORTS_BASE_ROUTE, publicId], { queryParams: this.returnParams() });
+  }
+
+  open(route: string): void {
+    void this.router.navigate([route]);
   }
 
   newImport(): void {
