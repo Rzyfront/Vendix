@@ -651,10 +651,7 @@ mod tests {
     fn a_silent_bluetooth_printer_gets_time_to_receive_everything() {
         let silent = Fake::default();
         let start = Instant::now();
-        assert_eq!(
-            cable::send(&silent, "Bluetooth 00:11:22:33:44:55", DATA),
-            Ok(false)
-        );
+        assert_eq!(cable::send(&silent, "Bluetooth 00:11:22:33:44:55", DATA), Ok(false));
         assert!(start.elapsed() >= Duration::from_millis(500));
         // No se le pregunta con `GS r` a quien no contesta: algunas lo imprimen.
         assert_eq!(*lock(&silent.asked), 1);
