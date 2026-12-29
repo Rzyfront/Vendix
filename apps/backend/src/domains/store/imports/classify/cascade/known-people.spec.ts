@@ -342,6 +342,17 @@ describe('lo que dicen las celdas, el archivo y la pantalla (u5-54)', () => {
     return { key: kindOf(read), asks: asks(read) };
   };
 
+  it.each([
+    ['ferreteria-el-tornillo.csv', ['ferreteria-el-tornillo.csv'], CUSTOMERS],
+    ['datos/El Tornillo.csv', ['todo.zip', 'datos/El Tornillo.csv'], CUSTOMERS],
+    ['empleados.csv', ['empleados.csv'], ASKED],
+    ['datos/socios.csv', ['todo.zip', 'datos/socios.csv'], ASKED],
+  ])('un CSV no tiene hoja: «%s» frena si habla de otras personas, y no se le exige ser neutro', async (locator, file_names, expected) => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator, rows: list('Nombre, Cédula, Celular') });
+    const [read] = (await today.classify({ ...RUN, tables: [{ ...inputOf('', table), sheet_name: undefined, file_names }] })).tables;
+    expect({ key: kindOf(read), asks: asks(read) }).toEqual(expected);
+  });
+
   it.each([['proveedores.xlsx'], ['empleados.xlsx'], ['Lista_Empleados 2026.xlsx'], ['listaProveedores2026.xls'], ['socios.xlsx'], ['terceros.xlsx'], ['clientes y proveedores.xlsx'], ['todo.zip', 'nomina/empleados.xlsx'], ['empleados.zip', 'enero.csv']])(
     'el archivo «%s» habla de otras personas: «Hoja1» pregunta',
     async (...files) => {

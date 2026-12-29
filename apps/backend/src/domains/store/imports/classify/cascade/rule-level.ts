@@ -395,6 +395,14 @@ const isFileOfOthers = (name: string): boolean => {
   return isListOfOthers(words) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
 };
 
+/** The table has no sheet and is called as its file («ferreteria.csv», also inside a ZIP). */
+function isNamedAsFile(input: CascadeTableInput): boolean {
+  if (input.sheet_name !== undefined) return false;
+  const bare = (name: string) => headerKey(name.replace(/^.*[/\\]/, '').replace(/\.[a-z0-9]{2,5}$/i, ''));
+  const name = bare(tableName(input));
+  return !!input.file_names?.some((file) => bare(file) !== '' && name.endsWith(bare(file)));
+}
+
 /** Screens of people who are not customers: opened from one of them, the list may be of them. */
 const PEOPLE_CONTEXTS: ReadonlySet<string> = new Set(['suppliers', 'employees', 'memberships']);
 
@@ -414,7 +422,8 @@ function listedCustomers(live: readonly RuleCandidate[], input: CascadeTableInpu
   if (PEOPLE_CONTEXTS.has(options.contextHint ?? '') || others.some((c) => c.key === options.contextHint)) return null;
   if (input.file_names?.some(isFileOfOthers)) return null;
   if (others.some((c) => !PARTY_SHEET_NAMES[c.key] && [...c.columns.keys()].some((index) => !customers.columns.has(index)))) return null;
-  const names = [tableName(input), ...(input.titles ?? [])];
+  // A CSV has no sheets: its name is the one of the file, already read above.
+  const names = [...(isNamedAsFile(input) ? [] : [tableName(input)]), ...(input.titles ?? [])];
   return isCustomerList(headers, names, cellsOf(input), input.others_beyond_sample) ? customers : null;
 }
 
