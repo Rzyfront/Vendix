@@ -92,6 +92,7 @@ src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaign.dispatcher.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
@@ -216,6 +217,8 @@ src/domains/superadmin/subscriptions/fiscal/platform-invoicing.service.spec.ts
 src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
 src/domains/superadmin/users/users.remove.spec.ts
+src/messaging/advertising-window.spec.ts
+src/messaging/queue/crm-outbound.processor.spec.ts
 src/prisma/base/metered-pool.spec.ts
 src/testing/permission-decorator-scan.spec.ts
 src/upload/upload.controller.spec.ts
