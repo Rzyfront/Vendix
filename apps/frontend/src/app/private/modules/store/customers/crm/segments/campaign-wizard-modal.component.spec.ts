@@ -1,15 +1,16 @@
 import { Signal, WritableSignal, provideZonelessChangeDetection } from '@angular/core';
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
-import { CampaignChannel, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
+import { CampaignChannel, CampaignEstimate, CrmCampaignWithEstimate, CrmSegment } from '../shared/crm-segments.interface';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 
 const ESTIMATE: CampaignEstimate = {
@@ -53,6 +54,11 @@ interface WizardInternals {
   onTemplateAssignment(values: Array<{ channel: 'email'; template_id: number | null; enabled: boolean }>): void;
   sendTest(): Promise<void>;
   goToReview(): Promise<void>;
+  confirmAndSend(): Promise<void>;
+  confirmed: WritableSignal<boolean>;
+  scheduledAt: WritableSignal<string>;
+  costChanged: Signal<boolean>;
+  estimate: Signal<CampaignEstimate | null>;
 }
 
 describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
@@ -74,6 +80,9 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
       'sendCampaignTestEmail',
       'estimateCampaign',
       'activeCoupons',
+      'createCampaign',
+      'sendCampaign',
+      'estimateSavedCampaign',
     ]);
     api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
     api.emailTemplates.and.returnValue(of(TEMPLATES));
@@ -89,6 +98,8 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
         // QUI-1132: the WhatsApp channel of the same wizard (not under test here).
         { provide: WhatsappTemplatesService, useValue: { list: () => of([]), sync: () => of({ created: 0, updated: 0 }) } },
         { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true } },
+        // The template picker asks it whether «Plantillas» is visible.
+        { provide: MenuFilterService, useValue: { isPanelPathVisible: () => true } },
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
         provideRouter([]),
         { provide: CrmSegmentsService, useValue: api },
@@ -122,6 +133,26 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
   const choose = (template_id: number | null, enabled: boolean) =>
     wizard().onTemplateAssignment([{ channel: 'email', template_id, enabled }]);
 
+  it('QUI-1482: si el costo cambia al enviar, vuelve a mostrar destinatarios y costo, y pide confirmar', async () => {
+    wizard().subject.set('Hola');
+    wizard().body.set('Texto');
+    await wizard().goToReview();
+    wizard().confirmed.set(true);
+    api.createCampaign.and.returnValue(of({ id: 30, estimate: ESTIMATE } as CrmCampaignWithEstimate));
+    api.sendCampaign.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 409, error: { error_code: 'CRM_CAMPAIGN_003', message: 'x', details: { estimated_cost: 0.003 } } })),
+    );
+    api.estimateSavedCampaign.and.returnValue(of({ ...ESTIMATE, recipients: 3, recipients_unknown_consent: 2, estimated_cost: 0.003 }));
+    await wizard().confirmAndSend();
+    await settle();
+    expect(api.estimateSavedCampaign).toHaveBeenCalledOnceWith(30);
+    expect(wizard().estimate()?.recipients).toBe(3);
+    expect(wizard().confirmed()).toBeFalse();
+    expect(wizard().costChanged()).toBeTrue();
+    const shown = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ');
+    expect(shown).toContain('Sin permiso registrado: 2 · también la reciben');
+  });
+
   it('uses the shared <app-template-assignment> with its switch for the campaign template', async () => {
     await settle();
     const el = fixture.nativeElement as HTMLElement;
@@ -151,6 +182,11 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     });
     await settle();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Bienvenida');
+    const note = () => (fixture.nativeElement as HTMLElement).querySelector('[data-testid="campaign-template-live"]');
+    expect(note()).toBeNull();
+    wizard().scheduledAt.set('2099-12-01T10:00');
+    await settle();
+    expect(note()?.textContent).toContain('sale el diseño nuevo');
   });
 
   it('template chosen but switch off: the campaign sends its plain text, as before', async () => {

@@ -26,6 +26,16 @@ describe('DocumentEmailMimeService', () => {
     expect(result.parts[0].bytes.length).toBeGreaterThan(100);
     expect(result.rfc_message_id_hash).toMatch(/^[a-f0-9]{64}$/);
   });
+  it.each([
+    ['Auto-Submitted: auto-replied\r\n', true],
+    ['Auto-Submitted: auto-generated; type=vacation\r\n', true],
+    ['Precedence: bulk\r\n', true],
+    ['X-Autoreply: yes\r\n', true],
+    ['Auto-Submitted: no\r\n', false],
+    ['', false],
+  ])('QUI-1482: tells an automatic reply by its headers (%j)', async (headers, automatic) => {
+    expect((await parse(raw('Estoy fuera de la oficina', headers))).auto_reply).toBe(automatic);
+  });
   it('recognizes Outlook attached RFC822 as one message, not auto-descended parts', async () => {
     const result = await parse(fixture('outlook-forward-as-attachment.eml'));
     expect(result.parts).toHaveLength(1);

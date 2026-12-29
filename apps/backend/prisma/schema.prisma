@@ -6497,6 +6497,8 @@ enum notification_type_enum {
   vendix_whatsapp_limit_reached
   /// QUI-1449 — el asistente validó un pago solo (validación automática, en pruebas).
   payment_auto_validated
+  /// QUI-1482 — terminó (o no pudo salir) un envío de campaña: a quien lo confirmó.
+  crm_campaign_finished
 }
 
 model notifications {
