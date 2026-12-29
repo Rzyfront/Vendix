@@ -130,7 +130,8 @@ export class AiPoolDetailService {
 
   /**
    * Text and document use of the store by app, person and Colombian day. The
-   * cached part of the prompt has its own columns (QUI-1474).
+   * balance is charged with the whole prompt and its cached part has its own
+   * columns (QUI-1474).
    */
   private async usageLog(storeId: number, from: Date, until: Date) {
     try {

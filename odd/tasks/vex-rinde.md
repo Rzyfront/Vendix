@@ -48,3 +48,4 @@
 - 28-dic: otro caso del mismo límite: una orden después de una pregunta («¿cuánto vendí ayer? Liquida la nómina») puede leerse como pregunta.
 - 28-dic: al pasar de 20 mensajes sin resumir, o al llenarse el contexto, el resumen corre antes de responder, con tope de 10 segundos; si no llega, se usa el respaldo. Falta medir la espera en vivo.
 - 28-dic: el consumo por grupo de «Mi suscripción» ahora suma lo que salió de la caché, también en lo ya guardado del mes: la cifra puede subir al publicar. La bolsa ya lo contaba; no se cobra más.
+- 28-dic: la migración del proveedor pasa a `20270622090500`: develop ya usa `20270622090000` (campañas). Mismo nombre y mismo SQL que en la unión #2378.
