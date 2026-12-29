@@ -1672,7 +1672,9 @@ export class InvoiceDetailComponent {
         price_unit_quantity: item?.price_unit_quantity,
         taxes: selections,
       });
-      if (math.unclosedResidualCents !== 0) continue;
+      // Con el centavo en la cuota, un documento viejo que quedó un centavo
+      // corto no es de «la regla anterior»: se calla, como siempre.
+      if (math.unclosedResidualCents !== 0 || math.settledCents !== 0) continue;
       const snapshotBaseCents =
         Math.round(Number(item?.total_amount) * 100) -
         Math.round(Number(item?.tax_amount) * 100);

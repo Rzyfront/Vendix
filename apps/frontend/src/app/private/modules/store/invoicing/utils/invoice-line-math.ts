@@ -68,10 +68,13 @@ export interface InvoiceLineMath {
    */
   taxes: ReadonlyArray<InvoiceLineTaxCents>;
   /**
-   * Residuo no absorbible en centavos (`bruto − (base + Σcuotas inclusivas)`),
-   * 0 cuando cierra. Espejo del `unclosed_residual_cents` del motor (ADR-04):
-   * con multi-tasa la función salta el bruto por escalón y el cierre exacto es
-   * inalcanzable; el preview lo expone en vez de colgar o sobrecobrar.
+   * Centavos llevados a la cuota porque la tarifa no alcanza el bruto
+   * (`settled_cents` del motor, QUI-1490). 0 en la línea que ya cerraba.
+   */
+  settledCents: number;
+  /**
+   * Residuo que ni así cierra (`bruto − (base + Σcuotas inclusivas)`), 0 con
+   * tarifas reales. Espejo del `unclosed_residual_cents` del motor (ADR-04).
    */
   unclosedResidualCents: number;
 }
@@ -83,7 +86,7 @@ export interface InvoiceLineTaxCents {
   ratePercent: number;
   /** Estricto `=== true`: cualquier otro valor es adicional (F-035). */
   isInclusive: boolean;
-  /** `trunc(baseFinal × tarifa)` en centavos. */
+  /** `trunc(baseFinal × tarifa)` en centavos, +1 si llevó el centavo suelto. */
   cents: number;
 }
 
@@ -217,6 +220,7 @@ interface LineCents {
   inclusiveCents: number;
   additionalCents: number;
   totalCents: number;
+  settledCents: number;
   unclosedResidualCents: number;
 }
 
@@ -261,29 +265,40 @@ function computeLineCents(
     }
     const closed = f(baseCents);
     const residual = grossCents - closed;
-    return finishLine(grossCents, baseCents, normalized, residual);
+    // Espejo de `settleInclusiveCents` (`@money-kernel/dian-money`): el centavo
+    // que falta va a la cuota incluida de mayor tarifa, máximo 1 ¢ por cuota.
+    const settled = new Set(
+      [...inclusive].sort((a, b) => b.ppm - a.ppm).slice(0, residual),
+    );
+    return settled.size === residual
+      ? finishLine(grossCents, baseCents, normalized, 0, settled)
+      : finishLine(grossCents, baseCents, normalized, residual);
   }
 
   return finishLine(grossCents, baseCents, normalized, 0);
+}
+
+/** Impuesto de la línea con su tarifa ya normalizada. */
+interface NormalizedTax {
+  tax_rate_id: number | null;
+  ratePercent: number;
+  isInclusive: boolean;
+  ppm: number;
 }
 
 /** Cuotas sobre la base FINAL + total que cierra por construcción. */
 function finishLine(
   grossCents: number,
   baseCents: number,
-  normalized: Array<{
-    tax_rate_id: number | null;
-    ratePercent: number;
-    isInclusive: boolean;
-    ppm: number;
-  }>,
+  normalized: NormalizedTax[],
   unclosedResidualCents: number,
+  settled: ReadonlySet<NormalizedTax> = new Set(),
 ): LineCents {
   const taxes: InvoiceLineTaxCents[] = normalized.map((t) => ({
     tax_rate_id: t.tax_rate_id,
     ratePercent: t.ratePercent,
     isInclusive: t.isInclusive,
-    cents: quotaCents(baseCents, t.ppm),
+    cents: quotaCents(baseCents, t.ppm) + (settled.has(t) ? 1 : 0),
   }));
   let inclusiveCents = 0;
   let additionalCents = 0;
@@ -302,6 +317,7 @@ function finishLine(
     inclusiveCents,
     additionalCents,
     totalCents,
+    settledCents: settled.size,
     unclosedResidualCents: Math.max(0, Math.round(unclosedResidualCents)),
   };
 }
@@ -370,6 +386,7 @@ export function computeLineMath(line: InvoiceLineMathInput): InvoiceLineMath {
     additionalCents: cents.additionalCents,
     totalCents: cents.totalCents,
     taxes: cents.taxes,
+    settledCents: cents.settledCents,
     unclosedResidualCents: cents.unclosedResidualCents,
   };
   if (lineMathCache.size >= LINE_MATH_CACHE_MAX) lineMathCache.clear();

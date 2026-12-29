@@ -241,10 +241,10 @@ describe('invoice-line-math — preview en centavos con trunc+absorb (A.3)', () 
     });
   });
 
-  describe('residuo inalcanzable: closest-below sin colgar ni sobrecobrar', () => {
-    it('$17 con INC 8 % ⇒ 15.74 + 1.25 = 16.99 con residuo 1 (F-039/ADR-04)', () => {
-      // f(15.74) = 16.99; f(15.75) = 17.01 > 17: el bruto es INALCANZABLE.
-      // Se persiste lo mejor con f ≤ bruto y se expone el residuo. El timeout
+  describe('centavo suelto: va a la cuota de mayor tarifa (QUI-1490)', () => {
+    it('$17 con INC 8 % ⇒ 15.74 + 1.26 = 17.00 (F-039)', () => {
+      // f(15.74) = 16.99; f(15.75) = 17.01 > 17: la tarifa no lo
+      // alcanza y el centavo va a la cuota, como en el motor. El timeout
       // es la prueba de terminación: un loop de igualdad abierto colgaría acá.
       const math = computeLineMath({
         quantity: 1,
@@ -252,28 +252,36 @@ describe('invoice-line-math — preview en centavos con trunc+absorb (A.3)', () 
         taxes: [incl(8)],
       });
       expect(math.base).toBe(15.74);
-      expect(math.taxInclusive).toBe(1.25);
-      expect(math.total).toBe(16.99);
-      expect(math.total).toBeLessThanOrEqual(17);
-      expect(math.unclosedResidualCents).toBe(1);
+      expect(math.taxInclusive).toBe(1.26);
+      expect(math.total).toBe(17);
+      expect(math.settledCents).toBe(1);
+      expect(math.unclosedResidualCents).toBe(0);
     }, 10000);
 
-    it('$3.000 con IVA 19 % + INC 8 % dentro ⇒ 2362.21 + 448.81 + 188.97 = 2999.99', () => {
+    for (const [quantity, unit_price] of [[4, 40000], [2, 80000], [1, 160000]]) {
+      it(`${quantity} × $${unit_price} con IVA incluido ⇒ 134453.78 + 25546.22 = 160000`, () => {
+        const math = computeLineMath({ quantity, unit_price, taxes: [iva19Incl()] });
+        expect(math.base).toBe(134453.78);
+        expect(math.taxInclusive).toBe(25546.22);
+        expect(math.total).toBe(160000);
+      });
+    }
+
+    it('$3.000 con IVA 19 % + INC 8 % dentro ⇒ 2362.21 + 448.82 + 188.97 = 3000', () => {
       // B0 = trunc(3000/1.27) = 2362.20; f(B0) = 2998.98… en detalle:
       // 2362.20 + trunc(448.818) + trunc(188.976) = 2999.98.
       // +1¢: 2362.21 + 448.81 + 188.97 = 2999.99 ✓.
-      // +2¢ salta a 3000.01 (overshoot): multi-tasa avanza de a 1+k.
+      // +2¢ saltaría a 3000.01: el centavo va al IVA, la tarifa mayor.
       const math = computeLineMath({
         quantity: 1,
         unit_price: 3000,
         taxes: [iva19Incl(), incl(8)],
       });
       expect(math.base).toBe(2362.21);
-      expect(math.taxes[0].cents).toBe(44881);
+      expect(math.taxes[0].cents).toBe(44882);
       expect(math.taxes[1].cents).toBe(18897);
-      expect(math.total).toBe(2999.99);
-      expect(math.total).toBeLessThanOrEqual(3000);
-      expect(math.unclosedResidualCents).toBe(1);
+      expect(math.total).toBe(3000);
+      expect(math.unclosedResidualCents).toBe(0);
     });
   });
 

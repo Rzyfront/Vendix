@@ -38,6 +38,7 @@ import {
   tap,
 } from 'rxjs/operators';
 
+import { absorbInclusiveLine, dianLineExtension } from '@money-kernel/dian-money';
 import { environment } from '../../../../../../../../environments/environment';
 import {
   ApiBlocker,
@@ -553,15 +554,29 @@ export class PlatformInvoiceCreateComponent implements OnInit {
     const taxes = (item?.taxes || []) as LineTaxSelection[];
 
     const gross = qty * price;
-    const net = Math.max(0, gross - discount);
+    // El mismo núcleo que firma el servidor: truncado a centavos y con el
+    // centavo suelto en la cuota, para que la pantalla no enseñe otra cifra.
+    const {
+      gross: netAmount,
+      base: baseAmount,
+      quotas,
+    } = absorbInclusiveLine({
+      gross: dianLineExtension({
+        quantity: qty,
+        unit_price: price,
+        discount_amount: discount,
+      }),
+      rates: taxes.map((t) => ({
+        rate: Number(t?.rate) || 0,
+        rate_basis: 'percent',
+        tax_type: (t?.tax_type || 'IVA').toLowerCase(),
+        is_inclusive: t?.is_inclusive === true,
+      })),
+    });
+    const net = netAmount.toNumber();
+    const base = baseAmount.toNumber();
 
-    const inclusiveFraction = taxes
-      .filter((t) => t?.is_inclusive)
-      .reduce((acc, t) => acc + (Number(t?.rate) || 0) / 100, 0);
-
-    const base = inclusiveFraction > 0 ? net / (1 + inclusiveFraction) : net;
-
-    const resolved = taxes.map((t) => {
+    const resolved = taxes.map((t, index) => {
       const ratePercent = Number(t?.rate) || 0;
       const type = (t?.tax_type || 'IVA').toUpperCase();
       const isInclusive = Boolean(t?.is_inclusive);
@@ -571,11 +586,11 @@ export class PlatformInvoiceCreateComponent implements OnInit {
         ratePercent,
         isInclusive,
         base,
-        amount: base * (ratePercent / 100),
+        amount: quotas[index].quota.toNumber(),
       };
     });
 
-    const taxAmount = resolved.reduce((acc, t) => acc + t.amount, 0);
+    const taxAmount = roundMoney(resolved.reduce((acc, t) => acc + t.amount, 0));
 
     return {
       gross,
@@ -584,7 +599,7 @@ export class PlatformInvoiceCreateComponent implements OnInit {
       base,
       taxes: resolved,
       taxAmount,
-      total: base + taxAmount,
+      total: roundMoney(base + taxAmount),
     };
   }
 

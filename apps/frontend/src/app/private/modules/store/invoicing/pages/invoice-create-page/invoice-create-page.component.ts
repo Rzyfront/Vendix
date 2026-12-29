@@ -4848,7 +4848,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   readonly submitErrorHeading = computed(() => {
     const code = this.submitErrorCode();
     if (code === 'INVOICING_CALC_005') {
-      return 'No se pudo emitir: el importe no cierra al centavo y no se gastó numeración';
+      return 'No se pudo emitir: revisa los impuestos de la línea señalada. No se gastó numeración';
     }
     if (
       code !== null &&
