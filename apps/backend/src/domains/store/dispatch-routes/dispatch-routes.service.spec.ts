@@ -427,6 +427,11 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
         data: expect.objectContaining({ status: 'confirmed' }),
       }),
     );
+    // QUI-1486: el seguimiento del cliente se entera de que hay quien lo lleve.
+    expect(eventEmitterMock.emit).toHaveBeenCalledWith('order.dispatch_updated', {
+      store_id: STORE_ID,
+      order_id: 8000,
+    });
     // And the confirmed event is emitted post-commit with the full payload.
     expect(eventEmitterMock.emit).toHaveBeenCalledWith(
       'dispatch_note.confirmed',

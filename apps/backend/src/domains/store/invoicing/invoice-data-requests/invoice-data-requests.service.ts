@@ -34,6 +34,11 @@ import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
+import {
+  PROGRESS_DISPATCH_NOTES,
+  PROGRESS_KITCHEN_ROW_SELECT,
+  customerOrderProgress,
+} from '../../orders/utils/customer-order-progress.util';
 
 interface InvoiceDataRequestCustomerData {
   first_name?: string | null;
@@ -353,8 +358,10 @@ export class InvoiceDataRequestsService {
                 // ticket-item: nada de notas internas ni joins a tickets.
                 kitchen_ticket_items: {
                   orderBy: { id: 'desc' },
-                  select: { id: true, status: true },
+                  select: PROGRESS_KITCHEN_ROW_SELECT,
                 },
+                skip_kds: true,
+                fulfillment_destination: true,
                 product_variants: {
                   select: { preparation_time_minutes: true },
                 },
@@ -390,6 +397,7 @@ export class InvoiceDataRequestsService {
                 },
               },
             },
+            dispatch_notes: PROGRESS_DISPATCH_NOTES,
             invoices: {
               select: {
                 id: true,
@@ -462,6 +470,7 @@ export class InvoiceDataRequestsService {
             id: true,
             name: true,
             logo_url: true,
+            industries: true,
             // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — insumos de
             // `resolvePrintsVatBreakdownForPrint`, misma forma que los
             // providers del gateway de impresión. Este endpoint es
@@ -493,6 +502,12 @@ export class InvoiceDataRequestsService {
       (request.store?.store_settings?.settings as any)?.operations
         ?.default_preparation_time_minutes ?? 15;
 
+    // QUI-1486: mismo cálculo que la cuenta y los avisos en vivo.
+    const progress = customerOrderProgress(
+      request.order,
+      request.store?.industries,
+    );
+
     // Sign image URLs per item (mirrors account.service getOrderDetail).
     const items = await Promise.all(
       request.order.order_items.map(async (item) => ({
@@ -516,7 +531,9 @@ export class InvoiceDataRequestsService {
         ...this.deriveLineGross(item as any),
         // Paso 3: cocina en vivo + prep resuelto variante→producto (null si
         // ninguno lo define; el default solo aplica al MAX agregado).
-        kitchen_status: this.kitchenStatusFor(item.kitchen_ticket_items),
+        kitchen_status: progress.kitchen
+          ? this.kitchenStatusFor(item.kitchen_ticket_items)
+          : null,
         preparation_time_minutes:
           item.product_variants?.preparation_time_minutes ??
           item.products?.preparation_time_minutes ??
@@ -602,6 +619,7 @@ export class InvoiceDataRequestsService {
         id: request.order.id,
         order_number: request.order.order_number,
         state: request.order.state,
+        progress,
         channel: request.order.channel,
         subtotal_amount: request.order.subtotal_amount,
         discount_amount: request.order.discount_amount,

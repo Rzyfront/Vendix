@@ -35,6 +35,7 @@ describe('EcommerceInvoiceDataController (paso 4: comprobante guest)', () => {
         invoiceDataService as any,
         responseService as any,
         sseService as any,
+        {} as any,
       ),
       invoiceDataService,
       responseService,
@@ -124,6 +125,7 @@ describe('EcommerceInvoiceDataController (paso 4: comprobante guest)', () => {
 describe('EcommerceInvoiceDataController (paso 6: stream SSE guest)', () => {
   const BINDING = { order_id: 42, store_id: 10 };
   const controller: any = new EcommerceInvoiceDataController(
+    {} as any,
     {} as any,
     {} as any,
     {} as any,
@@ -356,6 +358,7 @@ describe('EcommerceInvoiceDataController (paso 6: stream SSE guest)', () => {
         estimated_ready_at: '2026-09-25T10:30:00.000Z',
         estimated_delivered_at: null,
         prep_minutes_max: 25,
+        progress: { kitchen: true, fulfillment: 'delivery', stage: 'preparing' },
         delivery_type: 'delivery',
         shipping_address: { city: 'Bogotá' },
         items: [
@@ -389,6 +392,8 @@ describe('EcommerceInvoiceDataController (paso 6: stream SSE guest)', () => {
       id: 42,
       order_number: 'RK-100',
       state: 'processing',
+      // QUI-1486: quien abre o recarga ve el avance real desde el inicio.
+      progress: { kitchen: true, fulfillment: 'delivery', stage: 'preparing' },
       delivery_type: 'delivery',
       estimated_ready_at: '2026-09-25T10:30:00.000Z',
       estimated_delivered_at: null,

@@ -36,6 +36,7 @@ import { carrierRoleWhere } from '@common/utils/role-scope.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
 import { RouteFlowService } from './route-flow/route-flow.service';
+import { ORDER_DISPATCH_UPDATED_EVENT } from '../orders/services/order-sse.service';
 import { resolveStoreTimezone } from '../../../common/utils/store-timezone.util';
 import {
   overdueDispatchRoutesWhere,
@@ -1104,6 +1105,13 @@ export class DispatchRoutesService {
     );
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
+    // QUI-1486: una remisión ya confirmada no vuelve a avisar al sumarse a la
+    // ruta; sin esto el cliente no ve que un domiciliario tomó su pedido.
+    for (const order_id of new Set(new_notes.map((n) => n.order_id))) {
+      if (order_id != null) {
+        this.eventEmitter.emit(ORDER_DISPATCH_UPDATED_EVENT, { store_id, order_id });
+      }
+    }
     return withoutRoutePaymentResponses(updated);
   }
 

@@ -216,6 +216,7 @@
 **/ecommerce/services/catalog.service.shared-requests.spec.ts
 **/ecommerce/services/checkout-payment-receipt.spec.ts
 **/ecommerce/services/guest-order-print.service.spec.ts
+**/ecommerce/services/guest-order-sse.service.spec.ts
 **/ecommerce/services/store-scroll-memory.service.spec.ts
 **/ecommerce/services/table-context.service.payment.spec.ts
 **/ecommerce/services/whatsapp-order-message.service.spec.ts
@@ -727,6 +728,7 @@
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts
+**/shared/components/order-tracking-progress/order-tracking-progress.component.spec.ts
 **/shared/components/panel-ui-modules-editor/*.spec.ts
 **/shared/components/payment-collector/payment-collector.component.spec.ts
 **/shared/components/payment-collector/payment-collector.one-view.spec.ts

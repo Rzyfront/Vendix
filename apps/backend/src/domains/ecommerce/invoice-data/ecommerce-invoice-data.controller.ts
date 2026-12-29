@@ -34,6 +34,11 @@ import { InvoiceDataRequestsService } from '../../store/invoicing/invoice-data-r
 import type { GuestStreamBinding } from '../../store/invoicing/invoice-data-requests/invoice-data-requests.service';
 import { SubmitInvoiceDataDto } from '../../store/invoicing/invoice-data-requests/dto/submit-invoice-data.dto';
 import { ResponseService } from '@common/responses/response.service';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import {
+  loadOrderProgress,
+  orderProgressEvents,
+} from '../shared/order-progress-stream.util';
 import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 
 /**
@@ -60,6 +65,7 @@ export class EcommerceInvoiceDataController {
     private readonly invoiceDataService: InvoiceDataRequestsService,
     private readonly responseService: ResponseService,
     private readonly sseService: NotificationsSseService,
+    private readonly prisma: StorePrismaService,
   ) {}
 
   @Public()
@@ -127,7 +133,9 @@ export class EcommerceInvoiceDataController {
    *      `ticket.order_id`) y `order.status_changed` /
    *      `order.shipping_assigned` / `order.payment_updated`
    *      (match `data.order_id`).
-   *   3) Heartbeat `: heartbeat` cada 30s.
+   *   3) `order.progress` (QUI-1486): avance releído tras cualquier aviso de
+   *      la orden (cocina, estado, despacho).
+   *   4) Heartbeat `: heartbeat` cada 30s.
    *
    * Seguridad (default-deny): `@OptionalAuth` con token en path (nunca JWT
    * en query para guest); el binding `{order_id, store_id}` se deriva
@@ -218,11 +226,22 @@ export class EcommerceInvoiceDataController {
             ),
           );
 
+          const progress$ = orderProgressEvents(
+            subject as unknown as Subject<Record<string, unknown>>,
+            binding.order_id,
+            requestContext,
+            () =>
+              loadOrderProgress(this.prisma, {
+                orderId: binding.order_id,
+                storeId: binding.store_id,
+              }),
+          );
+
           const heartbeat$ = interval(30_000).pipe(
             map(() => ({ data: ': heartbeat' }) as MessageEvent),
           );
 
-          return merge(snapshot$, live$, heartbeat$);
+          return merge(snapshot$, live$, progress$, heartbeat$);
         }),
       ),
     );
@@ -390,6 +409,7 @@ export class EcommerceInvoiceDataController {
       id: order.id,
       order_number: order.order_number,
       state: order.state,
+      progress: order.progress,
       delivery_type: order.delivery_type,
       estimated_ready_at: order.estimated_ready_at,
       estimated_delivered_at: order.estimated_delivered_at,
