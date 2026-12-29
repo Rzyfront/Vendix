@@ -32,6 +32,7 @@ describe('PaymentCenterQueryService', () => {
   const orderRow = (over: Record<string, unknown> = {}) => ({
     source_type: 'order_payment',
     source_id: 11,
+    origin_id: 5,
     order_id: 5,
     origin_number: 'ORD-5',
     payment_request_id: null,
@@ -165,8 +166,9 @@ describe('PaymentCenterQueryService', () => {
       // Anticipo: awaiting_confirmation con la misma regla sobre transfer_submitted_at.
       expect(flat).toContain("pr.status::text = 'awaiting_confirmation'");
       expect(flat).toContain('pr.transfer_submitted_at > r.rejected_at');
-      // Separe y reservas: sin registro, nunca requieren validación.
-      expect(flat.match(/'not_required'::text/g)!.length).toBeGreaterThanOrEqual(2);
+      // QUI-1488: lo ya cobrado por transferencia queda por verificar desde que se publicó, no antes.
+      expect(flat).toContain('p.created_at >= (SELECT started_at');
+      expect(flat).toContain("ELSE 'not_required'");
     });
 
     it('mapea la fila: origen, cliente, método, cuenta con solo últimos 4 y sin llave del comprobante', async () => {
@@ -272,9 +274,9 @@ describe('PaymentCenterQueryService', () => {
       await run(() => service.queue({}));
       const { sql, values } = dataQuery();
       expect(sql).toContain("u.validation_state = 'pending'");
-      expect(sql).toMatch(/u\.source_type IN \(\$\d+,\$\d+\)/);
-      expect(values).toEqual(expect.arrayContaining(['order_payment', 'payment_request']));
-      expect(sql.replace(/\s+/g, ' ')).toContain('ORDER BY u.registered_at ASC, u.source_type ASC, u.source_id ASC');
+      expect(sql).toMatch(/u\.source_type IN \((\$\d+,?)+\)/);
+      expect(values).toEqual(expect.arrayContaining(['order_payment', 'payment_request', 'layaway_payment', 'ar_payment', 'route_stop']));
+      expect(sql.replace(/\s+/g, ' ')).toContain('ORDER BY u.collected ASC, u.registered_at ASC, u.source_type ASC, u.source_id ASC');
     });
 
     it('con el asistente apagado no consulta la conciliación y match es null', async () => {
@@ -450,15 +452,14 @@ describe('PaymentCenterQueryService', () => {
       expect(prisma.payment_requests.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 8, store_id: STORE_ID } }));
     });
 
-    it('separe y reservas se leen sin registro de validación', async () => {
+    it('separe y reservas muestran su plan o su reserva', async () => {
       raw.$queryRaw.mockResolvedValue([
-        orderRow({ source_type: 'layaway_payment', source_id: 3, order_id: null, layaway_plan_id: 6, validation_state: 'not_required', receipt_s3_key: null, has_receipt: false }),
+        orderRow({ source_type: 'layaway_payment', source_id: 3, origin_id: 6, order_id: null, layaway_plan_id: 6, validation_state: 'not_required', receipt_s3_key: null, has_receipt: false }),
       ]);
       const out: any = await run(() => service.detail('layaway_payment:3'));
       expect(out.validation.state).toBe('not_required');
       expect(out.origin).toMatchObject({ type: 'layaway_plan', id: 6 });
-      expect(prisma.payment_validation_records.findFirst).not.toHaveBeenCalled();
-      expect(prisma.bank_payment_notice_uses.findFirst).not.toHaveBeenCalled();
+      expect(out.collected).toBe(false);
     });
   });
 });

@@ -235,6 +235,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
     expect(await readSessionTransfers(prisma, { id: sessionId, store_id: centro })).toEqual({
       confirmed: { count: 2, total: 150_000 },
       missing: { count: 1, total: 30_000 },
+      not_arrived: { count: 0, total: 0 },
     });
   });
 
@@ -250,6 +251,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
     expect(await readSessionTransfers(prisma, counter)).toEqual({
       confirmed: { count: 1, total: 50_000 },
       missing: { count: 0, total: 0 },
+      not_arrived: { count: 0, total: 0 },
     });
     expect((await readSessionTransfers(prisma, { id: sessionId, store_id: centro }))?.confirmed).toEqual({ count: 1, total: 100_000 });
     await db.cash_register_movements.delete({ where: { id: moved.id } });
