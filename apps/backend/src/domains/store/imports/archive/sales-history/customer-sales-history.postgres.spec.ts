@@ -42,7 +42,7 @@ const products = (lines: string[][], kind = 'historical_sales', columns = LINES)
 /** Everything the store counts: rows and what they say. */
 const BOOKS = [
   ...['orders', 'order_items', 'invoices', 'invoice_items', 'payments', 'inventory_movements', 'stock_levels', 'accounting_entries', 'accounting_entry_lines'],
-  ...['invoice_number_reservations', 'commission_calculations', 'cash_register_movements', 'users', 'products'],
+  ...['invoice_number_reservations', 'invoice_resolutions', 'commission_calculations', 'cash_register_movements', 'users', 'products'],
 ];
 async function photo(h: TwoStoreHarness): Promise<Record<string, unknown>> {
   const found: Record<string, unknown> = {};
@@ -485,12 +485,170 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
       expect(await detail(w, laura, purchase)).toMatchObject({ total: null, note: purchase.note, lines: [{ total: null }, { total: null }] });
       for (const [status, said] of [['writing', 'Todavía estamos guardando'], ['failed', 'No pudimos guardar todos']]) {
         await h.tx.import_archives.updateMany({ where: { id: sets[0], store_id: h.a.store_id }, data: { status } });
-        for (const id of [laura, other]) expect((await list(w, id)).meta.notice).toContain(said);
+        expect((await list(w, laura)).meta.notice).toContain(said);
+        // Still arriving, it may be of anybody; what failed for good is said to who has purchases in it.
+        const nothing = (await list(w, other)).meta.notice;
+        if (status === 'writing') expect(nothing).toContain(said);
+        else expect(nothing).toBeUndefined();
       }
       // In the index and not in its object.
       await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 2 }, data: { row_number: 900 } });
       expect((await list(w, laura)).data).toEqual([expect.objectContaining({ note: expect.stringContaining('No pudimos leer') })]);
       await get(w, url(laura, `/${sets[0]}/900`)).expect(404);
+    });
+  });
+
+  describe('los productos son de esa compra, o no se muestran', () => {
+    const SOLD = ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total'];
+    const AMBIGUOUS = expect.stringContaining('Hay más de una venta con este número');
+    const opened = async (w: World, id: number) => {
+      const { data } = await list(w, id);
+      return Promise.all(
+        data.map(async (p: any) => {
+          const view = await detail(w, id, p);
+          expect([view.number, view.date, view.total, view.note]).toEqual([p.number, p.date, p.total, p.note]);
+          return [p.number, view.lines.map((l: any) => l.name), view.lines_note];
+        }),
+      );
+    };
+
+    it('dos libros con la misma factura «1»: cada cliente ve los suyos', async () => {
+      await within(async (w, h) => {
+        const [laura, other] = [await customer(h, h.a, '52123456'), await customer(h, h.a, '10203040')];
+        await keepWorkbook(w, h, [
+          ['Facturas', [SALES, ['1', '2024-03-01', '52123456', 'Laura', '300', 'Ana'], ['2', '2024-03-02', '52123456', 'Laura', '50', 'Ana']]],
+          ['Detalle', [SOLD, ['1', 'CAFE', 'Café', '1', '200'], ['1', 'TE', 'Té', '1', '100'], ['2', 'PAN', 'Pan', '1', '50']]],
+        ]);
+        await keepWorkbook(w, h, [
+          ['Facturas', [SALES, ['1', '2025-03-01', '10203040', 'Otro', '900', 'Ana'], ['2', '2025-03-02', '10203040', 'Otro', '80', 'Ana']]],
+          ['Detalle', [SOLD, ['1', 'TV', 'Televisor', '1', '900'], ['2', 'RADIO', 'Radio', '1', '40'], ['2', 'PILAS', 'Pilas', '1', '40']]],
+        ]);
+        expect(await opened(w, laura)).toEqual([['2', ['Pan'], null], ['1', ['Café', 'Té'], null]]);
+        expect(await opened(w, other)).toEqual([['2', ['Radio', 'Pilas'], null], ['1', ['Televisor'], null]]);
+      });
+    });
+
+    it('en archivos sueltos de una importación nadie dice de cuál «1» son: lo avisa, y la que no se repite sí los trae', async () => {
+      await within(async (w, h) => {
+        const [laura, other] = [await customer(h, h.a, '52123456'), await customer(h, h.a, '10203040')];
+        await w.keep(h.a, [
+          heads([['1', '2024-03-01', '52123456', 'Laura', '300', 'Ana'], ['2', '2024-03-02', '52123456', 'Laura', '50', 'Ana']]),
+          products([['1', 'CAFE', 'Café', '1', '300'], ['2', 'PAN', 'Pan', '1', '50']], 'historical_sales', SOLD),
+          heads([['1', '2025-03-01', '10203040', 'Otro', '900', 'Ana']]),
+          products([['1', 'TV', 'Televisor', '1', '900']], 'historical_sales', SOLD),
+        ]);
+        expect(await opened(w, laura)).toEqual([['2', ['Pan'], null], ['1', [], AMBIGUOUS]]);
+        expect(await opened(w, other)).toEqual([['1', [], AMBIGUOUS]]);
+      });
+    });
+
+    it('si el número vuelve a empezar cada año en el mismo libro, la fecha o el cliente de cada línea lo dice; sin ellos, avisa', async () => {
+      await within(async (w, h) => {
+        const [laura, other] = [await customer(h, h.a, '52123456'), await customer(h, h.a, '10203040')];
+        const sales = heads([['1', '2024-03-01', '52123456', 'Laura', '300', 'Ana'], ['1', '2025-03-01', '10203040', 'Otro', '900', 'Ana']]);
+        const { sets } = await w.keep(h.a, [sales, products([['1', 'CAFE', 'Café', '1', '300'], ['1', 'TV', 'Televisor', '1', '900']], 'historical_sales', SOLD)]);
+        expect(await opened(w, laura)).toEqual([['1', [], AMBIGUOUS]]);
+        expect(await opened(w, other)).toEqual([['1', [], AMBIGUOUS]]);
+        const forget = (ids: number[]) => h.tx.import_archive_entries.updateMany({ where: { archive_id: { in: ids }, store_id: h.a.store_id }, data: { state: 'erased' } });
+        await forget(sets);
+        const dated = await w.keep(h.a, [sales, products([['1', '2024-03-01', 'CAFE', 'Café', '1', '200'], ['1', '', 'TE', 'Té', '1', '100'], ['1', '2025-03-01', 'TV', 'Televisor', '1', '900']], 'historical_sales', ['Factura', 'Fecha', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+        expect(await opened(w, laura)).toEqual([['1', ['Café', 'Té'], null]]);
+        expect(await opened(w, other)).toEqual([['1', ['Televisor'], null]]);
+        await forget(dated.sets);
+        await w.keep(h.a, [sales, products([['1', '52123456', 'CAFE', 'Café', '1', '300'], ['1', '10203040', 'TV', 'Televisor', '1', '900']], 'historical_sales', ['Factura', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+        expect(await opened(w, laura)).toEqual([['1', ['Café'], null]]);
+        expect(await opened(w, other)).toEqual([['1', ['Televisor'], null]]);
+      });
+    });
+
+    it('la devolución de esa factura no tapa lo que se vendió; dos hojas que no dicen lo mismo, tampoco se adivinan', async () => {
+      await within(async (w, h) => {
+        const laura = await customer(h, h.a, '52123456');
+        const sold = products([['FV-1', 'CAFE', 'Café', '1', '100'], ['FV-1', 'TE', 'Té', '1', '200']], 'historical_sales', SOLD);
+        await w.keep(h.a, [heads([['FV-1', '2025-03-01', '52123456', 'Laura', '300', 'Ana']]), sold, products([['FV-1', 'TE', 'Té', '-1', '-200']], 'inventory_movements', SOLD)]);
+        await w.keep(h.a, [heads([['FV-2', '2025-02-01', '52123456', 'Laura', '300', 'Ana']]), products([['FV-2', 'CAFE', 'Café', '3', '300']], 'historical_sales', SOLD), products([['FV-2', 'TE', 'Té', '1', '300']], 'historical_sales', SOLD)]);
+        await w.keep(h.a, [heads([['FV-3', '2025-01-01', '52123456', 'Laura', '300', 'Ana']]), products([['FV-3', 'CAFE', 'Café', '3', '300']], 'historical_sales', SOLD), products([['FV-3', 'CAFE', 'Café', '3']], 'historical_sales', SOLD.slice(0, 4))]);
+        expect(await opened(w, laura)).toEqual([['FV-1', ['Café', 'Té'], null], ['FV-2', [], AMBIGUOUS], ['FV-3', ['Café'], null]]);
+      });
+    });
+  });
+
+  it('una factura que nombra sus productos sin cantidad ni precio es una sola compra, con todos', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const columns = ['Factura', 'Fecha', 'NIT cliente', 'Producto', 'Total'];
+      await w.keep(h.a, [products([['FV-1', '2025-03-02', '52123456', 'Café', '1000'], ['FV-1', '2025-03-02', '52123456', 'Té', '500'], ['FV-2', '2025-03-01', '52123456', 'Pan', '80'], ['FV-3', '2025-03-01', '10203040', 'Queso', '70']], 'historical_sales', columns)]);
+      // Only its first row has the number.
+      await w.keep(h.a, [products([['FV-8', '2024-03-02', '52123456', 'Miel', '30'], ['', '', '', 'Arroz', '20'], ['FV-9', '2024-03-01', '10203040', 'Sal', '5']], 'historical_sales', columns)]);
+      // One row per sale, as always.
+      await w.keep(h.a, [products([['FV-6', '2023-03-02', '52123456', 'Mesa', '900'], ['FV-7', '2023-03-01', '52123456', 'Silla', '400']], 'historical_sales', columns)]);
+      const { data } = await list(w, laura);
+      expect(brief({ data })).toEqual([['FV-1', '2025-03-02', '1500'], ['FV-2', '2025-03-01', '80.0000'], ['FV-8', '2024-03-02', '50'], ['FV-6', '2023-03-02', '900.0000'], ['FV-7', '2023-03-01', '400.0000']]);
+      const views = await Promise.all(data.map((p: any) => detail(w, laura, p)));
+      expect(views.map((v) => v.total)).toEqual(data.map((p: any) => p.total));
+      expect(views.map((v) => v.lines.map((l: any) => [l.name, l.total]))).toEqual([[['Café', 1000], ['Té', 500]], [['Pan', 80]], [['Miel', 30], ['Arroz', 20]], [['Mesa', 900]], [['Silla', 400]]]);
+      expect(views.map((v) => v.lines_note)).toEqual([null, null, null, null, null]);
+    });
+  });
+
+  it('las filas que repiten el cliente y dejan el número en blanco no salen además como otra compra', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const columns = ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'];
+      const next = (date: string) => products([['FV-1', '2025-03-01', '52123456', 'A', 'Café', '1', '300'], ['', date, '52123456', 'B', 'Té', '1', '200'], ['', '', '', 'C', 'Pan', '1', '50'], ['', date, '52123456', 'D', 'Miel', '1', '10']], 'historical_sales', columns);
+      for (const date of ['2025-03-01', '']) {
+        const { sets } = await w.keep(h.a, [next(date)]);
+        const { data } = await list(w, laura);
+        expect(brief({ data })).toEqual([['FV-1', '2025-03-01', '560']]);
+        expect((await detail(w, laura, data[0])).lines).toHaveLength(4);
+        await h.tx.import_archive_entries.updateMany({ where: { archive_id: { in: sets }, store_id: h.a.store_id }, data: { state: 'erased' } });
+      }
+      // Of another day, it is a sale without a number.
+      await w.keep(h.a, [products([['FV-1', '2025-03-01', '52123456', 'A', 'Café', '1', '300'], ['', '2025-04-01', '52123456', 'B', 'Té', '1', '200']], 'historical_sales', columns)]);
+      expect(brief(await list(w, laura))).toEqual([[null, '2025-04-01', '200'], ['FV-1', '2025-03-01', '300']]);
+    });
+  });
+
+  it('dos exportaciones que se cruzan muestran la misma factura una vez, la que trae sus productos; la que cambió sale aparte', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const first = ['FV-1', '2025-03-01', '52123456', 'Laura', '300', 'Ana'];
+      await w.keep(h.a, [heads([first]), products([['FV-1', 'A', 'Café', '1', '300', '300']])]);
+      await w.keep(h.a, [heads([first, ['FV-2', '2025-04-01', '52123456', 'Laura', '400', 'Ana']])]);
+      await w.keep(h.a, [heads([['FV-2', '2025-04-01', '52123456', 'Laura', '900', 'Ana']])]);
+      // Both in the same import: it is one sale, and its products are of nobody else.
+      const old = ['FV-0', '2025-01-01', '52123456', 'Laura', '70', 'Ana'];
+      await w.keep(h.a, [heads([old]), heads([old, ['FV-5', '2025-01-01', '10203040', 'Otro', '5', 'Ana']]), products([['FV-0', 'P', 'Pan', '1', '70', '70']])]);
+      const body = await list(w, laura);
+      expect(brief(body)).toEqual([['FV-2', '2025-04-01', '900.0000'], ['FV-2', '2025-04-01', '400.0000'], ['FV-1', '2025-03-01', '300.0000'], ['FV-0', '2025-01-01', '70.0000']]);
+      expect(linesOf(await detail(w, laura, body.data[3]))).toEqual([['P', 1, 70]]);
+      expect(linesOf(await detail(w, laura, body.data[2]))).toEqual([['A', 1, 300]]);
+      // By pages, none is lost nor repeated.
+      const seen: unknown[] = [];
+      for (let cursor: string | undefined = '', page = 0; cursor !== undefined && page < 9; page += 1) {
+        const one = await list(w, laura, { limit: 1, ...(cursor ? { cursor } : {}) });
+        seen.push(...brief(one));
+        cursor = one.meta.next_cursor ?? undefined;
+      }
+      expect(seen).toEqual(brief(body));
+    });
+  });
+
+  it('dice qué falta: el total que el archivo no trae, el de cada producto que no se entiende, y las ventas que aún se guardan', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const run = await h.createRun(h.a, { archive_status: 'pending' });
+      expect((await list(w, laura)).meta.notice).toBeUndefined();
+      await h.tx.import_tables.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { unsupported_kind: 'historical_sales' } });
+      expect(await list(w, laura)).toMatchObject({ data: [], meta: { notice: expect.stringContaining('Todavía estamos guardando') } });
+      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status: 'complete' } });
+
+      await w.keep(h.a, [heads([['FV-1', '2025-03-02', '52123456', 'Laura', '900', 'Ana']]), products([['FV-1', 'A', 'Café', '1', '', '250'], ['FV-1', 'B', 'Té', '1', '', '250']])]);
+      await w.keep(h.a, [products([['FV-2', '2025-03-01', '52123456', 'A', 'Café', '1'], ['FV-2', '2025-03-01', '52123456', 'B', 'Té', '1']], 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad'])]);
+      const { data } = await list(w, laura);
+      expect(data.map((p: any) => [p.number, p.total, p.note])).toEqual([['FV-1', '900.0000', null], ['FV-2', null, 'No encontramos el total de esta compra en el archivo.']]);
+      expect(await detail(w, laura, data[0])).toMatchObject({ note: null, lines: [{ total: null }, { total: null }], lines_note: expect.stringContaining('no deja claro') });
+      expect(await detail(w, laura, data[1])).toMatchObject({ note: data[1].note, lines_note: null });
     });
   });
 });
