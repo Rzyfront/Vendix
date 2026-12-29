@@ -476,6 +476,37 @@ describe('VendixPrintPage', () => {
       ]);
     });
 
+    it('elegir un área que hoy saca el que imprime todo también pregunta', async () => {
+      const stations = [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }];
+      await openChoices({ ...NONE, stations }, [], [agent(), { ...BODEGA, prints_all: true, only_kds_ids: [2] }]);
+      one('scopes-kitchen_ticket')!.click();
+      await settle();
+      // La Parrilla no le llega a la bodega: no hay a quién quitársela.
+      expect(line('kitchen_ticket-1').text).not.toContain('Hoy sale');
+      expect(line('kitchen_ticket-2').text).toContain('Hoy sale en «PC bodega», que imprime todo.');
+      dialog.confirmChoice.and.resolveTo('cancel');
+      line('kitchen_ticket-2').toggle.click();
+      await settle();
+      expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+        { format_type: 'kitchen_ticket', kds_id: 2, printer_id: 7, copy: true },
+        { format_type: 'kitchen_ticket', kds_id: 2, printer_id: 20, copy: true },
+      ]);
+    });
+
+    it('la pregunta dice que las hojas siguen en el equipo que sí las imprime', async () => {
+      const laser = { ...BODEGA.printers[0], id: 21, name: 'Láser', paper_width_mm: 216 };
+      const office = { ...BODEGA, printers: [...BODEGA.printers, laser] };
+      api.agents.and.returnValue(of([agent(), office]));
+      api.routeScopes.and.returnValue(of({ ...NONE, papers: { quotation: 'sheet' } } as PrintRouteScopes));
+      api.routes.and.returnValue(of([route({ printer_id: 20 }), route({ id: 2, format_type: 'quotation', printer_id: 21 })]));
+      api.setCoverage.and.returnValue(conflict({ other_all: false, other_rules: true }));
+      dialog.confirmChoice.and.resolveTo('dismiss');
+      await open();
+      pick('all');
+      await settle();
+      expect(dialog.confirmChoice.calls.mostRecent().args[0].message).toContain('Las hojas carta siguen allá');
+    });
+
     it('si dos quieren «Todo», pregunta quién manda y no cambia nada si cierra', async () => {
       api.agents.and.returnValue(of([agent(), { ...BODEGA, prints_all: true }]));
       api.setCoverage.and.returnValue(conflict({ other_all: true, other_rules: false }));

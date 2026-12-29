@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -43,7 +44,7 @@ import { PrintDestinationsService } from './services/print-destinations.service'
 import { PrintJobsService } from './services/print-jobs.service';
 import { PrintRoutesService } from './services/print-routes.service';
 import { printAccess, visibleJobs } from './utils/print-access.util';
-import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
+import { PRINT_CHOICES_EVENT, VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
 
 /**
  * Configuración → Plantillas → Impresoras. Configurar pide `manage`; enviar a
@@ -61,6 +62,7 @@ export class VendixPrintController {
     private readonly destinations: PrintDestinationsService,
     private readonly hub: PrintAgentHubService,
     private readonly responseService: ResponseService,
+    private readonly events: EventEmitter2,
   ) {}
 
   // ------------------------------------------------------------- configuración
@@ -168,7 +170,9 @@ export class VendixPrintController {
   /** Las pantallas abiertas de la tienda dejan de usar lo viejo al instante. */
   private announceChange(id: number): void {
     const storeId = RequestContextService.getStoreId();
-    if (storeId) this.hub.notifyPanel(storeId, { type: 'print_agent.updated', data: { id } });
+    if (!storeId) return;
+    this.hub.notifyPanel(storeId, { type: 'print_agent.updated', data: { id } });
+    this.events.emit(PRINT_CHOICES_EVENT, { store_id: storeId });
   }
 
   // ---------------------------------------------------- equipo con navegador

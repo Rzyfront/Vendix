@@ -287,6 +287,13 @@ describe('KitchenTicketPrintService', () => {
     ]);
   });
 
+  it('cerrar la pregunta de dónde imprimir no es una falla', async () => {
+    restaurant({ kitchen_mode: 'physical' });
+    printViaGateway.and.resolveTo({ ...ok, documents: 0, announced: true });
+    await service().printTickets([10]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('manual en híbrido: una comanda por estación, sin reclamo', async () => {
     restaurant({ kitchen_mode: 'hybrid' });
     service().printTickets([10, 11]);

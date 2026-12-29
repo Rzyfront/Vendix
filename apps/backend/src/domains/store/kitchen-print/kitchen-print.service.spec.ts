@@ -4,6 +4,7 @@ import {
   queueComandasInTx,
   queueCorrectionInTx,
 } from '../kitchen-fire/kitchen-auto-fire.util';
+import { KitchenPrintListener } from './kitchen-print.listener';
 import { KitchenPrintService } from './kitchen-print.service';
 
 /**
@@ -231,6 +232,21 @@ describe('KitchenPrintService (QUI-1484)', () => {
     ]);
   });
 
+  it('al elegir en Impresoras quién las imprime, la que esperaba sale una vez', async () => {
+    const t = setup();
+    t.ticket();
+    await t.send();
+    await t.at(() => t.service.dispatchPending(500));
+    expect(t.tasks()).toMatchObject([{ status: 'waiting' }]);
+    const { printers } = t.linkAgent(STORE, 'Cocina');
+    t.route(STORE, 'kitchen_ticket', printers[0]);
+    const listener = new KitchenPrintListener(t.prisma, t.service, {} as any, { runInStoreContext: inStore } as any);
+    await listener.handleChoices({ store_id: STORE });
+    await listener.handleChoices({ store_id: STORE });
+    expect(t.tasks()).toMatchObject([{ status: 'queued' }]);
+    expect(t.db.rows('print_jobs')).toHaveLength(1);
+  });
+
   it('«Imprimir en este equipo» deja sin nada al equipo marcado', async () => {
     const t = setup();
     t.ticket();
@@ -337,6 +353,16 @@ describe('quién imprime las comandas', () => {
     const t = twoAreas();
     t.route(STORE, format, t.printer);
     expect(await who(t)).toEqual({ printer_ready: true, areas_without_printer: [] });
+  });
+  it('con un navegador elegido, la de tickets no cuenta: salen por él', async () => {
+    const t = setup();
+    const { printers } = t.linkAgent(STORE, 'Caja');
+    t.route(STORE, 'pos_sale_ticket', printers[0]);
+    await t.at(() => t.service.markDevice(CAJA, 'Tableta'));
+    expect(await who(t)).toEqual({ printer_ready: false, areas_without_printer: [] });
+    const areas = twoAreas();
+    await areas.at(() => areas.service.markDevice(CAJA, 'Tableta'));
+    expect(await who(areas)).toEqual({ printer_ready: false, areas_without_printer: ['Bar'] });
   });
   it('en híbrida no cuenta el área de «solo pantalla»', async () => {
     const t = twoAreas({

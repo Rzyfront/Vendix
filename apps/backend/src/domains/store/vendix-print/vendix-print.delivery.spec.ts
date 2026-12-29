@@ -350,7 +350,7 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
     });
 
     it('en vivo, cada persona recibe solo lo de su tienda y lo que puede ver', async () => {
-      const panel = new VendixPrintController(t.agents, t.routes, t.jobs, t.agentJobs, t.destinations, t.hub, {} as any);
+      const panel = new VendixPrintController(t.agents, t.routes, t.jobs, t.agentJobs, t.destinations, t.hub, {} as any, {} as any);
       const listen = async (storeId: number, permissions?: string[]) => {
         const events: any[] = [];
         const stream = await inStore(storeId, async () => ({ live: panel.stream() }), 9, permissions);

@@ -180,7 +180,8 @@ export class PrintDestinationsService {
    * ¿Las comandas tienen por dónde salir sin navegador? La general, la de la caja,
    * «Todo» o el respaldo cubren todas las áreas; si no, cada área necesita la suya.
    * `missing`: las que no tienen cuando otras sí. `screenOnly`: áreas que no
-   * imprimen. `device`: el navegador que eligió las comandas, que no cuenta en `ready`.
+   * imprimen. `device`: el navegador que eligió las comandas, que no cuenta en `ready`;
+   * va antes que «Todo» y que la caja, así que solo se le escapan las áreas con regla.
    */
   async comandaPrinters(screenOnly: ReadonlySet<number> = new Set()): Promise<{
     ready: boolean;
@@ -196,16 +197,14 @@ export class PrintDestinationsService {
       route.kds_id === null && route.places[0].agent.kind === BROWSER_AGENT;
     const device = saved.find(isDevice)?.places[0].agent ?? null;
     const kitchen = saved.filter((route) => !isDevice(route));
-    const covered = (kds_id: number | null) =>
-      decidePrint({
-        route: pickPrintRoute(routesFrom(kitchen, { kds_id }), { kds_id }),
-        general,
-        paper: 'roll',
-        origin: { kds_id },
-        register: register[0],
-      }).source !== 'browser';
+    const covered = (kds_id: number | null) => {
+      const route = pickPrintRoute(routesFrom(kitchen, { kds_id }), { kds_id });
+      if (device) return route !== null;
+      const origin = { kds_id };
+      return decidePrint({ route, general, paper: 'roll', origin, register: register[0] }).source !== 'browser';
+    };
     if (covered(null)) return { ready: true, missing: [], device };
-    if (kitchen.length === 0 && !general.some((agent) => agent.prints_all)) {
+    if (kitchen.length === 0 && (device || !general.some((agent) => agent.prints_all))) {
       return { ready: false, missing: [], device };
     }
     const areas: Array<{ id: number; name: string }> = await this.prisma.kds.findMany({
@@ -324,7 +323,8 @@ export class PrintDestinationsService {
       ...merged(stations.length ? await Promise.all(stations.map(area)) : [await area(null)]),
       ...ALL_ROUTE_FORMATS.filter((format) => format !== KITCHEN_FORMAT).flatMap((format) => {
         const row = document(format);
-        return CASH_REGISTER_FORMATS.includes(format)
+        // Una reserva sin regla propia sigue a los tickets, que pueden ir por caja.
+        return CASH_REGISTER_FORMATS.includes(format) || format === 'reservation'
           ? merged([...cash_registers.map(row), row(null)])
           : [row(null)];
       }),

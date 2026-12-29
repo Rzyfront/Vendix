@@ -139,6 +139,15 @@ describe('DirectPrintService', () => {
       expect(confirmChoice).not.toHaveBeenCalled();
     });
 
+    for (const preference of ['here', 'ask'] as const) {
+      it(`la corrección de cocina va a cocina aunque el dispositivo diga «${preference}»`, async () => {
+        savePrintDestinationPreference(preference);
+        const correction = { ...COMANDA, documentId: '10:correction:101:1:3', automatic: false };
+        expect((await direct.send(correction))?.jobs).toEqual([job]);
+        expect(confirmChoice).not.toHaveBeenCalled();
+      });
+    }
+
     it('«Preguntar» respeta la respuesta, y cerrar la pregunta no imprime', async () => {
       savePrintDestinationPreference('ask');
       expect((await direct.send(TICKET))?.jobs).toEqual([job]);

@@ -6,6 +6,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { PrintGatewayService } from '../../print-formats/services/print-gateway.service';
 import {
   AGENT_OFFLINE_AFTER_MS,
+  AGENT_OFFLINE_AFTER_MS,
   BROWSER_AGENT,
   DirectPrintFormat,
   JOB_IMAGES_FRESH_MS,
@@ -624,7 +625,8 @@ export class PrintJobsService {
    * Respaldo: pasa a ese equipo lo que el principal no pudo sacar. Solo lo que es
    * seguro que no salió: lo que nadie empezó a imprimir (`pending`: el equipo está
    * apagado o sin impresora) y lo que su equipo contestó que falló. Lo que quedó «por
-   * verificar» no se toca: pudo salir. Una hoja se mueve una sola vez, y nunca al
+   * verificar» no se toca: pudo salir. Un navegador abierto que no la pide tampoco la va
+   * a sacar: quien tiene la sesión no puede verla. Una hoja se mueve una sola vez, y nunca al
    * equipo que ya saca su copia.
    */
   private async moveToBackup(now: Date): Promise<void> {
@@ -640,11 +642,14 @@ export class PrintJobsService {
       },
       orderBy: { id: 'asc' },
       take: 50,
-      select: { ...OWN_JOB, agent_id: true, dedupe_key: true, printer: { select: PLACE_VIEW } },
+      select: { ...OWN_JOB, agent_id: true, dedupe_key: true, updated_at: true, printer: { select: PLACE_VIEW } },
     });
     for (const job of stuck) {
       if (job.content_html === null) continue;
-      if (job.status === 'pending' && isPlaceReady(job.printer, now.getTime())) continue;
+      const ignored =
+        job.printer.agent.kind === BROWSER_AGENT &&
+        now.getTime() - job.updated_at.getTime() > AGENT_OFFLINE_AFTER_MS;
+      if (job.status === 'pending' && isPlaceReady(job.printer, now.getTime()) && !ignored) continue;
       const place = backupPlace(general, paperOf(job.content_meta));
       if (!place || !isPlaceReady(place, now.getTime())) continue;
       const key = sheetKey(job.dedupe_key);

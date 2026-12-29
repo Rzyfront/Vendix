@@ -155,6 +155,56 @@ describe('qué imprime cada equipo (QUI-1494)', () => {
     });
   });
 
+  describe('una caja de rollo y una oficina con impresora de hojas', () => {
+    const office = () => {
+      const t = setup();
+      t.papers.quotation = 'sheet';
+      const render = t.render.getMockImplementation()!;
+      t.render.mockImplementation(async (...args) => ({
+        ...(await render(...args)),
+        ...(args[1] === 'quotation' && {
+          html: '<style>@page { size: 215.9mm 279.4mm; margin: 18mm; }</style>', width_mm: 215.9, is_roll: false,
+        }),
+      }));
+      const laser = t.db.add('print_printers', {
+        store_id: STORE, agent_id: t.bodega.agent.id, printer_key: 'laser', name: 'Láser', connection: 'windows',
+        paper_width_mm: 216,
+      });
+      t.db.add('quotations', { id: 50, store_id: STORE, quotation_number: 'COT-50' });
+      const all = (dto: object) => t.at(() => t.agents.setCoverage(t.caja.agent.id, { mode: 'all', ...dto }));
+      const where = async (format: string) => t.names((await t.send(format)).jobs);
+      return { ...t, laser, all, where };
+    };
+
+    it('«Pasan aquí» se lleva los tickets y deja las hojas donde estaban', async () => {
+      const t = office();
+      t.route(STORE, 'pos_sale_ticket', t.bodega.printers[0]);
+      t.route(STORE, 'quotation', t.laser);
+      await t.all({ other_rules: 'replace' });
+      expect(await t.where('pos_sale_ticket')).toEqual(['Caja']);
+      expect(await t.where('quotation')).toEqual(['Láser']);
+    });
+
+    it('si el otro solo tiene hojas no hay nada que preguntar', async () => {
+      const t = office();
+      t.route(STORE, 'quotation', t.laser);
+      await t.all({});
+      expect(await t.where('quotation')).toEqual(['Láser']);
+    });
+
+    it('«Solo este» no deja las hojas sin equipo ni repite los tickets', async () => {
+      const t = office();
+      t.bodega.agent.prints_all = true;
+      await t.all({ other_all: 'replace' });
+      expect(t.bodega.agent.prints_all).toBe(false);
+      expect(await t.where('pos_sale_ticket')).toEqual(['Caja']);
+      expect(await t.where('quotation')).toEqual(['Láser']);
+      // Al volver a elegirlo no se pierde lo que quedó allá.
+      await t.all({ other_rules: 'replace' });
+      expect(await t.where('quotation')).toEqual(['Láser']);
+    });
+  });
+
   describe('respaldo', () => {
     it('con el principal apagado sale en el respaldo, una sola vez', async () => {
       const t = setup();
@@ -257,6 +307,20 @@ describe('qué imprime cada equipo (QUI-1494)', () => {
       expect((await claim(['store:pos:access'])).map((j) => j.format_type)).toEqual(['pos_sale_ticket']);
     });
 
+    it('lo que su navegador no pide, porque quien lo usa no puede verlo, pasa al respaldo', async () => {
+      const t = setup();
+      const agent = await t.at(() => t.agents.registerBrowser(DEVICE, 'Mostrador'));
+      await t.at(() => t.agents.setCoverage(agent.id, { mode: 'all' }));
+      t.bodega.agent.is_backup = true;
+      await t.send('pos_sale_ticket');
+      const [job] = t.printJobs();
+      await t.at(() => t.jobs.settleOverdue());
+      expect(job.agent_id).toBe(agent.id);
+      job.updated_at = new Date(Date.now() - 3 * 60_000);
+      await t.at(() => t.jobs.settleOverdue());
+      expect(t.printJobs()).toMatchObject([{ status: 'pending', agent_id: t.bodega.agent.id }]);
+    });
+
     it('al registrarlo otra vez es el mismo equipo, y su clave no sale en la lista', async () => {
       const t = setup();
       await t.at(() => t.agents.registerBrowser(DEVICE, 'Mostrador'));
@@ -295,6 +359,14 @@ describe('qué imprime cada equipo (QUI-1494)', () => {
       expect(rows.map((r) => [r.scope_name, r.places[0].printer_name])).toEqual([
         ['Caja 1', 'Caja'], ['Caja 2', 'Bodega'], [null, 'Caja'],
       ]);
+    });
+
+    it('las reservas siguen a los tickets de cada caja: no dice que nadie las imprime', async () => {
+      const t = setup();
+      t.route(STORE, 'pos_sale_ticket', t.caja.printers[0], { cash_register_id: 31 });
+      t.route(STORE, 'pos_sale_ticket', t.bodega.printers[0], { cash_register_id: 32 });
+      const rows = await rowsOf(t, 'reservation');
+      expect(rows.map((r) => [r.scope_name, r.issue])).toEqual([['Caja 1', null], ['Caja 2', null], [null, 'nobody']]);
     });
 
     it('avisa si el principal no puede imprimir y muestra el respaldo', async () => {

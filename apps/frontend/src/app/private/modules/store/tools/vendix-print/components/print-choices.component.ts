@@ -233,7 +233,7 @@ export class PrintChoicesComponent {
     const chosen = this.agent().printers.find((p) => p.id === printerId);
     const printers = chosen && !usable.includes(chosen) ? [...usable, chosen] : usable;
     const others = this.otherNames(routes);
-    const all_ = this.otherInAll(paper);
+    const all_ = this.otherInAll(paper, doc.scope, scopeId, all);
 
     let note: string | null = null;
     if (chosen && !usable.includes(chosen)) {
@@ -253,7 +253,7 @@ export class PrintChoicesComponent {
       all.some((r) => r[field!] === null && printersOfRoute(r).some((id) => this.mine().has(id)))
     ) {
       note = `Ya sale aquí, con todas las ${field === 'kds_id' ? 'áreas' : 'cajas'}.`;
-    } else if (scopeId === null && all_ && !this.agent().prints_all) {
+    } else if (all_ && !this.agent().prints_all) {
       note = `Hoy sale en «${all_.name}», que imprime todo.`;
     }
     return {
@@ -282,9 +282,22 @@ export class PrintChoicesComponent {
     return new Intl.ListFormat('es').format(names);
   }
 
-  private otherInAll(paper: 'roll' | 'sheet'): PrintAgent | undefined {
+  /** Otro equipo en «Todo» que hoy saca ese documento, o el de esa área o caja. */
+  private otherInAll(
+    paper: 'roll' | 'sheet',
+    field: ScopeField | undefined,
+    scopeId: number | null,
+    routes: PrintRoute[],
+  ): PrintAgent | undefined {
+    // Un área o caja sigue primero a la regla de todas.
+    if (field && scopeId !== null && routes.some((r) => r[field] === null)) return undefined;
+    const accepts = (a: PrintAgent) => {
+      if (!field || scopeId === null) return true;
+      const only = field === 'kds_id' ? a.only_kds_ids : a.only_cash_register_ids;
+      return only.length === 0 || only.includes(scopeId);
+    };
     return this.agents().find(
-      (a) => a.id !== this.agent().id && a.prints_all && generalPrinter(a, paper),
+      (a) => a.id !== this.agent().id && a.prints_all && accepts(a) && generalPrinter(a, paper),
     );
   }
 
@@ -298,7 +311,10 @@ export class PrintChoicesComponent {
     if (!printer_id) return;
     const paper = this.scopes().papers?.[line.formats[0]] ?? 'roll';
     const named = this.otherNames(line.routes);
-    const inAll = named || line.scopeId !== null ? undefined : this.otherInAll(paper);
+    const ofDocument = this.routes().filter((r) => line.formats.includes(r.format_type));
+    const inAll = named
+      ? undefined
+      : this.otherInAll(paper, line.field, line.scopeId, ofDocument);
     const other = named || (inAll && `«${inAll.name}»`);
     let copy = false;
     if (other) {

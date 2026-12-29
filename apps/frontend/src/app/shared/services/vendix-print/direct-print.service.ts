@@ -142,8 +142,10 @@ export class DirectPrintService {
     ) {
       return null;
     }
-    // La comanda automática sale donde está la cocina, no donde está quien la envía.
-    if (!(request.automatic && format === 'kitchen_ticket')) {
+    // La comanda automática y la corrección salen donde está la cocina, no donde está
+    // quien las causa: nadie tocó «Imprimir».
+    const correction = String(request.documentId).includes(':correction:');
+    if (!(format === 'kitchen_ticket' && (request.automatic || correction))) {
       const where = await this.whereToPrint(request);
       if (where !== 'point') return this.notSent(where);
     }

@@ -231,19 +231,24 @@ export class PrintAgentsService {
   async setCoverage(id: number, { mode, other_all, other_rules }: PrintCoverageDto) {
     const agent = await this.linkedAgent(id);
     const mine = agent.printers.map((p) => p.id);
+    const papers = new Set(
+      agent.printers.filter((p) => p.is_active).map((p) => paperKindOf(p.paper_width_mm)),
+    );
     if (mode === 'all') {
       const others = { id: { not: id }, prints_all: true, revoked_at: null };
       const conflicts = {
         other_all: !other_all && (await this.prisma.print_agents.count({ where: others })) > 0,
-        other_rules: !other_rules && (await this.routes.hasOthers(mine)),
+        other_rules: !other_rules && (await this.routes.hasOthers(mine, papers)),
       };
       if (conflicts.other_all || conflicts.other_rules) {
         throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_CONFLICT_001, undefined, conflicts);
       }
       if (other_all === 'replace') {
+        const leaving = (await this.routes.generalAgents()).filter((a) => a.prints_all && a.id !== id);
+        await this.routes.keepOtherPapers(leaving, papers);
         await this.prisma.print_agents.updateMany({ where: others, data: { prints_all: false } });
       }
-      if (other_rules === 'replace') await this.routes.releaseOthers(mine);
+      if (other_rules === 'replace') await this.routes.releaseOthers(mine, papers);
     } else if (mode === 'none') {
       await this.routes.releasePrinters(mine);
     }
@@ -257,7 +262,7 @@ export class PrintAgentsService {
   private async linkedAgent(id: number) {
     const agent = await this.prisma.print_agents.findFirst({
       where: { id, revoked_at: null },
-      select: { id: true, printers: { select: { id: true, paper_width_mm: true } } },
+      select: { id: true, printers: { select: { id: true, paper_width_mm: true, is_active: true } } },
     });
     if (!agent) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_NOT_FOUND_001);
     return agent;
@@ -338,7 +343,8 @@ export class PrintAgentsService {
 
   /**
    * «Usar este equipo»: un computador con Vendix abierto imprime como los demás, con
-   * la clave que guarda su navegador. Empieza sin imprimir nada: eso se elige después.
+   * la clave que guarda su navegador. Uno nuevo empieza sin imprimir nada; al volver a
+   * registrar uno desvinculado, recupera lo que tenía elegido.
    */
   async registerBrowser(installation_id: string, name: string) {
     const store_id = RequestContextService.getStoreId();

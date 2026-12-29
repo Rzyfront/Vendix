@@ -33,7 +33,7 @@ import {
 import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { SettingChoiceComponent } from '../../../settings/center/components/setting-choice.component';
 import { PrintChoicesComponent } from './print-choices.component';
-import { routesOfAgent } from './print-documents';
+import { generalPrinter, routesOfAgent } from './print-documents';
 
 const ROLL_WIDTHS = [80, 58];
 
@@ -516,10 +516,22 @@ export class PrintAgentCardComponent {
     const names = (list: PrintAgent[]) =>
       new Intl.ListFormat('es').format(list.map((a) => `«${a.name}»`)) || 'Otro equipo';
     const answers = { ...coverage };
+    // Lo que este equipo no puede imprimir no se le quita a nadie.
+    const paperOf = (route: PrintRoute) => this.scopes().papers?.[route.format_type] ?? 'roll';
+    const lacks = (paper: 'roll' | 'sheet') =>
+      !(paper === 'roll' ? this.rolls() : this.sheets()).length;
+    const stays = (has: (paper: 'roll' | 'sheet') => boolean) =>
+      [
+        lacks('sheet') && has('sheet') && ' Las hojas carta siguen allá: este equipo no tiene impresora de hojas.',
+        lacks('roll') && has('roll') && ' Tickets y comandas siguen allá: este equipo no tiene impresora de rollo.',
+      ]
+        .filter(Boolean)
+        .join('');
     if (body.details?.other_all) {
+      const all = others.filter((a) => a.prints_all);
       const answer = await this.dialog.confirmChoice({
         title: 'Dos equipos imprimen todo',
-        message: `${names(others.filter((a) => a.prints_all))} ya imprime todo. ¿Quién manda?`,
+        message: `${names(all)} ya imprime todo. ¿Quién manda?${stays((paper) => all.some((a) => generalPrinter(a, paper)))}`,
         confirmText: 'Solo este',
         cancelText: 'Los dos',
       });
@@ -527,10 +539,11 @@ export class PrintAgentCardComponent {
       answers.other_all = answer === 'confirm' ? 'replace' : 'copy';
     }
     if (body.details?.other_rules) {
-      const busy = others.filter((a) => routesOfAgent(a, this.routes()).length);
+      const theirs = (a: PrintAgent) => routesOfAgent(a, this.routes()).map(paperOf);
+      const busy = others.filter((a) => theirs(a).some((paper) => !lacks(paper)));
       const answer = await this.dialog.confirmChoice({
         title: 'Otros ya tienen algo elegido',
-        message: `${names(busy)} ya tiene documentos elegidos. ¿Siguen saliendo allá o pasan a este equipo?`,
+        message: `${names(busy)} ya tiene documentos elegidos. ¿Siguen saliendo allá o pasan a este equipo?${stays((paper) => others.some((a) => theirs(a).includes(paper)))}`,
         confirmText: 'Pasan aquí',
         cancelText: 'Siguen allá',
       });

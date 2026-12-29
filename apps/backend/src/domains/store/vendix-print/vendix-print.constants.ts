@@ -92,6 +92,9 @@ export const localRouteFormat = (document: LocalPrintDocument): RouteFormat => {
   return document === 'refund_ticket' ? LOCAL_DOCUMENT_FORMAT : 'reservation';
 };
 
+/** Cambió qué imprime algún equipo de la tienda: `{ store_id }`. */
+export const PRINT_CHOICES_EVENT = 'vendix_print.choices_changed';
+
 /** Clase de equipo: la app instalada, o Vendix abierto en su navegador. */
 export const APP_AGENT = 'app';
 export const BROWSER_AGENT = 'browser';

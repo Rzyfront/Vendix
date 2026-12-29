@@ -296,14 +296,18 @@ export class KitchenPrintService {
     const agent = await this.agents.registerBrowser(device_key, name);
     const roll = agent.printers.find((p) => paperKindOf(p.paper_width_mm) === 'roll');
     if (roll) await this.routes.save({ format_type: KITCHEN_FORMAT, printer_id: roll.id });
-    // Lo que esperaba impresora ya tiene.
+    await this.dispatchWaiting();
+    this.announce([0]);
+    return this.status(device_key);
+  }
+
+  /** Cambió quién imprime: lo que esperaba impresora vuelve a buscarla. */
+  async dispatchWaiting(): Promise<void> {
     await this.prisma.kitchen_print_tasks.updateMany({
       where: { status: 'waiting', claim_id: null },
       data: { status: 'pending' },
     });
     await this.dispatchPending();
-    this.announce([0]);
-    return this.status(device_key);
   }
 
   /** Las comandas dejan de salir por el navegador que las tenía elegidas. */

@@ -20,6 +20,7 @@ import {
   GeneralPrintAgent,
   PrintPlace,
   PrintRouteScope,
+  generalPlace,
 } from '../utils/print-routing.util';
 
 /** Impresora a la que se le puede mandar algo. */
@@ -325,18 +326,55 @@ export class PrintRoutesService {
     }
   }
 
-  /** ¿Otra impresora que sirva tiene algo elegido? */
-  async hasOthers(keep: number[]): Promise<boolean> {
-    const routes = await this.withPlaces(await this.saved());
-    return routes.some((route) => route.places.some((place) => !keep.includes(place.id)));
+  /** Los documentos que salen en alguno de esos papeles. */
+  private async formatsOn(papers: ReadonlySet<PaperKind>): Promise<Set<RouteFormat>> {
+    const kinds = await Promise.all(ALL_ROUTE_FORMATS.map((format) => this.paperOf(format)));
+    return new Set(ALL_ROUTE_FORMATS.filter((_, i) => papers.has(kinds[i])));
   }
 
-  /** Lo que imprime cualquier otro equipo pasa a «Todo» de este. */
-  async releaseOthers(keep: number[]): Promise<void> {
+  /** ¿Otra impresora que sirva tiene elegido algo que sale en esos papeles? */
+  async hasOthers(keep: number[], papers: ReadonlySet<PaperKind>): Promise<boolean> {
+    const routes = await this.withPlaces(await this.saved());
+    if (routes.length === 0) return false;
+    const formats = await this.formatsOn(papers);
+    return routes.some(
+      (route) =>
+        formats.has(route.format_type) && route.places.some((place) => !keep.includes(place.id)),
+    );
+  }
+
+  /** Lo de los demás en esos papeles pasa a «Todo» de este; lo de otro papel sigue allá. */
+  async releaseOthers(keep: number[], papers: ReadonlySet<PaperKind>): Promise<void> {
     const mine = new Set(keep);
+    const formats = await this.formatsOn(papers);
     for (const route of await this.saved()) {
+      if (!formats.has(route.format_type)) continue;
       const others = printersOf(route).filter((id) => !mine.has(id));
       if (others.length > 0) await this.drop(route, new Set(others));
+    }
+  }
+
+  /**
+   * Esos equipos dejan «Todo», pero nadie más saca el papel que falta en `papers`: se
+   * quedan con esos documentos como elegidos. Cuentas y reservas siguen a los tickets.
+   */
+  async keepOtherPapers(
+    leaving: GeneralPrintAgent[],
+    papers: ReadonlySet<PaperKind>,
+  ): Promise<void> {
+    const covered = await this.formatsOn(papers);
+    const active = await this.activeRoutesByFormat();
+    for (const format_type of ALL_ROUTE_FORMATS) {
+      if (covered.has(format_type) || isSheetRoute(format_type)) continue;
+      const general = active
+        .get(format_type)
+        ?.some((route) => route.kds_id === null && route.cash_register_id === null);
+      if (general) continue;
+      const paper = await this.paperOf(format_type);
+      const places = leaving.flatMap((agent) => generalPlace(agent, paper) ?? []);
+      for (const [i, { id }] of places.entries()) {
+        await this.save({ format_type, printer_id: id, ...(i > 0 && { copy: true }) });
+      }
     }
   }
 
