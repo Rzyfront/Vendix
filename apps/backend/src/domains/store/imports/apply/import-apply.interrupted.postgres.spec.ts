@@ -226,7 +226,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
   let granted: readonly string[] | 'all' = 'all';
   afterEach(() => void (granted = 'all'));
 
-  const execute = (store: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma), repo = new ImportApplyRepository()) =>
+  const execute = (store: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma), repo = new ImportApplyRepository(), clock = new SystemImportApplyClock()) =>
     inStore(store, () =>
       new ImportApplyRunner(
         repo,
@@ -235,7 +235,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         tx,
         new FixedPermissions(granted),
         new ManualSignals(),
-        new SystemImportApplyClock(),
+        clock,
       ).execute(job, JOB),
     );
 
@@ -1078,6 +1078,58 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     expect((await rowsOf(job)).flatMap((r) => (r.errors as any[]) ?? [])).toEqual([]);
   });
 
+  /**
+   * Como dueño de una tienda, quiero que si cargué a mano el inventario que
+   * faltaba, «Continuar» no lo sume otra vez, aunque la hora del servidor que
+   * hizo la carga vaya adelantada.
+   */
+  it('the server of the load is ahead: what somebody loads by hand right after the page is seen, and its stock does not go in twice (u5-38)', async () => {
+    const tag = uid();
+    const rows = [1, 2].map((i) => ({ name: `Reloj ${tag} ${i}`, sku: `R-${tag}-${i}`, base_price: 1_000, stock_quantity: 5 }));
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    const other = await createRun(b, [{ target: 'products', rows }]);
+    const service = app.get(InventoryAdjustmentsService, { strict: false });
+    const busy = jest.spyOn(service, 'createAdjustmentInTransaction').mockRejectedValue(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }));
+    /** Five minutes ahead of everybody, the database too. */
+    class AheadClock extends SystemImportApplyClock {
+      override now(): number {
+        return Date.now() + 5 * 60_000;
+      }
+    }
+    for (const [store, load] of [[a, job], [b, other]] as const) {
+      const repo = new ImportApplyRepository();
+      const save = repo.saveTable.bind(repo);
+      let page = false;
+      repo.saveTable = async (client, storeId, runId, tableId, data) => {
+        await save(client, storeId, runId, tableId, data);
+        if (data.cursor) page = true;
+      };
+      /** The worker dies once its page is committed: the rounds for its stock never run. */
+      class AfterPage extends PrismaImportApplyTransactions {
+        override async run<T>(fn: (tx: ImportApplyDb) => Promise<T>, options: ImportTransactionOptions): Promise<T> {
+          if (page) throw new WorkerKilled();
+          return super.run(fn, options);
+        }
+      }
+      await execute(store, load, new AfterPage(prisma), repo, new AheadClock()).catch(() => undefined);
+    }
+    busy.mockRestore();
+    const reasons = async (load: ImportApplyJobData) => (await rowsOf(load)).map((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
+    expect([await reasons(job), await reasons(other)]).toEqual([[['stock_busy'], ['stock_busy']], [['stock_busy'], ['stock_busy']]]);
+    const stock = async (store: SpecStore) =>
+      (await productsOf(store, rows)).map((p) => p.stock_levels.reduce((sum: number, s: any) => sum + Number(s.quantity_on_hand), 0));
+    // Loaded by hand in A, and sold: it is all in its movements.
+    const [byHand] = await productsOf(a, rows);
+    await db().inventory_transactions.createMany({
+      data: [['stock_in', 5], ['sale', -5]].map(([type, quantity_change]) => ({ organization_id: a.organization_id, product_id: byHand.id, type, quantity_change })) as any,
+    });
+    expect(await goOn(a, job)).toBe('completed');
+    expect(await goOn(b, other)).toBe('completed');
+    expect([await stock(a), await reasons(job)]).toEqual([[0, 5], [['stock_moved'], []]]);
+    // The same file in the other store, where nobody touched anything.
+    expect([await stock(b), await reasons(other)]).toEqual([[5, 5], [[], []]]);
+  });
+
   // ─── Nobody presses «Continuar» (u6-32) ───────────────────────────────────
 
   /**
@@ -1533,7 +1585,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
           await db().import_staging_rows.update({ where: { id: second.id }, data: { errors: [{ code: TAX, severity: 'warning', message: 'ya' }] } });
           const said = watchNotices();
           expect(await close(a, job)).toBe(true);
-          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['pending', 'updated']);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['pending', 'unchanged']);
           expect(await Promise.all(old.map((p) => taxOf(p.id)))).toEqual(old.map(() => [1_000, true, [inc.id]]));
           expect([said(), await noticed(job)]).toEqual([[], 1]);
         });

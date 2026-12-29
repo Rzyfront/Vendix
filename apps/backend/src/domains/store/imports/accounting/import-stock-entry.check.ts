@@ -730,7 +730,12 @@ export class ImportStockEntryCheck {
     return found.map((row) => ({ ...row, place_store_id: row.place_store_id === null ? null : Number(row.place_store_id) }));
   }
 
-  /** Entries of the run with a line in the suspense account of the books of each store; `null` = not read. */
+  /**
+   * Entries of the run with a line in the suspense account of the books of each
+   * store; `null` = not read. What is in that account is read once and apart:
+   * asked for each product, a load Postgres has no statistics of yet went over
+   * every entry of the organization each time (104 s for 400 products, u5-38).
+   */
   private async unclassified(run: StagingRunRecord, stores: readonly StoreKey[]): Promise<Map<StoreKey, number> | null> {
     const { organization_id } = run;
     const out = new Map<StoreKey, number>();
@@ -742,13 +747,15 @@ export class ImportStockEntryCheck {
         const [found] = await importScopedQueryRaw<{ n: number }[]>(
           this.prisma.withoutScope() as never,
           importScopedSql`
-            SELECT COUNT(*)::int AS n FROM (${this.effects(run)}) x
-            WHERE ${tenantSql({ store_id: run.store_id }, 'x')} AND x.place_store_id IS NOT DISTINCT FROM ${store_id}::int AND x.posted AND EXISTS (
-              SELECT 1 FROM "accounting_entries" e
-              JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"
-              JOIN "chart_of_accounts" c ON c."id" = l."account_id"
-              WHERE e."organization_id" = ${organization_id} AND e."source_type" = ${INVENTORY_ADJUSTED_SOURCE_TYPE}
-                AND e."source_id" = x."ref_id" AND c."accounting_entity_id" = ${entity.id} AND c."code" = ${suspense.code})`,
+            WITH suspense AS MATERIALIZED (
+              SELECT DISTINCT e."source_id" FROM "chart_of_accounts" c
+              JOIN "accounting_entry_lines" l ON l."account_id" = c."id"
+              JOIN "accounting_entries" e ON e."id" = l."entry_id"
+              WHERE c."accounting_entity_id" = ${entity.id} AND c."code" = ${suspense.code}
+                AND e."organization_id" = ${organization_id} AND e."source_type" = ${INVENTORY_ADJUSTED_SOURCE_TYPE}
+            ), stock AS MATERIALIZED (${this.effects(run)})
+            SELECT COUNT(*)::int AS n FROM stock x JOIN suspense s ON s."source_id" = x."ref_id"
+            WHERE ${tenantSql({ store_id: run.store_id }, 'x')} AND x.place_store_id IS NOT DISTINCT FROM ${store_id}::int AND x.posted`,
         );
         out.set(store_id, found.n);
       }

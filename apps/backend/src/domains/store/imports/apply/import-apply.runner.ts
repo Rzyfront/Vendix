@@ -337,7 +337,7 @@ interface LateStockRow {
 
 /** What the notice of a row keeps to load its stock after a cut (`late`); the rest is in the row. */
 type KeptLateStock = Pick<LateStockRow, 'count_only'> & {
-  /** When its page was written: what moved before does not say someone loaded it by hand. */
+  /** When its page was written, by the clock of the database: what moved before does not say someone loaded it by hand. */
   since: string;
   derived: Pick<ImportDerivedRow, 'data' | 'group_key' | 'movement'>;
   loaded: Omit<ImportLoadedRow, 'row_id'>;
@@ -1918,7 +1918,10 @@ export class ImportApplyRunner {
       const loaded = outcomes.get(derived.row_id);
       return row && loaded ? [{ row, derived, loaded: { ...loaded }, count_only: countOnly.has(derived.row_id) }] : [];
     });
-    await this.repo.updateLateNotices(tx, run.store_id, run.id, late_stock.map((late) => ({ row_id: late.row.id, patch: { late: keptOf(late, new Date(started)) } })));
+    if (late_stock.length > 0) {
+      const since = await this.repo.pageClock(tx, run.store_id, run.id, new Date(started));
+      await this.repo.updateLateNotices(tx, run.store_id, run.id, late_stock.map((late) => ({ row_id: late.row.id, patch: { late: keptOf(late, since) } })));
+    }
     for (const id of countOnly) {
       if (stock.rows.has(id) || !outcomes.has(id)) continue;
       outcomes.set(id, stock.left_out.has(id) ? leftOut(id) : { row_id: id, outcome: 'unchanged' });
