@@ -1526,6 +1526,11 @@ export abstract class ImportRevertStore {
    * every item of the run). The central warehouse has none.
    */
   abstract affectedStoreIds(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[] | null): Promise<number[]>;
+
+  /** Warehouses of those items with no store: the central ones. `null` = this store does not tell. */
+  async centralLocationIds(_db: ImportApplyDb, _run: ImportRevertRunRow, _itemIds: readonly number[] | null): Promise<number[] | null> {
+    return null;
+  }
   /** Names of stores of the organization of the run. */
   abstract storeNames(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]): Promise<Map<number, string>>;
   /**
@@ -1660,6 +1665,8 @@ export interface ImportRevertUnitContext {
   created_products: ReadonlySet<number>;
   /** Stores the job locked (`RevertCtx.store_ids`). */
   store_ids?: readonly number[];
+  /** Central warehouses when it did (`RevertCtx.central_location_ids`). */
+  central_location_ids?: readonly number[];
 }
 
 /** Planning data of a run: live items with their handler, effects and references. */
@@ -2174,6 +2181,7 @@ export class ImportRevertEngine {
       revert_public_id: c.revert.public_id,
       now: c.now,
       ...(c.store_ids ? { store_ids: c.store_ids } : {}),
+      ...(c.central_location_ids ? { central_location_ids: c.central_location_ids } : {}),
       ...(c.attempt ? { attempt: c.attempt } : {}),
     };
     const effects = await this.store.effects(tx, c.run, described.map((i) => i.id));
@@ -2441,6 +2449,27 @@ class UndoExpiringNotDelivered extends Error {}
 
 const NOTHING_ADOPTED: ImportRevertAdoption = { adopted: 0, unrecognised: 0, gone: 0 };
 
+interface DeniedStores {
+  targets: ImportTargetKey[];
+  stores: { id: number; name: string }[];
+}
+
+const deniedStoresText = ({ targets, stores }: DeniedStores): string =>
+  `No tienes permiso para deshacer ${targets.map((t) => IMPORT_TARGET_LABELS[t]).join(', ')} en ${
+    stores.length === 1 ? `la tienda ${stores[0].name}` : `las tiendas ${stores.map(({ name }) => name).join(', ')}`
+  }`;
+
+/** What the cut load could not tell of the accounts of the rows in `scope`: each notice once, with its rows. */
+function adoptionNotices({ notices = [] }: ImportRevertAdoption, scope: readonly ImportRevertItem[]): string[] {
+  const going = new Set(scope.map((item) => `${item.table_id}:${item.row_ref}`));
+  const rows = new Map<string, Set<string>>();
+  for (const { table_id, row_ref, message } of notices) {
+    const row = `${table_id}:${row_ref}`;
+    if (going.has(row)) rows.set(message, (rows.get(message) ?? new Set<string>()).add(row));
+  }
+  return [...rows].map(([message, { size }]) => `${size === 1 ? 'En 1 fila' : `En ${size} filas`} de Empleados: ${message}`);
+}
+
 /** What an undo of a selection would do now. */
 interface Decision extends ImportRevertDecided {
   data: ImportRevertPlanData;
@@ -2652,6 +2681,7 @@ export class ImportRevertService {
       { nodes: new Set(left.nodes), value: left.value },
     );
     const soft = plan.soft_dependencies.filter((s) => !onlyHeld || s.direction !== 'opening_only' || request.include_soft);
+    const denied = this.permissions ? await this.deniedStores(db, run, plan.scope, caller) : null;
     const preview: ImportRevertPreview = {
       to_revert: plan.scope.length - blocks.length,
       blocked: listed.map((b) => {
@@ -2699,6 +2729,8 @@ export class ImportRevertService {
       unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + adoption.gone + (await this.interrupted.toCheck(db, run.store_id, run.id)),
       notices: [
+        ...(denied ? [`${deniedStoresText(denied)}. Mientras no lo tengas, no podrás deshacer esta selección`] : []),
+        ...adoptionNotices(adoption, plan.scope),
         ...d17.map(({ text }) => text),
         ...(await this.engine.notices(db, run, plan.scope, held, data.live, canRead(DOCUMENT_TARGETS.entry, caller))),
         // Everything rejected: there is nothing left to ask for.
@@ -2924,7 +2956,19 @@ export class ImportRevertService {
     scope: readonly ImportRevertItem[],
     caller: Caller,
   ): Promise<void> {
-    if (!run.org_scope || caller.granted === 'all' || scope.length === 0) return;
+    const denied = await this.deniedStores(db, run, scope, caller);
+    if (!denied) return;
+    throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, `${deniedStoresText(denied)}. No se deshizo nada.`, denied);
+  }
+
+  /** The other stores where the person may not undo what the import left there; `null` = none. */
+  private async deniedStores(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    scope: readonly ImportRevertItem[],
+    caller: Caller,
+  ): Promise<DeniedStores | null> {
+    if (!run.org_scope || caller.granted === 'all' || scope.length === 0) return null;
     if (!this.permissions) throw new Error('An organization undo needs the permissions of each store');
     const stores = await this.store.affectedStoreIds(db, run, scope.map((i) => i.id));
     const snapshot = {
@@ -2946,16 +2990,9 @@ export class ImportRevertService {
       denied.push(store_id);
       for (const target of missing) targets.add(target);
     }
-    if (denied.length === 0) return;
+    if (denied.length === 0) return null;
     const names = await this.store.storeNames(db, run, denied);
-    const said = denied.map((id) => names.get(id) ?? `n.º ${id}`);
-    throw new VendixHttpException(
-      ErrorCodes.AUTH_PERM_001,
-      `No tienes permiso para deshacer ${[...targets].map((t) => IMPORT_TARGET_LABELS[t]).join(', ')} en ${
-        said.length === 1 ? `la tienda ${said[0]}` : `las tiendas ${said.join(', ')}`
-      }. No se deshizo nada.`,
-      { targets: [...targets], stores: denied.map((id, i) => ({ id, name: said[i] })) },
-    );
+    return { targets: [...targets], stores: denied.map((id) => ({ id, name: names.get(id) ?? `n.º ${id}` })) };
   }
 
   /** Expanded scope of a new undo: 403 without a permission, 409 with nothing to undo. */
@@ -3906,6 +3943,19 @@ export class PrismaImportRevertStore extends ImportRevertStore {
         ORDER BY l."store_id"`,
     );
     return found.map((row) => Number(row.store_id));
+  }
+
+  override async centralLocationIds(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[] | null): Promise<number[]> {
+    const which = itemIds === null ? Prisma.empty : Prisma.sql`AND f."item_id" = ANY(${[...itemIds]}::bigint[])`;
+    const found = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`
+        SELECT DISTINCT l."id" FROM "import_run_effects" f
+        JOIN "inventory_locations" l ON l."id" = f."location_id" AND l."organization_id" = f."organization_id"
+        WHERE ${tenantSql(storeScope(run.store_id), 'f')} AND f."run_id" = ${run.id}
+          AND f."kind" = 'inventory_adjustment' AND l."store_id" IS NULL ${which}`,
+    );
+    return found.map((row) => Number(row.id));
   }
 
   async storeNames(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]): Promise<Map<number, string>> {

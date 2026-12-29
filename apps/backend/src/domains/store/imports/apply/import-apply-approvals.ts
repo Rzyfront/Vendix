@@ -95,9 +95,10 @@ export function importApprovalWithdrawal(
   handler: ImportApplyHandler | null | undefined,
   table: ApprovalTable & Pick<ImportApplyTableRow, 'id'>,
   decisions: Partial<Record<string, string>>,
+  options: { limited?: boolean } = {},
 ): ((after: number) => Promise<{ closed: number; failed: number; next: number | null }>) | null {
   const stock = importAdjustmentsExcluded(decisions) ? approvalsOf(registry, handler, table)?.stock : null;
-  return stock?.withdrawApprovals ? (after) => stock.withdrawApprovals!(String(table.id), after) : null;
+  return stock?.withdrawApprovals ? (after) => stock.withdrawApprovals!(String(table.id), after, options) : null;
 }
 
 /** A table whose adjustments «Excluir ajustes y seguir» leaves out, with how many rows still to load. */

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
+import { EMPLOYEE_UNDO_NOTICES } from '../adapters/employees.import-target';
 import { ImportApplyRepository, type ImportApplyDb, type ImportApplyTableRow } from '../apply/import-apply.repository';
 import {
   IMPORT_APPLY_INTERRUPTED,
@@ -44,6 +45,14 @@ export interface ImportRevertAdoption {
   unrecognised: number;
   /** Marked rows that are not in the file any more: nothing says what they left, «Continuar» neither. */
   gone: number;
+  /** What the undo will do with the account of a row, that nobody could tell for sure. */
+  notices?: ImportRevertAdoptionNotice[];
+}
+
+export interface ImportRevertAdoptionNotice {
+  table_id: string;
+  row_ref: string;
+  message: string;
 }
 
 export abstract class ImportRevertInterruptedPages {
@@ -95,12 +104,13 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     snapshot: ImportJobSnapshot,
     options: { settle: boolean; now: Date },
   ): Promise<ImportRevertAdoption> {
-    const total: ImportRevertAdoption = { adopted: 0, unrecognised: 0, gone: 0 };
+    const total = { adopted: 0, unrecognised: 0, gone: 0, notices: [] as ImportRevertAdoptionNotice[] };
     for (const table of (await this.repo.loadTables(db, snapshot.store_id, snapshot.run_id)).filter(isCut)) {
       const part = await this.adoptTable(db, table, snapshot, options);
       total.adopted += part.adopted;
       total.unrecognised += part.unrecognised;
       total.gone += part.gone;
+      total.notices.push(...(part.notices ?? []));
     }
     if (options.settle && total.adopted + total.unrecognised > 0) {
       await settleRowOutcomes(db, { id: snapshot.run_id, store_id: snapshot.store_id });
@@ -142,7 +152,13 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     const results = [...adopted.values()] as ImportApplyRowResult[];
     if (handler && results.length > 0) await this.saveItems(tx, run, table, handler, rows, results, ctx, now);
     if (settle) await this.settleRows(tx, run, table, handler, rows, results, [...rejected], gone);
-    return { adopted: adopted.size, unrecognised: rejected.size, gone: gone.length };
+    const refs = new Map(rows.map((row) => [String(row.id), row.row_ref]));
+    const notices = results.flatMap((result) =>
+      (result.notices ?? []).flatMap(({ code, message }) =>
+        EMPLOYEE_UNDO_NOTICES.has(code) ? [{ table_id: String(table.id), row_ref: refs.get(String(result.row_id)) ?? '', message }] : [],
+      ),
+    );
+    return { adopted: adopted.size, unrecognised: rejected.size, gone: gone.length, notices };
   }
 
   /** The undo already says how many there are (`gone`): the mark does not keep the run waiting for them. */

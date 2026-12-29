@@ -737,6 +737,22 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
     });
   });
 
+  it('una rechazada, una pendiente y una aprobada en la misma página: queda 1 pendiente, no 2 (u5-51)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'inventory_adjustments', {
+          onPage: () => {
+            // A target that says how many it asked for and not how many wait.
+            throw Object.assign(new ImportApprovalRequiredError('pending', 3, 1, 9), { rejected: 1, pending: undefined });
+          },
+        }),
+      ]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'inventory_adjustments', movement: 'stock_count', rows: skus('A', 3) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('needs_input');
+      expect((await runRow(h, run.id)).error_detail.approval).toMatchObject({ required: 3, approved: 1, pending: 1 });
+    });
+  });
+
   it('requestApprovals con solicitudes pendientes (SP21) → needs_input/approval antes de escribir la tabla', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, (e) => [
