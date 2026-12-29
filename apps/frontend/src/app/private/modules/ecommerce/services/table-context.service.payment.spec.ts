@@ -60,6 +60,14 @@ describe('TableContextService — espera del pago del comensal (QUI-1351)', () =
     expect(service.pendingAwaitsBank()).toBeTrue();
   });
 
+  it('QUI-1488: con otro comprobante, lo rechazado vuelve a esperar y ya no se puede pagar otra vez', () => {
+    service.applyBill({ ...bill(25000, [{ ...PENDING, bank_rejected: true }]), payable_amount: 25000 });
+    service.uploadPaymentReceipt(8, new File(['x'], 'recibo.png')).subscribe();
+    http.expectOne((r) => r.url.endsWith('/payments/8/receipt')).flush({ success: true });
+    expect(service.pendingAwaitsBank()).toBeTrue();
+    expect(service.bill()?.payable_amount).toBe(5000);
+  });
+
   it('se perdió el aviso: al releer la cuenta, el pago que ya no está pendiente se suelta', () => {
     service.paymentPending.set(WAITING);
     service.getMyBill().subscribe();

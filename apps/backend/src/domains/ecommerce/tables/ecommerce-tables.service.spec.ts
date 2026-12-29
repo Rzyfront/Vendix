@@ -776,6 +776,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         await expect(
           service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL } as any),
         ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL, payable_amount: 20000 });
         await pay();
         expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(20000);
       });
@@ -1161,6 +1162,21 @@ describe('EcommerceTablesController — session_moved en el stream del comensal'
       const projected = (controller as any).projectForDiner(paid);
       expect(projected).toMatchObject({ type: 'session_paid', table_session_id: SOURCE_SESSION_ID });
       expect(projected).not.toHaveProperty('order_id');
+    });
+  });
+
+  describe('QUI-1488: cambió un pago de la cuenta', () => {
+    const changed = (order_id: number, reason = 'payment') => ({ type: 'order.list_updated', data: { order_id, reason } });
+    const binding = { table_id: SOURCE_TABLE_ID, session_id: SOURCE_SESSION_ID, order_id: 888901 };
+
+    it('le avisa solo al comensal de esa cuenta que la vuelva a leer, sin datos', () => {
+      expect(match(changed(888901), binding)).toBe(true);
+      expect(match(changed(888902), binding)).toBe(false);
+      expect(match(changed(888901, 'dispatch'), binding)).toBe(false);
+      expect(match(changed(888901), { ...binding, order_id: null })).toBe(false);
+      const projected = (controller as any).projectForDiner(changed(888901));
+      expect(Object.keys(projected).sort()).toEqual(['ts', 'type']);
+      expect(projected.type).toBe('bill_updated');
     });
   });
 

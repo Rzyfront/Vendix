@@ -1065,9 +1065,9 @@ export class MetaWhatsappInboundService {
 
   /**
    * QUI-1217 (decision 9C): a customer «responded» to a campaign message when
-   * any message of theirs but an opt-out arrives within 72 h of it, or they tap a button of
-   * that template (the reply quotes it in `context.id`, at any time). Only
-   * the first reply is kept.
+   * any message of theirs but an opt-out arrives within 72 h of it, or they
+   * tap a button of that template (the reply quotes it in `context.id`, at any
+   * time). Only the first reply is kept.
    */
   private async markCampaignReply(
     conversationId: number,

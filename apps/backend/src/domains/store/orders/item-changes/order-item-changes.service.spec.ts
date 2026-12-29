@@ -587,7 +587,8 @@ describe('OrderItemChangesService (QUI-650)', () => {
     await expect(applyV(removing, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' })).rejects.toBe(error);
     expect(refuses).toHaveBeenCalledWith(removing.db, ORDER_ID);
 
-    const adding = build([mkLine(1), mkLine(2)], { payments });
+    // Dos líneas de 20 con impuesto de 2 cada una, más propina de 5.
+    const adding = build([mkLine(1), mkLine(2)], { payments, grand_total: 49 });
     const untouched = jest.fn();
     (adding.orderFlow as any).assertAwaitedTransfersStillFitInTx = untouched;
     await applyV(adding, { update: [{ order_item_id: 1, quantity: 3 }] });

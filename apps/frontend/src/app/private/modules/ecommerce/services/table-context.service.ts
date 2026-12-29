@@ -291,6 +291,8 @@ export interface TableBill {
   total_paid?: number;
   /** Outstanding balance = grand_total − total_paid (backend getBill). Optional. */
   balance_due?: number;
+  /** QUI-1488 — lo que se puede pagar ya: el saldo sin lo que se verifica en el banco. */
+  payable_amount?: number;
   /** Aditivo (C.8) — impuesto total de la cuenta. Optional por compatibilidad. */
   tax_amount?: number;
   /**
@@ -998,14 +1000,19 @@ export class TableContextService {
         map(() => {
           this.receiptSentFor.update((ids) => new Set([...ids, paymentId]));
           // QUI-1488 — con un comprobante nuevo, el pago rechazado vuelve a esperar al banco.
-          this.bill.update((bill) =>
-            bill && {
+          this.bill.update((bill) => {
+            const rejected = bill?.pending_payments?.find((p) => p.payment_id === paymentId && p.bank_rejected);
+            if (!bill || !rejected) return bill;
+            return {
               ...bill,
+              ...(bill.payable_amount == null
+                ? {}
+                : { payable_amount: Math.max(bill.payable_amount - rejected.amount, 0) }),
               pending_payments: bill.pending_payments?.map((p) =>
-                p.payment_id === paymentId && p.bank_rejected ? { ...p, bank_rejected: false, awaiting_bank: true } : p,
+                p === rejected ? { ...p, bank_rejected: false, awaiting_bank: true } : p,
               ),
-            },
-          );
+            };
+          });
         }),
       );
   }

@@ -10946,7 +10946,13 @@ export class OrderFlowService {
       const settle = async () => {
         await this.settleAccountAfterDeliveredCancelInTx(
           tx, order, settledPayment != null, coupon, opts.acceptCouponLoss,
-        );
+        ).catch(async (error: unknown) => {
+          // QUI-1488 — si una transferencia en espera no cabe, se dice antes de devolver el sobrante.
+          if (error instanceof CancelLeavesSurplusError) {
+            await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+          }
+          throw error;
+        });
         if ((order.payments ?? []).some(isPendingTablePayment)) {
           await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
         }

@@ -15,6 +15,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
   type Payment = {
     id: number; state: string; amount: number; transaction_id?: string;
     store_payment_method?: { system_payment_method: { processing_mode: string } };
+    gateway_response?: Record<string, unknown>;
   };
   interface Opts {
     /** Producto que se cancela: 3 unidades. El otro producto completa el total. */
@@ -151,9 +152,9 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     const history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
     const money = {
       getOptions: jest.fn(async () => ({
-        now: { paid: payments.reduce((sum, p) => sum + p.amount, 0) },
+        now: { paid: payments.filter((p) => p.state === 'succeeded').reduce((sum, p) => sum + p.amount, 0) },
         blocked_reason: null,
-        payments: payments.map((p) => ({
+        payments: payments.filter((p) => p.state === 'succeeded').map((p) => ({
           id: p.id,
           available: p.amount,
           methods: [
@@ -305,6 +306,32 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         { order_item_id: ITEM, total_cost: 3000, cost_exits: [{ order_item_id: ITEM, cost: 3000 }] },
       ]);
       expect(announced()[0]).not.toHaveProperty('cancel_event_id');
+    });
+
+    it('QUI-1488: con una transferencia de la mesa en espera no devuelve dinero ni cancela', async () => {
+      const waiting = (metadata: Record<string, unknown> = {}) => build({
+        payments: [
+          { id: 1, state: 'succeeded', amount: 70000 },
+          {
+            id: 2, state: 'pending', amount: 10000,
+            gateway_response: { table_session_id: 5, metadata: { awaiting_bank: true, ...metadata } },
+          },
+        ],
+      });
+      const surplus = { method: 'cash' as const, amount: 10000 };
+      const ctx = waiting();
+      for (const decision of [{}, { surplus }]) {
+        await expect(ctx.cancel(decision)).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+      }
+      expect(ctx.money.refund).not.toHaveBeenCalled();
+      expect(ctx.line.cancelled_at).toBeNull();
+      expect(ctx.header.grand_total).toBe(80000);
+
+      // Rechazada en Pagos ya no se espera: devuelve el sobrante y cancela.
+      const rejected = waiting({ bank_rejected_at: '2026-12-29T10:00:00.000Z' });
+      await rejected.cancel({ surplus });
+      expect(rejected.money.refund).toHaveBeenCalledTimes(1);
+      expect(rejected.line.cancelled_at).toBeInstanceOf(Date);
     });
 
     it('si el sobrante cambió, no mueve dinero y vuelve a preguntar', async () => {

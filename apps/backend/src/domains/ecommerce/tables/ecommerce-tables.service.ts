@@ -245,6 +245,8 @@ export interface BillView {
   total_paid: number;
   /** Outstanding amount the diner still owes (see `dinerBalanceDue`). */
   balance_due: number;
+  /** QUI-1488 — lo que se puede pagar ya: el saldo sin lo que se verifica en el banco. */
+  payable_amount: number;
   /**
    * QUI-1351 — manual payments still waiting for the cash register, so the diner
    * can attach the receipt after reloading the page. Never the file itself.
@@ -364,6 +366,15 @@ function dinerBalanceDue(
     return creditOrderBalanceDue(order, order.payments);
   }
   return Math.max(Math.round((grandTotal - dinerPaidAmount(order)) * 100) / 100, 0);
+}
+
+/**
+ * QUI-1488 — lo que ya espera al banco está comprometido: pagarlo otra vez le
+ * cobraría dos veces al comensal.
+ */
+function dinerPayable(payments: Parameters<typeof awaitingBankAmount>[0], balanceDue: number) {
+  const awaited = awaitingBankAmount(payments);
+  return { awaited, payable: Math.max(Math.round((balanceDue - awaited) * 100) / 100, 0) };
 }
 
 /**
@@ -1297,6 +1308,7 @@ export class EcommerceTablesService {
       grand_total: Number(order?.grand_total ?? 0),
       total_paid: totalPaid,
       balance_due: balanceDue,
+      payable_amount: dinerPayable(orderRow?.payments ?? [], balanceDue).payable,
       pending_payments: await this.listDinerPendingPayments(session.order_id, balanceDue),
       suggested_tip: suggestedTip,
       currency: orderRow?.currency ?? 'COP',
@@ -1606,10 +1618,7 @@ export class EcommerceTablesService {
       Number(order.grand_total),
     );
 
-    // QUI-1488 — lo que ya espera al banco está comprometido: pagarlo otra vez
-    // le cobraría dos veces al comensal.
-    const awaited = awaitingBankAmount(order.payments ?? []);
-    const payable = Math.max(Math.round((balanceDue - awaited) * 100) / 100, 0);
+    const { awaited, payable } = dinerPayable(order.payments ?? [], balanceDue);
 
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is
