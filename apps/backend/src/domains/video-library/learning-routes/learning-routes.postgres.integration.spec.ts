@@ -416,7 +416,7 @@ describeDestructiveE2E('Rutas de aprendizaje contra Postgres real (QUI-1503)', (
     expect((await seen()).exam_result).toMatchObject({ correct: 3, total: 3 });
     expect((await seen(as(beto, shop))).exam_result).toMatchObject({ correct: 0, total: 3 });
 
-    for (const bad of [{ x: 0 }, { a: 2 }])
+    for (const bad of [{ x: 0 }, { a: 2 }] as Record<string, number>[])
       await expect(answer(bad)).rejects.toMatchObject({ errorCode: 'SYS_VALIDATION_001' });
     await expect(answer({ a: 1 }, 9)).rejects.toMatchObject({ errorCode: 'SYS_NOT_FOUND_001' });
     await expect(
