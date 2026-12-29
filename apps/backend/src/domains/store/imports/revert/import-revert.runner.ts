@@ -508,12 +508,14 @@ export class ImportRevertRunner {
 
   /** Recovery: closes an undo whose job is gone for good (no live job, attempts exhausted). */
   async abandon(run: ImportRevertRunRow, revert: ImportRevertRow): Promise<ImportRevertOutcome> {
+    const stores = await this.otherStores(run, revert);
     const state: RevertState = {
       data: {} as ImportRevertJobData,
       jobId: run.apply_job_id ?? '',
       run,
       revert,
-      keys: this.keysOf(run, revert, await this.otherStores(run, revert)),
+      keys: this.keysOf(run, revert, stores),
+      stores: [run.store_id, ...stores],
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),

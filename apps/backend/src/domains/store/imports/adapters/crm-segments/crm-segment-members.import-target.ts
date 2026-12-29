@@ -624,6 +624,8 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
         return { row_id: row.id, status: 'error', action: 'error', existing_id: null, issues: resolution.ok ? [] : resolution.issues };
       }
       const key = resolution.ok ? memberKey(loadable.segment.id, resolution.customer_id) : `${loadable.segment.id}:new:${resolution.new_customer?.row_id}`;
+      // Found by one datum while another is of nobody: it may be somebody else.
+      const partial = loadable.warnings.filter((i) => i.code === 'partial_match');
       const first = seen.get(key);
       if (first) {
         return {
@@ -631,7 +633,10 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
           status: 'warning',
           action: 'skip',
           existing_id: null,
-          issues: [issue(undefined, 'duplicate_in_file', `El cliente se repite en otra fila del archivo (${first}); entra una sola vez`, 'warning')],
+          issues: [
+            issue(undefined, 'duplicate_in_file', `El cliente se repite en otra fila del archivo (${first}); entra una sola vez`, 'warning'),
+            ...partial,
+          ],
         };
       }
       seen.set(key, row.row_ref);
@@ -641,11 +646,7 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
           status: 'warning',
           action: 'skip',
           existing_id: resolution.customer_id,
-          // Found by one datum while another is of nobody: the member may be somebody else.
-          issues: [
-            issue(undefined, 'already_member', CRM_SEGMENT_MEMBER_TEXTS.alreadyMember, 'warning'),
-            ...loadable.warnings.filter((i) => i.code === 'partial_match'),
-          ],
+          issues: [issue(undefined, 'already_member', CRM_SEGMENT_MEMBER_TEXTS.alreadyMember, 'warning'), ...partial],
         };
       }
       return {

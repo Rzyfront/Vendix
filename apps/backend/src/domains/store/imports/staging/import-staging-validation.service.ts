@@ -152,6 +152,13 @@ interface ValidatingHandler {
    * table joined, left or changed its printed header.
    */
   documentTables?(scope: { table_id: string; run_id: number; regroup?: boolean }): Promise<readonly string[]>;
+  /**
+   * Tables of the run, or of one file, the target keeps apart from the lines of their document
+   * (u5-26): its box of totals (`box`) or the copy of a page (`copy`). The
+   * check of the document adds up the same lines the target loads. What the
+   * check finds reaches the target in `document_header.check`.
+   */
+  asideTables?(scope: { run_id: number; source_id?: number }): Promise<ReadonlyMap<string, 'box' | 'copy'>>;
 }
 
 interface TableValidationContext {
@@ -517,6 +524,10 @@ export class ImportStagingValidationService {
           ).map(({ id }) => id.toString()),
     );
     const pageOf = (table: StagingTableRecord) => documentTablePage(table) ?? 0;
+    const aside = new Map<string, 'box' | 'copy'>();
+    for (const handler of new Set(tables.map((table) => this.handlerOf(table)))) {
+      (await handler?.asideTables?.({ run_id: run.id, source_id: sourceId }))?.forEach((as, id) => aside.set(id, as));
+    }
     for (const id of new Set(tables.map((table) => table.source_id))) {
       const mine = tables.filter((table) => table.source_id === id).sort((a, b) => pageOf(a) - pageOf(b) || (a.id < b.id ? -1 : 1));
       const source = (await this.prisma.import_sources.findFirst({
@@ -526,7 +537,12 @@ export class ImportStagingValidationService {
       const rows = new Map<string, StagingRowRecord>();
       const read: DocumentCheckTable[] = [];
       for (const table of mine) {
-        read.push({ ...(await this.documentTable(run, table, source?.format_class === 'image', rows, checkpoint)), partial: retried.has(table.id.toString()) });
+        const key = table.id.toString();
+        read.push({
+          ...(await this.documentTable(run, table, source?.format_class === 'image', rows, checkpoint)),
+          partial: retried.has(key),
+          ...(aside.has(key) ? { included: false, copy: aside.get(key) === 'copy' } : {}),
+        });
       }
       const result = validateDocumentExtraction(read);
       await this.saveDocumentDoubts(run, rows, result);
@@ -545,7 +561,34 @@ export class ImportStagingValidationService {
         });
       }
       await this.syncDocumentTotalCards(run, mine, result);
+      await this.retellTotals(run, mine, result, checkpoint);
     }
+  }
+
+  /**
+   * A target that makes one record of a document says that its total does not
+   * match unless the card of this check already asks (u5-26). Its rows were
+   * validated before the check: they are again when the card opened, closed or
+   * covers other pages. `tables` still have the header of before.
+   */
+  private async retellTotals(run: StagingRunRecord, tables: readonly StagingTableRecord[], result: DocumentCheckResult, checkpoint?: () => Promise<void>): Promise<void> {
+    /** Each table → the first one that is asked about with it, and of how many lines; `null` = nothing is asked. */
+    const asked = (totalOf: (table: StagingTableRecord) => unknown): (string | null)[] => {
+      const keys = tables.map((table) => {
+        const total = dataOf(totalOf(table));
+        return total.balanced === false ? { all: JSON.stringify(total), lines: total.line_count } : null;
+      });
+      return keys.map((key) => key && `${keys.findIndex((other) => other?.all === key.all)}:${key.lines}`);
+    };
+    const before = asked((table) => dataOf(dataOf(table.document_header).check).total);
+    const after = asked((table) => result.tables.get(table.id.toString())?.total);
+    const again = new Set<bigint>();
+    for (const [i, table] of tables.entries()) {
+      if (before[i] === after[i] || again.has(table.id) || !this.handlerOf(table)?.asideTables) continue;
+      again.add(table.id);
+      (await this.documentTables(run, table, false)).forEach((id) => again.add(id));
+    }
+    await this.revalidateDocuments(run, [...again], checkpoint);
   }
 
   /** `rows` and the ones that take the same choice: a product goes with its variants (§18.4.3). */

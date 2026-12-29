@@ -300,8 +300,8 @@ export async function* jsonTable(
   locator: string,
   ctx: TabularExtractorContext,
 ): AsyncGenerator<TabularChunk> {
-  const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
-  const maxColumns = IMPORT_LIMITS.maxColumnsPerTable;
+  const maxRows = ctx.whole ? Number.POSITIVE_INFINITY : (ctx.maxRows ?? IMPORT_MAX_ROWS);
+  const maxColumns = ctx.whole ? Number.POSITIVE_INFINITY : IMPORT_LIMITS.maxColumnsPerTable;
   const headers: string[] = [];
   const index = new Map<string, number>();
   let rows: unknown[][] = [];

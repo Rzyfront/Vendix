@@ -12,15 +12,19 @@
  * ranges and decimals (the row cap has to be known before any row goes out);
  * the second one hands its rows over.
  *
- * What is not written as every spreadsheet writes it (rows out of order, a
- * shared string that does not exist, UTF-16, a sheet kept out of worksheets/)
- * throws NOT_STREAMABLE during the first reading and is read whole, as xls and
- * ods are. The thread says so ('read_whole'): it costs the memory of before.
+ * What is not written as every spreadsheet writes it (rows out of order or
+ * without their end, a shared string that does not exist, UTF-16, a sheet kept
+ * out of worksheets/) throws NOT_STREAMABLE during the first reading and is
+ * read whole, as xls and ods are. The thread says so ('read_whole'): it costs
+ * the memory of before.
  */
 export const XLSX_STREAM_SOURCE = String.raw`
 const NOT_STREAMABLE = new Error('not streamable');
 /** The XML before the rows; a sheet that has not reached them by here is not a usual one. */
 const MAX_HEAD_BYTES = 8 * 1024 * 1024;
+/** The cells of a row without its end; a real row takes far less. */
+const MAX_ROW_BYTES = 8 * 1024 * 1024;
+const CELL_TAG = /<(?:\w+:)?c[ \/>]/;
 const NO_BYTES = Buffer.alloc(0);
 const PIECE_BYTES = 256 * 1024;
 
@@ -54,6 +58,23 @@ function zipFilesOf(entries, given) {
   return files;
 }
 
+/** The workbook read with a mark in the place of the rows of each of these parts, and the files it was read from. */
+function markedBook(XLSX, entries, parts) {
+  const files = zipFilesOf(entries, (name) => {
+    const i = parts.findIndex((e) => e.entryName === name);
+    if (i >= 0) return Buffer.from('<worksheet><sheetData><row r="1"><c r="A1" t="str"><v>@@part:' + i + '</v></c></row></sheetData></worksheet>');
+    return /sharedStrings\.xml$/i.test(name) ? Buffer.from('<sst></sst>') : null;
+  });
+  return { files, wb: XLSX.parse_zip({ files }, { type: 'buffer', dense: true, cellNF: true, cellHTML: false }) };
+}
+
+/** The part a sheet of a marked workbook comes from; undefined when it is none of them. */
+function markedPart(ws, parts) {
+  const first = ws && ws['!data'] && ws['!data'][0] && ws['!data'][0][0];
+  const mark = /^@@part:(\d+)$/.exec(first && typeof first.v === 'string' ? first.v : '');
+  return mark ? parts[Number(mark[1])] : undefined;
+}
+
 /** The workbook without the rows of its sheets, or null when it is not an xlsx. */
 function openStreamed(XLSX) {
   const entries = zipEntries();
@@ -62,21 +83,14 @@ function openStreamed(XLSX) {
     if (entries.some((e) => /(^|\/)workbook\.xml$/i.test(e.entryName))) throw NOT_STREAMABLE;
     return null;
   }
-  const markOf = (name) => {
-    const i = parts.findIndex((e) => e.entryName === name);
-    if (i >= 0) return Buffer.from('<worksheet><sheetData><row r="1"><c r="A1" t="str"><v>@@part:' + i + '</v></c></row></sheetData></worksheet>');
-    return /sharedStrings\.xml$/i.test(name) ? Buffer.from('<sst></sst>') : null;
-  };
-  const files = zipFilesOf(entries, markOf);
-  const wb = XLSX.parse_zip({ files }, { type: 'buffer', dense: true, cellNF: true, cellHTML: false });
+  const { files, wb } = markedBook(XLSX, entries, parts);
   const directory = wb.Directory || {};
   const book = { files, wb, strings_part: partName(directory.sst), styles_part: partName(directory.style) };
   lightenBook(book, partName((directory.workbooks || [])[0]));
   book.strings = sharedStringsOf(entries, book.strings_part);
   book.sheets = sheetsOf(XLSX, wb).map((s) => {
-    const first = s.ws && s.ws['!data'] && s.ws['!data'][0] && s.ws['!data'][0][0];
-    const mark = /^@@part:(\d+)$/.exec(first && typeof first.v === 'string' ? first.v : '');
-    if (!mark) {
+    const part = markedPart(s.ws, parts);
+    if (!part) {
       // A chart, macro or dialog sheet: already read, and small. Any other one
       // without its mark has rows this reader does not see.
       if (s.ws && s.ws['!type']) return { ...s, ws: denseSheet(XLSX, s.ws) };
@@ -84,7 +98,7 @@ function openStreamed(XLSX) {
     }
     const comments = [];
     s.ws['!data'].forEach((row, r) => row.forEach((cell, c) => { if (cell && cell.c) comments.push({ r, c }); }));
-    return { ...s, ws: null, part: parts[Number(mark[1])], comments };
+    return { ...s, ws: null, part, comments };
   });
   return book;
 }
@@ -310,15 +324,36 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
   let rowsEnd = '';
   let rest = NO_BYTES;
   let tail = null;
+  // What is read and still without the end of its row. It is put together only
+  // once that end arrives: looking for it again from the start with every
+  // piece would cost the square of the size.
+  let held = [];
+  let seam = NO_BYTES;
+  let openBytes = 0;
+  const hold = (piece) => {
+    held.push(piece);
+    // An end may be split between two pieces.
+    seam = Buffer.concat([seam, piece.subarray(-rowsEnd.length)]).subarray(1 - rowsEnd.length);
+    // Rows without cells («<row/>») have no end to wait for.
+    if (openBytes || CELL_TAG.test(piece.toString('latin1'))) openBytes += piece.length;
+    if (openBytes > MAX_ROW_BYTES) throw NOT_STREAMABLE;
+  };
   for await (const piece of entryStream(s.part)) {
     if (tail) { tail.push(piece); continue; }
-    let data = rest.length ? Buffer.concat([rest, piece]) : piece;
+    if (head !== null && held.length) {
+      const fresh = Buffer.concat([seam, piece]);
+      if (fresh.indexOf(rowEnd) < 0 && fresh.indexOf(rowsEnd) < 0) { hold(piece); continue; }
+    }
+    let data = held.length ? Buffer.concat([...held, piece]) : piece;
+    held = [];
+    seam = NO_BYTES;
+    openBytes = 0;
     if (head === null) {
       const text = data.toString('latin1');
       const open = /<((?:\w+:)?)sheetData\b[^<>]*>/.exec(text);
       if (!open) {
         if (data.length > MAX_HEAD_BYTES) throw NOT_STREAMABLE;
-        rest = data;
+        held = [data];
         continue;
       }
       const start = open.index + open[0].length;
@@ -359,6 +394,7 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
     flush();
     rest = data.subarray(at, stop < 0 ? undefined : stop);
     if (stop >= 0) tail = [data.subarray(stop)];
+    else if (rest.length) hold(rest);
   }
   // Its rows (UTF-16) or their end were not found: that is not an empty sheet.
   if (!tail) throw NOT_STREAMABLE;
@@ -387,12 +423,14 @@ function widen(range, r, c) {
  * What the first reading learns of some rows. Which columns are read is known
  * only at the end, so rows are counted by the first column with a value.
  */
-function newStats() { return { size: NO_SIZE(), filled: [], values: [], native: new Set(), typed: new Set() }; }
+function newStats() { return { size: NO_SIZE(), last_col: -1, filled: [], values: [], native: new Set(), typed: new Set() }; }
 function addToStats(stats, ws, keep) {
   ws['!data'].forEach((row, r) => {
     if (!row.length || !keep(r)) return;
     widen(stats.size, r, row.findIndex(Boolean));
     widen(stats.size, r, row.length - 1);
+    // Without a column cap, the ones only formatted would make every row endless.
+    if (opts.whole) for (let c = row.length - 1; c > stats.last_col; c--) if (cellHasValue(row[c])) stats.last_col = c;
     let filled = false;
     let value = false;
     for (let c = 0; c < row.length; c++) {
@@ -405,7 +443,7 @@ function addToStats(stats, ws, keep) {
           seen.n++;
           seen.last = Math.max(seen.last, r);
         }
-        if (!value && cell.t !== 'e') {
+        if (!value && (opts.whole || cell.t !== 'e')) {
           value = true;
           stats.values[c] = (stats.values[c] || 0) + 1;
         }
@@ -474,13 +512,15 @@ function rangeRead(XLSX, s) {
   const cells = (r, c) => widen(range, r, c);
   if (s.inside.size.e.r >= 0) { cells(s.inside.size.s.r, s.inside.size.s.c); cells(s.inside.size.e.r, s.inside.size.e.c); }
   notedCells(s, cells);
-  return range.e.r < range.s.r || range.e.c < range.s.c ? null : capColumns(range, s.name);
+  if (range.e.r < range.s.r || range.e.c < range.s.c) return null;
+  if (opts.whole) range.e.c = Math.max(range.s.c, s.inside.last_col);
+  return capColumns(range, s.name);
 }
 
 /** First reading of the sheets of the book that «wanted» picks, each one with its range and its count. */
 async function surveyBook(XLSX, book, wanted, whole) {
   book.sheets = book.sheets.filter(wanted);
-  for (const s of book.sheets) await surveySheet(XLSX, book, s, whole && s.hidden);
+  for (const s of book.sheets) await surveySheet(XLSX, book, s, whole && (s.hidden || opts.whole));
   // Once nothing can send the workbook to be read whole: a range may warn.
   for (const s of book.sheets) {
     s.range = rangeRead(XLSX, s);
@@ -521,10 +561,12 @@ async function emitStreamed(XLSX, book, s, range, cap, value_rows, first) {
 
 /** xlsx_extract of a streamed workbook, already surveyed. */
 async function extractStreamed(XLSX, book) {
-  const counted = countSurveyed(book);
+  // The whole file (opts.whole) has no row cap: nothing to count first.
+  const counted = opts.whole ? { tables: [], total: 0 } : countSurveyed(book);
   if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total, counted.truncated);
-  // A hidden sheet has no row cap: one that goes on past the read window comes last, whole.
-  const isLong = (s) => s.hidden && (s.goes_on || s.truncated || s.past);
+  // A sheet without row cap (hidden, or any of a file read whole) that goes on
+  // past the read window comes last, whole.
+  const isLong = (s) => (s.hidden || opts.whole) && (s.goes_on || s.truncated || s.past);
   for (const s of book.sheets) {
     if (isLong(s) || s.count.n === 0) continue;
     const merges = mergesOf(s.frame || s.ws, s.range);
@@ -539,7 +581,8 @@ async function extractStreamed(XLSX, book) {
     if (last >= SHEET_MAX_ROWS) return rowLimit(SHEET_MAX_ROWS, true);
     if (last < 0) continue;
     const range = { s: { r: 0, c: 0 }, e: { r: last, c: Math.max(s.inside.size.e.c, s.beyond.size.e.c) } };
-    notedCells(s, (_r, c) => { range.e.c = Math.max(range.e.c, c); });
+    if (opts.whole) range.e.c = Math.max(0, s.inside.last_col, s.beyond.last_col);
+    else notedCells(s, (_r, c) => { range.e.c = Math.max(range.e.c, c); });
     range.e.c = Math.min(range.e.c, lastCol);
     if (s.beyond.size.e.c >= opts.maxColumns) capColumns({ s: { r: 0, c: 0 }, e: { ...s.beyond.size.e } }, s.name);
     const merges = mergesOf(s.frame || s.ws, { s: { r: 0, c: 0 }, e: { r: SHEET_MAX_ROWS - 1, c: lastCol } });

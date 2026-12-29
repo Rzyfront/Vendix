@@ -1,9 +1,11 @@
+import { Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import * as AdmZip from 'adm-zip';
 import * as XLSX from 'xlsx';
 import { ImportParseSemaphore } from './parse-semaphore';
+import { ImportRowLimitError } from './tabular-limits';
 import type { TabularChunk, TabularExtractWarning } from './tabular-extract.types';
-import { TabularWorkerJob, TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd, sharedBytes, threadBytes } from './tabular-worker';
+import { TabularWorkerJob, TabularWorkerOutcome, runTabularWorker, runTabularWorkerToEnd, sharedBytes, threadBytes, wholeFileOptions } from './tabular-worker';
 
 const WHOLE = { windowBytes: 0 };
 /** A window per block of rows: every formula, string and size crosses windows. */
@@ -102,8 +104,8 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     expect(parts.rows).toBe(50_001);
     expect({ rows: parts.rows, cells: parts.cells, payload: parts.payload }).toEqual({ rows: whole.rows, cells: whole.cells, payload: whole.payload });
     expect(parts.read_whole).toBeNull();
-    // About a third; the margin is for when the collector runs.
-    expect(parts.peak_heap_bytes).toBeLessThan(whole.peak_heap_bytes * 0.8);
+    // 0,32 to 0,34 of it; the margin is for when the collector runs.
+    expect(parts.peak_heap_bytes).toBeLessThan(whole.peak_heap_bytes * 0.5);
   });
 
   const sharedFormula = (xml: string) => {
@@ -215,6 +217,57 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
     expect(shared.equals(bytes)).toBe(true);
   });
 
+  describe('the whole file, for the historical archive (u6-02)', () => {
+    const all = { sheetRows: 50, maxRows: 45, ...wholeFileOptions({ whole: true }) };
+
+    it.each(cases.map(([name, build, reason]) => [name, build, reason ?? null] as const))('%s: the same as the workbook read whole', async (_name, build, reason) => {
+      const bytes = build();
+      const whole = await read(bytes, { ...SMALL, ...all, ...WHOLE });
+      expect(whole.chunks.length).toBeGreaterThan(0);
+      expect(await read(bytes, { ...SMALL, ...all })).toEqual({ ...whole, read_whole: reason });
+    });
+
+    it('a long visible sheet, 210 columns, 25 sheets and error cells: every row and column, by parts', async () => {
+      const long: unknown[][] = catalog(119);
+      // Only past the read window does the sheet reach its column 210.
+      long[100][209] = 'última';
+      const wide = [Array.from({ length: 210 }, (_, c) => `c${c}`), Array.from({ length: 210 }, (_, c) => `v${c}`)];
+      const wb = bookOf(long, wide, catalog(60), ...Array.from({ length: 22 }, (_, i) => [['Código'], [`H-${i}`]]));
+      // Its size goes to the last column of a spreadsheet, as with formatted empty cells.
+      wb.Sheets.H1['!ref'] = 'A1:XFD120';
+      wb.Sheets.H2['!ref'] = 'A1:XFD9';
+      wb.Sheets.H1.A111 = { t: 'e', v: 42, w: '#N/A' };
+      wb.Sheets.H1.B111 = undefined as never;
+      wb.Sheets.H1.C111 = undefined as never;
+      wb.Sheets.H4.A3 = { t: 'e', v: 7, w: '#DIV/0!' };
+      wb.Sheets.H4['!ref'] = 'A1:A3';
+      wb.Workbook = { Sheets: wb.SheetNames.map((_, i) => ({ Hidden: i === 2 ? 1 : 0 })) };
+      const bytes = edited(wb, (x) => x);
+
+      const parts = await read(bytes, { ...SMALL, ...all });
+      expect(parts).toEqual({ ...(await read(bytes, { ...SMALL, ...all, ...WHOLE })), read_whole: null });
+      expect(parts.warnings).toEqual([]);
+      const of = (sheet: string) => parts.chunks.filter((c) => c.locator === sheet);
+      const rowsOf = (sheet: string) => of(sheet).flatMap((c) => c.rows);
+      expect(new Set(parts.chunks.map((c) => c.locator)).size).toBe(25);
+      expect(rowsOf('H1')).toHaveLength(120);
+      expect(rowsOf('H1')[100]).toHaveLength(210);
+      expect(rowsOf('H1')[100][209]).toBe('última');
+      expect(rowsOf('H1')[110][0]).toBe('#N/A');
+      expect(of('H1').at(-1)).toMatchObject({ done: true, value_rows: 120 });
+      expect(rowsOf('H2')[1]).toEqual(wide[1]);
+      expect(rowsOf('H3')).toHaveLength(61);
+      expect(rowsOf('H4')[2]).toEqual(['#DIV/0!']);
+      expect(of('H4').at(-1)).toMatchObject({ done: true, value_rows: 3 });
+      for (const chunk of parts.chunks) expect(!!chunk.hidden).toBe(chunk.locator === 'H3');
+    });
+
+    it('the analysis of the same book keeps its caps', async () => {
+      const outcome = read(edited(bookOf(catalog(119)), (x) => x), { ...SMALL, sheetRows: 50, maxRows: 45 });
+      await expect(outcome).rejects.toMatchObject({ row_limit: expect.anything() });
+    });
+  });
+
   it('a hidden sheet that says no size keeps its last row, past the read cap and after a gap', async () => {
     const wb = bookOf(catalog(5), [['Código'], ['uno']]);
     wb.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
@@ -246,6 +299,136 @@ describe('xlsx read by parts (u5-18, §12.3 step 2)', () => {
       expect(counted.payload).toMatchObject({ rows: rows[0] + rows[1] - 2 });
       expect(counted.read_whole).toBe(UNUSUAL);
     }
+  });
+
+  describe('a damaged workbook (u5-52)', () => {
+    const UNREAD = 'No pudimos leer la hoja «H1» porque está dañada. Abre el archivo en Excel, guárdalo de nuevo y vuelve a subirlo.';
+    const sheetOf = (rows: string, end = '</sheetData></worksheet>') => `<worksheet><sheetData>${rows}${end}`;
+    const numbered = (n: number, cell: (r: number) => string) =>
+      Array.from({ length: n }, (_, i) => `<row r="${i + 1}">${cell(i + 1)}</row>`).join('');
+    /** Row 6 asks for a shared string that is not there. */
+    const badString = (n: number) =>
+      edited(bookOf(catalog(3), catalog(4)), () => sheetOf(numbered(n, (r) => `<c r="A${r}" t="s"><v>${r === 6 ? 999_999 : 0}</v></c>`)));
+    /** `mb` of rows that never end. */
+    const endless = (mb: number, end?: string) => {
+      const row = `<row r="1">${'<c r="A1"><v>123456</v></c>'.repeat(20)}`;
+      return edited(bookOf([['x']]), () => sheetOf(row.repeat(Math.floor((mb * 1024 * 1024) / row.length)), end));
+    };
+    const failure = (bytes: Buffer, options: Record<string, unknown> = {}) => read(bytes, options).then(() => null, (e: unknown) => e);
+    const count = (bytes: Buffer, options: Record<string, unknown> = {}) =>
+      runTabularWorkerToEnd({ ...jobOf(bytes, { fingerprintMaxRows: 0, ...options }), mode: 'xlsx_count' });
+    const unread = { reason: 'unreadable', code: 'file_unreadable', message: UNREAD };
+
+    it('rows that never end, inflated to 60 MB: said in about the time of the reader of before, and twice the size is not four times as long', async () => {
+      const timed = async (bytes: Buffer, options: Record<string, unknown> = {}) => {
+        const started = Date.now();
+        expect(await failure(bytes, options)).toMatchObject(unread);
+        return Date.now() - started;
+      };
+      const half = endless(30);
+      const full = endless(60);
+      expect(full.length).toBeLessThan(1024 * 1024);
+      const before = await timed(full, WHOLE);
+      const took = await timed(full);
+      // Looking again from the start with every piece took 13 s more.
+      expect(took).toBeLessThan(before * 2 + 2_000);
+      expect(took).toBeLessThan((await timed(half)) * 3 + 1_000);
+    });
+
+    it.each([
+      ['without the end of any row', () => endless(1)],
+      ['cut before the end of its rows', () => endless(1, '')],
+      ['with 500 rows and a shared string that does not exist', () => badString(500)],
+      ['with 100.300 rows and a shared string that does not exist', () => badString(100_300)],
+      ['with a shared string that does not exist and a comment', () => {
+        const wb = bookOf(catalog(20));
+        wb.Sheets.H1.A2.c = [{ a: 'x', t: 'nota' }];
+        return edited(wb, (x) => x.replace(/(<c r="A6"[^>]*t="s"[^>]*><v>)\d+/, '$1999999'));
+      }],
+    ])('a sheet %s: the person is told, reading it and counting it; never empty', async (_name, build) => {
+      const bytes = build();
+      expect(await failure(bytes)).toMatchObject(unread);
+      await expect(count(bytes)).rejects.toMatchObject(unread);
+    });
+
+    it('a hidden one is told as such, and the second reading, that leaves it out, goes on', async () => {
+      const wb = bookOf(catalog(20), catalog(4));
+      wb.Workbook = { Sheets: [{ Hidden: 1 }, { Hidden: 0 }] };
+      const bytes = edited(wb, () => sheetOf('<row r="1"><c r="A1" t="s"><v>999999</v></c></row>'));
+      expect(await failure(bytes)).toMatchObject({ message: expect.stringContaining('la hoja oculta «H1»') });
+      const { chunks } = await read(bytes, { skipHidden: true });
+      expect(chunks.map((c) => [c.locator, c.rows.length])).toEqual([['H2', 5]]);
+    });
+
+    it('the damage past the read window, after a blank row, is told too', async () => {
+      const bytes = edited(bookOf([['x']]), () => sheetOf('<row r="1"><c r="A1"><v>1</v></c></row><row r="60"><c r="A60" t="s"><v>999999</v></c></row>'));
+      const cap = { ...SMALL, sheetRows: 50, maxRows: 45 };
+      expect(await failure(bytes, cap)).toMatchObject(unread);
+      await expect(count(bytes, cap)).rejects.toMatchObject(unread);
+      // Its sheet says no size: the archive must not take the first rows for all of them.
+      const { warnings } = await read(bytes, { ...cap, ...wholeFileOptions({ whole: true }) });
+      expect(warnings).toEqual([{ code: 'sheet_unreadable', locator: 'H1', message: UNREAD }]);
+    });
+
+    it('read whole for the historical archive, the other sheets come out and the damaged one is said (u6-02)', async () => {
+      const { chunks, warnings } = await read(badString(500), wholeFileOptions({ whole: true }));
+      expect(chunks.map((c) => [c.locator, c.rows.length])).toEqual([['H2', 5]]);
+      expect(warnings).toEqual([{ code: 'sheet_unreadable', locator: 'H1', message: UNREAD }]);
+    });
+
+    it.each([
+      ['without rows', '<worksheet><sheetData/></worksheet>'],
+      ['with cells that only have a format', sheetOf('<row r="1"><c r="A1" s="0"/><c r="B1"><v></v></c></row><row r="2" ht="20"/>')],
+      ['with a blank shared text', sheetOf('<row r="1"><c r="A1" t="s"><v>0</v></c></row>')],
+    ])('a sheet %s is empty, not damaged', async (_name, xml) => {
+      const zip = new AdmZip(edited(bookOf([['x']], catalog(4)), () => xml));
+      zip.updateFile('xl/sharedStrings.xml', Buffer.from(zip.readAsText('xl/sharedStrings.xml').replace(/<si>.*?<\/si>/s, '<si><t></t></si>')));
+      for (const options of [{}, WHOLE]) {
+        const { chunks, warnings } = await read(zip.toBuffer(), options);
+        expect(chunks.map((c) => c.locator)).toEqual(['H2']);
+        expect(warnings).toEqual([]);
+        expect((await count(zip.toBuffer(), options)).payload).toMatchObject({ rows: 4, truncated: false });
+      }
+    });
+
+    it('a sheet whose only rows come after the read window is long, not damaged', async () => {
+      const bytes = edited(bookOf([['x']]), () => sheetOf('<row r="60"><c r="A60"><v>1</v></c></row>'));
+      for (const options of [{}, WHOLE]) {
+        expect(await failure(bytes, { ...SMALL, sheetRows: 50, maxRows: 45, ...options })).toBeInstanceOf(ImportRowLimitError);
+        const { chunks } = await read(bytes, { ...SMALL, sheetRows: 50, ...wholeFileOptions({ whole: true }), ...options });
+        expect(chunks.flatMap((c) => c.rows)).toHaveLength(60);
+        expect(chunks.at(-1)!.rows.at(-1)).toEqual(['1']);
+      }
+    });
+
+    it('9 MB of rows without cells after the last one are still read by parts', async () => {
+      const blank = Array.from({ length: 180_000 }, (_, i) => `<row r="${i + 2}" spans="1:3" ht="15" customHeight="1"/>`).join('');
+      expect(blank.length).toBeGreaterThan(9 * 1024 * 1024);
+      const { chunks, read_whole } = await read(edited(bookOf([['x']]), () => sheetOf(`<row r="1"><c r="A1"><v>1</v></c></row>${blank}`)), {});
+      expect(read_whole).toBeNull();
+      expect(chunks.flatMap((c) => c.rows).filter((r) => r.length)).toEqual([['1']]);
+    });
+
+    it('a row longer than several pieces of the file is still read by parts', async () => {
+      const text = 'ñ'.repeat(30_000);
+      const cells = Array.from({ length: 40 }, (_, c) => `<c r="${XLSX.utils.encode_col(c)}2" t="inlineStr"><is><t>${text}</t></is></c>`).join('');
+      const bytes = edited(bookOf([['x']]), () => sheetOf(`<row r="1"><c r="A1"><v>1</v></c></row><row r="2">${cells}</row><row r="3"><c r="A3"><v>3</v></c></row>`));
+      const parts = await read(bytes, {});
+      expect(parts.read_whole).toBeNull();
+      expect(parts.chunks).toEqual((await read(bytes, WHOLE)).chunks);
+      expect(parts.chunks[0].rows[1]).toHaveLength(40);
+    });
+
+    it('the notice of a workbook read whole says which import it is, and nothing of the file', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const bytes = cases.find(([name]) => name === 'rows out of order')![1]();
+        await runTabularWorkerToEnd({ ...jobOf(bytes, {}), run_id: 4321 });
+        expect(warn.mock.calls).toEqual([[`Excel de ${bytes.length} bytes leído entero y no por partes (xlsx_extract, importación 4321): ${UNUSUAL}`]]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   it('an xls is read whole and it is nothing to tell', async () => {

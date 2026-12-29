@@ -4,6 +4,8 @@ jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
   PlatformAlertService: class PlatformAlertService {},
 }));
 
+import { gunzipSync } from 'node:zlib';
+
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
 import { AiExtractionError } from '../../../../common/ai-ingest/extraction/ai-extraction.service';
 import {
@@ -33,6 +35,8 @@ import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { confirmService, sha, versionedS3 } from './import-archive.world-spec';
+import { ImportArchiveWriterService } from './import-archive-writer.service';
+import { ImportArchiveRepository } from './import-archive.repository';
 import { ImportSourceArchiveService } from './import-source-archive.service';
 
 /**
@@ -273,6 +277,25 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
     const source = await sourceOf(run);
     return as(store, () => archive.rows(run.public_id, String(source.id)));
   };
+  /** The historical archive of a run (u6-02), by table: row, state and reason of each one. */
+  const history = async (run: Pick<HarnessRun, 'id' | 'store_id'>) => {
+    const writer = new ImportArchiveWriterService(new ImportArchiveRepository(prisma), s3);
+    (writer as any).logger = quiet;
+    const ended = await writer.execute({ id: run.id, store_id: run.store_id });
+    const archives = await h.tx.import_archives.findMany({ where: { run_id: run.id, store_id: run.store_id }, include: { entries: { orderBy: { row_number: 'asc' } } }, orderBy: { id: 'asc' } });
+    const rows = async (source_id: number, table_key: string) => {
+      const prefix = `/tables/${source_id}/${table_key}/`;
+      const keys = bucket.liveKeys().filter((k) => k.includes(prefix)).sort();
+      return keys.flatMap((k) => gunzipSync(bucket.versionsOf(k).at(-1)!.body!).toString('utf8').trim().split('\n').slice(1).map((l) => JSON.parse(l) as { n: number; c: string[]; p?: number }));
+    };
+    return {
+      ended,
+      tables: await Promise.all(archives.map(async (a) => ({
+        key: a.table_key, kind: a.kind, status: a.status, row_count: a.row_count, columns: (a.columns as any[]).map((c) => c.name),
+        entries: a.entries.map((e) => [e.row_number, e.state, e.reason]), chunks: a.entries.map((e) => e.chunk), rows: await rows(a.source_id, a.table_key),
+      }))),
+    };
+  };
   const outcomesOf = (run: Pick<HarnessRun, 'id' | 'store_id'>) =>
     h.tx.import_row_outcomes.findMany({ where: { run_id: run.id, store_id: run.store_id }, orderBy: [{ table_key: 'asc' }, { row_number: 'asc' }] });
   const count = async (run: Pick<HarnessRun, 'id' | 'store_id'>) => {
@@ -284,7 +307,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
 
   return {
     env, prisma, bucket, archive, staging, split, consent, extract, as, upload, read, halfRead, unsolved, revisionOf, writeRow, writePage, review,
-    load, eightDaysLater, kept, outcomesOf, count, loaded, runOf, sourceOf, tableOf, setRun,
+    load, eightDaysLater, kept, history, outcomesOf, count, loaded, runOf, sourceOf, tableOf, setRun,
   };
 }
 
@@ -333,6 +356,14 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
       expect(rows.map((r) => [r.table_key, r.row_number])).toEqual(outcomes.map((o) => [o.table_key, o.row_number]));
       expect(outcomes.filter((o) => o.outcome !== 'created').map((o) => [o.row_number, o.outcome])).toEqual([[9, 'excluded']]);
       expect(calls).toBe(1);
+
+      // u6-02: with the staging gone, its historical archive has the same rows and asks nothing to the AI.
+      const { ended, tables } = await w.history(run);
+      expect(ended).toBe('complete');
+      expect(tables).toHaveLength(1);
+      expect(tables[0]).toMatchObject({ key: 'ai-p1', kind: 'products', status: 'complete', row_count: LINES, columns: ['Código', 'Precio'] });
+      expect(tables[0].rows).toEqual(lines.map((c, i) => ({ n: i + 1, c, p: 1 })));
+      expect(tables[0].entries).toEqual(lines.map((_l, i) => (i === 8 ? [9, 'archive_only', 'excluded'] : [i + 1, 'loaded', null])));
       expect(w.extract).toHaveBeenCalledTimes(calls);
 
       const source = await w.sourceOf(run);
@@ -375,6 +406,20 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
           ['m1', 2, 'created', null],
         ]);
         expect(await everything(h, h.b)).toBe(before);
+
+        // u6-02: a page was not read whole, so the archive also leads to the original.
+        const calls = w.extract.mock.calls.length;
+        const { ended, tables } = await w.history(run);
+        expect(ended).toBe('complete');
+        expect(tables.map((t) => [t.key, t.row_count, t.entries])).toEqual([
+          ['ai-p1', 3, [1, 2, 3].map((n) => [n, 'archive_only', 'page_excluded'])],
+          ['m1', 2, [1, 2].map((n) => [n, 'loaded', null])],
+          ['original', 1, [[1, 'archive_only', 'not_fully_read']]],
+        ]);
+        expect(tables[2]).toMatchObject({ kind: 'document', chunks: [null] });
+        expect(tables[1].rows.map((r) => r.c[0])).toEqual(['MANO-1', 'MANO-2']);
+        expect(w.extract).toHaveBeenCalledTimes(calls);
+
         const source = await w.sourceOf(theirs);
         await expect(w.as(h.a, () => w.archive.rows(theirs.public_id, String(source.id)))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
       });
@@ -562,6 +607,10 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
       }
       await w.eightDaysLater(one, two);
       for (const part of [one, two]) expect((await w.kept(h.a, part)).map((r) => r.cells)).toEqual(lines);
+
+      // u6-02: each part archives its own half, and between both every row once.
+      const halves = [(await w.history(one)).tables, (await w.history(two)).tables];
+      expect(halves.map((tables) => tables.find((t) => t.key === 'ai-p1')!.rows.map((r) => r.n))).toEqual([[1, 2, 3], [4, 5, 6]]);
     });
   });
 
@@ -595,6 +644,14 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
       await w.eightDaysLater(parent, child);
       expect((await w.kept(h.a, parent)).map((r) => [r.table_key, r.row_number, r.cells[0]])).toEqual(before);
       expect((await w.kept(h.a, child)).map((r) => [r.table_key, r.row_number, r.cells[0]])).toEqual([...before, ['m1', 4, 'MANO-4']]);
+
+      // u6-02: the retry only archives the row somebody wrote in it; the other one changes its state in the archive of its import.
+      expect((await w.history(parent)).ended).toBe('complete');
+      const own = await w.history(child);
+      expect(own.tables.map((t) => [t.key, t.rows.map((r) => r.c[0]), t.entries])).toEqual([['m1', ['MANO-4'], [[4, 'loaded', null]]]]);
+      await w.setRun(parent, { archive_status: 'pending' });
+      const above = (await w.history(parent)).tables.find((t) => t.key === 'm1')!;
+      expect(above.entries).toEqual([1, 2, 3].map((n) => [n, 'loaded', null]));
     });
   });
 });

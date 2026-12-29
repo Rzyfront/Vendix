@@ -56,7 +56,7 @@ function build(rowLocked: boolean) {
   };
   const locks = { releaseAllForRun: jest.fn(async () => void log.push('release')) };
   const probe = { state: jest.fn(async () => null) };
-  const redis = { exists: jest.fn(async () => 0), set: jest.fn(async () => 'OK') };
+  const redis = { get: jest.fn(async () => null), set: jest.fn(async () => 'OK') };
   const reconciler = new ImportApplyReconciler(tx as any, repo as any, locks as any, probe as any, redis as any, {} as any, {} as any);
   return { reconciler, repo, locks, txDb, log };
 }

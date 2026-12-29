@@ -257,7 +257,14 @@ export class ImportRetentionService {
     )`;
   }
 
-  /** Due and not done yet. A run without tables may still name its file in its error. */
+  /**
+   * Due and not done yet. A run without tables may still name its file in its error.
+   *
+   * It reads every finished run (`jsonb_path_exists` has no index). Measured
+   * for u6-02 with 50.000 finished runs: 54 ms a pass with 150.000 tables and
+   * 76 ms, in a second measurement, with 100.000; it runs once an hour. A mark
+   * of «purged» with its index is not worth it: measure again if it grows.
+   */
   private pendingSql(stage: ImportRetentionStage, now: Date): Prisma.Sql {
     const table = Prisma.sql`EXISTS (SELECT 1 FROM "import_tables" t
       WHERE t."run_id" = r."id" AND t."store_id" = r."store_id"

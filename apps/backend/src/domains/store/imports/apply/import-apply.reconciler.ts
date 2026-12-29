@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
@@ -8,13 +8,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
   IMPORT_APPLY_QUEUE,
-  importCancelKey,
   isNeedsInputReason,
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
+import { importCancelAsked } from '../common/import-cancel-signal';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -25,6 +25,7 @@ import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './
 import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
 import { importTablesToWithdraw } from '../adapters/import-approval-marks';
 import type { ImportApplyHandler } from './import-apply.types';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from './import-archive-job';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -82,6 +83,18 @@ const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`
  */
 export const IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS = 15 * 60;
 const settleGuardKey = (publicId: string): string => `import:settle:${publicId}`;
+
+/**
+ * A historical archive that failed (S3 down, a secret missing) or whose worker
+ * died is tried again at once, then after 2, 6, 18… minutes, up to every 6
+ * hours: it never stops.
+ */
+const ARCHIVE_BACKOFF_SECONDS = 2 * 60;
+const ARCHIVE_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
+const ARCHIVE_TRIES_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** Seconds until the attempt after number `tries` (0 = the first one again). */
+export const importArchiveBackoffSeconds = (tries: number): number =>
+  Math.min(ARCHIVE_BACKOFF_SECONDS * 3 ** Math.min(tries, 10), ARCHIVE_BACKOFF_MAX_SECONDS);
 
 /** How often the requests a load left open are tried again, and for how long after the import last moved. */
 export const IMPORT_RECONCILER_WITHDRAW_BACKOFF_SECONDS = 5 * 60;
@@ -155,6 +168,8 @@ export interface ImportReconcileSummary {
   settled: number;
   /** Runs whose left-out adjustments had a request still open, closed now. */
   withdrawn: number;
+  /** Historical archives queued again (§18.2, u6-02). */
+  archives: number;
 }
 
 /** A run that waits for approvals, as «Revisar aprobaciones» needs it. */
@@ -178,6 +193,7 @@ interface CandidateRun extends ImportApprovalRun {
   expires_at: Date | null;
   created_at: Date;
   context: unknown;
+  archive_status: string | null;
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -237,6 +253,8 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *
  * 7. **Requests left open** by adjustments the person excluded (u5-36): closed
  *    again, a bounded number of times per request.
+ * 8. **Historical archive** (§18.2, u6-02): `archive_status` `pending`,
+ *    `writing` or `failed` without a live job gets its job again.
  *
  * `reverting` runs belong to the undo engine (u3-13).
  */
@@ -250,9 +268,10 @@ export class ImportApplyReconciler {
     private readonly repo: ImportApplyRepository,
     private readonly locks: ImportApplyLockService,
     private readonly jobs: ImportApplyJobProbe,
-    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'set' | 'del'>,
+    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'get' | 'set' | 'del'>,
     private readonly registry: ImportTargetRegistry,
     private readonly launcher: ImportApplyLauncher,
+    @Optional() private readonly archives?: ImportArchiveQueue,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'import-apply-reconciler' })
@@ -281,6 +300,7 @@ export class ImportApplyReconciler {
       finished_reclaimed: 0,
       settled: 0,
       withdrawn: 0,
+      archives: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -388,12 +408,19 @@ export class ImportApplyReconciler {
         if (await this.withdrawLeftOpen(run)) summary.withdrawn += 1;
       });
     }
+    if (this.archives) {
+      for await (const run of this.candidates({ archive_status: { in: ['pending', 'writing', 'failed'] } })) {
+        await this.isolated(run, async () => {
+          if (await this.requeueArchive(run)) summary.archives += 1;
+        });
+      }
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
           `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
           `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
-          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled} withdrawn=${summary.withdrawn}`,
+          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled} withdrawn=${summary.withdrawn} archives=${summary.archives}`,
       );
     }
     return summary;
@@ -405,7 +432,7 @@ export class ImportApplyReconciler {
     now: Date,
   ): Promise<'alive' | 'partial' | 'ready' | 'cancelled' | null> {
     if (await this.alive(run, now)) return 'alive';
-    const cancelAsked = await this.cancelRequested(run.public_id);
+    const cancelAsked = await this.cancelRequested(run);
     // Before holding the run row: a long hidden sheet takes its time (u6-17).
     // If the run goes back to `ready` or is cancelled, the move deletes them.
     await this.repo.prepareLoadEnd(this.tx.base(), run);
@@ -482,9 +509,9 @@ export class ImportApplyReconciler {
     return silence <= IMPORT_RECONCILER_QUEUED_GRACE_MS;
   }
 
-  private async cancelRequested(publicId: string): Promise<boolean> {
+  private async cancelRequested(run: CandidateRun): Promise<boolean> {
     try {
-      return (await this.redis.exists(importCancelKey(publicId))) > 0;
+      return await importCancelAsked(this.redis, run.public_id, run.apply_job_id);
     } catch {
       return false;
     }
@@ -679,6 +706,18 @@ export class ImportApplyReconciler {
     return (await this.redis.set(key, '1', 'EX', seconds, 'NX').catch(() => 'OK')) === 'OK';
   }
 
+  private async requeueArchive(run: CandidateRun): Promise<boolean> {
+    if (run.archive_status === 'pending') return this.archives!.enqueue(run);
+    const wait = importArchiveGuardKey(run.public_id);
+    if (await this.redis.get(wait).catch(() => null)) return false;
+    const tries = Number(await this.redis.get(importArchiveTriesKey(run.public_id)).catch(() => null)) || 0;
+    // `writing` without a job: its worker died. With one, nothing is asked nor counted.
+    if (!(await this.archives!.enqueue(run, run.archive_status === 'writing' ? tries + 1 : 0))) return false;
+    await this.redis.set(wait, '1', 'EX', importArchiveBackoffSeconds(tries)).catch(() => null);
+    await this.redis.set(importArchiveTriesKey(run.public_id), String(tries + 1), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
+    return true;
+  }
+
   private async settle(run: CandidateRun): Promise<boolean> {
     if (!(await this.firstIn(settleGuardKey(run.public_id), IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS))) return false;
     let restored = 0;
@@ -771,6 +810,7 @@ export class ImportApplyReconciler {
         created_at: true,
         error_detail: true,
         context: true,
+        archive_status: true,
       },
       orderBy: { id: 'asc' },
       take: IMPORT_RECONCILER_BATCH,

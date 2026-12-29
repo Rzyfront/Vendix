@@ -589,3 +589,32 @@ export const IMPORT_APPLY_FORBIDDEN: ImportApplyRowError = {
   message: 'No tienes permiso para cargar esta tabla.',
   http_status: 403,
 };
+
+/**
+ * A row the handler left out (`skipped`) but whose content is in a record of
+ * this load: a line of an invoice is in its order. It is of that record, and
+ * undoing the record undoes it. Without an id nothing took it.
+ */
+export function importFoldedRecord(
+  result: Pick<ImportApplyRowResult, 'entity' | 'entity_id'>,
+  target: string | null,
+): { entity: string | null; entity_id: number } | null {
+  return typeof result.entity_id === 'number' ? { entity: result.entity ?? target, entity_id: result.entity_id } : null;
+}
+
+/**
+ * The record a written row is, for its result (`import_row_outcomes`): the one
+ * its item names. A size of a product is a `product_variants`: its id under
+ * `products` would be another product.
+ */
+export function importResultRecord(
+  result: Pick<ImportApplyRowResult, 'entity' | 'entity_id' | 'items'>,
+  target: string | null,
+): { entity: string | null; entity_id: number | null } {
+  const items = result.items ?? [];
+  const id = typeof result.entity_id === 'number' ? result.entity_id : null;
+  if (result.entity) return { entity: result.entity, entity_id: id ?? items[0]?.entity_id ?? null };
+  const same = id === null ? items.slice(0, 1) : items.filter((item) => item.entity_id === id);
+  const item = same.find((i) => i.entity === target) ?? same[0];
+  return { entity: item?.entity ?? target, entity_id: id ?? item?.entity_id ?? null };
+}

@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { ImportDocumentAdjustmentKind, ImportDocumentCheckView, ImportDocumentTotalCheck } from '../../contracts/imports-contract';
+import { sameDocument } from '../../match/import-existing.core';
 import type { NormalizeCellIssue } from '../../normalize/normalize.types';
 import { cellText, parseDateCell, parseDocumentCell, parseQuantityCell } from '../../normalize/value-parsers';
 import {
@@ -69,6 +70,41 @@ function invoiceNumberOf(header: DocumentHeader): string | null {
     header.pairs.find((p) => INVOICE_NUMBER.test(headerKey(p.key)) || INVOICE_NUMBER.test(headerKey(p.label)))?.value;
   const key = value?.toLowerCase().replace(/[^a-z0-9]/g, '');
   return key || null;
+}
+
+/** The NIT of who sells, never the one of the buyer («NIT cliente»): the labels a purchase reads. */
+const SUPPLIER_NIT = /^(nit( (del )?(proveedor|emisor|vendedor))?|rut)$/;
+
+/** A NIT that can tell two suppliers apart; one whose verification digit is wrong was misread. */
+function nitNumber(value: string | undefined): string | null {
+  const read = value ? parseDocumentCell(value, 'nit') : null;
+  return read && !read.dv_mismatch ? read.document.number : null;
+}
+
+/** NIT of the supplier of one document, as its pages say it. */
+interface SupplierNit {
+  /** The first one read, or the one the person wrote. */
+  own: string | null;
+  assigned: boolean;
+  /** Every one read: a page may also print the one of the buyer as «NIT». */
+  all: string[];
+}
+
+function supplierNitOf(header: DocumentHeader): SupplierNit {
+  const read = header.pairs.flatMap((p) => (SUPPLIER_NIT.test(headerKey(p.key)) ? (nitNumber(p.value) ?? []) : []));
+  const written = nitNumber(header.assigned.get('nit'));
+  return { own: written ?? read[0] ?? null, assigned: written !== null, all: written ? [written, ...read] : read };
+}
+
+/**
+ * Another supplier, as the purchases tell it: both NIT were read and neither
+ * page says the one of the other. What the person corrected in the first page
+ * is not held against the next ones, which still have the misread one.
+ */
+function anotherSupplier(current: SupplierNit, next: SupplierNit): boolean {
+  if (!current.own || !next.own || (current.assigned && !next.assigned)) return false;
+  const says = (nit: SupplierNit, number: string) => nit.all.some((n) => sameDocument({ number: n, type: 'NIT' }, { number, type: 'NIT' }));
+  return !says(current, next.own) && !says(next, current.own);
 }
 
 /**
@@ -163,28 +199,37 @@ export function headerDoubts(header: DocumentHeader, { check, unassigned, counts
 
 /**
  * Tables of one file, in page order, by the document they come from: a PDF may
- * bring several invoices. A header with another invoice number starts one; so
- * does another total when no header has a number.
+ * bring several invoices. A header with another invoice number, or with the
+ * NIT of another supplier (u5-46), starts one; so does another total when no
+ * header has a number. A page that does not say its NIT is told by the rest.
  */
 export function groupDocuments<T extends { header: unknown }>(tables: readonly T[]): T[][] {
-  const groups: { number: string | null; totals: number[]; tables: T[] }[] = [];
+  const groups: { number: string | null; totals: number[]; nit: SupplierNit; tables: T[] }[] = [];
   for (const table of tables) {
     const header = readHeader(table.header);
     const number = invoiceNumberOf(header);
     const totals = totalsOf(header);
+    const nit = supplierNitOf(header);
     const current = groups[groups.length - 1];
     const another =
       !!current &&
-      (number !== null && current.number !== null
-        ? number !== current.number
-        : number === null && current.number === null && totals.length > 0 && current.totals.length > 0 && !totals.some((t) => current.totals.includes(t)));
+      (anotherSupplier(current.nit, nit) ||
+        (number !== null && current.number !== null
+          ? number !== current.number
+          : number === null && current.number === null && totals.length > 0 && current.totals.length > 0 && !totals.some((t) => current.totals.includes(t))));
     if (!current || another) {
-      groups.push({ number: documentNumbers(table.header).pop() ?? number, totals, tables: [table] });
+      groups.push({ number: documentNumbers(table.header).pop() ?? number, totals, nit, tables: [table] });
       continue;
     }
     // After a header with several invoices comes a page of the last one.
     current.number = documentNumbers(table.header).pop() ?? current.number;
     current.totals.push(...totals);
+    const wins = nit.assigned && !current.nit.assigned;
+    current.nit = {
+      own: wins ? nit.own : (current.nit.own ?? nit.own),
+      assigned: current.nit.assigned || nit.assigned,
+      all: [...current.nit.all, ...nit.all],
+    };
     current.tables.push(table);
   }
   return groups.map((group) => group.tables);
@@ -236,7 +281,8 @@ export interface DocumentTables {
   summaries: Map<string, SummaryRow>;
 }
 
-function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | 'balance'): LinesReading | null {
+/** `net`: the tax of each line is of its value after its own discount, as an invoice works it out. */
+function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | 'balance', net = false): LinesReading | null {
   const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0, least: Infinity };
   let tax = 0;
   let discount = 0;
@@ -269,12 +315,13 @@ function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | '
       reading.sum += amount;
       reading.count++;
       if (amount > 0) reading.least = Math.min(reading.least, amount);
-      const share = (column: DocumentCheckColumn | undefined, rate: boolean): number => {
+      const share = (column: DocumentCheckColumn | undefined, rate: boolean, base: number): number => {
         const value = cell(row, column) ?? 0;
-        return rate ? (amount * value) / 100 : value;
+        return rate ? (base * value) / 100 : value;
       };
-      tax += share(roles.tax, taxRate);
-      discount += share(roles.discount, discountRate);
+      const off = share(roles.discount, discountRate, amount);
+      tax += share(roles.tax, taxRate, net ? amount - Math.abs(off) : amount);
+      discount += off;
     }
     if ((taxRate && tax) || (discountRate && discount)) reading.computed = true;
   }
@@ -414,6 +461,7 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   const hasTotals = lineTables.some(({ roles }) => roles.amount);
   const readings = [
     readLines(lineTables, 'amount'),
+    ...(lineTables.some(({ roles }) => roles.discount && roles.tax) ? [readLines(lineTables, 'amount', true)] : []),
     // «Cant · Descripción · Valor»: the value may be the one of a unit.
     ...(!hasTotals && lineTables.some(({ roles }) => roles.value && roles.quantity && !roles.price) ? [readLines(lineTables, 'price')] : []),
     // «Valor · Saldo» of a portfolio: the total may be the one of what is owed.

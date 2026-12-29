@@ -9,7 +9,7 @@ import {
   ImportExtractReason,
   ImportRowLimitError,
 } from './tabular-limits';
-import type { TabularChunk, TabularExtractWarning } from './tabular-extract.types';
+import type { TabularChunk, TabularExtractorContext, TabularExtractWarning } from './tabular-extract.types';
 import { TABULAR_WORKER_SOURCE } from './tabular-worker.source';
 
 export type TabularWorkerMode =
@@ -23,6 +23,8 @@ export interface TabularWorkerJob {
   mode: TabularWorkerMode;
   bytes: Buffer;
   options?: Record<string, unknown>;
+  /** Import the bytes belong to, for the log. */
+  run_id?: number;
   signal?: AbortSignal;
   onWarning?: (warning: TabularExtractWarning) => void;
   /** Defaults: the process semaphore and the limits of `IMPORT_LIMITS`. */
@@ -59,10 +61,22 @@ type WorkerMessage =
       peak_heap_bytes: number;
     };
 
+/** What the thread leaves out of its caps to read a file whole (u6-02). */
+export const wholeFileOptions = (ctx: Pick<TabularExtractorContext, 'whole'>): Record<string, unknown> =>
+  ctx.whole
+    ? {
+        whole: true,
+        maxRows: Number.POSITIVE_INFINITY,
+        maxColumns: Number.POSITIVE_INFINITY,
+        maxSheets: 0,
+      }
+    : {};
+
 /**
  * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
  * times as much. With 100.000 × 40 the thread alone adds 70 to 100 MiB when the
- * file is shared with it (`sharedBytes`) and 101 to 113 when it is copied; 138
+ * file is shared with it (`sharedBytes`) and 71 to 113 when it is copied: the
+ * runs overlap, so no saving of sharing is proven in the thread. It adds 138
  * with 4 MB in the same time, and 675 when it reads the workbook whole.
  * 0 reads it whole, as xls and ods are read.
  */
@@ -252,7 +266,8 @@ export async function* runTabularWorker(
       if (message.type === 'read_whole') {
         // Logged now: the thread may run out of memory from here on.
         readWhole = message.reason;
-        logger.warn(`Excel de ${job.bytes.length} bytes leído entero y no por partes (${job.mode}): ${message.reason}`);
+        const run = job.run_id === undefined ? 'sin importación asociada' : `importación ${job.run_id}`;
+        logger.warn(`Excel de ${job.bytes.length} bytes leído entero y no por partes (${job.mode}, ${run}): ${message.reason}`);
         continue;
       }
       if (message.type === 'chunk') {

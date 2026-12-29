@@ -113,6 +113,7 @@ import {
   PopSaleUnitConfig,
   PopSaleUnitTier,
   UpdatePopCartItemRequest,
+  PopImportHandoff,
 } from './interfaces/pop-cart.interface';
 import { POP_USE_UNIFIED_MODAL } from './pop.config';
 import type { PurchaseOrderStatus } from '../interfaces';
@@ -1244,6 +1245,32 @@ export class PopComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * Las líneas con variantes que reemplazan a una de la importación siguen
+   * siendo suyas: repetir «Llevar…» no la suma otra vez, y conservan sus
+   * avisos mientras el costo sea el mismo. `before`: lo anotado antes de
+   * quitar la línea.
+   */
+  private replaceImportedLine(before: PopImportHandoff | undefined, itemId: string, newIds: readonly string[]): void {
+    if (!before?.taken.some((entry) => entry.item_ids.includes(itemId))) return;
+    const { [itemId]: pending, ...mixed } = before.mixed;
+    for (const item of this.popCartService.currentState.items) {
+      if (pending && newIds.includes(item.id) && item.unit_cost === pending.unit_cost) mixed[item.id] = pending;
+    }
+    this.popCartService.setImportHandoff({
+      taken: before.taken.map((entry) =>
+        entry.item_ids.includes(itemId)
+          ? { ...entry, item_ids: [...new Set(entry.item_ids.flatMap((id) => (id === itemId ? newIds : [id])))] }
+          : entry,
+      ),
+      mixed,
+      dismissed: before.dismissed.flatMap((closed) => {
+        const at = closed.indexOf('|') + 1;
+        return closed.slice(at) === itemId ? newIds.map((id) => closed.slice(0, at) + id) : [closed];
+      }),
+    });
+  }
+
   /** Sin atarlo a la pantalla: salir de POP no debe cancelar el cierre. */
   private handOffImport(api: DocumentLinesApi, handoff: ImportDocumentLinesHandoff): void {
     firstValueFrom(api.handedOff(handoff)).catch((err: unknown) =>
@@ -1386,6 +1413,9 @@ export class PopComponent implements OnInit, OnDestroy {
     if (editingId) {
       if (result.variants?.length) {
         const originalItemId = editingId;
+        // Quitar la línea puede vaciar el carrito, y con él lo que dejó la importación.
+        const handoff = this.popCartService.currentState.import_handoff;
+        const variantItemIds = new Set<string>();
         const p: PopProduct = {
           ...product,
           pricing_type: result.pricing_type || product.pricing_type,
@@ -1407,8 +1437,12 @@ export class PopComponent implements OnInit, OnDestroy {
                   contentPerPackage: result.contentPerPackage,
                   ...this.saleUnitCartFields(result),
                 })
-                .pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+                .pipe(takeUntilDestroyed(this.destroyRef)).subscribe((state) => {
+                  const line = cartLinesByProduct(state.items).get(documentLineKey(p.id, variant.id));
+                  if (line) variantItemIds.add(line.id);
+                });
             });
+            this.replaceImportedLine(handoff, originalItemId, [...variantItemIds]);
             if (this.productSelection) {
               this.productSelection.updateProductVariants(
                 product!.id,

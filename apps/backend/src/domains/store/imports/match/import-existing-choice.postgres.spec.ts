@@ -15,6 +15,10 @@ import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../te
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { ImportArchiveRepository } from '../archive/import-archive.repository';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
+import { versionedS3 } from '../archive/import-archive.world-spec';
+import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
@@ -1527,6 +1531,67 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       expect(await undo(a, p)).toBe('reverted');
       expect(await stockOf(old.id)).toBe(10);
       await undoneOnce(a, 1, 800);
+    });
+
+    /** Its historical archive (u6-02), before the load: what each row says every time its job runs. */
+    async function archived(store: SpecStore, p: Preview, fields: string[], rows: Cells[]) {
+      const { s3, bucket } = versionedS3();
+      const source = await db().import_sources.findFirstOrThrow({ where: { run_id: p.run.id } });
+      const archive_key = importSourceArchiveKey({ store_id: store.store_id, organization_id: store.organization_id, public_id: p.run.public_id }, source.id);
+      bucket.seed(archive_key, Buffer.from([fields, ...rows].map((cells) => cells.join(';')).join('\n')), 'text/csv');
+      await db().import_sources.update({ where: { id: source.id }, data: { archive_key, file_name: 'lista.csv', mime: 'text/csv' } });
+      await db().import_tables.update({ where: { id: p.table_id }, data: { row_ledger: { received: rows.length, first_row: 2, last_row: rows.length + 1, discarded: [] } } });
+      const writer = new ImportArchiveWriterService(new ImportArchiveRepository(prisma), s3);
+      return async (): Promise<string[]> => {
+        await writer.execute({ id: p.run.id, store_id: store.store_id });
+        expect((await runOf(p)).archive_status).toBe('complete');
+        const entries = await db().import_archive_entries.findMany({ where: { archive: { run_id: p.run.id } }, orderBy: { row_number: 'asc' } });
+        return entries.map((e: any) => e.state);
+      };
+    }
+
+    it.each([
+      ['en su página', false],
+      ['después de su página', true],
+    ])('archivo histórico: el conteo de un producto que ya existía, cargado %s, dice «Carga deshecha» al deshacerlo, también con el staging purgado (u6-02)', async (_when, late) => {
+      const a = await createStore('A');
+      const { old, p } = await counted(a, 2);
+      const states = await archived(a, p, FIELDS, old.map((r) => [r.sku, r.name, 1_000, 12]));
+      const { items, results } = late ? await loadLate(a, p) : await load(a, p);
+      expect(items.map((i) => i.entity)).toEqual(['inventory_adjustments', 'inventory_adjustments']);
+      expect(results.map((r) => [r.outcome, r.entity])).toEqual([['updated', 'products'], ['updated', 'products']]);
+      expect(await states()).toEqual(['loaded', 'loaded']);
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await states()).toEqual(['reverted', 'reverted']);
+      const again = async () => {
+        await db().import_runs.update({ where: { id: p.run.id }, data: { archive_status: 'pending' } });
+        return states();
+      };
+      await db().import_staging_rows.deleteMany({ where: { run_id: p.run.id } });
+      expect(await again()).toEqual(['reverted', 'reverted']);
+      // Neither when nothing tells which row its stock was of.
+      await db().import_run_items.updateMany({ where: { run_id: p.run.id }, data: { row_ref: null } });
+      expect(await again()).toEqual(['reverted', 'reverted']);
+    });
+
+    it('archivo histórico: con el inventario bloqueado al deshacer, la fila sigue cargada, también con el producto ya devuelto (u6-02)', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1, { 0: 1_500 });
+      const states = await archived(a, p, FIELDS, [[old.sku, old.name, 1_500, 12]]);
+      await load(a, p);
+      // Everything counted was sold: there is no stock left to take back.
+      for (let sold = 0; sold < 12; sold += 1) await sell(db(), old.id);
+      const ended = await undo(a, p);
+      const items = await db().import_run_items.findMany({ where: { run_id: p.run.id }, orderBy: { entity: 'asc' } });
+      // The undo keeps both: the price does not go back without its stock.
+      expect([ended, ...items.map((i: any) => [i.entity, i.revert_status, i.revert_reason])]).toEqual([
+        'completed', ['inventory_adjustments', 'blocked', 'stock_moved_after'], ['products', 'blocked', 'used_downstream'],
+      ]);
+      expect(await states()).toEqual(['loaded']);
+      // Forced: even with the product back, its stock is still in the store.
+      await db().import_run_items.updateMany({ where: { run_id: p.run.id, entity: 'products' }, data: { revert_status: 'reverted' } });
+      await db().import_runs.update({ where: { id: p.run.id }, data: { archive_status: 'pending' } });
+      expect(await states()).toEqual(['loaded']);
     });
 
     /** The store is new: all its entries are of the load and of its undo, one reversal for each. */

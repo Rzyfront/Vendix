@@ -54,7 +54,7 @@ export abstract class ImportStagingWriterPort {
   abstract documentTables(run: StagingRunRecord, tableIds: readonly bigint[]): Promise<bigint[]>;
   /** Once per file with tables of a document, after the last one was prepared. */
   abstract checkDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void>;
-  /** «¿A qué módulo va esta tabla?»; without `options`, the module it has or leaving it out. */
+  /** «¿A qué módulo va esta tabla?»; without `options`, every module that is on, the one it has, or leaving it out. */
   abstract askTarget(
     run: StagingRunRecord,
     tableId: bigint,

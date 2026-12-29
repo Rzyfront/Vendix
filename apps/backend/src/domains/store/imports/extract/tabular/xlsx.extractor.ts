@@ -26,6 +26,7 @@ import {
   TabularWorkerOutcome,
   runTabularWorker,
   runTabularWorkerToEnd,
+  wholeFileOptions,
 } from './tabular-worker';
 import { assertWorkbookFits } from './zip-guard';
 
@@ -33,9 +34,9 @@ const WORKBOOK_EXTENSIONS = ['xlsx', 'xlsm', 'xls', 'ods'];
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
 /** xlsx / ods are ZIP containers: their directory is checked first. */
-function preCheckWorkbook(buffer: Buffer): void {
+function preCheckWorkbook(buffer: Buffer, whole = false): void {
   assertImportSourceSize('sheet', buffer.length);
-  if (buffer.subarray(0, 4).equals(ZIP_SIGNATURE)) assertWorkbookFits(buffer);
+  if (buffer.subarray(0, 4).equals(ZIP_SIGNATURE)) assertWorkbookFits(buffer, whole);
 }
 
 export interface WorkbookCount {
@@ -67,12 +68,13 @@ export interface XlsxRunOptions {
 export async function countWorkbookRows(
   buffer: Buffer,
   fileName: string,
-  options: XlsxRunOptions & { signal?: AbortSignal } = {},
+  options: XlsxRunOptions & { signal?: AbortSignal; run_id?: number } = {},
 ): Promise<WorkbookCount> {
   preCheckWorkbook(buffer);
   const outcome = await runTabularWorkerToEnd({
     mode: 'xlsx_count',
     bytes: buffer,
+    run_id: options.run_id,
     signal: options.signal,
     semaphore: options.semaphore,
     options: {
@@ -146,19 +148,20 @@ export class XlsxWorkerExtractor implements TabularExtractor {
       IMPORT_LIMITS.maxBytesByFormat.sheet,
       ctx.signal,
     );
-    preCheckWorkbook(buffer);
+    preCheckWorkbook(buffer, ctx.whole);
     const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
     yield* runTabularWorker(
       {
         mode: 'xlsx_extract',
         bytes: buffer,
+        run_id: ctx.run_id,
         signal: ctx.signal,
         onWarning: ctx.onWarning,
         semaphore: this.options.semaphore,
         // Same read cap as the count of `uploaded`: a sheet whose data runs
         // past row `maxRows` through blank rows is read as it was counted,
         // so the run never fails here with fewer rows than the cap.
-        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows, skipHidden: !!ctx.skipHidden },
+        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows, skipHidden: !!ctx.skipHidden, ...wholeFileOptions(ctx) },
       },
       this.options.onOutcome,
     );

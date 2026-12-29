@@ -3263,11 +3263,21 @@ export class PurchaseOrdersService {
         shipping_cost_allocation_requested: txResult.freight.requested,
         shipping_cost_allocation_applied: txResult.freight.applied,
       });
+      // Igual que sin `tx`: sin IVA confirmado la solicitud sale al aprobar, con
+      // el valor final. Se lee con el cliente recibido, que aún no confirma.
       const heldInput = await this.approvalGateInput(result.id, callerTx);
-      if (heldInput) {
+      if (
+        heldInput &&
+        (await this.findUnconfirmedTax(callerTx, result.id)) === null
+      ) {
         await requestApproval(transactionGateRoot(callerTx), heldInput);
       }
-      return result;
+      return txResult.keptTaxProducts.length > 0
+        ? {
+            ...result,
+            tax_warning: keptTaxesWarning(txResult.keptTaxProducts),
+          }
+        : result;
     }
 
     // QUI-647 Paso 2 — el evento contable del anticipo se emite DESPUÉS del

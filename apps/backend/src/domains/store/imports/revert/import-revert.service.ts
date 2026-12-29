@@ -114,6 +114,7 @@ import {
   importRevertNamesEntry,
   type ImportRevertEntryFacts,
   importRevertReasonText,
+  importRevertTargetText,
   importRevertRejectedText,
   importRevertSizeName,
   type ImportRevertRejected,
@@ -2621,7 +2622,8 @@ export class ImportRevertService {
       const facts = entries.get(entryOf(record) ?? 0);
       const message = block?.rejected
         ? importRevertRejectedText(block.rejected)
-        : (facts && importRevertEntryText(key as string, facts)) || importRevertMessageText(key, size);
+        : (facts && importRevertEntryText(key as string, facts)) ||
+          (importRevertMessageText(key, size) ?? (block ? importRevertTargetText(record.target, block.reason) : undefined));
       return {
         target: record.target,
         place: placeOf(item, tables),
@@ -4242,6 +4244,8 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       },
     });
     if (moved.count === 0) return null;
+    // The archived rows that were undone have to say it (§18.2, u6-02).
+    if (from.status === 'reverting' || to.revert_reason) await this.askArchiveStates(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,
@@ -4249,6 +4253,14 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       to: { status: to.status, needs_input_reason: null },
       sets_completion: false,
     };
+  }
+
+  /** Only an import that has (or waits for) its archive: an older one has none. */
+  private async askArchiveStates(db: ImportApplyDb, run: Pick<ImportRevertRunRow, 'id' | 'store_id'>): Promise<void> {
+    await db.import_runs.updateMany({
+      where: tenantWhere(storeScope(run.store_id), { id: run.id, archive_status: { not: null } }),
+      data: { archive_status: 'pending' },
+    });
   }
 
   async touch(db: ImportApplyDb, run: ImportRevertRunRow, jobId: string, now: Date): Promise<boolean> {

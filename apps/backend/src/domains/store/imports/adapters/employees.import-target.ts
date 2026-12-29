@@ -296,8 +296,18 @@ const ACCOUNTS = 'employee_accounts';
 /** The same right before the last attempt that reached the writer: what changed since the first one is not proved to be of the load. */
 const ACCOUNTS_LAST = 'employee_accounts_last';
 
-/** Start store and app type of an account the store already had, before the page. */
-type AccountBefore = { main_store_id: number | null; app_type: app_type_enum | null; high_privilege: boolean };
+/** An account the organization already had, before the page. */
+type AccountBefore = {
+  main_store_id: number | null;
+  app_type: app_type_enum | null;
+  high_privilege: boolean;
+  /**
+   * It already had access to THIS store when the first attempt read it, before
+   * its writer: that access is not of the load. `false`, or missing in the mark
+   * of an older version, proves nothing.
+   */
+  member_at_start?: boolean;
+};
 
 const APP_TYPES = new Set<string>(Object.values(app_type_enum));
 
@@ -316,9 +326,21 @@ const ACCOUNT_CHANGE_UNKNOWN: ImportRowIssue = {
   field: 'is_user',
   code: 'account_change_unknown',
   message:
-    'La tienda de inicio o el tipo de acceso de esta persona cambió mientras la carga estaba interrumpida: no se pudo comprobar si lo cambiaste tú o la carga. Si deshaces la importación, ese cambio se queda y se retira el acceso a esta tienda que dio la carga; revísalo en Usuarios.',
+    'La tienda de inicio o el tipo de acceso de esta persona cambió mientras la carga estaba interrumpida: no se pudo comprobar si lo cambiaste tú o la carga. Si deshaces la importación, ese cambio se queda, aunque se le retire el acceso a esta tienda; revísalo en Usuarios.',
   severity: 'warning',
 };
+
+const ACCOUNT_ACCESS_UNKNOWN: ImportRowIssue = {
+  field: 'is_user',
+  code: 'account_access_unknown',
+  message:
+    'Esta persona ya tenía cuenta y recibió el acceso a esta tienda durante una carga que se interrumpió: no se pudo comprobar si se lo diste tú o la carga. Si deshaces la importación, ese acceso se retira; si se lo diste tú, vuelve a dárselo en Usuarios.',
+  severity: 'warning',
+};
+
+/** The load keeps ONE notice per row (`addRowNotices`): with more to say, the first one says it all. */
+const oneNotice = (notices: readonly ImportRowIssue[]): { notices?: ImportRowIssue[] } =>
+  notices.length > 0 ? { notices: [{ ...notices[0], message: notices.map(({ message }) => message).join(' ') }] } : {};
 
 /** App type the writer gives to who works in the store. */
 const WRITER_APP_TYPE: app_type_enum = 'STORE_ADMIN';
@@ -347,6 +369,9 @@ function changedInBetween(first: Partial<AccountBefore> | undefined, last: Parti
   if (!given || !last) return false;
   return (!!given.main_store_id && last.main_store_id === storeId) || (!!given.app_type && last.app_type === WRITER_APP_TYPE);
 }
+
+/** Only what the first attempt read proves it ({@link AccountBefore.member_at_start}). */
+const memberAtStart = (first: Partial<AccountBefore> | undefined): boolean => first?.member_at_start === true;
 
 /** `defaults_changed` when well formed; `undefined` when absent; `null` when malformed. */
 function defaultsChanged(value: unknown): ProvisioningDefaultsChanged | undefined | null {
@@ -439,6 +464,7 @@ interface ExistingEmployee {
 
 /** Access a cut page gave before writing the employee. */
 interface AccessLeft {
+  /** `false`: only the link of an account that was already there, which a person may have given too. */
   user_created: boolean;
   role_ids: number[];
 }
@@ -929,11 +955,12 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       pending.push({ row, dto: parsed.dto as BulkEmployeeItemDto });
     }
 
+    const attempts = pending.some(({ dto }) => dto.is_user) ? await pageAttempts(pending[0].row.table_id, ctx) : [];
+    // Said before the writer touches them: a page that is cut leaves no receipt.
+    const { first, doubtful } = await this.keepAccounts(pending, attempts, ctx);
     // Accounts an earlier attempt of the page left without their employee: the
     // writer takes them for people the store already had.
-    const left = await this.accessLeft(pending, ctx);
-    // Said before the writer touches them: a page that is cut leaves no receipt.
-    const doubtful = await this.keepAccounts(pending, ctx);
+    const left = await this.accessLeft(pending, attempts, first, ctx);
 
     const user = { id: snapshot.user_id, store_id: snapshot.store_id, organization_id: snapshot.organization_id };
     for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
@@ -999,11 +1026,18 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
               user_created: recovered.user_created,
               store_user_created: true,
               role_ids_added: [...new Set([...recovered.role_ids, ...written.receipt.role_ids_added])],
-              ...(recovered.user_created ? { invitation_requested: false } : {}),
+              // What this attempt changed of an account that was already there goes back too.
+              ...(recovered.user_created
+                ? { invitation_requested: false }
+                : written.receipt.defaults_changed
+                  ? { defaults_changed: written.receipt.defaults_changed }
+                  : {}),
             }
           : written.receipt;
       // The receipt only says what this attempt changed: what was already there stays when it is undone.
-      const unsure = receipt?.user_id != null && !receipt.user_created && doubtful.has(receipt.user_id);
+      const notices: ImportRowIssue[] = [];
+      if (receipt?.user_id != null && !receipt.user_created && doubtful.has(receipt.user_id)) notices.push(ACCOUNT_CHANGE_UNKNOWN);
+      if (recovered && !recovered.user_created) notices.push(ACCOUNT_ACCESS_UNKNOWN);
       return {
         row_id: rowId,
         status: 'created',
@@ -1023,7 +1057,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
           (receipt.user_created || receipt.store_user_created || receipt.role_ids_added.length > 0)
             ? [accessEffect(receipt.user_id)]
             : [],
-        ...(unsure ? { notices: [ACCOUNT_CHANGE_UNKNOWN] } : {}),
+        ...oneNotice(notices),
       };
     }
     return { row_id: rowId, status: 'updated', entity_id: employeeId };
@@ -1059,15 +1093,17 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         columns.every((column) => sameValue(column, (dto as Record<string, unknown>)[column], record[column]));
       // The employee is there, so the attempt that saved it had changed the account: what it was right before is its own.
       const accounts = { ...evidence?.[ACCOUNTS], ...evidence?.[ACCOUNTS_LAST] };
-      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, accounts, ctx) : null;
+      const first = evidence?.[ACCOUNTS];
+      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, accounts, first, ctx) : null;
       const userId = receipt && !receipt.user_created ? receipt.user_id : null;
       const notices: ImportRowIssue[] = [];
       if (userId !== null) {
         if (!accounts[userId]) {
           if (await this.defaultsMayHaveChanged(userId, ctx)) notices.push(ACCOUNT_BEFORE_UNKNOWN);
-        } else if (changedInBetween(evidence?.[ACCOUNTS]?.[userId], accounts[userId], store_id)) {
+        } else if (changedInBetween(first?.[userId], accounts[userId], store_id)) {
           notices.push(ACCOUNT_CHANGE_UNKNOWN);
         }
+        if (receipt?.store_user_created) notices.push(ACCOUNT_ACCESS_UNKNOWN);
       }
       const answer: ImportApplyRowResult | null = receipt
         ? {
@@ -1076,7 +1112,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
             entity_id: current.id,
             receipt,
             effects: receipt.user_id !== null && (receipt.user_created || receipt.store_user_created) ? [accessEffect(receipt.user_id)] : [],
-            ...(notices.length > 0 ? { notices } : {}),
+            ...oneNotice(notices),
           }
         : null;
       out.set(row.id, answer);
@@ -1086,15 +1122,17 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
 
   /**
    * Access the page gave with an employee, as far as it can be proved: the
-   * account and the link with the store by when they were made, and the
-   * `employee` role of this store only with one of them (`user_roles` keeps no
-   * date). `null` = the row asked for an access that is not there.
+   * account and the link with the store by when they were made (never a link
+   * the first attempt already found), and the `employee` role of this store
+   * only with one of them (`user_roles` keeps no date). `null` = the row asked
+   * for an access that is not there.
    */
   private async receiptLeft(
     employeeId: number,
     asked: boolean,
     createdByPage: InterruptedRows['createdByPage'],
     accounts: ImportOriginals[string],
+    first: ImportOriginals[string] | undefined,
     ctx: ApplyCtx,
   ): Promise<(EmployeeProvisioningReceipt & { invitation_requested?: boolean }) | null> {
     const { store_id, organization_id } = ctx.snapshot;
@@ -1105,7 +1143,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     }
     const link = await ctx.tx.store_users.findFirst({ where: { store_id, user_id: userId }, select: { id: true } });
     const userCreated = (await createdByPage('users', [userId])).has(userId);
-    const linkCreated = link !== null && (await createdByPage('store_users', [link.id])).has(link.id);
+    const linkCreated = link !== null && !memberAtStart(first?.[userId]) && (await createdByPage('store_users', [link.id])).has(link.id);
     const roles = userCreated || linkCreated ? await this.storeRoles([userId], ctx) : new Map<number, number[]>();
     const defaults = userCreated ? undefined : defaultsGiven(accounts[userId], store_id);
     return {
@@ -1122,20 +1160,29 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
   /**
    * How the accounts of `pending` the organization already had are before the
    * page and before this attempt, found as the writer does (its document),
-   * kept in the mark. Answers the ones that changed since the first attempt in
-   * a way nobody can tell whose it was ({@link changedInBetween}).
+   * kept in the mark. Answers how the first attempt that saw each one found
+   * it, and the ones that changed since then in a way nobody can tell whose it
+   * was ({@link changedInBetween}).
    */
   private async keepAccounts(
     pending: readonly { row: ImportStagingRow; dto: BulkEmployeeItemDto }[],
+    attempts: readonly string[],
     ctx: ApplyCtx,
-  ): Promise<Set<number>> {
+  ): Promise<{ first: ImportOriginals[string]; doubtful: Set<number> }> {
+    const { organization_id, store_id } = ctx.snapshot;
     const asked = pending.filter(({ row, dto }) => dto.is_user && row.action === 'create');
-    if (asked.length === 0) return new Set();
+    if (asked.length === 0) return { first: {}, doubtful: new Set() };
     const found = await ctx.tx.users.findMany({
-      where: { organization_id: ctx.snapshot.organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number.trim()) } },
-      select: { id: true, main_store_id: true, user_settings: { select: { app_type: true } }, user_roles: { select: { roles: { select: { name: true } } } } },
+      where: { organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number.trim()) } },
+      select: {
+        id: true,
+        main_store_id: true,
+        user_settings: { select: { app_type: true } },
+        user_roles: { select: { roles: { select: { name: true } } } },
+        store_users: { where: { store_id }, select: { id: true } },
+      },
     });
-    if (found.length === 0) return new Set();
+    if (found.length === 0) return { first: {}, doubtful: new Set() };
     const now = Object.fromEntries(
       found.map((user): [number, AccountBefore] => [
         user.id,
@@ -1143,6 +1190,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
           main_store_id: user.main_store_id,
           app_type: user.user_settings?.app_type ?? null,
           high_privilege: StaffProvisioningService.hasHighPrivilege(user.user_roles.flatMap(({ roles }) => roles?.name ?? [])),
+          // Seen for the first time in a later attempt, an earlier one may have given it.
+          member_at_start: attempts.length === 1 && user.store_users.length > 0,
         },
       ]),
     );
@@ -1150,7 +1199,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const { table_id } = asked[0].row;
     const first = await keepEvidence(db, table_id, ACCOUNTS, now, 'first', ctx);
     await keepEvidence(db, table_id, ACCOUNTS_LAST, now, 'last', ctx);
-    return new Set(found.map(({ id }) => id).filter((id) => changedInBetween(first[id], now[id], ctx.snapshot.store_id)));
+    return { first, doubtful: new Set(found.map(({ id }) => id).filter((id) => changedInBetween(first[id], now[id], store_id))) };
   }
 
   /**
@@ -1181,16 +1230,18 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
   /**
    * Access an earlier attempt of the page gave before it was cut, with no
    * employee yet, by user: the account when the page made it (still waiting
-   * for the person's first password), or only its link with the store.
+   * for the person's first password), or only its link with the store. A link
+   * made in that time may be of a person too: only the ones the first attempt
+   * already found (`first`) are known not to be of the load.
    */
   private async accessLeft(
     pending: readonly { row: ImportStagingRow; dto: BulkEmployeeItemDto }[],
+    attempts: readonly string[],
+    first: ImportOriginals[string],
     ctx: ApplyCtx,
   ): Promise<Map<number, AccessLeft>> {
     const asked = pending.filter(({ dto }) => dto.is_user);
-    if (asked.length === 0) return new Map();
-    const attempts = await pageAttempts(asked[0].row.table_id, ctx);
-    if (attempts.length < 2) return new Map();
+    if (asked.length === 0 || attempts.length < 2) return new Map();
     const { store_id, organization_id } = ctx.snapshot;
     const found = await ctx.tx.users.findMany({
       where: { organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number) }, employees_link: { none: {} } },
@@ -1199,7 +1250,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const made = (entity: 'users' | 'store_users', ids: number[]) =>
       createdInWindow(ctx.tx as unknown as ExistingRawClient, ctx, entity, ids, attempts);
     const accounts = await made('users', found.filter((user) => user.state === 'pending_verification').map((user) => user.id));
-    const links = await made('store_users', found.flatMap((user) => user.store_users.map((link) => link.id)));
+    const links = await made('store_users', found.filter((user) => !memberAtStart(first[user.id])).flatMap((user) => user.store_users.map((link) => link.id)));
     const left = found.filter((user) => accounts.has(user.id) || user.store_users.some((link) => links.has(link.id)));
     if (left.length === 0) return new Map();
     const roles = await this.storeRoles(left.map((user) => user.id), ctx);
