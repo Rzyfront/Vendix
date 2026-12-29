@@ -2,6 +2,7 @@ import {
   buildAudience,
   estimateCampaignCost,
   renderPlaceholders,
+  unknownConsentCount,
   unknownPlaceholders,
 } from './crm-campaign-audience';
 import type { SegmentRecipientRow } from '../segments/crm-segment-query.service';
@@ -49,6 +50,7 @@ describe('campaign audience', () => {
       expect(audience.excluded_no_consent).toBe(1);
       expect(audience.excluded_opted_out).toBe(1);
       expect(audience.excluded_unknown).toBe(0);
+      expect(unknownConsentCount(audience.eligible)).toBe(1);
     });
 
     it('explains why SMS customers are left out (QUI-1217)', () => {

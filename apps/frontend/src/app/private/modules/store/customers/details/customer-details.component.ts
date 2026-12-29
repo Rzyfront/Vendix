@@ -22,6 +22,7 @@ import { canReadProfileInvoices, offersProfileBookings } from './profile/profile
 import { CustomerProfileHeaderComponent } from './profile/header/profile-header.component';
 import { CustomerProfileSidebarComponent } from './profile/sidebar/profile-sidebar.component';
 import { CustomerProfileFollowUpComponent } from './profile/center/profile-follow-up.component';
+import { CustomerProfileCampaignsComponent } from './profile/center/profile-campaigns.component';
 import { CustomerProfileTimelineComponent } from './profile/center/profile-timeline.component';
 import { CustomerProfileSummaryComponent } from './profile/center/profile-summary.component';
 import { ProfileOrdersTabComponent } from './profile/tabs/profile-orders-tab.component';
@@ -84,6 +85,7 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
     CustomerProfileHeaderComponent,
     CustomerProfileSidebarComponent,
     CustomerProfileFollowUpComponent,
+    CustomerProfileCampaignsComponent,
     CustomerProfileTimelineComponent,
     CustomerProfileSummaryComponent,
     ProfileOrdersTabComponent,
@@ -134,6 +136,7 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
                 }
                 @default {
                   <app-customer-profile-follow-up></app-customer-profile-follow-up>
+                  <app-customer-profile-campaigns [customerId]="id"></app-customer-profile-campaigns>
                   <app-customer-profile-timeline></app-customer-profile-timeline>
                 }
               }
