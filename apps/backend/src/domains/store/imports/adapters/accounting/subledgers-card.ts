@@ -87,10 +87,10 @@ function figuresText(b: SubledgersFigures, column: SubledgerColumn): string {
 
 /** The balance brings nothing of it, or all of it was already used. */
 function noneText(b: SubledgersFigures, column: SubledgerColumn): string {
-  const { label } = TEXTS[column];
+  const label = b.group ? `${TEXTS[column].label} (${b.group})` : TEXTS[column].label;
   return b.balance.gt(0)
-    ? `los ${money(b.balance)} de ${label} (${b.group}) que trae el balance ya corresponden a lo que cargaste antes`
-    : `el balance no trae saldo de ${label} (${b.group})`;
+    ? `los ${money(b.balance)} de ${label} que trae el balance ya corresponden a lo que cargaste antes`
+    : `el balance no trae saldo de ${label}`;
 }
 
 /**

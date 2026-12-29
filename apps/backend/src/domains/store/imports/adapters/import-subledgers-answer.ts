@@ -74,10 +74,27 @@ export function subledgersStoresOf(suggested: unknown): SubledgersStores | null 
 export const subledgersPostsIn = (suggested: unknown, store_id: number | null): boolean =>
   !!storeIds(detailsOf(suggested).without)?.includes(store_id);
 
-/** The balance the answer counted on for a store; `null` = the card does not say. */
-export function subledgersSubjectOf(suggested: unknown, store_id: number | null): string | null {
-  const { books } = detailsOf(suggested) as { books?: SubledgersBook[] };
-  return (Array.isArray(books) && books.find((b) => b.stores.includes(store_id))?.subject) || null;
+/** What the person had in sight of the balance of a store when they answered. */
+export interface SubledgersSeen {
+  stores: (number | null)[];
+  /** `null`: the card only said that it brings nothing of this. */
+  subject: string | null;
+  /** What it brought, without what other imports had used. */
+  left: Prisma.Decimal;
+}
+
+/** `null` = the card does not say. */
+export function subledgersSeenOf(suggested: unknown, store_id: number | null): SubledgersSeen | null {
+  if (subledgersPostsIn(suggested, store_id)) return { stores: [store_id], subject: null, left: new Prisma.Decimal(0) };
+  const { books } = detailsOf(suggested) as { books?: (SubledgersBook & { balance: string; used: string })[] };
+  const book = Array.isArray(books) ? books.find((b) => b.stores.includes(store_id)) : undefined;
+  return book ? { stores: book.stores, subject: book.subject, left: new Prisma.Decimal(book.balance).minus(book.used) } : null;
+}
+
+/** At the load: the balance in the books of a store. `left: null` = the one of this same import. */
+export interface SubledgersNow {
+  subject: string;
+  left: Prisma.Decimal | null;
 }
 
 type Client = Parameters<typeof importScopedQueryRaw>[0];

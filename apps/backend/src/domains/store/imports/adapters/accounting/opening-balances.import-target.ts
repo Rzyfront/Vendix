@@ -56,7 +56,7 @@ import { ImportRevertService, importRevertCanSeeRun } from '../../revert/import-
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../../runs/import-run-hooks';
 import { includedInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGER_COLUMNS, type SubledgerColumn, type SubledgersBook } from '../import-subledgers-answer';
+import { SUBLEDGER_COLUMNS, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
 import { subledgersCardOf, type SubledgersCard, type SubledgersFigures } from './subledgers-card';
 import { STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
 import {
@@ -530,6 +530,28 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const book: BooksWithBalance = { entity_id, stores: [tenant.store_id], subject: 'live', entry_ids: [...entry_ids] };
     const { balance, used } = await this.figuresOf(db, tenant, run_id, book, column, await this.liveNets(db, tenant, entry_ids), new Prisma.Decimal(0));
     return balance.minus(used);
+  }
+
+  /**
+   * At the load: the balance in force in the books of `stores` (one
+   * accounting) and what it leaves of a group. `null` = there is none. Whoever
+   * else counts on the same balance waits for the end of `tx`, so two loads at
+   * once do not use it twice.
+   */
+  async balanceNow(tx: Db, tenant: Tenant, run_id: number, column: SubledgerColumn, stores: readonly (number | null)[]): Promise<SubledgersNow | null> {
+    if (!importTargetEnabled(this.key)) return null;
+    const { excluded } = await this.askedOf(tx, tenant, run_id, stores);
+    const find = async () => (await this.booksWithBalance(tx, tenant, run_id, stores, excluded))[0] ?? null;
+    let book = await find();
+    if (book && book.entity_id !== null && book.entry_ids.length > 0) {
+      await lockOpenings(tx, tenant.organization_id, book.entity_id);
+      book = await find();
+    }
+    if (!book) return null;
+    const { entity_id, subject, entry_ids } = book;
+    if (entity_id === null || entry_ids.length === 0) return { subject, left: null };
+    const place = { organization_id: tenant.organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
+    return { subject, left: await this.balanceLeft(tx, place, entity_id, run_id, column, entry_ids) };
   }
 
   /** What the run brings that a balance may include. The portfolio is of the store of the import. */

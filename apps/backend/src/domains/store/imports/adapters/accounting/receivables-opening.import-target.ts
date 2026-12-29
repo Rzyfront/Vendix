@@ -29,7 +29,7 @@ import {
   type PortfolioHistory,
 } from '../../accounting/portfolio-overlap';
 import { keptInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGERS_KIND, isSubledgersYes, subledgersBalances } from '../import-subledgers-answer';
+import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, subledgersBalances, subledgersSeenOf } from '../import-subledgers-answer';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
@@ -631,7 +631,8 @@ export function portfolioOverlapCard(
       account: prefix, history: history.toFixed(2), used: used.toFixed(2), documents: documents.toFixed(2), other_sheets: others.toFixed(2),
       difference: difference.toFixed(2), cutoff_date: cutoff,
     },
-    subject: `${prefix}|${left.toFixed(2)}|${total.toFixed(2)}`,
+    // Not the other sheets: what they answer says nothing against a «No», and the value of «Sí» already has the total.
+    subject: `${prefix}|${left.toFixed(2)}|${documents.toFixed(2)}`,
   };
 }
 
@@ -692,7 +693,7 @@ export interface PortfolioDeps {
   chart?: () => ComingChartReader | null;
   /** The historical entries of the same import, for the preview: they are not in the books yet. */
   history?: () => ComingHistoryReader | null;
-  opening?: () => Pick<OpeningBalancesImportTarget, 'subledgersQuestion' | 'balanceLeft'> | null;
+  opening?: () => Pick<OpeningBalancesImportTarget, 'subledgersQuestion' | 'balanceLeft' | 'balanceNow'> | null;
   reversal?: ImportEntryReversalAdapter;
 }
 
@@ -710,11 +711,23 @@ const BALANCE_ALREADY_RECORDED =
 /** «Sí: cargarla sin asiento» counts on entries that are not in the books: their sheet failed, or somebody undid them. */
 const HISTORY_NOT_POSTED =
   'Dijiste que tus asientos históricos ya incluyen esta cartera, pero esos asientos no quedaron en tu contabilidad. No la cargamos para no contabilizarla sin preguntarte: corrige lo que dice la hoja de asientos y usa «Reintentar filas con error» para cargar las dos. Si vas a cargar la cartera sola, responde otra vez cómo contabilizarla';
+/** The entries are there, but the figures of «Sí» are others: a sheet that did not load, or another import that used them. */
+const historyChanged = ({ left, total }: HistoryShare): string =>
+  `Dijiste que tus asientos históricos ya incluyen esta cartera, pero las cifras ya no son las que revisaste: ${left.gt(0) ? `tus asientos dejan $${formatAmount(left)}` : 'a tus asientos ya no les queda saldo libre'} y la cartera que esta importación carga sin asiento suma $${formatAmount(total)}. Puede que otra hoja no se haya cargado o que otra importación usara ese saldo. No la cargamos para no contabilizarla sin preguntarte: vuelve a cargar esta tabla y responde otra vez`;
+/** «No» was the only answer: the balance of the review brought nothing of it. */
+const balanceBrings = (now: Prisma.Decimal): string =>
+  `Cuando revisaste, tus saldos iniciales no traían esta cartera y ahora traen $${formatAmount(now)}. No se cargó para no contarla dos veces: vuelve a cargar esta tabla y responde si ya la incluyen`;
 /** The balance the person compared is not the one in the books now (PERLA-CARTERA N1). */
 const balanceChanged = (seen: string, now: Prisma.Decimal): string =>
   `Dijiste que tus saldos contables ya incluyen esta cartera, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para ella y no los $${formatAmount(D(seen))} que revisaste` : 'el balance que quedó en tu contabilidad no trae ese saldo'}. No se cargó para que no quede por fuera de tus libros: vuelve a cargar esta tabla y responde otra vez`;
 const DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando esta cartera: si la deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
+
+/** What the historical entries leave for this import, and what it takes from them. */
+interface HistoryShare {
+  left: Prisma.Decimal;
+  total: Prisma.Decimal;
+}
 
 interface Evaluation {
   plan: PortfolioPlan;
@@ -722,6 +735,8 @@ interface Evaluation {
   posts: boolean;
   /** The historical entries of these books already bring the portfolio: it needs no balance. */
   in_history: boolean;
+  /** `null` = those entries leave nothing in the account of the portfolio. */
+  history: HistoryShare | null;
   shared: number | null;
   /** Ids of the two accounts of every entry. */
   accounts: { portfolio: number | null; equity: number | null };
@@ -969,6 +984,18 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     return decisions[importDecisionKey(SUBLEDGERS_KIND, this.column)];
   }
 
+  /** The card of that answer, as the person saw it. */
+  private async subledgersCard(db: Db, store_id: number, run_id: number): Promise<unknown> {
+    const [card] = await query<{ suggested: unknown }>(
+      db,
+      importScopedSql`SELECT d."suggested" FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND d."table_id" IS NULL AND ${tenantSql({ store_id }, 'd')} AND d."kind" = ${SUBLEDGERS_KIND}
+          AND d."status" = 'resolved' AND d."suggested" ->> 'column' = ${this.column}
+        ORDER BY d."id" DESC LIMIT 1`,
+    );
+    return card?.suggested;
+  }
+
   private async evaluate(db: Db, tenant: Tenant, entity_id: number | null, table_id: string, rows: ImportStagingRow[], decisions: Partial<Record<string, string>>, person: Person, loading: boolean): Promise<Evaluation> {
     const info = await this.reader.tableInfo(db, tenant, table_id);
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
@@ -1001,12 +1028,15 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       ? await this.historyOf(db, tenant, entity_id, info.run_id, own.account.code.slice(0, PORTFOLIO_PREFIX_DIGITS), cutoff.date, loading)
       : null;
     let in_history = false;
+    let share: HistoryShare | null = null;
     if (history && own.account) {
       const documents = totalAtCutoff(plan, cutoff.date);
       const shares = await this.sharesOf(db, tenant, entity_id, info.run_id, table_id, own.account.code.slice(0, PORTFOLIO_PREFIX_DIGITS), cutoff.date, person, loading);
       input.overlap = portfolioOverlapCard(history, documents, own.account.code, cutoff.date, this.kind.texts, shares);
       const left = history.net.minus(shares.used);
-      in_history = left.gt(0) && decisions[PORTFOLIO_OVERLAP_KIND] === portfolioIncludedValue(left, documents.plus(shares.others));
+      const total = documents.plus(shares.others);
+      if (history.net.gt(0)) share = { left, total };
+      in_history = left.gt(0) && decisions[PORTFOLIO_OVERLAP_KIND] === portfolioIncludedValue(left, total);
       if (in_history) Object.assign(input, { posts: false, in_history, not_ready: [] });
       plan = planPortfolio(input);
     }
@@ -1015,7 +1045,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       plan = planPortfolio({ ...input, not_ready: [] });
     }
     const idOf = (account: { code: string } | null) => (account ? accounts.get(account.code)?.id ?? null : null);
-    return { plan, cutoff, posts: posts && !in_history, in_history, shared, info, accounts: { portfolio: idOf(own.account), equity: idOf(equity.account) } };
+    return { plan, cutoff, posts: posts && !in_history, in_history, history: share, shared, info, accounts: { portfolio: idOf(own.account), equity: idOf(equity.account) } };
   }
 
   /** What the other loads take of the balance those entries leave: it is not there for this one. */
@@ -1200,7 +1230,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // A balance that loads meanwhile waits: it discounts what is recorded here.
     await lockOpenings(tx, tenant.organization_id, entity_id);
     const all = await this.reader.tableRows(tx, tenant.store_id, table_id);
-    const { plan, cutoff, posts, in_history, accounts, info } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
+    const { plan, cutoff, posts, in_history, history, accounts, info } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
 
     const waiting = plan.pending;
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
@@ -1213,8 +1243,16 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       const question = await this.deps.opening?.()?.subledgersQuestion(tenant, info.run_id, this.column);
       if (question) throw new ImportTableError('decision_required', question.message);
     }
-    // The entries it counted on are not there: without this it would load with an entry nobody asked for.
-    if (loads && posts && !waiting && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND])) throw new ImportTableError('decision_required', HISTORY_NOT_POSTED);
+    // «No» was the only answer because that balance brought nothing: with one that does, it would be twice.
+    if (loads && posts && subledgers === SUBLEDGERS_NO) {
+      const seen = subledgersSeenOf(await this.subledgersCard(tx, tenant.store_id, info.run_id), tenant.store_id);
+      const now = seen && !seen.left.gt(0) ? await this.deps.opening?.()?.balanceNow(tx, tenant, info.run_id, this.column, seen.stores) : null;
+      if (now?.left?.gt(0)) throw new ImportTableError('decision_required', balanceBrings(now.left));
+    }
+    // What it counted on is not there: without this it would load with an entry nobody asked for.
+    if (loads && posts && isIncludedPortfolioChoice(decisions[PORTFOLIO_OVERLAP_KIND]) && (!waiting || (history && waiting.kind === PORTFOLIO_OVERLAP_KIND))) {
+      throw new ImportTableError('decision_required', history ? historyChanged(history) : HISTORY_NOT_POSTED);
+    }
     // «Sí» counts on a balance that has them: without it they would be in no books at all.
     if (loads && !posts && !in_history) {
       const openings = (await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');

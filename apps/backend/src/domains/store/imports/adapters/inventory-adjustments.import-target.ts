@@ -29,9 +29,10 @@ import {
   isSubledgersYes,
   subledgerColumnOf,
   subledgersPostsIn,
+  subledgersSeenOf,
   subledgersStoresOf,
-  subledgersSubjectOf,
   type SubledgerColumn,
+  type SubledgersNow,
 } from './import-subledgers-answer';
 import { keptInBalance } from '../accounting/included-in-balance';
 import {
@@ -87,6 +88,7 @@ import type { ImportExistingVerdict } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
+import { formatAmount } from './accounting/opening-balances.plan';
 import { discountedByOpening } from './accounting/opening-discount';
 import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './import-run-stock.preview';
 
@@ -189,7 +191,13 @@ const OPENING_CHANGED_MESSAGE =
   'Los saldos iniciales ya no son los que revisaste: vuelve a intentar esta fila y responde si los nuevos incluyen el inventario';
 const OPENING_UNANSWERED_MESSAGE =
   'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario: vuelve a intentar esta fila y responde la pregunta';
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersQuestion'>;
+const OPENING_GONE_MESSAGE =
+  'Dijiste que tus saldos contables ya incluyen este inventario, pero esos saldos ya no están en tu contabilidad: vuelve a intentar esta fila y responde otra vez';
+const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
+  `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}: vuelve a intentar esta fila y responde otra vez`;
+const OPENING_BRINGS_MESSAGE =
+  'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: vuelve a intentar esta fila y responde si ya incluyen este';
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -715,10 +723,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return runStoreId;
   }
 
-  /** The balance D17 has to be answered about for the stock of that store (`run`, `live:<entries>`); `null` = none. */
-  protected async balanceAsked(tenant: { store_id: number; organization_id: number }, runId: number): Promise<string | null> {
-    const question = await this.opening()?.subledgersQuestion(tenant, runId, STOCK_SUBLEDGER);
-    return question?.books.find((b) => b.stores.includes(tenant.store_id))?.subject ?? null;
+  /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
+  private async balanceNow(tx: Db, tenant: { store_id: number; organization_id: number }, runId: number, stores: readonly (number | null)[]): Promise<SubledgersNow | null> {
+    return (await this.opening()?.balanceNow(tx, tenant, runId, STOCK_SUBLEDGER, stores)) ?? null;
   }
 
   /** Whether the entries of that store exist at all: without its own books, the stock loads and announces nothing. */
@@ -2162,21 +2169,29 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const seen = await this.seenInLoad(tx, { id: toId(run.id), store_id: storeId }, catalog);
     const governedStore = await this.storeIsGoverned();
     let savepoints = 0;
-    // A balance posted after the review: the person has not said yet whether it includes this stock.
-    let balance: string | null | undefined;
     const stockStore = this.stockStoreId(storeId);
     const included = subledgersAnswer(decisions, stockStore);
-    /** The balance «Sí» counted on. */
-    const reviewed = isSubledgersYes(included) ? subledgersSubjectOf(stockCardOf(decisions)?.suggested, stockStore) : null;
+    const included_yes = isSubledgersYes(included);
+    /** What the card had in sight of that balance. */
+    const reviewed = included === null ? null : subledgersSeenOf(stockCardOf(decisions)?.suggested, stockStore);
     /** Read once for the page: unread, it would be asked again for each row of its transaction. */
     let posts: boolean | undefined;
-    const unanswered = async (): Promise<string | null> => {
-      if (included !== null && reviewed === null) return null;
-      if (balance === undefined) balance = await this.balanceAsked({ store_id: storeId, organization_id: organizationId }, toId(run.id));
-      if (included === null) return balance === null ? null : OPENING_UNANSWERED_MESSAGE;
-      // Another one took its place: nobody said that it includes this stock.
-      return balance === null || balance === reviewed ? null : OPENING_CHANGED_MESSAGE;
+    /** Why the answer does not hold for the balance there is now. Read once for the page. */
+    let objection: Promise<string | null> | undefined;
+    const readAnswer = async (): Promise<string | null> => {
+      // «No» to a balance that did bring it is about that stock: it posts.
+      if (included !== null && (!reviewed || (!included_yes && reviewed.left.gt(0)))) return null;
+      const now = await this.balanceNow(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id), reviewed?.stores ?? [stockStore]);
+      if (!reviewed) return now && OPENING_UNANSWERED_MESSAGE;
+      // «No» was the only answer, because it brought nothing.
+      if (!included_yes) return now?.left?.gt(0) ? OPENING_BRINGS_MESSAGE : null;
+      // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
+      if (reviewed.subject === 'run') return !now || now.subject === reviewed.subject ? null : OPENING_CHANGED_MESSAGE;
+      if (!now) return OPENING_GONE_MESSAGE;
+      if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
+      return now.left.gt(0) && now.left.eq(reviewed.left) ? null : openingLeftMessage(reviewed.left, now.left);
     };
+    const unanswered = (): Promise<string | null> => (objection ??= readAnswer());
 
     for (const { row, parsed, issues } of parsedRows) {
       const rowId = BigInt(row.id);
@@ -2246,7 +2261,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // inventario y cartera?»): it only silences the initial stock of the
       // table; a count or a damage of the same run keeps its 5295 entry.
       const emits =
-        movement !== 'initial_stock' || !isSubledgersYes(included);
+        movement !== 'initial_stock' || !included_yes;
       const plan = await this.planRow(tx, catalog, {
         parsed, movement, product: at, location: loc, current: stock?.quantity_on_hand ?? 0, emits,
       });
@@ -2838,10 +2853,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /** The balance that loaded later already took this stock out of itself (§6.4). */
-  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
     return [
       ...((await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : []),
-      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER)),
+      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER, may_read)),
     ];
   }
 

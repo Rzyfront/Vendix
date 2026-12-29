@@ -458,6 +458,9 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     expect(ask(40, 60).options[0]).toMatchObject({ value: 'included:40.00:40.00', description: expect.stringContaining('Recomendada. Coinciden.') });
     expect(ask(60, 0, 40).options[0].value).toBe('included:100.00:100.00');
     expect(ask(100, 0, 100).options[0].description).toContain('les faltan $100');
+    // What the other sheets answer changes the total of «Sí», never the subject: a «No» stays (revisión 1b).
+    expect([ask(60, 0, 40).subject, ask(60, 0, 40).options[1].value]).toEqual([ask(60, 0).subject, ask(60, 0).options[1].value]);
+    expect(ask(60, 0).subject).not.toBe(ask(70, 0).subject);
   });
 
   describe('D17 por separado (PERLA-CARTERA N1)', () => {
@@ -472,6 +475,8 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
       expect(short.details.message).toContain('Al balance le faltan $20');
       // A balance on the other side brings none of it either.
       for (const none of [0, -30]) expect(subledgersCardOf('receivables', [book(none, 100, { accounts: [] })], null).options.map((o) => o.value)).toEqual(['no']);
+      // Nothing in the mapping: there is no account to name.
+      expect(subledgersCardOf('receivables', [book(0, 100, { accounts: [], group: '', mapped: '' })], null).details.message).toContain('no trae saldo de Cuentas por cobrar: la cartera');
     });
     it('dos contabilidades: la que no lo trae hace su asiento, y dos diferencias que se compensan también piden CARGAR', () => {
       const stores = [{ id: 1, name: 'Norte' }, { id: 2, name: 'Sur' }];

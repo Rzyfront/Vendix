@@ -229,8 +229,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   override readonly revertPermission =
     IMPORT_TARGET_PERMISSIONS.org_inventory_adjustments.revert as readonly string[];
 
-  /** The opening balances, once registered (D17). */
-  private readonly balances: NonNullable<ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[4]>;
   /** Catalog of the page each transaction is writing: its stores share it. */
   private readonly pages = new WeakMap<object, OrgCatalog>();
   /** Until when the accounts of a store (`organization:store`) are known to work. */
@@ -248,7 +246,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     requests?: ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[5],
   ) {
     super(prisma, adjustments, reversal, undefined, opening, requests);
-    this.balances = opening ?? (() => null);
   }
 
   // ── Tenant of a row ────────────────────────────────────────────────────────
@@ -277,13 +274,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
 
   protected override stockStoreId(): number | null {
     return RequestContextService.getStoreId() ?? null;
-  }
-
-  /** Of the store that holds the stock: only its own balance may already include it. */
-  protected override async balanceAsked(tenant: { store_id: number; organization_id: number }, runId: number): Promise<string | null> {
-    const store = this.stockStoreId();
-    const question = await this.balances()?.subledgersQuestion(tenant, runId, 'stock', [store]);
-    return question?.books.find((b) => b.stores.includes(store))?.subject ?? null;
   }
 
   /**

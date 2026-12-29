@@ -238,12 +238,10 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   );
   const posts = jest.fn(async (_place: { store_id: number | null }) => true);
   const balances: World['balances'] = { stores: null };
-  const subledgersQuestion = async (_tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[] = []) => {
-    const stores = (balances.stores ?? []).filter(({ id }) => asked.includes(id));
-    return stores.length === 0 ? null : { message: 'x', books: [{ stores: stores.map(({ id }) => id), subject: 'x' }] };
-  };
+  const balanceNow = async (_tx: unknown, _tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[]) =>
+    (balances.stores ?? []).some(({ id }) => asked.includes(id)) ? { subject: 'x', left: null } : null;
   const target = new OrgInventoryAdjustmentsImportTarget(
-    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ subledgersQuestion }) as never,
+    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow }) as never,
   );
   const registry = new ImportTargetRegistry();
   registry.register(target);
