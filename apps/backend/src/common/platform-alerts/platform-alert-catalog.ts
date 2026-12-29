@@ -276,6 +276,10 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
     module: 'Importador',
     action: 'cargar los datos revisados de la importación',
   },
+  'import-archive-export': {
+    module: 'Importador',
+    action: 'armar el Excel con los datos guardados del sistema anterior',
+  },
   'dian-test-set': {
     module: 'Facturación electrónica DIAN',
     action: 'ejecutar el set de pruebas de habilitación DIAN',
