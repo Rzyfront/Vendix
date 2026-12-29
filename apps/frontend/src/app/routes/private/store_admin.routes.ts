@@ -1175,6 +1175,14 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.VideoWatchComponent,
               ),
           },
+          // QUI-1503: comentarios y preguntas de una ruta; aquí llega el aviso de respuesta.
+          {
+            path: 'learning-routes/:id/community',
+            loadComponent: () =>
+              import('../../private/modules/store/help/learning-routes/learning-community.page').then(
+                (c) => c.LearningCommunityPage,
+              ),
+          },
         ],
       },
       {

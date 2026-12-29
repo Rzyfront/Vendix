@@ -436,6 +436,12 @@ export class BreadcrumbService {
       icon: 'chart-line',
     },
     {
+      path: '/super-admin/learning-routes/questions',
+      title: 'Preguntas de las rutas',
+      parent: 'Super Admin',
+      icon: 'help-circle',
+    },
+    {
       path: '/super-admin/video-library',
       title: 'Biblioteca de Videos',
       parent: 'Super Admin',
@@ -1855,6 +1861,12 @@ export class BreadcrumbService {
       title: 'Artículo de Ayuda',
       parent: 'Centro de Ayuda',
       icon: 'file-text',
+    },
+    {
+      path: '/admin/help/learning-routes/:id/community',
+      title: 'Comentarios y preguntas',
+      parent: 'Ayuda',
+      icon: 'message-circle',
     },
     {
       path: '/admin/help/videos',

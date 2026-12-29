@@ -112,9 +112,12 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 
 | Método | Ruta | Recibe | Devuelve |
 | --- | --- | --- | --- |
-| GET | `/questions` | `status?, route_id?, page?` | `LearningQuestionInboxItem[]` + `meta` |
-| POST | `/questions/:publicId/answer` | `{ answer }` | `LearningQuestionInboxItem` |
-| POST | `/questions/:publicId/hide` | | |
+| GET | `/questions/summary` | | `LearningCommunitySummary` (contador del menú y filtro por ruta) |
+| GET | `/questions` | `status?, route_id?, id?, page?` | `LearningQuestionInboxItem[]` + `meta` |
+| POST | `/questions/:publicId/answer` | `{ answer, edit? }` | `LearningQuestionInboxItem`; `edit` corrige sin volver a avisar |
+| POST | `/questions/:publicId/draft` | | `LearningAnswerDraft`: la IA propone, no guarda ni envía |
+| POST | `/questions/:publicId/hide` y `/show` | | `LearningQuestionInboxItem` |
+| GET | `/comments` | `status?, route_id?, page?` | `LearningCommentAdminItem[]` + `meta` |
 | GET | `/:id/comments` | `page?` | `LearningCommentAdminItem[]` + `meta` |
 | POST | `/comments/:publicId/hide` y `/show` | | |
 
@@ -122,6 +125,11 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - Quién escribe: `LearnerService.session(req.user)` y `LearnerService.ensure(session)`. Nunca del cuerpo.
 - `LearningQuestionInboxItem` es solo de Súper Admin: ningún endpoint, aviso ni evento de tienda lo usa.
 - Una pregunta guarda `industries` y `roles` de la sesión al enviarse, y el título de la diapositiva.
+- Filtro de lo que escriben las tiendas: `community-text.ts`. Límites por persona y tienda: `COMMUNITY_RATE`.
+- El aviso de respuesta va sin las copias que la tienda tenga configuradas: dirían a otros quién preguntó.
+- La IA recibe la pregunta, la diapositiva, la industria y el rol; nunca el nombre, la tienda ni el alias. Corre sin tienda, para no cobrarle a ninguna.
+- El visor monta `<app-learning-community-panel [routeId] [slideKey] [slideTitle] [(tab)] />` (`shared/learning-routes/community/`). La página `/admin/help/learning-routes/:id/community?pregunta=<id>` muestra el mismo panel y es el destino del aviso.
+- La bandeja vive en `/super-admin/learning-routes/questions`, declarada antes de `learning-routes/:id`.
 - Estados: comentario `visible`, `hidden` (Súper Admin), `deleted` (su autor); pregunta `pending`, `answered`, `hidden`.
 
 ## Tasks
@@ -129,9 +137,10 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T2 Editor (`rutas-editor`)
 - [ ] T3 IA (`rutas-ia`)
 - [ ] T4 Visor (`rutas-visor`)
-- [ ] T5 Comunidad (`rutas-comunidad`)
+- [x] T5 Comunidad (`rutas-comunidad`)
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Comunidad: calificaciones, comentarios, preguntas, bandeja de Súper Admin, avisos y borrador con IA. Para el cierre: enlazar el panel desde el visor y la página de comunidad desde la ruta.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.
