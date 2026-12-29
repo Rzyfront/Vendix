@@ -9,7 +9,7 @@ export const DELIVERY_SETTLES_MS = 3_000;
 
 /**
  * QUI-1489 — adelanta la finalización sin esperar la revisión de cada minuto. Si algo se
- * pierde aquí, `OrderAutoFinishJob` la encuentra anotada.
+ * pierde aquí, `ValidatedOrderFinishJob` la encuentra anotada.
  */
 @Injectable()
 export class OrderAutoFinishListener {

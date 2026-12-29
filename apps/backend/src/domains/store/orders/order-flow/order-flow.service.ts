@@ -4811,7 +4811,7 @@ export class OrderFlowService {
 
   /** A projection error is reported after the payment has committed; it must
    * never enter the charge/finish compensation path. */
-  private async projectPaidOrderToTable(orderId: number, paymentId: number): Promise<void> {
+  private async projectPaidOrderToTable(orderId: number, paymentId: number | null): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
@@ -4823,7 +4823,7 @@ export class OrderFlowService {
       // set, so the projection stays silent, but the other devices must see it.
       const storeId = RequestContextService.getStoreId();
       if (projection?.alreadyPaid && storeId) {
-        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId);
+        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId ?? undefined);
       }
     } catch (error) {
       this.logger.error(
@@ -11500,9 +11500,15 @@ export class OrderFlowService {
     // pago y se finaliza con la transición de siempre (stock idempotente,
     // guarda de saldo). Una orden con saldo no entra aquí y conserva el 400.
     const zeroTotalFinish = isZeroTotalFinishCandidate(order);
+    // QUI-1489 — un crédito saldado desde Cuentas por cobrar sigue en `created` o
+    // `pending_payment`: se cierra desde ahí, como en `closeSettledCreditOrder`.
+    const settledCredit = automatic != null && this.isCreditSettled(order);
     if (zeroTotalFinish) {
       assertNoActiveFinancialSplit(order);
-    } else if (!FINISHABLE_STATES.includes(order.state as OrderState)) {
+    } else if (
+      !(settledCredit && ['created', 'pending_payment'].includes(order.state)) &&
+      !FINISHABLE_STATES.includes(order.state as OrderState)
+    ) {
       throw new BadRequestException(
         `Cannot confirm delivery for order in state '${order.state}'. ` +
           `Order must be in one of: [${FINISHABLE_STATES.join(', ')}].`,
@@ -11550,6 +11556,8 @@ export class OrderFlowService {
     }
 
     this.validateTransition(order.state as OrderState, 'finished');
+    // El abono de Cartera no pasó por la mesa: queda pagada antes de cerrar la orden.
+    if (settledCredit) await this.projectPaidOrderToTable(orderId, null);
     const metadata = { finished_at: new Date() };
     const updatedOrder = await (automatic
       ? this.updateOrderState(orderId, 'finished', metadata, automatic)

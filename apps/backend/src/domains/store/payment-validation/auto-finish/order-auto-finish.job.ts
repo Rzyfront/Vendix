@@ -7,8 +7,8 @@ import { OrderAutoFinishService } from './order-auto-finish.service';
  * las que un reinicio dejó a medias. Sin órdenes anotadas es una sola consulta.
  */
 @Injectable()
-export class OrderAutoFinishJob {
-  private readonly logger = new Logger(OrderAutoFinishJob.name);
+export class ValidatedOrderFinishJob {
+  private readonly logger = new Logger(ValidatedOrderFinishJob.name);
   private running = false;
 
   constructor(private readonly autoFinish: OrderAutoFinishService) {}

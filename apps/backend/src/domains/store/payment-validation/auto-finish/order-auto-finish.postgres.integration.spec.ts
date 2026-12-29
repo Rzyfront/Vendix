@@ -3,6 +3,7 @@ import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { AccountsReceivableService } from '../../accounts-receivable/accounts-receivable.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { PaymentDisclaimerService } from '../disclaimer/payment-disclaimer.service';
@@ -38,7 +39,12 @@ describeDestructiveE2E('Finalizar la orden al validar su pago contra Postgres re
     { assertSessionForSales: async () => undefined } as any, {} as any, {} as any, {} as any, stock as any, audit as any,
     none, none, none, none, none, none, new OrderHistoryService(prisma),
   );
-  Object.assign(orderFlow, { resolveTableSessions: () => undefined });
+  const tables = { projectOrderPaymentToTableSession: jest.fn().mockResolvedValue(null) };
+  Object.assign(orderFlow, { resolveTableSessions: () => tables });
+  const receivables = new AccountsReceivableService(
+    prisma, events as any, { recordModuleCashMovement: async () => null } as any,
+    { assertSessionForSales: async () => undefined } as any,
+  );
   /** Otra instancia, como otro servidor o el mismo después de reiniciar. */
   const server = () => new OrderAutoFinishService(prisma, orderFlow, notifications as any);
   const actions = new PaymentValidationActionsService(
@@ -89,6 +95,33 @@ describeDestructiveE2E('Finalizar la orden al validar su pago contra Postgres re
     });
     return { orderId: order.id, refs: order.payments.map((p) => `order_payment:${p.id}`), ref: `order_payment:${order.payments[0].id}` };
   }
+  /** Una venta a crédito sin abonos, con su cuenta por cobrar. */
+  async function creditSale(opts: { state?: 'created' | 'pending_payment'; delivery_type?: 'direct_delivery' | 'pickup' } = {}) {
+    sequence += 1;
+    const { state = 'pending_payment', delivery_type = 'direct_delivery' } = opts;
+    const total = 100_000;
+    const order = await db.orders.create({
+      data: {
+        store_id: storeId, customer_id: userId, order_number: `AF-${run}-${sequence}`, channel: 'pos', state, delivery_type,
+        payment_form: '2', subtotal_amount: total, grand_total: total, total_paid: 0, remaining_balance: total,
+        order_items: { create: [{ product_name: 'Camisa', quantity: 1, unit_price: total, total_price: total }] },
+      },
+    });
+    const ar = await db.accounts_receivable.create({
+      data: {
+        store_id: storeId, organization_id: organizationId, customer_id: userId, source_type: 'credit_sale', source_id: order.id,
+        original_amount: total, balance: total, issue_date: new Date(), due_date: new Date(Date.now() + 30 * 24 * 60 * MINUTE),
+      },
+    });
+    return { orderId: order.id, arId: ar.id };
+  }
+  /** Un abono por transferencia registrado en Cuentas por cobrar. */
+  const abono = async (arId: number, amount: number) => {
+    const { payment } = await asOwner(() =>
+      receivables.registerPayment(arId, { amount, payment_method: 'bank_transfer' } as any, userId),
+    );
+    return `ar_payment:${payment.id}`;
+  };
   const deliver = (orderId: number) =>
     db.order_items.updateMany({ where: { order_id: orderId }, data: { delivered_at: new Date() } });
 
@@ -190,6 +223,53 @@ describeDestructiveE2E('Finalizar la orden al validar su pago contra Postgres re
     expect(await stateOf(deposit.orderId)).toBe('processing');
   });
 
+  it.each(['created', 'pending_payment'] as const)(
+    'crédito en %s pagado desde Cuentas por cobrar: espera el saldo y se finaliza una vez con el último abono',
+    async (state) => {
+      const { orderId, arId } = await creditSale({ state });
+      const first = await abono(arId, 40_000);
+      await validate(first);
+      expect(await paid(first)).toBe('waiting');
+      expect((await note(orderId))?.last_error).toBe('payment');
+
+      const last = await abono(arId, 60_000);
+      expect(await paid(first)).toBe('waiting');
+      expect((await note(orderId))?.last_error).toBe('verification');
+      await validate(last);
+      const outcomes = await Promise.all([paid(last), paid(last)]);
+      expect(outcomes.filter((o) => o === 'finished')).toHaveLength(1);
+      expect(await stateOf(orderId)).toBe('finished');
+      expect(tables.projectOrderPaymentToTableSession).toHaveBeenCalledWith(orderId, null);
+      const history = await closings(orderId);
+      expect(history).toHaveLength(1);
+      expect(history[0]).toMatchObject({
+        from_state: state, payload: expect.objectContaining({ auto_finished_by: 'payment_validated', payment_ref: last }),
+      });
+      expect(Number((await db.orders.findUniqueOrThrow({ where: { id: orderId } })).total_paid)).toBe(100_000);
+    },
+  );
+
+  it('crédito saldado sin entregar: dice «Falta entregar» y se finaliza al entregarlo', async () => {
+    const { orderId, arId } = await creditSale({ delivery_type: 'pickup' });
+    const ref = await abono(arId, 100_000);
+    await validate(ref);
+    expect(await paid(ref)).toBe('waiting');
+    expect(await asOwner(() => server().statusOf(orderId))).toEqual({
+      status: 'waiting', message: 'Pago validado · Falta entregar',
+    });
+    await deliver(orderId);
+    await later();
+    expect(await stateOf(orderId)).toBe('finished');
+  });
+
+  it('la revisión de cada minuto no se adelanta a quien acaba de validar', async () => {
+    const { orderId, ref } = await sale();
+    await validate(ref);
+    await server().sweep();
+    expect(await stateOf(orderId)).toBe('processing');
+    expect(await paid(ref)).toBe('finished');
+  });
+
   it('apagada no anota nada, encenderla no toca lo anterior y apagarla suelta lo que esperaba', async () => {
     await turn(false);
     const old = await sale();
@@ -219,6 +299,8 @@ describeDestructiveE2E('Finalizar la orden al validar su pago contra Postgres re
     expect((await db.payments.findFirstOrThrow({ where: { order_id: orderId } })).state).toBe('succeeded');
     expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
     expect(await asOwner(() => server().statusOf(orderId))).toMatchObject({ status: 'failed' });
+    await turn(false);
+    expect(await asOwner(() => server().statusOf(orderId))).toBeNull();
   });
 
   it('un fallo pasajero se reintenta solo y sin avisar', async () => {

@@ -17,6 +17,8 @@ const BATCH = 100;
 const MAX_ATTEMPTS = 12;
 /** Un cobro recién hecho todavía está cerrando su venta: se le deja terminar. */
 const CHARGE_SETTLES_MS = 30_000;
+/** La revisión de cada minuto corre en otro proceso: espera a que quien valida termine sus avisos. */
+const VALIDATION_SETTLES = Prisma.sql`now() + interval '30 seconds'`;
 /** Reglas de «Finalizar» que dicen que todavía falta algo, no que algo falló. */
 const STILL_MISSING: Record<string, FinishBlocker> = {
   ORDER_HAS_PENDING_KITCHEN_ITEMS: 'kitchen',
@@ -58,7 +60,7 @@ class StillMissing extends Error {
  * Validar solo ANOTA la orden, en su misma transacción. Finalizarla va después y por
  * aparte: un fallo aquí nunca toca el pago. La fila anotada es la que sobrevive a un
  * reinicio; el aviso de «pago confirmado» o de «entregada» solo la adelanta y
- * `OrderAutoFinishJob` revisa lo que quede.
+ * `ValidatedOrderFinishJob` revisa lo que quede.
  */
 @Injectable()
 export class OrderAutoFinishService {
@@ -110,14 +112,14 @@ export class OrderAutoFinishService {
         await tx.$executeRaw`
           INSERT INTO payment_order_finishes
             (store_id, order_id, payment_ref, source, channel, validated_by_user_id, validated_at, next_check_at)
-          SELECT o.store_id, o.id, ${ref}, ${payment.source}, ${channel}, ${payment.user_id ?? null}::int, now(), now()
+          SELECT o.store_id, o.id, ${ref}, ${payment.source}, ${channel}, ${payment.user_id ?? null}::int, now(), ${VALIDATION_SETTLES}
             FROM orders o
            WHERE o.id = (${order}) AND o.store_id = ${payment.store_id}
              AND o.state::text NOT IN ('finished', 'cancelled', 'refunded')
           ON CONFLICT (order_id) DO UPDATE SET
             payment_ref = EXCLUDED.payment_ref, source = EXCLUDED.source, channel = EXCLUDED.channel,
             validated_by_user_id = EXCLUDED.validated_by_user_id, validated_at = EXCLUDED.validated_at,
-            status = 'waiting', attempts = 0, last_error = NULL, next_check_at = now(),
+            status = 'waiting', attempts = 0, last_error = NULL, next_check_at = EXCLUDED.next_check_at,
             finished_at = NULL, notified_at = NULL, updated_at = now()`;
         await tx.$executeRaw`RELEASE SAVEPOINT order_auto_finish`;
       } catch (error) {
@@ -173,13 +175,12 @@ export class OrderAutoFinishService {
     const row = await this.prisma.payment_order_finishes.findFirst({
       where: { store_id: storeId, order_id: orderId, status: { in: ['waiting', 'failed'] } },
     });
-    if (!row) return null;
+    if (!row || !(await this.isOn(storeId))) return null;
     const { blocker } = await this.look(this.prisma, row);
     if (blocker === 'closed') return null;
     if (row.status === 'failed') {
       return { status: 'failed', message: `Pago validado · No se pudo finalizar sola. ${row.last_error ?? ''}`.trim() };
     }
-    if (!(await this.isOn(storeId))) return null;
     // Solo «Finalizar» sabe que falta un serial.
     return { status: 'waiting', message: finishBlockerText(blocker ?? (row.last_error === 'serials' ? 'serials' : null)) };
   }
@@ -344,6 +345,7 @@ export class OrderAutoFinishService {
         state: true,
         channel: true,
         delivery_type: true,
+        payment_form: true,
         finish_pending_at: true,
         stores: { select: { industries: true } },
         fulfillment_schedule: { select: { status: true } },
@@ -382,6 +384,7 @@ export class OrderAutoFinishService {
       channel: order.channel,
       delivery_type: order.delivery_type,
       industries: order.stores?.industries,
+      on_credit: order.payment_form === '2',
       closing_pending:
         order.finish_pending_at != null || order.payments.some(({ id }) => `order_payment:${id}` !== row.payment_ref),
       settled: await this.orderFlow.isOrderSettled(orderId, db),

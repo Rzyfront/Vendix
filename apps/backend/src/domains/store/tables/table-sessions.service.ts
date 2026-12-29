@@ -3175,7 +3175,8 @@ export class TableSessionsService {
    */
   async projectOrderPaymentToTableSession(
     orderId: number,
-    paymentId: number,
+    /** `null`: la saldó un abono de Cuentas por cobrar, que no está en `payments`. */
+    paymentId: number | null,
     tx?: Prisma.TransactionClient,
   ): Promise<{ sessionId: number; alreadyPaid: boolean; emitAfterCommit: () => void } | null> {
     const { storeId } = this.requireStoreContext();
@@ -3194,7 +3195,7 @@ export class TableSessionsService {
           // The table was already closed and THIS payment is the one that
           // settles the order: there is nothing left to mark paid, and
           // failing here would block the order promotion (B01).
-          if (await this.paymentSettlesOrder(client, orderId, paymentId)) {
+          if (paymentId == null || (await this.paymentSettlesOrder(client, orderId, paymentId))) {
             this.logger.warn(
               `[projectOrderPaymentToTableSession] order ${orderId} payment ${paymentId} settles the order but its table session is already closed; skipping projection`,
             );
@@ -3217,7 +3218,7 @@ export class TableSessionsService {
           // Con pagos anulados también se avisa: el celular del comensal los espera.
           if ((marked.newlyPaid || cancelledPending > 0) && !emitted) {
             emitted = true;
-            this.emitSessionPaid(storeId, openSession.id, orderId, paymentId);
+            this.emitSessionPaid(storeId, openSession.id, orderId, paymentId ?? undefined);
           }
         },
       };
