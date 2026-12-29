@@ -37,12 +37,16 @@ export const AI_TOPUP_RECONCILE_BATCH = 50;
 /**
  * A closed window payment (rejected, abandoned, expired) can still be approved
  * by the bank: the cron keeps asking for it this long. The webhook and the
- * panel have no limit.
+ * panel have no limit. It is also the most a payment the bank never settles
+ * keeps the store from paying another top-up.
  */
 export const AI_TOPUP_LATE_APPROVAL_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** Closed window payments re-checked per cron tick, least recent first. */
 export const AI_TOPUP_LATE_APPROVAL_BATCH = 20;
+
+/** Closed window payments of the store asked for before selling another one. */
+export const AI_TOPUP_LATE_CHECK_BEFORE_SALE = 10;
 
 /**
  * Subscription states that may buy a top-up: the ones whose AI access is not
