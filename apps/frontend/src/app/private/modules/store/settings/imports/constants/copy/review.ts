@@ -883,6 +883,10 @@ const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>
 const repeatsBalances = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
   decision.kind === 'opening_double_count' && Number(decision.details?.['wallets'] ?? 0) > 0;
 
+/** The card of the layaway plans that look like one already there (u6-10). */
+const repeatsLayaways = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
+  decision.kind === 'opening_double_count' && Number(decision.details?.['plans'] ?? 0) > 0;
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'> & { column?: string | null },
@@ -906,7 +910,13 @@ export function importDecisionText(
     return { title: detail(decision, 'message') || card.title, name: code ? `${card.name} en ${code}` : card.name };
   }
   if (card) {
-    const name = repeatsDocuments(decision) ? 'Documentos repetidos' : repeatsBalances(decision) ? 'Saldos a favor repetidos' : card.name;
+    const name = repeatsDocuments(decision)
+      ? 'Documentos repetidos'
+      : repeatsBalances(decision)
+        ? 'Saldos a favor repetidos'
+        : repeatsLayaways(decision)
+          ? 'Planes separe repetidos'
+          : card.name;
     return { title: detail(decision, 'message') || card.title, name };
   }
   switch (decision.kind) {
@@ -1001,8 +1011,9 @@ function needsTypedPortfolio(value: string): boolean {
 export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind' | 'details'>, value: string | null = null): string {
   if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
   if (repeatsBalances(decision)) return 'Esos clientes quedarán con los dos saldos a favor';
+  if (repeatsLayaways(decision)) return 'Esos planes separe quedarán dos veces: sus productos apartados y lo abonado se cuentan de nuevo';
   const sources = decision.details?.['sources'];
-  if (decision.kind === 'opening_double_count' && Array.isArray(sources) && sources.includes('advances')) {
+  if (decision.kind === 'opening_double_count' && Array.isArray(sources) && (sources.includes('advances') || sources.includes('layaway'))) {
     return 'Lo que ya registraste quedará dos veces en tu contabilidad';
   }
   if (decision.kind === 'portfolio_overlap' && PORTFOLIO_INCLUDED.test(value ?? '')) {

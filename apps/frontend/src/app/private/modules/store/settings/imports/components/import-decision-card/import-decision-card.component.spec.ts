@@ -417,11 +417,14 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     });
   });
 
-  it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {
+  it('documentos o planes separe repetidos: lo que se acepta con CARGAR habla de ellos, no de inventario', () => {
     const card = (details: Record<string, unknown>) => importDecisionFixture({ kind: 'opening_double_count', details });
     const where = { sheet: '', column: '' };
     expect(importDecisionText(card({ documents: 2 }), where).name).toBe('Documentos repetidos');
     expect(importTypedConsequence(card({ documents: 2 }))).toBe('Esos documentos quedarán dos veces en Cartera');
+    expect(importDecisionText(card({ plans: 1 }), where).name).toBe('Planes separe repetidos');
+    expect(importTypedConsequence(card({ plans: 1 }))).toContain('Esos planes separe quedarán dos veces');
+    expect(importTypedConsequence(card({ sources: ['layaway'] }))).toBe('Lo que ya registraste quedará dos veces en tu contabilidad');
     expect(importDecisionText(card({ count: 3 }), where).name).toBe('Saldos ya registrados');
     expect(importTypedConsequence(card({ count: 3 }))).toBe('Inventario y cartera quedarán dos veces');
   });
