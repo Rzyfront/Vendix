@@ -86,7 +86,8 @@ En `/api/superadmin/learning-routes/:id/ai`, con el mismo guard de Súper Admin.
 
 | Método | Ruta | Recibe | Devuelve |
 | --- | --- | --- | --- |
-| POST | `/propose` | `LearningAiRequest` | `LearningAiProposal` |
+| POST | `/propose` | `LearningAiRequest` | `202 { job_id }` |
+| GET | `/propose/:jobId` | | `LearningAiJob` (solo a quien la pidió) |
 | POST | `/media` | `LearningMediaRequest[]` | `LearningMediaJob[]` |
 | GET | `/media` | | `LearningMediaJob[]` |
 
@@ -95,6 +96,10 @@ En `/api/superadmin/learning-routes/:id/ai`, con el mismo guard de Súper Admin.
 - Voz: aparta la fila de `learning_route_media` con `kind = 'audio'` y la huella de texto y voz; el índice único frena el doble clic. Al terminar: `LearningRoutesAdminService.attachAudio` con `learningScriptHash` del guion que se leyó. No cambia la `revision`, así que no choca con quien edita. Una voz atrasada no reemplaza a la que ya coincide con el guion: la llamada termina sin error y sin cambios.
 - Archivos de voz en `global/learning-routes/audio/`; imágenes en `global/learning-routes/images/`.
 - Reproducir nunca genera: el visor solo lee `audio_url`.
+- Proponer tarda más que una petición: corre en la cola `learning-routes-ai`, sin tienda en el contexto. Así el motor no revisa planes ni descuenta saldo y registra el consumo como de la plataforma.
+- `learning_route_media_requests` guarda lo último que se pidió por diapositiva; un mismo archivo puede llegar a varias. Una imagen solo se pone si la diapositiva sigue con la que tenía al pedirla.
+- Aplicaciones del motor: `learning_route_designer`, `learning_route_image` y `learning_route_voice`, sin modelo fijo.
+- Piezas del editor: `LEARNING_AI_PARTS` (`shared/learning-routes/ai/learning-ai-parts.ts`). Falta conectarlas en la ruta del editor con `LEARNING_EDITOR_AI`: lo hace `rutas-cierre`.
 
 ### Contrato de comunidad (lo implementa `rutas-comunidad`)
 
@@ -127,11 +132,12 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 ## Tasks
 - [x] T1 Datos, contrato, servidores de Súper Admin y de tienda, servicios de Angular (`rutas-base`)
 - [ ] T2 Editor (`rutas-editor`)
-- [ ] T3 IA (`rutas-ia`)
+- [x] T3 IA (`rutas-ia`)
 - [ ] T4 Visor (`rutas-visor`)
 - [ ] T5 Comunidad (`rutas-comunidad`)
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · IA: propuesta de ruta o diapositiva con examen, voces e imágenes en segundo plano, panel «Con IA» y botones listos para el editor. Migración `20270628110000_learning_routes_ai`.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.
