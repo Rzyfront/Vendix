@@ -1688,23 +1688,33 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
-    it('u5-57 · se acepta la diferencia de una cuenta y aparece otra pendiente en cero: carga sin volver a preguntar, y el mes se cierra', async () => {
+    it.each([['en cero', 0, []], ['con otra diferencia', 50, ['decision_required']]] as const)('u5-57 · se acepta la diferencia de una cuenta y aparece otra pendiente %s: solo pregunta si falta algo más', async (_name, more, asks) => {
       const { store, job } = await halfLoaded();
-      const child = await createRun(store, [sheet(purchase('FC-2', 300))]);
+      const [apart] = await itemsOf(await load(store, [sheet(pair('CE-8', 10))]));
+      const child = await createRun(store, [sheet([...pair('CE-9', 10), ...purchase('FC-2', 300)])]);
       await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
-      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id }, data: { excluded: true, status: 'excluded' } });
+      // Without the inventory: only the other entry loads.
+      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id, row_number: { gte: 3 } }, data: { excluded: true, status: 'excluded' } });
       expect(await respond(store, child, { stock_difference: DIFFERENCE })).toEqual([]);
       const [{ id, ...copy }] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'initial_stock_entries' } });
-      const second = await db().import_run_items.create({ data: { ...copy, table_id: (await tableOf(job, 1)).id, group_key: '1298' } });
+      const [{ id: _item, ...written }] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'journal_entries' } });
+      const filled = (row: object) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+      // A register is of one sheet: another one of the import, which loaded an entry without inventory.
+      const { id: _table, ...sheet_ } = await tableOf(job, 0);
+      const { id: table_id } = await db().import_tables.create({ data: { ...sheet_, table_key: 'x:s9' } });
+      await db().import_run_items.create({ data: { ...filled(written), table_id, entity_id: apart.entity_id } });
+      const second = await db().import_run_items.create({ data: { ...copy, table_id, group_key: '1298' } });
       for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
-        await db().import_run_effects.create({ data: { ...effect, item_id: second.id, amount: 0, value_before: 0 } });
+        await db().import_run_effects.create({ data: { ...effect, item_id: second.id, value_before: more } });
       }
       await execute(store, child);
-      expect([await errorsOf(child), await statusOf(child), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([[], 'completed', []]);
-      const accepted = async (item_id: bigint) => (await db().import_run_effects.findMany({ where: { item_id } })).filter((e: any) => e.value_after !== null).map((e: any) => Number(e.value_after));
-      expect([await accepted(id), await accepted(second.id)]).toEqual([[300], []]);
-      await closeMonth(store);
-      expect(await isClosed(store)).toBe(true);
+      expect([...new Set((await errorsOf(child)).map((e) => e.code))]).toEqual(asks);
+      const accepted = async (item_id: bigint) => (await db().import_run_effects.findMany({ where: { item_id } })).map((e: any) => (e.value_after === null ? null : Number(e.value_after)));
+      expect([await accepted(id), await accepted(second.id)]).toEqual([[asks.length ? null : 300], [null]]);
+      if (asks.length === 0) {
+        await closeMonth(store);
+        expect(await isClosed(store)).toBe(true);
+      }
     });
 
     it('u5-57 · una sola cuenta pendiente que ya no es la de hoy: la tarjeta y el resultado la nombran', async () => {
