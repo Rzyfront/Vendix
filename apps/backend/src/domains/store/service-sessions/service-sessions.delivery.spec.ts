@@ -376,6 +376,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const tx: any = {
         $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
         service_sessions: { findFirst: jest.fn().mockResolvedValue({ status: 'open', settled_at: null, deposit_policy: null, deposit_exhausted_policy: null }) },
+        store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       };
       prisma.$transaction.mockImplementation((fn: any) => fn(tx));
       jest.spyOn(service as any, 'addItemTx').mockResolvedValue({ id: 11, fulfillment_destination: destination });
