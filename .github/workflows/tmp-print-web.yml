@@ -1,0 +1,21 @@
+# TEMPORAL: se borra antes del PR.
+name: tmp print web
+on: { push: { branches: [todo/print-android], paths: ['.github/workflows/tmp-print-web.yml'] } }
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: Karma
+        working-directory: apps/frontend
+        run: npx ng test --include=src/app/private/modules/store/tools/vendix-print/vendix-print.page.spec.ts --watch=false --browsers=ChromeHeadless
+      - name: Contrato
+        if: always()
+        working-directory: apps/backend
+        run: |
+          npx prisma generate
+          npx jest --ci --config jest.isolated.config.js --runTestsByPath src/domains/store/vendix-print/vendix-print.contract.spec.ts

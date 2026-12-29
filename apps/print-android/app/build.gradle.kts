@@ -21,6 +21,8 @@ android {
         val (major, minor, patch) = version.destructured
         versionName = "$major.$minor.$patch"
         versionCode = major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
+        // Los del núcleo. JNA trae otros en los que la app no abriría.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildTypes {

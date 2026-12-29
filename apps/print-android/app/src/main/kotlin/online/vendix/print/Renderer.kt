@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.print.PdfWriter
 import android.print.PrintAttributes
+import android.util.AndroidRuntimeException
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -146,7 +147,11 @@ class Renderer(private val app: Context) {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun open(): WebView {
-        CookieManager.getInstance().setAcceptCookie(false)
+        try {
+            CookieManager.getInstance().setAcceptCookie(false)
+        } catch (_: AndroidRuntimeException) {
+            fail("A este equipo le falta «Android System WebView». Instálalo o actualízalo en Play Store y vuelve a intentar.")
+        }
         return WebView(app).apply {
             settings.apply {
                 // Solo corre lo que ajusta y mide la app: a la hoja se lo impide `RULES`.
