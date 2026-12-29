@@ -162,6 +162,8 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
   beforeEach(() => jest.clearAllMocks());
 
   afterAll(async () => {
+    // Las demás pruebas de esta base corren como antes de publicar el cambio.
+    await db.transfer_verification_rollout.deleteMany({ where: { id: 1 } });
     await prisma.$disconnect();
   });
 
