@@ -171,7 +171,7 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
     expect(text()).not.toContain('aproximadas');
     TestBed.resetTestingModule();
     const sms = campaign({ channel: 'sms', email_template_id: null, email_template_name: null });
-    await open({ ...sms, metrics: { ...sms.metrics, read: 0 } });
+    await open({ ...sms, metrics: { ...sms.metrics, read: 0, replied: 0 } });
     expect(metrics()['Leídos']).toBeUndefined();
     expect(text()).toContain('no informan si fueron leídos');
     // Vendix gets no answers by SMS: a 0 would read as a real figure (QUI-1482).
