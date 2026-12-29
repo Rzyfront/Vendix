@@ -1,5 +1,6 @@
-# Vendix Print para Android (apps/print-android). No publica nada, no usa secretos y no
-# toca las demás apps. El APK sale con firma de depuración: es para probar.
+# Vendix Print para Android (apps/print-android). No publica nada y no toca las demás apps.
+# La llave de firma solo la ve el paso «Firmar», en un trabajo que no compila ni ejecuta
+# código de terceros. Nunca con `pull_request_target`: un fork no debe recibirla.
 name: Vendix Print Android
 
 on:
@@ -63,7 +64,7 @@ jobs:
           exit 1
 
   apk:
-    name: APK de prueba
+    name: Compilar
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -92,23 +93,89 @@ jobs:
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
-          gradle --no-daemon assembleRelease
           mkdir -p salida
-          cp app/build/outputs/apk/release/app-release.apk salida/vendix-print-android.apk
-      - name: Permisos y firma
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk salida/app.apk
+          # Para probar que una versión nueva se instala encima de la que se entrega.
+          gradle --no-daemon assembleRelease -Psiguiente
+          cp app/build/outputs/apk/release/app-release.apk salida/siguiente.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solo-para-pruebas-sin-firma-de-vendix
+          path: apps/print-android/salida/*.apk
+          retention-days: 1
+
+  firmar:
+    name: Firmar
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash # así una falla antes de «| tee» también detiene el trabajo
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: solo-para-pruebas-sin-firma-de-vendix
+          path: sin-firmar
+      - name: Permisos y versión
         run: |
           tools="$(ls -d "$ANDROID_HOME"/build-tools/36.* | tail -1)"
-          "$tools/apksigner" verify --print-certs salida/vendix-print-android.apk
-          "$tools/aapt2" dump badging salida/vendix-print-android.apk | tee salida/apk.txt
-          ! grep -i 'LOCATION' salida/apk.txt
+          echo "TOOLS=$tools" >> "$GITHUB_ENV"
+          "$tools/aapt2" dump badging sin-firmar/app.apk | tee apk.txt
+          if grep -iE 'LOCATION|application-debuggable' apk.txt; then
+            echo 'Pide la ubicación o quedó depurable.'
+            exit 1
+          fi
+          echo "VERSION=$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" apk.txt)" >> "$GITHUB_ENV"
+      - name: Firmar
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_PRINT_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_PRINT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_PRINT_KEY_ALIAS }}
+        run: |
+          mkdir entrega siguiente
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo '::warning::Sin la llave de Vendix: el APK sale con firma de depuración y no es para entregar.'
+            mv sin-firmar/app.apk "entrega/vendix-print-android-$VERSION-firma-de-depuracion.apk"
+            mv sin-firmar/siguiente.apk siguiente/siguiente.apk
+            exit 0
+          fi
+          umask 077
+          key="$(mktemp -p "$RUNNER_TEMP")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$key"
+          sign() {
+            "$TOOLS/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEYSTORE_PASSWORD --v4-signing-enabled false --out "$2" "$1"
+          }
+          sign sin-firmar/app.apk "entrega/vendix-print-android-$VERSION.apk"
+          sign sin-firmar/siguiente.apk siguiente/siguiente.apk
+          echo 'FIRMA=vendix' >> "$GITHUB_ENV"
+      - name: Comprobar la firma
+        env:
+          # Es pública: va dentro de cada APK. Si cambia, nadie podría actualizar sin desinstalar.
+          HUELLA: c9c034460968353ec5dbd5f6ebd14504e5c0153cc35445496d55d0363cdf4039
+        run: |
+          for apk in entrega/*.apk siguiente/*.apk; do
+            "$TOOLS/zipalign" -c -P 16 4 "$apk"
+            "$TOOLS/apksigner" verify --print-certs "$apk" | tee firma.txt
+            [ "$FIRMA" != vendix ] || grep -q "certificate SHA-256 digest: $HUELLA" firma.txt
+          done
+          sha256sum entrega/*.apk
       - uses: actions/upload-artifact@v4
         with:
           name: vendix-print-android-apk
-          path: apps/print-android/salida/vendix-print-android.apk
+          path: entrega
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solo-para-pruebas-siguiente
+          path: siguiente
+          retention-days: 1
 
   emulador:
     name: Android ${{ matrix.version }}
-    needs: apk
+    needs: firmar
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -123,6 +190,10 @@ jobs:
         with:
           name: vendix-print-android-apk
           path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: solo-para-pruebas-siguiente
+          path: siguiente
       - name: Acelerar el emulador
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -137,7 +208,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           disable-animations: true
-          script: python3 apps/print-android/ci/prueba_android.py apk/vendix-print-android.apk evidencia ${{ matrix.prueba }}
+          script: python3 apps/print-android/ci/prueba_android.py apk/*.apk siguiente/siguiente.apk evidencia ${{ matrix.prueba }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

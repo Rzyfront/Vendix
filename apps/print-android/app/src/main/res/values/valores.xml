@@ -14,13 +14,15 @@
     <color name="control">#8695a8</color>
     <color name="text">#0f172a</color>
     <color name="muted">#526075</color>
+    <color name="logo_fondo">#012917</color>
     <color name="error">#b91c1c</color>
     <color name="error_soft">#fef2f2</color>
 
     <style name="Vendix" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/primary_dark</item>
         <item name="android:colorPrimary">@color/primary</item>
-        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:windowBackground">@drawable/arranque</item>
+        <item name="android:windowSplashScreenBackground">@color/bg</item>
         <item name="android:textColorPrimary">@color/text</item>
         <item name="android:textColorSecondary">@color/muted</item>
         <item name="android:statusBarColor">@color/bg</item>
