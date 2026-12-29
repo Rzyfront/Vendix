@@ -431,12 +431,17 @@ export class ImportArchiveRepository {
   /**
    * Holds the archive while it writes: an import and its retry may do it at
    * once, and the one that waits reads the results after the other wrote.
+   *
+   * After a big load the statistics of Postgres still say there is nothing in
+   * those tables, and it would compare every row with every row until the
+   * transaction is cut: here, and only here, it is told not to.
    */
   private syncStretch(storeId: number, archiveId: number, from: number, to: number): Promise<void> {
     return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
       await importScopedQueryRaw(
         tx,
-        importScopedSql`SELECT a."id" FROM "import_archives" a WHERE a."id" = ${archiveId} AND ${tenantSql({ store_id: storeId }, 'a')} FOR UPDATE`,
+        importScopedSql`SELECT a."id", set_config('enable_nestloop', 'off', true) AS planned
+          FROM "import_archives" a WHERE a."id" = ${archiveId} AND ${tenantSql({ store_id: storeId }, 'a')} FOR UPDATE`,
       );
       await this.writeStates(tx, storeId, archiveId, from, to);
     }, SYNC_TX);
