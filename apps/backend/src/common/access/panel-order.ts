@@ -331,6 +331,7 @@ export const PANEL_ENTRY_SWITCHES: Readonly<
     finance: [],
     fiscal_wizard: ['settings'],
     reports_hospitality: ['hospitality_reservations'],
+    help_learning_routes: ['help_center'],
     settings_printers: [],
     settings_bulk_uploads: ['settings_general'],
   },
