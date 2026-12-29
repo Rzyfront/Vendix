@@ -7805,6 +7805,19 @@ export const ErrorCodes = {
     devMessage: 'No line items detected in the receipt document',
   },
 
+  // Tarjeta de fidelidad (QUI-1492)
+  LOYALTY_NOT_AVAILABLE: {
+    code: 'LOYALTY_NOT_AVAILABLE',
+    httpStatus: 403,
+    devMessage: 'La tarjeta de fidelidad no está disponible para esta tienda.',
+  },
+  LOYALTY_ENCRYPTION_KEY_MISSING: {
+    code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
+    httpStatus: 500,
+    devMessage:
+      'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
+  },
+
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)
   MCP_UNAUTHORIZED: {

@@ -280,6 +280,7 @@ export class SuperAdminLayoutComponent {
       'Integraciones / Inteligencia artificial (MCP)',
     '/super-admin/system/integrations/messaging-prices':
       'Integraciones / Precios de mensajería',
+    '/super-admin/system/loyalty': 'Tarjeta de fidelidad',
     '/super-admin/system/templates': 'Plantillas',
     '/super-admin/system/backups': 'Copias de Seguridad',
     '/super-admin/system/payroll-defaults': 'Parámetros de Nómina',
@@ -468,6 +469,11 @@ export class SuperAdminLayoutComponent {
             label: 'Integraciones · Precios de mensajería',
             icon: 'circle',
             route: '/super-admin/system/integrations/messaging-prices',
+          },
+          {
+            label: 'Tarjeta de fidelidad',
+            icon: 'circle',
+            route: '/super-admin/system/loyalty',
           },
           {
             label: 'Plantillas',

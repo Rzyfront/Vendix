@@ -38,7 +38,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     assertPosTipPolicy: async () => undefined,
     calculatePosPromotionQuote: async () => ({ total_discount: 0 }),
     calculatePosCouponDiscount: async () => ({ discount_amount: 0 }),
-    buildPosDiscountSplit: () => undefined,
+    buildPosDiscountSplit: () => ({ promotionTotal: 0, promotionByLine: null, couponTotal: 0 }),
     retaxMergedPosOrderItemsForTableClose: async () => ({
       tax_amount: 0,
       discount_amount_base: 0,

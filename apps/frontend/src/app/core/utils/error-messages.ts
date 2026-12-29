@@ -871,6 +871,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   EXO_GENERATION_FAILED: 'Error al generar el reporte exógeno.',
   EXO_VALIDATION_ERRORS: 'Se encontraron errores de completitud en los datos.',
 
+  LOYALTY_NOT_AVAILABLE:
+    'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_ENCRYPTION_KEY_MISSING:
+    'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',

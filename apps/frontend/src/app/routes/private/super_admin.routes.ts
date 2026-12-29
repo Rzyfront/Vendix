@@ -115,6 +115,13 @@ export const superAdminRoutes: Routes = [
           ).then((c) => c.McpAdminComponent),
       },
       {
+        path: 'system/loyalty',
+        loadComponent: () =>
+          import(
+            '../../private/modules/super-admin/loyalty/loyalty-admin.component'
+          ).then((c) => c.LoyaltyAdminComponent),
+      },
+      {
         path: 'system/integrations/messaging-prices',
         loadComponent: () =>
           import(

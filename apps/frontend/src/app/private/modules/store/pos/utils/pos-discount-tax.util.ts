@@ -3,7 +3,8 @@
  *
  * Espejo del servidor: el descuento de una promoción de producto o categoría
  * baja la base y el impuesto SOLO de sus líneas; el resto (cupón, promoción de
- * toda la orden) se reparte por el bruto que le queda a cada una. Mismos
+ * toda la orden) se reparte por el bruto que le queda a cada una. Un cupón con
+ * `coupon_by_line` va a las suyas, después de la promoción. Mismos
  * redondeos que `order-discount-tax.util.ts`
  * (`resolveGrossDiscountByLine` + `applyGrossDiscountRetax`), el reparto por
  * línea del motor de promociones y el despeje de `buildPosOrderItem`. Si cambia
@@ -285,14 +286,71 @@ function promotionsByLine(
   return promotionByLine(items, (code ?? promotions[0])?.line_scope, promotionTotal, rules);
 }
 
-/** Descuento en bruto de cada línea: la promoción a las suyas, el resto por lo que queda. */
-function grossDiscountByLine(
+/** Cupón que va a sus líneas: cuánto en total y cuánto en cada una. */
+interface CouponLines {
+  total: number;
+  byLine: number[];
+}
+
+/** Lo que el descuento trae para cada línea; `null` si se reparte entre todas. */
+function couponLinesOf(items: ReadonlyArray<CartItem>, discount: CartDiscount): number[] | null {
+  const amounts = discount.coupon_by_line;
+  const byLine = amounts ? items.map((item) => Number(amounts[item.id]) || 0) : [];
+  return byLine.some((amount) => amount > 0) ? byLine : null;
+}
+
+/** Suma de los cupones con líneas propias (hoy, máximo uno por venta). */
+function couponLines(
+  items: ReadonlyArray<CartItem>,
+  discounts: ReadonlyArray<CartDiscount>,
+): CouponLines | null {
+  const coupons = discounts.flatMap((discount) => {
+    const byLine = couponLinesOf(items, discount);
+    return byLine ? [{ total: discount.amount, byLine }] : [];
+  });
+  if (coupons.length === 0) return null;
+  return {
+    total: round2(sum(coupons.map((coupon) => coupon.total))),
+    byLine: items.map((_, i) => sum(coupons.map((coupon) => coupon.byLine[i]))),
+  };
+}
+
+/**
+ * Espejo de `resolveCouponByLine`: cada línea hasta lo que le dejó la promoción;
+ * lo que falte, dentro de esas mismas líneas. A las demás solo pasan centavos de
+ * redondeo.
+ */
+function shareCouponByLine(remaining: ReadonlyArray<number>, coupon: CouponLines): number[] {
+  const toCents = (v: number) => Math.round((Math.max(0, Number(v) || 0) + Number.EPSILON) * 100);
+  const room = remaining.map(toCents);
+  const wanted = coupon.byLine.map(toCents);
+  const taken = room.map((r, i) => Math.min(r, wanted[i]));
+  let left = toCents(coupon.total) - sum(taken);
+  if (left < 0) {
+    const order = taken.map((v, i) => ({ i, v })).sort((a, b) => b.v - a.v);
+    for (const { i } of order) {
+      const cut = Math.min(-left, taken[i]);
+      taken[i] -= cut;
+      left += cut;
+    }
+  }
+  const fill = (weights: number[]) => {
+    const cents = Math.min(left, sum(weights));
+    distributeCents(cents, weights).forEach((c, i) => (taken[i] += c));
+    left -= cents;
+  };
+  if (left > 0) fill(room.map((r, i) => (wanted[i] > 0 ? r - taken[i] : 0)));
+  if (left > 0 && left <= room.length) fill(room.map((r, i) => r - taken[i]));
+  return taken.map((c) => round2(c / 100));
+}
+
+/** Promociones en bruto de cada línea, cerradas al total; sin desglose, por el bruto. */
+function grossPromotionByLine(
   gross: ReadonlyArray<number>,
   promotionTotal: number,
   byLine: number[] | null,
-  restTotal: number,
 ): number[] {
-  if (!byLine) return distributeAmount(round2(promotionTotal + restTotal), gross);
+  if (!byLine) return distributeAmount(promotionTotal, gross);
   const promo = gross.map((g, i) => round2(Math.min(g, Math.max(0, byLine[i]))));
   const leftover = Math.round((promotionTotal - sum(promo)) * 100);
   if (leftover > 0) {
@@ -307,17 +365,41 @@ function grossDiscountByLine(
     );
     promo.forEach((value, i) => (promo[i] = round2(value + (extra[i] + others[i]) / 100)));
   }
-  const rest = distributeAmount(
-    restTotal,
-    gross.map((g, i) => Math.max(0, g - promo[i])),
-  );
-  return gross.map((_, i) => round2(promo[i] + rest[i]));
+  return promo;
 }
 
-/** Rebaja la base de cada línea, recalcula su impuesto y cierra al centavo. */
-function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<number>) {
-  const taxOf = (line: DiscountLine, base: number): number =>
-    round2(sum(line.rates.map((rate) => round2(base * rate))));
+/** Descuento en bruto de cada línea: la promoción, el cupón a sus líneas y el resto por lo que queda. */
+function grossDiscountByLine(
+  gross: ReadonlyArray<number>,
+  promotionTotal: number,
+  byLine: number[] | null,
+  restTotal: number,
+  coupon: CouponLines | null,
+): number[] {
+  if (!byLine && !coupon) return distributeAmount(round2(promotionTotal + restTotal), gross);
+  const taken = grossPromotionByLine(gross, promotionTotal, byLine);
+  const balance = () => gross.map((g, i) => Math.max(0, g - taken[i]));
+  const add = (amounts: number[]) => amounts.forEach((v, i) => (taken[i] = round2(taken[i] + v)));
+  const couponTotal = Math.min(restTotal, coupon?.total ?? 0);
+  if (coupon) add(shareCouponByLine(balance(), { ...coupon, total: couponTotal }));
+  add(distributeAmount(round2(restTotal - couponTotal), balance()));
+  return taken;
+}
+
+/**
+ * Rebaja la base de cada línea, recalcula su impuesto y cierra al centavo. Con
+ * `keepUntouchedTax` (cupón que va a sus líneas) las que no tienen descuento
+ * conservan su impuesto y no absorben centavos de otras.
+ */
+function retax(
+  lines: ReadonlyArray<DiscountLine>,
+  discounts: ReadonlyArray<number>,
+  keepUntouchedTax: boolean,
+) {
+  const taxOf = (i: number, base: number): number =>
+    keepUntouchedTax && !(discounts[i] > 0)
+      ? round2(lines[i].gross - lines[i].base)
+      : round2(sum(lines[i].rates.map((rate) => round2(base * rate))));
   let discountTotal = 0;
   const bases = lines.map((line, i) => {
     const discount = Math.max(0, Math.min(discounts[i], line.gross));
@@ -326,7 +408,7 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     return round2(Math.max(0, line.base * (1 - fraction)));
   });
   const target = Math.round((sum(lines.map((l) => l.gross)) - discountTotal) * 100);
-  const actual = Math.round(sum(lines.map((l, i) => bases[i] + taxOf(l, bases[i]))) * 100);
+  const actual = Math.round(sum(bases.map((base, i) => base + taxOf(i, base))) * 100);
   const residual = target - actual;
   // El centavo suelto lo absorbe la base de la línea mayor; si esa no cierra
   // (p. ej. quedó gratis), la de la siguiente con descuento. Una sola línea.
@@ -334,18 +416,18 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     .map((line, i) => ({ i, base: line.base }))
     .filter(({ base }) => base > 0)
     .sort((a, b) => b.base - a.base)
-    .filter(({ i }, k) => k === 0 || discounts[i] > 0);
+    .filter(({ i }, k) => (k === 0 && !keepUntouchedTax) || discounts[i] > 0);
   let best = { i: -1, base: 0, left: Math.abs(residual) };
   const span = Math.abs(residual) * 2 + 3;
   for (const { i } of candidates) {
     const line = lines[i];
     const current = bases[i];
-    const currentTax = taxOf(line, current);
+    const currentTax = taxOf(i, current);
     for (let step = 1; step <= span && best.left > 0; step++) {
       for (const cents of [step, -step]) {
         const base = round2(current + cents / 100);
         if (base < 0 || base > line.base) continue;
-        const delta = Math.round((base + taxOf(line, base) - current - currentTax) * 100);
+        const delta = Math.round((base + taxOf(i, base) - current - currentTax) * 100);
         const left = Math.abs(residual - delta);
         if (left < best.left) best = { i, base, left };
         if (left === 0) break;
@@ -353,14 +435,14 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     }
   }
   if (best.i >= 0) bases[best.i] = best.base;
-  const tax = round2(sum(lines.map((line, i) => taxOf(line, bases[i]))));
+  const tax = round2(sum(bases.map((base, i) => taxOf(i, base))));
   // Si ninguna base lo cierra, sale del impuesto: 1 ¢ por tarifa como máximo.
   const left = target - Math.round((sum(bases) + tax) * 100);
   const taxRows = lines.flatMap((line, i) =>
     line.rates.filter((rate) => bases[i] > 0 && round2(bases[i] * rate) > 0),
   ).length;
   return {
-    taxes: lines.map((line, i) => taxOf(line, bases[i])),
+    taxes: bases.map((base, i) => taxOf(i, base)),
     discount: round2(sum(lines.map((line, i) => round2(line.base - bases[i])))),
     tax: round2(tax + (Math.sign(left) * Math.min(Math.abs(left), taxRows)) / 100),
   };
@@ -417,8 +499,24 @@ function discountLines(
     amountOf(discounts.filter((d) => !isPromotion(d))),
   );
   const byLine = promotionsByLine(items, promotions, promotionTotal, rules);
-  const result = retax(lines, grossDiscountByLine(gross, promotionTotal, byLine, restTotal));
+  const coupon = couponLines(items, discounts.filter((d) => !isPromotion(d)));
+  const byCart = grossDiscountByLine(gross, promotionTotal, byLine, restTotal, coupon);
+  const result = retax(lines, byCart, coupon !== null);
   return { lines, grossTotal, result };
+}
+
+/**
+ * Lo que las promociones descuentan en cada línea, con impuesto: el mismo paso
+ * previo al cupón con el que se calcula la venta.
+ */
+export function cartPromotionByLine(
+  items: ReadonlyArray<CartItem>,
+  promotions: ReadonlyArray<CartDiscount>,
+  rules: PromotionRules = {},
+): number[] {
+  const gross = items.map(cartLineGross);
+  const total = Math.min(round2(sum(gross)), round2(sum(promotions.map((d) => d.amount))));
+  return grossPromotionByLine(gross, total, promotionsByLine(items, promotions, total, rules));
 }
 
 /** Subtotal, descuento e IVA del carrito con descuentos, como los guarda la orden. */
@@ -469,6 +567,11 @@ function netDiscountWeights(
     const balance = (promotions ? orderWeights : gross).map((w, i) => Math.max(0, w - taken[i]));
     discounts.forEach((d, k) => {
       if (shares[k] || isPromotion(d) !== promotions) return;
+      const own = promotions ? null : couponLinesOf(items, d);
+      if (own) {
+        shares[k] = shareCouponByLine(balance, { total: d.amount, byLine: own });
+        return;
+      }
       shares[k] = shareByWeight(balance, d.amount) ?? shareByWeight(gross, d.amount);
     });
   }

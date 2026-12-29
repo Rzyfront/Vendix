@@ -166,6 +166,18 @@ export class ValidateCouponItemDto {
   line_total: number;
 
   /**
+   * Parte de las promociones (de producto o de toda la orden) que `line_total`
+   * todavía NO trae restada: al cupón le queda `line_total − promotion_discount`.
+   * 0 o ausente cuando `line_total` ya viene rebajado (tienda en línea). Ningún
+   * cupón actual lo usa: solo los que van a su producto (QUI-1492).
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Type(() => Number)
+  promotion_discount?: number;
+
+  /**
    * Opcionales (aditivos): si el código resulta ser una PROMOCIÓN, el motor
    * necesita cantidad y precio unitario para escalas por cantidad. Los cupones
    * los ignoran.

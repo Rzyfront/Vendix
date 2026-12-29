@@ -437,6 +437,14 @@ export class StorePrismaService extends BasePrismaService {
     // QUI-1484: cola de comandas y equipo que las imprime
     'kitchen_print_tasks',
     'kitchen_print_devices',
+    // ===== Tarjeta de fidelidad (QUI-1492) — `store_id` propio NOT NULL =====
+    'store_loyalty_settings',
+    'loyalty_program_stores',
+    'loyalty_program_store_items',
+    'loyalty_ledger',
+    'loyalty_evaluations',
+    'loyalty_benefits',
+    'loyalty_notices',
   ];
 
   private readonly fiscal_entity_scoped_models = [
@@ -733,6 +741,16 @@ export class StorePrismaService extends BasePrismaService {
       'provider_schedules', // Relational (via provider.store_id)
       'provider_exceptions', // Relational (via provider.store_id)
       'provider_services', // Relational (via provider.store_id)
+      // QUI-1492 — son de la organización: solo los programas de esta sede.
+      'loyalty_programs', // Relational (via loyalty_programs)
+      'loyalty_program_versions', // Relational (via loyalty_programs)
+      'loyalty_program_items', // Relational (via loyalty_programs)
+      'loyalty_accounts', // Relational (via loyalty_programs)
+      'loyalty_cards', // Relational (via loyalty_programs)
+      'loyalty_card_orders', // Relational (via loyalty_programs)
+      'loyalty_rewards', // Relational (via loyalty_programs)
+      'loyalty_passes', // Relational (via loyalty_programs)
+      'loyalty_benefit_accounts', // Relational (via loyalty_programs)
     ];
 
     for (const model of all_scoped_models) {
@@ -795,7 +813,35 @@ export class StorePrismaService extends BasePrismaService {
     }
 
     // Handle Read/Update/Delete Operations (Where clause)
+    // Un programa es de la organización y varias sedes lo comparten: una tienda ve
+    // el suyo o aquel en el que participa, nunca los demás de la organización.
+    const loyalty_program = {
+      organization_id: context.organization_id,
+      OR: [
+        { owner_store_id: context.store_id },
+        { stores: { some: { store_id: context.store_id, active: true } } },
+      ],
+    };
+    const loyalty_scopes: Record<string, any> = {
+      loyalty_programs: loyalty_program,
+      loyalty_program_versions: { program: loyalty_program },
+      loyalty_program_items: { program_version: { program: loyalty_program } },
+      loyalty_accounts: { program: loyalty_program },
+      loyalty_cards: { account: { program: loyalty_program } },
+      loyalty_card_orders: { card: { account: { program: loyalty_program } } },
+      loyalty_rewards: { account: { program: loyalty_program } },
+      loyalty_passes: { card: { account: { program: loyalty_program } } },
+      loyalty_benefit_accounts: { account: { program: loyalty_program } },
+    };
+    if (
+      loyalty_scopes[model] &&
+      !(context.store_id && context.organization_id)
+    ) {
+      // Sin tienda, Prisma ignoraría el filtro y mostraría las de todos.
+      throw new ForbiddenException('Access denied - store context required');
+    }
     const relational_scopes: Record<string, any> = {
+      ...loyalty_scopes,
       stock_levels: { inventory_locations: { store_id: context.store_id } },
       inventory_batches: {
         inventory_locations: { store_id: context.store_id },
@@ -3221,7 +3267,76 @@ export class StorePrismaService extends BasePrismaService {
     return this.baseClient;
   }
 
+  // Tarjeta de fidelidad (QUI-1492)
+  get store_loyalty_settings() {
+    return this.scoped_client.store_loyalty_settings;
+  }
+
+  get loyalty_programs() {
+    return this.scoped_client.loyalty_programs;
+  }
+
+  get loyalty_program_versions() {
+    return this.scoped_client.loyalty_program_versions;
+  }
+
+  get loyalty_program_items() {
+    return this.scoped_client.loyalty_program_items;
+  }
+
+  get loyalty_program_stores() {
+    return this.scoped_client.loyalty_program_stores;
+  }
+
+  get loyalty_program_store_items() {
+    return this.scoped_client.loyalty_program_store_items;
+  }
+
+  get loyalty_accounts() {
+    return this.scoped_client.loyalty_accounts;
+  }
+
+  get loyalty_cards() {
+    return this.scoped_client.loyalty_cards;
+  }
+
+  get loyalty_card_orders() {
+    return this.scoped_client.loyalty_card_orders;
+  }
+
+  get loyalty_ledger() {
+    return this.scoped_client.loyalty_ledger;
+  }
+
+  get loyalty_evaluations() {
+    return this.scoped_client.loyalty_evaluations;
+  }
+
+  get loyalty_rewards() {
+    return this.scoped_client.loyalty_rewards;
+  }
+
+  get loyalty_passes() {
+    return this.scoped_client.loyalty_passes;
+  }
+
+  get loyalty_benefits() {
+    return this.scoped_client.loyalty_benefits;
+  }
+
+  get loyalty_benefit_accounts() {
+    return this.scoped_client.loyalty_benefit_accounts;
+  }
+
+  get loyalty_notices() {
+    return this.scoped_client.loyalty_notices;
+  }
+
   // Global tables (no store scoping)
+  get platform_settings() {
+    return this.baseClient.platform_settings;
+  }
+
   get default_templates() {
     return this.baseClient.default_templates;
   }

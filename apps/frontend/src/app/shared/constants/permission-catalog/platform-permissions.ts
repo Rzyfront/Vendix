@@ -96,6 +96,7 @@ export const PLATFORM_PERMISSION_THEMES: readonly PermissionTheme[] = [
       actSensitive('superadmin:social_sales:config:write', 'Configurar la conexión de Vendix con Meta', 'whatsapp facebook editar'),
       view('superadmin:messaging:prices:read', 'Ver los precios de los mensajes', 'sms whatsapp correo'),
       actSensitive('superadmin:messaging:prices:write', 'Cambiar los precios de los mensajes', 'sms whatsapp correo editar'),
+      actSensitive('superadmin:loyalty:manage', 'Encender la tarjeta de fidelidad en las tiendas', 'sellos premios apagar bloquear'),
       view('superadmin:notification_sounds:read', 'Ver los sonidos de notificación', 'avisos'),
       act('superadmin:notification_sounds:create', 'Subir sonidos de notificación', 'avisos crear'),
       act('superadmin:notification_sounds:update', 'Modificar sonidos de notificación', 'avisos editar'),
