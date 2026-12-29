@@ -373,6 +373,8 @@ interface LinesReading {
   net: boolean;
   /** What the discount of each line adds up to. */
   off: number;
+  /** Every line with a discount is worth quantity × price: its discount is still to be taken off. */
+  gross: boolean;
 }
 
 export interface DocumentTables {
@@ -383,7 +385,7 @@ export interface DocumentTables {
 
 /** `net`: the tax of each line is of its value after its own discount, as an invoice works it out. */
 function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | 'balance', net = false): LinesReading | null {
-  const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0, least: Infinity, net, off: 0 };
+  const reading: LinesReading = { sum: 0, count: 0, computed: false, charges: [], unvalued: 0, least: Infinity, net, off: 0, gross: true };
   let tax = 0;
   let discount = 0;
   const quantities = tables.some(({ table, roles }) => !table.manual && roles.quantity);
@@ -397,15 +399,17 @@ function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | '
     const [taxRate, discountRate] = [isRate(roles.tax), isRate(roles.discount)];
     for (const row of live) {
       let amount = cell(row, total);
+      let whole: number | null = null;
       // A unit price without its quantity, next to lines that have one, is not
       // the value of the line.
-      if (amount === null && price && !(table.manual && quantities && !roles.quantity)) {
+      if (price && !(table.manual && quantities && !roles.quantity)) {
         const quantityText = roles.quantity ? cellText(row.values![roles.quantity.ref]) : '';
         const quantity = roles.quantity ? (documentAmount(quantityText) ?? parseQuantityCell(quantityText)?.value ?? null) : 1;
         const unit = cell(row, price);
         if (quantity !== null && unit !== null) {
-          amount = quantity * unit;
-          reading.computed = true;
+          whole = quantity * unit;
+          if (amount === null) reading.computed = true;
+          amount ??= whole;
         }
       }
       if (amount === null) {
@@ -420,6 +424,7 @@ function readLines(tables: readonly DocumentTables[], as: 'amount' | 'price' | '
         return rate ? (base * value) / 100 : value;
       };
       const off = share(roles.discount, discountRate, amount);
+      if (off && (whole === null || Math.abs(whole - amount) > 1)) reading.gross = false;
       tax += share(roles.tax, taxRate, net ? amount - Math.abs(off) : amount);
       discount += off;
     }
@@ -590,13 +595,16 @@ function sharesOf(reading: LinesReading, { shares, adjustments, general }: Print
   });
 }
 
+/** VAT and INC a tax without a rate in the lines may be of. */
+const KNOWN_RATES: readonly number[] = [0.19, 0.05, 0.08];
+
 /**
  * The lines, their tax and a percentage taken off them are of one base: what is
  * worked out after the discount of each line only goes with that discount taken
  * off. 10.000 with 10 % and 19 % is 10.710, never 10.000 + 1.710.
  */
 function sameBase(readings: readonly LinesReading[], printed: PrintedFigures): (reading: LinesReading, used: readonly Adjustment[]) => boolean {
-  const net = readings.find((r) => r.net && r.off);
+  const net = readings.find((r) => r.net && r.off) ?? readings.find((r) => r.off);
   if (!net) return () => true;
   const taxOf = (reading: LinesReading | undefined): number => reading?.charges.find((c) => c.kind === 'tax')?.amount ?? 0;
   const [after, before] = [taxOf(net), taxOf(readings.find((r) => !r.net))];
@@ -605,7 +613,28 @@ function sameBase(readings: readonly LinesReading[], printed: PrintedFigures): (
   const slack = Math.min(net.off / 2, Math.max(5, net.sum * 0.005));
   // The tax worked out from that rounded discount moves along with it.
   const near = Math.max(1, (Math.abs(before - after) / net.off) * slack);
-  const isAfter = (a: Adjustment): boolean => a.kind === 'tax' && Math.abs(after - before) > 1 && Math.abs(a.amount - after) <= near;
+  const isGeneral = (amount: number): boolean => Math.abs(Math.abs(amount) - net.off) > 1;
+  const sumOf = (amounts: readonly number[]): number => Math.abs(amounts.filter(isGeneral).reduce((sum, amount) => sum + amount, 0));
+  /**
+   * A tax worked out after the discount of the lines, and after a general one
+   * too («IVA 1.615» of 10.000 − 1.000 − 500). Where no line says its rate, the
+   * known ones tell: 1.710 is 19 % of 9.000 and no rate of 10.000.
+   */
+  const isAfter = (a: Adjustment, used: readonly Adjustment[]): boolean => {
+    if (a.kind !== 'tax') return false;
+    const byRate = Math.abs(after - before) > 1;
+    if (byRate && Math.abs(a.amount - after) <= near) return true;
+    // A line that may already have its discount off says nothing of the base of the tax.
+    if (!net.gross) return false;
+    const general = [...new Set([sumOf(used.filter(isDiscount).map((d) => d.amount)), sumOf(printed.general)])].filter((g) => g > 0 && g < net.sum - net.off);
+    const taxes = [...(byRate ? [] : [0]), ...general].flatMap((g) =>
+      byRate
+        ? [{ early: before * (1 - g / net.sum), late: after * (1 - g / (net.sum - net.off)), margin: near }]
+        : KNOWN_RATES.map((rate) => ({ early: (net.sum - g) * rate, late: (net.sum - net.off - g) * rate, margin: Math.max(1, slack * rate) })),
+    );
+    const own = Math.max(1, net.count * 0.5);
+    return !taxes.some((t) => Math.abs(a.amount - t.early) <= own) && taxes.some((t) => Math.abs(a.amount - t.late) <= t.margin);
+  };
   const isDiscount = ({ kind, amount }: Adjustment): boolean =>
     kind === 'discount' && (Math.abs(Math.abs(amount) - net.off) <= 1 || printed.general.includes(amount));
   const takesOff = (used: readonly Adjustment[]): boolean =>
@@ -613,7 +642,7 @@ function sameBase(readings: readonly LinesReading[], printed: PrintedFigures): (
   return (reading, used) => {
     const shares = reading.net ? [...sharesOf(reading, printed), ...sharesOf(reading, printed, true)] : [];
     const isShare = (a: Adjustment): boolean => a.kind === 'discount' && shares.some((s) => s.amount === a.amount);
-    return used.some(isShare) ? takesOff(used.filter((a) => !isShare(a))) : !used.some(isAfter) || takesOff(used);
+    return used.some(isShare) ? takesOff(used.filter((a) => !isShare(a))) : !used.some((a) => isAfter(a, used)) || takesOff(used);
   };
 }
 

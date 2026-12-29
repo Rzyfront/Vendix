@@ -201,6 +201,27 @@ describe('una sola base para las líneas y su IVA (u5-50)', () => {
     if (!right) expect(Math.abs(totals[0].difference)).toBeGreaterThan(1);
   });
 
+  it.each<[string, Line, Pairs, boolean]>([
+    ['general además del de la línea, sin restar el de la línea', {}, [['Descuento general', '500'], ['IVA', '1.615'], ['Total', '11.115']], false],
+    ['general además del de la línea', {}, [['Descuento general', '500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+    ['general y la línea ya neta', { 'Valor total': '9.000' }, [['Descuento general', '500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+    ['IVA en pesos por línea, sin restarlo', { 'IVA %': '1.710' }, [['Total', '11.710']], false],
+    ['IVA en pesos por línea', { 'IVA %': '1.710' }, [['Total', '10.710']], true],
+    ['IVA solo al pie, sin restarlo', { 'IVA %': '' }, [['IVA', '1.710'], ['Total', '11.710']], false],
+    ['IVA solo al pie', { 'IVA %': '' }, [['IVA', '1.710'], ['Total', '10.710']], true],
+    ['IVA solo al pie y la línea ya neta', { 'IVA %': '', 'Valor total': '9.000' }, [['IVA', '1.710'], ['Total', '10.710']], true],
+    ['IVA al pie de antes del descuento', { 'IVA %': '' }, [['IVA', '1.900'], ['Total', '11.900']], true],
+    ['IVA solo al pie y un general, sin restar el de la línea', { 'IVA %': '' }, [['Descuento general', '500'], ['IVA', '1.615'], ['Total', '11.115']], false],
+    ['IVA solo al pie y un general', { 'IVA %': '' }, [['Descuento general', '500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+  ])('el IVA de después del descuento: %s', (_label, extra, pairs, right) => {
+    const one = line(extra);
+    // Un «IVA %» con dinero es una columna «IVA».
+    const said = Object.fromEntries(Object.entries(one).flatMap(([k, v]) => (k !== 'IVA %' ? [[k, v]] : v === '1.710' ? [['IVA', v]] : v ? [[k, v]] : [])));
+    const totals = check(pairs, [said]);
+    expect(totals.map((t) => t.balanced)).toEqual([right]);
+    if (!right) expect(Math.abs(totals[0].difference)).toBeGreaterThan(1);
+  });
+
   it.each<[string, boolean]>([['9.550', false], ['8.550', true], ['8.500', true], ['9.500', true]])('10 %% por línea y «Descuento: 5 %%» sin IVA, total %s', (total, right) => {
     const totals = check([['Descuento', '5 %'], ['Total', total]], [line({ 'IVA %': '' })]);
     expect(totals.map((t) => t.balanced)).toEqual([right]);
