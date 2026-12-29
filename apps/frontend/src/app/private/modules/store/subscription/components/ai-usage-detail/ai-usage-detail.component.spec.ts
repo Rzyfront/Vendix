@@ -53,7 +53,7 @@ describe('QUI-1476 · detalle del uso de IA', () => {
 
   async function show(): Promise<HTMLElement> {
     getSummary = jasmine.createSpy('getSummary').and.returnValue(
-      of({ data: { offer: { price: 12000 }, balance: { tokens: 0, next_expires_at: null }, topups: [] } }),
+      of({ data: { offers: [{ price: 12000 }], balance: { tokens: 0, next_expires_at: null }, topups: [] } }),
     );
     TestBed.configureTestingModule({
       imports: [AiUsageDetailComponent],

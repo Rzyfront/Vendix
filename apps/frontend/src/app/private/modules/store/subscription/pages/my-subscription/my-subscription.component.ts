@@ -1,4 +1,4 @@
-import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked, viewChild } from '@angular/core';
 import { DatePipe, CurrencyPipe } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -617,6 +617,7 @@ import { AiTopupModalComponent } from '../../components/ai-topup';
         (isOpenChange)="onTopupOpenChange($event)"
         [topupId]="returnedTopupId()"
         [initialView]="returnedTopupId() ? 'offer' : 'history'"
+        (purchased)="usageDetail()?.load()"
       ></app-ai-topup-modal>
     </div>
   `,
@@ -1081,6 +1082,8 @@ export class MySubscriptionComponent implements OnInit {
   readonly cancelModalOpen = signal(false);
 
   readonly topupOpen = signal(false);
+  /** Not there without a plan. A credited top-up changes its balance. */
+  protected readonly usageDetail = viewChild(AiUsageDetailComponent);
   /** `?recarga=<id>`: the bank (PSE) sent the person back from paying it. */
   readonly returnedTopupId = signal<number | null>(null);
 

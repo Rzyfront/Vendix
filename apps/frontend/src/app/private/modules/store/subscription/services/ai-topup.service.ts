@@ -95,6 +95,8 @@ export const AI_TOPUP_OFFER_CHANGED_ERRORS: readonly string[] = ['AI_TOPUP_005',
 export const AI_TOPUP_CARD_REVOKED_REASON = 'payment_source_revoked';
 /** Closed without a rejection: left by the person, or paid for another amount. */
 export const AI_TOPUP_NOT_REJECTED_REASONS: readonly string[] = ['abandoned', 'amount_mismatch'];
+/** Closed because nobody ever paid it: the bank did not reject anything. */
+export const AI_TOPUP_NEVER_PAID_REASON = 'no_gateway_transaction';
 
 /** Approximate tokens per message shown to the customer (R26: 50 M ≈ 250). */
 export const AI_TOKENS_PER_MESSAGE = 200_000;

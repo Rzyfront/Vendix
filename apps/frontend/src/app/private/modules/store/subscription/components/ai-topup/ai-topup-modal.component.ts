@@ -30,6 +30,7 @@ import { ApiResponse } from '../../interfaces/store-subscription.interface';
 import {
   AI_TOPUP_CARD_REVOKED_REASON,
   AI_TOPUP_NO_CARD_ERROR,
+  AI_TOPUP_NEVER_PAID_REASON,
   AI_TOPUP_NOT_REJECTED_REASONS,
   AI_TOPUP_OFFER_CHANGED_ERRORS,
   AiTopup,
@@ -906,7 +907,9 @@ export class AiTopupModalComponent {
           return;
         }
         this.topups.setUnanswered(null);
-        if (!AI_TOPUP_NOT_REJECTED_REASONS.includes(topup.failure_reason ?? '')) {
+        if (topup.failure_reason === AI_TOPUP_NEVER_PAID_REASON) {
+          this.errorMessage.set('Tu pago anterior no se completó. No se sumaron tokens.');
+        } else if (!AI_TOPUP_NOT_REJECTED_REASONS.includes(topup.failure_reason ?? '')) {
           this.errorMessage.set('Tu pago anterior no fue aprobado. No se sumaron tokens.');
         }
       },
