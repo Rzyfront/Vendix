@@ -1312,6 +1312,12 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(w.decisions.requiresTypedConfirmation('opening_exists', 'skip')).toBe(false);
     });
 
+    it('«No está en el archivo» con saldo en su grupo (§6.4): cargar así pide CARGAR; los lados de las cuentas, no', async () => {
+      const w = build({ handlers: [products, balances] });
+      expect(['absent_ok:0a1b2c3d', 'load_anyway', 'sides_ok:0a1b2c3d', 'discount', 'not_in_file'].map((v) => w.decisions.requiresTypedConfirmation('opening_double_count', v)))
+        .toEqual([true, true, false, false, false]);
+    });
+
     it('inventario inicial (§6.5.1): elegir otras cargas de la tarjeta no pide CARGAR, pero vuelve a preguntar con sus cifras; una que no muestra, no', async () => {
       const w = build({ handlers: [products, balances] });
       const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);

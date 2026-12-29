@@ -56,7 +56,7 @@ import { ImportRevertService, importRevertCanSeeRun } from '../../revert/import-
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../../runs/import-run-hooks';
 import { includedInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGER_COLUMNS, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
+import { SUBLEDGER_COLUMNS, subledgersSubject, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
 import { subledgersCardOf, type SubledgersCard, type SubledgersFigures } from './subledgers-card';
 import { STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
 import {
@@ -92,6 +92,7 @@ import {
   isIsoDay,
   monthPeriodOf,
   planOpeningBalance,
+  replacesOpening,
   type OpeningAccount,
   type OpeningCard,
   type OpeningCutoff,
@@ -263,10 +264,12 @@ export const lacksOnlyPeriod = (not_ready: readonly { code: string }[]): boolean
 interface BooksWithBalance {
   entity_id: number | null;
   stores: (number | null)[];
-  /** `run`, or `live:<entries>`: as {@link SubledgersBook}. */
+  /** As {@link SubledgersBook}. */
   subject: string;
-  /** Its entries in the books; none = the balance of this import. */
+  /** Balances already in the books that stay there. */
   entry_ids: number[];
+  /** The balance of this import goes there too. */
+  with_run: boolean;
 }
 
 /** What a run brings that a balance may already include, and the stores it is of. */
@@ -280,7 +283,7 @@ export interface SubledgersComing {
 }
 
 /** Cards of the balance that change what it brings: until they are answered, D17 has nothing to compare. */
-const FIGURES_PENDING: readonly OpeningCard['kind'][] = ['balance_columns', 'balance_sign', 'opening_double_count'];
+const FIGURES_PENDING: readonly OpeningCard['kind'][] = ['balance_columns', 'balance_sign', 'opening_exists', 'opening_double_count'];
 
 interface Evaluation {
   plan: OpeningPlan;
@@ -527,7 +530,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
    * load compares it with the amount the person saw.
    */
   async balanceLeft(db: Db, tenant: Tenant, entity_id: number, run_id: number, column: SubledgerColumn, entry_ids: readonly number[]): Promise<Prisma.Decimal> {
-    const book: BooksWithBalance = { entity_id, stores: [tenant.store_id], subject: 'live', entry_ids: [...entry_ids] };
+    const book: BooksWithBalance = { entity_id, stores: [tenant.store_id], subject: subledgersSubject(entry_ids, false), entry_ids: [...entry_ids], with_run: false };
     const { balance, used } = await this.figuresOf(db, tenant, run_id, book, column, await this.liveNets(db, tenant, entry_ids), new Prisma.Decimal(0));
     return balance.minus(used);
   }
@@ -548,8 +551,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       book = await find();
     }
     if (!book) return null;
-    const { entity_id, subject, entry_ids } = book;
-    if (entity_id === null || entry_ids.length === 0) return { subject, left: null };
+    const { entity_id, subject, entry_ids, with_run } = book;
+    if (entity_id === null || with_run) return { subject, left: null };
     const place = { organization_id: tenant.organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
     return { subject, left: await this.balanceLeft(tx, place, entity_id, run_id, column, entry_ids) };
   }
@@ -588,8 +591,9 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
   /**
    * Books of `stores`, once each. The balance of the run is of the books of
-   * its store; the others only have the one they had recorded. The central
-   * warehouse keeps none when each store has its own.
+   * its store, beside the ones the person leaves there («Cargar igual»); the
+   * others only have the one they had recorded. The central warehouse keeps
+   * none when each store has its own.
    */
   private async booksWithBalance(db: Db, tenant: Tenant, run_id: number, stores: readonly (number | null)[], excluded: boolean): Promise<BooksWithBalance[]> {
     const { organization_id } = tenant;
@@ -605,27 +609,27 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     }
     const out: BooksWithBalance[] = [];
     for (const [entity_id, of] of byEntity) {
-      if (!excluded && entity_id === own && (await balanceOfRun(db, this.reader, tenant.store_id, run_id))) {
-        out.push({ entity_id, stores: of, subject: 'run', entry_ids: [] });
-        continue;
-      }
+      const balance = !excluded && entity_id === own ? await balanceOfRun(db, this.reader, tenant.store_id, run_id) : null;
       const live = entity_id === null ? [] : (await findExistingOpenings(db, { organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
-      if (live.length === 0) continue;
-      const entry_ids = live.map((o) => o.entry_id).sort((a, b) => a - b);
-      out.push({ entity_id, stores: of, subject: `live:${entry_ids.join(',')}`, entry_ids });
+      const entry_ids = live
+        .filter((o) => !balance || ((o.kind !== 'import' || o.source_id !== run_id) && !replacesOpening(balance.answers.opening_exists, o.entry_id)))
+        .map((o) => o.entry_id)
+        .sort((a, b) => a - b);
+      if (!balance && entry_ids.length === 0) continue;
+      out.push({ entity_id, stores: of, subject: subledgersSubject(entry_ids, !!balance), entry_ids, with_run: !!balance });
     }
     return out;
   }
 
   /** Debit − credit of each account of a balance, as it loads or as it is in the books. */
   private async netsOf(db: Db, tenant: Tenant, run_id: number, book: BooksWithBalance): Promise<ReadonlyMap<string, Prisma.Decimal> | null> {
-    if (book.entry_ids.length > 0) return this.liveNets(db, tenant, book.entry_ids);
+    const out = new Map(book.entry_ids.length > 0 ? await this.liveNets(db, tenant, book.entry_ids) : []);
+    if (!book.with_run) return out;
     const table = await balanceOfRun(db, this.reader, tenant.store_id, run_id);
-    if (!table) return new Map();
+    if (!table) return out;
     const rows = await this.reader.tableRows(db, tenant.store_id, table.table_id);
     const { plan } = await this.evaluate(db, tenant, book.entity_id, table.table_id, rows, table.answers, await this.reader.personOf(tenant.store_id), false);
     if (plan.unanswered.some((kind) => FIGURES_PENDING.includes(kind))) return null;
-    const out = new Map<string, Prisma.Decimal>();
     for (const line of plan.lines) out.set(line.account_code, (out.get(line.account_code) ?? new Prisma.Decimal(0)).plus(line.debit).minus(line.credit));
     return out;
   }

@@ -183,11 +183,16 @@ export const OPENING_VALUES = {
   discount: 'discount',
   /** The list is part of the answer: another account on the wrong side asks again. */
   sides_ok: (list: readonly string[]) => `sides_ok:${markOf(list)}`,
+  /** Accounts, what they have recorded and what the file brings in their group: another figure asks again. */
+  absent_ok: (list: readonly string[]) => `absent_ok:${markOf(list)}`,
   /** Opening portfolio: people the store does not have. Another one asks again. */
   leave_out: (list: readonly string[]) => `leave_out:${markOf(list)}`,
   /** Account, amount and side: another difference asks again. */
   plug: (code: string, amount: Decimal, side: Side) => `plug:${code}:${amount.toFixed(2)}:${side}`,
 } as const;
+
+/** «Reemplazar» takes that one out of the books. */
+export const replacesOpening = (answer: string | undefined, entry_id: number): boolean => answer?.split('+')[0] === `replace:${entry_id}`;
 
 type BalanceColumns = 'final' | 'debit_credit' | 'previous';
 type SignConvention = 'debit_positive' | 'nature';
@@ -653,7 +658,10 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     }
   }
   if (live.length > 0 && brought.length === 0) table_errors.push('Tu balance no trae ningún saldo para cargar');
-  if (!counted.waiting) plug(lines, input, counted.absent, add, table_errors);
+  if (!counted.waiting) {
+    absentTwice(lines, counted.absent, add);
+    plug(lines, input, counted.absent, add, table_errors);
+  }
   // With nothing to load, the load never gets to undo the opening it replaces: it is said, not left as if it had.
   const answer = decisions.opening_exists;
   if (!counted.waiting && brought.length > 0 && lines.length === 0 && existing && chosenIn(existing, answer) && answer?.startsWith('replace:')) {
@@ -1065,6 +1073,8 @@ const DOUBLE_COUNT = 'opening_double_count';
 /** Column of the card that asks for one account, and of the one about the sides. */
 export const doubleCountColumn = (code: string): string => `account:${code}`;
 const SIDES_COLUMN = 'sides';
+/** …and of the one about accounts the person said are not in the file, when nothing else would warn. */
+const ABSENT_COLUMN = 'absent';
 
 interface Counted {
   rows: Parsed[];
@@ -1139,7 +1149,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     const group = groupInFile(account.code, balance);
     // None hangs from it: the ones offered are its sisters, which the person has to recognise.
     const sisters = group && !account.options.some((code) => isBelow(code, account.code, (c) => accounts.get(c)?.parent_code));
-    add(DOUBLE_COUNT, `¿En qué subcuenta del archivo está esto? · ${account.code} ${account.name} ${formatAmount(account.net.abs())}${sisters ? `. Tu archivo no trae ${account.code}, pero ${groupText(group)}: si es lo mismo, elígela para no contarlo dos veces` : ''}`, options, {
+    add(DOUBLE_COUNT, `¿En qué subcuenta del archivo está esto? · ${account.code} ${account.name} ${formatAmount(account.net.abs())}${sisters ? `. Tu archivo no trae ${account.code}, pero ${groupText(group, account.net)}: si es lo mismo, elígela para no contarlo dos veces` : ''}`, options, {
       account_code: account.code,
       amount: account.net.toFixed(2),
       ...(group ? { group: group.code, in_group: group.net.toFixed(2) } : {}),
@@ -1209,8 +1219,30 @@ function groupInFile(code: string, balance: readonly BalanceRow[]): GroupInFile 
   return { code: code.slice(0, ACCOUNT_GROUP_DIGITS), leaves: [...new Set(own.map((r) => r.code))].sort(), net: own.reduce((sum, r) => sum.plus(r.net), ZERO) };
 }
 
-/** «trae $120 en 143501, de la misma cuenta 1435» */
-const groupText = (group: GroupInFile): string => `trae $${formatAmount(group.net.abs())} en ${list(group.leaves, 3)}, de la misma cuenta ${group.code}`;
+/** «trae $120 en 143501, de la misma cuenta 1435», and whether it is on the other side of what is recorded. */
+const groupText = (group: GroupInFile, recorded: Decimal): string =>
+  `trae $${formatAmount(group.net.abs())} en ${list(group.leaves, 3)}, de la misma cuenta ${group.code}${group.net.times(recorded).lt(0) ? ', al lado contrario de lo registrado' : ''}`;
+
+/** What the file does bring in the group of an account said to be missing. */
+const twiceText = (a: AbsentAccount, before: string): string[] =>
+  a.group ? [`Dijiste que ${a.code} no está en tu archivo, pero ${groupText(a.group, a.net)}: si es lo mismo, quedará dos veces. Cambia esa respuesta antes de ${before}`] : [];
+
+/**
+ * The accounts said to be missing make up for each other, so the balance
+ * squares and the card of the difference, which would say it, never shows.
+ */
+function absentTwice(lines: readonly OpeningLine[], absent: readonly AbsentAccount[], add: AddCard): void {
+  const twice = absent.filter((a) => a.group);
+  const { debits, credits } = totals(lines);
+  if (twice.length === 0 || !debits.eq(credits)) return;
+  add(DOUBLE_COUNT, twice.flatMap((a) => twiceText(a, 'cargar')).join('. '), [
+    {
+      value: OPENING_VALUES.absent_ok(twice.map((a) => `${a.code}:${a.net.toFixed(2)}:${a.group?.net.toFixed(2)}`)),
+      label: 'No es lo mismo: cargar así',
+      description: 'Entiendo que se suma a lo ya registrado.',
+    },
+  ], { accounts: twice.slice(0, 50).map((a) => a.code), count: twice.length }, ABSENT_COLUMN);
+}
 
 /**
  * «Al no descontar 1435 (120.000.000, que no está en el archivo) el balance
@@ -1221,7 +1253,7 @@ function absentText(absent: readonly AbsentAccount[], amount: Decimal): string {
   const portfolio = absent.filter((a) => !a.sources.has('stock'));
   const stock = absent.filter((a) => a.sources.has('stock'));
   return [
-    ...absent.flatMap((a) => (a.group ? [`Dijiste que ${a.code} no está en tu archivo, pero ${groupText(a.group)}: si es lo mismo, quedará dos veces. Cambia esa respuesta antes de cuadrar`] : [])),
+    ...absent.flatMap((a) => twiceText(a, 'cuadrar')),
     ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de la cartera`),
     `Al no descontar ${(stock.length > 0 ? stock : portfolio).map((a) => `${a.code} (${formatAmount(a.net.abs())}, que no está en el archivo)`).join(' ni ')} el balance queda descuadrado por ${formatAmount(amount)}`,
   ].join('. ');

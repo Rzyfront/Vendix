@@ -740,6 +740,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       await w.product({ sku });
       const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
       expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: 'opening_unanswered', message: expect.stringContaining(why) } });
+      // The next try leaves out the stock of a product the store already has: it says where to load it.
+      if (why !== null) expect(results[0].error?.message).toMatch(/\. Carga su cantidad en Inventario → Ajustes → Carga con plantilla$/);
     });
   });
 

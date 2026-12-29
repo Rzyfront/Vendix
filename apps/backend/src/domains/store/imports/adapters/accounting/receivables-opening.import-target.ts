@@ -1258,8 +1258,8 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       const openings = (await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
       const balance = await balanceOfRun(tx, this.reader, tenant.store_id, info.run_id);
       if (openings.length === 0) throw new ImportTableError('IMPORT_ROW_INVALID', balance?.status === 'applied' ? BALANCE_ALREADY_RECORDED : BALANCE_NOT_POSTED);
-      // The one the person compared: the balance of this import, or the ones that were in the books.
-      const compared = balance ? openings.filter((o) => o.kind === 'import' && o.source_id === info.run_id) : openings;
+      // The ones the person compared: the ones in the books, once the balance of this import is among them.
+      const compared = !balance || openings.some((o) => o.kind === 'import' && o.source_id === info.run_id) ? openings : [];
       const seen = subledgersBalances(subledgers)[0];
       const now = await this.deps.opening?.()?.balanceLeft(tx, tenant, entity_id, info.run_id, this.column, compared.map((o) => o.entry_id));
       if (now && (!now.gt(0) || !now.eq(seen))) throw new ImportTableError('decision_required', balanceChanged(seen, now));

@@ -48,9 +48,17 @@ export const subledgerColumnOf = (suggested: unknown): string | null => {
 export interface SubledgersBook {
   /** Its stores (`null`: the central warehouse). */
   stores: (number | null)[];
-  /** `run` = the balance of this import; `live:<entries>` = the one in the books. */
+  /** `run` = the balance of this import; `live:<entries>` = the one in the books; `live:<entries>+run` = both, when that one stays. */
   subject: string;
 }
+
+const RUN_SUBJECT = 'run';
+export const subledgersSubject = (entry_ids: readonly number[], with_run: boolean): string =>
+  [...(entry_ids.length > 0 ? [`live:${entry_ids.join(',')}`] : []), ...(with_run ? [RUN_SUBJECT] : [])].join('+');
+/** The balance of this same import is part of it: at the load its stock goes first, so there is nothing to compare yet. */
+export const countsOnRun = (subject: string): boolean => subject === RUN_SUBJECT || subject.endsWith(`+${RUN_SUBJECT}`);
+/** The balance of the import and the ones the books already had, together. */
+export const countsOnBoth = (subject: string): boolean => countsOnRun(subject) && subject !== RUN_SUBJECT;
 
 const detailsOf = (suggested: unknown): Record<string, unknown> =>
   ((suggested as { details?: unknown } | null)?.details ?? {}) as Record<string, unknown>;
@@ -91,7 +99,7 @@ export function subledgersSeenOf(suggested: unknown, store_id: number | null): S
   return book ? { stores: book.stores, subject: book.subject, left: new Prisma.Decimal(book.balance).minus(book.used) } : null;
 }
 
-/** At the load: the balance in the books of a store. `left: null` = the one of this same import. */
+/** At the load: the balance in the books of a store. `left: null` = the one of this same import is part of it. */
 export interface SubledgersNow {
   subject: string;
   left: Prisma.Decimal | null;

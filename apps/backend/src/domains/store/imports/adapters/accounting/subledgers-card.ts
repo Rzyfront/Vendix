@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import type { ImportDecisionOption } from '../../contracts/imports-contract';
-import { SUBLEDGERS_NO, subledgersYesValue, type SubledgerColumn, type SubledgersBook } from '../import-subledgers-answer';
+import { SUBLEDGERS_NO, countsOnBoth, subledgersYesValue, type SubledgerColumn, type SubledgersBook } from '../import-subledgers-answer';
 import { formatAmount } from './opening-balances.plan';
 
 /**
@@ -37,7 +37,7 @@ export interface SubledgersFigures extends SubledgersBook {
 export interface SubledgersCard {
   column: SubledgerColumn;
   options: ImportDecisionOption[];
-  suggested: 'yes' | 'no' | string | null;
+  suggested: string | null;
   subject: string;
   /**
    * `stores`: the ones the question is about, when the stock goes to several
@@ -78,19 +78,21 @@ function gapText(b: SubledgersFigures): string {
 function figuresText(b: SubledgersFigures, column: SubledgerColumn): string {
   const { label, moves } = TEXTS[column];
   const used = b.used.gt(0) ? `, de los que ${money(b.used)} ya corresponden a lo que cargaste antes` : '';
-  const said = `El balance trae ${money(b.balance)} en ${label} (${b.accounts.join(', ')})${used}, y vas a cargar ${money(b.coming)}. ${gapText(b)}`;
+  const said = `${countsOnBoth(b.subject) ? 'Este balance y los que ya tenías traen' : 'El balance trae'} ${money(b.balance)} en ${label} (${b.accounts.join(', ')})${used}, y vas a cargar ${money(b.coming)}. ${gapText(b)}`;
   const others = b.accounts.filter((code) => !code.startsWith(b.mapped));
   return others.length > 0 && b.mapped
     ? `${said}. Tu balance usa la cuenta ${others.join(', ')} y tu mapeo la ${b.mapped}: ${moves}`
     : said;
 }
 
-/** The balance brings nothing of it, or all of it was already used. */
+/** The balance brings nothing of it, brings it on the other side, or all of it was already used. */
 function noneText(b: SubledgersFigures, column: SubledgerColumn): string {
+  if (!b.mapped) return `no podemos comparar tu balance: falta la cuenta de ${TEXTS[column].label} en Contabilidad → Mapeo de cuentas`;
+  const both = countsOnBoth(b.subject);
   const label = b.group ? `${TEXTS[column].label} (${b.group})` : TEXTS[column].label;
-  return b.balance.gt(0)
-    ? `los ${money(b.balance)} de ${label} que trae el balance ya corresponden a lo que cargaste antes`
-    : `el balance no trae saldo de ${label}`;
+  if (b.balance.gt(0)) return `los ${money(b.balance)} de ${label} que ${both ? 'traen este balance y los que ya tenías' : 'trae el balance'} ya corresponden a lo que cargaste antes`;
+  if (b.balance.lt(0)) return `${both ? 'este balance y los que ya tenías traen' : 'el balance trae'} ${money(b.balance.abs())} de ${label} al lado contrario`;
+  return `${both ? 'ni este balance ni los que ya tenías traen' : 'el balance no trae'} saldo de ${label}`;
 }
 
 /**
@@ -144,7 +146,7 @@ export function subledgersCardOf(
       {
         value: SUBLEDGERS_NO,
         label: `No: cargar${it} con su asiento`,
-        description: yes ? `Su asiento se suma a los saldos del balance.${both}` : 'Es la única forma de que quede en tus libros.',
+        description: yes ? `Su asiento se suma a los saldos del balance.${both} Si es lo mismo, quedará dos veces.` : 'Es la única forma de que quede en tus libros.',
       },
     ],
     // Recommended only when both are the same, as with the historical entries (PERLA-O6 c).

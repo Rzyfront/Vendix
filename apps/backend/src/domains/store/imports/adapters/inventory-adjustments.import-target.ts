@@ -26,6 +26,8 @@ import {
 import {
   SUBLEDGERS_KIND,
   SUBLEDGERS_NO,
+  countsOnBoth,
+  countsOnRun,
   isSubledgersYes,
   subledgerColumnOf,
   subledgersPostsIn,
@@ -187,16 +189,13 @@ const STOCK_DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 /** An opening balance appeared after the review and D17 has no answer. */
 export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
-const OPENING_CHANGED_MESSAGE =
-  'Los saldos iniciales ya no son los que revisaste: vuelve a intentar esta fila y responde si los nuevos incluyen el inventario';
-const OPENING_UNANSWERED_MESSAGE =
-  'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario: vuelve a intentar esta fila y responde la pregunta';
-const OPENING_GONE_MESSAGE =
-  'Dijiste que tus saldos contables ya incluyen este inventario, pero esos saldos ya no están en tu contabilidad: vuelve a intentar esta fila y responde otra vez';
+/** Why the answer does not hold. What to do about it depends on the target (`openingRetry`). */
+const OPENING_CHANGED_MESSAGE = 'Los saldos iniciales ya no son los que revisaste y falta decir si los nuevos incluyen el inventario';
+const OPENING_UNANSWERED_MESSAGE = 'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario';
+const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero esos saldos ya no están en tu contabilidad';
 const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
-  `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}: vuelve a intentar esta fila y responde otra vez`;
-const OPENING_BRINGS_MESSAGE =
-  'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: vuelve a intentar esta fila y responde si ya incluyen este';
+  `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}`;
+const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
 type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow'>;
 
 /**
@@ -721,6 +720,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   /** Store of the stock a page writes, whose balance D17 asks about. Here it is the run's. */
   protected stockStoreId(runStoreId: number): number | null {
     return runStoreId;
+  }
+
+  /**
+   * What to do with a row the answer about the balance stopped. In a store the
+   * product already exists on the next try, so its initial stock would be left
+   * out: the same way as `opening_unanswered` in the result of the products.
+   */
+  protected get openingRetry(): string {
+    return 'Carga su cantidad en Inventario → Ajustes → Carga con plantilla';
   }
 
   /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
@@ -2186,12 +2194,19 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // «No» was the only answer, because it brought nothing.
       if (!included_yes) return now?.left?.gt(0) ? OPENING_BRINGS_MESSAGE : null;
       // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
-      if (reviewed.subject === 'run') return !now || now.subject === reviewed.subject ? null : OPENING_CHANGED_MESSAGE;
+      if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
+        if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;
+        return now.subject === reviewed.subject ? null : OPENING_CHANGED_MESSAGE;
+      }
       if (!now) return OPENING_GONE_MESSAGE;
       if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
       return now.left.gt(0) && now.left.eq(reviewed.left) ? null : openingLeftMessage(reviewed.left, now.left);
     };
     const unanswered = (): Promise<string | null> => (objection ??= readAnswer());
+    // Whoever loads against the same balance takes turns: the turn goes before any row, or two pages could wait for each other.
+    const waits = parsedRows.some(({ row, parsed }) =>
+      parsed && row.status !== 'excluded' && row.status !== 'error' && tableMovement.get(String(row.table_id)) === 'initial_stock' && !this.leftOut(row, 'initial_stock'));
+    if (waits) await unanswered();
 
     for (const { row, parsed, issues } of parsedRows) {
       const rowId = BigInt(row.id);
@@ -2277,7 +2292,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // nothing about the balance, and «Revisar» does not ask about it.
       const question = plan.movement === 'initial_stock' ? await unanswered() : null;
       if (question) {
-        fail(INVENTORY_OPENING_UNANSWERED, question);
+        fail(INVENTORY_OPENING_UNANSWERED, `${question}. ${this.openingRetry}`);
         continue;
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the

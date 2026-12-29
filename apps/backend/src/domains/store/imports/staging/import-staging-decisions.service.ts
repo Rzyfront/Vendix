@@ -99,6 +99,8 @@ const REPLACE_BESIDE = /^replace:\d+\+/;
 const isTypedConfirmation = (kind: string, value: string): boolean =>
   !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
   (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
+  // Its value says which accounts: they may stay twice.
+  (kind === 'opening_double_count' && value.startsWith('absent_ok:')) ||
   (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
   kind === 'stock_difference' ||
   (kind === 'journal_repeated' && isRepeatedAgain(value)) ||

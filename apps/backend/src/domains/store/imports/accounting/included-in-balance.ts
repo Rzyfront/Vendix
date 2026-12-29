@@ -42,7 +42,8 @@ export async function includedInBalance(
         WHERE n."id" = ${of.books} AND n."organization_id" = i."organization_id" AND (n."store_id" IS NULL OR n."store_id" = ${place}))`;
   const [found] = await importScopedQueryRaw<{ items: number; amount: Prisma.Decimal | null }[]>(
     db,
-    importScopedSql`SELECT COUNT(DISTINCT i."id")::int AS items, SUM(f."amount") AS amount
+    // The effect of the stock keeps what its writer computed (3.3000000000000003); its entry goes to the cent, row by row.
+    importScopedSql`SELECT COUNT(DISTINCT i."id")::int AS items, SUM(ROUND(f."amount", 2)) AS amount
       FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
       WHERE ${tenantSql(tenant, 'i')} AND i."entity" = ANY(${[...ENTITIES[column]]}::text[]) AND i."revert_status" <> 'reverted'
         AND f."kind" = 'accounting_entry' AND f."ref_status" = 'skipped_by_decision' AND ${which}
@@ -70,7 +71,7 @@ export async function keptInBalance(
   if (items === 0) return [];
   const [found] = await importScopedQueryRaw<{ own: boolean; live: boolean }[]>(
     db,
-    // Still in the books: the balance the answer named (`live:<entries>`), or the import that took its place.
+    // Still in the books: the balance the answer named (`live:<entries>`, also beside the one of the import), or the import that took its place.
     importScopedSql`SELECT
         EXISTS (SELECT 1 FROM "import_run_items" i WHERE i."run_id" = r."id" AND i."store_id" = r."store_id" AND i."entity" = 'opening_balances' AND i."revert_status" <> 'reverted') AS own,
         EXISTS (SELECT 1 FROM "accounting_entries" e JOIN "accounting_entities" n ON n."id" = e."accounting_entity_id"
@@ -78,7 +79,7 @@ export async function keptInBalance(
             AND ((e."source_type" = ${OPENING_SOURCE_TYPE} AND (n."store_id" IS NULL OR n."store_id" = r."store_id"))
               OR EXISTS (SELECT 1 FROM "import_decisions" d, jsonb_array_elements(d."suggested" #> '{details,books}') b
                 WHERE d."run_id" = r."id" AND d."table_id" IS NULL AND d."kind" = ${SUBLEDGERS_KIND} AND d."status" = 'resolved' AND d."suggested" ->> 'column' = ${column}
-                  AND starts_with(b ->> 'subject', 'live:') AND e."id"::text = ANY(string_to_array(substr(b ->> 'subject', 6), ','))))) AS live
+                  AND starts_with(b ->> 'subject', 'live:') AND e."id"::text = ANY(string_to_array(split_part(substr(b ->> 'subject', 6), '+', 1), ','))))) AS live
       FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')}`,
   );
   if (!found?.live || found.own) return [];
