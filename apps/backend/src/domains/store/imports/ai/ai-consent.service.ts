@@ -29,7 +29,9 @@ import {
 } from '../contracts/imports-contract';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import type { StagingRunRecord } from '../staging/staging.types';
+import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_DOCUMENT_EXTRACT_APP_KEY } from './import-ai.constants';
 import { estimateOfSelection, pageModesOf, pagesThatFit } from './import-ai-cost-estimator';
 
@@ -218,6 +220,8 @@ export class AiConsentService {
     @Optional() private readonly topups?: AiTopupService,
     /** u4-05: `read_at_reset` waits in `ai_quota` with a deferred resume. */
     @Optional() private readonly pauses?: AiPauseService,
+    /** u5-43: what stays after `skip` is checked and asks for its module before the run settles. */
+    @Optional() private readonly staging?: ImportStagingWriterService,
   ) {}
 
   // ─── Live balance ─────────────────────────────────────────────────────────
@@ -670,6 +674,12 @@ export class AiConsentService {
         accepted_by: ctx.user_id,
         accepted_at: new Date().toISOString(),
       });
+      // Also the check a dead process did not get to (`AiPauseService`): the
+      // totals are of the rows that stay, or the run does not settle.
+      await this.staging?.recheckRead(bumped);
+      // The page that went may be the one that asked for the module of the others.
+      await this.staging?.askUndecided(bumped);
+      await closeSolvedNotice(this.prisma, this.decisions, bumped);
       return this.decisions.settle(bumped, { leaveAiWait: true });
     });
     const pauseSeq = (run as StagingRunRecord & { ai_pause_seq?: number | null }).ai_pause_seq;

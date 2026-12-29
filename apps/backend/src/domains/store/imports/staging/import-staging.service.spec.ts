@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { randomUUID } from 'crypto';
 import { VendixHttpException } from '@common/errors';
+import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { IMPORT_DEFERRED_KINDS, IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-contract';
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
@@ -118,6 +119,9 @@ const SUPPLIER_MAP = [
   { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
   { column_index: 2, header: 'Estado', field: 'state', decided_by: 'rule' },
 ];
+
+/** Rows «Aplicar a todas» edits at a time. */
+const BULK_PAGE = IMPORT_LIMITS.validatePageSize;
 
 const PRODUCT_MAP = [
   { column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' },
@@ -3333,6 +3337,148 @@ describe('Pendientes de Revisar (u5-31)', () => {
     );
     expect(res.updated).toBe(1_020);
     expect(rowsOf(w, tableId).filter((r) => r.edited)).toHaveLength(1_020);
+  });
+
+  describe('la acción masiva de un motivo con columna (u5-43)', () => {
+    /** Rows 1 and 3 do not load for the category; the 2 says the same as a notice, and the 4 as another one's detail. */
+    const noticed = async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4].map((i) => productRow(i)));
+      const bad = error('category_new', 'La categoría no existe', 'category');
+      mark(w, tableId, { 1: [bad], 3: [bad], 4: [{ ...bad, severity: 'warning' }, error('invalid', 'Precio inválido', 'price')] });
+      Object.assign(rowsOf(w, tableId)[1], { status: 'warning', errors: [{ ...bad, severity: 'warning' }] });
+      const { error_groups } = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { action: 'error', page_size: 50 }));
+      const announced = error_groups?.find((g) => g.code === 'category_new')?.count;
+      return { w, run, tableId, announced, filter: { error_code: 'category_new', column: '3' } };
+    };
+
+    it('poner un valor cambia exactamente las filas anunciadas; la que solo lo trae como aviso queda igual', async () => {
+      const { w, run, tableId, announced, filter } = await noticed();
+      const res = await asUser(AUTHOR, () =>
+        w.staging.bulk(run.public_id, tableId, { revision: run.revision, filter, set: { column: '3', value: 'Aseo' } }),
+      );
+      expect([announced, res.updated]).toEqual([2, 2]);
+      expect(rowsOf(w, tableId).map((r) => r.raw.edits?.['3'])).toEqual(['Aseo', undefined, 'Aseo', undefined]);
+    });
+
+    it('dejarlas por fuera, igual', async () => {
+      const { w, run, tableId, announced, filter } = await noticed();
+      const res = await asUser(AUTHOR, () => w.staging.bulk(run.public_id, tableId, { revision: run.revision, filter, exclude: true }));
+      expect([announced, res.updated]).toEqual([2, 2]);
+      expect(rowsOf(w, tableId).map((r) => r.excluded)).toEqual([true, false, true, false]);
+    });
+  });
+
+  describe('una página de la acción masiva falla (u5-43)', () => {
+    /** Three pages of rows without a category and no SKU repeated; the action gives them all the same one. */
+    const threePages = async () => {
+      const w = build();
+      const rows = Array.from({ length: BULK_PAGE * 2 + 20 }, (_, i) => productRow(i + 1, { category: '' }));
+      const { run, tableId } = await analyzed(w, AUTHOR, rows);
+      const counted = jest.spyOn(w.validation as any, 'countRepeats');
+      const closed = jest.spyOn(w.validation, 'closeBatch');
+      const card = () => w.db.rows('import_decisions', { run_id: run.id, kind: 'duplicate' }).find((d: any) => d.status !== 'obsolete');
+      const act = () =>
+        asUser(AUTHOR, () =>
+          w.staging.bulk(run.public_id, tableId, { revision: fresh(w, run).revision, filter: { error_code: 'category_empty' }, set: { column: '0', value: 'SKU-X' } }),
+        );
+      /** The page `n` does not get to be validated. */
+      const failAt = (n: number) => {
+        const validate = w.validation.revalidateRows.bind(w.validation);
+        let page = 0;
+        jest.spyOn(w.validation, 'revalidateRows').mockImplementation(async (...args) => {
+          if (++page === n) throw new Error(`se cayó la página ${n}`);
+          return validate(...args);
+        });
+      };
+      return { w, run, tableId, counted, closed, card, act, failAt };
+    };
+
+    it('la segunda de tres: la persona ve ese error y la tarjeta de repetidas cuenta lo que quedó guardado', async () => {
+      const t = await threePages();
+      expect(t.card()).toBeUndefined();
+      t.failAt(2);
+      await expect(t.act()).rejects.toThrow('se cayó la página 2');
+      expect(t.closed).toHaveBeenCalledTimes(1);
+      expect(t.counted).toHaveBeenCalledTimes(1);
+      // The rows left out for being repeated are the ones of the first page: the card says so.
+      expect(rowsOf(t.w, t.tableId).filter((r) => r.match_key && r.match_key === rowsOf(t.w, t.tableId)[0].match_key)).toHaveLength(BULK_PAGE);
+      expect(t.card()?.suggested.details).toEqual({ keys: 1, rows: BULK_PAGE });
+    });
+
+    it('si cerrar el lote también falla, el error que ve sigue siendo el de la página', async () => {
+      const t = await threePages();
+      t.failAt(2);
+      t.closed.mockRejectedValue(new Error('tampoco se pudo contar'));
+      await expect(t.act()).rejects.toThrow('se cayó la página 2');
+      expect(t.closed).toHaveBeenCalledTimes(1);
+    });
+
+    it('si no se validó ninguna, no se cierra el lote', async () => {
+      const t = await threePages();
+      t.failAt(1);
+      await expect(t.act()).rejects.toThrow('se cayó la página 1');
+      expect(t.closed).not.toHaveBeenCalled();
+    });
+
+    it('sin fallas, las repetidas se cuentan una sola vez', async () => {
+      const t = await threePages();
+      await expect(t.act()).resolves.toMatchObject({ updated: BULK_PAGE * 2 + 20 });
+      expect(t.closed).toHaveBeenCalledTimes(1);
+      expect(t.counted).toHaveBeenCalledTimes(1);
+      expect(t.card()?.suggested.details).toEqual({ keys: 1, rows: BULK_PAGE * 2 + 20 });
+    });
+  });
+
+  describe('«Quedaron páginas sin leer» se cierra solo (u5-43)', () => {
+    const reason = 'Quedaron páginas sin leer. Antes de dividir, vuelve a leerlas, escríbelas a mano o exclúyelas.';
+    /** The import waits for the page 2; `staged` rows count for the cap. */
+    const waiting = async (staged: number, error_detail: Record<string, unknown>) => {
+      const w = build();
+      const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], {
+        table_key: 'ai-p1',
+        source: { format_class: 'pdf', lane: 'ai', pages_total: 2, pages_failed_ai: [{ page: 2, code: 'timeout' }], ai_batches: [{ pages: [1], status: 'saved' }, { pages: [2], status: 'failed' }] },
+      });
+      Object.assign(fresh(w, run), { status: 'needs_input', needs_input_reason: 'decisions', error_detail });
+      w.db.insert('import_decisions', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id: null, kind: 'row_limit', impact: 'high', status: 'open', options: [{ value: 'split', label: 'Dividir en 2 importaciones' }] });
+      const count = w.prisma.import_staging_rows.count;
+      (w.prisma.import_staging_rows as any).count = jest.fn(async (args: any) => (args?.where?.table ? staged : count(args)));
+      const card = () => w.db.rows('import_decisions', { run_id: run.id, kind: 'row_limit' })[0].status;
+      const exclude = () => asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [2] }));
+      return { w, run, card, exclude };
+    };
+    const row_limit = { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null, reason };
+
+    it.each([
+      ['con su código', { row_limit: { ...row_limit, reason: 'Otro texto' }, split_waits: 'unsolved_pages' }],
+      ['marcada antes, solo con el texto', { row_limit }],
+    ])('excluida la página y dentro del máximo (%s): sin tarjeta, sin motivo y sin pulsar «Dividir»', async (_what, detail) => {
+      const t = await waiting(49_000, { ...detail, sources: [] });
+      await t.exclude();
+      expect(t.card()).toBe('obsolete');
+      expect(fresh(t.w, t.run)).toMatchObject({ status: 'ready', needs_input_reason: null, error_detail: { sources: [] } });
+      expect(Object.keys(fresh(t.w, t.run).error_detail)).toEqual(['sources']);
+    });
+
+    it('por encima del máximo: «Dividir» sigue ahí y no se corta nada', async () => {
+      const t = await waiting(51_000, { row_limit, split_waits: 'unsolved_pages' });
+      await t.exclude();
+      expect(t.card()).toBe('open');
+      expect(fresh(t.w, t.run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit } });
+      expect(t.w.db.rows('import_runs')).toHaveLength(1);
+    });
+
+    it('otro motivo del máximo de filas no se toca', async () => {
+      const t = await waiting(49_000, { row_limit: { ...row_limit, reason: 'Las hojas se necesitan entre sí' } });
+      await t.exclude();
+      expect(t.card()).toBe('open');
+    });
+
+    it('la pantalla no recibe el código', async () => {
+      const t = await waiting(51_000, { row_limit, split_waits: 'unsolved_pages' });
+      const view = await asUser(AUTHOR, async () => t.w.view.view(await t.w.access.reload(t.run)));
+      expect(JSON.stringify(view, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/unsolved_pages|split_waits/);
+    });
   });
 
   it('una columna vacía en todas las filas dice qué dato es; con un valor o con su campo asignado, no', async () => {

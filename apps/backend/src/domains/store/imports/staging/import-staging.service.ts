@@ -32,6 +32,7 @@ import {
   type ImportSetExistingChoicesRequest,
   type RelationSpec,
 } from '../contracts/imports-contract';
+import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaultMovement, isChangingChoice } from '../match/import-existing-choice';
@@ -115,6 +116,10 @@ interface CardHeir {
   from: bigint;
   to: bigint;
 }
+
+/** The card of the AI is what it waits for: nobody reviews its rows yet. */
+const isWaitingForAi = (run: Pick<StagingRunRecord, 'status' | 'needs_input_reason'>): boolean =>
+  run.status === 'needs_input' && !!run.needs_input_reason?.startsWith('ai_');
 
 /** Page of a document row (`<source>:p<n>:…`); `null` for sheet rows. */
 export function rowPage(rowRef: string): number | null {
@@ -340,11 +345,14 @@ export class ImportStagingService {
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
     if (body.set && !byRef.has(body.set.column)) throw invalid('La columna no existe en esta tabla.');
 
+    // The rows the screen counts for the reason: a notice with the same code
+    // in the same data is not one of them (u5-31).
+    const reasonField = filterColumn ? (filterColumn.field ?? undefined) : body.filter.field;
     const ids =
-      !filterColumn && body.filter.field !== undefined
+      reasonField !== undefined
         ? await this.repo.rowsWithReason(this.access.tenantOf(run), run.id, tableId, {
             code: body.filter.error_code,
-            field: body.filter.field,
+            field: reasonField,
             message: body.filter.message,
           })
         : null;
@@ -359,7 +367,6 @@ export class ImportStagingService {
               array_contains: [
                 {
                   code: body.filter.error_code,
-                  ...(filterColumn?.field ? { field: filterColumn.field } : {}),
                   ...(body.filter.message ? { message: body.filter.message } : {}),
                 },
               ],
@@ -372,46 +379,64 @@ export class ImportStagingService {
     return this.access.edit(run, body.revision, async (bumped) => {
       let updated = 0;
       if (body.exclude) {
-        const res = await this.prisma.import_staging_rows.updateMany({
-          where,
-          data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
-        });
-        updated = res?.count ?? 0;
+        // Known ids go by pages: all of them do not fit in one query.
+        for (let from = 0; ids ? from < ids.length : from === 0; from += PAGE) {
+          const res = await this.prisma.import_staging_rows.updateMany({
+            where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : where,
+            data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
+          });
+          updated += res?.count ?? 0;
+        }
       } else if (body.set) {
         const set = body.set;
         const batch: StagingEditBatch = {};
+        let validated = false;
         let cursor: bigint | null = null;
         let from = 0;
-        for (;;) {
-          // Keyset cursor by id: a row whose error survives the value is not
-          // read twice, and no query carries the ids already touched.
-          const rows = (await this.prisma.import_staging_rows.findMany({
-            // Known ids go by pages too: all of them do not fit in one query.
-            where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
-            orderBy: { id: 'asc' },
-            take: PAGE,
-          })) as StagingRowRecord[];
-          if (rows.length === 0) break;
-          // One statement for the page's cells and one for its flags (no per-row round trip).
-          const value = String(set.value).slice(0, 2_000);
-          await this.repo.updateRows(
-            this.access.tenantOf(run),
-            run.id,
-            rows.map((row) => {
-              const raw = readRaw(row.raw);
-              return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
-            }),
-          );
-          const touched = rows.map((r) => r.id);
-          await this.prisma.import_staging_rows.updateMany({
-            where: { run_id: run.id, table_id: tableId, id: { in: touched } },
-            data: { edited: true, row_version: { increment: 1 } },
-          });
-          cursor = touched[touched.length - 1];
-          from += PAGE;
-          updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, touched, { documents: false, batch });
-          if (ids ? from >= ids.length : rows.length < PAGE) break;
+        try {
+          for (;;) {
+            // Keyset cursor by id: a row whose error survives the value is not
+            // read twice, and no query carries the ids already touched.
+            const rows = (await this.prisma.import_staging_rows.findMany({
+              // Known ids go by pages too: all of them do not fit in one query.
+              where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: 'asc' },
+              take: PAGE,
+            })) as StagingRowRecord[];
+            if (rows.length === 0) break;
+            // One statement for the page's cells and one for its flags (no per-row round trip).
+            const value = String(set.value).slice(0, 2_000);
+            await this.repo.updateRows(
+              this.access.tenantOf(run),
+              run.id,
+              rows.map((row) => {
+                const raw = readRaw(row.raw);
+                return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
+              }),
+            );
+            const touched = rows.map((r) => r.id);
+            await this.prisma.import_staging_rows.updateMany({
+              where: { run_id: run.id, table_id: tableId, id: { in: touched } },
+              data: { edited: true, row_version: { increment: 1 } },
+            });
+            cursor = touched[touched.length - 1];
+            from += PAGE;
+            updated += rows.length;
+            if (!whole) {
+              await this.validation.revalidateRows(bumped, tableId, touched, { documents: false, batch });
+              validated = true;
+            }
+            if (ids ? from >= ids.length : rows.length < PAGE) break;
+          }
+        } catch (error) {
+          // The pages before it are stored: their repeated rows are counted too.
+          // The person sees why the page failed, whatever happens here.
+          if (validated) {
+            await this.validation
+              .closeBatch(bumped, tableId, batch)
+              .catch((failed: unknown) => this.logger.error(`Import run ${run.public_id}: repeated rows not counted: ${(failed as Error)?.message ?? failed}`));
+          }
+          throw error;
         }
         await this.validation.closeBatch(bumped, tableId, batch);
       }
@@ -545,7 +570,8 @@ export class ImportStagingService {
       })) as { id: bigint }[];
       await this.validation.revalidateRows(bumped, tableId, inserted.map((r) => r.id));
       await this.touchRowCount(run.id, tableId);
-      await this.decisions.settle(bumped);
+      // A page that was left out has rows again: without a module, it asks for it.
+      await this.settle(bumped);
       return { revision: bumped.revision, row_refs: rows.map((r) => r.row_ref) };
     });
   }
@@ -567,7 +593,8 @@ export class ImportStagingService {
       select: { row_ledger: true },
     })) as { row_ledger: unknown } | null;
     let last = table.is_manual ? 0 : lastOf(own?.row_ledger);
-    if (record(own?.row_ledger).retry !== true) return last;
+    // A page of a retry read again starts its own count, and its copy still has the rows of the parent.
+    if (record(own?.row_ledger).retry !== true && table.is_manual) return last;
     last = lastOf(own?.row_ledger);
     const seen = new Set<number>([run.id]);
     for (let parent = run.parent_run_id ?? null; parent !== null && !seen.has(parent); ) {
@@ -1045,6 +1072,7 @@ export class ImportStagingService {
         dropUnfinishedPages(tx, { run_id: run.id, store_id: run.store_id }, source, unfinished),
       );
       await this.handOver(bumped, heirs);
+      await this.dropEmptyQuestions(run.id, sourceId);
       if (rows_removed) await this.validation.validateDocuments(bumped, sourceId);
       const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
       await this.prisma.import_sources.updateMany({
@@ -1501,10 +1529,26 @@ export class ImportStagingService {
     }
   }
 
-  /** «Nunca queda una página sin módulo y sin explicación»: what this edit left so asks before the run settles. */
+  /**
+   * «Nunca queda una página sin módulo y sin explicación»: what this edit left
+   * so asks before the run settles. The notice of the unsolved pages closes by
+   * itself when the edit solved the last one and everything fits (u5-43).
+   */
   private async settle(run: StagingRunRecord, opts: { leaveAiWait?: boolean } = {}): Promise<void> {
+    // It stops waiting for the AI: what the check of the documents says has to be of the rows that stay.
+    if (opts.leaveAiWait && isWaitingForAi(run)) await this.writer?.recheckRead(run);
     await this.writer?.askUndecided(run);
+    await closeSolvedNotice(this.prisma, this.decisions, run);
     await this.decisions.settle(run, opts);
+  }
+
+  /** «¿A qué módulo va?» over a page that was left without rows: there is nothing to take anywhere. */
+  private async dropEmptyQuestions(runId: number, sourceId: number): Promise<void> {
+    const empty = (await this.view.tables(runId)).filter((t) => t.source_id === sourceId && isAiTable(t) && isUndecided(t) && t.row_count === 0);
+    for (const table of empty) {
+      const card = await this.decisions.find(runId, table.id, 'target');
+      if (card?.status === 'open') await this.decisions.obsolete(runId, table.id, 'target');
+    }
   }
 
   /** The questions a page no longer asks for the rest: left out, without rows, or with other columns. */
