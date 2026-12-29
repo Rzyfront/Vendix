@@ -383,7 +383,7 @@ export function createReceivablesPayablesTools(
             type: 'string',
             enum: [...COLLECT_METHODS.keys()],
             description:
-              'Medio de pago que dijo la persona: cash (efectivo), bank_transfer (transferencia) o check (cheque). Si no lo dijo o fue otro, pregúntale.',
+              'Medio de pago que dijo la persona: cash (efectivo), bank_transfer (transferencia) o check (cheque). Si no lo dijo o fue otro, pregúntale; no lo supongas.',
           },
           reference: { type: 'string', description: 'Referencia (opcional).' },
           notes: { type: 'string', description: 'Notas (opcional).' },

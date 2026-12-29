@@ -3,6 +3,7 @@ import {
   ReceivablesPayablesToolDeps,
 } from './receivables-payables.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { validateToolArgs } from '../tool-args.validator';
 
 /**
  * Paso 8 (vex-agent) — contrato receivables-payables: 4 reads + 2 writes.
@@ -216,6 +217,21 @@ describe('receivables-payables.tools · cartera y CxP', () => {
       'check',
     ]);
   });
+
+  it.each([undefined, 'Nequi'])(
+    'collect_receivable con el medio %p: el aviso de datos inválidos manda preguntar',
+    (payment_method) => {
+      const { parameters } = buildTools().byName.collect_receivable;
+      const check = validateToolArgs('collect_receivable', parameters, {
+        receivable_id: 31,
+        amount: 50000,
+        payment_method,
+      });
+      expect(check.ok).toBe(false);
+      expect(check.fields).toEqual(['payment_method']);
+      expect(check.next_step).toContain('pregúntale; no lo supongas');
+    },
+  );
 
   it('collect_receivable rechaza abono mayor que el saldo', async () => {
     const { deps, byName } = buildTools();

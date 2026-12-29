@@ -184,6 +184,26 @@ function expectedFieldsLine(
   return `Revisa ${parts.join('; ')}.`;
 }
 
+/**
+ * Lo que la descripción pide sobre cada opción cerrada rechazada. La lista de
+ * valores sola invita a escoger uno; la descripción dice, por ejemplo, que el
+ * medio de pago se le pregunta a la persona.
+ */
+function closedChoicesLine(
+  properties: Record<string, any>,
+  fields: string[],
+): string {
+  return fields
+    .filter(
+      (field) =>
+        Array.isArray(properties[field]?.enum) &&
+        typeof properties[field].description === 'string' &&
+        properties[field].description.trim() !== '',
+    )
+    .map((field) => ` "${field}": ${properties[field].description.trim()}`)
+    .join('');
+}
+
 export function validateToolArgs(
   toolName: string,
   parameters: Record<string, any> | undefined | null,
@@ -204,23 +224,26 @@ export function validateToolArgs(
   const required = Array.isArray(parameters.required)
     ? parameters.required
     : [];
+  const fields = [
+    ...new Set<string>([...required, ...Object.keys(properties)]),
+  ].filter((field) => {
+    const own: string[] = [];
+    checkProperties(
+      input,
+      field in properties ? { [field]: properties[field] } : {},
+      required.includes(field) ? [field] : [],
+      '',
+      own,
+    );
+    return own.length > 0;
+  });
   return {
     ok: false,
-    fields: [...new Set([...required, ...Object.keys(properties)])].filter(
-      (field) => {
-        const own: string[] = [];
-        checkProperties(
-          input,
-          field in properties ? { [field]: properties[field] } : {},
-          required.includes(field) ? [field] : [],
-          '',
-          own,
-        );
-        return own.length > 0;
-      },
-    ),
+    fields,
     error: errors.join(' '),
-    next_step: expectedFieldsLine(toolName, properties, parameters.required),
+    next_step:
+      expectedFieldsLine(toolName, properties, parameters.required) +
+      closedChoicesLine(properties, fields),
   };
 }
 
