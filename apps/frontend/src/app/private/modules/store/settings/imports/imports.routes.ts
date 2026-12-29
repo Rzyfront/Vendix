@@ -33,6 +33,12 @@ export const IMPORTS_ROUTES: Routes = [
           import('./pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
       },
       {
+        path: 'archive',
+        title: IMPORT_COMMON_COPY.pageTitleArchive,
+        loadComponent: () =>
+          import('./pages/archive/archive-page.component').then((c) => c.ImportArchivePageComponent),
+      },
+      {
         path: ':public_id',
         title: IMPORT_COMMON_COPY.pageTitleRun,
         loadComponent: () =>

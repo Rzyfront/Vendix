@@ -37,7 +37,6 @@ import {
   IMPORT_TARGET_PERMISSIONS,
   importTargetEnabled,
   IMPORT_UNDOABLE_STATUSES,
-  type ImportDecisionOption,
   type ImportReplacedBy,
   type ImportRowIssue,
   type ImportRowValidation,
@@ -56,6 +55,9 @@ import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRevertService, importRevertCanSeeRun } from '../../revert/import-revert.service';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../../runs/import-run-hooks';
+import { includedInBalance } from '../../accounting/included-in-balance';
+import { SUBLEDGER_COLUMNS, subledgersSubject, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
+import { subledgersCardOf, type SubledgersCard, type SubledgersFigures } from './subledgers-card';
 import { STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
 import {
   AccountingTableReader,
@@ -79,9 +81,8 @@ import { advancesWithoutEntry, advancesWithoutEntryText } from '../wallets/advan
 import {
   CHART_DECISION_VALUES,
   ChartOfAccountsImportTarget,
-  normalizeChartCode,
 } from './chart-of-accounts.import-target';
-import { isBelow, type RecordedAmount } from './double-count.rule';
+import { ACCOUNT_GROUP_DIGITS, sameGroup, type RecordedAmount } from './double-count.rule';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
   OPENING_DECISION_KINDS,
@@ -92,6 +93,7 @@ import {
   isIsoDay,
   monthPeriodOf,
   planOpeningBalance,
+  replacesOpening,
   type OpeningAccount,
   type OpeningCard,
   type OpeningCutoff,
@@ -133,8 +135,9 @@ type Decisions = Partial<Record<string, string>>;
 export const OPENING_EQUITY_KEY = 'opening_balance.equity';
 export const RECEIVABLES_KEY = 'payment.received.accounts_receivable';
 export const PAYABLES_KEY = 'ap.payment.accounts_payable';
-/** What a balance may already include (D17). */
-const SUBLEDGER_KEYS = ['inventory.adjusted.inventory', RECEIVABLES_KEY, PAYABLES_KEY] as const;
+/** What a balance may already include (D17), by its account. */
+const SUBLEDGER_KEYS: Readonly<Record<SubledgerColumn, string>> = { stock: 'inventory.adjusted.inventory', receivables: RECEIVABLES_KEY, payables: PAYABLES_KEY };
+const SUBLEDGER_NAMES: Readonly<Record<SubledgerColumn, string>> = { stock: 'el inventario', receivables: 'la cartera de clientes', payables: 'la cartera de proveedores' };
 export { provisionalPrefix };
 
 /** The date of the document: written by the person, else read from it. */
@@ -258,26 +261,30 @@ export const asksSomethingElse = ({ unanswered }: { unanswered: readonly string[
   unanswered.some((kind) => kind !== 'period' && kind !== 'fiscal_not_ready');
 export const lacksOnlyPeriod = (not_ready: readonly { code: string }[]): boolean => not_ready.length > 0 && not_ready.every((m) => m.code === 'FISCAL_PERIOD');
 
-/** D17 as the staging saves it: one card for the whole run. */
-export interface SubledgersCard {
-  options: ImportDecisionOption[];
-  suggested: 'yes' | 'no';
-  subject: string;
-  /** `stores`: the ones the question is about, when the stock goes to several (`id` null: central warehouse). */
-  details: { message: string; stores?: { id: number | null; name: string }[] };
-}
-
-/** Books with a balance that may already include the stock of the stores that keep them. */
+/** Books with a balance that may already include what the import loads. */
 interface BooksWithBalance {
   entity_id: number | null;
   stores: (number | null)[];
+  /** As {@link SubledgersBook}. */
   subject: string;
-  codes: string[];
+  /** Balances already in the books that stay there. */
+  entry_ids: number[];
+  /** The balance of this import goes there too. */
+  with_run: boolean;
 }
 
-/** «Tienda Norte, Tienda Sur y Tienda Centro» */
-const namesText = (names: readonly string[]): string =>
-  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+/** What a run brings that a balance may already include, and the stores it is of. */
+type SubledgersAsked = Partial<Record<SubledgerColumn, (number | null)[]>>;
+
+/** What the import loads of each one, worked out only when there is a balance to compare it with. */
+export interface SubledgersComing {
+  stock: { store_id: number | null; amount: Prisma.Decimal }[];
+  receivables: Prisma.Decimal;
+  payables: Prisma.Decimal;
+}
+
+/** Cards of the balance that change what it brings: until they are answered, D17 has nothing to compare. */
+const FIGURES_PENDING: readonly OpeningCard['kind'][] = ['balance_columns', 'balance_sign', 'opening_exists', 'opening_double_count'];
 
 interface Evaluation {
   plan: OpeningPlan;
@@ -428,11 +435,12 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const chains = await readEntryChains(db, scope, found.map((e) => Number(e.id)));
     const entry_ids = [...chains.values()].filter((c) => c.kind === 'live').map((c) => c.original_id);
     if (entry_ids.length === 0) return { entry_ids, amounts: [] };
-    const lines = await query<{ account_code: string; account_name: string; source: RecordedAmount['source']; tax_id: string | null; name: string | null; net: unknown }>(
+    const lines = await query<{ account_code: string; account_name: string; source: RecordedAmount['source']; tax_id: string | null; name: string | null; net: unknown; until: string }>(
       db,
       importScopedSql`SELECT c."code" AS account_code, c."name" AS account_name,
           CASE WHEN e."source_type" = 'inventory.adjusted' THEN 'stock' WHEN e."source_type" = 'import_opening_wallet' THEN 'advances' WHEN e."source_type" = 'import_opening_layaway' THEN 'layaway' ELSE 'portfolio' END AS source,
-          l."third_party_tax_id" AS tax_id, MAX(l."third_party_name") AS name, SUM(l."debit_amount" - l."credit_amount")::text AS net
+          l."third_party_tax_id" AS tax_id, MAX(l."third_party_name") AS name, SUM(l."debit_amount" - l."credit_amount")::text AS net,
+          to_char(MAX(e."entry_date"), 'YYYY-MM-DD') AS until
         FROM "accounting_entries" e
         JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"
         JOIN "chart_of_accounts" c ON c."id" = l."account_id"
@@ -449,68 +457,145 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         third_party_tax_id: l.tax_id,
         third_party_name: l.name,
         net: new Prisma.Decimal(l.net as string),
+        until: l.until,
       })),
     };
   }
 
   /**
-   * D17 (§6.4): stock or portfolio in the run and a balance that may already
-   * include them, in the run or live in the books. `null`: nothing to ask,
-   * they post their entries. Until its phase turns the opening balances on
-   * (§16.1) nobody is asked: the initial stock keeps its entries (§18.4.2).
+   * D17 (§6.4, PERLA-CARTERA N1): stock, receivables or payables in the run and
+   * a balance that may already include them, in the run or live in the books.
+   * One card each, with what the balance brings in the account of 4 digits of
+   * its mapping, what loads and the difference. None = nothing to ask, they
+   * post their entries. Until its phase turns the opening balances on (§16.1)
+   * nobody is asked: the initial stock keeps its entries (§18.4.2).
    *
    * `places`: where the stock of an organization goes. Each store has
    * its own answer to give only when ITS books have a balance; the card names
    * those, and the other ones post their entries. Empty: its sheets put no
    * initial stock anywhere, so only the rest of the import can ask.
    */
-  async subledgersCard(tenant: Tenant, run_id: number, places?: readonly (number | null)[]): Promise<SubledgersCard | null> {
+  async subledgersCards(tenant: Tenant, run_id: number, places: readonly (number | null)[] | undefined, coming: () => Promise<SubledgersComing>): Promise<SubledgersCard[]> {
+    if (!importTargetEnabled(this.key)) return [];
+    const db = this.base();
+    const { asked, excluded } = await this.askedOf(db, tenant, run_id, places);
+    const out: SubledgersCard[] = [];
+    let loads: SubledgersComing | undefined;
+    /** By accounting: the three cards read the same balance. `null` = it still waits for an answer of its own. */
+    const nets = new Map<string, ReadonlyMap<string, Prisma.Decimal> | null>();
+    for (const column of SUBLEDGER_COLUMNS) {
+      const stores = asked[column];
+      const books = stores ? await this.booksWithBalance(db, tenant, run_id, stores, excluded) : [];
+      if (!stores || books.length === 0) continue;
+      loads ??= await coming();
+      const several = column === 'stock' && places?.length ? await this.namesOf(db, tenant, books.flatMap((b) => b.stores)) : null;
+      const figures: SubledgersFigures[] = [];
+      for (const book of books) {
+        if (!nets.has(book.subject)) nets.set(book.subject, await this.netsOf(db, tenant, run_id, book));
+        const net = nets.get(book.subject);
+        if (!net) break;
+        const amount = column === 'stock'
+          ? loads.stock.filter((s) => book.stores.includes(s.store_id)).reduce((sum, s) => sum.plus(s.amount), new Prisma.Decimal(0))
+          : loads[column];
+        figures.push({
+          ...(await this.figuresOf(db, tenant, run_id, book, column, net, amount)),
+          names: (several ?? []).filter((s) => book.stores.includes(s.id)).map((s) => s.name),
+        });
+      }
+      // The balance has a question of its own first: it keeps the run from loading.
+      if (figures.length < books.length) continue;
+      out.push(subledgersCardOf(column, figures, several, stores.length > books.flatMap((b) => b.stores).length));
+    }
+    return out;
+  }
+
+  /**
+   * At the load: whether a balance exists that D17 has to be answered about,
+   * and which one for each store. `null` = there is none.
+   */
+  async subledgersQuestion(tenant: Tenant, run_id: number, column: SubledgerColumn, places?: readonly (number | null)[]): Promise<{ message: string; books: SubledgersBook[] } | null> {
     if (!importTargetEnabled(this.key)) return null;
     const db = this.base();
-    const store = { store_id: tenant.store_id };
-    const tables = await query<{ id: string; target_key: string | null; movement: string | null; column_map: unknown }>(
-      db,
-      importScopedSql`SELECT t."id"::text AS id, t."target_key", t."movement", t."column_map" FROM "import_tables" t
-        WHERE t."run_id" = ${run_id} AND ${tenantSql(store, 't')} AND t."target_key" IS NOT NULL
-          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
-        ORDER BY t."id"`,
-    );
-    const portfolio = tables.filter((t) => t.target_key === 'receivables_opening' || t.target_key === 'payables_opening');
-    const stock = tables.filter((t) =>
-      t.target_key === 'products'
-        ? stockColumnMovement(t.column_map) === 'initial_stock'
-        : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock');
-    if (portfolio.length + stock.length === 0) return null;
-    const ownStock = stock.some((t) => t.target_key !== 'org_inventory_adjustments');
-    if (places?.length === 0 && portfolio.length === 0 && !ownStock) return null;
-    const stock_stores = places?.length ? places : undefined;
-    const { chart_tables, puc_seed } = await this.reader.tableInfo(db, tenant, (portfolio[0] ?? stock[0]).id);
-    const excluded = chart_tables.length > 0 && puc_seed === CHART_DECISION_VALUES.puc_seed.exclude;
-    // The portfolio does not load either: only the stock is left to ask about.
-    if (excluded && stock.length === 0) return null;
-
-    const ofRun = portfolio.length > 0 || !stock_stores || ownStock;
-    const stores = [...new Set([...(ofRun ? [tenant.store_id] : []), ...(stock_stores ?? [])])];
-    const books = await this.booksWithBalance(db, tenant, run_id, stores, excluded);
+    const { asked, excluded } = await this.askedOf(db, tenant, run_id, places);
+    const stores = column === 'stock' && places?.length ? places : asked[column];
+    const books = stores ? await this.booksWithBalance(db, tenant, run_id, stores, excluded) : [];
     if (books.length === 0) return null;
-    let includes = true;
-    for (const found of books) includes &&= await this.includesSubledgers(db, tenant, found);
-    const several = stock_stores ? await this.asksAbout(db, tenant, stores, books, portfolio.length > 0) : null;
     return {
-      options: [
-        { value: 'yes', label: 'Sí: cargar stock y cartera sin asiento', description: 'El inventario y los documentos se crean, y contabilidad queda con lo que trae el balance.' },
-        { value: 'no', label: 'No: generar sus asientos', description: 'Cada carga suma su asiento a los saldos del balance.' },
-      ],
-      suggested: includes ? 'yes' : 'no',
-      subject: several ? books.map((b) => `${b.stores.map((id) => id ?? 'central').join('+')}=${b.subject}`).join('|') : books[0].subject,
-      details: several ?? { message: '¿Tus saldos contables ya incluyen el inventario y la cartera?' },
+      message: `Hay saldos iniciales y falta decir si ya incluyen ${SUBLEDGER_NAMES[column]}: vuelve a Revisar y responde la pregunta`,
+      books: books.map(({ stores: of, subject }) => ({ stores: of, subject })),
     };
   }
 
   /**
+   * What the entries of a balance already in the books leave in a group of
+   * accounts, on its side, without what other imports already used of it. The
+   * load compares it with the amount the person saw.
+   */
+  async balanceLeft(db: Db, tenant: Tenant, entity_id: number, run_id: number, column: SubledgerColumn, entry_ids: readonly number[]): Promise<Prisma.Decimal> {
+    const book: BooksWithBalance = { entity_id, stores: [tenant.store_id], subject: subledgersSubject(entry_ids, false), entry_ids: [...entry_ids], with_run: false };
+    const { balance, used } = await this.figuresOf(db, tenant, run_id, book, column, await this.liveNets(db, tenant, entry_ids), new Prisma.Decimal(0));
+    return balance.minus(used);
+  }
+
+  /**
+   * At the load: the balance in force in the books of `stores` (one
+   * accounting) and what it leaves of a group. `null` = there is none. Whoever
+   * else counts on the same balance waits for the end of `tx`, so two loads at
+   * once do not use it twice.
+   */
+  async balanceNow(tx: Db, tenant: Tenant, run_id: number, column: SubledgerColumn, stores: readonly (number | null)[]): Promise<SubledgersNow | null> {
+    if (!importTargetEnabled(this.key)) return null;
+    const { excluded } = await this.askedOf(tx, tenant, run_id, stores);
+    const find = async () => (await this.booksWithBalance(tx, tenant, run_id, stores, excluded))[0] ?? null;
+    let book = await find();
+    if (book && book.entity_id !== null && book.entry_ids.length > 0) {
+      await lockOpenings(tx, tenant.organization_id, book.entity_id);
+      book = await find();
+    }
+    if (!book) return null;
+    const { entity_id, subject, entry_ids, with_run } = book;
+    if (entity_id === null || with_run) return { subject, left: null };
+    const place = { organization_id: tenant.organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
+    return { subject, left: await this.balanceLeft(tx, place, entity_id, run_id, column, entry_ids) };
+  }
+
+  /** What the run brings that a balance may include. The portfolio is of the store of the import. */
+  private async askedOf(db: Db, tenant: Tenant, run_id: number, places?: readonly (number | null)[]): Promise<{ asked: SubledgersAsked; excluded: boolean }> {
+    const tables = await query<{ id: string; target_key: string | null; movement: string | null; column_map: unknown }>(
+      db,
+      importScopedSql`SELECT t."id"::text AS id, t."target_key", t."movement", t."column_map" FROM "import_tables" t
+        WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 't')} AND t."target_key" IS NOT NULL
+          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+        ORDER BY t."id"`,
+    );
+    const stock = tables.filter((t) =>
+      t.target_key === 'products'
+        ? stockColumnMovement(t.column_map) === 'initial_stock'
+        : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock');
+    const portfolio = tables.filter((t) => t.target_key === 'receivables_opening' || t.target_key === 'payables_opening');
+    const head = portfolio[0] ?? stock[0];
+    if (!head) return { asked: {}, excluded: false };
+    const { chart_tables, puc_seed } = await this.reader.tableInfo(db, tenant, head.id);
+    const excluded = chart_tables.length > 0 && puc_seed === CHART_DECISION_VALUES.puc_seed.exclude;
+    const ownStock = stock.some((t) => t.target_key !== 'org_inventory_adjustments');
+    const own = [tenant.store_id];
+    const asked: SubledgersAsked = {};
+    if (stock.length > 0 && !(places?.length === 0 && !ownStock)) {
+      asked.stock = [...new Set([...(ownStock || !places?.length ? own : []), ...(places ?? [])])];
+    }
+    // Without the accounting tables the portfolio does not load either: only the stock is left to ask about.
+    if (!excluded) {
+      if (portfolio.some((t) => t.target_key === 'receivables_opening')) asked.receivables = own;
+      if (portfolio.some((t) => t.target_key === 'payables_opening')) asked.payables = own;
+    }
+    return { asked, excluded };
+  }
+
+  /**
    * Books of `stores`, once each. The balance of the run is of the books of
-   * its store; the others only have the one they had recorded. The central
-   * warehouse keeps none when each store has its own.
+   * its store, beside the ones the person leaves there («Cargar igual»); the
+   * others only have the one they had recorded. The central warehouse keeps
+   * none when each store has its own.
    */
   private async booksWithBalance(db: Db, tenant: Tenant, run_id: number, stores: readonly (number | null)[], excluded: boolean): Promise<BooksWithBalance[]> {
     const { organization_id } = tenant;
@@ -526,60 +611,78 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     }
     const out: BooksWithBalance[] = [];
     for (const [entity_id, of] of byEntity) {
-      const balance = excluded || entity_id !== own ? null : await balanceOfRun(db, this.reader, tenant.store_id, run_id);
-      if (balance) {
-        const rows = await this.reader.tableRows(db, tenant.store_id, balance.table_id);
-        out.push({ entity_id, stores: of, subject: 'run', codes: rows.flatMap((r) => normalizeChartCode(r.data?.account_code) ?? []) });
-        continue;
-      }
+      const balance = !excluded && entity_id === own ? await balanceOfRun(db, this.reader, tenant.store_id, run_id) : null;
       const live = entity_id === null ? [] : (await findExistingOpenings(db, { organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
-      if (live.length === 0) continue;
-      const ids = live.map((o) => o.entry_id).sort((a, b) => a - b);
-      const found = await query<{ code: string }>(
-        db,
-        importScopedSql`SELECT DISTINCT c."code" FROM "accounting_entries" e
-          JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
-          WHERE ${tenantSql({ organization_id }, 'e')} AND e."id" = ANY(${ids}::int[])`,
-      );
-      out.push({ entity_id, stores: of, subject: `live:${ids.join(',')}`, codes: found.map((c) => c.code) });
+      const entry_ids = live
+        .filter((o) => !balance || ((o.kind !== 'import' || o.source_id !== run_id) && !replacesOpening(balance.answers.opening_exists, o.entry_id)))
+        .map((o) => o.entry_id)
+        .sort((a, b) => a - b);
+      if (!balance && entry_ids.length === 0) continue;
+      out.push({ entity_id, stores: of, subject: subledgersSubject(entry_ids, !!balance), entry_ids, with_run: !!balance });
     }
     return out;
   }
 
-  /** Whether a balance brings the accounts the stock and the portfolio post to in its books. */
-  private async includesSubledgers(db: Db, tenant: Tenant, { entity_id, stores, codes }: BooksWithBalance): Promise<boolean> {
-    const place = { organization_id: tenant.organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
-    const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
-    const tops: string[] = [];
-    for (const key of SUBLEDGER_KEYS) {
-      const { account, configured_code } = await mappedAccount(this.mappings, place, entity_id, key, accounts);
-      const top = account?.code ?? configured_code;
-      if (top) tops.push(top);
-    }
-    return codes.some((code) => tops.some((top) => code === top || isBelow(code, top, (c) => accounts.get(c)?.parent_code)));
+  /** Debit − credit of each account of a balance, as it loads or as it is in the books. */
+  private async netsOf(db: Db, tenant: Tenant, run_id: number, book: BooksWithBalance): Promise<ReadonlyMap<string, Prisma.Decimal> | null> {
+    const out = new Map(book.entry_ids.length > 0 ? await this.liveNets(db, tenant, book.entry_ids) : []);
+    if (!book.with_run) return out;
+    const table = await balanceOfRun(db, this.reader, tenant.store_id, run_id);
+    if (!table) return out;
+    const rows = await this.reader.tableRows(db, tenant.store_id, table.table_id);
+    const { plan } = await this.evaluate(db, tenant, book.entity_id, table.table_id, rows, table.answers, await this.reader.personOf(tenant.store_id), false);
+    if (plan.unanswered.some((kind) => FIGURES_PENDING.includes(kind))) return null;
+    for (const line of plan.lines) out.set(line.account_code, (out.get(line.account_code) ?? new Prisma.Decimal(0)).plus(line.debit).minus(line.credit));
+    return out;
   }
 
-  /** The question of a file with stock of several stores, naming the ones it is about. */
-  private async asksAbout(
+  private async liveNets(db: Db, { organization_id }: Tenant, entry_ids: readonly number[]): Promise<ReadonlyMap<string, Prisma.Decimal>> {
+    const found = await query<{ code: string; net: string }>(
+      db,
+      importScopedSql`SELECT c."code", SUM(l."debit_amount" - l."credit_amount")::text AS net FROM "accounting_entries" e
+        JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE ${tenantSql({ organization_id }, 'e')} AND e."id" = ANY(${[...entry_ids]}::int[])
+        GROUP BY c."code"`,
+    );
+    return new Map(found.map((c) => [c.code, new Prisma.Decimal(c.net)]));
+  }
+
+  /** One of the three against a balance, by the account of 4 digits of its mapping: 130510 and 130505 are the same portfolio. */
+  private async figuresOf(
     db: Db,
     tenant: Tenant,
-    stores: readonly (number | null)[],
-    books: readonly BooksWithBalance[],
-    portfolio: boolean,
-  ): Promise<SubledgersCard['details']> {
+    run_id: number,
+    { entity_id, stores, subject }: BooksWithBalance,
+    column: SubledgerColumn,
+    nets: ReadonlyMap<string, Prisma.Decimal>,
+    coming: Prisma.Decimal,
+  ): Promise<Omit<SubledgersFigures, 'names'>> {
+    const { organization_id } = tenant;
+    const place = { organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
+    const plan = await this.reader.planAccounts(db, organization_id, entity_id);
+    const { account, configured_code } = await mappedAccount(this.mappings, place, entity_id, SUBLEDGER_KEYS[column], plan);
+    const mapped = account?.code ?? configured_code ?? '';
+    const own = mapped ? [...nets].filter(([code, net]) => !net.isZero() && sameGroup(code, mapped)) : [];
+    const net = own.reduce((sum, [, n]) => sum.plus(n), new Prisma.Decimal(0));
+    const used = entity_id === null
+      ? new Prisma.Decimal(0)
+      : (await includedInBalance(db, { organization_id }, column, { books: entity_id, except_run: run_id })).amount;
+    return {
+      stores, subject, mapped, coming, used,
+      group: mapped.slice(0, ACCOUNT_GROUP_DIGITS),
+      accounts: own.map(([code]) => code).sort(),
+      balance: column === 'payables' ? net.negated() : net,
+    };
+  }
+
+  private async namesOf(db: Db, tenant: Tenant, stores: readonly (number | null)[]): Promise<{ id: number | null; name: string }[]> {
     const rows = await query<{ id: number; name: string }>(
       db,
       importScopedSql`SELECT st."id", st."name" FROM "stores" st
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'st')} AND st."id" = ANY(${stores.filter((id) => id !== null)}::int[])`,
     );
     const names = new Map(rows.map((r) => [Number(r.id), r.name]));
-    const named = (ids: readonly (number | null)[]) => ids.map((id) => ({ id, name: id === null ? 'la bodega central' : (names.get(id) ?? `Tienda ${id}`) }));
-    const asked = named(books.flatMap((b) => b.stores));
-    const rest = stores.length > asked.length ? '. Para las demás bodegas del archivo no cambia nada' : '';
-    return {
-      message: `¿Los saldos contables de ${namesText(asked.map((s) => s.name))} ya incluyen el inventario${portfolio ? ' y la cartera' : ''}? Tu respuesta vale solo para ${asked.length === 1 ? 'esa contabilidad' : 'esas contabilidades'}${rest}`,
-      stores: asked,
-    };
+    return stores.map((id) => ({ id, name: id === null ? 'la bodega central' : (names.get(id) ?? `Tienda ${id}`) }));
   }
 
   /** Whether the run or the store has what the notices about other modules look for. */

@@ -12,6 +12,7 @@ import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/impo
 import { IMPORT_ROW_OUTCOMES, type ImportRowOutcome } from '../contracts/imports-contract';
 import { importOutcomeReasonText, importRowIssueText } from '../outcomes/import-row-outcomes.labels';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { buildHeaderNames } from '../normalize/layout-detection';
 import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchivesDto, SearchImportArchiveEntriesDto } from './dto/import-archive.dto';
 import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords, readImportName } from './import-archive-index';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
@@ -205,6 +206,12 @@ export interface ImportArchiveSetView {
   missing_permissions: string[];
 }
 
+/** A set by itself. */
+export interface ImportArchiveSetDetail extends ImportArchiveSetView {
+  /** What its sheet had above the table (titles, the period, who made it), without the names of its columns. */
+  above: string[][];
+}
+
 export interface ImportArchiveEntryView {
   row_number: number;
   entry_date: string | null;
@@ -271,6 +278,8 @@ export interface ImportArchiveRowView extends ImportArchiveEntryView {
 export interface ImportArchiveChunk {
   columns: string[];
   rows: Map<number, { cells: string[]; page: number | null }>;
+  /** Rows above the table, also its header row; only the first object has them. */
+  above: string[][];
 }
 
 export function importArchiveLabel(kind: string): string {
@@ -328,29 +337,45 @@ export class ImportArchiveQueryService {
       this.prisma.import_archives.findMany({ where, select: SET_SELECT, orderBy: { id: 'desc' }, skip: (page - 1) * limit, take: limit }) as Promise<ImportArchiveSet[]>,
       this.prisma.import_archives.count({ where }),
     ]);
+    return { data: await this.setViews(sets), total, page, limit };
+  }
+
+  /** One set, with what its sheet had above the table: the title often says which year or which branch it is. */
+  async set(archiveId: string): Promise<ImportArchiveSetDetail> {
+    const set = await this.open(archiveId);
+    const [view] = await this.setViews([set]);
+    return { ...view, above: await this.aboveOf(set) };
+  }
+
+  private async setViews(sets: readonly ImportArchiveSet[]): Promise<ImportArchiveSetView[]> {
     const [missing, periods] = await Promise.all([this.missingPermissions(sets), this.periods(sets.map((s) => s.id))]);
-    return {
-      data: sets.map((set) => {
-        const locked = missing.get(set.id) ?? [];
-        return {
-          id: set.id,
-          kind: set.kind,
-          label: importArchiveLabel(set.kind),
-          name: set.name,
-          source_system: set.source_system,
-          row_count: set.row_count,
-          status: set.status,
-          period: periods.get(set.id) ?? null,
-          ...(locked.length ? {} : { columns: columnNames(set.columns) }),
-          import: { public_id: set.run.public_id, number: set.run.number, completed_at: set.run.completed_at?.toISOString() ?? null },
-          original: this.originalOf(set),
-          missing_permissions: locked,
-        };
-      }),
-      total,
-      page,
-      limit,
-    };
+    return sets.map((set) => {
+      const locked = missing.get(set.id) ?? [];
+      return {
+        id: set.id,
+        kind: set.kind,
+        label: importArchiveLabel(set.kind),
+        name: set.name,
+        source_system: set.source_system,
+        row_count: set.row_count,
+        status: set.status,
+        period: periods.get(set.id) ?? null,
+        ...(locked.length ? {} : { columns: columnNames(set.columns) }),
+        import: { public_id: set.run.public_id, number: set.run.number, completed_at: set.run.completed_at?.toISOString() ?? null },
+        original: this.originalOf(set),
+        missing_permissions: locked,
+      };
+    });
+  }
+
+  private async aboveOf(set: ImportArchiveSet): Promise<string[][]> {
+    // Without rows yet there is no object to read.
+    if ((await this.lastChunk(set)) === null) return [];
+    const { above, columns } = await this.readChunk(set, 0);
+    const rows = above.filter((cells) => cells.some((cell) => cell.trim() !== ''));
+    // The names of the columns are already in the table.
+    const header = rows.length > 0 && buildHeaderNames(rows[rows.length - 1].map((cell) => cell.trim()), columns.length);
+    return header && JSON.stringify(header) === JSON.stringify(columns) ? rows.slice(0, -1) : rows;
   }
 
   /** The rule of `ImportRunAccessService.visible`: without `store:imports:read`, only the imports of the person. */
@@ -691,8 +716,10 @@ export class ImportArchiveQueryService {
       const body = await this.s3.downloadFile(importArchiveChunkKey(set.run, set.source_id, set.table_key, chunk));
       const [head, ...lines] = gunzipSync(body).toString('utf8').split('\n').filter((line) => line !== '');
       const rows = lines.map((line) => JSON.parse(line) as { n: number; c: string[]; p?: number });
+      const { columns, head: above = [] } = JSON.parse(head) as { columns: string[]; head?: { c: string[] }[] };
       return {
-        columns: (JSON.parse(head) as { columns: string[] }).columns,
+        columns,
+        above: above.map((row) => row.c),
         rows: new Map(rows.map(({ n, c, p }) => [n, { cells: c, page: p ?? null }])),
       };
     } catch (error) {

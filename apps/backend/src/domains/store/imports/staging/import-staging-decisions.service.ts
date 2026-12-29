@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isTypedPortfolioChoice } from '../accounting/portfolio-overlap';
+import { SUBLEDGERS_KIND, isTypedSubledgersYes } from '../adapters/import-subledgers-answer';
 import { isPickedInitialStock, isRepeatedAgain, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
@@ -72,8 +73,8 @@ export function decisionColumn(suggested: unknown): string | null {
   return null;
 }
 
-/** D17: one card for the whole run (`table_id = null`), read by the stock, the portfolio and the entries. */
-export const IMPORT_SUBLEDGERS_KIND = 'opening_includes_subledgers' satisfies ImportDecisionKind;
+/** D17: cards of the whole run (`table_id = null`), one for the stock, the receivables and the payables, read by them and by the entries. */
+export const IMPORT_SUBLEDGERS_KIND = SUBLEDGERS_KIND;
 
 /** Cards of the whole run (`table_id = null`) that the validation of a table reads. */
 export const IMPORT_RUN_CARD_KINDS: readonly ImportDecisionKind[] = [IMPORT_SUBLEDGERS_KIND, ADVANCES_KIND];
@@ -92,6 +93,7 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   // Its value carries the amount: whichever it is, the inventory of the books stays different.
   stock_difference: [],
   portfolio_overlap: [],
+  opening_includes_subledgers: [],
   // Its details say of which answers the books are short, and by how much.
   opening_includes_advances: [],
 };
@@ -102,10 +104,13 @@ const REPLACE_BESIDE = /^replace:\d+\+/;
 const isTypedConfirmation = (kind: string, value: string, details?: unknown): boolean =>
   !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
   (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
+  // Its value says which accounts: they may stay twice.
+  (kind === 'opening_double_count' && value.startsWith('absent_ok:')) ||
   (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
   kind === 'stock_difference' ||
   (kind === 'journal_repeated' && isRepeatedAgain(value)) ||
   (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value)) ||
+  (kind === IMPORT_SUBLEDGERS_KIND && isTypedSubledgersYes(value)) ||
   (kind === ADVANCES_KIND && isTypedAdvancesChoice(value, details));
 
 /** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */

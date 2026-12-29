@@ -430,6 +430,90 @@ describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
     });
   });
 
+  it('un Excel ya listo no se entrega si después se deshizo la importación: dice por qué, y pedirlo otra vez arma uno con los estados de hoy; sin cambios se descarga (u6-05)', async () => {
+    await within(async (w, h) => {
+      const sheet = { lines: [['SKU'], ['A'], ['B']], result: (n: number) => ({ outcome: 'created', entity: 'products', entity_id: n }) };
+      const { run, sources, sets } = await w.keep(h.a, [sheet]);
+      const { sets: others } = await w.keep(h.a, [sheet]);
+      const made = async (set: number) => {
+        const { export_id } = (await ask(w, set).expect(202)).body.data;
+        await w.work(jobOf(w, export_id));
+        return export_id as string;
+      };
+      const mine = await made(sets[0]);
+      const other = await made(others[0]);
+      const ready = (await http(w).get(`${BASE}/exports/${mine}`).expect(200)).body.data;
+      expect(ready).toMatchObject({ status: 'ready', made_at: new Date(jobOf(w, mine).finishedOn).toISOString() });
+      const before = await sheetOf((await file(w, mine).expect(200)).body);
+      expect(before.rows.slice(1).map((r) => r[1])).toEqual(['Cargada', 'Cargada']);
+
+      const refused = async () => {
+        const status = (await http(w).get(`${BASE}/exports/${mine}`).expect(200)).body.data;
+        expect(status).toMatchObject({ status: 'failed', expires_at: null, made_at: null, message: expect.stringContaining('El estado de estas filas cambió') });
+        const res = await http(w).get(`${BASE}/exports/${mine}/file`).expect(409);
+        expect(JSON.stringify(res.body)).toContain(status.message);
+      };
+      // The end of an undo: its records, and the archive to be brought up to date behind.
+      const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id, source_id: sources[0] } });
+      await h.tx.import_run_items.createMany({
+        data: [2, 3].map((entity_id) => ({
+          run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id, entity: 'products', entity_id, action: 'created', revert_status: 'reverted',
+        })),
+      });
+      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { status: 'reverted', archive_status: 'pending' } });
+      await refused();
+      expect(await w.writer.execute({ id: run.id, store_id: run.store_id })).toBe('complete');
+      await refused();
+      expect(await w.audits('import.archive_export_downloaded')).toHaveLength(1);
+      // Nothing changed in the other set.
+      expect((await http(w).get(`${BASE}/exports/${other}`).expect(200)).body.data.status).toBe('ready');
+      await file(w, other).expect(200);
+
+      expect((await ask(w, sets[0]).expect(202)).body.data).toMatchObject({ export_id: mine, status: 'queued', made_at: null });
+      await w.work(jobOf(w, mine));
+      const { rows } = await sheetOf((await file(w, mine).expect(200)).body);
+      expect(rows.slice(1).map((r) => r[1])).toEqual(['Carga deshecha', 'Carga deshecha']);
+    });
+  });
+
+  it('una sola fila que cambia, aunque no esté en lo filtrado, o un archivo armado sin saber con qué estados: no se entrega (u6-05)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);
+      const made = async () => {
+        const { export_id } = (await ask(w, sets[0], { number: 'FV-1' }).expect(202)).body.data;
+        await w.work(jobOf(w, export_id));
+        await file(w, export_id).expect(200);
+        return export_id as string;
+      };
+      const id = await made();
+      await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 4 }, data: { state: 'erased' } });
+      await file(w, id).expect(409);
+
+      await made();
+      // Made before the states were noted down.
+      delete jobOf(w, id).returnvalue.states;
+      await file(w, id).expect(409);
+      await made();
+    });
+  });
+
+  it('si los estados cambian y vuelven a quedar al día mientras se arma, ese archivo no queda (u6-05)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);
+      const { export_id } = (await ask(w, sets[0]).expect(202)).body.data;
+      const page = w.query.page.bind(w.query);
+      const during = jest.spyOn(w.query, 'page').mockImplementation(async (...args) => {
+        const rows = await page(...args);
+        await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id }, data: { state: 'erased' } });
+        return rows;
+      });
+      await w.work(jobOf(w, export_id));
+      during.mockRestore();
+      expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports/'))).toEqual([]);
+      await file(w, export_id).expect(409);
+    });
+  });
+
   it('la misma descarga pedida a la vez desde dos pestañas cuando ya estaba lista: la segunda mira el que se está armando', async () => {
     await within(async (w, h) => {
       const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);

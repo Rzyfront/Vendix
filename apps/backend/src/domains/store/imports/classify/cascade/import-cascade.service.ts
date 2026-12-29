@@ -341,7 +341,7 @@ export class ImportCascadeService {
       if (w.rule.undecided) continue;
       // A settled table still looks: a confirmed choice beats R's synonym guesses.
       const guessed = [...w.state.values()].some((c) => c.decided_by === 'rule' && c.confidence !== null && c.confidence < 1);
-      if (this.isSettled(w) && !guessed) continue;
+      if (this.isSettled(w) && !guessed && !w.rule.deduced) continue;
       await this.applyCache(w, input, specs);
     }
 
@@ -435,7 +435,7 @@ export class ImportCascadeService {
   /**
    * `is_payroll`, for the permission of the download, when nothing else kept
    * of the table says it: one of no module keeps no columns, and an advance to
-   * employees may only be in the name of its sheet.
+   * employees may only be in the name of its sheet or in a title.
    */
   private withPayrollMark(result: CascadeTableResult, input: CascadeRunInput): CascadeTableResult {
     const kind = result.unsupported_kind ?? result.deferred_kind;
@@ -443,7 +443,7 @@ export class ImportCascadeService {
     const table = input.tables.find((t) => t.table_id === result.table_id);
     if (!table?.table) return result;
     const headers = table.table.columns.map((c) => c.header);
-    const advances = mayHoldStaffAdvances([table.sheet_name ?? tableNameOf(table.locator), ...headers]);
+    const advances = mayHoldStaffAdvances([table.sheet_name ?? tableNameOf(table.locator), ...(table.titles ?? []), ...headers]);
     // The kind already says a list of employees; what they owe, only its columns.
     const marked = kind ? advances || (kind !== 'employees' && hasPayrollHeaders(headers)) : advances && !mayHoldStaffAdvances(headers);
     return marked ? { ...result, is_payroll: true } : result;
@@ -611,13 +611,23 @@ export class ImportCascadeService {
     });
     if (!hit) return;
     // R decided another target: R wins, the remembered mapping does not apply.
-    if (w.target && w.target !== hit.target_key) return;
+    // Unless R only deduced it because nothing said otherwise (u5-54): the
+    // person already did, for these same headers.
+    const overrules = !!w.target && w.target !== hit.target_key;
+    if (overrules && !w.rule.deduced) return;
     const spec = specs.find((s) => s.key === hit.target_key);
     // Remembered while its target was on: today it does not load (§5.6).
     if (!spec || this.deferredKinds[spec.key]) return;
     // Deciding the target needs the same coverage R asks for: one or two
     // generic remembered headers («Nombre») never pick the module alone.
-    if (!w.target && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
+    if ((!w.target || overrules) && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
+    if (overrules) {
+      // Nothing R mapped was for this module.
+      for (const [index, column] of w.state) if (!column.fixed) w.state.delete(index);
+      w.movement = null;
+      w.movementBy = null;
+      w.target = null;
+    }
     if (!w.target) this.setTarget(w, hit.target_key, 'cache', 1, specs);
     // The remembered movement beats R's default (never a profile's own).
     const remembered = hit.movement && spec.movements.includes(hit.movement) ? hit.movement : null;

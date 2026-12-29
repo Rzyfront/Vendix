@@ -42,11 +42,12 @@ export interface ImportTargetCard {
 
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
- * and `opening_includes_advances` ask one card per account, so there it
- * carries which one (§6.4, §18.6.1).
+ * and `opening_includes_advances` ask one card per account, and
+ * `opening_includes_subledgers` one for the stock, the receivables and the
+ * payables: there it carries which (§6.4, §18.6.1).
  */
-export const importDecisionKey = (kind: string, column?: string | null): string =>
-  column && (kind === 'opening_double_count' || kind === 'opening_includes_advances') ? `${kind}:${column}` : kind;
+const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers'];
+export const importDecisionKey = (kind: string, column?: string | null): string => (column && COLUMN_KINDS.includes(kind) ? `${kind}:${column}` : kind);
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and

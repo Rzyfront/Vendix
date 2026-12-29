@@ -260,6 +260,8 @@ export class CrmSegmentMembersImportTarget implements ImportTargetHandler, Impor
   readonly atomicity = 'page' as const;
   /** `addMany` and `removeMany` take no `tx`. */
   readonly undo = 'best_effort' as const;
+  /** `removeMany` counts the whole segment each time: once per page, not per member. */
+  readonly revertUnit = 'page' as const;
 
   constructor(
     private readonly prisma: StorePrismaService,

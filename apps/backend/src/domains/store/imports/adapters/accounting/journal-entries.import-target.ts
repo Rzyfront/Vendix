@@ -315,7 +315,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       db,
       importScopedSql`SELECT d."suggested" FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND ${tenantSql(store, 'd')} AND d."kind" = 'opening_includes_subledgers' AND d."status" = 'resolved'
-          AND COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}') = 'yes' LIMIT 1`,
+          AND d."suggested" ->> 'column' = 'stock' AND starts_with(d."chosen" ->> 'value', 'yes:') LIMIT 1`,
     );
     // «Sí» leaves without an entry only the stock of the stores the card named.
     const without = silenced ? subledgersStoresOf(silenced.suggested) : null;

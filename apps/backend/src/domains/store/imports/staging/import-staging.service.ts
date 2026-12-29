@@ -43,7 +43,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
 import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
-import { ImportStagingValidationService } from './import-staging-validation.service';
+import { ImportStagingValidationService, type StagingEditBatch } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { ImportStagingWriterService, stagingRowRef } from './import-staging-writer.service';
 import {
@@ -379,6 +379,7 @@ export class ImportStagingService {
         updated = res?.count ?? 0;
       } else if (body.set) {
         const set = body.set;
+        const batch: StagingEditBatch = {};
         let cursor: bigint | null = null;
         let from = 0;
         for (;;) {
@@ -409,9 +410,10 @@ export class ImportStagingService {
           cursor = touched[touched.length - 1];
           from += PAGE;
           updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, touched, { documents: false });
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, touched, { documents: false, batch });
           if (ids ? from >= ids.length : rows.length < PAGE) break;
         }
+        await this.validation.closeBatch(bumped, tableId, batch);
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
       else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);

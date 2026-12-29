@@ -238,12 +238,10 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   );
   const posts = jest.fn(async (_place: { store_id: number | null }) => true);
   const balances: World['balances'] = { stores: null };
-  const subledgersCard = async (_tenant: unknown, _run: number, asked: readonly (number | null)[] = []) => {
-    const stores = (balances.stores ?? []).filter(({ id }) => asked.includes(id));
-    return stores.length === 0 ? null : { options: [], suggested: 'yes', subject: 'x', details: { message: 'x', stores } };
-  };
+  const balanceNow = async (_tx: unknown, _tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[]) =>
+    (balances.stores ?? []).some(({ id }) => asked.includes(id)) ? { subject: 'x', left: null } : null;
   const target = new OrgInventoryAdjustmentsImportTarget(
-    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ subledgersCard }) as never,
+    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow }) as never,
   );
   const registry = new ImportTargetRegistry();
   registry.register(target);
@@ -1037,8 +1035,8 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         const answered = await w.open('initial_stock', [{ ...rows[0], sku: third }, rows[1]]);
         await h.insert('import_decisions', {
           run_id: answered.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: null,
-          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes' },
-          suggested: { value: 'yes', details: { message: 'x', stores } },
+          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes:40.00:40.00' },
+          suggested: { value: null, column: 'stock', details: { message: 'x', stores } },
         });
         w.events.length = 0;
         expect(await answered.execute()).toBe('completed');
@@ -1068,8 +1066,8 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
           if (chosen) {
             await h.insert('import_decisions', {
               run_id: load.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: null,
-              kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: chosen },
-              suggested: { value: 'yes', details: { message: 'x', stores: [ofA] } },
+              kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: chosen === 'yes' ? 'yes:30.00:30.00' : chosen },
+              suggested: { value: null, column: 'stock', details: { message: 'x', stores: [ofA] } },
             });
           }
           expect(await load.execute()).toBe('completed');

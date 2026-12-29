@@ -9,9 +9,9 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
-import { LOADED_NOTICES, LOADED_OUTCOMES, NOTICED_OUTCOMES, handwrittenReached, isLoadedNotice } from '../outcomes/import-loaded-notices';
+import { LOADED_NOTICES, LOADED_OUTCOMES, NOTICED_OUTCOMES, handwrittenReached, isLoadedNotice, REFERENCE_ENTITIES } from '../outcomes/import-loaded-notices';
 import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
-import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
+import { importRowFixText, importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -295,7 +295,8 @@ export class ImportReportsService {
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
-              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
+              // What to do, as the result on screen says it (u5-54).
+              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : staged.status === 'error' || leftOut ? importRowFixText(String(issue.code ?? ''), !!field) || null : null),
               textCell(
                 withoutStock
                   ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
@@ -326,7 +327,8 @@ export class ImportReportsService {
    * were (`same`): the ones the result counts (`loadedNotices`). What it did
    * not reach still carries the notice of «Revisar» and is not one of them. A
    * row written by hand has no result of its own (it is not of the file): its
-   * item says it, or that the load went past it.
+   * item says it, or that the load went past it. The category or the brand a
+   * row brought is not its record: a row that failed is not one of them for it.
    */
   private async loadedRows(
     run: StagingRunRecord,
@@ -344,7 +346,7 @@ export class ImportReportsService {
         select: { source_id: true, table_key: true, row_number: true, outcome: true },
       }),
       this.prisma.import_run_items.findMany({
-        where: { run_id: run.id, store_id: run.store_id, row_ref: { in: rows.map((row) => row.row_ref) } },
+        where: { run_id: run.id, store_id: run.store_id, row_ref: { in: rows.map((row) => row.row_ref) }, entity: { notIn: [...REFERENCE_ENTITIES] } },
         select: { table_id: true, row_ref: true },
       }),
     ])) as [{ source_id: number; table_key: string; row_number: number; outcome: ImportRowOutcome }[], { table_id: bigint; row_ref: string | null }[]];
@@ -354,10 +356,12 @@ export class ImportReportsService {
       rows.flatMap((row): [bigint, 'changed' | 'same'][] => {
         const table = tables.get(String(row.table_id));
         const outcome = table && byResult.get(`${table.source_id}:${table.table_key}:${row.row_number}`);
-        if (byItem.has(`${row.table_id}:${row.row_ref}`) || (outcome && LOADED_OUTCOMES.includes(outcome))) return [[row.id, 'changed']];
         // One written by hand may take the number of a row of the file that was discarded.
-        const reached = outcome && outcome !== 'discarded' ? NOTICED_OUTCOMES.includes(outcome) : !!table && handwrittenReached(row, table);
-        return reached ? [[row.id, 'same']] : [];
+        if (outcome && outcome !== 'discarded') {
+          return NOTICED_OUTCOMES.includes(outcome) ? [[row.id, LOADED_OUTCOMES.includes(outcome) ? 'changed' : 'same']] : [];
+        }
+        if (byItem.has(`${row.table_id}:${row.row_ref}`)) return [[row.id, 'changed']];
+        return table && handwrittenReached(row, table) ? [[row.id, 'same']] : [];
       }),
     );
   }

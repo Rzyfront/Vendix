@@ -848,6 +848,14 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect((await cards(run)).length).toBe(1);
     });
 
+    it('una lista de personas con cédula y celular pregunta: nadie leyó si la página decía «EMPLEADOS» (u5-54)', async () => {
+      printed = () => ({ headers: ['Nombre', 'Cédula', 'Celular'], rows: () => [['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']], kind: 'list' });
+      const run = await imported(a, { 'documento.pdf': scanned(1) });
+
+      expect(await targetsOf(run)).toEqual([null]);
+      expect((await cards(run)).length).toBe(1);
+    });
+
     it('una foto y un texto libre: igual, con módulo o con su tarjeta', async () => {
       const photo = await sharp({ create: { width: 400, height: 300, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
       const text = Buffer.from('Pedido de la semana al proveedor: dos cajas del articulo uno a mil pesos cada una y otras dos del articulo dos.');

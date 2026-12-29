@@ -2144,6 +2144,26 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
 
     const openChosen = WAYS[0].open;
 
+    it('una hoja que actualiza y solo trae otro impuesto: la fila queda sin cambios, con su aviso; la que además trae otro precio sí se actualiza (u5-38)', async () => {
+      const [a, b] = [await createStore('A'), await createStore('B')];
+      const { inc, iva } = await taxed(a);
+      const [only, both] = [await product(a), await product(a)];
+      await assign(only.id, inc.id);
+      const foreign = await product(b);
+      const p = (
+        await previewSheets(a, 'products', [{ fields: TAX_FIELDS, rows: [[only.sku, only.name, Number(only.base_price), iva.name], [both.sku, both.name, 2_000, iva.name]] }], 'upsert', PERMISSIONS)
+      )[0];
+      granted.granted = PERMISSIONS;
+      const { results, counters } = await load(a, p);
+      expect(results.map((r) => r.outcome)).toEqual(['unchanged', 'updated']);
+      expect(counters).toMatchObject({ created: 0, updated: 1, errors: 0 });
+      expect([(await taxOf(only.id)).taxes, (await taxOf(both.id)).taxes, (await taxOf(both.id)).price]).toEqual([[['INC 8 %', true]], [], 2_000]);
+      expect((await db().import_run_items.findMany({ where: { run_id: p.run.id, entity: 'products' } })).map((i: any) => i.entity_id)).toEqual([both.id]);
+      expect(await noticedIn(p)).toBe(2);
+      expect(await downloaded(a, p)).toEqual([[p.refs[0], 'Sin cambios, con aviso', NOT_APPROVED], [p.refs[1], 'Cargada con aviso', NOT_APPROVED]]);
+      expect(await db().import_run_items.count({ where: { entity: 'products', entity_id: foreign.id } })).toBe(0);
+    });
+
     it('solo cambia el impuesto y sin permiso: un único mensaje en Revisar, y el resultado y la descarga lo dicen (u2-14)', async () => {
       const [a, b] = [await createStore('A'), await createStore('B')];
       const taxes = await taxed(a);

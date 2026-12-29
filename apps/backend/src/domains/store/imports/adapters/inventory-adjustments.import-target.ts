@@ -17,13 +17,28 @@ import {
   type GateDecision,
   type GateRow,
 } from '../../workflows/gates/approval-gate';
+import { runStockBatch } from '../../inventory/shared/helpers/stock-batch.helper';
 import { withdrawGate, type GateRequestCanceller } from '../../workflows/gates/gate-resolution';
+import { rememberFixedReads } from './import-fixed-reads';
 import { IMPORT_WITHDRAW_BATCH, importRequestsToWithdraw, markImportRequests } from './import-approval-marks';
 import {
   ImportEntryReversalAdapter,
   withEntryReversalRetry,
 } from '../accounting/import-entry-reversal.adapter';
-import { subledgersStoresOf } from './import-subledgers-answer';
+import {
+  SUBLEDGERS_KIND,
+  SUBLEDGERS_NO,
+  countsOnBoth,
+  countsOnRun,
+  isSubledgersYes,
+  subledgerColumnOf,
+  subledgersPostsIn,
+  subledgersSeenOf,
+  subledgersStoresOf,
+  type SubledgerColumn,
+  type SubledgersNow,
+} from './import-subledgers-answer';
+import { keptInBalance } from '../accounting/included-in-balance';
 import {
   importScopedExecuteRaw,
   importScopedQueryRaw,
@@ -43,6 +58,7 @@ import {
   type EffectKind,
   type EffectRefStatus,
   type FieldSpec,
+  type ImportDecisionKind,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
@@ -75,8 +91,9 @@ import { textKey } from '../match/import-existing.core';
 import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
-import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, isStagingTableReplaced } from '../staging/staging.types';
+import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
+import { formatAmount } from './accounting/opening-balances.plan';
 import { discountedByOpening } from './accounting/opening-discount';
 import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './import-run-stock.preview';
 
@@ -164,22 +181,25 @@ const OUTBOUND_ONLY_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * D17 card (§6.4, owned by u3-12): `opening_includes_subledgers` answered
- * «Sí: cargar stock y cartera sin asiento» → the stock is written with no
+ * D17 card of the stock (§6.4, owned by u3-12): `opening_includes_subledgers`
+ * answered «Sí: cargarlo sin asiento» → the stock is written with no
  * entry and its `accounting_entry` effect stays `skipped_by_decision`.
  */
-export const INVENTORY_NO_ENTRY_DECISION = {
-  kind: 'opening_includes_subledgers',
-  value: 'yes',
-} as const;
+const STOCK_SUBLEDGER = 'stock' satisfies SubledgerColumn;
+export const INVENTORY_SUBLEDGERS_KEY = importDecisionKey(SUBLEDGERS_KIND, STOCK_SUBLEDGER) as ImportDecisionKind;
 
 const STOCK_DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 /** An opening balance appeared after the review and D17 has no answer. */
 export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
-const OPENING_UNANSWERED_MESSAGE =
-  'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario: vuelve a intentar esta fila y responde la pregunta';
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
+/** Why the answer does not hold. What to do about it depends on the target (`openingRetry`). */
+const OPENING_CHANGED_MESSAGE = 'Los saldos iniciales ya no son los que revisaste y falta decir si los nuevos incluyen el inventario';
+const OPENING_UNANSWERED_MESSAGE = 'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario';
+const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero esos saldos ya no están en tu contabilidad';
+const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
+  `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}`;
+const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -422,13 +442,18 @@ export interface StoredDecision {
   kind: string;
   chosen: unknown;
   table_id: string | null;
-  /** Only read of D17: the stores its card named. */
+  /** Only read of D17: what its card is about and the stores it named. */
   suggested?: unknown;
 }
 
+const stockCardOf = (decisions: readonly StoredDecision[]): StoredDecision | undefined =>
+  decisions.find((d) => d.kind === SUBLEDGERS_KIND && subledgerColumnOf(d.suggested) === STOCK_SUBLEDGER);
+
 /** Answer of D17 for the stock of a store: `null` when nobody asked about its balance. */
 export const subledgersAnswer = (decisions: readonly StoredDecision[], store_id: number | null): string | null => {
-  const card = decisions.find((d) => d.kind === INVENTORY_NO_ENTRY_DECISION.kind);
+  const card = stockCardOf(decisions);
+  // Its balance brings no stock: the card said that it posts, and asked about the others.
+  if (card && subledgersPostsIn(card.suggested, store_id)) return SUBLEDGERS_NO;
   if (!card || subledgersStoresOf(card.suggested)?.has(store_id) === false) return null;
   return chosenValue(card.chosen);
 };
@@ -700,9 +725,18 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return runStoreId;
   }
 
-  /** Whether D17 has to be answered for the stock of that store and is not. */
-  protected async asksSubledgers(tenant: { store_id: number; organization_id: number }, runId: number): Promise<boolean> {
-    return !!(await this.opening()?.subledgersCard(tenant, runId));
+  /**
+   * What to do with a row the answer about the balance stopped. In a store the
+   * product already exists on the next try, so its initial stock would be left
+   * out: the same way as `opening_unanswered` in the result of the products.
+   */
+  protected get openingRetry(): string {
+    return 'Carga su cantidad en Inventario → Ajustes → Carga con plantilla';
+  }
+
+  /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
+  private async balanceNow(tx: Db, tenant: { store_id: number; organization_id: number }, runId: number, stores: readonly (number | null)[]): Promise<SubledgersNow | null> {
+    return (await this.opening()?.balanceNow(tx, tenant, runId, STOCK_SUBLEDGER, stores)) ?? null;
   }
 
   /** Whether the entries of that store exist at all: without its own books, the stock loads and announces nothing. */
@@ -721,7 +755,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     scope: ImportValidateScope,
     _location: LocationRow,
   ): Promise<boolean> {
-    return scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value;
+    return !isSubledgersYes(scope.decisions?.[INVENTORY_SUBLEDGERS_KEY]);
   }
 
   /** §9.3 «Regla de costo» over the columns of the products of the run. */
@@ -1331,7 +1365,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         table_id: d.table_id === null ? null : String(d.table_id),
       }));
     const decided = decisionReader(answers);
-    const emits = subledgersAnswer(answers, storeId) !== INVENTORY_NO_ENTRY_DECISION.value;
+    const emits = !isSubledgersYes(subledgersAnswer(answers, storeId));
     const out: InitialStockLine[] = [];
     const taken = new Set<string>();
     const received = new Map<string, { units: number; value: number }>();
@@ -2101,7 +2135,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       tx,
       importScopedSql`
         SELECT d."kind", d."chosen", d."table_id"::text AS table_id,
-          CASE WHEN d."kind" = ${INVENTORY_NO_ENTRY_DECISION.kind} THEN d."suggested" END AS suggested
+          CASE WHEN d."kind" = ${SUBLEDGERS_KIND} THEN d."suggested" END AS suggested
         FROM "import_decisions" d
         WHERE d."run_id" = ${toId(run.id)} AND ${tenantSql(store, 'd')}
           AND d."status" = 'resolved'
@@ -2146,17 +2180,37 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const seen = await this.seenInLoad(tx, { id: toId(run.id), store_id: storeId }, catalog);
     const governedStore = await this.storeIsGoverned();
     let savepoints = 0;
-    // A balance posted after the review: the person has not said yet whether it includes this stock.
-    let asks: boolean | null = null;
+    const writer = rememberFixedReads(tx);
     const stockStore = this.stockStoreId(storeId);
     const included = subledgersAnswer(decisions, stockStore);
+    const included_yes = isSubledgersYes(included);
+    /** What the card had in sight of that balance. */
+    const reviewed = included === null ? null : subledgersSeenOf(stockCardOf(decisions)?.suggested, stockStore);
     /** Read once for the page: unread, it would be asked again for each row of its transaction. */
     let posts: boolean | undefined;
-    const unanswered = async (): Promise<boolean> => {
-      if (included !== null) return false;
-      asks ??= await this.asksSubledgers({ store_id: storeId, organization_id: organizationId }, toId(run.id));
-      return asks;
+    /** Why the answer does not hold for the balance there is now. Read once for the page. */
+    let objection: Promise<string | null> | undefined;
+    const readAnswer = async (): Promise<string | null> => {
+      // «No» to a balance that did bring it is about that stock: it posts.
+      if (included !== null && (!reviewed || (!included_yes && reviewed.left.gt(0)))) return null;
+      const now = await this.balanceNow(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id), reviewed?.stores ?? [stockStore]);
+      if (!reviewed) return now && OPENING_UNANSWERED_MESSAGE;
+      // «No» was the only answer, because it brought nothing.
+      if (!included_yes) return now?.left?.gt(0) ? OPENING_BRINGS_MESSAGE : null;
+      // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
+      if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
+        if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;
+        return now.subject === reviewed.subject ? null : OPENING_CHANGED_MESSAGE;
+      }
+      if (!now) return OPENING_GONE_MESSAGE;
+      if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
+      return now.left.gt(0) && now.left.eq(reviewed.left) ? null : openingLeftMessage(reviewed.left, now.left);
     };
+    const unanswered = (): Promise<string | null> => (objection ??= readAnswer());
+    // Whoever loads against the same balance takes turns: the turn goes before any row, or two pages could wait for each other.
+    const waits = parsedRows.some(({ row, parsed }) =>
+      parsed && row.status !== 'excluded' && row.status !== 'error' && tableMovement.get(String(row.table_id)) === 'initial_stock' && !this.leftOut(row, 'initial_stock'));
+    if (waits) await unanswered();
 
     for (const { row, parsed, issues } of parsedRows) {
       const rowId = BigInt(row.id);
@@ -2226,7 +2280,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // inventario y cartera?»): it only silences the initial stock of the
       // table; a count or a damage of the same run keeps its 5295 entry.
       const emits =
-        movement !== 'initial_stock' || included !== INVENTORY_NO_ENTRY_DECISION.value;
+        movement !== 'initial_stock' || !included_yes;
       const plan = await this.planRow(tx, catalog, {
         parsed, movement, product: at, location: loc, current: stock?.quantity_on_hand ?? 0, emits,
       });
@@ -2240,8 +2294,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       }
       // Asked of what is written: an initial stock that loads as a count says
       // nothing about the balance, and «Revisar» does not ask about it.
-      if (plan.movement === 'initial_stock' && (await unanswered())) {
-        fail(INVENTORY_OPENING_UNANSWERED, OPENING_UNANSWERED_MESSAGE);
+      const question = plan.movement === 'initial_stock' ? await unanswered() : null;
+      if (question) {
+        fail(INVENTORY_OPENING_UNANSWERED, `${question}. ${this.openingRetry}`);
         continue;
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the
@@ -2264,7 +2319,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // savepoint the runner opened around the page.
       savepoints += 1;
       const savepoint = `import_inventory_adjustments_row_${savepoints}`;
-      const watched = watchDbFailure(tx);
+      const watched = watchDbFailure(writer);
       await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
         const written = await this.writeRow(watched.db, {
@@ -2421,13 +2476,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       )[0]?.id ?? 0,
     );
 
-    const result = await this.adjustments.createAdjustmentInTransaction(
-      tx,
-      plan.dto,
-      {
+    // One batch per row, not per page: the effects below read what it wrote, and a refused row takes only its own.
+    const result = await runStockBatch(tx, () =>
+      this.adjustments.createAdjustmentInTransaction(tx, plan.dto, {
         approval: input.decision,
         source_module: input.mark,
-      },
+      }),
     );
     const adjustmentId = toId(result.adjustment.id);
     const quantityChange = result.quantity_change;
@@ -2817,8 +2871,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /** The balance that loaded later already took this stock out of itself (§6.4). */
-  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
-    return (await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : [];
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+    return [
+      ...((await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : []),
+      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER, may_read)),
+    ];
   }
 
   /**
@@ -2835,7 +2892,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     ctx: RevertCtx,
   ): Promise<RevertOutcome[]> {
     const outcomes: RevertOutcome[] = [];
-    for (const item of items) outcomes.push(await this.revertItem(item, ctx));
+    // What no item changes (store, location, settings) is read once for all of them.
+    const once = { ...ctx, tx: rememberFixedReads(ctx.tx) };
+    for (const item of items) outcomes.push(await this.revertItem(item, once));
     return outcomes;
   }
 
@@ -2994,10 +3053,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         )
       )[0]?.id ?? 0,
     );
-    const compensation = await this.adjustments.createAdjustmentInTransaction(tx, dto, {
-      approval: approval.state === 'approved' ? approval.decision : { status: 'free' },
-      source_module: importRevertSourceModule(ctx.revert_public_id),
-    });
+    const compensation = await runStockBatch(tx, () =>
+      this.adjustments.createAdjustmentInTransaction(tx, dto, {
+        approval: approval.state === 'approved' ? approval.decision : { status: 'free' },
+        source_module: importRevertSourceModule(ctx.revert_public_id),
+      }),
+    );
     const compensationId = toId(compensation.adjustment.id);
 
     // Layers back to the target state (the writer consumed by the store's method).

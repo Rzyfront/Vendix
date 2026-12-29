@@ -1,0 +1,203 @@
+import type { ImportArchiveState } from '../../services/archive.api';
+import { importThousands } from './common';
+import { importShortDate } from './history';
+
+interface KindCopy {
+  label: string;
+  one: string;
+  many: string;
+  found_one: string;
+  found_many: string;
+  number: string;
+  party: string;
+}
+
+/** How the most common types are called here; the rest use the name the server gives them. */
+const KINDS: Readonly<Record<string, KindCopy>> = {
+  historical_sales: {
+    label: 'Ventas',
+    one: 'venta',
+    many: 'ventas',
+    found_one: 'encontrada',
+    found_many: 'encontradas',
+    number: 'Factura',
+    party: 'Cliente',
+  },
+  purchases_history: {
+    label: 'Compras',
+    one: 'compra',
+    many: 'compras',
+    found_one: 'encontrada',
+    found_many: 'encontradas',
+    number: 'Factura',
+    party: 'Proveedor',
+  },
+  payments_history: {
+    label: 'Pagos',
+    one: 'pago',
+    many: 'pagos',
+    found_one: 'encontrado',
+    found_many: 'encontrados',
+    number: 'Recibo',
+    party: 'Cliente o proveedor',
+  },
+  quotes: {
+    label: 'Cotizaciones',
+    one: 'cotización',
+    many: 'cotizaciones',
+    found_one: 'encontrada',
+    found_many: 'encontradas',
+    number: 'Cotización',
+    party: 'Cliente',
+  },
+};
+
+const OTHER: KindCopy = {
+  label: '',
+  one: 'fila',
+  many: 'filas',
+  found_one: 'encontrada',
+  found_many: 'encontradas',
+  number: 'Número',
+  party: 'Nombre',
+};
+
+export const importArchiveKindCopy = (kind: string): KindCopy => KINDS[kind] ?? OTHER;
+
+/** Names of the systems a file is recognized from; any other is shown without its code. */
+const SYSTEMS: Readonly<Record<string, string>> = {
+  siigo: 'Siigo',
+  alegra: 'Alegra',
+  world_office: 'World Office',
+  loggro: 'Loggro',
+  shopify: 'Shopify',
+  square: 'Square',
+  woocommerce: 'WooCommerce',
+  vendix_template: 'Plantilla de Vendix',
+};
+
+/** Screen «Datos del sistema anterior» (ODD §18.5). */
+export const IMPORT_ARCHIVE_COPY = {
+  title: 'Datos del sistema anterior',
+  readOnly: 'Solo consulta',
+  loading: 'Cargando los datos de tu sistema anterior',
+  kindsLabel: 'Tipos de dato',
+  lockedKind: 'Necesitas un permiso para ver estos datos',
+  lockedSome: 'Hay más datos de este tipo que piden un permiso que no tienes. Pídeselo al dueño del negocio.',
+  lockedTitle: 'No tienes permiso para ver estos datos',
+  lockedDescription: 'Pídele al dueño del negocio el permiso de Nómina.',
+  searchPlaceholder: 'Número, cliente, documento o fecha',
+  searchLabel: (kind: string): string => `Buscar en ${kind}: número, cliente, documento o fecha`,
+  searching: 'Buscando',
+  count: (kind: string, total: number, searched: boolean): string => {
+    const copy = importArchiveKindCopy(kind);
+    const noun = total === 1 ? copy.one : copy.many;
+    const found = searched ? ` ${total === 1 ? copy.found_one : copy.found_many}` : '';
+    return `${importThousands(total)} ${noun}${found}`;
+  },
+  colDate: 'Fecha',
+  colTotal: 'Total',
+  colState: 'Estado',
+  none: '—',
+  row: (n: number): string => `Fila ${importThousands(n)}`,
+  open: (what: string): string => `Ver ${what}`,
+  more: 'Ver más',
+  moreError: 'No pudimos traer más filas; intenta de nuevo',
+  footer: 'No suma en tus reportes ni en la DIAN',
+  download: 'Descargar',
+
+  filter: 'Filtrar',
+  filterPeriod: (period: string): string => `Filtrar. Fechas: ${period}`,
+  allDates: 'Todas las fechas',
+  since: (date: string): string => `Desde ${date}`,
+  until: (date: string): string => `Hasta ${date}`,
+  period: (from: string, to: string): string => (from === to ? from : `${from} a ${to}`),
+  filterFrom: 'Desde',
+  filterTo: 'Hasta',
+  filterMin: 'Total mínimo',
+  filterMax: 'Total máximo',
+  filterState: 'Qué pasó en Vendix',
+  filterAnyState: 'Todo',
+  filterDates: 'La fecha «Desde» es posterior a «Hasta»',
+  filterTotals: 'El total mínimo es mayor que el máximo',
+  apply: 'Aplicar',
+  cancel: 'Cancelar',
+  clearFilters: 'Quitar filtros',
+
+  emptyTitle: 'Aquí verás los datos de tu sistema anterior',
+  emptyDescription:
+    'Cuando importes un archivo, guardamos aquí sus filas para consultarlas: también ventas, compras y pagos anteriores, que no se cargan en Vendix.',
+  emptyAction: 'Nueva importación',
+  emptyKindTitle: 'Todavía no hay filas de este tipo',
+  emptyKindDescription: 'Si acabas de importar, espera unos minutos: las estamos guardando.',
+  notFoundTitle: 'No encontramos nada con esa búsqueda',
+  notFoundNumber:
+    'Hay registros guardados sin número. Busca por el nombre del cliente, su documento, la fecha o el total.',
+  notFoundDocument: 'Escribe el documento completo, o busca por número, nombre, fecha o total.',
+  notFoundOther: 'Prueba con el número o el documento, o cambia los filtros.',
+  errorTitle: 'No pudimos cargar estos datos',
+  errorDescription: 'Revisa tu conexión e intenta de nuevo.',
+  searchError: 'No pudimos buscar; intenta de nuevo',
+
+  rowLoading: 'Cargando la fila',
+  rowError: 'No pudimos abrir esta fila; intenta de nuevo',
+  rowState: 'Qué pasó en Vendix',
+  rowColumns: 'Como venía en tu archivo',
+  rowPage: (n: number): string => `Página ${n} del documento`,
+  rowNoColumns: 'Sus columnas no se pueden mostrar aquí.',
+  rowRecord: {
+    products: 'Ver el producto en Vendix',
+    customers: 'Ver el cliente en Vendix',
+    suppliers: 'Ver el proveedor en Vendix',
+    purchase_orders: 'Ver la compra en Vendix',
+  } as Readonly<Record<string, string>>,
+
+  filesTitle: (kind: string): string => `Descargar ${kind.toLocaleLowerCase('es')}`,
+  filesFiltered: 'El Excel trae solo lo que buscaste. Para bajar todo, quita la búsqueda y los filtros.',
+  filesWhole: 'Cada archivo que importaste se descarga por separado, con todas sus columnas.',
+  filesLoading: 'Cargando los archivos',
+  filesError: 'No pudimos cargar los archivos; intenta de nuevo',
+  filesSystem: 'Sistema',
+  filesPeriod: 'Fechas',
+  filesRows: 'Filas',
+  filesImport: 'Importación',
+  filesNoDates: 'Sin fechas',
+  filesNoSystem: 'Sin identificar',
+  filesAbove: 'Encima de la tabla decía',
+  filesAboveLoading: 'Cargando lo que traía la hoja',
+  filesAboveError: 'No pudimos cargar lo que la hoja traía encima de la tabla',
+  filesLocked: 'Para ver este archivo necesitas permiso para ver Nómina',
+  seeImport: (n: number): string => `Ver la importación #${n}`,
+  system: (code: string): string => SYSTEMS[code] ?? code.replace(/_/g, ' '),
+
+  exportAsk: 'Descargar en Excel',
+  exportAskOf: (name: string): string => `Descargar ${name} en Excel`,
+  exportMaking: 'Estamos armando el archivo',
+  exportProgress: (done: number, rows: number): string =>
+    `Estamos armando el archivo: ${importThousands(done)} de ${importThousands(rows)} filas`,
+  exportMadeAt: (when: string): string => `Tu Excel está listo. Se armó el ${when}`,
+  exportGet: 'Bajar el Excel',
+  exportAgain: 'Pedirlo otra vez',
+  exportError: 'No pudimos armar el Excel; intenta de nuevo',
+  exportGetError: 'No pudimos bajar el Excel; intenta de nuevo',
+  exportNoPermission: 'Para descargar en Excel necesitas un permiso. Pídeselo al dueño del negocio.',
+
+  original: 'Descargar archivo original',
+  originalOf: (name: string): string => `Descargar archivo original: ${name}`,
+  originalGone: 'Su archivo original ya no está guardado',
+  originalError: 'No pudimos descargar el archivo original; intenta de nuevo',
+
+  retry: 'Reintentar',
+  close: 'Cerrar',
+} as const;
+
+/** What a row did in Vendix, in the words of the filter. */
+export const IMPORT_ARCHIVE_STATE_OPTIONS: readonly { value: ImportArchiveState; label: string }[] = [
+  { value: 'archive_only', label: 'Solo se guardó para consulta' },
+  { value: 'loaded', label: 'Se cargó' },
+  { value: 'reverted', label: 'Se cargó y se deshizo' },
+];
+
+/** «12 nov. 2026» of a `YYYY-MM-DD`. */
+export const importArchiveDate = (date: string | null): string =>
+  date ? importShortDate(date.split('-').reverse().join('/'), '') : IMPORT_ARCHIVE_COPY.none;

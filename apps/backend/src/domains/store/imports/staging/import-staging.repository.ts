@@ -393,6 +393,59 @@ export class ImportStagingRepository {
   }
 
   /**
+   * Rows of a table with one of `keys`, by key and in the order of the file,
+   * without the ones of `without`. As two arrays: a table may repeat more keys
+   * than the parameters a query takes.
+   */
+  async rowIdsByKeys(tenant: StagingTenant, runId: number, tableId: bigint, keys: string[], without: bigint[]): Promise<bigint[]> {
+    if (keys.length === 0) return [];
+    const rows = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId} AND s.excluded = false
+        AND s.match_key = ANY(${keys}::text[])
+        AND s.id <> ALL(${without.map(String)}::bigint[])
+      ORDER BY s.match_key, s.row_number`,
+    );
+    return rows.map((row) => BigInt(row.id));
+  }
+
+  /**
+   * Rows that load with something written in one of the `cells` of the file,
+   * or, by the person or in the text of the file, in one of the columns
+   * `refs`; after the id `after`.
+   */
+  async rowsWithCells(
+    tenant: StagingTenant,
+    runId: number,
+    tableId: bigint,
+    { cells, refs }: { cells: number[]; refs: string[] },
+    after: bigint | null,
+    limit: number,
+  ): Promise<{ id: bigint; row_ref: string; raw: unknown }[]> {
+    const rows = await importScopedQueryRaw<{ id: bigint | number; row_ref: string; raw: unknown }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id, s.row_ref, s.raw FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId} AND s.excluded = false
+        AND s.id > ${after ?? BigInt(0)}
+        AND (EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(s.raw) = 'array' THEN s.raw WHEN jsonb_typeof(s.raw -> 'cells') = 'array' THEN s.raw -> 'cells' ELSE '[]'::jsonb END
+          ) WITH ORDINALITY AS c(value, n)
+          WHERE c.n - 1 = ANY(${cells}::int[]) AND c.value <> ''
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES (s.raw -> 'edits'), (s.raw -> 'file')) AS o(texts)
+          CROSS JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(o.texts) = 'object' THEN o.texts ELSE '{}'::jsonb END) AS e
+          WHERE e.key = ANY(${refs}::text[]) AND e.value <> ''
+        ))
+      ORDER BY s.id LIMIT ${limit}`,
+    );
+    return rows.map((row) => ({ ...row, id: BigInt(row.id) }));
+  }
+
+  /**
    * Why the rows of a table do not load, in the whole table: each reason with
    * its data and how many rows it has. A reason of `apart` is told by its
    * message too. The message and the row are the ones of its first row.

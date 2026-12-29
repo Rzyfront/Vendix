@@ -54,6 +54,22 @@ const publicar = (nombre: string, contenido: string | Buffer): string => {
 };
 const n = (filas: number): number => Math.max(20, Math.round(filas * ESCALA));
 const seg = (ms: number): number => Math.round(ms / 100) / 10;
+/** Con `U515_PERFIL=<carpeta>`, en qué se va el tiempo de la API durante `trabajo` (se abre en Chrome DevTools). */
+async function conPerfil<T>(nombre: string, trabajo: () => Promise<T>): Promise<T> {
+  if (!process.env.U515_PERFIL) return trabajo();
+  const { Session } = await import('inspector/promises');
+  const sesion = new Session();
+  sesion.connect();
+  await sesion.post('Profiler.enable');
+  await sesion.post('Profiler.start');
+  try {
+    return await trabajo();
+  } finally {
+    const { profile } = await sesion.post('Profiler.stop');
+    sesion.disconnect();
+    fs.writeFileSync(path.join(process.env.U515_PERFIL, `${Date.now()}-${nombre}.cpuprofile`), JSON.stringify(profile));
+  }
+}
 const docker = (...args: string[]): string => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 64 * MIB }).trim();
 /** `node_modules` de linux-musl, solo lectura: el volumen indicado o el que ya usa el backend local. */
 const VOLUMEN = ((): string => {
@@ -84,7 +100,7 @@ let aMedias: (() => Record<string, unknown>) | undefined;
 /** Las fases que existen, para rechazar un nombre mal escrito en vez de no correr nada y salir en verde. */
 const CONOCIDAS: string[] = [];
 /** Miden solo el hilo lector, en contenedores sueltos. */
-const SIN_WORKER = ['anchos', 'hilo-solo'];
+const SIN_WORKER = ['anchos', 'hilo-solo', 'partes'];
 let murioEn = '';
 /** Si el worker muere a mitad de una fase, lo anota con su última memoria y la fase falla ahí; las que siguen no corren. */
 const fase = (id: string, fn: () => Promise<void>): void => {
@@ -107,7 +123,8 @@ const fase = (id: string, fn: () => Promise<void>): void => {
 };
 const anotar = (caso: string, datos: Record<string, unknown>): void => {
   anotarEvidencia(caso, { a_las: new Date().toISOString(), escala: ESCALA, ...CODIGO, ...CONFIGURACION, ...datos });
-  console.log(`${datos.cumple === false ? '✕ NO CUMPLE EL OBJETIVO' : '·'} ${caso} ${JSON.stringify(datos).slice(0, 1_500)}`);
+  const { cumple } = datos as { cumple?: boolean | { numeracion?: boolean } };
+  console.log(`${cumple === false || (typeof cumple === 'object' && cumple.numeracion === false) ? '✕ NO CUMPLE EL OBJETIVO' : '·'} ${caso} ${JSON.stringify(datos).slice(0, 1_500)}`);
 };
 
 // ─── Los dos procesos medidos ───────────────────────────────────────────────
@@ -383,8 +400,8 @@ class WorkerMedido {
         lecturas: eventos.filter((x) => x.t === 'hilo' || x.t === 'lectura').map(({ en: _en, ...x }) => x),
         ...this.limites(),
         avisos: this.registro.slice(r).slice(0, 8),
-        // Si un producto queda sin inventario por algo distinto del tiempo, aquí queda el error.
-        avisos_inventario: this.registro.slice(r).filter((x) => /stock/i.test(x) && !x.includes('no time left')).slice(0, 8),
+        // Lo que dijo el worker, también cuando se acabó el tiempo. Qué filas quedaron sin inventario: `avisos_inventario`.
+        registro_inventario: this.registro.slice(r).filter((x) => /stock/i.test(x)).slice(0, 8),
       };
     };
   }
@@ -613,7 +630,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       const valor = elegir[carta.kind]?.(carta) ?? carta.options.find((o: any) => !['skip', 'exclude', 'cancel'].includes(o.value))?.value;
       if (valor === undefined) throw new Error(`Tarjeta sin opción: ${JSON.stringify(carta).slice(0, 900)}`);
       await imp.ver();
-      const res = await imp.exigir('PATCH', `/decisions/${carta.id}`, { revision: imp.vista.revision, value: valor, ...(carta.requires_typed_confirmation ? { typed_confirmation: 'CARGAR' } : {}) });
+      const res = await conPerfil(`tarjeta-${carta.kind}`, () => imp.exigir('PATCH', `/decisions/${carta.id}`, { revision: imp.vista.revision, value: valor, ...(carta.requires_typed_confirmation ? { typed_confirmation: 'CARGAR' } : {}) }));
       tiempos[`${carta.kind}${tiempos[carta.kind] === undefined ? '' : `_${i}`}`] = seg(res.ms);
       await imp.asentar(HORA);
     }
@@ -648,7 +665,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
   async function deshacer(imp: Importacion, maxMs = Number(process.env.U515_DESHACER_MIN ?? 180) * 60_000): Promise<Record<string, unknown>> {
     // Uno que quedó a medias en otra corrida ya está pedido: solo se espera.
     const sigue = imp.vista?.status === 'reverting';
-    const previa = sigue ? { ms: 0 } : await imp.exigir('POST', '/revert/preview', { scope: 'all' });
+    const previa = sigue ? { ms: 0 } : await conPerfil('vista-previa', () => imp.exigir('POST', '/revert/preview', { scope: 'all' }));
     const inicio = performance.now();
     const res = sigue ? { ms: 0 } : await imp.exigir('POST', '/revert', { scope: 'all' });
     for (;;) {
@@ -661,6 +678,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     }
   }
 
+  /** De cada importación, los productos que quedaron sin inventario y por qué: el registro del worker no siempre lo dice. */
+  const sinInventario = async (...cargas: Importacion[]): Promise<unknown[]> =>
+    (await Promise.all(cargas.map((imp) => new Base(e, imp.tienda).sinInventario(imp.id)))).flat();
   const recuento = (imp: Importacion): unknown => ({ total: imp.vista.tally?.total, estado: imp.vista.status });
 
   // ── F0 ──
@@ -749,6 +769,55 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     fs.rmSync(path.join(DIR, libroAncho));
   });
 
+  // De qué está hecha la memoria: cada librería, cada cliente de Prisma y lo que retiene la lectura de un PDF, sin worker.
+  // Todo después de limpiar. Con `U515_SRC` se repite sobre otro código. Usa el lector real con un almacén que no guarda.
+  fase('partes', async () => {
+    const medir = `
+      const limpio = async () => { for (let i = 0; i < 3; i++) { gc(); await new Promise((r) => setTimeout(r, 20)); } const m = process.memoryUsage(); return { heap: m.heapUsed / 1048576, fuera: m.arrayBuffers / 1048576 }; };
+      const uno = (x) => Math.round(x * 10) / 10;
+      const decir = (datos) => console.log('@@' + JSON.stringify(datos));`;
+    const guiones: [string, string, string[]][] = [
+      ['librerias', `${medir}
+        (async () => { const heap_mib = {}; for (const p of process.argv.slice(2)) { const a = await limpio(); require(p); heap_mib[p] = uno((await limpio()).heap - a.heap); } decir({ heap_mib }); process.exit(0); })();`, ['exceljs', 'adm-zip', 'csv-parse', 'sharp']],
+      ['prisma', `${medir}
+        (async () => {
+          const { PrismaClient } = require('@prisma/client'), { PrismaPg } = require('@prisma/adapter-pg'), { Pool } = require('pg');
+          const vivos = [], partida = (await limpio()).heap, heap_mib = [];
+          for (let i = 0; i < 4; i++) { const p = new PrismaClient({ adapter: new PrismaPg(new Pool({ connectionString: process.argv[2], max: 1 })) }); vivos.push(p); await p.products.findFirst({ select: { id: true } }); heap_mib.push(uno((await limpio()).heap - partida)); }
+          decir({ partida_mib: uno(partida), heap_mib, clientes: vivos.length }); process.exit(0);
+        })();`, [`postgresql://vendix:vendix@${PG}:5432${new URL(process.env.DATABASE_URL!).pathname}`]],
+      ['lectura-ia', `${medir}
+        (async () => {
+          const { DocumentPagesService } = require('src/common/ai-ingest/documents/document-pages.service');
+          const L = require('src/domains/store/imports/extract/document/page-range.preparer');
+          const servicio = new DocumentPagesService(), [archivo] = process.argv.slice(2), fuera_mib = {};
+          const anotar = async (que) => { fuera_mib[que] = uno((await limpio()).fuera); };
+          await anotar('partida');
+          let original;
+          const abrir = async () => {
+            const bajado = require('fs').readFileSync(archivo); original = new WeakRef(bajado.buffer);
+            const pdf = await servicio.openPdf(bajado); L.releaseDownload?.(bajado); return pdf;
+          };
+          // Antes de u5-48 el lector recibía el PDF ya abierto y lo cerraba quien lo usaba.
+          const abierto = L.releaseDownload ? null : await abrir();
+          const lector = new L.PdfPageRangePreparer(servicio, { putObjectEncrypted: async () => undefined }, abierto ?? abrir, { organization_id: 1, store_id: 1, public_id: 'x', source_id: 1 }, Array.from({ length: 50 }, (_, i) => i + 1));
+          for (let p = 1; p <= 50; p += 2) { await lector.get([p, p + 1]); if (p % 10 === 1) await anotar('paginas_' + (p + 9)); }
+          await anotar('ultima_pagina'); const original_mib = uno((original.deref()?.byteLength ?? 0) / 1048576);
+          await (abierto ?? lector).close(); await anotar('cerrado');
+          decir({ pdf_mib: uno(require('fs').statSync(archivo).size / 1048576), fuera_mib, original_mib }); process.exit(0);
+        })().catch((e) => { decir({ error: String(e?.stack ?? e).slice(0, 500) }); process.exit(0); });`, []],
+    ];
+    const pdf = publicar('partes.pdf', await escaneado(50, 1.11 * MIB));
+    for (const [parte, guion, args] of guiones) {
+      const archivo = publicar(`partes-${parte}.cjs`, guion);
+      const { stdout } = await promisify(execFile)('docker', ['run', '--rm', ...MONTAJES(dist), '-e', 'U515_SUELTO=1', 'node:20-alpine', 'node', '--expose-gc', '-r', `/u515/${precarga}`, `/u515/${archivo}`, ...(parte === 'lectura-ia' ? [`/u515/${pdf}`] : args)], { maxBuffer: 32 * MIB });
+      const medido = JSON.parse(stdout.split('\n').find((l) => l.startsWith('@@'))!.slice(2));
+      anotar('partes', { parte, ...medido });
+      if (medido.error) throw new Error(`partes/${parte}: ${medido.error}`);
+    }
+    fs.rmSync(path.join(DIR, pdf));
+  });
+
   // ── F2: 10.000 de principio a fin ──
 
   async function ciclo(caso: string, filas: number, conDeshacer: boolean, hacer = productos, asientos = filas): Promise<void> {
@@ -764,7 +833,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const m2 = w.marcar();
     const antes = atascados.length;
     await imp.cargar({}, 3 * HORA);
-    anotar(`${caso}-carga`, { filas, carga_s: seg(imp.tiempos.cargar), ms_por_fila: +(imp.tiempos.cargar / filas).toFixed(1), existencias: await new Base(e, t).existencias(), asientos: await new Base(e, t).asentados(asientos, 60_000), variantes: await new Base(e, t).numero('SELECT count(*) FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.store_id = $1', [t.store_id]), ...(recuento(imp) as object), atascados: atascados.slice(antes), ...m2() });
+    anotar(`${caso}-carga`, { filas, carga_s: seg(imp.tiempos.cargar), ms_por_fila: +(imp.tiempos.cargar / filas).toFixed(1), existencias: await new Base(e, t).existencias(), asientos: await new Base(e, t).asentados(asientos, 60_000), variantes: await new Base(e, t).numero('SELECT count(*) FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.store_id = $1', [t.store_id]), ...(recuento(imp) as object), avisos_inventario: await sinInventario(imp), atascados: atascados.slice(antes), ...m2() });
+    // Ya terminada, la pantalla compara el inventario con la contabilidad.
+    anotar(`${caso}-abrir-terminada`, { filas, ...(await abrirMedido(imp)) });
     if (!conDeshacer) return;
     const m3 = w.marcar();
     anotar(`${caso}-deshacer`, { filas, ...(await deshacer(imp)), productos_vivos: await new Base(e, t).numero(`SELECT count(*) FROM products WHERE store_id = $1 AND state <> 'archived'`, [t.store_id]), existencias: await new Base(e, t).existencias(), ...m3() });
@@ -798,6 +869,81 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     let analisis_s = 0;
     const por = await conConsultas(filas, async () => { analisis_s = await analizar(imp); });
     anotar('consultas-clientes', { filas, analisis_s, ms_por_fila: +((analisis_s * 1000) / filas).toFixed(1), ...por });
+  });
+
+  // «Continuar» tras un corte vuelve a probar el inventario pendiente desde la primera fila. Aquí otra operación lo tiene
+  // todo ocupado (un candado sobre las capas de costo), que es lo más caro; después se suelta y se continúa otra vez.
+  fase('retomar-inventario', async () => {
+    const ocupadas = Number(process.env.U515_OCUPADAS ?? n(500));
+    const t = await crearTienda(e);
+    const base = new Base(e, t);
+    const imp = await abrir(t, await productos(ocupadas + 2_000, 'RET'));
+    await analizar(imp);
+    await responder(imp, { column_movement: () => 'initial_stock' });
+    /** Va hasta tener `hasta` productos y corta; responde lo que tardó en crear el primero nuevo. */
+    const hastaTener = async (hasta: number): Promise<number> => {
+      const antes = await base.productos();
+      const inicio = performance.now();
+      let primero = 0;
+      for (;;) {
+        const hay = await base.productos();
+        if (!primero && hay > antes) primero = performance.now() - inicio;
+        if (hay >= hasta) break;
+        if (performance.now() - inicio > HORA) throw new Error('La carga no avanzó en una hora');
+        await espera(250);
+      }
+      await imp.pedir('POST', '/cancel', {});
+      await imp.asentar(HORA);
+      return primero;
+    };
+    const candado = await e.sql.connect();
+    let con_todo_ocupado = 0;
+    const pendientes = (): Promise<number> =>
+      base.numero(`SELECT count(*)::int AS n FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1 AND s.errors @> '[{"code":"stock_not_loaded"}]'`, [imp.id]);
+    let esperaban = 0;
+    try {
+      await candado.query('BEGIN');
+      await candado.query('LOCK TABLE inventory_cost_layers IN EXCLUSIVE MODE');
+      const res = await imp.confirmar();
+      if (res.status !== 200) throw new Error(`confirmar → ${res.status}`);
+      await hastaTener(ocupadas);
+      esperaban = await pendientes();
+      await imp.exigir('POST', '/continue', { revision: imp.vista.revision });
+      con_todo_ocupado = await hastaTener((await base.productos()) + 1);
+    } finally {
+      await candado.query('ROLLBACK');
+      candado.release();
+    }
+    const quedaban = await pendientes();
+    await imp.exigir('POST', '/continue', { revision: imp.vista.revision });
+    const ya_libre = await hastaTener((await base.productos()) + 1);
+    anotar('retomar-inventario', { esperaban, retomar_con_todo_ocupado_s: seg(con_todo_ocupado), s_por_cada_1000_ocupadas: Math.round(con_todo_ocupado / esperaban), quedaban, retomar_ya_libre_s: seg(ya_libre), s_por_cada_1000_libres: Math.round(ya_libre / quedaban), sin_inventario_al_final: await pendientes() });
+  });
+
+  /** Abrir la importación tres veces, y qué consultas pesan. */
+  async function abrirMedido(imp: Importacion): Promise<Record<string, unknown>> {
+    const veces_s: number[] = [];
+    for (let i = 0; i < 3; i++) veces_s.push(seg((await imp.exigir('GET', '')).ms));
+    const { por_fila_y_ms: _, ...consultas } = await conConsultas(1, () => imp.exigir('GET', ''));
+    return { veces_s, ...consultas };
+  }
+
+  // Poner un valor a miles de filas, con la mitad de los productos repetidos: cada página de 500 los contaba todos.
+  fase('accion-masiva', async () => {
+    const filas = Number(process.env.U515_MASIVA ?? n(50_000));
+    const imp = await abrir(await crearTienda(e), await libro('masiva.xlsx', 'Productos', ['Código', 'Nombre', 'Precio'], filas, (i) => [`MAS-${Math.ceil(i / 2)}`, `Artículo ${Math.ceil(i / 2)}`, 'sin precio']));
+    const analisis_s = await analizar(imp);
+    const tarjetas_s = await responder(imp, { duplicate: () => 'review' });
+    const tabla = imp.tabla('products').table_id;
+    const columnas = (await imp.exigir('GET', `/tables/${tabla}/columns`)).data.columns;
+    const columna = columnas.find((c: any) => c.field === 'base_price')?.column;
+    const primera = (await imp.exigir('GET', `/tables/${tabla}/rows?page=1&page_size=1&action=error`)).data;
+    const motivo = primera.error_groups?.[0];
+    const repetidos = await imp.exigir('GET', `/tables/${tabla}/rows?page=1&page_size=200&repeated=true`);
+    const editar_s = await editarCelda(imp, 'products', 'name', 'Editado');
+    await imp.ver();
+    const res = await imp.exigir('PATCH', `/tables/${tabla}/rows/bulk`, { revision: imp.vista.revision, filter: { error_code: motivo.code, column: columna }, set: { column: columna, value: '1000' } });
+    anotar('accion-masiva', { filas, analisis_s, tarjetas_s, repetidos: { total: repetidos.data.total, s: seg(repetidos.ms) }, editar_s, cambiadas: res.data.updated, masiva_s: seg(res.ms), tarjetas: (await imp.decisiones()).map((d) => [d.kind, d.status, d.details]) });
   });
 
   /** Lo que `trabajo` le pide a Postgres, según su registro: cuántas consultas por fila y cuánto suman. */
@@ -978,14 +1124,16 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   // ── Tarjetas con 50.000 productos: «Cantidad» y bodega ──
 
-  fase('tarjetas', async () => {
+  const tarjetas = (caso: string, archivo: (filas: number, prefijo: string) => Promise<Archivo>) => async () => {
     const t = await crearTienda(e, { bodegas: ['Principal', 'Norte'] });
-    const imp = await abrir(t, await productos(n(50_000), 'TAR'));
+    const imp = await abrir(t, await archivo(n(50_000), 'TAR'));
     const m = w.marcar();
     const analisis_s = await analizar(imp);
     const tarjetas_s = await responder(imp, { column_movement: () => 'initial_stock' });
-    anotar('tarjetas', { filas: n(50_000), analisis_s, tarjetas_s, abrir_s: seg((await imp.exigir('GET', '')).ms), editar_s: await editarCelda(imp, 'products', 'name', 'Editado'), limite_proxy_s: 60, ...m() });
-  });
+    anotar(caso, { filas: n(50_000), analisis_s, tarjetas_s, abrir: await abrirMedido(imp), editar_s: await editarCelda(imp, 'products', 'name', 'Editado'), limite_proxy_s: 60, ...m() });
+  };
+  fase('tarjetas', tarjetas('tarjetas', productos));
+  fase('tarjetas-variantes', tarjetas('tarjetas-variantes', conVariantes));
 
   // ── F4: clientes ──
 
@@ -1168,7 +1316,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       cargable.cargar({}, HORA),
       deshacer(deshacible).then((x) => (deshecho = x)),
     ]));
-    anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), asientos: await conAsiento(d), deshacer_productos: deshecho, ...cruzadas });
+    anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), avisos_inventario: await sinInventario(cargable), asientos: await conAsiento(d), deshacer_productos: deshecho, ...cruzadas });
     if (otra.vista.status !== 'completed') throw new Error(`«Reemplazar» no terminó: ${JSON.stringify(otra.vista.tables).slice(0, 600)}`);
   });
 
@@ -1261,7 +1409,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     };
     const candados = Object.fromEntries([...new Set(['numeracion', 'apertura', ...[...vistas.values()].map((x) => x.candado)])].map((k) => [k, de(k)]));
     const numeracion_tomada_ms = retenida.ms;
-    return { total_s: seg(performance.now() - inicio), esperas: candados, numeracion_tomada_ms, retenida, mas_largas: [...vistas.values()].sort((x, y) => y.ms - x.ms).slice(0, 5), limite_ms: 5_000, cumple: Math.max(de('numeracion').max_ms, numeracion_tomada_ms) <= 5_000, muestras, ...parar() };
+    return { total_s: seg(performance.now() - inicio), esperas: candados, numeracion_tomada_ms, retenida, mas_largas: [...vistas.values()].sort((x, y) => y.ms - x.ms).slice(0, 5), limite_ms: 5_000, // El objetivo es el de la numeración. La apertura se dice aparte: dos cargas de saldos de la misma entidad van una detrás de otra.
+      cumple: { numeracion: Math.max(de('numeracion').max_ms, numeracion_tomada_ms) <= 5_000, apertura: de('apertura').max_ms <= 5_000, espera_apertura_ms: de('apertura').max_ms },
+      muestras, ...parar() };
   }
 
   // ── F6: el peor escenario único ──
@@ -1315,7 +1465,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       ...lectores.map((l, i) => cronometrar(`ia_${i}`, l, () => leerConIa(l))),
       ...cargas.map((c, i) => cronometrar(`carga_${i}`, c, () => c.cargar({}, HORA))),
     ]);
-    anotar('peor', { partes, pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
+    anotar('peor', { partes, pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), avisos_inventario: await sinInventario(...cargas), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
     const fallidos = Object.entries(fines).filter(([, x]) => typeof x === 'string');
     if (fallidos.length) throw new Error(`El escenario no corrió completo: ${JSON.stringify(fallidos)}`);
   });
@@ -1496,7 +1646,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   fase('segmentos', async () => {
     const t = await crearTienda(e);
-    const filas = n(10_000);
+    const filas = Number(process.env.U515_SEGMENTOS ?? n(10_000));
     await e.sql.query(
       `WITH u AS (INSERT INTO users (username, email, password, first_name, last_name, document_number, organization_id, main_store_id, state, email_verified, created_at, updated_at)
          SELECT 'seg-' || $2::int || '-' || i, 'seg' || i || '@s' || $2::int || '.test', 'x', 'Cliente', 'S ' || i, (1020000000 + i)::text, $1::int, $2::int, 'active', true, now(), now() FROM generate_series(1, $3::int) i RETURNING id),
