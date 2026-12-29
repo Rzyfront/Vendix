@@ -68,16 +68,19 @@ def seen(text):
 
 
 def tap(*, text=None, id=None):
-    hit = []
+    hit, before = [], None
 
     def look():
+        nonlocal before
         hit[:] = [
             n
             for n in nodes()
             if (text and n.get("text", "").lower() == text.lower())
             or (id and n.get("resource-id") == f"{APP}:id/{id}")
         ]
-        return hit
+        # Dos veces en el mismo sitio: ya no se mueve por el teclado ni por un cuadro que abre.
+        last, before = before, hit and hit[0].get("bounds")
+        return hit and last == before
 
     until(look, 30, f"no se ve {text or id}")
     left, top, right, bottom = map(int, re.findall(r"\d+", hit[0].get("bounds")))
