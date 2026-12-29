@@ -563,6 +563,43 @@ export function normalizeHeader(text: string): string {
     .trim();
 }
 
+/** «INC», «Impoconsumo (%)», «Impuesto al consumo», on the key of a title; «Total inc. impuestos» is «incluidos». */
+export const CONSUMPTION_TAX = /\b(inc(?! (el )?(imp|impuestos?)\b)|impo ?consumo|imp consumo|impuesto (nacional )?al consumo)\b/;
+
+const RATE_WORDS = 'tarifa|porcentaje|porc|tasa|impuestos?|imp|de|del|al|nacional|consumo|inc|impo|impoconsumo|iva|tax|vat|\\d+';
+const RATE_TITLE = new RegExp(`^(?:(?:${RATE_WORDS})(?: |$))+$`);
+const TAX_TITLE = new RegExp(`^(?:(?:${RATE_WORDS}|valor|vr|vlr|v|total|monto|importe|unitario|unit|cop|pesos|linea)(?: |$))+$`);
+const IN_MONEY = /\$|\b(cop|pesos)\b/i;
+
+/** A column with a tax, as a rate or in money: «Valor INC», never «Base INC» or «Precio inc. imp.». */
+export function isTaxColumn(header: string, tax: 'inc' | 'iva'): boolean {
+  const key = headerKey(header);
+  if (!TAX_TITLE.test(key)) return false;
+  return tax === 'inc' ? CONSUMPTION_TAX.test(key) && !/\biva\b/.test(key) : namesVat(header);
+}
+
+/** «Valor IVA», «Impuestos»: the lines have a tax that is not the one of consumption. */
+function namesVat(header: string): boolean {
+  const key = headerKey(header);
+  if (/\biva\b/.test(key)) return true;
+  if (CONSUMPTION_TAX.test(key)) return false;
+  if (/^((valor|vr|vlr|porcentaje|tarifa) )?imp$/.test(key)) return true;
+  return /\b(impuestos?|tax(es)?|vat)\b/.test(key) && !/\b(tipo|type|nombre|clase|base|con|sin|antes|inc|incl\w*)\b/.test(key);
+}
+
+/**
+ * Whether a column may be the rate of a purchase. One of the consumption tax is
+ * only when its title says a rate («Valor INC» is money) and no other column of
+ * the table names the VAT, whatever field that one took: the line would travel
+ * with the INC alone and nobody would say that its VAT is missing (u5-50).
+ */
+export function takesColumn(header: string, field: string, headers: readonly string[]): boolean {
+  if (field !== 'tax_rate') return true;
+  const key = headerKey(header);
+  if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;
+  return CONSUMPTION_TAX.test(key) && RATE_TITLE.test(key) && !IN_MONEY.test(header) && !headers.some(namesVat);
+}
+
 /**
  * Deterministic mapping by the field's key, label and synonyms (rule level,
  * no AI): used when a layout op gives a raw table its headers. A field is
@@ -570,6 +607,7 @@ export function normalizeHeader(text: string): string {
  */
 export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[]): StagingColumn[] {
   const used = new Set(columns.map((c) => c.field).filter((f): f is string => !!f));
+  const headers = columns.map((c) => c.header);
   return columns.map((column) => {
     if (column.field) return column;
     const header = normalizeHeader(column.header);
@@ -577,7 +615,8 @@ export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldS
     const match = fields.find(
       (f) =>
         !used.has(f.key) &&
-        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header),
+        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header) &&
+        takesColumn(column.header, f.key, headers),
     );
     if (!match) return column;
     used.add(match.key);
