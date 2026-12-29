@@ -30,6 +30,12 @@ import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/ser
 import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
 import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import {
+  PROGRESS_DISPATCH_NOTES,
+  PROGRESS_KITCHEN_ROW_SELECT,
+  PROGRESS_ORDER_EVENTS,
+  customerOrderProgress,
+} from '../../store/orders/utils/customer-order-progress.util';
 import { permissionsFromRow } from '../../store/customers/consent/customer-consent';
 import {
   CUSTOMER_CONTACT_CHANGED,
@@ -386,7 +392,7 @@ export class AccountService {
             // order-summary): solo estado e id del ticket-item.
             kitchen_ticket_items: {
               orderBy: { id: 'desc' },
-              select: { id: true, status: true },
+              select: PROGRESS_KITCHEN_ROW_SELECT,
             },
             product_variants: {
               select: { preparation_time_minutes: true },
@@ -403,6 +409,8 @@ export class AccountService {
           },
         },
         addresses_orders_shipping_address_idToaddresses: true,
+        dispatch_notes: PROGRESS_DISPATCH_NOTES,
+        order_events: PROGRESS_ORDER_EVENTS,
         bookings: {
           include: { product: { select: { name: true } } },
           orderBy: { date: 'asc' },
@@ -456,6 +464,7 @@ export class AccountService {
             id: true,
             name: true,
             logo_url: true,
+            industries: true,
             store_settings: { select: { settings: true } },
             organizations: {
               select: {
@@ -517,11 +526,14 @@ export class AccountService {
       ? await loadSessionIntakeAnswers(this.storePrisma, order.store_id, order.service_session_id, { hideSensitive: true })
       : [];
     const lateUnavailable = lateUnavailableBookingIds(order.payments);
+    // QUI-1486: mismo cálculo que el invitado y los avisos en vivo.
+    const progress = customerOrderProgress(order, order.stores?.industries);
 
     return {
       id: order.id,
       order_number: order.order_number,
       state: order.state,
+      progress,
       service_session: serviceSession ? { ...serviceSession, intake: serviceIntake } : null,
       total_paid: order.total_paid,
       subtotal_amount: order.subtotal_amount,
@@ -604,7 +616,9 @@ export class AccountService {
           requires_booking: item.products?.requires_booking === true,
           // Cocina/ETA por línea (paridad guest): estado in-flight del
           // ticket + prep variante ?? producto (null si ninguno).
-          kitchen_status: this.kitchenStatusFor(item.kitchen_ticket_items),
+          kitchen_status: progress.kitchen
+            ? this.kitchenStatusFor(item.kitchen_ticket_items)
+            : null,
           preparation_time_minutes:
             item.product_variants?.preparation_time_minutes ??
             item.products?.preparation_time_minutes ??

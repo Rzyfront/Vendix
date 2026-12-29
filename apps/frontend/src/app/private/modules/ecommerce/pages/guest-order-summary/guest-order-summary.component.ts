@@ -38,6 +38,12 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { FileUploadDropzoneComponent } from '../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
 import { IconName } from '../../../../../shared/components/icon/icons.registry';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import {
+  OrderProgress,
+  orderProgressFromState,
+  orderStageRank,
+  shownOrderProgress,
+} from '../../../../../shared/utils/order-progress.util';
 import { OrderTrackingProgressComponent } from '../../../../../shared/components/order-tracking-progress/order-tracking-progress.component';
 import { GuestOrderPrintService } from '../../services/guest-order-print.service';
 import { parseVariantAttributes } from '../../../../../shared/utils/variant-attributes.util';
@@ -157,6 +163,8 @@ export interface GuestOrderBooking {
 export interface GuestOrderData {
   order_number: string | number;
   state: string;
+  /** QUI-1486: avance calculado por el servidor (igual en vivo y al abrir). */
+  progress?: OrderProgress | null;
   channel?: string | null;
   created_at?: string | null;
   placed_at?: string | null;
@@ -388,7 +396,7 @@ export interface GuestOrderSummary {
               <app-icon name="timer" [size]="20" />
               <div class="eta-text">
                 <strong class="eta-line">{{ etaLabel(data.order) }}</strong>
-                @if (isPaymentPending(data.order)) {
+                @if (isPaymentPending(data.order) && !preparationStarted()) {
                   <span class="eta-note"
                     >Tu pago está pendiente de confirmación; la preparación inicia al
                     confirmarse y el tiempo puede variar.</span
@@ -406,6 +414,7 @@ export interface GuestOrderSummary {
                  el componente NO simula avance (ver su propio doc). -->
             <app-order-tracking-progress
               [orderState]="data.order.state"
+              [progress]="progress()"
               [hasShippingAddress]="data.order.shipping_address != null"
               [animateFromZero]="justPurchased()"
               [baseMinutes]="etaMinutes(data.order)"
@@ -2100,6 +2109,20 @@ export class GuestOrderSummaryComponent implements OnInit {
   readonly summary = computed(
     () => this.summaryInput() ?? this.fetchedSummary(),
   );
+  /**
+   * QUI-1486 — avance que ve el cliente. Mientras la página siga abierta no
+   * retrocede, salvo cancelación o devolución.
+   */
+  readonly progress = shownOrderProgress(() => {
+    const order = this.summary()?.order;
+    if (!order) return null;
+    return {
+      order: order.order_number,
+      next:
+        order.progress ??
+        orderProgressFromState(order.state, order.shipping_address != null),
+    };
+  });
   /** QUI-1406: the order waits for Addi's notice, or shows why it was not paid. */
   readonly paidWithAddi = computed(() =>
     (this.summary()?.order.payments ?? []).some((payment) => payment.method_type === 'addi'),
@@ -2195,10 +2218,11 @@ export class GuestOrderSummaryComponent implements OnInit {
     // vivos del servicio; `summary` se lee/escribe vía `untracked` para no
     // crear un loop (escribir summary no re-dispara el effect).
     effect(() => {
-      // Embebido: sin stream — nada que fusionar.
+      // Embebido: el padre trae la orden ya actualizada — nada que fusionar.
       if (this.embedded()) return;
       // Deps deliberadas: cualquier evento vivo re-ejecuta la fusión.
       this.sse.orderState();
+      this.sse.progress();
       this.sse.deliveryType();
       this.sse.kitchenByProduct();
       this.sse.paymentsLive();
@@ -2231,7 +2255,7 @@ export class GuestOrderSummaryComponent implements OnInit {
     // Sin token válido no hay suscripción (el servicio también lo exige).
     const storeId =
       this.tenantFacade.getCurrentDomainConfig()?.store_id ?? null;
-    this.sse.connect(token, storeId);
+    this.sse.connect(token, storeId, () => this.refreshLiveState());
     this.destroyRef.onDestroy(() => {
       this.sse.disconnect();
       this.clearFlashTimer();
@@ -2257,6 +2281,25 @@ export class GuestOrderSummaryComponent implements OnInit {
           this.loading.set(false);
         },
       });
+  }
+
+  /** Consulta de respaldo mientras no hay conexión en vivo. */
+  private refreshLiveState(): void {
+    this.checkoutService
+      .getGuestOrderSummary(this.token)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) =>
+          this.sse.applyOrder(data?.order as unknown as Record<string, unknown>),
+        // Sin red: la siguiente revisión lo intenta de nuevo.
+        error: () => undefined,
+      });
+  }
+
+  /** La preparación ya empezó aunque el pago siga pendiente. */
+  preparationStarted(): boolean {
+    const progress = this.progress();
+    return progress != null && orderStageRank(progress.stage) > 0;
   }
 
   // ==========================================================================
@@ -2752,6 +2795,7 @@ export class GuestOrderSummaryComponent implements OnInit {
    * sin badge. Sin deep-link al KDS: el guest no ve nada interno.
    */
   kitchenStateFor(item: GuestOrderItem): string | null {
+    if (this.summary()?.order.progress?.kitchen === false) return null;
     return item.kitchen_status ?? null;
   }
 
@@ -2763,9 +2807,9 @@ export class GuestOrderSummaryComponent implements OnInit {
       case 'in_preparation':
         return 'En preparación';
       case 'ready':
-        return 'Listo';
+      // Entregado en cocina = salió de cocina, no que llegó al cliente.
       case 'delivered':
-        return 'Entregado';
+        return 'Listo';
       case 'cancelled':
         return 'Cancelado';
       case 'expired':
@@ -2869,7 +2913,6 @@ export class GuestOrderSummaryComponent implements OnInit {
 
   /** La pill solo existe mientras el stream está activo o reintentando. */
   sseLiveVisible(): boolean {
-    if (this.embedded()) return false;
     const state = this.sse.connectionState();
     return (
       state === 'open' ||
@@ -2911,6 +2954,7 @@ export class GuestOrderSummaryComponent implements OnInit {
     if (!current) return;
 
     const liveState = this.sse.orderState();
+    const liveProgress = this.sse.progress();
     const liveDelivery = this.sse.deliveryType();
     const liveKitchen = this.sse.kitchenByProduct();
     const livePayments = this.sse.paymentsLive();
@@ -2938,6 +2982,7 @@ export class GuestOrderSummaryComponent implements OnInit {
       }),
     };
     if (liveState) order.state = liveState;
+    if (liveProgress) order.progress = liveProgress;
     if (liveDelivery) order.delivery_type = liveDelivery;
     if (liveEta) {
       order.estimated_ready_at = liveEta.estimated_ready_at;
