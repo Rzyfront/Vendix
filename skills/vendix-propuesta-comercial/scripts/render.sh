@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepares a throwaway virtualenv outside the repo and runs render.py.
-# Usage: render.sh propuesta|hardware --data datos.json [--out salida.pdf]
+# Usage: render.sh propuesta|cliente|hardware --data datos.json [--out salida.pdf]
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="${VENDIX_DOCS_VENV:-${TMPDIR:-/tmp}/vendix-docs-venv}"

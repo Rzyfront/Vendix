@@ -11,9 +11,11 @@ Tablero de cocina en tiempo real (SSE) y gestión de estaciones/turnos de QUI-65
 - **Rendimiento (QUI-1329):** `components/kds-ticket-list/` monta solo lo que se
   ve; `KdsClockService` es el único reloj; `KdsSseService` guarda completos los
   activos y los cerrados recientes, y el resto del día como índice (`closed`).
-- **Confirmar «Iniciar» y «Listo» (QUI-1457):** `components/kds-status-confirm-modal/`.
+- **Confirmar cada cambio de estado (QUI-1457, QUI-1504):** `components/kds-status-confirm-modal/`.
   Ajuste de la tienda `restaurant.kds_confirm_status_change` (ausente = encendido), que
-  llega en la foto y en `settings.updated`. `kitchen-confirm-modal` es otra cosa: enviar
+  llega en la foto y en `settings.updated`. Al confirmar se cierran la ventana y el
+  detalle sin esperar al servidor; lo que no se guarda queda avisado en el tablero con
+  «Reintentar» (`unsavedChanges`). `kitchen-confirm-modal` es otra cosa: enviar
   a cocina desde el POS, la mesa o la estación.
 - **Tipos:** `interfaces/kds-station.interface.ts`, `kitchen-ticket.interface.ts`,
   `fire-preview.interface.ts`.

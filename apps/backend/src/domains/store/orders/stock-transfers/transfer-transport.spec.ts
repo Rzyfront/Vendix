@@ -69,6 +69,8 @@ function buildHarness(overrides: {
   const tx: any = {
     // Candado de numeración de remisiones (`pg_advisory_xact_lock`).
     $executeRawUnsafe: jest.fn().mockResolvedValue(0),
+    // Candado del saldo antes de promediar su costo.
+    $queryRaw: jest.fn().mockResolvedValue([]),
     stock_transfers: {
       findUnique: jest.fn().mockImplementation(() =>
         Promise.resolve({

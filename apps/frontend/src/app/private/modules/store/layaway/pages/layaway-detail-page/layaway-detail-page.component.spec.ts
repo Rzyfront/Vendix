@@ -2,13 +2,13 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { LayawayDetailPageComponent } from './layaway-detail-page.component';
 import { LayawayApiService } from '../../services/layaway.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
-import type { LayawayPlan } from '../../interfaces/layaway.interface';
+import type { LayawayInstallment, LayawayPlan } from '../../interfaces/layaway.interface';
 
 /**
  * QUI-893 — a cancellation the backend blocks (no open cash session, missing
@@ -28,6 +28,14 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
     layaway_installments: [],
   } as unknown as LayawayPlan;
 
+  const method = (id: number, type: string, state = 'enabled') => ({
+    id, state, display_name: null, system_payment_method: { type, display_name: type },
+  });
+  // El servicio entrega la lista sin envoltura, aunque su tipo diga otra cosa.
+  const METHODS = [
+    method(4, 'cash'), method(5, 'wallet'), method(6, 'card', 'disabled'), method(7, 'bank_transfer'),
+  ] as any;
+
   const httpError = (status: number, error_code: string, message: string) =>
     new HttpErrorResponse({
       status,
@@ -38,6 +46,7 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
     api = jasmine.createSpyObj<LayawayApiService>('LayawayApiService', [
       'getById',
       'cancel',
+      'makePayment',
     ]);
     api.getById.and.returnValue(of({ success: true, data: PLAN }));
     toast = jasmine.createSpyObj<ToastService>('ToastService', [
@@ -57,7 +66,7 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
         },
         {
           provide: PaymentMethodsService,
-          useValue: { getStorePaymentMethods: () => of({ data: [] }) },
+          useValue: { getStorePaymentMethods: () => of(METHODS) },
         },
         { provide: CurrencyFormatService, useValue: { format: String } },
       ],
@@ -144,5 +153,66 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
     expect(toast.success).toHaveBeenCalledWith('Plan cancelado');
     expect(toast.error).not.toHaveBeenCalled();
     expect(api.getById).toHaveBeenCalledTimes(2);
+  });
+
+  describe('abono de una cuota (QUI-1498)', () => {
+    const open = () => {
+      const component = fixture.componentInstance;
+      component.openPaymentModal({ id: 8, amount: 50000, state: 'pending' } as LayawayInstallment);
+      return component;
+    };
+
+    it('sin medio de pago no se puede guardar', () => {
+      const component = open();
+      expect(component.canSubmitPayment()).toBeFalse();
+      component.submitPayment();
+      expect(api.makePayment).not.toHaveBeenCalled();
+    });
+
+    it('un doble toque envía un solo abono, con su medio', () => {
+      api.makePayment.and.returnValue(new Subject());
+      const component = open();
+      component.paymentMethodId.set(4);
+      component.submitPayment();
+      component.submitPayment();
+      expect(api.makePayment).toHaveBeenCalledOnceWith(
+        5,
+        jasmine.objectContaining({ amount: 50000, installment_id: 8, store_payment_method_id: 4 }),
+        jasmine.any(String),
+      );
+    });
+
+    it('no ofrece los medios apagados ni el saldo del cliente', () => {
+      expect(fixture.componentInstance.paymentMethods().map((m) => m.type)).toEqual([
+        'cash',
+        'bank_transfer',
+      ]);
+    });
+
+    it('reintentar tras una falla de red lleva la misma clave, aunque se cierre la ventana', () => {
+      api.makePayment.and.returnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+      const pay = () => {
+        const component = open();
+        component.paymentMethodId.set(4);
+        component.submitPayment();
+        component.closePaymentModal();
+      };
+      pay();
+      pay();
+      const [first, second] = api.makePayment.calls.allArgs().map(([, , key]) => key);
+      expect(first).toBeTruthy();
+      expect(second).toBe(first);
+    });
+
+    it('si el intento anterior ya quedó con otros datos, muestra el plan al día', () => {
+      api.makePayment.and.returnValue(
+        throwError(() => httpError(409, 'LAY_REQUEST_CHANGED_001', 'ya se guardó')),
+      );
+      const component = open();
+      component.paymentMethodId.set(4);
+      component.submitPayment();
+      expect(component.showPaymentModal()).toBeFalse();
+      expect(api.getById).toHaveBeenCalledTimes(2);
+    });
   });
 });
