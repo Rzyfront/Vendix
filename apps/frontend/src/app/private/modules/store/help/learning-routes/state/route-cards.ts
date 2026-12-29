@@ -70,7 +70,7 @@ export function cardFromRoute(route: LearningRouteCard): RouteCardView {
 
 export function cardFromSeries(series: LearningPathSummary): RouteCardView {
   const finished = series.video_count > 0 && series.completed_count >= series.video_count;
-  const state = finished ? 'finished' : series.completed_count > 0 ? 'started' : 'new';
+  const state = finished ? 'finished' : series.completed_count > 0 || series.started ? 'started' : 'new';
   return {
     id: `series-${series.id}`,
     link: `${LEARNING_ROUTES_URL}/videos/${series.id}`,
@@ -84,7 +84,9 @@ export function cardFromSeries(series: LearningPathSummary): RouteCardView {
     progress: finished
       ? 'Terminada'
       : state === 'started'
-        ? `${series.completed_count} de ${series.video_count} videos completados`
+        ? series.completed_count
+          ? `${series.completed_count} de ${series.video_count} videos completados`
+          : 'Ya la empezaste'
         : '',
     rating: null,
   };

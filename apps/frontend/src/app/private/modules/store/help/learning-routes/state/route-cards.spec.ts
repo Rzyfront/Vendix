@@ -1,5 +1,5 @@
 import type { LearningRouteCard } from '../../../../../../shared/learning-routes/learning-routes.contract';
-import { cardFromRoute, nextRoute, routeSections } from './route-cards';
+import { cardFromRoute, cardFromSeries, nextRoute, routeSections } from './route-cards';
 
 const card = (
   id: number,
@@ -63,6 +63,13 @@ describe('Tarjetas de rutas (QUI-1503)', () => {
     expect(ids(sections.industry)).toEqual([]);
     expect(ids(sections.videos)).toEqual(['series-9']);
     expect(ids(sections.others)).toEqual(['route-4']);
+  });
+
+  it('una serie con el primer video a medias ya está empezada', () => {
+    const view = cardFromSeries({ ...series(8, 0), started: true });
+    expect(view.state).toBe('started');
+    expect(view.progress).toBe('Ya la empezaste');
+    expect(cardFromSeries(series(9, 0)).state).toBe('new');
   });
 
   it('sugiere lo suyo que falta, nunca la misma ni una terminada', () => {
