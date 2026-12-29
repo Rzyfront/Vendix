@@ -1,4 +1,5 @@
-//! Impresoras de red: los bytes van directo al puerto 9100 de la impresora.
+//! El trato con una térmica: preguntar cómo está, enviar y revisar. Sirve por
+//! cualquier cable (`Wire`); aquí está el de red, el puerto 9100.
 
 use crate::job::Fault;
 use std::collections::HashMap;
@@ -10,6 +11,35 @@ use std::time::Duration;
 const CONNECT: Duration = Duration::from_secs(4);
 const SEND: Duration = Duration::from_secs(15);
 const STATUS: Duration = Duration::from_millis(400);
+
+/// Un camino de ida y vuelta hasta la impresora.
+pub trait Wire {
+    /// `false`: se cortó y no se sabe cuánto alcanzó a llegar.
+    fn write(&mut self, bytes: &[u8]) -> bool;
+    /// Un byte de respuesta, si llega antes de `wait`.
+    fn read(&mut self, wait: Duration) -> Option<u8>;
+    /// Después de enviar `sent` bytes y antes de volver a mirar el estado.
+    fn settle(&mut self, state: Health, sent: usize);
+}
+
+impl Wire for TcpStream {
+    fn write(&mut self, bytes: &[u8]) -> bool {
+        self.write_all(bytes).and_then(|()| self.flush()).is_ok()
+    }
+
+    fn read(&mut self, wait: Duration) -> Option<u8> {
+        self.set_read_timeout(Some(wait)).ok()?;
+        let mut answer = [0_u8; 1];
+        self.read_exact(&mut answer).ok()?;
+        Some(answer[0])
+    }
+
+    fn settle(&mut self, state: Health, _sent: usize) {
+        if state != Health::Silent {
+            std::thread::sleep(STATUS);
+        }
+    }
+}
 
 type Turn = Arc<Mutex<()>>;
 
@@ -67,23 +97,22 @@ fn connect(ip: Ipv4Addr, port: u16) -> Result<TcpStream, String> {
 }
 
 /// Pregunta de estado en tiempo real (`DLE EOT n`). `None` si no contesta.
-fn ask(s: &mut TcpStream, n: u8) -> Option<u8> {
-    s.set_read_timeout(Some(STATUS)).ok()?;
-    s.write_all(&[0x10, 0x04, n]).ok()?;
-    let mut answer = [0_u8; 1];
-    s.read_exact(&mut answer).ok()?;
+fn ask(w: &mut impl Wire, n: u8) -> Option<u8> {
+    if !w.write(&[0x10, 0x04, n]) {
+        return None;
+    }
     // Los bits fijos del protocolo: descarta respuestas que no son de estado.
-    (answer[0] & 0x93 == 0x12).then_some(answer[0])
+    w.read(STATUS).filter(|answer| answer & 0x93 == 0x12)
 }
 
-fn health(s: &mut TcpStream) -> Health {
-    let Some(paper) = ask(s, 4) else {
+fn health(w: &mut impl Wire) -> Health {
+    let Some(paper) = ask(w, 4) else {
         return Health::Silent;
     };
     if paper & 0x60 != 0 {
         return Health::PaperOut;
     }
-    match ask(s, 2) {
+    match ask(w, 2) {
         Some(b) if b & 0x04 != 0 => Health::CoverOpen,
         Some(b) if b & 0x20 != 0 => Health::PaperOut,
         Some(b) if b & 0x40 != 0 => Health::Error,
@@ -100,21 +129,20 @@ pub fn check(ip: Ipv4Addr, port: u16) -> Result<Health, String> {
 
 /// Envía el trabajo completo. Si la impresora avisa que no puede imprimir, no
 /// manda nada: así no queda un papel a medias ni sale después por sorpresa.
-pub fn send(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Health, Fault> {
-    let turn = turn(ip, port);
-    let _turn = lock(&turn);
-    let mut s = connect(ip, port)?;
-    let state = health(&mut s);
+pub fn deliver(w: &mut impl Wire, bytes: &[u8]) -> Result<Health, Fault> {
+    let state = health(w);
     if !state.can_print() {
         return Err(format!("No se envió: {}.", state.label().to_lowercase()).into());
     }
-    s.write_all(bytes).and_then(|()| s.flush()).map_err(|_| {
-        Fault::doubtful("La conexión se cortó mientras se enviaba. Mira si salió algo en el papel antes de repetir.")
-    })?;
+    if !w.write(bytes) {
+        return Err(Fault::doubtful(
+            "La conexión se cortó mientras se enviaba. Mira si salió algo en el papel antes de repetir.",
+        ));
+    }
+    w.settle(state, bytes.len());
     // El papel se puede acabar a mitad de la hoja.
     if state != Health::Silent {
-        std::thread::sleep(STATUS);
-        let after = health(&mut s);
+        let after = health(w);
         if !after.can_print() {
             return Err(Fault::doubtful(format!(
                 "Mientras imprimía avisó: {}. Mira si la hoja salió completa.",
@@ -122,11 +150,19 @@ pub fn send(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Health, Fault> {
             )));
         }
     }
+    Ok(state)
+}
+
+pub fn send(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Health, Fault> {
+    let turn = turn(ip, port);
+    let _turn = lock(&turn);
+    let mut s = connect(ip, port)?;
+    let state = deliver(&mut s, bytes)?;
     // Cerrar con respuestas sin leer puede borrar lo que falta por imprimir.
     let _ = s.shutdown(Shutdown::Write);
     let _ = s.set_read_timeout(Some(STATUS));
     let mut rest = [0_u8; 64];
-    while matches!(s.read(&mut rest), Ok(n) if n > 0) {}
+    while matches!(Read::read(&mut s, &mut rest), Ok(n) if n > 0) {}
     Ok(state)
 }
 
@@ -144,7 +180,7 @@ mod tests {
             let (mut s, _) = l.accept().unwrap();
             let mut got = Vec::new();
             let mut buf = [0_u8; 4096];
-            while let Ok(n) = s.read(&mut buf) {
+            while let Ok(n) = Read::read(&mut s, &mut buf) {
                 if n == 0 {
                     break;
                 }
@@ -188,7 +224,7 @@ mod tests {
             let (mut s, _) = l.accept().unwrap();
             let mut printed = false;
             let mut buf = [0_u8; 64];
-            while let Ok(n) = s.read(&mut buf) {
+            while let Ok(n) = Read::read(&mut s, &mut buf) {
                 match &buf[..n] {
                     [] => break,
                     [0x10, 0x04, 4] => s.write_all(&[if printed { 0x72 } else { 0x12 }]).unwrap(),

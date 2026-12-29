@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::time::Duration;
 use vendix_print_core::api::{Http, Request, Response, STREAM};
+use vendix_print_core::link::Live;
 use vendix_print_core::server::Server;
 use vendix_print_core::sse::Reader;
 use windows::Win32::Networking::WinHttp::{
@@ -165,10 +166,10 @@ impl Client {
             })
         }
     }
+}
 
-    /// Escucha los avisos en vivo hasta que se corte la conexión o `on` diga que no
-    /// siga. Devuelve si alcanzó a conectar.
-    pub fn listen(&self, token: &str, mut on: impl FnMut(&str) -> bool) -> bool {
+impl Live for Client {
+    fn listen(&self, token: &str, on: &mut dyn FnMut(&str) -> bool) -> bool {
         let request = Request {
             method: "GET",
             path: STREAM,

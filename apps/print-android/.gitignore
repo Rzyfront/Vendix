@@ -1,0 +1,7 @@
+/.gradle
+/.kotlin
+/build
+/app/build
+/nucleo/target
+/salida
+/local.properties
