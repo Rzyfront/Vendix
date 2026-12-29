@@ -11,7 +11,7 @@ import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { LOADED_NOTICES, LOADED_OUTCOMES, NOTICED_OUTCOMES, handwrittenReached, isLoadedNotice, REFERENCE_ENTITIES } from '../outcomes/import-loaded-notices';
 import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
-import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
+import { importRowFixText, importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -295,7 +295,8 @@ export class ImportReportsService {
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
-              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
+              // What to do, as the result on screen says it (u5-54).
+              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : staged.status === 'error' || leftOut ? importRowFixText(String(issue.code ?? ''), !!field) || null : null),
               textCell(
                 withoutStock
                   ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'

@@ -49,14 +49,56 @@ export function isValueText(text: string): boolean {
   );
 }
 
-/** A label: short, not a value, and not a «Key: value» pair of a title block. */
+/** Not a value, and not a «Key: value» pair of a title block. */
+function readsAsName(text: string): boolean {
+  return text !== '' && !/:\s*\S/.test(text) && !isValueText(text);
+}
+
+/** A label: a name, and short. */
 function isLabelText(text: string): boolean {
-  return (
-    text !== '' &&
-    text.length <= HEADER_MAX_CHARS &&
-    !/:\s*\S/.test(text) &&
-    !isValueText(text)
-  );
+  return text.length <= HEADER_MAX_CHARS && readsAsName(text);
+}
+
+/** Titles kept of one table, the nearest to its header. */
+const MAX_TITLES = 10;
+/** A title longer than {@link HEADER_MAX_CHARS} is read too: it may say whose list it is. */
+const TITLE_MAX_CHARS = 400;
+const isTitleText = (text: string): boolean => text.length <= TITLE_MAX_CHARS && readsAsName(text);
+/** So long that it is a sentence: it only leaves in doubt, never decides. */
+export const isLongTitle = (title: string): boolean => title.length > HEADER_MAX_CHARS;
+/** «NIT: 900…», «Empresa: Ferretería Prueba»: whose the report is or how it was made, not what it lists. */
+const REPORT_DATA =
+  /^(nit|rut|empresa|razon social|negocio|compania|direccion|telefonos?|celular|correo|e ?mail|ciudad|sede|sucursal|bodega|fecha.*|hora|periodo|desde|hasta|ano|mes|usuario|vendedora?|asesora?|responsable|elaboro|elaborado.*|generado.*|impreso.*|pagina|version|moneda)$/;
+const ONE_PERSON = /^(cliente|proveedora?|tercero|cajer[oa]|meser[oa]|emplead[oa]|trabajadora?|conductora?|socio|contacto)$/;
+/** «LISTADO: EMPLEADOS»: what it lists comes after. */
+const NAMES_WHAT_FOLLOWS = /^(lista|listado|relacion|reporte|informe|tabla|hoja|titulo|modulo|nombre|archivo)( de(l)?)?$/;
+
+/** What one text above a table names, or `null`: a figure, a date, «NIT: 900…». */
+function namedBy(text: string): string | null {
+  const [, key, value] = /^([^:]*):\s*(\S.*)$/.exec(text) ?? [];
+  if (key === undefined) return isTitleText(text) ? text.replace(/:\s*$/, '') : null;
+  const label = normalizeLabel(key);
+  if (REPORT_DATA.test(label)) return null;
+  const said = NAMES_WHAT_FOLLOWS.test(label) || !isTitleText(key) ? value : isTitleText(value) ? `${key} ${value}` : key;
+  return isTitleText(said) ? said : null;
+}
+
+/**
+ * What is written above a table, top down: every text that reads as a name,
+ * since the one that says what the table is may have the name of the business
+ * or the month under it. Rows of one to three cells; not «Generado el…».
+ */
+export function tableTitles(above: readonly SourceLine[]): string[] {
+  const titles = above.flatMap((line) => {
+    const texts = line.cells.filter((c) => c !== '');
+    if (texts.length > 3 || isFooterLine(line.cells)) return [];
+    // «NIT | 900…», «Empresa | Ferretería Prueba»: a pair in two cells.
+    if (texts.length > 1 && REPORT_DATA.test(normalizeLabel(texts[0]))) return [];
+    // «Cliente | Distribuidora ABC»: one person of the report, not whose list it is.
+    if (texts.length > 1 && ONE_PERSON.test(normalizeLabel(texts[0])) && texts.slice(1).some(isTitleText)) return [texts.join(' ')].filter(isTitleText);
+    return texts.flatMap((text) => namedBy(text) ?? []);
+  });
+  return [...new Set(titles)].slice(-MAX_TITLES);
 }
 
 /** A year written alone («2024»): a column label of pivot and comparative reports. */

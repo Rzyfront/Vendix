@@ -5,6 +5,7 @@
  * Columnas panel into the same op (D20: without AI the partition is done by
  * hand and gives the same result). Pure.
  */
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { CascadeFormatOp } from './cascade.types';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
 import { unitOf } from '../../normalize/value-parsers';
@@ -32,6 +33,22 @@ export const FORMAT_CHOICES: Readonly<Record<FormatDoubtKind, readonly string[]>
 };
 
 const TRAILING_UNIT = /\s(\d+(?:[.,]\d+)?)\s?([a-zA-Z.]{1,12})$/;
+
+/** The words a column that names the product is written with. */
+const PRODUCT_NAME_WORDS =
+  /^((nombres?|nom|titulos?|productos?|articulos?|descripcion(es)?|detalles?|items?|servicios?|platos?|bebidas?|insumos?|mercancias?|materiales|material|repuestos?|medicamentos?|name|product|item|description)\b ?|(de|del|la|el|los|las|y|o|base|obligatorio|requerido|comercial|completo|completa|corta|corto|larga|largo|generico|\d+)\b ?)+$/;
+
+/**
+ * The column names the product and nothing else, so its unit is the
+ * presentation («Café molido 500 g»): it stays as it comes and nothing is
+ * asked (u5-54). Any other word is of how much there is («Contenido», «Peso
+ * del producto», «Stock producto») and is still asked.
+ */
+function isProductName(column: NormalizedColumn): boolean {
+  const key = headerKey(column.header);
+  // «Largo del producto» measures it; «Descripción larga» does not.
+  return PRODUCT_NAME_WORDS.test(key) && !/^(largo|corto|\d)/.test(key);
+}
 
 /** Unit most cells of the column end with («500 g» → `g`). */
 function dominantUnit(index: number, rows: readonly NormalizedRow[]): string | null {
@@ -61,7 +78,7 @@ export function formatDoubts(
     const base = { index: column.index, header: column.header };
     if (column.compound_separator) {
       doubts.push({ ...base, kind: 'split', separator: column.compound_separator });
-    } else if (column.embedded_unit) {
+    } else if (column.embedded_unit && !isProductName(column)) {
       const unit = dominantUnit(column.index, rows);
       if (unit) doubts.push({ ...base, kind: 'unit', unit });
     } else if (column.date_ambiguous) {

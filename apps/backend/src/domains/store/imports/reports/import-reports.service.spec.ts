@@ -363,6 +363,18 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
     const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
     expect(rows.map((r) => [r[2], r[6], r[7], r[9]])).toEqual([['90:s1:2', 'El asiento no cuadra: sus débitos y sus créditos son distintos.', 'CE-1: no cuadra', 'Excluida']]);
+    expect(rows[0][8]).toBe('Corrige los valores para que sumen lo mismo.');
+  });
+
+  it('«Sugerencia» dice qué hacer con cada fila con error; la del módulo va primero (u5-54)', async () => {
+    const failed = (id: bigint, errors: Row[], over: Row = {}): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'error', excluded: false, data: {}, errors, ...over,
+    });
+    const issue = { field: 'quantity', code: 'negative_stock', message: 'x', severity: 'error' };
+    const { service } = setup({ staging: [failed(2n, [issue]), failed(3n, [{ ...issue, suggestion: 'Escribe 5' }]), failed(4n, [issue], { status: 'excluded', excluded: true })] });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => r[8] || null)).toEqual(['Escribe 0 o un número mayor.', 'Escribe 5', null]);
   });
 
   it('un producto creado sin su inventario también va, con su motivo (u6-21)', async () => {

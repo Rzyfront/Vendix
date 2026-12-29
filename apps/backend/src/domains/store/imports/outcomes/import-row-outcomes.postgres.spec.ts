@@ -232,6 +232,16 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
         [3, 'price_invalid', null],
         [4, 'price_invalid', null],
       ]);
+      // Each one with its column, its value and what to do (u5-54), only for whoever reads the module.
+      const products = count.tally!.tables[0].table_id;
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET column_map = '[{"column_index":0,"header":"Vr. venta","field":"price"}]'::jsonb WHERE id = $1`, BigInt(products as string));
+      await h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET raw = '{"cells":["abc"]}'::jsonb WHERE table_id = $1 AND row_number = 2`, BigInt(products as string));
+      const seenWith = (permissions: string[]) =>
+        RequestContextService.runIsolated({ store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, permissions, roles: [], is_super_admin: false, is_owner: false } as any, async () =>
+          (await service.page({ id: run.id }, { outcome: 'error', limit: 1 } as any)).data[0].reason,
+        );
+      expect(await seenWith(['store:products:read'])).toMatch(/^«Vr\. venta» dice «abc»\. .* Escribe solo el número: 12000\.$/);
+      expect(await seenWith([])).toBe('El precio no es un número válido. Escribe solo el número: 12000.');
       const own = await as(h.a, () => service.page({ id: run.id }, { table_id: hidden.table_id } as any));
       expect(own.total).toBe(30);
     });
