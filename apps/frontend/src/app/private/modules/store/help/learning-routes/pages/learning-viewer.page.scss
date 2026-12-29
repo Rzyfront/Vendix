@@ -310,8 +310,10 @@
   transition: background-color var(--transition-fast);
 }
 
+/* Más claro que esto, la letra tenue deja de leerse: el borde marca el resto. */
 .lv-next:hover {
-  background: color-mix(in srgb, white 18%, transparent);
+  background: color-mix(in srgb, white 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, white 45%, transparent);
 }
 
 .lv-next small {
