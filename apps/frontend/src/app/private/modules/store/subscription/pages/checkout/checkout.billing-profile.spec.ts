@@ -449,6 +449,7 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
 
     await choose('Tipo de persona', '1');
     expect(field('NIT')!.value).toBe('');
+    expect(field('Dígito de verificación')!.value).toBe('—');
     await pay();
 
     expect(el('#billing-tax-id-error')?.textContent).toContain('El NIT es obligatorio');
@@ -471,6 +472,8 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
     ['9001234568', 'entre 8 y 9 dígitos'],
     ['900123456-1', 'El dígito de verificación no corresponde'],
     ['90012345A', 'solo lleva números'],
+    ['123456789', 'no parece real'],
+    ['999999999', 'no parece real'],
   ]) {
     it(`QUI-1483: el NIT «${value}» no deja pagar y dice por qué`, async () => {
       await setup({ ...PROFILE, tax_id: value });
@@ -479,6 +482,58 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
 
       expect(el('#billing-tax-id-error')?.textContent).toContain(message);
       expect(service.checkoutCommit).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const [documentType, value, message] of [
+    ['41', 'AV123456', 'un pasaporte que lleva letras'],
+    ['41', 'AB1234', 'un pasaporte que lleva letras'],
+    ['13', '1000000-001', 'no lleva guion'],
+  ]) {
+    it(`QUI-1483: el documento «${value}» no se recorta: no deja pagar y dice por qué`, async () => {
+      await setup({ ...PROFILE, legal_name: 'Persona De Prueba', person_type: '2', tax_id: null });
+      await choose('Tipo de documento', documentType);
+      await type(field('Número de documento') as HTMLInputElement, value);
+
+      await pay();
+
+      expectLinkedError(field('Número de documento')!, message);
+      expect(service.checkoutCommit).not.toHaveBeenCalled();
+    });
+  }
+
+  it('QUI-1483: el pasaporte avisa antes de pagar, deja escribir letras y se envía completo', async () => {
+    await setup({ ...PROFILE, legal_name: 'Persona De Prueba', person_type: '2', tax_id: null });
+    await choose('Tipo de documento', '41');
+
+    const input = field('Número de documento') as HTMLInputElement;
+    expect(input.getAttribute('inputmode')).toBe('text');
+    expect(el('#billing-tax-id-hint')?.textContent).toContain('Si tu pasaporte lleva letras');
+
+    await type(input, '10203040506');
+    await pay();
+    expect(sentProfile()).toEqual(
+      jasmine.objectContaining({ tax_id: '10203040506', document_type: '41', person_type: '2' }),
+    );
+  });
+
+  for (const [first, second] of [
+    ['1', '2'],
+    ['2', '1'],
+  ]) {
+    it(`QUI-1483: un NIT corregido en persona ${first} no vuelve al anterior al cambiar a ${second}`, async () => {
+      await setup({ ...PROFILE, legal_name: 'Persona De Prueba', person_type: first });
+      await choose('Tipo de persona', second);
+      await choose('Tipo de persona', first);
+
+      await type(field('NIT') as HTMLInputElement, '800987654');
+      await choose('Tipo de persona', second);
+      expect(field('NIT')!.value).toBe('800987654');
+
+      await pay();
+      expect(sentProfile()).toEqual(
+        jasmine.objectContaining({ tax_id: '800987654', document_type: '31', person_type: second }),
+      );
     });
   }
 

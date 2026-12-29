@@ -97,6 +97,12 @@ const BILLING_DOCUMENT_DIGITS_DEFAULT: readonly [number, number] = [5, 15];
 /** El NIT de una empresa tiene 9 dígitos: con 10 trae el DV pegado. */
 const BILLING_COMPANY_NIT_DIGITS: readonly [number, number] = [8, 9];
 
+/** Números de relleno que el servidor rechaza antes de cobrar. */
+const isPlaceholderDocument = (digits: string): boolean =>
+  /^(\d)\1+$/.test(digits) ||
+  '1234567890'.startsWith(digits) ||
+  digits === '987654321';
+
 /**
  * Copia que explica de dónde salió la dirección precargada.
  *
@@ -669,19 +675,23 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                         <input
                           #billingTaxIdInput
                           type="text"
-                          inputmode="numeric"
+                          [attr.inputmode]="billingDocumentIsPassport() ? 'text' : 'numeric'"
                           [value]="billingTaxId()"
                           (input)="setBillingField(billingTaxId, $event)"
                           [placeholder]="billingTaxIdPlaceholder()"
                           aria-required="true"
                           [attr.aria-invalid]="billingTaxIdError() ? 'true' : null"
-                          [attr.aria-describedby]="billingTaxIdError() ? 'billing-tax-id-error' : null"
+                          [attr.aria-describedby]="billingTaxIdError() ? 'billing-tax-id-error' : billingDocumentIsPassport() ? 'billing-tax-id-hint' : null"
                           [class]="billingInputClass(!!billingTaxIdError())"
                         />
                       </label>
                       @if (billingTaxIdError(); as error) {
                         <p id="billing-tax-id-error" class="text-xs font-medium text-[var(--color-destructive)]">
                           {{ error }}
+                        </p>
+                      } @else if (billingDocumentIsPassport()) {
+                        <p id="billing-tax-id-hint" class="text-xs text-text-secondary">
+                          Si tu pasaporte lleva letras, elige otro documento: por ahora solo aceptamos números.
                         </p>
                       }
                     </div>
@@ -1077,11 +1087,12 @@ export class CheckoutComponent implements OnInit {
    * Número de documento sin el DV. Muchas organizaciones tienen el NIT
    * guardado con el DV pegado (`800987654-3`); quitar todo lo no-numérico
    * daría `8009876543`, un NIT de diez dígitos que no es de nadie. El DV es
-   * checksum: el backend lo deriva, aquí solo se descarta.
+   * checksum: el backend lo deriva, aquí solo se descarta. Los demás documentos
+   * no llevan DV, así que en ellos no se corta nada.
    */
   private documentNumber(): string {
     const raw = this.billingTaxId().trim();
-    const head = raw.includes('-') ? raw.split('-')[0] : raw;
+    const head = this.billingDocumentIsNit() ? raw.split('-')[0] : raw;
     return head.replace(/\D/g, '');
   }
 
@@ -1109,8 +1120,15 @@ export class CheckoutComponent implements OnInit {
     const subject = isNit ? 'El NIT' : 'El número de documento';
     const raw = this.billingTaxId().trim();
     if (!raw) return `${subject} es obligatorio para emitir tu factura`;
-    if (type !== BILLING_DOCUMENT_TYPE_PASSPORT && /[^\d.\s-]/.test(raw)) {
-      return `${subject} solo lleva números`;
+    if (/[^\d.\s-]/.test(raw)) {
+      // El servidor solo guarda dígitos: sin sus letras, la factura saldría con
+      // un pasaporte que no es el del cliente.
+      return this.billingDocumentIsPassport()
+        ? 'Por ahora no podemos facturar con un pasaporte que lleva letras. Elige otro documento'
+        : `${subject} solo lleva números`;
+    }
+    if (!isNit && raw.includes('-')) {
+      return `${subject} no lleva guion. Escribe solo los números`;
     }
     const number = this.documentNumber();
     const [min, max] = this.billingIsCompany()
@@ -1119,6 +1137,9 @@ export class CheckoutComponent implements OnInit {
     if (number.length < min || number.length > max) {
       const suffix = isNit ? ', sin el dígito de verificación' : '';
       return `${subject} debe tener entre ${min} y ${max} dígitos${suffix}`;
+    }
+    if (isPlaceholderDocument(number)) {
+      return `${subject} no parece real. Escribe el que aparece en tu documento`;
     }
     // Un DV escrito tras el guion que no cuadra delata un número mal tecleado.
     const typedDv = isNit ? raw.split('-').slice(1).join('').trim() : '';
@@ -1243,6 +1264,10 @@ export class CheckoutComponent implements OnInit {
     () => this.billingDocumentType() === BILLING_DOCUMENT_TYPE_NIT,
   );
 
+  readonly billingDocumentIsPassport = computed(
+    () => this.billingDocumentType() === BILLING_DOCUMENT_TYPE_PASSPORT,
+  );
+
   /** El tipo de persona decide qué datos se piden y con qué nombre. */
   readonly billingIsCompany = computed(
     () => this.billingPersonType() === BILLING_PERSON_COMPANY,
@@ -1272,14 +1297,11 @@ export class CheckoutComponent implements OnInit {
    * Se DERIVA del número tecleado con el mismo módulo 11 que usa el backend
    * (`computeNitDv`), no se lee del perfil en archivo: mientras el cliente
    * corrige su NIT, el DV guardado corresponde al número viejo y mostrarlo
-   * sería mostrar un checksum que no cuadra con lo que tiene delante. El valor
-   * en archivo solo se usa como respaldo cuando todavía no hay número escrito.
+   * sería mostrar un checksum que no cuadra con lo que tiene delante.
    */
   readonly billingDvDisplay = computed(() => {
     if (!this.billingDocumentIsNit()) return 'No aplica';
-    const number = this.documentNumber();
-    if (!number) return this.billingVerificationDigit() || '—';
-    return computeNitDv(number) ?? '—';
+    return computeNitDv(this.documentNumber()) ?? '—';
   });
 
   /**
@@ -1699,8 +1721,9 @@ export class CheckoutComponent implements OnInit {
 
   /**
    * Cambia los datos que se piden. Nombre, correo y dirección se conservan. El
-   * documento es el que ya se escribió para ese tipo de persona; si no hay, se
-   * conserva el NIT, que sirve para ambos.
+   * documento es el que ya se escribió para ese tipo de persona. El NIT sirve
+   * para ambos: si el otro lado también usa NIT, o no tiene documento, manda el
+   * último escrito y nunca vuelve uno anterior.
    */
   onBillingPersonTypeChange(event: Event): void {
     const next = (event.target as HTMLSelectElement).value;
@@ -1713,9 +1736,10 @@ export class CheckoutComponent implements OnInit {
     this.billingDocumentDrafts[this.billingPersonType()] = current;
     const draft = this.billingDocumentDrafts[next];
     const keepsNit =
-      !draft?.taxId.trim() &&
       current.type === BILLING_DOCUMENT_TYPE_NIT &&
-      !!current.taxId.trim();
+      (draft?.taxId.trim()
+        ? draft.type === BILLING_DOCUMENT_TYPE_NIT
+        : !!current.taxId.trim());
     if (!keepsNit) {
       this.billingDocumentType.set(
         draft?.type ??
