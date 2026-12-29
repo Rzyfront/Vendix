@@ -137,6 +137,7 @@ test('JSON-LD de las guías: solo Article, con la organización de la portada id
       assert.equal(article['@type'], 'Article');
       assert.equal(article.url, `${origin}/guias/${key}`);
       assert.equal(article.headline, guides[key].title);
+      assert.equal(article.image, 'https://vendix.online/og-image.png');
       for (const role of ['author', 'publisher'])
         for (const f of ['@type', '@id', 'name', 'url']) assert.equal(article[role][f], home[f], `${key} ${role} ${f}`);
       // La guía enlaza el video en YouTube, no lo reproduce: no se declara como video de la página.
