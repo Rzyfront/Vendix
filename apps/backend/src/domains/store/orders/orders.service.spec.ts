@@ -5119,6 +5119,14 @@ describe('OrdersService', () => {
         });
         expect(mockStockLevelManager.reserveStock).toHaveBeenCalledTimes(1);
         expect(mockStockLevelManager.reserveStock.mock.calls[0][3]).toBe(1);
+        // La cancelada (5 × $100) no entra al total: 100 + IVA 19 + envío 10.
+        const totals = mockPrismaService.orders.updateMany.mock.calls
+          .concat(mockPrismaService.orders.update.mock.calls)
+          .map(([arg]: any[]) => arg.data.grand_total)
+          .filter((total: unknown) => total != null)
+          .map(Number);
+        expect(totals.length).toBeGreaterThan(0);
+        for (const total of totals) expect(total).toBe(129);
       } finally {
         contextSpy.mockRestore();
         mockPrismaService.order_items.findMany.mockReset();
@@ -5212,6 +5220,32 @@ describe('OrdersService', () => {
               }),
             }),
           );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1501: dos citas del mismo servicio siguen cada una a su línea recreada, sin cambiar de prefijo', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings(null);
+          mockPrismaService.order_items.findMany.mockImplementation((async (args: any) =>
+            args?.select?.id
+              ? [61, 62].map((id) => ({ id, product_id: 1, product_variant_id: null }))
+              : []) as any);
+          const saved = { product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '09:00', end_time: '10:00' };
+          (mockPrismaService.bookings as any).findFirst.mockImplementation(async ({ where }: any) => ({
+            ...saved, id: where.id, cart_item_id: where.id === 31 ? 'cart-21' : null,
+          }));
+          const block = (booking_id: number) => tourLine({
+            booking_id, provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '10:00',
+          }).items[0];
+          await service.updateOrderFromEditor(500, { ...fullDto, items: [block(31), block(32)] } as any);
+          expect(bookingsUpdate.mock.calls.map(([arg]) => [arg.where.id, arg.data.cart_item_id])).toEqual([
+            [31, 'cart-61'],
+            [32, 'oi-62'],
+          ]);
         } finally {
           contextSpy.mockRestore();
         }
@@ -7966,6 +8000,12 @@ describe('OrdersService', () => {
               productVariantId: null,
               block: { date: '2030-01-10', departure_id: null, pax_adults: 4, pax_children: 0 },
             });
+            // QUI-1501: una línea cancelada no le presta su nombre a la vigente.
+            expect(mockPrismaService.order_items.findMany).toHaveBeenCalledWith(
+              expect.objectContaining({
+                where: { order_id: 700, cancelled_at: null, product_id: { in: [1] } },
+              }),
+            );
             const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
             expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
             expect(Number(created.final_unit_price)).toBe(2800000);
@@ -8576,6 +8616,8 @@ describe('OrdersService', () => {
           .filter(Boolean);
         expect(reads).toHaveLength(2);
         for (const read of reads) expect(read.where).toEqual({ cancelled_at: null });
+        // El total guardado sale solo de las líneas enviadas.
+        expect(mockPrismaService.orders.update.mock.calls[0][0].data.grand_total).toBe(23800);
       } finally {
         contextSpy.mockRestore();
       }

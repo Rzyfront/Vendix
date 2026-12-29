@@ -252,6 +252,7 @@ import {
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
+import { isOrderLineCartItemId, orderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import {
   ORDER_PROMOTION_CODE_SELECT,
   keptOrderPromotionIds,
@@ -4873,6 +4874,7 @@ export class OrdersService {
     const persistedPool = await this.prisma.order_items.findMany({
       where: {
         order_id: orderId,
+        cancelled_at: null,
         product_id: { in: Array.from(new Set(bookings.map((booking) => booking.product_id))) },
       },
       select: {
@@ -7363,18 +7365,14 @@ export class OrdersService {
           where: { order_id: orderId, cancelled_at: null },
           select: { id: true, product_id: true, product_variant_id: true },
         });
-        const orderItemIdByKey = new Map<string, number>();
-        for (const it of newItemsForBooking) {
-          const k = `${it.product_id ?? 'null'}:${it.product_variant_id ?? 'null'}`;
-          orderItemIdByKey.set(k, it.id);
-        }
-        for (const { item } of itemsWithBooking) {
+        // QUI-1501: dos citas del mismo servicio quedan cada una con su línea.
+        const orderItemIdByLine = pairLinesToOrderItems(dto.items, newItemsForBooking);
+        for (const { item, idx } of itemsWithBooking) {
           if (!item.booking) continue;
-          const k = `${item.product_id ?? 'null'}:${item.product_variant_id ?? 'null'}`;
-          const orderItemId = orderItemIdByKey.get(k);
+          const orderItemId = orderItemIdByLine[idx];
           if (!orderItemId) {
             this.logger.warn(
-              `[editor] booking block present but order_item not found for key=${k}`,
+              `[editor] booking block present but order_item not found for product=${item.product_id ?? 'null'}:${item.product_variant_id ?? 'null'}`,
             );
             continue;
           }
@@ -7388,7 +7386,7 @@ export class OrdersService {
                 order_id: orderId,
                 store_id: storeId,
               },
-              select: { id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, end_date: true, start_time: true, end_time: true },
+              select: { id: true, cart_item_id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, end_date: true, start_time: true, end_time: true },
             });
             if (!existing) {
               throw new VendixHttpException(
@@ -7437,6 +7435,11 @@ export class OrdersService {
             await tx.bookings.update({
               where: { id: b.booking_id },
               data: {
+                // La línea se recreó con otro id: la cita la sigue. Conserva su
+                // prefijo, porque `cart-` decide a qué cuenta va un depósito.
+                cart_item_id: isOrderLineCartItemId(existing.cart_item_id)
+                  ? orderLineCartItemId(orderItemId)
+                  : `oi-${orderItemId}`,
                 provider_id: nextProviderId,
                 date: b.date ? new Date(b.date) : undefined,
                 start_time: b.start_time ?? undefined,

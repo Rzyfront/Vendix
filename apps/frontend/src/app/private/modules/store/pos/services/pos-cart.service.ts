@@ -83,8 +83,8 @@ import {
   ServerPromotion,
   ServerSaleTotals,
 } from './pos-api.service';
+import { formatOrderLineQuantity } from '../../orders/utils/order-line-quantity.util';
 import {
-  formatSaleQuantity,
   isLegacyWeightLine,
   isPresentationLine,
   scannedBarcodeOf,
@@ -1752,7 +1752,7 @@ export class PosCartService {
         return {
           id: Number(row.id),
           name: [line.product.name, line.variant_display_name].filter(Boolean).join(' · '),
-          quantity: formatSaleQuantity(line),
+          quantity: formatOrderLineQuantity(row),
           total: this.roundMoney(line.totalPrice),
           reason: row.cancellation_reason || null,
         };
@@ -5807,7 +5807,8 @@ export function assignOrderBookingsToLines(
     if (at >= 0) assigned[index] = unused.splice(at, 1)[0];
   };
   orderItems.forEach((item, i) =>
-    take(i, (b) => !!b?.cart_item_id && b.cart_item_id === `cart-${item?.id}`),
+    // `oi-`: cita creada al editar la orden (`PUT /editor`).
+    take(i, (b) => [`cart-${item?.id}`, `oi-${item?.id}`].includes(b?.cart_item_id)),
   );
   orderItems.forEach((item, i) => {
     const productId = Number(item?.product_id ?? 0);

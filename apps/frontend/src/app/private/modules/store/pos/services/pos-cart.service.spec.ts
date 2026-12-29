@@ -160,6 +160,29 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
       ]);
     });
 
+    it('el cancelado vendido por medida se muestra en su unidad de venta', async () => {
+      const measured = line(2, 20000, {
+        ...cancelled, quantity: 3000, sale_unit_code_snapshot: 'm', sale_quantity_snapshot: '3',
+      });
+      await firstValueFrom(service.loadFromOrder(buildOrder([line(1, 30000), measured])));
+      expect(service.cartState().cancelledItems?.[0].quantity).toBe('3 m');
+    });
+
+    for (const prefix of ['cart', 'oi']) {
+      it(`con dos citas del mismo servicio, la línea vigente conserva la suya (${prefix}-)`, async () => {
+        const booking = (id: number, lineId: number, date: string) => ({
+          id, cart_item_id: `${prefix}-${lineId}`, product_id: 7, product_variant_id: null,
+          status: 'confirmed', date, start_time: '09:00', end_time: '10:00',
+        });
+        const service7 = (id: number, extra: any = {}) => ({ ...line(7, 20000), id, ...extra });
+        await firstValueFrom(service.loadFromOrder({
+          ...buildOrder([service7(21, cancelled), service7(22)]),
+          bookings: [booking(31, 21, '2030-01-07'), booking(32, 22, '2030-01-08')],
+        }));
+        expect(service.cartState().items.map((item) => item.booking?.booking_id)).toEqual([32]);
+      });
+    }
+
     it('con todo cancelado abre vacía, sin pedir los productos cancelados', async () => {
       await firstValueFrom(service.loadFromOrder(buildOrder([{ ...line(2, 20000, cancelled), products: undefined }])));
       expect(service.cartState().items).toEqual([]);
