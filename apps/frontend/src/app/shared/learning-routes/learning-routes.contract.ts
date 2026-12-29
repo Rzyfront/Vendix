@@ -96,6 +96,8 @@ export const LEARNING_LIMITS = {
   button_label: 60,
   href: 500,
   image_alt: 240,
+  image_prompt: 1200,
+  ai_instruction: 2000,
   note: 160,
   exam_min_questions: 3,
   exam_max_questions: 5,
@@ -512,19 +514,36 @@ export interface LearningAiProposal {
   image_prompts: { slide_key: string; prompt: string }[];
 }
 
+/** Crear una propuesta tarda más que una petición: corre aparte y se consulta. */
+export interface LearningAiJob {
+  status: 'pending' | 'ready' | 'failed';
+  /** Solo en `ready`. */
+  proposal: LearningAiProposal | null;
+  /** Frase para la persona, solo si falló. */
+  error: string | null;
+}
+
 export interface LearningMediaRequest {
   kind: 'audio' | 'image';
   slide_key: string;
-  /** Solo imagen. La voz siempre lee el guion guardado. */
+  /**
+   * Solo imagen: qué se debe ver. Sin ella se repite la última que se pidió para
+   * esa diapositiva. La voz siempre lee el guion guardado.
+   */
   prompt?: string;
 }
 
+/** Lo último que se pidió para una diapositiva. */
 export interface LearningMediaJob {
   slide_key: string;
   kind: 'audio' | 'image';
   status: 'pending' | 'ready' | 'failed';
   /** Frase para la persona, solo si falló. */
   error: string | null;
+  /** Solo imagen: lo que se pidió ver. */
+  prompt?: string;
+  /** Solo imagen lista. */
+  image?: { key: string; url: string | null };
 }
 
 // ── Reglas puras ────────────────────────────────────────────────────────────

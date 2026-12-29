@@ -18,6 +18,7 @@ import {
 } from './import-ai.application';
 import { CRM_CHAT_ORDER_DRAFT_APPLICATION } from './crm-chat-order-ai.application';
 import { VEX_CONVERSATION_APPLICATIONS } from './vex-conversation.application';
+import { LEARNING_ROUTES_AI_APPLICATIONS } from './learning-routes-ai.application';
 import { BANK_RECONCILIATION_CAUSES_APPLICATION } from './bank-reconciliation-ai.application';
 import { PAYMENT_VALIDATION_AI_APPLICATIONS } from './payment-validation-ai.application';
 
@@ -177,6 +178,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     ...VEX_CONVERSATION_APPLICATIONS,
     // QUI-1330 — causa de un movimiento del banco (apagada).
     BANK_RECONCILIATION_CAUSES_APPLICATION,
+    // QUI-1503 — rutas de aprendizaje en Súper Admin.
+    ...LEARNING_ROUTES_AI_APPLICATIONS,
     {
       key: 'invoice_ocr_ingredient',
       ai_feature_category: 'async_queue',

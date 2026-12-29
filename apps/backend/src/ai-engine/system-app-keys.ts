@@ -70,6 +70,10 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'product_image_enhancer',
   'product_image_generator',
   'product_description_creator',
+  // QUI-1503 — rutas de aprendizaje en Súper Admin: propuesta, imagen y voz.
+  'learning_route_designer',
+  'learning_route_image',
+  'learning_route_voice',
   // Universal importer: classifier (K level) and table extractor (L level).
   'import_classifier',
   'import_document_extract',
