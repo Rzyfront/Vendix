@@ -32,8 +32,15 @@ import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { ImportRunControlService } from '../../runs/import-run-control.service';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
-import { OPENING_EXPENSES_KIND } from '../../staging/import-staging-decisions.service';
+import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import { ImportRunLifecycleService } from '../../staging/import-run-lifecycle.service';
+import { ImportRunViewService } from '../../staging/import-run-view.service';
+import { ImportStagingDecisionsService, OPENING_EXPENSES_KIND } from '../../staging/import-staging-decisions.service';
+import { ImportStagingRepository } from '../../staging/import-staging.repository';
+import { ImportStagingService } from '../../staging/import-staging.service';
+import { ImportStagingValidationService } from '../../staging/import-staging-validation.service';
 import { importDecisionKey } from '../../staging/staging.types';
 import { ChartOfAccountsImportTargetsRegistrar } from '../accounting/chart-of-accounts.import-target';
 import { OpeningBalancesImportTargetsRegistrar } from '../accounting/opening-balances.import-target';
@@ -56,6 +63,7 @@ import type { ExpensesImportTarget } from './expenses.import-target';
 
 const JOB = 'import-apply-u541-l1';
 const PERMISSIONS = [
+  'store:imports:use',
   'store:accounting:journal_entries:create',
   'store:accounting:journal_entries:post',
   'store:accounting:journal_entries:read',
@@ -389,6 +397,169 @@ describeDestructiveE2E('u5-41 · gastos anteriores a los saldos iniciales (Postg
     await execute(store, yes);
     expect((await errorsOf(yes)).map((e) => e.code)).toEqual(['opening_changed', 'opening_changed']);
     expect((await expensesOf(store)).filter((e) => iso(e.expense_date) <= CUTOFF)).toEqual([]);
+  });
+
+  // ── «Reintentar filas con error» ─────────────────────────────────────────
+
+  /** Las celdas del archivo de una importación: el reintento las vuelve a leer. */
+  async function withCells(job: ImportApplyJobData): Promise<void> {
+    for (const table of await db().import_tables.findMany({ where: { run_id: job.run_id } })) {
+      const rows = await db().import_staging_rows.findMany({ where: { table_id: table.id } });
+      const fields = Object.keys(rows[0].data);
+      await db().import_tables.update({
+        where: { id: table.id },
+        data: { layout: 'grid', column_map: fields.map((field, column_index) => ({ column_index, header: field, field })) },
+      });
+      for (const row of rows) await db().import_staging_rows.update({ where: { id: row.id }, data: { raw: { cells: fields.map((f) => String(row.data[f] ?? '')) } } });
+    }
+  }
+  /** Los botones de Listo y Revisar, con los servicios de sus rutas. */
+  function screen(store: SpecStore) {
+    const none = {} as any;
+    const repo = new ImportStagingRepository(prisma);
+    const access = new ImportRunAccessService(prisma);
+    const decisions = new ImportStagingDecisionsService(prisma);
+    const validation = new ImportStagingValidationService(prisma, repo, registry, decisions);
+    const view = new ImportRunViewService(prisma, repo, registry, decisions, access, { forStore: async () => ({}) } as any, undefined, undefined, undefined, undefined, undefined, validation);
+    const staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
+    const control = new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), new ImportApplyRepository(), none, none, none, { log: async () => undefined } as any, none, none, none);
+    const lifecycle = new ImportRunLifecycleService(
+      prisma, none, access, view, decisions, none, { launch: async () => undefined } as any, { secure: async () => [], discardIfEnded: async () => undefined } as any,
+    );
+    const runOf = (public_id: string) => db().import_runs.findUniqueOrThrow({ where: { public_id } });
+    return {
+      /** «Reintentar filas con error»: la importación hija, con sus filas releídas. */
+      async retry(of: ImportApplyJobData): Promise<string> {
+        await withCells(of);
+        const { public_id } = await inStore(store, () => control.retryErrors(of.public_id));
+        await inStore(store, () => staging.reviewRetried(public_id));
+        return public_id;
+      },
+      /** La tarjeta de los gastos anteriores al corte; `null` = no hay. */
+      async card(public_id: string): Promise<any> {
+        const { id } = await runOf(public_id);
+        const card = await db().import_decisions.findFirst({ where: { run_id: id, kind: OPENING_EXPENSES_KIND, status: { not: 'obsolete' } } });
+        // `bigint` no se puede imprimir cuando una comparación falla.
+        return card && { id: Number(card.id), status: card.status, chosen: card.chosen, suggested: card.suggested };
+      },
+      async answer(public_id: string, value: string): Promise<void> {
+        const [{ revision }, card] = [await runOf(public_id), await this.card(public_id)];
+        await inStore(store, () => staging.decide(public_id, BigInt(card.id), { revision, value }));
+      },
+      async rows(public_id: string): Promise<[string, string[]][]> {
+        const { id } = await runOf(public_id);
+        const rows = await db().import_staging_rows.findMany({ where: { run_id: id }, orderBy: { id: 'asc' } });
+        return rows.map((r: any) => [r.action, (r.errors ?? []).map((e: any) => e.code)]);
+      },
+      confirm: async (public_id: string) => {
+        const { revision } = await runOf(public_id);
+        return inStore(store, () => lifecycle.confirm(public_id, { revision }));
+      },
+      /** «Cargar» y la carga que encola. */
+      async load(public_id: string): Promise<ImportApplyJobData> {
+        await this.confirm(public_id);
+        const run = await db().import_runs.update({ where: { public_id }, data: { apply_job_id: JOB } });
+        const job = {
+          run_id: run.id, public_id, store_id: store.store_id, organization_id: store.organization_id, user_id: store.user_id, roles: [], permissions: PERMISSIONS,
+          request_id: `import-run-${public_id}`, kind: 'confirm', queued_attempts: 0, enqueued_at: new Date().toISOString(),
+        } as ImportApplyJobData;
+        await execute(store, job);
+        return job;
+      },
+    };
+  }
+  const RECEIPT: Sheet = {
+    target: 'expenses',
+    header: [{ key: 'Fecha', value: '05/12/2026' }, { key: 'Total', value: '30000' }],
+    rows: [{ description: 'Resma', amount: 10_000 }, { description: 'Tinta', amount: 20_000 }],
+  };
+  /** Revisada sin saldos y cargada con ellos: lo anterior al corte queda con error. */
+  async function lateOpening(store: SpecStore, ...sheets: Sheet[]): Promise<ImportApplyJobData> {
+    const job = await createRun(store, sheets);
+    await review(store, job, 'expenses');
+    await loadOpening(store);
+    await execute(store, job);
+    expect(new Set((await errorsOf(job)).map((e) => e.code))).toEqual(new Set(['opening_changed']));
+    return job;
+  }
+
+  it('reintento, saldos cargados después de Revisar: pregunta con el corte de hoy; con «No» los carga, una sola vez cada uno', async () => {
+    const store = await createStore();
+    const at = screen(store);
+    const child = await at.retry(await lateOpening(store, AROUND));
+    expect(await at.card(child)).toMatchObject({ status: 'open', suggested: { subject: CUTOFF, details: { count: 2, amount: 300 } } });
+    expect((await db().import_runs.findUniqueOrThrow({ where: { public_id: child } })).status).toBe('needs_input');
+    await expect(at.confirm(child)).rejects.toBeDefined();
+    await at.answer(child, NO);
+    expect(await at.rows(child)).toEqual([['create', []], ['create', []]]);
+    const loaded = await at.load(child);
+    expect(await errorsOf(loaded)).toEqual([]);
+    // El del 1 de enero ya lo había cargado la primera importación.
+    expect(await saved(store)).toEqual([['2026-12-30', 'pending'], ['2026-12-31', 'pending'], ['2027-01-01', 'pending']]);
+  });
+
+  it('reintento, saldos cargados después de Revisar: con «Sí» no los carga y cada fila lo dice', async () => {
+    const store = await createStore();
+    const at = screen(store);
+    const child = await at.retry(await lateOpening(store, AROUND));
+    await at.answer(child, YES);
+    expect(await at.rows(child)).toEqual([['skip', ['excluded_by_decision']], ['skip', ['excluded_by_decision']]]);
+    expect(await saved(store)).toEqual([['2027-01-01', 'pending']]);
+  });
+
+  it('reintento, respondió «Sí» y anuló los saldos: la pregunta se retira y los gastos se cargan', async () => {
+    const store = await createStore();
+    const at = screen(store);
+    const entry = await loadOpening(store);
+    const job = await createRun(store, [AROUND]);
+    await answer(job, null, OPENING_EXPENSES_KIND, YES, await ask(store, job));
+    await review(store, job, 'expenses');
+    await voidOpening(store, entry);
+    await execute(store, job);
+    expect((await errorsOf(job)).map((e) => e.code)).toEqual(['opening_changed', 'opening_changed']);
+
+    const child = await at.retry(job);
+    expect([await at.card(child), await at.rows(child)]).toEqual([null, [['create', []], ['create', []]]]);
+    expect(await errorsOf(await at.load(child))).toEqual([]);
+    expect(await saved(store)).toEqual([['2026-12-30', 'pending'], ['2026-12-31', 'pending'], ['2027-01-01', 'pending']]);
+  });
+
+  it.each([['Sí', YES], ['No', NO]])('reintento, respondió «%s» y cambió el corte: vuelve a preguntar y la respuesta vieja no vale', async (_label, old) => {
+    const store = await createStore();
+    const at = screen(store);
+    const entry = await loadOpening(store);
+    const job = await createRun(store, [AROUND]);
+    await answer(job, null, OPENING_EXPENSES_KIND, old, await ask(store, job));
+    await review(store, job, 'expenses');
+    await voidOpening(store, entry);
+    await loadOpening(store, '30/12/2026');
+    await execute(store, job);
+    expect(new Set((await errorsOf(job)).map((e) => e.code))).toEqual(new Set(['opening_changed']));
+
+    const child = await at.retry(job);
+    const card = await at.card(child);
+    expect(card).toMatchObject({ status: 'open', chosen: null, suggested: { subject: '2026-12-30', details: { count: 1, amount: 100 } } });
+    expect((await at.rows(child)).every(([action]) => action === 'create')).toBe(true);
+    await expect(at.answer(child, old)).rejects.toBeDefined();
+    await at.answer(child, 'not_included:2026-12-30');
+    expect(await errorsOf(await at.load(child))).toEqual([]);
+    expect(await saved(store)).toEqual([['2026-12-30', 'pending'], ['2026-12-31', 'pending'], ['2027-01-01', 'pending']]);
+  });
+
+  it('reintento de un recibo de varias líneas: pregunta por un solo gasto, y con «No» carga uno con su fecha y su total', async () => {
+    const store = await createStore();
+    const at = screen(store);
+    const child = await at.retry(await lateOpening(store, RECEIPT, expenses(['2027-01-01', 400])));
+    expect(await at.card(child)).toMatchObject({ status: 'open', suggested: { subject: CUTOFF, details: { count: 1, amount: 30_000 } } });
+    await at.answer(child, YES);
+    expect((await at.rows(child)).map(([action]) => action)).toEqual(['skip', 'skip']);
+    const { id } = await at.card(child);
+    await db().import_decisions.update({ where: { id }, data: { status: 'open', chosen: Prisma.DbNull } });
+    await at.answer(child, NO);
+    expect(await errorsOf(await at.load(child))).toEqual([]);
+    expect((await expensesOf(store)).map((e) => [iso(e.expense_date), Number(e.amount), e.state])).toEqual([
+      ['2026-12-05', 30_000, 'pending'], ['2027-01-01', 400, 'pending'],
+    ]);
   });
 
   it('saldos anulados, contabilidad apagada, plan sin asientos u otra tienda: no se pregunta, ni al revisar ni al aprobar', async () => {

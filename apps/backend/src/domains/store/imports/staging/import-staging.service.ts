@@ -190,9 +190,9 @@ export class ImportStagingService {
 
   /**
    * «Reintentar filas con error»: the rows that were fine and only missed
-   * their turn (another operation had the record, the time ran out, or the
-   * rest of a sheet that loads whole or not at all failed) are read
-   * again, so they are ready to load, with the choice they had and what they
+   * their turn (another operation had the record, the time ran out, the opening
+   * balances changed after the review, or the rest of a sheet that loads whole
+   * or not at all failed) are read again, so they are ready to load, with the choice they had and what they
    * change TODAY. The other ones keep their error until the person corrects
    * them. A failure here leaves the retry as it was; asking again repeats it.
    */
@@ -1108,7 +1108,8 @@ export class ImportStagingService {
    * After «Quitar archivo» (u6-27): the stock sheets of the other files are
    * validated again, because what they load is what the run creates, and so
    * are the documents that said the removed file repeated them (u4-07). The
-   * expenses, because that file may have had their opening balances (u5-41). The file
+   * expenses, because that file may have had their opening balances, and their
+   * question, which goes away with the last of them (u5-41). The file
    * is already gone: a failure here is not one of the removal, and the load
    * rejects by itself the stock of a product nobody creates.
    */
@@ -1119,7 +1120,8 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock')) &&
+      (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
     ) {
       return { revision };
     }

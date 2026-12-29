@@ -84,7 +84,7 @@ export const openingExpenseIncludedText = (cutoff: string): string =>
 
 /** The balances are not the ones of the review: nothing is loaded or left out on an old answer. */
 export const OPENING_EXPENSES_CHANGED =
-  'Tus saldos iniciales cambiaron después de que revisaste la importación. Usa «Reintentar filas con error» y responde otra vez si ya incluyen este gasto';
+  'Tus saldos iniciales cambiaron después de que revisaste la importación. Usa «Reintentar filas con error» (o vuelve a subir el archivo, si no se cargó nada) y responde otra vez si ya incluyen este gasto';
 
 /**
  * Cut-off the expenses of this import are compared with. In the preview, also

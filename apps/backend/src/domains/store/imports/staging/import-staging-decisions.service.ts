@@ -132,6 +132,8 @@ function listsMore(kind: string, suggested: unknown, details: Record<string, unk
   const known = new Set(listed(before?.accounts).map(nameOf));
   // With more repeated entries than fit in the list, fewer of them show others: only their count tells.
   const cut = kind === 'journal_repeated' && Number(before?.count ?? 0) > known.size;
+  // It names no expense: as many of them that add up to more are other ones (u5-41).
+  if (kind === OPENING_EXPENSES_KIND && Number(details?.amount ?? 0) > Number(before?.amount ?? 0)) return true;
   return (!cut && listed(details?.accounts).some((a) => !known.has(nameOf(a)))) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
 }
 

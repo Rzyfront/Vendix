@@ -1137,6 +1137,11 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         await again();
         expect([live()[0].status, seen(), fresh(w, run).status]).toEqual(['open', undefined, 'needs_input']);
         await decide('not_included:2026-12-31');
+        // As many as before, but they add up to more: they are other ones.
+        openingCard.mockResolvedValue({ ...card('2026-12-31', 3), details: { ...card('2026-12-31', 3).details, amount: 31 } });
+        await again();
+        expect([live()[0].status, seen()]).toEqual(['open', undefined]);
+        await decide('not_included:2026-12-31');
         // Another cut-off.
         openingCard.mockResolvedValue(card('2026-11-30', 3));
         await again();
@@ -1145,6 +1150,52 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         openingCard.mockResolvedValue(null);
         await again();
         expect([live(), seen(), fresh(w, run).status]).toEqual([[], undefined, 'ready']);
+      });
+
+      describe('gastos anteriores al corte (u5-41): cuándo se vuelve a mirar la pregunta', () => {
+        const KIND = 'opening_includes_expenses';
+        const CARD = { subject: '2026-12-31', options: [option('included:2026-12-31'), option('not_included:2026-12-31')], details: { message: '¿?', count: 1, amount: 10, cutoff_date: '2026-12-31' } };
+        async function asking(rows: string[][]) {
+          const openingCard = jest.fn(async (_tenant: unknown, _run: number): Promise<any> => CARD);
+          const expenses = {
+            ...fakeHandler({ key: 'expenses', fields: [field('amount', 'Total', true, ['total'])], matchKeys: [], movements: ['create'] }),
+            openingCard,
+          };
+          const w = build({ handlers: [expenses as any] });
+          const { run, tableId } = await analyzed(w, AUTHOR, rows, {
+            target_key: 'expenses', movement: 'create', column_map: [{ column_index: 0, header: 'Total', field: 'amount', decided_by: 'rule' }],
+          });
+          await asUser(AUTHOR, async () => {
+            await w.validation.revalidateTable(await w.access.reload(run), tableId);
+            await w.decisions.settle(await w.access.reload(run));
+          });
+          const status = () => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === KIND).map((c: any) => c.status);
+          return { w, run, tableId, openingCard, status };
+        }
+
+        it('quitar el único archivo de gastos retira la pregunta, y la importación deja de esperarla', async () => {
+          const t = await asking([['50']]);
+          expect([t.status(), fresh(t.w, t.run).status]).toEqual([['open'], 'needs_input']);
+          for (const name of ['import_staging_rows', 'import_tables'] as const) {
+            const rows = (t.w.db as any).rows(name);
+            for (const row of rows) row.run_id = -1;
+          }
+          t.openingCard.mockResolvedValue(null);
+          await asUser(AUTHOR, () => t.w.staging.refreshStockSheets(t.run.public_id, fresh(t.w, t.run).revision));
+          expect(t.status()).toEqual(['obsolete']);
+          expect(fresh(t.w, t.run).status).toBe('ready');
+        });
+
+        it('corregir muchas filas a la vez suma los gastos una sola vez, al final', async () => {
+          const t = await asking(Array.from({ length: 1_001 }, () => ['50']));
+          for (const row of rowsOf(t.w, t.tableId)) Object.assign(row, { status: 'error', errors: [{ code: 'mal', message: 'mal', severity: 'error' }] });
+          t.openingCard.mockClear();
+          t.openingCard.mockResolvedValue({ ...CARD, details: { ...CARD.details, count: 1_001 } });
+          const { updated } = (await asUser(AUTHOR, () =>
+            t.w.staging.bulk(t.run.public_id, t.tableId, { revision: fresh(t.w, t.run).revision, filter: { error_code: 'mal' }, set: { column: '0', value: '70' } } as any),
+          )) as any;
+          expect([updated, t.openingCard.mock.calls.length]).toEqual([1_001, 1]);
+        });
       });
 
       it('dos hojas de saldos a favor (u6-09): validar una vuelve a leer las que siguen, que muestran el «antes», y no las anteriores', async () => {

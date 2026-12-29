@@ -494,7 +494,8 @@ export class ImportStagingValidationService {
    * table when its target decides it as one ({@link decidesWholeTable}).
    * `documents: false` when the caller checks the document once, after its
    * last page. `batch`: one of the pages of a mass action; the caller counts
-   * the repeated rows of the table once, with {@link closeBatch}.
+   * the repeated rows of the table, and asks about its expenses, once, with
+   * {@link closeBatch}.
    */
   async revalidateRows(
     run: StagingRunRecord,
@@ -527,13 +528,15 @@ export class ImportStagingValidationService {
     if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) {
       await this.revalidateStockSheets(run, ctx.table, undefined, { stock: ctx.table.target_key !== 'customers' });
     }
-    if (ctx.table.target_key === EXPENSES_TARGET) await this.revalidateOpeningExpenses(run);
+    if (ctx.table.target_key === EXPENSES_TARGET && !batch) await this.revalidateOpeningExpenses(run);
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
-  /** The `duplicate` card of a mass action, once all its pages are validated. */
+  /** The cards of a mass action that look at the whole table, once all its pages are validated. */
   async closeBatch(run: StagingRunRecord, tableId: bigint, batch: StagingEditBatch): Promise<void> {
-    if (batch.duplicate) await this.countRepeats(await this.contextOf(run, tableId), null);
+    const ctx = await this.contextOf(run, tableId);
+    if (batch.duplicate) await this.countRepeats(ctx, null);
+    if (ctx.table.target_key === EXPENSES_TARGET) await this.revalidateOpeningExpenses(run);
   }
 
   /**

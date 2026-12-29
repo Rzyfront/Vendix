@@ -1088,7 +1088,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
         create: (dto: Parameters<ExpensesService['create']>[0], options: Parameters<ExpensesService['create']>[1]) =>
           real.create(calls++ === 0 ? { ...dto, category_id: foreign } : dto, options),
       } as unknown as ExpensesService;
-      const target = new ExpensesImportTarget({ withoutScope: () => h.tx } as never, writer, forbidden('flow'));
+      const target = new ExpensesImportTarget({ withoutScope: () => h.tx } as never, writer, forbidden('flow'), NO_OPENINGS);
       const results = await w.as(() => target.applyPage(rows, applyCtx(w)));
       expect(results.map((r) => r.status)).toEqual(['error', 'created']);
       expect(results[0].error).toMatchObject({ code: 'writer_rejected' });
