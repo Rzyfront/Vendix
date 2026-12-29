@@ -15,13 +15,13 @@ import {
   MatchablePayment,
   NoticeCandidate,
   PaymentListSource,
-  PaymentSourceType,
   PaymentValidationState,
-  VALIDATABLE_SOURCES,
   formatPaymentRef,
   parsePaymentRef,
 } from '../payment-validation.types';
 import { lastDigits, PaymentMatchingService } from './payment-matching.service';
+import { bankNoticesSince } from './bank-connection.util';
+import { LISTED_BEFORE_VERIFICATION, paymentSourceSql } from './payment-source.sql';
 import { noticeBankAgrees } from './payment-scoring';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
 import { DISCLAIMER_PENDING } from '../auto/payment-auto-rules';
@@ -43,6 +43,10 @@ const ORIGIN_TYPE: Record<PaymentListSource, string> = {
   payment_request: 'payment_request',
   layaway_payment: 'layaway_plan',
   lodging_payment: 'lodging_reservation',
+  lodging_deposit: 'lodging_reservation',
+  service_deposit: 'booking',
+  ar_payment: 'accounts_receivable',
+  route_stop: 'dispatch_route',
 };
 
 export interface PaymentCenterItem {
@@ -67,6 +71,10 @@ export interface PaymentCenterItem {
   validation_state: PaymentValidationState;
   /** Quién lo validó (`assistant` = validación automática); null si no está validado. */
   validation_source: 'manual' | 'assistant' | null;
+  /** QUI-1488: dinero ya cobrado; verificarlo no lo mueve. */
+  collected: boolean;
+  /** La tienda recibe avisos del banco. Sin ellos la marca dice «Sin verificar». */
+  bank_connected: boolean;
   has_receipt: boolean;
   channel: string | null;
   created_at: string | null;
@@ -127,172 +135,9 @@ export class PaymentCenterQueryService {
 
   // ==================== SQL ====================
 
-  /**
-   * Un SELECT por origen con las mismas columnas y el scope de tienda explícito.
-   * Público: el panel «Plata protegida» (QUI-1463) suma de esta misma fuente.
-   */
+  /** Fuente única de los pagos de la tienda (ver `payment-source.sql.ts`). */
   static unionSql(storeId: number): Prisma.Sql {
-    const orderPayments = Prisma.sql`
-      SELECT
-        'order_payment'::text AS source_type, p.id AS source_id,
-        o.id AS order_id, o.order_number::text AS origin_number,
-        NULL::int AS payment_request_id, NULL::int AS layaway_plan_id, NULL::int AS reservation_id,
-        u.id AS customer_id,
-        COALESCE(NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), o.customer_alias::text) AS customer_name,
-        u.email::text AS customer_email, u.document_number::text AS customer_document,
-        sys.type::text AS method_type,
-        COALESCE(NULLIF(BTRIM(spm.display_name), ''), sys.display_name, sys.name)::text AS method_name,
-        ba.id AS bank_account_id, ba.name::text AS bank_account_name, ba.account_number::text AS bank_account_number,
-        p.amount::numeric AS amount, p.currency::text AS currency, p.state::text AS state,
-        CASE
-          WHEN r.status::text = 'validated' THEN 'validated'
-          WHEN p.state::text = 'pending' AND sys.id IS NOT NULL
-            -- D15: solo transferencias (mismo criterio que isValidatableTransfer).
-            AND sys.type::text = 'bank_transfer'
-            AND sys.processing_mode::text <> 'ON_DELIVERY'
-            AND o.state::text = 'pending_payment'
-            AND (r.id IS NULL OR r.status::text = 'pending'
-              OR (r.status::text = 'rejected' AND p.receipt_uploaded_at IS NOT NULL
-                  AND (p.receipt_uploaded_at AT TIME ZONE 'UTC') > r.rejected_at))
-            THEN 'pending'
-          -- Rechazado y luego cobrado por «Registrar pago»: manda el estado real.
-          WHEN r.status::text = 'rejected' AND p.state::text NOT IN ('succeeded', 'captured') THEN 'rejected'
-          ELSE 'not_required'
-        END AS validation_state,
-        (p.receipt_s3_key IS NOT NULL) AS has_receipt, p.receipt_s3_key::text AS receipt_s3_key,
-        p.receipt_uploaded_at AS receipt_uploaded_at,
-        o.channel::text AS channel,
-        COALESCE(p.transaction_id, p.gateway_reference)::text AS reference,
-        CONCAT_WS(' ', p.transaction_id, p.gateway_reference) AS search_refs,
-        o.state::text AS order_state,
-        p.created_at AS created_at, p.paid_at AS paid_at, p.created_at AS registered_at,
-        (r.validated_at AT TIME ZONE 'UTC') AS validated_at,
-        (r.rejected_at AT TIME ZONE 'UTC') AS rejected_at,
-        CASE WHEN r.status::text = 'validated' THEN r.validation_source::text END AS validation_source
-      FROM payments p
-      JOIN orders o ON o.id = p.order_id
-      LEFT JOIN users u ON u.id = o.customer_id
-      LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
-      LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
-      LEFT JOIN bank_accounts ba ON ba.id = p.bank_account_id
-      LEFT JOIN payment_validation_records r
-        ON r.store_id = ${storeId} AND r.source_type = 'order_payment' AND r.source_id = p.id
-      WHERE o.store_id = ${storeId}
-    `;
-
-    const paymentRequests = Prisma.sql`
-      SELECT
-        'payment_request'::text, pr.id,
-        NULL::int, pr.purpose::text,
-        pr.id, NULL::int, NULL::int,
-        u.id,
-        NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
-        u.email::text, u.document_number::text,
-        COALESCE(sys.type::text, CASE WHEN pr.transfer_submitted_at IS NOT NULL THEN 'bank_transfer' END),
-        COALESCE(NULLIF(BTRIM(spm.display_name), ''), sys.display_name, sys.name)::text,
-        NULL::int, NULL::text, NULL::text,
-        pr.amount::numeric, pr.currency::text,
-        CASE pr.status::text
-          WHEN 'paid' THEN 'succeeded'
-          WHEN 'expired' THEN 'cancelled'
-          WHEN 'cancelled' THEN 'cancelled'
-          ELSE 'pending'
-        END,
-        CASE
-          WHEN r.status::text = 'validated' THEN 'validated'
-          WHEN pr.status::text = 'awaiting_confirmation'
-            AND (r.id IS NULL OR r.status::text = 'pending'
-              OR (r.status::text = 'rejected' AND pr.transfer_submitted_at IS NOT NULL
-                  AND pr.transfer_submitted_at > r.rejected_at))
-            THEN 'pending'
-          WHEN r.status::text = 'rejected' AND pr.status::text <> 'paid' THEN 'rejected'
-          ELSE 'not_required'
-        END,
-        (pr.transfer_receipt_s3_key IS NOT NULL), pr.transfer_receipt_s3_key::text,
-        (pr.transfer_submitted_at AT TIME ZONE 'UTC'),
-        NULL::text,
-        pr.transfer_reference::text,
-        COALESCE(pr.transfer_reference, '')::text,
-        NULL::text,
-        (pr.created_at AT TIME ZONE 'UTC'), (pr.paid_at AT TIME ZONE 'UTC'),
-        (COALESCE(pr.transfer_submitted_at, pr.created_at) AT TIME ZONE 'UTC'),
-        (r.validated_at AT TIME ZONE 'UTC'), (r.rejected_at AT TIME ZONE 'UTC'),
-        CASE WHEN r.status::text = 'validated' THEN r.validation_source::text END
-      FROM payment_requests pr
-      LEFT JOIN service_deposits sd ON sd.payment_request_id = pr.id AND sd.store_id = ${storeId}
-      LEFT JOIN users u ON u.id = sd.customer_id
-      LEFT JOIN store_payment_methods spm ON spm.id = pr.transfer_store_payment_method_id
-      LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
-      LEFT JOIN payment_validation_records r
-        ON r.store_id = ${storeId} AND r.source_type = 'payment_request' AND r.source_id = pr.id
-      WHERE pr.store_id = ${storeId}
-    `;
-
-    const layawayPayments = Prisma.sql`
-      SELECT
-        'layaway_payment'::text, lp.id,
-        NULL::int, pl.plan_number::text,
-        NULL::int, pl.id, NULL::int,
-        u.id,
-        NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
-        u.email::text, u.document_number::text,
-        sys.type::text,
-        COALESCE(NULLIF(BTRIM(spm.display_name), ''), sys.display_name, sys.name)::text,
-        NULL::int, NULL::text, NULL::text,
-        lp.amount::numeric, lp.currency::text, lp.state::text,
-        'not_required'::text,
-        FALSE, NULL::text, NULL::timestamp,
-        NULL::text,
-        lp.transaction_id::text,
-        COALESCE(lp.transaction_id, '')::text,
-        NULL::text,
-        lp.created_at, lp.paid_at, lp.created_at,
-        NULL::timestamp, NULL::timestamp, NULL::text
-      FROM layaway_payments lp
-      JOIN layaway_plans pl ON pl.id = lp.layaway_plan_id
-      LEFT JOIN users u ON u.id = pl.customer_id
-      LEFT JOIN store_payment_methods spm ON spm.id = lp.store_payment_method_id
-      LEFT JOIN system_payment_methods sys ON sys.id = spm.system_payment_method_id
-      WHERE pl.store_id = ${storeId}
-    `;
-
-    const lodgingPayments = Prisma.sql`
-      SELECT
-        'lodging_payment'::text, lp.id,
-        NULL::int, lr.reservation_number::text,
-        NULL::int, NULL::int, lr.id,
-        u.id,
-        NULLIF(BTRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
-        u.email::text, u.document_number::text,
-        lp.method::text, lp.method::text,
-        NULL::int, NULL::text, NULL::text,
-        lp.amount::numeric, NULL::text,
-        CASE lp.status::text
-          WHEN 'completed' THEN 'succeeded'
-          WHEN 'cancelled' THEN 'cancelled'
-          ELSE 'pending'
-        END,
-        'not_required'::text,
-        FALSE, NULL::text, NULL::timestamp,
-        NULL::text,
-        lp.transaction_id::text,
-        COALESCE(lp.transaction_id, '')::text,
-        NULL::text,
-        lp.created_at, lp.paid_at, lp.created_at,
-        NULL::timestamp, NULL::timestamp, NULL::text
-      FROM lodging_reservation_payments lp
-      JOIN lodging_reservations lr ON lr.id = lp.reservation_id
-      LEFT JOIN users u ON u.id = lr.customer_id
-      WHERE lp.store_id = ${storeId}
-    `;
-
-    return Prisma.sql`
-      WITH src AS (
-        ${orderPayments} UNION ALL ${paymentRequests}
-        UNION ALL ${layawayPayments} UNION ALL ${lodgingPayments}
-      ),
-      u AS (SELECT src.*, COALESCE(src.paid_at, src.created_at) AS effective_at FROM src)
-    `;
+    return paymentSourceSql(storeId);
   }
 
   /** Rango de fechas (zona de la tienda); extremos opcionales. */
@@ -358,20 +203,22 @@ export class PaymentCenterQueryService {
     return { page, limit, offset: (page - 1) * limit };
   }
 
+  /** Solo cambia el texto de la marca: si no se puede leer, el listado sale igual. */
+  private async bankConnected(storeId: number): Promise<boolean> {
+    try {
+      return (await bankNoticesSince(this.prisma, storeId)) !== null;
+    } catch (error) {
+      this.logger.warn(`Bank connection unknown store=${storeId}: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
   private toWhere(conditions: Prisma.Sql[]): Prisma.Sql {
     return conditions.length ? Prisma.join(conditions, ' AND ') : Prisma.sql`TRUE`;
   }
 
-  private mapRow(r: any): PaymentCenterItem {
+  private mapRow(r: any, bankConnected: boolean): PaymentCenterItem {
     const sourceType = r.source_type as PaymentListSource;
-    const originId =
-      sourceType === 'order_payment'
-        ? r.order_id
-        : sourceType === 'payment_request'
-          ? r.payment_request_id
-          : sourceType === 'layaway_payment'
-            ? r.layaway_plan_id
-            : r.reservation_id;
     const customerId = r.customer_id ?? null;
     const methodPresent = r.method_type || r.method_name;
     return {
@@ -380,7 +227,7 @@ export class PaymentCenterQueryService {
       source_id: Number(r.source_id),
       origin: {
         type: ORIGIN_TYPE[sourceType],
-        id: originId != null ? Number(originId) : null,
+        id: r.origin_id != null ? Number(r.origin_id) : null,
         number: r.origin_number ?? null,
         order_id: r.order_id != null ? Number(r.order_id) : null,
         payment_request_id: r.payment_request_id != null ? Number(r.payment_request_id) : null,
@@ -402,6 +249,8 @@ export class PaymentCenterQueryService {
       state: r.state,
       validation_state: r.validation_state,
       validation_source: r.validation_source ?? null,
+      collected: !!r.collected,
+      bank_connected: bankConnected,
       has_receipt: !!r.has_receipt,
       channel: r.channel ?? null,
       created_at: toIso(r.created_at),
@@ -421,13 +270,14 @@ export class PaymentCenterQueryService {
     const orderBy = Prisma.raw(`${sortExpr} ${dir}, u.source_type ${dir}, u.source_id ${dir}`);
     const union = PaymentCenterQueryService.unionSql(storeId);
 
-    const [countRows, rows] = await Promise.all([
+    const [bankConnected, countRows, rows] = await Promise.all([
+      this.bankConnected(storeId),
       this.db.$queryRaw(Prisma.sql`${union} SELECT COUNT(*) AS total FROM u WHERE ${where}`),
       this.db.$queryRaw(
         Prisma.sql`${union} SELECT u.* FROM u WHERE ${where} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
       ),
     ]);
-    const items = (rows as any[]).map((r) => ({ ...this.mapRow(r), match: null as NoticeCandidate | null }));
+    const items = (rows as any[]).map((r) => ({ ...this.mapRow(r, bankConnected), match: null as NoticeCandidate | null }));
     // Ticket 4: pending rows carry the assistant confidence, same as the queue.
     if (query.include_match !== false) {
       await this.attachMatches(rows as any[], items, (item) => item.validation_state === 'pending');
@@ -455,7 +305,7 @@ export class PaymentCenterQueryService {
     if (!settings.enabled) return;
     const matchable: MatchablePayment[] = picked.map(({ item, row: r }) => ({
       ref: item.ref,
-      source_type: r.source_type as PaymentSourceType,
+      source_type: r.source_type as PaymentListSource,
       source_id: Number(r.source_id),
       amount: toNum(r.amount),
       registered_at: r.registered_at instanceof Date ? r.registered_at : new Date(r.registered_at),
@@ -490,12 +340,14 @@ export class PaymentCenterQueryService {
     };
     const and = (parts: Prisma.Sql[]) => (parts.length ? Prisma.join(parts, ' AND ') : Prisma.sql`TRUE`);
     const cashStates = Prisma.join([...CASH_INCOME_PAYMENT_STATES]);
+    const listed = Prisma.join([...LISTED_BEFORE_VERIFICATION]);
+    const received = Prisma.sql`u.state IN (${cashStates}) AND u.source_type IN (${listed}) AND ${and(inRange('u.effective_at'))}`;
 
     const rows: any[] = await this.db.$queryRaw(Prisma.sql`
       ${PaymentCenterQueryService.unionSql(storeId)}
       SELECT
-        COALESCE(SUM(u.amount) FILTER (WHERE u.state IN (${cashStates}) AND ${and(inRange('u.effective_at'))}), 0) AS received_amount,
-        COUNT(*) FILTER (WHERE u.state IN (${cashStates}) AND ${and(inRange('u.effective_at'))}) AS received_count,
+        COALESCE(SUM(u.amount) FILTER (WHERE ${received}), 0) AS received_amount,
+        COUNT(*) FILTER (WHERE ${received}) AS received_count,
         COALESCE(SUM(u.amount) FILTER (WHERE u.validation_state = 'pending'), 0) AS pending_amount,
         COUNT(*) FILTER (WHERE u.validation_state = 'pending') AS pending_count,
         COALESCE(SUM(u.amount) FILTER (WHERE u.validation_state = 'validated'
@@ -516,13 +368,12 @@ export class PaymentCenterQueryService {
 
   // ==================== QUEUE ====================
 
-  /** Cola «Por validar»: solo pendientes validables, los más antiguos primero. */
+  /** Cola «Por verificar»: primero lo que tiene una venta esperando y, en cada grupo, lo más antiguo. */
   async queue(query: PaymentCenterQueryDto) {
     const storeId = this.getStoreId();
     const tz = await resolveStoreTimezone(this.prisma, storeId);
     const conditions = [
       Prisma.sql`u.validation_state = 'pending'`,
-      Prisma.sql`u.source_type IN (${Prisma.join([...VALIDATABLE_SOURCES])})`,
       ...this.buildFilters(
         { ...query, validation_state: undefined, validation_source: undefined, state: undefined, source: undefined },
         this.resolveRange(query, tz),
@@ -532,16 +383,17 @@ export class PaymentCenterQueryService {
     const { page, limit, offset } = this.paging(query);
     const union = PaymentCenterQueryService.unionSql(storeId);
 
-    const [countRows, rows] = await Promise.all([
+    const [bankConnected, countRows, rows] = await Promise.all([
+      this.bankConnected(storeId),
       this.db.$queryRaw(Prisma.sql`${union} SELECT COUNT(*) AS total FROM u WHERE ${where}`),
       this.db.$queryRaw(
         Prisma.sql`${union} SELECT u.* FROM u WHERE ${where}
-          ORDER BY u.registered_at ASC, u.source_type ASC, u.source_id ASC LIMIT ${limit} OFFSET ${offset}`,
+          ORDER BY u.collected ASC, u.registered_at ASC, u.source_type ASC, u.source_id ASC LIMIT ${limit} OFFSET ${offset}`,
       ),
     ]);
 
     const items = (rows as any[]).map((r) => ({
-      ...this.mapRow(r),
+      ...this.mapRow(r, bankConnected),
       registered_at: toIso(r.registered_at),
       match: null as NoticeCandidate | null,
     }));
@@ -550,6 +402,29 @@ export class PaymentCenterQueryService {
     await this.attachMatches(rows as any[], items);
 
     return { data: items, total: Number(countRows?.[0]?.total ?? 0), page, limit };
+  }
+
+  // ==================== ORDEN ====================
+
+  /** Marca de verificación de cada transferencia de una orden, para su detalle. */
+  async ofOrder(orderId: number) {
+    const storeId = this.getStoreId();
+    const [bankConnected, rows] = await Promise.all([
+      this.bankConnected(storeId),
+      this.db.$queryRaw(
+        Prisma.sql`${PaymentCenterQueryService.unionSql(storeId)}
+          SELECT u.source_type, u.source_id, u.validation_state, u.collected FROM u
+           WHERE u.source_type = 'order_payment' AND u.order_id = ${orderId} AND u.validation_state <> 'not_required'
+           ORDER BY u.source_id ASC`,
+      ),
+    ]);
+    return (rows as any[]).map((row) => ({
+      payment_id: Number(row.source_id),
+      ref: formatPaymentRef({ source_type: 'order_payment', source_id: Number(row.source_id) }),
+      validation_state: row.validation_state as PaymentValidationState,
+      collected: !!row.collected,
+      bank_connected: bankConnected,
+    }));
   }
 
   // ==================== DETAIL ====================
@@ -563,20 +438,15 @@ export class PaymentCenterQueryService {
     );
     const row = rows?.[0];
     if (!row) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
-    const item = this.mapRow(row);
-    const validatable = (VALIDATABLE_SOURCES as readonly string[]).includes(ref.source_type);
+    const item = this.mapRow(row, await this.bankConnected(storeId));
 
-    const record = validatable
-      ? await this.prisma.payment_validation_records.findFirst({
-          where: { store_id: storeId, source_type: ref.source_type, source_id: ref.source_id },
-          include: { events: { orderBy: { created_at: 'asc' } } },
-        })
-      : null;
-    const use = validatable
-      ? await this.prisma.bank_payment_notice_uses.findFirst({
-          where: { store_id: storeId, source_type: ref.source_type, source_id: ref.source_id },
-        })
-      : null;
+    const record = await this.prisma.payment_validation_records.findFirst({
+      where: { store_id: storeId, source_type: ref.source_type, source_id: ref.source_id },
+      include: { events: { orderBy: { created_at: 'asc' } } },
+    });
+    const use = await this.prisma.bank_payment_notice_uses.findFirst({
+      where: { store_id: storeId, source_type: ref.source_type, source_id: ref.source_id },
+    });
     const notice = use
       ? await this.prisma.bank_payment_notices.findFirst({
           where: { id: use.notice_id, store_id: storeId },
@@ -685,7 +555,9 @@ export class PaymentCenterQueryService {
       ...item,
       reference: row.reference ?? null,
       order_state: row.order_state ?? null,
-      revert_removes_tip: !!tippedOrder && tippedOrder.payment_form !== '2',
+      // QUI-1488: si el dinero ya estaba cobrado, revertir solo lo deja otra vez por verificar.
+      revert_voids_payment: record?.status === 'validated' && !record.collected,
+      revert_removes_tip: !record?.collected && !!tippedOrder && tippedOrder.payment_form !== '2',
       description: request?.description ?? null,
       receipt: {
         available: !!row.receipt_s3_key,

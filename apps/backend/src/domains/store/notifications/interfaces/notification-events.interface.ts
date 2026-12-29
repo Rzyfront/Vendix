@@ -49,6 +49,8 @@ export interface PaymentReceivedEvent {
   payment_id?: number | null;
   /** Sent again after a restart: the notice may be out already. */
   replayed?: boolean;
+  /** Confirmed from Pagos: it was already checked against the bank (QUI-1488). */
+  bank_verified?: boolean;
 }
 
 export interface NewCustomerEvent {

@@ -457,6 +457,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin(
+    'payment_not_seen',
+    'payments',
+    'Transferencia que no aparece en el banco',
+    'Cuando pasa el tiempo de tu tienda y el banco no avisa de una transferencia cobrada. Avisa una sola vez por pago.',
+    {
+      keywords: ['pago', 'transferencia', 'por verificar', 'banco', 'no llegó', 'caja'],
+      user_preference: { group: 'payments', kind: 'broadcast' },
+    },
+  ),
+
   admin('payment_failed', 'payments', 'Pago rechazado', 'Cuando la pasarela rechaza o no completa el pago en línea de un pedido.', {
     keywords: ['pago', 'rechazado', 'fallido', 'declinado', 'tarjeta', 'wompi', 'pasarela'],
     new_notice: true,

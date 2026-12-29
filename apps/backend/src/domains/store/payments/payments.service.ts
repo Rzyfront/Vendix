@@ -132,6 +132,7 @@ import { WithholdingFlowService } from '../withholding-tax/withholding-flow.serv
 import type { WithholdingResolution } from '../withholding-tax/withholding-flow.service';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
+import { resolveTransferVerification } from '../payment-validation/transfer-verification.settings';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
@@ -2063,6 +2064,8 @@ export class PaymentsService {
       // S7: the sale committed OPEN with a balance (abono). It is not a closed
       // sale: no `order.paid`, no fiscal emission (both happen when it settles).
       let committedPartialSale = false;
+      // QUI-1488: la venta espera a que su transferencia llegue al banco.
+      let committedAwaitingTransfer = false;
       const result = await this.prisma.$transaction((tx) => runStockBatch(tx, async () => {
         if (createPosPaymentDto.replaces_order_id != null) {
           replacedSale = await this.creditSaleReplacement!.lockInTx(tx, {
@@ -2204,6 +2207,7 @@ export class PaymentsService {
               isImmediateSerialized: immediateSerialized,
             });
         committedPartialSale = partialPlan != null;
+        let awaitTransfer = false;
         // The charge DTO: the partial plan turns a scalar charge into one leg,
         // so the single multi-tender path persists it (leg = paid amount).
         const chargeDto =
@@ -2224,8 +2228,24 @@ export class PaymentsService {
         if (replacedSale && paymentRoute.isDigitalPayment) {
           throw new VendixHttpException(ErrorCodes.ORD_REPLACE_SALE_001);
         }
+        // QUI-1488 — «Esperar la confirmación»: la transferencia nace pendiente y la
+        // venta espera a que Pagos la verifique. Un abono ya deja la venta abierta, y
+        // con retención o una venta que reemplaza a otra se cobra y se verifica después.
+        awaitTransfer =
+          !partialPlan &&
+          !noChargeSale &&
+          !!createPosPaymentDto.requires_payment &&
+          !createPosPaymentDto.is_draft &&
+          !paymentRoute.isDigitalPayment &&
+          !paymentRoute.isOnDelivery &&
+          wh.lines.length === 0 &&
+          !replacedSale &&
+          resolveTransferVerification((settings as any)?.transfer_verification).on_charge === 'wait' &&
+          (await this.chargesOneTransfer(tx, chargeDto));
+        if (awaitTransfer) committedPartialSale = true;
+        committedAwaitingTransfer = awaitTransfer;
         if (immediateSerialized) {
-          if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
+          if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery || awaitTransfer) {
             throw new VendixHttpException(
               ErrorCodes.SERIAL_REQUIRED_001,
               'Los productos serializados para llevar requieren cobro inmediato en caja y seriales confirmados.',
@@ -2908,6 +2928,7 @@ export class PaymentsService {
             orderCreation.discount_already_applied_to_lines,
             wh.lines,
             partialPlan?.paid ?? tableBalanceDue ?? undefined,
+            awaitTransfer,
           );
           // The prior payments may not be in `total_paid` (gateway payments).
           if (tableBalanceDue != null) {
@@ -2915,7 +2936,8 @@ export class PaymentsService {
           }
           if (
             orderCreation.tableSessionOrderId != null &&
-            payment?.state === 'succeeded'
+            payment?.state === 'succeeded' &&
+            !awaitTransfer
           ) {
             // Cobro multimétodo: la proyección recibe TODOS los ids del acto,
             // un call por tramo. El callee es idempotente (`paid_at IS NULL`
@@ -2962,7 +2984,7 @@ export class PaymentsService {
             order.id,
             // S7: an abono leaves the order open (`pending_payment`), the
             // state `flow/pay` expects to settle the balance later.
-            isOnDelivery || partialPlan ? 'pending_payment' : 'succeeded',
+            isOnDelivery || partialPlan || awaitTransfer ? 'pending_payment' : 'succeeded',
             // Home delivery and non-immediate serialized flows defer stock;
             // serialized direct_delivery is committed before this tx finishes.
             deferToFulfillment,
@@ -3045,7 +3067,8 @@ export class PaymentsService {
           !isDigitalPayment &&
           !isOnDelivery &&
           isImmediateHandover &&
-          !partialPlan;
+          !partialPlan &&
+          !awaitTransfer;
 
 
         if (isDirectDeliveryFinished) {
@@ -3211,11 +3234,13 @@ export class PaymentsService {
               // que los tramos anteriores sean los únicos previos y el último
               // absorba el residuo al centavo). Escalar: un solo evento con el
               // payload histórico de totales de la orden (sin `sale_share`).
-              const emittedPayments =
+              // El tramo que espera al banco lo avisa quien lo verifique (QUI-1488).
+              const emittedPayments = (
                 Array.isArray(payment.leg_payments) &&
                 payment.leg_payments.length > 0
                   ? payment.leg_payments
-                  : [payment];
+                  : [payment]
+              ).filter((legPayment: any) => legPayment.state === 'succeeded');
               // QUI-576 — sin `collect_net_of_withholding` (POS móvil y demás
               // clientes) se conserva el reparto histórico: la retención se
               // prorratea entre los tramos por su monto (residuo en el último).
@@ -3725,7 +3750,7 @@ export class PaymentsService {
         }
         // Same fact as the `order.paid` emitted after the commit. An abono is
         // not a paid order yet: it is announced when the balance is settled.
-        if (!partialPlan) {
+        if (!partialPlan && !awaitTransfer) {
           await recordTriggerEvent(tx, 'order.paid', {
             store_id: ctxStoreId,
             order_id: order.id,
@@ -3771,7 +3796,9 @@ export class PaymentsService {
             // made an alias sale render as "Consumidor Final" after payment.
             customer_alias: order.customer_alias ?? null,
             status: order.state,
-            payment_status: payment
+            payment_status: awaitTransfer
+              ? 'pending'
+              : payment
               ? payment.state
               : noChargeSale
                 ? 'succeeded'
@@ -3781,6 +3808,8 @@ export class PaymentsService {
             ...(partialPlan
               ? { is_partial: true, amount_paid: partialPlan.paid }
               : {}),
+            // QUI-1488 — la caja dice «esperando la transferencia», no «pagada».
+            ...(awaitTransfer ? { awaiting_transfer: true } : {}),
             subtotal: order.subtotal_amount,
             tax_amount: order.tax_amount,
             discount_amount: order.discount_amount,
@@ -3994,7 +4023,8 @@ export class PaymentsService {
       // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la
       // venta. En mesas y estaciones solo lo que esperaba confirmación (QR). Un
       // borrador no es una venta: no entrega ni descuenta.
-      if (result.success && result.order?.id && !createPosPaymentDto.is_draft) {
+      // Esperando una transferencia no se entrega: lo pide quien la verifique.
+      if (result.success && result.order?.id && !createPosPaymentDto.is_draft && !committedAwaitingTransfer) {
         requestAutoDelivery(this.eventEmitter, {
           store_id: ctxStoreId,
           order_id: result.order.id,
@@ -6717,6 +6747,23 @@ export class PaymentsService {
     );
 
     return orderItem;
+  }
+
+  /**
+   * QUI-1488 — ¿el cobro trae una transferencia que esperar? Con dos no se puede: cada
+   * una se verifica sola y la venta solo se cierra con la que salda el total.
+   */
+  private async chargesOneTransfer(tx: any, dto: CreatePosPaymentDto): Promise<boolean> {
+    const legs = Array.isArray(dto.payments) ? dto.payments : [];
+    const ids = legs.length ? legs.map((leg) => leg.store_payment_method_id) : [dto.store_payment_method_id];
+    const methods = await this.loadLegMethodsById(
+      tx,
+      dto.store_id as number,
+      [...new Set(ids)].filter((id): id is number => id != null),
+    );
+    const transfers = ids.filter((id) => id != null && methods[id]?.type === 'bank_transfer').length;
+    if (transfers > 1) throw new VendixHttpException(ErrorCodes.PAY_AWAIT_ONE_TRANSFER_001);
+    return transfers === 1;
   }
 
   /**
@@ -9558,6 +9605,8 @@ export class PaymentsService {
     payableAmount: number,
     discountAlreadyApplied?: boolean,
     withholdingLines: WithholdingLine[] = [],
+    /** QUI-1488: el tramo por transferencia queda pendiente hasta verificarla. */
+    awaitTransfer = false,
   ) {
     const requestedLegs = Array.isArray(dto.payments) ? dto.payments : [];
     const legMethodIds = [
@@ -9602,6 +9651,7 @@ export class PaymentsService {
     );
     for (const [legIndex, leg] of legs.entries()) {
       const isWallet = methodsById[leg.store_payment_method_id]?.type === 'wallet';
+      const isAwaited = awaitTransfer && methodsById[leg.store_payment_method_id]?.type === 'bank_transfer';
       const legWithholdingLines = withholdingByLeg[legIndex] ?? [];
       const legWithholding = this.roundMoney(
         legWithholdingLines.reduce(
@@ -9640,7 +9690,8 @@ export class PaymentsService {
           // `amount`. Lo saldado del tramo es `amount + withheld_amount`.
           withheld_amount: legWithholding > 0 ? legWithholding : 0,
           currency: dto.currency,
-          state: isWallet ? 'pending' : 'succeeded',
+          state: isWallet || isAwaited ? 'pending' : 'succeeded',
+          ...(isWallet || isAwaited ? {} : { paid_at: new Date() }),
           transaction_id: isWallet ? null : await this.generateTransactionId(),
           ...(isWallet && !walletKeyClaimed && dto.idempotency_key
             ? { financial_idempotency_key: `pos_wallet_multi_${dtoStoreId}_${dto.idempotency_key}` }
@@ -9659,6 +9710,7 @@ export class PaymentsService {
               // `amount` (lo cobrado). La lee `resolvePaymentReceivedSaleFields`.
               ...(legWithholding > 0 ? { withholding_amount: legWithholding } : {}),
               ...(isWalletMulti ? { pos_multi_attempt_key: dto.idempotency_key } : {}),
+              ...(isAwaited ? { awaiting_bank: true } : {}),
             },
           },
         },
@@ -9707,6 +9759,7 @@ export class PaymentsService {
             where: { id: payment.id },
             data: {
               state: 'succeeded',
+              paid_at: new Date(),
               transaction_id: `wallet_${debit.transaction.id}`,
               gateway_response: {
                 payment_type: 'direct_wallet',
@@ -9744,6 +9797,13 @@ export class PaymentsService {
         }
       }
 
+      // Sin verificar no salda nada, ni queda en el historial como recibido.
+      if (isAwaited) {
+        await this.applyOrderBalanceOnPayment(tx, order.id, 0);
+        created.push(settledPayment);
+        continue;
+      }
+
       // Aditivo y seguro para N llamadas: re-lee el total fresco en `tx`.
       // QUI-576: la retención del tramo también salda la orden.
       await this.applyOrderBalanceOnPayment(tx, order.id, legSettled);
@@ -9773,7 +9833,8 @@ export class PaymentsService {
       created.push(settledPayment);
     }
 
-    const first = created[0];
+    // El pago principal es uno recibido: con él salen los avisos del cobro.
+    const first = created.find((row) => row.state === 'succeeded') ?? created[0];
     first.leg_payments = created;
     // Precedente de la rama de pasarela: `change` top-level para la respuesta.
     first.change = change;
@@ -9798,6 +9859,8 @@ export class PaymentsService {
      * keeps the balance (`applyOrderBalanceOnPayment` per leg).
      */
     partialPaidAmount?: number,
+    /** QUI-1488: la transferencia nace pendiente y la venta espera a que Pagos la verifique. */
+    awaitTransfer = false,
   ) {
     // store_id is guaranteed by processPosPayment (resolved from RequestContext).
     // Re-assert here so PaymentGateway gets a non-null storeId.
@@ -9856,6 +9919,7 @@ export class PaymentsService {
         discountAlreadyApplied,
         // An abono is never combined with withholding (rejected by the plan).
         isPartial ? [] : direct.lines,
+        awaitTransfer,
       );
       // Retención que de verdad redujo el cobro (la que se persiste).
       multi.withholding_applied_lines = isPartial ? [] : direct.lines;
@@ -10049,6 +10113,7 @@ export class PaymentsService {
     const [chargedTip] = await resolveChargedTips(tx, order.id, [
       netPayable + direct.withholding,
     ]);
+    const isAwaited = awaitTransfer && methodType === 'bank_transfer';
     // Create payment record
     const payment = await tx.payments.create({
       data: {
@@ -10061,13 +10126,15 @@ export class PaymentsService {
         // QUI-576 — retención sufrida que salda la orden además de `amount`.
         withheld_amount: direct.withholding > 0 ? direct.withholding : 0,
         currency: dto.currency,
-        state: 'succeeded',
+        state: isAwaited ? 'pending' : 'succeeded',
+        ...(isAwaited ? {} : { paid_at: new Date() }),
         transaction_id: await this.generateTransactionId(),
         gateway_response: {
           reference: dto.payment_reference,
           change: change,
           ...chargedTipField(chargedTip),
           metadata: {
+            ...(isAwaited ? { awaiting_bank: true } : {}),
             register_id: dto.register_id,
             seller_user_id: dto.seller_user_id,
             amount_received: amountReceived,
@@ -10088,6 +10155,15 @@ export class PaymentsService {
         },
       },
     });
+
+    // QUI-1488: nada se ha recibido. Como en contra entrega, el saldo se conserva y
+    // `confirmPayment` lo cierra cuando Pagos verifique la transferencia.
+    if (isAwaited) {
+      await this.applyOrderBalanceOnPayment(tx, order.id, 0);
+      payment.change = 0;
+      payment.withholding_applied_lines = [];
+      return payment;
+    }
 
     // GAP-2 — Saneamiento del balance de la orden SOLO para métodos directos
     // (cash/card/bank_transfer) recién creados como `succeeded`. La rama digital

@@ -1103,6 +1103,12 @@ export const ErrorCodes = {
   // saldo completo; se rechaza en voz alta en vez de ignorar el monto y
   // cobrar de más. 400 como el resto de la familia PAY_ (regla del carril,
   // mismo criterio que PAY_MULTI_TENDER_METHOD_NOT_ALLOWED), sin envolver.
+  PAY_AWAIT_ONE_TRANSFER_001: {
+    code: 'PAY_AWAIT_ONE_TRANSFER_001',
+    httpStatus: 409,
+    devMessage:
+      'Tu tienda espera a que la transferencia llegue al banco: solo puede haber una por verificar en la venta. Verifícala en Pagos o cobra el resto con otro medio.',
+  },
   PAY_PARTIAL_NOT_ALLOWED_001: {
     code: 'PAY_PARTIAL_NOT_ALLOWED_001',
     httpStatus: 400,

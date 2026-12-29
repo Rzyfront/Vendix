@@ -27,6 +27,9 @@ class NoLongerEligible extends Error {}
  */
 const UNPAID_STATES = ['pending', 'cancelled'];
 
+/** Pasado este tiempo, una transferencia ya cobrada sin su aviso la revisa una persona. */
+const COLLECTED_SWEEP_MS = 24 * 60 * 60_000;
+
 /**
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
  * delega: confirmar, reservar el aviso y dejar el registro lo hace
@@ -56,8 +59,9 @@ export class PaymentAutoValidationService {
     const settings = await this.matching.getSettings();
     const since = settings.auto_enabled_at;
     if (!settings.enabled || settings.mode !== 'auto' || !since) return 0;
-    const pending = (await this.matching.loadPendingPayments()).filter(
-      (payment) => payment.source_type === 'order_payment' && payment.registered_at.getTime() >= since.getTime(),
+    const collectedSince = new Date(Math.max(since.getTime(), Date.now() - COLLECTED_SWEEP_MS));
+    const pending = (await this.matching.loadPendingPayments({ from: collectedSince })).filter(
+      (payment) => payment.source_type !== 'payment_request' && payment.registered_at.getTime() >= since.getTime(),
     );
     if (!pending.length) return 0;
     // Primer filtro barato; la decisión completa se toma pago por pago.
@@ -131,12 +135,17 @@ export class PaymentAutoValidationService {
     const decision = decideAutoValidation({
       settings,
       payment,
-      still_pending: payment.pending_basis && isPendingByRecord(record, payment.resubmitted_at) && !reserved,
+      still_pending:
+        !reserved &&
+        (payment.collected
+          ? payment.collected_state === 'pending'
+          : payment.pending_basis && isPendingByRecord(record, payment.resubmitted_at)),
       covers_order: balance.covers,
       exceeds_balance: balance.exceeds,
       order_block: await this.actions.orderBlock(payment, db),
       shared_account: await this.isSharedAccount(db, storeId, payment.bank_account_id),
-      register_stock: inventory?.pos_stock_scope === 'register_location',
+      // Lo ya cobrado no mueve existencias.
+      register_stock: !payment.collected && inventory?.pos_stock_scope === 'register_location',
       candidates,
       notice: notice?.notice ?? null,
       other_payment_same_amount: notice?.other_payment_same_amount ?? false,
@@ -268,14 +277,15 @@ export class PaymentAutoValidationService {
     const at = occurredAt.getTime();
     const from = new Date(at - Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000);
     const accountIds = await this.sameAccountIds(db, payment.bank_account_id);
-    if (await hasTransferOutsideOrders(db, storeId, accountIds, amount, from)) return true;
+    if (await hasTransferOutsideOrders(db, storeId, accountIds, amount, from, payment)) return true;
+    const isOrder = payment.source_type === 'order_payment';
     const others = await db.payments.findMany({
       where: {
-        id: { not: payment.source_id },
+        ...(isOrder ? { id: { not: payment.source_id } } : {}),
         state: { in: [...PAID_STATES, ...UNPAID_STATES] as any },
         orders: { store_id: storeId },
         // Cancelado en esta misma orden: es el mismo cobro, hecho de nuevo.
-        NOT: { state: 'cancelled', order_id: payment.order_id as number },
+        ...(isOrder ? { NOT: { state: 'cancelled' as const, order_id: payment.order_id as number } } : {}),
         AND: [
           {
             OR: [
@@ -413,16 +423,16 @@ export class PaymentAutoValidationService {
   /** Aviso en la app por cada pago validado solo. Si falla, el pago ya quedó validado. */
   private async notify(storeId: number, payment: LoadedPayment, score: number): Promise<void> {
     try {
-      const order = await this.prisma.orders.findFirst({
-        where: { id: payment.order_id as number },
-        select: { order_number: true },
-      });
+      const order = payment.order_id
+        ? await this.prisma.orders.findFirst({ where: { id: payment.order_id }, select: { order_number: true } })
+        : null;
+      const origin = payment.order_id ? ` de la orden #${order?.order_number ?? payment.order_id}` : '';
       const amount = `$${payment.amount.toLocaleString('es-CO')}`;
       await this.notifications.createAndBroadcast(
         storeId,
         'payment_auto_validated',
         'El asistente validó un pago',
-        `El asistente validó el pago de ${amount} de la orden #${order?.order_number ?? payment.order_id}, con puntaje ${score}. Revísalo: esta función está en pruebas.`,
+        `El asistente validó el pago de ${amount}${origin}, con puntaje ${score}. Revísalo: esta función está en pruebas.`,
         { ref: payment.ref, route: `/admin/payments/detail/${payment.ref}` },
       );
     } catch (error) {

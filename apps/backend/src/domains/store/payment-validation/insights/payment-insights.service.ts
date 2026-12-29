@@ -49,6 +49,16 @@ const REASON_LABELS: Record<BlockedReason, string> = {
   edit_signals: 'Señales de edición',
 };
 
+/** Dinero que no es de una orden ni de un enlace de pago. */
+const OTHER_SALES: Record<string, string> = {
+  layaway_payment: 'Separado',
+  lodging_payment: 'Reserva',
+  lodging_deposit: 'Reserva',
+  service_deposit: 'Reserva',
+  ar_payment: 'Cartera',
+  route_stop: 'Ruta',
+};
+
 type PaymentKind = Exclude<InsightKind, 'blocked'>;
 
 interface FactRow {
@@ -438,9 +448,14 @@ export class PaymentInsightsService {
 
   // ==================== Descripciones ====================
 
-  private saleLabel(row: { table_name: string | null; order_id: number | null; origin_number: string | null }): string {
+  private saleLabel(row: {
+    table_name: string | null;
+    order_id: number | null;
+    origin_number: string | null;
+    source_type?: string;
+  }): string {
     if (row.table_name) return /^mesa\b/i.test(row.table_name) ? row.table_name : `Mesa ${row.table_name}`;
-    return row.order_id ? `Orden ${row.origin_number ?? row.order_id}` : 'Enlace de pago';
+    return row.order_id ? `Orden ${row.origin_number ?? row.order_id}` : (OTHER_SALES[row.source_type ?? ''] ?? 'Enlace de pago');
   }
 
   /** Agrega sede, caja, persona y las dos ventas de cada intento. */

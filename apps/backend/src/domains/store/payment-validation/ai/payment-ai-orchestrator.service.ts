@@ -678,7 +678,9 @@ export class PaymentAiOrchestratorService {
       const number = order?.order_number ?? (ctx.payment.order_id ? String(ctx.payment.order_id) : null);
       return number ? `de la orden #${number} por ${amount}` : `del pago por ${amount}`;
     }
-    return `del anticipo #${ctx.parsed.source_id} por ${amount}`;
+    return ctx.parsed.source_type === 'payment_request'
+      ? `del anticipo #${ctx.parsed.source_id} por ${amount}`
+      : `del pago por ${amount}`;
   }
 
   /** H11: una sola notificación por fila de análisis (guarda `notified_at`). */

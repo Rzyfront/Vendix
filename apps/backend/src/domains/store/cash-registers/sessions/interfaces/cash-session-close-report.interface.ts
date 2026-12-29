@@ -189,7 +189,7 @@ export interface CashSessionCloseReport {
     difference: number | null;
   };
   payment_methods: { method: string; count: number; total: number }[];
-  /** QUI-1463 — transferencias confirmadas en Pagos y por confirmar; `null` si no hubo. */
+  /** QUI-1463 — transferencias verificadas en Pagos, por verificar y que no llegaron; `null` si no hubo. */
   transfers: CashSessionTransfers | null;
   consolidated: CashConsolidated;
   cash_breakdown: CashBreakdown;

@@ -14,6 +14,7 @@ import {
 import { Transform, Type } from 'class-transformer';
 import { order_channel_enum, payment_methods_type_enum } from '@prisma/client';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
+import { type PaymentListSource, VALIDATABLE_SOURCES } from '../payment-validation.types';
 import { normalizeMultiValue } from '../../analytics/dto/payments-analytics-query.dto';
 
 /** Estados normalizados del listado unificado (todos los orígenes). */
@@ -35,12 +36,7 @@ export const PAYMENT_CENTER_VALIDATION_STATES = [
 ] as const;
 /** Quién validó: una persona o el asistente (QUI-1449). */
 export const PAYMENT_CENTER_VALIDATORS = ['manual', 'assistant'] as const;
-export const PAYMENT_CENTER_SOURCES = [
-  'order_payment',
-  'payment_request',
-  'layaway_payment',
-  'lodging_payment',
-] as const;
+export const PAYMENT_CENTER_SOURCES = VALIDATABLE_SOURCES;
 export const PAYMENT_CENTER_SORT_FIELDS = ['created_at', 'amount'] as const;
 
 const toIntList = ({ value }: { value: unknown }): number[] | undefined => {

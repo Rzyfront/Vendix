@@ -702,7 +702,9 @@ describe('notification flow catalog', () => {
       // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.
       'payment_receipt_suspicious',
       // QUI-1449: it only exists in stores that turned the automatic validation on.
-      'payment_auto_validated', 'kitchen_ticket_ready',
+      'payment_auto_validated',
+      // QUI-1488: it only exists in stores that connected the bank notices.
+      'payment_not_seen', 'kitchen_ticket_ready',
       'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
       'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
       'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',

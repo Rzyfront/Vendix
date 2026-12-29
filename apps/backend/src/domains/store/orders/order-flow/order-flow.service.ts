@@ -371,6 +371,7 @@ import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outb
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
 import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '../../coupons/coupon-usage.util';
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
+import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 
 type OrderState = order_state_enum;
 
@@ -3907,6 +3908,83 @@ export class OrderFlowService {
       order = await this.getOrder(orderId);
     }
 
+    // QUI-1488 — «Esperar la confirmación»: la transferencia queda pendiente, como un
+    // pago en línea, y la venta espera a que Pagos la verifique.
+    const awaitedLeg = this.transferToAwait({
+      dto, legs, legMethodTypes, order, preClaimState, manualPendingPayments,
+      settings: chargeSettings,
+      excluded: isPartialCharge || isCodSettlement || !!options?.strictKitchenPending || !!options?.deferFinish,
+    });
+    if (awaitedLeg) {
+      const paidLegs = legs.filter((leg) => leg !== awaitedLeg);
+      const accounts = await this.resolveLegBankAccounts([awaitedLeg], order.store_id);
+      const legPayments = paidLegs.length
+        ? await this.createLegPayments(orderId, order.currency, paidLegs, change, {
+            ...paymentHistoryCtx,
+            deferCashMovementUntilFinish: false,
+            deferCashSignalRequired: false,
+            deferredCashReadyState: null,
+          })
+        : [];
+      paymentPersisted = legPayments.length > 0;
+      const transactionId = await this.generateTransactionId();
+      const awaitedMetadata = {
+        total_paid: settledAmount
+          .plus(paidLegs.reduce((sum, leg) => sum + Number(leg.amount), 0))
+          .toNumber(),
+        remaining_balance: Number(awaitedLeg.amount),
+      };
+      let pendingPayment: { id: number };
+      try {
+        pendingPayment = await this.prisma.payments.create({
+          data: {
+            order_id: orderId,
+            store_payment_method_id: awaitedLeg.store_payment_method_id,
+            bank_account_id: accounts.get(awaitedLeg) ?? null,
+            amount: awaitedLeg.amount,
+            currency: order.currency,
+            state: 'pending',
+            collected_by_user_id: currentCollectorUserId(),
+            transaction_id: transactionId,
+            gateway_reference: awaitedLeg.payment_reference ?? null,
+            gateway_response: { payment_type: 'direct', metadata: { awaiting_bank: true } },
+          },
+          select: { id: true },
+        });
+        if (preClaimState === 'pending_payment') {
+          await this.prisma.orders.update({
+            where: { id: orderId },
+            data: { ...awaitedMetadata, updated_at: new Date() },
+          });
+          await this.restorePreClaimState(orderId, preClaimState);
+        } else {
+          await this.updateOrderState(orderId, 'pending_payment', awaitedMetadata, {
+            historyFromState: preClaimState,
+          });
+        }
+      } catch (error) {
+        // Nada quedó esperando: se devuelve lo cobrado en los otros medios y se reabre la orden.
+        await this.prisma.payments.updateMany({
+          where: { order_id: orderId, transaction_id: transactionId, state: 'pending' },
+          data: { state: 'cancelled', updated_at: new Date() },
+        });
+        if (legPayments.length) {
+          await this.cancelLegPayments(legPayments, 'awaiting_transfer_blocked');
+          paymentCompensated = true;
+        }
+        throw error;
+      }
+      paymentPersisted = true;
+      paymentCompensated = false;
+      if (legPayments.length) await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
+      this.logger.log(`Order #${orderId} waits for the bank to confirm payment #${pendingPayment.id}`);
+      return {
+        order: await this.getOrder(orderId),
+        payment: { id: pendingPayment.id, transaction_id: transactionId, change },
+        awaiting_transfer: true,
+      };
+    }
+
     if (isPartialCharge) {
       const legPayments = await this.createLegPayments(
         orderId,
@@ -5592,7 +5670,7 @@ export class OrderFlowService {
                 accounting_method,
               } as unknown as NormalizedLeg,
             },
-          ]);
+          ], opts?.manualValidation === true);
         }
       } catch (error) {
         // Mismo contrato que `emitLegPaymentReceivedEvents`: nunca convertir
@@ -5610,6 +5688,17 @@ export class OrderFlowService {
     // una venta nueva que facturar.
     if (result.applied) {
       await this.emitPosSaleCompletedIfFullyPaid(orderId, 'confirm_payment');
+    }
+    // QUI-1488: la venta de la caja que esperaba al banco se entrega ahora, no al cobrarla.
+    if (
+      result.applied &&
+      result.order.payments.some(
+        (payment) =>
+          payment.id === result.confirmedPaymentId &&
+          (payment.gateway_response as { metadata?: { awaiting_bank?: boolean } } | null)?.metadata?.awaiting_bank === true,
+      )
+    ) {
+      this.requestAutoDeliveryAfterCharge(result.order, undefined, undefined);
     }
     if (result.applied && result.previousState === 'pending_payment') {
       this.eventEmitter.emit('order.status_changed', {
@@ -17554,6 +17643,94 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1488 — el tramo por transferencia que debe esperar al banco, o `null` si este
+   * cobro sigue como siempre. Lo que ya se entregó, el crédito, una estación y
+   * «Procesar orden completa» se cobran y se verifican después.
+   */
+  private transferToAwait(input: {
+    dto: PayOrderDto;
+    legs: NormalizedLeg[];
+    legMethodTypes: Record<number, string>;
+    order: { payment_form?: string | null; service_session_id?: number | null };
+    preClaimState: OrderState | null;
+    manualPendingPayments: Array<{ gateway_response?: unknown }>;
+    settings: unknown;
+    excluded: boolean;
+  }): NormalizedLeg | null {
+    const { dto, legs, legMethodTypes, order, preClaimState } = input;
+    const saved = (input.settings as { transfer_verification?: unknown } | null | undefined)?.transfer_verification;
+    if (
+      input.excluded ||
+      resolveTransferVerification(saved).on_charge !== 'wait' ||
+      dto.payment_type !== PaymentType.DIRECT ||
+      dto.installment_id != null ||
+      !['draft', 'created', 'pending_payment'].includes(preClaimState ?? '') ||
+      order.payment_form === '2' ||
+      order.service_session_id != null
+    ) {
+      return null;
+    }
+    const transfers = legs.filter(
+      (leg) => legMethodTypes[leg.store_payment_method_id] === 'bank_transfer' && Number(leg.amount) > 0,
+    );
+    if (!transfers.length) return null;
+    const awaiting = input.manualPendingPayments.some(
+      (payment) =>
+        (payment.gateway_response as { metadata?: { awaiting_bank?: boolean } } | null)?.metadata?.awaiting_bank === true,
+    );
+    if (awaiting || transfers.length > 1) throw new VendixHttpException(ErrorCodes.PAY_AWAIT_ONE_TRANSFER_001);
+    // La transferencia que pidió el cliente la confirma quien la registra, como siempre.
+    return input.manualPendingPayments.length ? null : transfers[0];
+  }
+
+  /** Cuenta de destino de cada tramo, comprobada para esta tienda. */
+  private async resolveLegBankAccounts(
+    legs: NormalizedLeg[],
+    storeId: number | null | undefined,
+  ): Promise<Map<NormalizedLeg, number>> {
+    const resolvedBankAccountIds = new Map<NormalizedLeg, number>();
+    for (const leg of legs) {
+      if (leg.bank_account_id == null) continue;
+      if (!this.paymentGatewayService || storeId == null) {
+        throw this.wrapPaymentFailure(
+          'bank_account_invalid',
+          new VendixHttpException(
+            ErrorCodes.SYS_INTERNAL_001,
+            'No se pudo validar la cuenta bancaria del tramo: falta el contexto de tienda o el validador no está disponible.',
+            { store_payment_method_id: leg.store_payment_method_id },
+          ),
+        );
+      }
+      try {
+        const account =
+          await this.paymentGatewayService.resolveAndValidateBankAccount(
+            leg.bank_account_id,
+            storeId,
+            this.prisma,
+          );
+        resolvedBankAccountIds.set(leg, account.id);
+      } catch (err) {
+        // PLAN-pago-multimetodo-pendientes paso 3 — cuenta bancaria inválida
+        // (inexistente, inactiva o ajena a la tienda/organización) es un
+        // rechazo de VALIDACIÓN de payload, no un conflicto de estado del
+        // cobro. Se relanza SIN envolver, mismo criterio que el POS
+        // (`payments.service.ts` ~:239-241, :282-284, :336-338, :368-370):
+        // el gateway tipa `PaymentError`, se mapea con `LEGACY_TO_NEW` y sale
+        // como 400 `PAY_VALIDATE_001`. Un error no tipado (infra del
+        // gateway) sí cae al 409 genérico de `wrapPaymentFailure` — igual
+        // que la falta de contexto de tienda/validador arriba, que sigue
+        // envuelta como `SYS_INTERNAL_001` / 500.
+        if (err instanceof PaymentError) {
+          const mapped = LEGACY_TO_NEW[err.code];
+          throw new VendixHttpException(mapped, err.message, err.details);
+        }
+        throw this.wrapPaymentFailure('bank_account_invalid', err as Error);
+      }
+    }
+    return resolvedBankAccountIds;
+  }
+
+  /**
    * Cobro multimétodo de contado — crea una fila `payments` `succeeded` por
    * tramo, cada una con su propio `transaction_id` (unicidad), su monto, su
    * referencia, su cuenta bancaria y su vuelto (sólo el tramo en efectivo).
@@ -17644,45 +17821,7 @@ export class OrderFlowService {
     // por DI (specs históricas sin este dependiente) o falta `storeId` en el
     // contexto, un tramo con `bank_account_id` se rechaza en vez de confiar
     // en el id crudo que mandó el navegador.
-    const resolvedBankAccountIds = new Map<NormalizedLeg, number>();
-    for (const leg of legs) {
-      if (leg.bank_account_id == null) continue;
-      if (!this.paymentGatewayService || historyCtx?.storeId == null) {
-        throw this.wrapPaymentFailure(
-          'bank_account_invalid',
-          new VendixHttpException(
-            ErrorCodes.SYS_INTERNAL_001,
-            'No se pudo validar la cuenta bancaria del tramo: falta el contexto de tienda o el validador no está disponible.',
-            { store_payment_method_id: leg.store_payment_method_id },
-          ),
-        );
-      }
-      try {
-        const account =
-          await this.paymentGatewayService.resolveAndValidateBankAccount(
-            leg.bank_account_id,
-            historyCtx.storeId,
-            this.prisma,
-          );
-        resolvedBankAccountIds.set(leg, account.id);
-      } catch (err) {
-        // PLAN-pago-multimetodo-pendientes paso 3 — cuenta bancaria inválida
-        // (inexistente, inactiva o ajena a la tienda/organización) es un
-        // rechazo de VALIDACIÓN de payload, no un conflicto de estado del
-        // cobro. Se relanza SIN envolver, mismo criterio que el POS
-        // (`payments.service.ts` ~:239-241, :282-284, :336-338, :368-370):
-        // el gateway tipa `PaymentError`, se mapea con `LEGACY_TO_NEW` y sale
-        // como 400 `PAY_VALIDATE_001`. Un error no tipado (infra del
-        // gateway) sí cae al 409 genérico de `wrapPaymentFailure` — igual
-        // que la falta de contexto de tienda/validador arriba, que sigue
-        // envuelta como `SYS_INTERNAL_001` / 500.
-        if (err instanceof PaymentError) {
-          const mapped = LEGACY_TO_NEW[err.code];
-          throw new VendixHttpException(mapped, err.message, err.details);
-        }
-        throw this.wrapPaymentFailure('bank_account_invalid', err as Error);
-      }
-    }
+    const resolvedBankAccountIds = await this.resolveLegBankAccounts(legs, historyCtx?.storeId);
 
     // Plan PLAN-pago-multimetodo-fixes paso 1 — objetivo 1: todos los tramos
     // y su `payment_registered` corren en UNA sola `$transaction`. Si el
@@ -19008,6 +19147,7 @@ export class OrderFlowService {
     orderId: number,
     order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
     legPayments: Array<{ payment: any; leg: NormalizedLeg }>,
+    bankVerified = false,
   ): Promise<void> {
     try {
       if (!legPayments || legPayments.length === 0) return;
@@ -19182,7 +19322,10 @@ export class OrderFlowService {
       // dos tramos emitidos a la vez chocan en `entry_number` (P2002).
       for (const payload of payloads) {
         try {
-          await this.eventEmitter.emitAsync('payment.received', payload);
+          await this.eventEmitter.emitAsync(
+            'payment.received',
+            bankVerified ? { ...payload, bank_verified: true } : payload,
+          );
         } catch (error) {
           this.logger.error(
             `[payment.received listener failed] order=${orderId} payment=${payload.payment_id}: ${

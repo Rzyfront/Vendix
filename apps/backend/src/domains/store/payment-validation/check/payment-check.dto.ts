@@ -1,6 +1,6 @@
 import { IsInt, IsISO8601, IsNumber, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
 
-const PAYMENT_REF = /^(order_payment|payment_request):[1-9]\d{0,9}$/;
+import { REF_PATTERN as PAYMENT_REF } from '../payment-validation.types';
 
 /**
  * Solo la foto (por su id) o el valor. Lo leído, la huella del archivo y la

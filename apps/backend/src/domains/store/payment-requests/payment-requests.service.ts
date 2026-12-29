@@ -51,6 +51,8 @@ export interface PaymentRequestPaidEvent {
   /** Wompi and Addi: the page's payment link and the gateway's transaction id (reconciliation, refunds). */
   payment_link_id?: number | null;
   transaction_id?: string | null;
+  /** Confirmed from Pagos: it was already checked against the bank (QUI-1488). */
+  bank_verified?: boolean;
 }
 
 export interface CreatePaymentRequestInput {
@@ -213,11 +215,12 @@ export class PaymentRequestsService {
   async markPaid(
     id: number,
     options: MarkPaidOptions,
+    bankVerified = false,
   ): Promise<PaymentRequestPaidEvent | null> {
     const event = await this.prisma.$transaction((tx) =>
       this.markPaidInTx(tx, id, options),
     );
-    if (event) this.emitPaid(event);
+    if (event) this.emitPaid(bankVerified ? { ...event, bank_verified: true } : event);
     return event;
   }
 
@@ -389,7 +392,7 @@ export class PaymentRequestsService {
   }
 
   /** Admin confirms the transfer receipt: the request is paid. */
-  async confirm(id: number) {
+  async confirm(id: number, opts: { bankVerified?: boolean } = {}) {
     const row = await this.requireRequest(id);
     if (row.status !== 'awaiting_confirmation') {
       throw new VendixHttpException(
@@ -405,7 +408,7 @@ export class PaymentRequestsService {
     const event = await this.markPaid(id, {
       method: 'transfer',
       confirmed_by_user_id: userId,
-    });
+    }, opts.bankVerified === true);
     if (!event) {
       throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE);
     }
