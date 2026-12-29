@@ -9,7 +9,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
-import { CampaignChannel, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
+import { CampaignChannel, CampaignEstimate, CrmCampaignWithEstimate, CrmSegment } from '../shared/crm-segments.interface';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 
 const ESTIMATE: CampaignEstimate = {
@@ -134,7 +134,7 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     wizard().body.set('Texto');
     await wizard().goToReview();
     wizard().confirmed.set(true);
-    api.createCampaign.and.returnValue(of({ id: 30, estimate: ESTIMATE } as never));
+    api.createCampaign.and.returnValue(of({ id: 30, estimate: ESTIMATE } as CrmCampaignWithEstimate));
     api.sendCampaign.and.returnValue(
       throwError(() => new HttpErrorResponse({ status: 409, error: { error_code: 'CRM_CAMPAIGN_003', message: 'x', details: { estimated_cost: 0.003 } } })),
     );
