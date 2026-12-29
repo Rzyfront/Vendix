@@ -1181,6 +1181,14 @@ export class SettingsService {
       (updatedSettings as any).restaurant = {
         ...((currentSettings as any).restaurant ?? {}),
         ...dto.restaurant,
+        // QUI-1505 — un nivel más adentro: cada interruptor se guarda solo, sin
+        // devolver el que otra persona acaba de cambiar.
+        ...(dto.restaurant.kds_deliverable_types && {
+          kds_deliverable_types: {
+            ...((currentSettings as any).restaurant?.kds_deliverable_types ?? {}),
+            ...dto.restaurant.kds_deliverable_types,
+          },
+        }),
       };
     }
 

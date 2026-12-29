@@ -4,6 +4,8 @@ import type {
   RestaurantSettings,
 } from '../settings/interfaces/store-settings.interface';
 
+import { resolveKdsDeliverableTypes, type KdsDeliverableTypes } from './kds-deliverable-types';
+
 export type { KitchenMode, HybridPrintTrigger };
 
 /**
@@ -33,6 +35,14 @@ export function confirmsKdsStatusChange(settings: unknown): boolean {
   const restaurant = (settings as { restaurant?: { kds_confirm_status_change?: unknown } } | null)
     ?.restaurant;
   return restaurant?.kds_confirm_status_change !== false;
+}
+
+/** QUI-1505 — qué pedidos ofrece entregar la pantalla de cocina de la tienda. */
+export function kdsDeliverableTypes(settings: unknown): KdsDeliverableTypes {
+  return resolveKdsDeliverableTypes(
+    (settings as { restaurant?: { kds_deliverable_types?: unknown } } | null)?.restaurant
+      ?.kds_deliverable_types,
+  );
 }
 
 /** Ajustes de cocina que cada panel abierto necesita al día para enviar e imprimir. */

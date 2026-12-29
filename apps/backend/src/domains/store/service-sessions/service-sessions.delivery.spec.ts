@@ -119,7 +119,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       prisma.order_items.findFirst.mockResolvedValue(line);
       const result = await service.deliverItem(30, 7);
       expect(prisma.order_items.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 7, order_id: 200 } }));
-      expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7);
+      expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7, { from: 'station' });
       expect(progress).toHaveBeenCalledWith({
         data: expect.objectContaining({ store_id: 1, session_id: 30, event_type: 'item_delivered', actor_user_id: 9, public_text: 'Se entregó 2x Gaseosa' }),
       });
@@ -132,7 +132,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       prisma.order_items.findFirst.mockResolvedValue({ ...line, delivered_at: new Date() });
       loggedEvent.mockResolvedValue({ id: 55 });
       await service.deliverItem(30, 7);
-      expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7);
+      expect(orderFlow.deliverOrderItem).toHaveBeenCalledWith(200, 7, { from: 'station' });
       // Decided under the order lock from the entries already written, not from a read taken before delivering.
       expect(loggedEvent).toHaveBeenCalledWith(
         expect.objectContaining({ where: expect.objectContaining({ session_id: 30, event_type: 'item_delivered', metadata: { path: ['order_item_id'], equals: 7 } }) }),
@@ -376,6 +376,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const tx: any = {
         $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
         service_sessions: { findFirst: jest.fn().mockResolvedValue({ status: 'open', settled_at: null, deposit_policy: null, deposit_exhausted_policy: null }) },
+        store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       };
       prisma.$transaction.mockImplementation((fn: any) => fn(tx));
       jest.spyOn(service as any, 'addItemTx').mockResolvedValue({ id: 11, fulfillment_destination: destination });

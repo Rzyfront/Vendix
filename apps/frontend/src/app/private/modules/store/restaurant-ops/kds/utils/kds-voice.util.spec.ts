@@ -1,4 +1,5 @@
 import type { KitchenTicket } from '../interfaces';
+import { KDS_DELIVERABLE_DEFAULTS } from './kds-deliverable-types';
 import { expiredPhrase, KDS_PHRASE_MAX_LENGTH, ticketPhrase } from './kds-voice-phrases.util';
 import { KdsVoiceTracker, type KdsVoiceEvent } from './kds-voice-tracker.util';
 
@@ -52,6 +53,29 @@ describe('frases naturales de la voz del KDS (QUI-1299)', () => {
       items: [dish('Hamburguesa BBQ')],
       ...over,
     });
+
+  it('QUI-1505: dice quién entrega solo cuando la tienda apagó ese pedido en cocina', () => {
+    const counterOff = { ...KDS_DELIVERABLE_DEFAULTS, counter: false };
+    const sale = (over: object = {}) =>
+      ticket({
+        table: null,
+        order: { delivery_type: 'direct_delivery', served_in_place: false },
+        items: [dish('Hamburguesa BBQ')],
+        ...over,
+      });
+    const plain = ticketPhrase('ready', sale());
+    expect(ticketPhrase('ready', sale(), KDS_DELIVERABLE_DEFAULTS)).toBe(plain);
+    expect(ticketPhrase('ready', sale(), counterOff)).toBe(`${plain}. Lo entrega la caja`);
+    // En la mesa siempre entrega el mesero: la frase no cambia.
+    expect(ticketPhrase('ready', tableTicket(), counterOff)).toBe(ticketPhrase('ready', tableTicket()));
+    expect(ticketPhrase('preparing', sale(), counterOff)).not.toContain('Lo entrega');
+
+    const soda = sale({ items: [dish('Gaseosa', 1, { is_delivery_only: true })] });
+    expect(ticketPhrase('new', soda, counterOff)).toContain('. Lo entrega la caja');
+    const long = sale({ items: [1, 2, 3].map((n) => dish(`${'palabra '.repeat(20)}${n}`)) });
+    expect(ticketPhrase('ready', long, counterOff).length).toBeLessThanOrEqual(KDS_PHRASE_MAX_LENGTH);
+    expect(ticketPhrase('ready', long, counterOff)).toMatch(/Lo entrega la caja$/);
+  });
 
   describe('tabla completa de momentos (nombre, mesa y sin nombre ni mesa)', () => {
     it('Entra (new)', () => {

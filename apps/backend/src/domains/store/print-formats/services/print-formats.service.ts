@@ -469,7 +469,7 @@ export class PrintFormatsService {
 
   /**
    * QUI-1443 · «Usar la nueva comanda»: vuelve al diseño de fábrica y conserva
-   * el papel, las copias y la impresión automática. Lo que había queda en el
+   * el papel, las copias, la impresión automática y el valor de los productos. Lo que había queda en el
    * historial, como con cualquier guardado.
    */
   async useNewKitchenDesign(storeId: number, organizationId: number) {
@@ -480,7 +480,14 @@ export class PrintFormatsService {
       storeId,
       organizationId,
       'kitchen_ticket',
-      { template_id: null, overrides: { v: 2, paper: definition.paper } } as UpdatePrintFormatConfigDto,
+      {
+        template_id: null,
+        overrides: {
+          v: 2,
+          paper: definition.paper,
+          ...(definition.show_item_values === true && { show_item_values: true }),
+        },
+      } as UpdatePrintFormatConfigDto,
       { label: 'Nueva comanda' },
     );
   }

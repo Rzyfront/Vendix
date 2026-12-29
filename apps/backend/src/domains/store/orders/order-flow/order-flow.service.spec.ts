@@ -3548,6 +3548,36 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     return { service, prismaMock, eventEmitter, kitchenFireService, orderView, commitOrderLines, syncSpy };
   };
 
+  // QUI-1505 — por cada tipo que la tienda apague en cocina queda esta salida:
+  // caja o mesero lo entregan desde la orden o la mesa, y se sabe desde dónde.
+  it.each([
+    ['Mesa', { delivery_type: 'dine_in' }, 'table'],
+    ['Mostrador', { delivery_type: 'direct_delivery' }, 'order'],
+    ['Para llevar', { delivery_type: 'pickup' }, 'order'],
+    ['Domicilio', { delivery_type: 'home_delivery' }, 'order'],
+    ['Otro', { delivery_type: 'other' }, 'order'],
+    ['Programados', { fulfillment_schedule: { status: 'scheduled' } }, 'order'],
+  ] as const)('QUI-1505: «%s» apagado en cocina se entrega desde la orden o la mesa', async (_l, order, from) => {
+    const { service, prismaMock } = buildService({ order });
+    const record = jest.fn().mockResolvedValue(null);
+    (service as any).orderHistoryService = { record };
+
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID, { from });
+
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledWith({
+      where: { id: ITEM_ID, order_id: ORDER_ID },
+      data: expect.objectContaining({ delivered_at: expect.any(Date) }),
+    });
+    expect(record).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: 'item_delivered',
+        orderItemId: ITEM_ID,
+        payload: expect.objectContaining({ from }),
+      }),
+    );
+  });
+
   it('QUI-1458: si cocina deshace el «Listo» mientras se entrega, no se entrega ni mueve stock', async () => {
     const { service, prismaMock, commitOrderLines } = buildService({});
     prismaMock.order_items.findFirst

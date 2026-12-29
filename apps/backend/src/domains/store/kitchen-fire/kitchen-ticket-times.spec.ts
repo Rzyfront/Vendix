@@ -119,6 +119,21 @@ describe('QUI-1329 — foto del tablero con memoria acotada', () => {
     expect((await service.getActiveTicketsSnapshot(120)).confirm_status_change).toBe(false);
   });
 
+  it('QUI-1505: la foto dice qué pedidos entrega la cocina; sin ajuste, los de siempre', async () => {
+    const { service } = build();
+    expect((await service.getActiveTicketsSnapshot(120)).deliverable_types).toMatchObject({
+      table: false,
+      counter: true,
+    });
+    (service as any).prisma.store_settings.findUnique = async () => ({
+      settings: { restaurant: { kds_deliverable_types: { counter: false } } },
+    });
+    expect((await service.getActiveTicketsSnapshot(120)).deliverable_types).toMatchObject({
+      counter: false,
+      takeaway: true,
+    });
+  });
+
   it('QUI-1457: al guardar los ajustes avisa solo a los tableros de esa tienda', async () => {
     const { service } = build();
     const findUnique = jest.fn(async () => ({
@@ -136,6 +151,7 @@ describe('QUI-1329 — foto del tablero con memoria acotada', () => {
       expect.objectContaining({
         type: 'settings.updated',
         confirm_status_change: false,
+        deliverable_types: expect.objectContaining({ table: false, counter: true }),
         kitchen: expect.objectContaining({ kitchen_auto_fire: { enabled: false } }),
       }),
     );

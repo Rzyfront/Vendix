@@ -6,6 +6,7 @@ import { StreamTicketService } from '../../../../../../core/services/stream-tick
 import { KDS_CLOSED_RECENT, toClosedRef } from '../utils/kds-closed-tickets.util';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 import { KDS_AUTO_DELIVERED_MS, KdsSseService } from './kds-sse.service';
+import { KDS_DELIVERABLE_DEFAULTS } from '../utils/kds-deliverable-types';
 
 const ticket = (status: KitchenTicket['status'], updatedAt: string): KitchenTicket => ({
   id: 142,
@@ -78,6 +79,22 @@ describe('KdsSseService confirmed ticket reconciliation', () => {
     expect(service.confirmStatusChange()).toBeFalse();
     service['applyEvent']({ type: 'settings.updated', confirm_status_change: true, ts: 1 });
     expect(service.confirmStatusChange()).toBeTrue();
+  });
+
+  it('QUI-1505: qué entrega la cocina llega con la foto y con el aviso en vivo', () => {
+    service.applySnapshot([], { deliverable_types: KDS_DELIVERABLE_DEFAULTS });
+    expect(service.deliverableTypes()).toEqual(KDS_DELIVERABLE_DEFAULTS);
+    const changed = { ...KDS_DELIVERABLE_DEFAULTS, counter: false };
+    service['applyEvent']({
+      type: 'settings.updated',
+      confirm_status_change: true,
+      deliverable_types: changed,
+      ts: 1,
+    });
+    expect(service.deliverableTypes()).toEqual(changed);
+    // Un servidor anterior no lo manda: se conserva lo último.
+    service.applySnapshot([]);
+    expect(service.deliverableTypes()).toEqual(changed);
   });
 
   // ─── QUI-1329 — memoria acotada ────────────────────────────────────────

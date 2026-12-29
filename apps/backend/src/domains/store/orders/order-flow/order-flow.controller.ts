@@ -350,6 +350,7 @@ export class OrderFlowController {
     const order = await this.orderFlowService.deliverOrderItem(
       orderId,
       orderItemId,
+      { from: 'order' },
     );
     return this.responseService.success(
       order,

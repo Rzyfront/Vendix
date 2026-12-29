@@ -26,7 +26,7 @@ const ticket = (takeawayFlags: boolean[]): KitchenTicket => ({
   })),
 });
 
-describe('KDS delivery disabled reason', () => {
+describe('KDS delivery hint', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [KdsTicketCardComponent, KdsTicketDetailModalComponent],
@@ -56,17 +56,9 @@ describe('KDS delivery disabled reason', () => {
       modal.componentRef.setInput('ticket', ticket([...flags]));
       modal.detectChanges();
 
-      expect(card.componentInstance.allTakeaway()).toBe(allowed);
-      expect(modal.componentInstance.allTakeaway()).toBe(allowed);
-      for (const reason of [
-        card.componentInstance.deliverDisabledReason(),
-        modal.componentInstance.deliverDisabledReason(),
-      ]) {
-        if (allowed) {
-          expect(reason).toBeNull();
-        } else {
-          expect(reason).toContain('entrégalos por ítem desde la mesa');
-        }
+      for (const screen of [card.componentInstance, modal.componentInstance]) {
+        expect(screen.canDeliverTicket()).toBe(allowed);
+        expect(screen.deliveredElsewhere()).toContain('Lo entrega la caja');
       }
     });
   }

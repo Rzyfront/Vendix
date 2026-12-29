@@ -92,6 +92,15 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     expect(stored.restaurant).toMatchObject({ kds_voice_enabled: true, qr_auto_fire: false });
   });
 
+  it('«Qué se entrega desde cocina»: cambiar un interruptor conserva los demás (QUI-1505)', async () => {
+    stored.restaurant = { kitchen_mode: 'virtual', kds_deliverable_types: { counter: false } };
+    await service.updateSettings({ restaurant: { kds_deliverable_types: { table: true } } } as any);
+    expect(stored.restaurant).toMatchObject({
+      kitchen_mode: 'virtual',
+      kds_deliverable_types: { counter: false, table: true },
+    });
+  });
+
   it('«Permitir reabrir» no apaga la conciliación nueva, ni al revés (QUI-1330)', async () => {
     stored = { bank_reconciliation: { enabled: true } };
     await service.updateSettings({ bank_reconciliation: { allow_reopen: false } } as any);

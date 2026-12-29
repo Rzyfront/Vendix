@@ -821,6 +821,7 @@ export class GeneralSettingsStore {
         delete restaurant.kds_voice_enabled;
         delete restaurant.kds_delivery_mode;
         delete restaurant.kds_confirm_status_change;
+        delete restaurant.kds_deliverable_types;
         sanitizedSettings.restaurant = restaurant;
       }
 

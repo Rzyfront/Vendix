@@ -7,6 +7,7 @@ import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
+import { resolveOrderLinePrintedGross, roundMoney2 } from '../../taxes/utils/final-price.util';
 import { resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../lib/kitchen-fire-log';
 import { KitchenSheetInfo, KitchenSheetMark, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
@@ -30,6 +31,16 @@ const ITEM_INCLUDE = {
   order_item: {
     select: {
       is_takeaway: true,
+      // QUI-1506 — valor de la línea, por si la plantilla lo muestra.
+      quantity: true,
+      weight: true,
+      price_unit_quantity: true,
+      unit_price: true,
+      total_price: true,
+      discount_amount: true,
+      tax_amount_item: true,
+      cancelled_at: true,
+      order_item_taxes: { select: { tax_amount: true } },
       order_item_options: {
         orderBy: { id: 'asc' },
         select: { group_name: true, option_name: true, price_delta: true, note: true },
@@ -67,6 +78,21 @@ export function kitchenItemLines(item: any, exclusions: string[]): string[] {
     return note ? `${label} (${note})` : label;
   });
   return [item.variant_label ?? '', ...options, ...exclusions].filter(Boolean);
+}
+
+/**
+ * QUI-1506 — lo que se cobra por este plato según la orden guardada, con
+ * adiciones, impuesto y descuento de la línea. Si la línea se repartió en varias
+ * comandas, solo la parte de esta. `undefined` = cancelado: no lleva valor.
+ */
+export function kitchenItemValue(item: any): number | undefined {
+  const line = item.order_item;
+  if (item.status === 'cancelled' || !line || line.total_price == null || line.cancelled_at) return undefined;
+  const sold = Number(line.quantity) || 0;
+  // Nunca más que la línea: la comanda pudo salir antes de reducir la cantidad.
+  const share = sold > 0 ? Math.min(1, Number(item.quantity || 0) / sold) : 1;
+  const charged = resolveOrderLinePrintedGross(line).gross_total_price - Number(line.discount_amount ?? 0);
+  return roundMoney2(Math.max(0, charged) * share);
 }
 
 @Injectable()
@@ -334,7 +360,8 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         service_type_label: serviceTypeLabel,
       },
       // C.2 (ADR-12, G-12) — irrelevante en la práctica: `unit_price` es
-      // siempre 0 en este formato (comanda de cocina, sin dinero).
+      // siempre 0 en este formato. El valor del plato va en `kitchen.value`
+      // y solo sale si la plantilla lo enciende (QUI-1506).
       // `taxable_base`/`false` por default de R-2: no hay settings de
       // tienda/organización en memoria (este provider ni siquiera trae
       // `store` real, ver `store: { name: '', tax_id: '' }` arriba).
@@ -377,6 +404,8 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           kitchen: {
             lines: kitchenItemLines(it, exclusionNames),
             mark: sheet.itemMarks.get(it.id),
+            // La hoja de cancelación no lleva valores.
+            ...(!correction && !cancelledSheet && { value: kitchenItemValue(it) }),
             ...(correction && {
               cancelled: { units: correction.unitsCancelled, before, left },
             }),
@@ -631,6 +660,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           total_price: 0,
           addons: [{ name: 'huevo extra' }],
           modifiers: ['SIN chicharrón'],
+          kitchen: { value: 44000 },
         },
         {
           index: 2,
@@ -640,6 +670,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           total_price: 0,
           notes: 'La salsa aparte. Lleva vela, ¡cumpleaños!',
           modifiers: ['Término tres cuartos', 'Con papa a la francesa'],
+          kitchen: { value: 32000 },
         },
         {
           index: 3,
@@ -648,6 +679,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           unit_price: 0,
           total_price: 0,
           modifiers: ['SIN cebolla'],
+          kitchen: { value: 24000 },
         },
         {
           index: 4,
@@ -656,6 +688,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           unit_price: 0,
           total_price: 0,
           packaging_label: 'PARA LLEVAR',
+          kitchen: { value: 10000 },
         },
       ],
       taxes: [],
