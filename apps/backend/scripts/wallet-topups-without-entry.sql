@@ -23,6 +23,11 @@
 -- cantidad y el total que faltan son los mismos.
 --
 -- Una recarga recién hecha puede aparecer un instante; repetirla antes de concluir.
+--
+-- Solo lista recargas. Con la misma falla se perdieron ajustes manuales y saldos por
+-- cancelación, y las ventas cobradas solo con billetera no se registraban: no salen
+-- aquí. Registrar lo que lista no garantiza que Anticipos de clientes cuadre con la
+-- billetera de quien también tuvo alguno de esos.
 
 BEGIN TRANSACTION READ ONLY;
 
