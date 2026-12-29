@@ -71,7 +71,8 @@ export class BrowserPrintStationService {
       );
       if (!can_print) return;
       started = true;
-      await printer.printGatewayHtml(job.html, job.copies);
+      // La hoja pudo armarla otra persona: se imprime aislada, sin ejecutar nada.
+      await printer.printGatewayHtml(job.html, job.copies, { sandbox: true });
       await this.finish(job, key, { result: 'printed' });
     } catch (error) {
       const error_message = error instanceof Error ? error.message.slice(0, 300) : undefined;
