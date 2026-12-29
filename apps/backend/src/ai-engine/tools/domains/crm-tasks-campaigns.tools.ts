@@ -1,5 +1,10 @@
 import { AuditService } from '../../../common/audit/audit.service';
 import { CustomersService } from '../../../domains/store/customers/customers.service';
+import {
+  ADVERTISING_HOURS_TEXT,
+  advertisingDateText,
+  advertisingSendWindow,
+} from '../../../messaging/advertising-window';
 import { CrmCampaignsService } from '../../../domains/store/customers/crm/campaigns/crm-campaigns.service';
 import { assistantVia } from '../../../domains/store/customers/crm/campaigns/campaign-senders';
 import {
@@ -122,6 +127,8 @@ interface CampaignView {
   recipients_pending?: number | null;
   failure_reason?: string | null;
   scheduled_at?: Date | string | null;
+  /** Advertising waiting for the legal hours (QUI-1495). */
+  waiting_until?: Date | string | null;
   recipients_total?: number | null;
   recipients_sent?: number | null;
   recipients_failed?: number | null;
@@ -158,6 +165,7 @@ function compactCampaign(campaign: CampaignView) {
     segment_id: campaign.segment_id ?? null,
     segments: segmentsOf(campaign),
     scheduled_at: isoOrNull(campaign.scheduled_at),
+    waiting_until: isoOrNull(campaign.waiting_until),
     recipients_total: campaign.recipients_total ?? 0,
     recipients_sent: campaign.recipients_sent ?? 0,
     recipients_failed: campaign.recipients_failed ?? 0,
@@ -902,11 +910,14 @@ export function createCrmTaskCampaignTools(
           });
         }
         if (dto.scheduled_at) {
+          const leaves = advertisingSendWindow(new Date(dto.scheduled_at));
           changes.push({
             field: 'scheduled_at',
             label: 'Programada para',
             from: null,
-            to: dto.scheduled_at,
+            to: leaves.allowed
+              ? dto.scheduled_at
+              : `${advertisingDateText(leaves.send_at)}, hora de Colombia (siguiente hora permitida para publicidad)`,
           });
         }
         const warnings: string[] = [];
@@ -1065,7 +1076,7 @@ export function createCrmTaskCampaignTools(
     version: '1',
     domain: CRM_TOOL_DOMAIN,
     description:
-      'Envía o programa un borrador, o una campaña prediseñada a los segmentos elegidos; lo entregado no se puede retirar. Úsala solo para «envía la campaña». No la uses para prepararla (create_crm_campaign_draft) ni para ver cómo va (list_crm_campaigns). Requiere el canal conectado en la tienda y, en confirm_estimated_cost, el costo vigente que la persona aprobó; el campaign_id sale de create_crm_campaign_draft o list_crm_campaigns. Si el costo cambió, vuelve a leerlo antes de reintentar. Devuelve estado, destinatarios y métricas.',
+      'Envía o programa un borrador, o una campaña prediseñada a los segmentos elegidos; lo entregado no se puede retirar. Úsala solo para «envía la campaña». No la uses para prepararla (create_crm_campaign_draft) ni para ver cómo va (list_crm_campaigns). Requiere el canal conectado en la tienda y, en confirm_estimated_cost, el costo vigente que la persona aprobó; el campaign_id sale de create_crm_campaign_draft o list_crm_campaigns. Si el costo cambió, vuelve a leerlo antes de reintentar. Fuera del horario legal de publicidad queda programada para la siguiente hora permitida. Devuelve estado, destinatarios y métricas.',
     parameters: {
       type: 'object',
       properties: {
@@ -1144,6 +1155,8 @@ export function createCrmTaskCampaignTools(
         const scheduledAt = isoOrNull(
           campaign.is_prepared ? parsed.scheduledAt : campaign.scheduled_at,
         );
+        // QUI-1495: the approval says when it really goes out.
+        const leaves = advertisingSendWindow(scheduledAt ? new Date(scheduledAt) : null);
         const chosen: string[] = [];
         if (campaign.is_prepared && parsed.segmentIds) {
           for (const id of parsed.segmentIds) {
@@ -1158,8 +1171,18 @@ export function createCrmTaskCampaignTools(
               field: 'status',
               label: 'Estado',
               from: 'draft',
-              to: scheduledAt ? 'scheduled' : 'sending',
+              to: scheduledAt || !leaves.allowed ? 'scheduled' : 'sending',
             },
+            ...(leaves.allowed
+              ? []
+              : [
+                  {
+                    field: 'scheduled_at',
+                    label: 'Sale',
+                    from: null,
+                    to: `${advertisingDateText(leaves.send_at)}, hora de Colombia`,
+                  },
+                ]),
             {
               field: 'channel',
               label: 'Canal',
@@ -1187,7 +1210,9 @@ export function createCrmTaskCampaignTools(
             },
           ],
           message: [
-            scheduledAt
+            !leaves.allowed
+              ? `Se PROGRAMARÁ para el ${advertisingDateText(leaves.send_at)}, hora de Colombia, la siguiente hora permitida. ${ADVERTISING_HOURS_TEXT}`
+              : scheduledAt
               ? `Se PROGRAMARÁ para ${scheduledAt}; no sale ahora.`
               : 'Se enviará AHORA a todos los destinatarios.',
             'Irreversible: los mensajes ya entregados no se pueden retirar.',
@@ -1212,7 +1237,7 @@ export function createCrmTaskCampaignTools(
         const scheduled = sent.status === 'scheduled';
         return crmToolSuccess(
           scheduled
-            ? `Campaña «${sent.name}» programada para ${isoOrNull(sent.scheduled_at)}.`
+            ? `Campaña «${sent.name}» programada para el ${advertisingDateText(new Date(sent.scheduled_at as Date))}, hora de Colombia.`
             : `Campaña «${sent.name}» en envío a ${sent.recipients_total ?? 0} destinatario(s).`,
           { campaign: { ...compactCampaign(sent), metrics: sent.metrics } },
           scheduled

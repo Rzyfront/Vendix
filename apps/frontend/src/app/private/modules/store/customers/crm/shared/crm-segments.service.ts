@@ -12,6 +12,7 @@ import {
   CampaignFollowUpResult,
   CampaignHistoryQuery,
   CampaignRecipientStatus,
+  CampaignSendWindow,
   CampaignResult,
   CampaignRecipientsPage,
   CampaignRecipient,
@@ -268,6 +269,13 @@ export class CrmSegmentsService {
   ): Observable<CrmCampaignDetail> {
     return this.http
       .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/reschedule`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** When a send confirmed now, or for `at`, goes out (QUI-1495). */
+  campaignSendWindow(at: string | null): Observable<CampaignSendWindow> {
+    return this.http
+      .get<ApiResponse<CampaignSendWindow>>(`${this.campaignsUrl}/send-window`, { params: toParams({ at }) })
       .pipe(map((r) => r.data));
   }
 

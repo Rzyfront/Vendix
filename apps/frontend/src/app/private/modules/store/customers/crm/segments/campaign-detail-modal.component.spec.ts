@@ -86,7 +86,9 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
       'estimateCampaignRetry',
       'retryCampaign',
       'followUpCampaign',
+      'campaignSendWindow',
     ]);
+    api.campaignSendWindow.and.returnValue(of({ allowed: true, reason: null, send_at: '2026-10-27T15:00:00Z' }));
     api.campaign.and.returnValue(of(detail));
     api.campaignRecipients.and.returnValue(of({ data: rows, total: rows.length, page: 1, totalPages: 1 }));
     await TestBed.configureTestingModule({
@@ -339,6 +341,13 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
       TestBed.resetTestingModule();
       await open({ ...scheduled, email_template_enabled: false });
       expect(note()).toBeNull();
+    });
+
+    it('QUI-1495: lo que falta de una campaña a medias dice cuándo sale', async () => {
+      await open(campaign({ status: 'sending', recipients_pending: 4, waiting_until: '2026-10-26T12:00:00Z' }));
+      const notice = host().querySelector('[data-testid="campaign-waiting"]')?.textContent?.replace(/\s+/g, ' ');
+      expect(notice).toContain('los 4 mensajes que faltan salen el');
+      expect(notice).toContain('26 de octubre');
     });
 
     it('el seguimiento no cuenta a quienes se dieron de baja, y lo dice', async () => {

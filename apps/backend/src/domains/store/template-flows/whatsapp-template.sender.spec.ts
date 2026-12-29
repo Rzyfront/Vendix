@@ -101,6 +101,16 @@ const request = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('WhatsappTemplateSender', () => {
+  it('QUI-1495: marks a notice of the service, so it never waits as advertising', async () => {
+    const notice = setup();
+    await notice.sender.send(request({ service_notice: 'order_shipped' }));
+    expect(notice.created[0].origin_key).toBe('service_notice:order_shipped');
+
+    const flow = setup();
+    await flow.sender.send(request());
+    expect(flow.created[0]).not.toHaveProperty('origin_key');
+  });
+
   it('queues the template with the recipient data in place of the tokens', async () => {
     const { sender, created, outbound, tokens, prisma } = setup();
     const result = await sender.send(request());
@@ -123,7 +133,7 @@ describe('WhatsappTemplateSender', () => {
       status: 'queued',
       template_name: 'pedido_pagado',
       template_language: 'es',
-      template_variables: { variables: ['María', 'ORD-77'] },
+      template_variables: { variables: ['María', 'ORD-77'], customer_id: 7 },
     });
     expect(outbound.enqueue).toHaveBeenCalledWith(99, { source: 'system:crm-mensajes' });
   });
@@ -388,6 +398,7 @@ describe('WhatsappTemplateSender', () => {
       expect(s3.getPresignedUrl.mock.calls.map(([key]) => key)).toEqual([`${folder}/c1.jpg`, `${folder}/c2.jpg`]);
       expect(created[0].template_variables).toEqual({
         variables: ['Tienda Demo'],
+        customer_id: 7,
         carousel: [
           {
             card_index: 0,

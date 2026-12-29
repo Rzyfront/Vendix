@@ -135,6 +135,7 @@
 **/customers/crm/pipeline/pipeline.component.spec.ts
 **/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/campaign-history.component.spec.ts
+**/customers/crm/segments/campaign-send-window.component.spec.ts
 **/customers/crm/segments/campaign-wizard-modal.component.spec.ts
 **/customers/crm/segments/segment-conditions.utils.spec.ts
 **/customers/crm/segments/segment-form-modal.component.spec.ts

@@ -342,6 +342,13 @@ export class CrmCampaignHistoryQueryDto extends CrmCampaignPageQueryDto {
   date_to?: string;
 }
 
+/** When a send would go out: now, or on the date the person is choosing (QUI-1495). */
+export class CrmCampaignSendWindowQueryDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  at?: string;
+}
+
 /** Groups of a send that can be followed up (QUI-1482). */
 export const CAMPAIGN_FOLLOW_UP_GROUPS = [
   'unread',
