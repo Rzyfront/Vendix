@@ -90,6 +90,13 @@ export class ImportArchiveController {
     }
   }
 
+  @ApiOperation({ summary: 'Un conjunto, con lo que su hoja traía encima de la tabla' })
+  @Get(':archive_id')
+  @Permissions(IMPORT_PERMISSIONS.archive_read)
+  async set(@Param('archive_id') archiveId: string) {
+    return this.responseService.success(await this.archive.set(archiveId), 'Datos del sistema anterior');
+  }
+
   @ApiOperation({ summary: 'Buscar filas de un conjunto por fecha, número, documento o nombre del tercero, total o motivo' })
   @Post(':archive_id/entries')
   @HttpCode(200)
