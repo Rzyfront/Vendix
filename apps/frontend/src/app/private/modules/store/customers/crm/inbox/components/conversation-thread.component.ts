@@ -20,7 +20,7 @@ import {
   ToastService,
 } from '../../../../../../../shared/components';
 import { CrmAdRef, CrmConversation, CrmMessage } from '../crm-inbox.interface';
-import { adLabel, safeAdUrl } from '../../shared/crm.utils';
+import { adLabel, formatColombiaDateTime, safeAdUrl } from '../../shared/crm.utils';
 import {
   CHANNEL_META,
   CONVERSATION_STATUS_META,
@@ -607,6 +607,11 @@ export type ThreadAction =
                         </span>
                       }
                     </div>
+                    @if (message.status === 'queued' && message.waits_until) {
+                      <p class="mt-1 text-xs text-text-secondary" data-testid="advertising-wait">
+                        Es publicidad: sale el {{ colombiaTime(message.waits_until) }}, el siguiente horario permitido.
+                      </p>
+                    }
                     @if (message.status === 'failed' && (message.status_reason || message.error_message); as reason) {
                       <p class="mt-1 text-xs text-error" data-testid="failure-reason">{{ reason }}</p>
                     }
@@ -1038,6 +1043,8 @@ export class ConversationThreadComponent {
       Boolean(message.subject || message.origin || message.from_address)
     );
   }
+
+  protected readonly colombiaTime = formatColombiaDateTime;
 
   protected statusIcon(message: CrmMessage): string {
     return MESSAGE_STATUS_META[message.status]?.icon ?? 'clock';

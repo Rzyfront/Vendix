@@ -79,7 +79,9 @@ import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.u
 import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
+import { couponDiscountByLine } from '../../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
+import { resolveGrossPromotionByLine } from '../../taxes/utils/order-discount-tax.util';
 
 type Client = Prisma.TransactionClient | StorePrismaService;
 
@@ -2106,7 +2108,23 @@ export class OrderItemChangesService {
       }
 
       let couponDiscount = 0;
+      // Cupón por línea de `plannedLines`; null = entre toda la venta.
+      let couponByLine: number[] | null = null;
       if (quoted && couponCode) {
+        // Lo que vale la línea: en peso, medida o caja no es precio × cantidad.
+        const lineGross = plannedLines.map((line) =>
+          this.ordersService.grossOfPlannedLines([line]),
+        );
+        const linePromotion = resolveGrossPromotionByLine(lineGross, {
+          promotionTotal: promotionDiscount,
+          promotionByLine,
+        });
+        const couponLinesOf = (byItem?: number[]) =>
+          couponDiscountByLine(
+            byItem,
+            plannedLines.length,
+            (itemIndex) => quoteItems[itemIndex]?.index,
+          );
         const remaining = Math.max(
           0,
           this.ordersService.grossOfPlannedLines(plannedLines) - promotionDiscount,
@@ -2119,8 +2137,8 @@ export class OrderItemChangesService {
             product_id: it.product_id as number,
             category_id: null,
             category_ids: categoriesOf(it.product_id),
-            // Lo que vale la línea: en peso, medida o caja no es precio × cantidad.
-            line_total: this.ordersService.grossOfPlannedLines([plannedLines[it.index]]),
+            line_total: lineGross[it.index],
+            promotion_discount: linePromotion[it.index],
           })),
           store_id: storeId,
         } as any;
@@ -2140,6 +2158,7 @@ export class OrderItemChangesService {
           couponDiscount = roundMoney2(
             Math.min(validation?.discount_amount || 0, remaining),
           );
+          couponByLine = couponLinesOf(validation?.discount_by_line);
           requotedCouponDiscount = couponDiscount;
         } catch (err) {
           // `validate` solo encuentra cupones activos (eliminar = desactivar).
@@ -2153,6 +2172,7 @@ export class OrderItemChangesService {
                   .validate(couponDto, { ...couponOpts, keepInactiveUsedByOrder: true })
                   .catch(() => null)
               : null;
+          couponByLine = couponLinesOf(keptCoupon?.discount_by_line);
           if (keptCoupon?.kept_inactive && keptCoupon.discount_type === 'PERCENTAGE') {
             // Porcentual: el porcentaje es la fuente de verdad y el monto se
             // recalcula sobre el nuevo subtotal; nunca se congela en pesos.
@@ -2288,6 +2308,7 @@ export class OrderItemChangesService {
             promotionTotal: promotionDiscount,
             promotionByLine,
             couponTotal: couponDiscount,
+            couponByLine,
           },
         );
         const lineSum = resulting.reduce((sum, r) => sum + (r.discount ?? 0), 0);

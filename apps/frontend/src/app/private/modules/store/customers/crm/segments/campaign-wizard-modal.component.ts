@@ -34,7 +34,7 @@ import {
   CrmSegment,
   ScheduledSendsEstimate,
 } from '../shared/crm-segments.interface';
-import { formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
+import { formatColombiaDateTime, formatDateTime, fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
 import { CampaignSegmentsFieldComponent } from './campaign-segments-field.component';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
@@ -49,6 +49,7 @@ import {
   estimateBlocker,
   formatUsd,
   scheduleProblem,
+  sentText,
   SCHEDULED_TEMPLATE_NOTE,
 } from './segments.utils';
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
@@ -377,7 +378,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               <app-input
                 label="Programar envío (opcional)"
                 type="datetime-local"
-                helperText="Déjalo vacío para enviar apenas confirmes el costo."
+                helperText="Déjalo vacío para enviar apenas confirmes. Fuera del horario legal de publicidad sale en la siguiente hora permitida."
                 [ngModel]="scheduledAt()"
                 (ngModelChange)="scheduledAt.set($event)"
               ></app-input>
@@ -399,7 +400,9 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                 [estimate]="est"
                 [templateName]="templateName()"
                 [emailTemplateName]="templateSummary()"
-                [scheduled]="!!scheduledAt()"
+                [scheduled]="!!scheduledAt() || moved()"
+                [sendAt]="sendAt()"
+                (movedChange)="moved.set($event)"
                 [costChanged]="costChanged()"
                 [confirmed]="confirmed()"
                 (confirmedChange)="confirmed.set($event)"
@@ -551,7 +554,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               [loading]="busy()"
               (clicked)="confirmAndSend()"
             >
-              {{ scheduledAt() ? 'Programar envío' : 'Enviar ahora' }}
+              {{ scheduledAt() || moved() ? 'Programar envío' : 'Enviar ahora' }}
             </app-button>
           }
         }
@@ -672,6 +675,9 @@ export class CampaignWizardModalComponent {
   protected readonly body = signal('');
   protected readonly subject = signal('');
   protected readonly scheduledAt = signal('');
+  protected readonly sendAt = computed(() => fromLocalInput(this.scheduledAt()));
+  /** Outside the legal hours: it is scheduled for the next allowed time (QUI-1495). */
+  protected readonly moved = signal(false);
   /**
    * Email (QUI-1131): template chosen in the shared `<app-template-assignment>`
    * and its «Enviar este correo» switch. Only with the switch on does the
@@ -1065,7 +1071,12 @@ export class CampaignWizardModalComponent {
     try {
       const campaign = await this.createDraft();
       if (!campaign) return;
-      this.toast.success('Campaña guardada como borrador');
+      // Outside the legal hours the date moves: say which one was saved (QUI-1495).
+      this.toast.success(
+        this.moved() && campaign.scheduled_at
+          ? `Campaña guardada como borrador para el ${formatColombiaDateTime(campaign.scheduled_at)}, la siguiente hora permitida`
+          : 'Campaña guardada como borrador',
+      );
       this.created.emit(campaign);
       this.isOpen.set(false);
     } catch (error) {
@@ -1086,7 +1097,7 @@ export class CampaignWizardModalComponent {
       // Creating re-estimated: if the cost moved, ask again before sending.
       if (this.draftCostChanged(confirmedCost)) return;
       const sent = await firstValueFrom(this.api.sendCampaign(campaign.id, confirmedCost));
-      this.toast.success(sent.status === 'scheduled' ? 'Campaña programada' : 'Envío iniciado');
+      this.toast.success(sentText(sent, 'Campaña programada'));
       this.created.emit(sent);
       this.isOpen.set(false);
     } catch (error) {
@@ -1217,6 +1228,7 @@ export class CampaignWizardModalComponent {
     this.body.set('');
     this.subject.set('');
     this.scheduledAt.set('');
+    this.moved.set(false);
     this.templateId.set(null);
     this.templateEnabled.set(false);
     this.couponId.set(null);

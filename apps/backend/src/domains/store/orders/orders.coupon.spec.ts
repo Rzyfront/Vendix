@@ -15,6 +15,7 @@ import {
   resolveGrossDiscountByLine,
 } from '../taxes/utils/order-discount-tax.util';
 import { roundMoney } from '../products/services/price-unit.util';
+import { PRODUCT_COUPON_CASES, burger, productCouponValidation } from '../../../testing/product-coupon.fixture';
 
 describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
   const STORE_ID = 10;
@@ -335,6 +336,28 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
     expect(prisma.promotions.updateMany.mock.calls).toEqual([
       [{ where: { id: { in: [5] }, usage_count: { gt: 0 } }, data: { usage_count: { decrement: 1 } } }],
     ]);
+  });
+
+  it.each(PRODUCT_COUPON_CASES)('QUI-1492: cupón de un producto sobre la orden, $name', async (test) => {
+    const [saved] = baseOrder().order_items;
+    prisma.orders.findFirst.mockResolvedValue(baseOrder({
+      state: 'draft',
+      order_promotions: [{ promotion_id: 5, discount_amount: 1 }],
+      order_items: test.lines.map((l, i) => ({
+        ...saved, id: 101 + i, product_id: l.product_id, unit_price: l.base, total_price: l.base,
+        final_unit_price: l.gross, tax_rate: l.tax.tax_rate, tax_amount_item: l.tax.tax_amount,
+        order_item_taxes: [{ id: 201 + i, ...l.tax }],
+      })),
+    }));
+    promotionEngine.quoteDiscounts.mockResolvedValue(test.quote);
+    couponsService.validate.mockImplementation(productCouponValidation(burger.product_id, burger.gross));
+
+    await executeApplyOrderCoupon(deps, ORDER_ID, { coupon_code: 'PREMIO' });
+
+    expect((await couponsService.validate.mock.results[0].value).discount_amount).toBe(test.coupon);
+    const { data } = prisma.orders.update.mock.calls[0][0];
+    expect([data.tax_amount, data.grand_total]).toEqual([test.tax, test.paid]);
+    expect(prisma.order_item_taxes.update.mock.calls.map(([c]: any) => c.data.tax_amount)).toEqual(test.lineTaxes);
   });
 
   describe('draft orders (quota deferred to payment)', () => {

@@ -8,6 +8,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { REDIS_CLIENT } from '../../../common/redis/redis.module';
 import { S3Service } from '../../../common/services/s3.service';
 import { OutboundCarouselCard } from '../../../messaging/interfaces/messaging.interface';
+import { SERVICE_NOTICE_ORIGIN_PREFIX } from '../../../messaging/advertising-window';
 import { CrmOutboundQueue } from '../../../messaging/queue/crm-outbound.queue';
 import { normalizeE164 } from '../../../messaging/utils/sms.util';
 import {
@@ -251,6 +252,9 @@ export class WhatsappTemplateSender implements TemplateSender {
           ...(params.buttons.length ? { buttons: params.buttons } : {}),
           ...(carousel ? { carousel } : {}),
           ...(params.limited_time_offer ? { limited_time_offer: params.limited_time_offer } : {}),
+          // The chat may not be linked: the queue reads the opt-out of this
+          // customer again if the message waits (QUI-1495).
+          ...(resolvedCustomerId && !request.test ? { customer_id: resolvedCustomerId } : {}),
         } as Prisma.InputJsonValue,
         provider: 'meta_cloud',
         // «Enviar prueba» of a notification flow: a system message, labelled as
@@ -263,7 +267,9 @@ export class WhatsappTemplateSender implements TemplateSender {
               origin_key: NOTIFICATION_FLOW_TEST_ORIGIN_KEY,
               origin_name: 'Prueba de un aviso de la tienda',
             }
-          : {}),
+          : request.service_notice
+            ? { origin_key: `${SERVICE_NOTICE_ORIGIN_PREFIX}${request.service_notice}`.slice(0, 80) }
+            : {}),
       },
       select: { id: true },
     });

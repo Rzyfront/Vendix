@@ -761,6 +761,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'El recaudo no cuadra con el saldo pendiente de la orden.',
   DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
     'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
+  LOYALTY_NOT_AVAILABLE:
+    'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_ENCRYPTION_KEY_MISSING:
+    'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',

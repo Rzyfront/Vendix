@@ -1,5 +1,6 @@
 import {
   applyGrossDiscountRetax,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
   type GrossDiscountSplit,
   type GrossDiscountableLine,
@@ -90,7 +91,9 @@ export function applyCheckoutLineDiscounts(
     discountable.map((l) => l.grossOriginal),
     split,
   );
-  const retax = applyGrossDiscountRetax(discountable, grossDiscountByLine);
+  const retax = applyGrossDiscountRetax(discountable, grossDiscountByLine, {
+    keepUntouchedTax: hasCouponByLine(split, lines.length),
+  });
 
   return {
     lines: retax.lines.map((line, i) => {

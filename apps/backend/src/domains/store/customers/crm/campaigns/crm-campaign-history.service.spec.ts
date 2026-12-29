@@ -1,3 +1,4 @@
+import { freezeDate } from '../../../../../testing/freeze-date';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors';
 import { sendCost } from './campaign-cost';
@@ -36,6 +37,10 @@ const send = (overrides: Record<string, unknown> = {}) => ({
   charged_cost: null,
   ...overrides,
 });
+
+// Tuesday, 10 a. m. in Colombia: inside the legal hours of advertising.
+beforeEach(() => freezeDate('2026-12-15T15:00:00Z'));
+afterEach(() => jest.useRealTimers());
 
 function setup(failed = [failure(1), failure(2, { error_code: 'TIMEOUT' }), failure(3)], campaign = send()) {
   const prisma = {

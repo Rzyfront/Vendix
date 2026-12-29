@@ -1,9 +1,11 @@
+import { freezeDate } from '../../../../../testing/freeze-date';
 import { Logger } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { CAMPAIGN_STUCK_MS, CrmCampaignDispatcher } from './crm-campaign.dispatcher';
 import { CrmCampaignsService } from './crm-campaigns.service';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
 
+// Saturday, 10 a. m. in Colombia: inside the legal hours of advertising.
 const NOW = new Date('2026-10-31T15:00:00Z');
 
 function campaign(overrides: Record<string, unknown> = {}) {
@@ -166,10 +168,14 @@ function setup(options: {
 
 describe('CrmCampaignDispatcher', () => {
   beforeEach(() => {
+    freezeDate(NOW.toISOString());
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
 
   it('re-evaluates the segment in the campaign store and queues one message per recipient, paced per store', async () => {
     const { dispatcher, prisma, outbound, evaluate, audit } = setup();
@@ -849,6 +855,7 @@ describe('CrmCampaignDispatcher', () => {
   it('starts due scheduled campaigns and closes campaigns with nothing queued', async () => {
     const { dispatcher, prisma } = setup({ row: null });
     prisma.crm_campaigns.findMany
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 31 }])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 32 }]);
@@ -872,6 +879,7 @@ describe('CrmCampaignDispatcher', () => {
   it('QUI-1198 r5 H1 · counts bounced messages as failed: a fully bounced campaign closes as failed, never as sent with 0 and 0', async () => {
     const { dispatcher, prisma } = setup({ row: null });
     prisma.crm_campaigns.findMany
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 33 }, { id: 34 }]);
@@ -900,6 +908,7 @@ describe('CrmCampaignDispatcher', () => {
       prisma.crm_campaigns.findMany
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([{ id: 33, started_at }]);
 
     it('no cierra mientras un mensaje está en manos del proveedor (antes: «enviada» con 0 y 0)', async () => {
@@ -916,9 +925,11 @@ describe('CrmCampaignDispatcher', () => {
 
     it('un mensaje cuyo trabajo se perdió termina fallido con su motivo, sin reenviarse', async () => {
       const { dispatcher, prisma, outbound } = setup({ row: null });
-      active(prisma, new Date(NOW.getTime() - CAMPAIGN_STUCK_MS - 1));
+      // Friday, 3 p. m.: the hours have been open for eight hours.
+      const friday = new Date('2026-10-30T20:00:00Z');
+      active(prisma, new Date(friday.getTime() - CAMPAIGN_STUCK_MS - 1));
       prisma.crm_messages.groupBy.mockResolvedValue([{ status: 'failed', _count: { _all: 1 } }]);
-      await dispatcher.run(NOW);
+      await dispatcher.run(friday);
       for (const [status, error_code] of [['queued', 'ENQUEUE_FAILED'], ['sending', 'UNKNOWN']]) {
         expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
           where: { campaign_id: 33, status },
@@ -1010,6 +1021,91 @@ describe('CrmCampaignDispatcher', () => {
         where: { id: { in: [100, 101] }, campaign_id: 30, status: 'queued' },
         data: expect.objectContaining({ status: 'failed', error_code: 'ENQUEUE_FAILED' }),
       });
+    });
+  });
+
+  describe('QUI-1495 · horario legal de la publicidad', () => {
+    const SUNDAY = new Date('2026-10-25T15:00:00Z');
+    const MONDAY_OPENING = new Date('2026-10-26T12:00:00Z');
+    const scheduledFor = (prisma: ReturnType<typeof setup>['prisma'], scheduled_at: Date) =>
+      prisma.crm_campaigns.findMany.mockResolvedValueOnce([
+        { id: 30, store_id: 1, scheduled_at, created_by_user_id: 9 },
+      ]);
+    const withSender = (ctx: ReturnType<typeof setup>) => {
+      ctx.prisma.crm_campaigns.findUnique.mockResolvedValue({ ...campaign(), name: 'Navidad' } as never);
+      ctx.prisma.audit_logs.findMany.mockResolvedValue([
+        { resource_id: 30, user_id: 9, metadata: { reason: 'crm_campaign_scheduled' } },
+      ]);
+      return ctx;
+    };
+
+    it('una campaña ya programada para un domingo pasa al lunes a las 7 y se avisa', async () => {
+      const { dispatcher, prisma, notifications, audit } = withSender(setup());
+      scheduledFor(prisma, SUNDAY);
+      await dispatcher.run(new Date('2026-10-23T15:00:00Z'));
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: { id: 30, status: 'scheduled', scheduled_at: SUNDAY },
+        data: { scheduled_at: MONDAY_OPENING },
+      });
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resourceId: 30,
+          metadata: expect.objectContaining({ reason: 'crm_campaign_moved_to_legal_hours' }),
+        }),
+      );
+      expect(notifications.sendToUser).toHaveBeenCalledTimes(1);
+      expect(notifications.sendToUser).toHaveBeenCalledWith(
+        1,
+        9,
+        'crm_campaign_finished',
+        'La campaña «Navidad» cambió de hora',
+        expect.stringMatching(/lunes.*26 de octubre/),
+        expect.objectContaining({ campaign_id: 30 }),
+      );
+    });
+
+    it('la que venció con el horario cerrado sale en la siguiente apertura, no ahora', async () => {
+      const { dispatcher, prisma } = withSender(setup());
+      const missed = new Date('2026-10-24T19:59:00Z');
+      scheduledFor(prisma, missed);
+      await dispatcher.run(new Date('2026-10-24T20:05:00Z'));
+      expect(prisma.crm_campaigns.updateMany.mock.calls).toEqual([
+        [{ where: { id: 30, status: 'scheduled', scheduled_at: missed }, data: { scheduled_at: MONDAY_OPENING } }],
+      ]);
+    });
+
+    it('no mueve la que está dentro del horario ni avisa si otro proceso ya la movió', async () => {
+      const inside = setup();
+      scheduledFor(inside.prisma, MONDAY_OPENING);
+      await inside.dispatcher.run(SUNDAY);
+      expect(inside.prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+
+      const late = withSender(setup());
+      late.prisma.crm_campaigns.updateMany.mockResolvedValue({ count: 0 });
+      scheduledFor(late.prisma, SUNDAY);
+      await late.dispatcher.run(new Date('2026-10-23T15:00:00Z'));
+      expect(late.notifications.sendToUser).not.toHaveBeenCalled();
+    });
+
+    it('lo que se pone en cola con el horario cerrado sale desde la apertura, a su ritmo', async () => {
+      const { dispatcher, outbound } = setup();
+      await dispatcher.dispatch(30, SUNDAY);
+      const wait = MONDAY_OPENING.getTime() - SUNDAY.getTime();
+      expect(outbound.enqueue.mock.calls.map(([, options]) => options.delayMs)).toEqual([wait, wait, wait + 1000]);
+    });
+
+    it('lo que espera el horario legal no se da por perdido', async () => {
+      const { dispatcher, prisma } = setup({ row: null });
+      for (const now of [SUNDAY, new Date('2026-10-26T13:00:00Z')]) {
+        prisma.crm_campaigns.findMany
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([{ id: 33, started_at: new Date('2026-10-24T19:00:00Z') }]);
+        prisma.crm_messages.groupBy.mockResolvedValue([{ status: 'queued', _count: { _all: 4 } }]);
+        await dispatcher.run(now);
+      }
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
     });
   });
 });

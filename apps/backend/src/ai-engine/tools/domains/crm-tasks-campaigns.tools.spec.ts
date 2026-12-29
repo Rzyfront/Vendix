@@ -1,3 +1,4 @@
+import { freezeDate } from '../../../testing/freeze-date';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import {
@@ -10,6 +11,10 @@ import {
  * humano y handlers que nunca lanzan.
  */
 describe('crm-tasks-campaigns.tools', () => {
+  // Tuesday, 10 a. m. in Colombia: inside the legal hours of advertising.
+  beforeEach(() => freezeDate('2026-10-27T15:00:00Z'));
+  afterEach(() => jest.useRealTimers());
+
   const CONTEXT = { organization_id: 3, store_id: 7, user_id: 11 };
 
   const TASK = {
@@ -418,6 +423,19 @@ describe('crm-tasks-campaigns.tools', () => {
       'Se PROGRAMARÁ para 2026-12-01T15:00:00.000Z; no sale ahora.',
     );
     expect(prev.changes[0].to).toBe('scheduled');
+  });
+
+  it('QUI-1495 · send_crm_campaign en domingo dice cuándo saldrá, antes de aprobar', async () => {
+    freezeDate('2026-10-25T15:00:00Z');
+    const { byName } = buildTools();
+    const prev = await preview(byName.send_crm_campaign, {
+      campaign_id: 9,
+      confirm_estimated_cost: 1.25,
+    });
+    expect(prev.message).not.toContain('AHORA');
+    expect(prev.message).toMatch(/Se PROGRAMARÁ para el lunes.*26 de octubre/);
+    expect(prev.changes[0].to).toBe('scheduled');
+    expect(prev.changes[1]).toMatchObject({ field: 'scheduled_at', label: 'Sale' });
   });
 
   it('send_crm_campaign llama send(id, costo) con los args exactos', async () => {

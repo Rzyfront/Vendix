@@ -1,4 +1,4 @@
-import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS, fromLocalInput } from '../shared/crm.utils';
+import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS, formatColombiaDateTime, fromLocalInput } from '../shared/crm.utils';
 import {
   DEFAULT_STATUSES,
   MAX_LIST_VALUES,
@@ -11,6 +11,7 @@ import {
   CampaignRecipientStatus,
   CampaignSender,
   CampaignStatus,
+  CrmCampaign,
   OpportunityStatus,
   SegmentGroup,
   SegmentOperator,
@@ -447,4 +448,14 @@ export function scheduleProblem(value: string): string | null {
   const iso = fromLocalInput(value);
   if (!iso) return 'Elige la fecha y la hora.';
   return new Date(iso).getTime() <= Date.now() ? 'La fecha de programación debe ser futura.' : null;
+}
+
+/** What the notice says after confirming: a scheduled send names its date (QUI-1495). */
+export function sentText(
+  sent: Pick<CrmCampaign, 'status' | 'scheduled_at'>,
+  scheduled: string,
+): string {
+  return sent.status === 'scheduled'
+    ? `${scheduled}: sale el ${formatColombiaDateTime(sent.scheduled_at)}`
+    : 'Envío iniciado';
 }

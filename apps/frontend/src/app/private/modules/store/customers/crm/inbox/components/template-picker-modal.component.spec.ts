@@ -139,6 +139,25 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     ]);
   });
 
+  it('QUI-1495: una de publicidad fuera del horario dice cuándo saldrá antes de enviarla', async () => {
+    const wait = () => find('[data-testid="template-advertising-wait"]');
+    await open(of({ ...CATALOG, advertising_waits_until: '2026-10-26T12:00:00Z' }));
+    (await search('restaurantes'))[0].click();
+    await settle();
+    expect(wait()!.textContent).toMatch(/lunes.*26 de octubre.*7:00/);
+
+    (await search('horario'))[0].click();
+    await settle();
+    expect(wait()).toBeNull();
+  });
+
+  it('QUI-1495: dentro del horario no avisa nada', async () => {
+    await open(of({ ...CATALOG, advertising_waits_until: null }));
+    (await search('restaurantes'))[0].click();
+    await settle();
+    expect(find('[data-testid="template-advertising-wait"]')).toBeNull();
+  });
+
   it('las variables fuera del cuerpo viajan con su clave', async () => {
     const template: CrmInboxTemplate = {
       ...PROMO,

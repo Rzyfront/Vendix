@@ -8,7 +8,7 @@ import { CampaignEstimate, CrmCampaign, CrmCampaignDetail, CrmSegment } from '..
 import { fromLocalInput } from '../shared/crm.utils';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
 import { CampaignSegmentsFieldComponent } from './campaign-segments-field.component';
-import { estimateBlocker, scheduleProblem } from './segments.utils';
+import { estimateBlocker, scheduleProblem, sentText } from './segments.utils';
 
 /**
  * Sends a prepared campaign to the chosen segments, now or on a date
@@ -78,7 +78,9 @@ import { estimateBlocker, scheduleProblem } from './segments.utils';
           [estimate]="est"
           [templateName]="campaign().template_name"
           [emailTemplateName]="campaign().email_template_enabled ? (campaign().email_template_name ?? null) : null"
-          [scheduled]="later()"
+          [scheduled]="later() || moved()"
+          [sendAt]="sendAt()"
+          (movedChange)="moved.set($event)"
           [costChanged]="changed()"
           [confirmed]="confirmed()"
           (confirmedChange)="confirmed.set($event)"
@@ -109,8 +111,8 @@ import { estimateBlocker, scheduleProblem } from './segments.utils';
             [loading]="busy()"
             (clicked)="launch()"
           >
-            <app-icon [name]="later() ? 'calendar-clock' : 'send'" [size]="16" slot="icon"></app-icon>
-            {{ later() ? 'Programar envío' : 'Enviar ahora' }}
+            <app-icon [name]="later() || moved() ? 'calendar-clock' : 'send'" [size]="16" slot="icon"></app-icon>
+            {{ later() || moved() ? 'Programar envío' : 'Enviar ahora' }}
           </app-button>
         }
       </div>
@@ -140,6 +142,9 @@ export class CampaignLaunchComponent {
   protected readonly estimate = signal<CampaignEstimate | null>(null);
   protected readonly confirmed = signal(false);
   protected readonly changed = signal(false);
+  /** Outside the legal hours: it is scheduled for the next allowed time (QUI-1495). */
+  protected readonly moved = signal(false);
+  protected readonly sendAt = computed(() => (this.later() ? fromLocalInput(this.date()) : null));
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
 
@@ -185,6 +190,7 @@ export class CampaignLaunchComponent {
     this.estimate.set(null);
     this.confirmed.set(false);
     this.changed.set(false);
+    this.moved.set(false);
     this.error.set(null);
   }
 
@@ -216,7 +222,7 @@ export class CampaignLaunchComponent {
           ...(scheduled ? { scheduled_at: scheduled } : {}),
         }),
       );
-      this.toast.success(sent.status === 'scheduled' ? 'Envío programado' : 'Envío iniciado');
+      this.toast.success(sentText(sent, 'Envío programado'));
       this.reset();
       this.launched.emit(sent);
     } catch (error) {

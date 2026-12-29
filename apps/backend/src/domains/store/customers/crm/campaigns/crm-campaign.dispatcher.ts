@@ -9,6 +9,13 @@ import { RequestContextService } from '../../../../../common/context/request-con
 import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
+import { storeOutboundRate } from '../../../../../messaging/queue/crm-outbound.constants';
+import {
+  advertisingDateText,
+  advertisingOpenedAt,
+  advertisingWaitsUntil,
+  nextAdvertisingTime,
+} from '../../../../../messaging/advertising-window';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
 import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
@@ -42,8 +49,6 @@ import {
 import { campaignSenders } from './campaign-senders';
 import { campaignFailureText, RETRY_FAILURES } from './campaign-failure-text';
 
-/** Messages per second one store's campaign hands to the outbound queue. */
-export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
 /**
  * A scheduled campaign is re-estimated when it starts; it only goes out if
  * the new cost stays within this margin of the cost the owner confirmed.
@@ -90,6 +95,9 @@ interface CampaignTemplateParts {
  *   `crm_messages` row per recipient and enqueues it on `crm-outbound`,
  *   spaced to `CRM_OUTBOUND_RATE_PER_STORE` messages per second.
  * - Closes the campaign when no message is left queued.
+ * - Advertising only leaves in the legal hours (QUI-1495): a send scheduled
+ *   outside them moves to the next opening and who confirmed it is told. The
+ *   outbound worker checks the hours again for every message.
  *
  * Materializing is idempotent: a crash halfway re-runs and skips recipients
  * that already have their message, and the queue dedupes by message id.
@@ -162,6 +170,7 @@ export class CrmCampaignDispatcher {
   }
 
   async run(now: Date): Promise<void> {
+    await this.moveToLegalHours(now);
     const due = await this.prisma.crm_campaigns.findMany({
       where: { status: 'scheduled', scheduled_at: { lte: now } },
       select: { id: true },
@@ -198,10 +207,61 @@ export class CrmCampaignDispatcher {
     for (const { id, started_at, finished_at } of active) {
       // A send reopened by a retry keeps in `finished_at` when it was reopened.
       const since = finished_at ?? started_at;
-      if (since && now.getTime() - since.getTime() > CAMPAIGN_STUCK_MS) {
+      // What waits for the legal hours is not lost: only time inside them counts.
+      const openedAt = advertisingOpenedAt(now);
+      if (
+        since &&
+        openedAt &&
+        now.getTime() - Math.max(since.getTime(), openedAt.getTime()) > CAMPAIGN_STUCK_MS
+      ) {
         await this.closeStuck(id, now);
       }
       await this.refresh(id, now);
+    }
+  }
+
+  /**
+   * Sends scheduled for a moment when advertising may not go out (saved before
+   * QUI-1495, or whose hours closed before they could start) move to the next
+   * opening. Each move is told once: only the run that changed the date tells.
+   */
+  private async moveToLegalHours(now: Date): Promise<void> {
+    const scheduled = await this.prisma.crm_campaigns.findMany({
+      where: { status: 'scheduled', scheduled_at: { not: null } },
+      select: { id: true, store_id: true, scheduled_at: true, created_by_user_id: true },
+    });
+    for (const campaign of scheduled) {
+      const from = campaign.scheduled_at as Date;
+      const wanted = from > now ? from : now;
+      const target = nextAdvertisingTime(wanted);
+      if (target.getTime() === wanted.getTime()) continue;
+      try {
+        const moved = await this.prisma.crm_campaigns.updateMany({
+          where: { id: campaign.id, status: 'scheduled', scheduled_at: from },
+          data: { scheduled_at: target },
+        });
+        if (moved.count === 0) continue;
+        await this.audit.log({
+          userId: campaign.created_by_user_id ?? undefined,
+          storeId: campaign.store_id,
+          action: 'CUSTOM',
+          resource: 'crm_campaigns',
+          resourceId: campaign.id,
+          metadata: {
+            reason: 'crm_campaign_moved_to_legal_hours',
+            from: from.toISOString(),
+            scheduled_at: target.toISOString(),
+          },
+        });
+        await this.notifySender(campaign.id, (name) => [
+          `La campaña «${name}» cambió de hora`,
+          `La ley no permite enviar publicidad a la hora que tenía. Saldrá el ${advertisingDateText(target)}, hora de Colombia. Puedes cambiar la fecha o cancelarla.`,
+        ]);
+      } catch (error) {
+        this.logger.error(
+          `Campaign ${campaign.id} not moved to the legal hours: ${(error as Error)?.message}`,
+        );
+      }
     }
   }
 
@@ -276,9 +336,27 @@ export class CrmCampaignDispatcher {
   }
 
   /** Tells who confirmed the send that it ended; the notice opens its result. */
-  private async notifyFinished(
+  private notifyFinished(
     campaignId: number,
     result: { sent: number; failed: number } | { reason: string },
+  ): Promise<void> {
+    const people = (count: number) => `${count} ${count === 1 ? 'cliente' : 'clientes'}`;
+    return this.notifySender(campaignId, (name) =>
+      'reason' in result
+        ? [`La campaña «${name}» no salió`, result.reason]
+        : result.sent === 0
+          ? [`La campaña «${name}» falló`, `No le llegó a nadie: ${people(result.failed)} con falla.`]
+          : [
+              `Terminó el envío de «${name}»`,
+              `Salió para ${people(result.sent)}${result.failed ? ` y falló para ${result.failed}` : ''}.`,
+            ],
+    );
+  }
+
+  /** A notice to who confirmed the send, in the flow of its result; never throws. */
+  private async notifySender(
+    campaignId: number,
+    text: (name: string) => [title: string, body: string],
   ): Promise<void> {
     try {
       const campaign = await this.prisma.crm_campaigns.findUnique({
@@ -291,16 +369,7 @@ export class CrmCampaignDispatcher {
       });
       const userId = senders.get(campaignId)?.id;
       if (!userId) return;
-      const people = (count: number) => `${count} ${count === 1 ? 'cliente' : 'clientes'}`;
-      const [title, body] =
-        'reason' in result
-          ? [`La campaña «${campaign.name}» no salió`, result.reason]
-          : result.sent === 0
-            ? [`La campaña «${campaign.name}» falló`, `No le llegó a nadie: ${people(result.failed)} con falla.`]
-            : [
-                `Terminó el envío de «${campaign.name}»`,
-                `Salió para ${people(result.sent)}${result.failed ? ` y falló para ${result.failed}` : ''}.`,
-              ];
+      const [title, body] = text(campaign.name);
       await this.notifications.sendToUser(
         campaign.store_id,
         userId,
@@ -367,6 +436,7 @@ export class CrmCampaignDispatcher {
       }
     }
     const rate = this.ratePerStore();
+    const wait = this.legalWaitMs(now);
     for (const [index, message] of messages.entries()) {
       const variables = withFreshFiles(message.template_variables, parts);
       if (variables) {
@@ -376,7 +446,7 @@ export class CrmCampaignDispatcher {
         });
       }
       await this.outbound.enqueue(message.id, {
-        delayMs: Math.floor(index / rate) * 1000,
+        delayMs: wait + Math.floor(index / rate) * 1000,
         source: 'system:crm-campanas',
         attempt: event.attempt,
       });
@@ -546,9 +616,10 @@ export class CrmCampaignDispatcher {
     }
 
     const rate = this.ratePerStore();
+    const wait = this.legalWaitMs(now);
     for (const [index, { id }] of queued.entries()) {
       await this.outbound.enqueue(id, {
-        delayMs: Math.floor(index / rate) * 1000,
+        delayMs: wait + Math.floor(index / rate) * 1000,
         source: 'system:crm-campanas',
       });
     }
@@ -891,11 +962,14 @@ export class CrmCampaignDispatcher {
     };
   }
 
+  /** Time left until advertising may go out; 0 inside the legal hours. */
+  private legalWaitMs(now: Date): number {
+    const opensAt = advertisingWaitsUntil(now);
+    return opensAt ? opensAt.getTime() - now.getTime() : 0;
+  }
+
   private ratePerStore(): number {
-    const configured = Number(this.config.get<string>('CRM_OUTBOUND_RATE_PER_STORE'));
-    return Number.isFinite(configured) && configured > 0
-      ? configured
-      : DEFAULT_CAMPAIGN_RATE_PER_STORE;
+    return storeOutboundRate(this.config.get<string>('CRM_OUTBOUND_RATE_PER_STORE'));
   }
 
   private async fail(

@@ -1,6 +1,8 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, Optional } from '@nestjs/common';
-import { Job } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
+import { S3Service } from '../../common/services/s3.service';
+import { extractS3KeyFromUrl } from '../../common/helpers/s3-url.helper';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../common/context/request-context.service';
 import { MessagingService } from '../messaging.service';
@@ -11,11 +13,24 @@ import {
   OutboundTemplate,
   SendResult,
 } from '../interfaces/messaging.interface';
-import { CRM_OUTBOUND_QUEUE, CrmOutboundJob } from './crm-outbound.constants';
+import {
+  CRM_OUTBOUND_QUEUE,
+  CrmOutboundJob,
+  storeOutboundRate,
+} from './crm-outbound.constants';
+import {
+  advertisingWaitsUntil,
+  isAdvertisingMessage,
+  waitedForAdvertisingHours,
+} from '../advertising-window';
+import { optedOutWhileWaiting } from '../../domains/store/customers/crm/contact-link/link-conversation';
 import { CrmInboxEventsService } from '../events/crm-inbox-events.service';
 import { CampaignEmailRendererRegistry } from './campaign-email-renderer.registry';
 
 const SENDABLE_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
+/** The links of a message that waited longer than this are signed again. */
+const FRESH_LINKS_MS = 30 * 60 * 1000;
+const MEDIA_URL_TTL_SECONDS = 60 * 60;
 
 /**
  * Delivers outbound `crm_messages` rows (PLAN-CRM §5.0).
@@ -33,6 +48,13 @@ const SENDABLE_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
  * campaigns pace each store by delaying their jobs (`CrmCampaignDispatcher`).
  * Campaign messages travel as marketing, so `MessagingService` re-checks the
  * customer's consent right before sending.
+ *
+ * QUI-1495: advertising (campaigns and MARKETING templates) only leaves in the
+ * legal hours, checked here on every attempt. Outside them the SAME job goes
+ * back to the queue until the next opening, without spending an attempt, so
+ * the message waits once and goes out once. Service messages never wait.
+ * What waited reads the opt-out again before it goes out: campaigns do it in
+ * `MessagingService`, the other WhatsApp marketing here.
  */
 @Processor(CRM_OUTBOUND_QUEUE, {
   concurrency: 5,
@@ -47,11 +69,13 @@ export class CrmOutboundProcessor extends WorkerHost {
     private readonly events: CrmInboxEventsService,
     @Optional()
     private readonly emailRenderers?: CampaignEmailRendererRegistry,
+    @Optional()
+    private readonly s3?: S3Service,
   ) {
     super();
   }
 
-  async process(job: Job<CrmOutboundJob>): Promise<void> {
+  async process(job: Job<CrmOutboundJob>, token?: string): Promise<void> {
     const messageId = job.data.message_id;
     const message = await this.prisma.crm_messages.findUnique({
       where: { id: messageId },
@@ -103,6 +127,22 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
+    await this.waitForAdvertisingHours(job, message, token);
+
+    if (await this.optedOutMeanwhile(message)) {
+      const stopped = await this.prisma.crm_messages.updateMany({
+        where: { id: messageId, status: 'queued' },
+        data: {
+          status: 'failed',
+          error_code: 'OPTED_OUT',
+          error_message: 'The customer opted out while the message waited for the legal hours',
+          failed_at: new Date(),
+        },
+      });
+      if (stopped.count > 0) await this.notify(message, 'failed');
+      return;
+    }
+
     // QUI-1131: a campaign email with a library template is rendered with
     // THIS recipient's data right before sending. Done before the claim, so a
     // transient error just retries the job; a template that is gone fails the
@@ -134,6 +174,8 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
 
     const outbound = this.toOutbound(message);
+    await this.renewLinks(outbound, message.created_at);
+    this.renewOffer(outbound, message.created_at);
     if (rendered?.ok) {
       outbound.html = rendered.html;
       outbound.body = rendered.text;
@@ -212,6 +254,85 @@ export class CrmOutboundProcessor extends WorkerHost {
       },
     });
     if (failed.count > 0) await this.notify(message, 'failed');
+  }
+
+  /**
+   * Puts advertising back in the queue until the legal hours open. What waits
+   * of one campaign keeps its order and pace, so it does not leave all at once.
+   */
+  private async waitForAdvertisingHours(
+    job: Job<CrmOutboundJob>,
+    message: Parameters<typeof isAdvertisingMessage>[1] & { id: number },
+    token?: string,
+  ): Promise<void> {
+    const opensAt = advertisingWaitsUntil();
+    if (!opensAt || !(await isAdvertisingMessage(this.prisma, message))) return;
+    const ahead = message.campaign_id
+      ? await this.prisma.crm_messages.count({
+          where: {
+            campaign_id: message.campaign_id,
+            status: 'queued',
+            id: { lt: message.id },
+          },
+        })
+      : 0;
+    const rate = storeOutboundRate(process.env.CRM_OUTBOUND_RATE_PER_STORE);
+    await job.moveToDelayed(opensAt.getTime() + Math.floor(ahead / rate) * 1000, token);
+    this.logger.log(
+      `crm-outbound message ${message.id} is advertising outside the legal hours; it waits until ${opensAt.toISOString()}`,
+    );
+    throw new DelayedError();
+  }
+
+  /** WhatsApp marketing outside a campaign, created before the hours opened: is it still allowed? */
+  private async optedOutMeanwhile(
+    message: Parameters<typeof isAdvertisingMessage>[1] & {
+      conversation_id: number;
+      created_at?: Date | null;
+      template_variables: unknown;
+      conversation: { contact_address: string; customer_id: number | null };
+    },
+  ): Promise<boolean> {
+    if (message.campaign_id || message.channel !== 'whatsapp') return false;
+    if (!message.created_at || !waitedForAdvertisingHours(message.created_at)) return false;
+    if (!(await isAdvertisingMessage(this.prisma, message))) return false;
+    const recipient = Number(
+      (message.template_variables as { customer_id?: unknown } | null)?.customer_id,
+    );
+    return optedOutWhileWaiting(this.prisma, {
+      store_id: message.store_id,
+      conversation_id: message.conversation_id,
+      address: message.conversation.contact_address,
+      customer_ids: [recipient || null, message.conversation.customer_id],
+      since: message.created_at,
+    });
+  }
+
+  /** The countdown of an offer runs from the send, not from the wait before it. */
+  private renewOffer(outbound: OutboundMessage, createdAt?: Date | null): void {
+    const offer = outbound.template?.limited_time_offer;
+    if (!offer || !createdAt || !waitedForAdvertisingHours(createdAt)) return;
+    offer.expiration_time_ms += Date.now() - new Date(createdAt).getTime();
+  }
+
+  /** A message that waited for the legal hours carries file links that may have expired. */
+  private async renewLinks(outbound: OutboundMessage, createdAt?: Date | null): Promise<void> {
+    const template = outbound.template;
+    if (!this.s3 || !template || !createdAt) return;
+    if (Date.now() - new Date(createdAt).getTime() < FRESH_LINKS_MS) return;
+    const files = [
+      template.header_media,
+      ...(template.carousel ?? []).map((card) => card.header_media),
+    ];
+    for (const file of files) {
+      if (!file?.url.includes('X-Amz-Signature=')) continue;
+      const key = extractS3KeyFromUrl(file.url);
+      if (!key || key.startsWith('http')) continue;
+      // Without a new link the old one is still tried.
+      file.url = await this.s3
+        .getPresignedUrl(key, MEDIA_URL_TTL_SECONDS)
+        .catch(() => file.url);
+    }
   }
 
   private async renderCampaignEmail(message: {
@@ -319,7 +440,8 @@ export class CrmOutboundProcessor extends WorkerHost {
 
   /**
    * `template_variables` is either `string[]` or
-   * `{ variables, header_media, header_text, buttons, carousel, limited_time_offer }`.
+   * `{ variables, header_media, header_text, buttons, carousel, limited_time_offer }`,
+   * plus the `customer_id` it is for, which only `optedOutMeanwhile` reads.
    */
   private toTemplate(
     name: string,
