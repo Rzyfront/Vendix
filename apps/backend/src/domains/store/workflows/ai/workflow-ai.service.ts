@@ -272,13 +272,20 @@ export class WorkflowAiService {
   /**
    * QUI-1094: speech to text through a `transcription` application. Same soft
    * quota block and ledger as `run`; the engine meters the provider call.
+   * The retries of one step share `chargeId` and are charged once (QUI-1477).
    */
   async transcribe(
     ref: WorkflowAiUsageRef & { appKey: string },
     audio: { data: string; format: string },
+    chargeId?: string,
   ): Promise<WorkflowAiMediaResult<{ text: string }>> {
     return this.media(ref, async () => {
-      const r = await this.ai.runTranscription(ref.appKey, { inputAudio: audio });
+      const r = await this.ai.runTranscription(
+        ref.appKey,
+        { inputAudio: audio },
+        undefined,
+        chargeId,
+      );
       const ok = !!r.success && typeof r.text === 'string' && r.text.trim().length > 0;
       // The provider answered but heard nothing: retrying the same audio gives
       // the same empty text, so it is a final failure (not retried).
@@ -295,13 +302,29 @@ export class WorkflowAiService {
     });
   }
 
-  /** QUI-1094: text to speech through a `speech` application (`{{text}}`). */
+  /**
+   * QUI-1094: text to speech through a `speech` application (`{{text}}`).
+   * QUI-1477: `deliver` saves the audio and only then it is charged, once per
+   * `chargeId`; when it throws, the call fails as retryable and costs nothing.
+   */
   async speak(
     ref: WorkflowAiUsageRef & { appKey: string },
     text: string,
+    delivery: {
+      deliver?: (audio: { audioBase64: string; contentType: string }) => Promise<void>;
+      chargeId?: string;
+    } = {},
   ): Promise<WorkflowAiMediaResult<{ audioBase64: string; contentType: string }>> {
     return this.media(ref, async () => {
-      const r = await this.ai.runSpeech(ref.appKey, { text });
+      const { deliver, chargeId } = delivery;
+      const audioOf = (answer: { audioBase64?: string; contentType?: string }) => ({
+        audioBase64: answer.audioBase64 ?? '',
+        contentType: answer.contentType || 'audio/mpeg',
+      });
+      const r = await this.ai.runSpeech(ref.appKey, { text }, undefined, {
+        deliver: deliver && ((answer) => deliver(audioOf(answer))),
+        chargeId,
+      });
       const ok = !!r.success && !!r.audioBase64;
       // The provider answered but returned no audio: retrying would pay again
       // for the same empty answer, so it is a final failure (not retried).
@@ -312,7 +335,7 @@ export class WorkflowAiService {
         ...(empty ? { code: EMPTY_AUDIO_CODE, retryable: false } : {}),
         model: r.model ?? null,
         tokens: 0,
-        value: { audioBase64: r.audioBase64 ?? '', contentType: r.contentType || 'audio/mpeg' },
+        value: audioOf(r),
       };
     });
   }

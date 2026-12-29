@@ -32,6 +32,8 @@ const AI_UNAVAILABLE_CODES: Readonly<Record<string, AiUnavailableReason>> = {
   AI_VISION_001: 'not_configured',
   AI_CONFIG_001: 'not_configured',
   AI_PROVIDER_002: 'not_configured',
+  // QUI-1477: the store ran out of AI balance; it is not an incident.
+  AI_POOL_001: 'plan_quota',
 };
 
 /**
@@ -90,8 +92,8 @@ export function failureNeedsIncident(failure: AiJobFailureClass): boolean {
 /**
  * What an AI job worker throws so BullMQ keeps the Vendix error CODE as
  * `failedReason` (the status endpoint classifies it and the client maps it to
- * a message): a 4xx other than 429 is the input's fault and is not retried;
- * any other Vendix error is retried. `retryCodes` lists 4xx codes that are
+ * a message): a spent AI balance and a 4xx other than 429 (the input's fault)
+ * are not retried; any other Vendix error is retried. `retryCodes` lists 4xx codes that are
  * model failures, not input faults, and stay retryable. Anything else passes through untouched.
  */
 export function toAiJobFailure(
@@ -104,6 +106,10 @@ export function toAiJobFailure(
     // though they carry a 4xx status.
     if (opts?.retryCodes?.includes(error.errorCode)) {
       return new Error(error.errorCode);
+    }
+    if (error.errorCode === 'AI_POOL_001') {
+      // The balance does not come back within the retries of a job.
+      return new UnrecoverableError(error.errorCode);
     }
     if (status >= 400 && status < 500 && status !== 429) {
       return new UnrecoverableError(error.errorCode);

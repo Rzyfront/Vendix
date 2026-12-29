@@ -331,7 +331,8 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     const bornLater = (key: string) =>
       key.startsWith('withholding.self.') ||
       key === 'opening_balance.equity' ||
-      key === 'expense.paid.other';
+      key === 'expense.paid.other' ||
+      key === 'credit_sale.created.interest_income';
     expect(key_default).toEqual(
       Object.fromEntries(
         Object.entries(DEFAULT_ACCOUNT_MAPPINGS)

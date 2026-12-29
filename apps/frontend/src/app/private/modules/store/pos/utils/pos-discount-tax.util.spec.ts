@@ -4,7 +4,7 @@ import {
   resolveGrossDiscountByLine,
 } from '../../../../../../../../backend/src/domains/store/taxes/utils/order-discount-tax.util';
 import type { CartDiscount, CartItem, PromotionLineScope } from '../models/cart.model';
-import { discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
+import { cartDiscountDisplay, discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
 
 /**
  * Como cajero, quiero que el descuento y el IVA que veo sean los que quedan en
@@ -228,5 +228,73 @@ describe('promotionLineScope', () => {
     expect(promotionLineScope({ scope: 'product', promotion_products: [{ product_id: '2' }] })).toEqual({ product_ids: [2], priority: 0 });
     expect(promotionLineScope({ scope: 'category', priority: 3, promotion_categories: [{ category_id: 4 }] })).toEqual({ category_ids: [4], priority: 3 });
     expect(promotionLineScope({ scope: 'order' })).toBeUndefined();
+  });
+});
+
+/** QUI-1472 — Como cajero, quiero ver una sola cifra del descuento, para explicarle la cuenta al cliente. */
+describe('cartDiscountDisplay (lo que se ve en el carrito)', () => {
+  const named = (id: string, discount: CartDiscount): CartDiscount => ({ ...discount, id });
+  const show = (items: CartItem[], discounts: CartDiscount[], rules = {}) => {
+    const totals = discountedCartTotals(items, discounts, rules);
+    return { totals, shown: cartDiscountDisplay(items, discounts, totals, rules) };
+  };
+  const cents = (values: Record<string, number>) =>
+    Object.values(values).reduce((total, value) => total + Math.round(value * 100), 0);
+
+  it('5 × $10.000 con IVA 19 % y 10 %: $50.000 − $5.000 + $8.550 = $53.550', () => {
+    const { totals, shown } = show([line(1, 11900, 10000, [0.19], 5)], [named('a', promo(5950))]);
+    expect(totals).toEqual(jasmine.objectContaining({ subtotal: 50000, discountAmount: 5000, taxAmount: 8550 }));
+    expect(shown).toEqual({ lineTax: { l1: 8550 }, amounts: { a: 5000 } });
+  });
+
+  it('dos promociones con tarifas distintas: cada una sin su propio IVA', () => {
+    const { shown } = show(
+      [soap(), cookie(), bread()],
+      [named('a', promo(3570, { product_ids: [1] })), named('b', promo(1000, { product_ids: [2] }))],
+      { stacking: true },
+    );
+    expect(shown).toEqual({ lineTax: { l1: 5130, l2: 0, l3: 1600 }, amounts: { a: 3000, b: 1000 } });
+  });
+
+  it('promoción y cupón: el cupón se reparte sobre lo que dejó la promoción', () => {
+    const { shown } = show([soap()], [named('a', promo(3570, { product_ids: [1] })), named('c', coupon(3213))]);
+    expect(shown).toEqual({ lineTax: { l1: 4617 }, amounts: { a: 3000, c: 2700 } });
+  });
+
+  it('producto por peso', () => {
+    const cheese = line(4, 21000, 20000, [0.05], 0.5, { quantity: 1, weight: 0.5, is_weight_product: true });
+    const { shown } = show([cheese], [named('a', promo(1050))]);
+    expect(shown).toEqual({ lineTax: { l4: 450 }, amounts: { a: 1000 } });
+  });
+
+  it('sin descuento, la línea muestra su IVA de siempre', () => {
+    const item = { ...soap(), taxAmount: 5700 } as CartItem;
+    expect(cartDiscountDisplay([item], [], { discountAmount: 0, taxAmount: 5700 }).lineTax).toEqual({ l1: 5700 });
+  });
+
+  it('con los montos que respondió el servidor, las cifras suman los del servidor', () => {
+    const shown = cartDiscountDisplay(
+      [soap(), bread()],
+      [named('a', promo(3000)), named('c', coupon(2000))],
+      { discountAmount: 4400.01, taxAmount: 6500.03 },
+    );
+    expect([cents(shown.amounts), cents(shown.lineTax)]).toEqual([440001, 650003]);
+  });
+
+  it('siempre suman al centavo el descuento y el IVA del resumen', () => {
+    const lists = [
+      [promo(3333.33)],
+      [promo(1111.11, { product_ids: [1] }), promo(777.77, { product_ids: [3] })],
+      [promo(1111.11, { product_ids: [1] }), promo(777.77), coupon(999.99), manual(123.45)],
+      [promo(17000, { product_ids: [1, 3] }), coupon(45300)],
+    ];
+    for (const rules of [{}, { stacking: true }]) {
+      for (const list of lists) {
+        const { totals, shown } = show([soap(), cookie(), bread()], list.map((d, i) => named(`d${i}`, d)), rules);
+        expect(cents(shown.amounts)).toBe(Math.round(totals.discountAmount * 100));
+        expect(cents(shown.lineTax)).toBe(Math.round(totals.taxAmount * 100));
+        expect(Object.values(shown.amounts).every((value) => value >= 0)).toBeTrue();
+      }
+    }
   });
 });

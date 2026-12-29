@@ -298,6 +298,11 @@ export interface AIStreamChunk {
       cap: number | null;
     }>;
   };
+  /**
+   * QUI-1473: present on the chat `done` frame when a window of the store's AI
+   * pool is close to its cap or just filled. The client shows each `key` once.
+   */
+  ai_pool_notice?: { key: string; message: string };
   /** Transport cursor is observational and grants no execution authority. */
   replay?: {
     stream_id: string;

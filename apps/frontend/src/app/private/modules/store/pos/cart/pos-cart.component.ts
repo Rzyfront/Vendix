@@ -1514,7 +1514,7 @@ protected cartService = inject(PosCartService);
           if (tier) {
             this.toastService.success(`Tarifa "${tier.name}" aplicada`);
           } else {
-            this.toastService.info('Tarifa default restaurada');
+            this.toastService.info('Precio normal restaurado');
           }
         },
         error: (error) =>
@@ -2165,10 +2165,15 @@ protected cartService = inject(PosCartService);
     return this.cartService.getAppliedCoupon();
   }
 
+  /** Descuento sin impuesto: el mismo que suma «Descuento aplicado». */
+  getDiscountAmount(discount: CartDiscount): number {
+    return this.cartService.discountDisplay().amounts[discount.id] ?? discount.amount;
+  }
+
   getCouponDiscountAmount(): number {
     const state = this.cartService.getCurrentState();
     const couponDiscount = state.appliedDiscounts.find((d) => this.cartService.isCodeDiscount(d));
-    return couponDiscount?.amount || 0;
+    return couponDiscount ? this.getDiscountAmount(couponDiscount) : 0;
   }
 
   formatCurrency(amount: number): string {
@@ -2188,8 +2193,9 @@ protected cartService = inject(PosCartService);
     return rate;
   }
 
+  /** IVA que se cobra por la línea, ya con el descuento. */
   getItemTaxAmount(item: CartItem): number {
-    return item.taxAmount;
+    return this.cartService.discountDisplay().lineTax[item.id] ?? item.taxAmount;
   }
 
   /**

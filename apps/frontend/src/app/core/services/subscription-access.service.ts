@@ -241,9 +241,11 @@ export interface AiUsageReport {
   agent_usage?: AgentUsageMap;
   /**
    * cuotas-ia-planes (S5) — la bolsa única de IA de la tienda: 5 h, semana y
-   * mes. Opcional: si falta (plan sin IA o lectura fallida) no hay medidor.
+   * mes. Opcional: si falta (sin suscripción o lectura fallida) no hay medidor.
    */
   ai_pool?: AiPoolStatusView;
+  /** La tienda tiene suscripción, pero el servidor no pudo leer su bolsa de IA. */
+  ai_pool_unread?: true;
 }
 
 /** cuotas-ia-planes — one window of the store's AI pool. */
@@ -257,6 +259,8 @@ export interface AiPoolWindowView {
   level: 'ok' | 'warning' | 'paused';
   /** ISO date when the window renews; `null` = 5 h window not started. */
   resets_at: string | null;
+  /** Minutes left at the recent pace, only when it fills soon (QUI-1473). */
+  full_in_minutes?: number | null;
 }
 
 /** cuotas-ia-planes — `ai_pool` of `GET /store/subscriptions/usage`. */
@@ -274,6 +278,14 @@ export interface AiPoolStatusView {
   source?: 'plan' | 'topup';
   /** Live top-up balance; > 0 only when `source` is `topup`. */
   topup_tokens?: number;
+}
+
+/** QUI-1477 — what one use takes from the store's single AI balance. */
+export interface AiPoolRateView {
+  kind: 'image' | 'voice' | 'dictation' | 'classification';
+  unit: 'image' | 'minute' | 'call';
+  tokens: number;
+  approx_messages: number;
 }
 
 /** Un medidor de consumo de un agente (cupo del plan vs usado). */
@@ -999,6 +1011,7 @@ export class SubscriptionAccessService {
         this.http.get<{
           success: boolean;
           data: {
+            features?: Record<string, unknown> | null;
             period_start?: string | null;
             consumption?: AiUsageGroupEntry[] | null;
             agent_usage?: AgentUsageMap;
@@ -1006,14 +1019,36 @@ export class SubscriptionAccessService {
           };
         }>(`${environment.apiUrl}/store/subscriptions/usage`),
       );
+      // Sin suscripción llegan vacías las funciones y no viene `agent_usage`.
+      const subscribed =
+        !!res?.data?.agent_usage || Object.keys(res?.data?.features ?? {}).length > 0;
       return {
         periodStart: res?.data?.period_start ?? null,
         consumption: res?.data?.consumption ?? null,
         ...(res?.data?.agent_usage ? { agent_usage: res.data.agent_usage } : {}),
         ...(res?.data?.ai_pool ? { ai_pool: res.data.ai_pool } : {}),
+        ...(subscribed && !res?.data?.ai_pool ? { ai_pool_unread: true as const } : {}),
       };
     } catch {
       return empty;
+    }
+  }
+
+  /**
+   * QUI-1477 — equivalencias vigentes del saldo de IA (`GET
+   * /store/subscriptions/usage/ai-rates`). Nunca lanza: sin respuesta, `[]`.
+   */
+  async getAiPoolRates(): Promise<AiPoolRateView[]> {
+    if (!this.http) return [];
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{ data?: AiPoolRateView[] }>(
+          `${environment.apiUrl}/store/subscriptions/usage/ai-rates`,
+        ),
+      );
+      return res?.data ?? [];
+    } catch {
+      return [];
     }
   }
 

@@ -41,6 +41,10 @@ import {
 } from '../../../../../core/store/vexi/vexi-objective.utils';
 import { cancelVexToolSteps, settleVexToolStep } from './vex-tool-state';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import {
+  AiPoolNotice,
+  AiPoolNoticeService,
+} from '../../../../../core/services/ai-pool-notice.service';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { VEX_COPY } from '../vex-copy';
@@ -439,6 +443,7 @@ export class VexChatStore {
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly objectiveApi = inject(VexiApiService);
   private readonly toast = inject(ToastService);
+  private readonly aiPoolNotice = inject(AiPoolNoticeService);
   private readonly activity = inject(VexTurnActivityService);
 
   private stream_sub?: Subscription;
@@ -3500,6 +3505,8 @@ export class VexChatStore {
       type: string;
       content?: string;
       context_budget?: VexContextBudget;
+      /** `done`: the store's AI is about to pause, or just did (QUI-1473). */
+      ai_pool_notice?: AiPoolNotice;
       /** `done`: the turn closed incomplete; offer «Continuar». */
       pending_continuation?: boolean;
       summary?: string;
@@ -3683,6 +3690,7 @@ export class VexChatStore {
         return;
       }
       case 'done': {
+        this.aiPoolNotice.show(chunk.ai_pool_notice);
         // Absent budget keeps the previous value (never resets to 0).
         if (computeContextPercent(chunk.context_budget) !== null) {
           const budget = chunk.context_budget as VexContextBudget;

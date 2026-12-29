@@ -187,10 +187,10 @@ const ON_LIMIT_OPTIONS: { value: AIOnLimit; label: string }[] = [
         >
           <div class="space-y-1">
             <h3 id="ai-shared-voice-title" class="text-sm font-semibold text-text-primary uppercase tracking-wide">
-              Tope mensual de voz del plan (compartido)
+              Voz del plan
             </h3>
             <p class="text-xs text-text-secondary">
-              Un solo cupo por tienda compartido entre Vex, Vexi y la voz de cocina. Se guarda en segundos y se configura en minutos. Al agotarse, Vex y Vexi siguen por escrito y la cocina sigue operando.
+              La voz de Vex, Vexi y cocina gasta el saldo de IA de la tienda. Estos minutos quedan solo como referencia: ya no frenan la voz.
             </p>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end max-w-lg">

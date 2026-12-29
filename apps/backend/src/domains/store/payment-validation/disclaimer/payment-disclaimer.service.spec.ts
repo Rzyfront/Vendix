@@ -96,6 +96,8 @@ describe('PaymentDisclaimerService (QUI-1464)', () => {
     await run(() => service.notifyPaused());
     await run(() => service.notifyPaused());
     expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(2);
+    // Sin `rethrow`, el fallo volvería como `null` y el aviso no se reintentaría.
+    expect(notifications.createAndBroadcast.mock.calls[0][5]).toMatchObject({ rethrow: true });
     expect(notifications.createAndBroadcast.mock.calls[0][4]).toEqual({ route: '/admin/payments/assistant', disclaimer_version: version });
 
     // Otro servidor ya lo había avisado.

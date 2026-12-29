@@ -27,6 +27,8 @@ import { SubscriptionMetricsController } from './controllers/metrics.controller'
 import { SubscriptionMetricsService } from './services/subscription-metrics.service';
 import { ManualPaymentController } from './controllers/manual-payment.controller';
 import { AiTopupAdminController } from './controllers/ai-topup-admin.controller';
+import { AiPoolRatesAdminController } from './controllers/ai-pool-rates-admin.controller';
+import { AiPoolRatesAdminService } from './services/ai-pool-rates-admin.service';
 import { StorePlanActivationController } from './controllers/store-plan-activation.controller';
 import { StorePlanActivationService } from './services/store-plan-activation.service';
 import { StorePlanActivationCatalogService } from './services/store-plan-activation-catalog.service';
@@ -56,6 +58,7 @@ import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
     SubscriptionMetricsController,
     ManualPaymentController,
     AiTopupAdminController,
+    AiPoolRatesAdminController,
     StorePlanActivationController,
   ],
   providers: [
@@ -68,6 +71,7 @@ import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
     EventsService,
     SubscriptionsStatsService,
     SubscriptionMetricsService,
+    AiPoolRatesAdminService,
     StorePlanActivationService,
     StorePlanActivationCatalogService,
   ],

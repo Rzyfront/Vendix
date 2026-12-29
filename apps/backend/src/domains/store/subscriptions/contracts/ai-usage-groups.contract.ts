@@ -26,10 +26,11 @@ export const USAGE_GROUP_QUOTA: Record<
   assistant: { feature: 'streaming_chat', unit: 'messages' },
   vex: null,
   text_generation: { feature: 'text_generation', unit: 'tokens' },
-  jobs: { feature: 'async_queue', unit: 'jobs' },
+  // QUI-1477: escáneres, imágenes y voz salen del saldo único, sin tope propio.
+  jobs: null,
   // Embeddings: sin cobro ni barra de cupo (decisión del dueño, 2026-11-24).
   semantic_search: null,
-  voice: { feature: 'realtime_voice', unit: 'seconds' },
+  voice: null,
 };
 
 /**

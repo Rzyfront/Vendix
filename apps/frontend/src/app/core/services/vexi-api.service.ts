@@ -15,6 +15,7 @@ import {
   replayStreamUrl,
 } from './vexi-stream-transport';
 import { StreamTicketService } from './stream-ticket.service';
+import type { AiPoolNotice } from './ai-pool-notice.service';
 import { environment } from '../../../environments/environment';
 
 /** Optional D0 metadata. Older servers/flags OFF keep the existing wire shape. */
@@ -190,6 +191,8 @@ export interface VexiStreamChunk {
   /** Name of a `timing` mark, and its milliseconds from stream open. */
   mark?: string;
   ms?: number;
+  /** `done`: the store's AI is about to pause, or just did (QUI-1473). */
+  ai_pool_notice?: AiPoolNotice;
   /** `voice_notice`: `voice_quota_exhausted` or `voice_not_in_plan`. */
   code?: string;
   message?: string;

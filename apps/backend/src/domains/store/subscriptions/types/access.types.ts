@@ -155,11 +155,12 @@ export const FEATURE_QUOTA_CONFIG: Record<
   // 2026-11-24): son enriquecimiento de la plataforma. Sin cap, ningún gate
   // puede bloquear la indexación de una tienda.
   rag_embeddings: null,
-  async_queue: { capField: 'monthly_jobs_cap', period: 'monthly' },
-  realtime_voice: {
-    capField: 'monthly_voice_seconds_cap',
-    period: 'monthly',
-  },
+  // QUI-1477: scanners, images and voice spend the store's single AI balance
+  // (`AiPoolService`). `monthly_jobs_cap` and `monthly_voice_seconds_cap` stay
+  // in old plans as data and stop nobody; only a voice cap of 0 still means
+  // "voice not included" (`AgentQuotaService`, `ai-entitlements-enforce.ts`).
+  async_queue: null,
+  realtime_voice: null,
   // Vex bills like an agent, not like a chat: a turn runs dozens of tool
   // executions against a ~265-tool catalog, so its quota is the monthly tool
   // budget (`monthly_tool_calls_cap`, consumed 1 unit per successful

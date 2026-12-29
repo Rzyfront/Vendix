@@ -81,6 +81,15 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
     );
   });
 
+  it.each([['bank_transfer'], ['cash']])('el aviso a contabilidad dice el medio (%s): Caja o Bancos', async (type) => {
+    const service = build(makeTx(type), jest.fn());
+    await service.makePayment(12, { amount: 50000, store_payment_method_id: 4 } as any);
+    expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(
+      'layaway.payment_received',
+      expect.objectContaining({ payment_id: 77, payment_method: type }),
+    );
+  });
+
   it('sin sesión abierta el helper rechaza y el abono no se confirma', async () => {
     const tx = makeTx('cash');
     const record = jest

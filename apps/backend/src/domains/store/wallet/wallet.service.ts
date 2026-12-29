@@ -178,6 +178,7 @@ export class WalletService {
       organization_id: wallet.organization_id,
       amount: dto.amount,
       reference_type: 'topup',
+      payment_method: dto.payment_method,
       user_id: userId,
     });
 

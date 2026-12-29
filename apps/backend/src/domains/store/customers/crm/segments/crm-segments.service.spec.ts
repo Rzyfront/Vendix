@@ -11,6 +11,7 @@ function setup() {
   const prisma = {
     crm_tags: { findMany: jest.fn().mockResolvedValue([{ id: 4 }]) },
     crm_pipeline_stages: { findMany: jest.fn().mockResolvedValue([]) },
+    crm_pipelines: { findMany: jest.fn().mockResolvedValue([]) },
     entity_metadata_fields: { findMany: jest.fn().mockResolvedValue([]) },
     store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
     crm_segments: {
@@ -134,6 +135,15 @@ describe('CrmSegmentsService', () => {
     expect(raw).not.toHaveBeenCalled();
   });
 
+  it('QUI-1480: rejects a pipeline of another store, accepts one of its own', async () => {
+    const { service, prisma, raw } = setup();
+    const filter = { op: 'and', rules: [{ field: 'pipeline', cmp: 'in', value: [6] }] };
+    await expect(code(as(() => service.preview(filter)))).resolves.toBe('CRM_SEGMENT_001');
+    expect(raw).not.toHaveBeenCalled();
+    prisma.crm_pipelines.findMany.mockResolvedValue([{ id: 6 }]);
+    await expect(as(() => service.preview(filter))).resolves.toMatchObject({ count: 2, filter });
+  });
+
   it('saves the normalized filter with the count seen in the preview', async () => {
     const { service, prisma } = setup();
     await as(() => service.create({ name: ' VIP ', filter: FILTER }));
@@ -162,7 +172,7 @@ describe('CrmSegmentsService', () => {
   it('re-evaluates a saved segment when listing its customers', async () => {
     const { service, prisma } = setup();
     const result = await as(() => service.customers(3, { page: 1, limit: 10 }));
-    expect(result.meta).toEqual({ total: 2, page: 1, limit: 10, totalPages: 1 });
+    expect(result.meta).toEqual({ total: 2, segment_total: 2, page: 1, limit: 10, totalPages: 1 });
     expect(prisma.crm_segments.updateMany).toHaveBeenCalledWith({
       where: { id: 3 },
       data: { last_count: 2, last_counted_at: expect.any(Date) },
@@ -177,6 +187,41 @@ describe('CrmSegmentsService', () => {
     expect(sql.text).toMatch(/\) OR EXISTS \(/);
     expect(sql.text).toContain('sm."store_id" = $');
     expect(sql.values).toEqual(expect.arrayContaining([3, STORE]));
+  });
+
+  it('QUI-1481: a search keeps the segment size apart, stays in the store and looks outside only when nobody matches', async () => {
+    const { service, raw, prisma } = setup();
+    let matches = 1;
+    raw.mockImplementation((sql: Prisma.Sql) =>
+      Promise.resolve(
+        !sql.text.includes('AS "count"')
+          ? [{ id: 11, email: 'ana@shop.co', phone: '+573001234567' }]
+          : [{ count: sql.values.includes('%ana%') ? matches : 5000 }],
+      ),
+    );
+
+    const found = await as(() => service.customers(3, { search: ' ana ' }));
+    expect(found.meta).toMatchObject({ total: 1, segment_total: 5000 });
+    expect(found.data[0].email).toBe('a***@shop.co');
+    expect(found.outside).toBeUndefined();
+    // The saved size is not touched by a search.
+    expect(prisma.crm_segments.updateMany).not.toHaveBeenCalled();
+
+    matches = 0;
+    raw.mockClear();
+    const missing = await as(() => service.customers(3, { search: 'ana' }));
+    expect(missing.outside).toMatchObject({ total: 0, customers: [{ email: 'a***@shop.co' }] });
+    for (const [sql] of raw.mock.calls) {
+      expect(sql.text).toContain('su."store_id" = $');
+      expect(sql.values).toContain(STORE);
+    }
+  });
+
+  it('QUI-1481: a blank search lists the whole segment', async () => {
+    const { service, raw } = setup();
+    const result = await as(() => service.customers(3, { search: '   ' }));
+    expect(result.meta).toMatchObject({ total: 2, segment_total: 2 });
+    expect(raw).toHaveBeenCalledTimes(2);
   });
 
   it('a manual segment saves no rules and starts empty', async () => {

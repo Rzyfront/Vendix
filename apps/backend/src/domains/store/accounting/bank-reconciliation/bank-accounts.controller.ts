@@ -71,7 +71,12 @@ export class BankAccountsController {
     @Body() update_dto: UpdateBankAccountDto,
   ) {
     const result = await this.bank_accounts_service.update(+id, update_dto);
-    const [account] = await this.access.hideBalances([result]);
+    // Ya se guardó: si no se puede leer quién ve los saldos, se ocultan.
+    const [account] = await this.access
+      .hideBalances([result])
+      .catch(() => [
+        { ...result, opening_balance: null, current_balance: null },
+      ]);
     return this.response_service.success(
       account,
       'Bank account updated successfully',

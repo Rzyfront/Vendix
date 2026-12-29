@@ -16,6 +16,7 @@ import { orderBalanceDue } from '../../../orders/shared/pending-balance.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../../orders/shared/refund-cancelled-lines.util';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
+import { withKnownMethod } from '../../../vendix-whatsapp-assistant/approval-details';
 import {
   ProductLike,
   VariantLike,
@@ -34,6 +35,16 @@ import {
 } from './workflow-action.types';
 
 const PAYMENT_MIN_AMOUNT = 0.01;
+
+/** Shown in the request history when an old flow collects without a method. */
+const NO_METHOD_WARNING =
+  'El abono quedó registrado, pero este flujo no dice el medio de pago: en contabilidad queda en Caja, con un aviso para revisarlo. Elige el medio en la acción «Cobrar cartera» y publica el flujo.';
+
+/** The method as the screen names it («efectivo» → `cash`); `null`: missing or not clear. */
+export function receivablePaymentMethod(said: unknown): string | null {
+  const known = withKnownMethod('collect_receivable', { payment_method: said });
+  return typeof known?.payment_method === 'string' ? known.payment_method : null;
+}
 
 /** Shelf-price fields of a product or variant (same ladder as the POS). */
 const PRICE_SELECT = {
@@ -341,6 +352,13 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * Payment of a receivable. A manual payment is money this person receives,
    * so the service applies the store's cash-session rule (the node fails with
    * its message; it never opens a session). `record_id` is the payment row.
+   *
+   * The catalog requires the method, so the editor asks for it before a flow
+   * is published. A version published before that, whose map has no method,
+   * still runs: nobody chose one, so none is made up; the payment is saved
+   * without it and both the request history and the accounting tray say so.
+   * A map that does name the method but resolves to nothing (an empty field)
+   * or to something unclear («caja») stops before saving.
    */
   private async registerReceivablePayment(
     ctx: WorkflowActionContext,
@@ -353,7 +371,13 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
         `"amount" must be at least ${PAYMENT_MIN_AMOUNT} (got "${amount}")`,
       );
     }
-    const paymentMethod = input.text('payment_method', 100);
+    const said = String(ctx.map['payment_method'] ?? '').trim().slice(0, 100);
+    const paymentMethod = receivablePaymentMethod(said);
+    if (!paymentMethod && 'payment_method' in ctx.map) {
+      throw new WorkflowActionInputError(
+        `El abono no se registró: el medio de pago ${said ? `«${said}» no es claro` : 'llegó vacío'}. Debe decir efectivo, transferencia o cheque.`,
+      );
+    }
     const reference = input.text('reference', 200);
     const dto: RegisterArPaymentInput = {
       amount,
@@ -364,7 +388,10 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const result = await ctx.asPublisher(() =>
       this.receivables.registerPayment(receivableId, dto, ctx.actingUserId),
     );
-    return { record_id: returnedId(paymentOf(result), 'Receivable payment') };
+    return {
+      record_id: returnedId(paymentOf(result), 'Receivable payment'),
+      ...(!paymentMethod && { warnings: [NO_METHOD_WARNING] }),
+    };
   }
 }
 

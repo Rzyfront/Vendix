@@ -101,8 +101,6 @@ describe('ActiveSubscriptionsService', () => {
       const voiceUsage = {
         enabled: true,
         used_seconds: 600,
-        cap_seconds: 1800,
-        remaining_seconds: 1200,
       };
       const agentQuota = {
         getStoreVoiceUsage: jest.fn().mockResolvedValue(voiceUsage),

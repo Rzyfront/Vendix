@@ -1,3 +1,5 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { signal } from '@angular/core';
@@ -293,3 +295,38 @@ describe('SubscriptionAccessService — WORKFLOW_PLAN_LIMIT_REACHED (P7.1)', () 
   });
 });
 
+
+describe('SubscriptionAccessService — bolsa de IA sin leer (QUI-1476)', () => {
+  async function report(data: Record<string, unknown>) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: SubscriptionFacade,
+          useValue: { featureMatrix: signal({}), status: signal('active') },
+        },
+        { provide: Router, useValue: { url: '/admin' } },
+      ],
+    });
+    const result = TestBed.inject(SubscriptionAccessService).getAiUsageReport();
+    TestBed.inject(HttpTestingController)
+      .expectOne((r) => r.url.endsWith('/store/subscriptions/usage'))
+      .flush({ success: true, data: { period_start: '2026-12-01T00:00:00.000Z', ...data } });
+    return result;
+  }
+
+  it('con suscripción y sin `ai_pool`, la lectura falló', async () => {
+    expect((await report({ features: { text_generation: { used: 1 } } })).ai_pool_unread).toBeTrue();
+  });
+
+  it('sin suscripción no es un fallo', async () => {
+    expect((await report({ features: {} })).ai_pool_unread).toBeUndefined();
+  });
+
+  it('un plan sin IA sí trae su `ai_pool`', async () => {
+    const res = await report({ features: { text_generation: { used: 0 } }, ai_pool: { tier: null, windows: [] } });
+    expect(res.ai_pool_unread).toBeUndefined();
+    expect(res.ai_pool?.tier).toBeNull();
+  });
+});

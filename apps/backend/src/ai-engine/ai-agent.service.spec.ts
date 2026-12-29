@@ -10,6 +10,7 @@ import { AgentPlan, AgentPlanHook } from './interfaces/agent-plan.interface';
 import { AIStreamChunk } from './interfaces/ai-provider.interface';
 import { ErrorCodes, VendixHttpException } from '../common/errors';
 import { ConflictException } from '@nestjs/common';
+import { aiPoolTurnContext } from '../domains/store/subscriptions/services/ai-pool-turn.context';
 import {
   INTERNAL_JARGON,
   USER_NOTICES,
@@ -1582,6 +1583,30 @@ describe('AIAgentService.runAgentStream', () => {
     expect(assertAvailable).toHaveBeenCalledWith(42);
     expect(chat).not.toHaveBeenCalled();
     expect(executeTool).not.toHaveBeenCalled();
+  });
+
+  it('(QUI-1473) the turn is one message for the AI pool: let in by its first check, or by the message it continues', async () => {
+    configureStorePlan(['*']);
+    const seen: Array<{ admittedStoreId: number | null; open: boolean }> = [];
+    (service as any).aiPool = {
+      assertAvailable: jest.fn(async () => {
+        const turn = aiPoolTurnContext.getStore()!;
+        seen.push({ ...turn });
+        turn.admittedStoreId = 42;
+      }),
+    };
+    chat.mockImplementation(async () => {
+      seen.push({ ...aiPoolTurnContext.getStore()! });
+      return ok({ content: 'listo' });
+    });
+    await drain({ agent_key: 'vexi' });
+    expect(seen[0]).toEqual({ admittedStoreId: null, open: true });
+    expect(seen[1]).toEqual({ admittedStoreId: 42, open: true });
+
+    seen.length = 0;
+    await drain({ agent_key: 'vexi', continues_message: true });
+    expect(seen[0]).toEqual({ admittedStoreId: 42, open: true });
+    expect(aiPoolTurnContext.getStore()).toBeUndefined();
   });
 
   it('(rx2-f) cuotas-ia-planes: the old per-assistant caps are retired (R22)', async () => {

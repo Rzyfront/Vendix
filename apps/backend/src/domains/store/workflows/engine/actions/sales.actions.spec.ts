@@ -279,7 +279,7 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       const noSession = new Error('Debes abrir una sesión de caja');
       receivables.registerPayment.mockRejectedValueOnce(noSession);
       await expect(
-        run('vendix.receivable.register_payment', { receivable_id: '40', amount: '1000' }),
+        run('vendix.receivable.register_payment', { receivable_id: '40', amount: '1000', payment_method: 'cash' }),
       ).rejects.toBe(noSession);
     });
   });
