@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
   WORKFLOW_ACTION_CATALOG,
+  WORKFLOW_ADVERTISING_YES,
   WorkflowDefinitionV1,
   WorkflowVendixActionName,
   applyComputedFields,
@@ -9,9 +11,16 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { resolveUserStorePermissions } from '../../../../common/utils/user-store-permissions.util';
+import {
+  advertisingWaitsUntil,
+  isAdvertisingTemplate,
+} from '../../../../messaging/advertising-window';
+import { optedOutWhileWaiting } from '../../customers/crm/contact-link/link-conversation';
+import { normalizePhone } from '../connectors/connector-delivery';
 import { WorkflowEventsService } from './workflow-events.service';
 import { systemIdempotencyKey } from './workflow-idempotency';
 import {
+  WorkflowDeferredError,
   WorkflowIdempotencyConflict,
   WorkflowInstanceRow,
   WorkflowNonRetryableError,
@@ -48,6 +57,13 @@ export interface ActionOutboxRow {
   store_id: number;
   instance_id: number | null;
   payload: Record<string, any>;
+}
+
+/** Mark in the payload of an action that waits, or waited, for the legal hours of advertising. */
+type AdvertisingWait = { since: string; until: string };
+
+function waitMark(until: Date): AdvertisingWait {
+  return { since: new Date(Date.now()).toISOString(), until: until.toISOString() };
 }
 
 /** Publisher of a flow version: the effects act as them. */
@@ -162,8 +178,31 @@ export class WorkflowActionsExecutor {
       if (!spec || !handler) {
         throw new WorkflowNonRetryableError(`Unsupported action: ${String(action)}`);
       }
+      const stopped = await this.stoppedWhileWaiting(row, instance, action, map);
+      if (stopped) {
+        await this.record(row, instance, 'action_skipped', {
+          action,
+          stage_key: row.payload.stage_key ?? null,
+          reason: stopped,
+        });
+        return;
+      }
       const publisher = await this.resolvePublisher(instance);
       requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
+      // Before the claim: nothing was tried yet.
+      const waitsUntil = await this.advertisingWait(action, row.store_id, map);
+      if (waitsUntil) {
+        row.payload = {
+          ...row.payload,
+          advertising_wait: row.payload.advertising_wait ?? waitMark(waitsUntil),
+        };
+        await this.prisma.withoutScope().workflow_outbox.updateMany({
+          where: { id: row.id },
+          data: { payload: row.payload },
+        });
+        await this.recordWait(row, instance, action, waitsUntil);
+        throw new WorkflowDeferredError(waitsUntil);
+      }
       const claimed = spec.idempotency === 'at_most_once';
       if (claimed) await this.claimEffect(row);
       try {
@@ -276,6 +315,36 @@ export class WorkflowActionsExecutor {
     }
     const publisher = await this.resolvePublisher(instance);
     requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
+    const waitsUntil = await this.advertisingWait(action, instance.store_id, map);
+    if (waitsUntil) {
+      // The AI does not wait: the same action is left in the outbox for then.
+      const payload = {
+        action,
+        map_resolved: map,
+        stage_key: instance.current_stage_key,
+        advertising_wait: waitMark(waitsUntil),
+      };
+      const { id } = await this.prisma.withoutScope().workflow_outbox.create({
+        data: {
+          store_id: instance.store_id,
+          instance_id: instance.id,
+          kind: 'action',
+          payload: payload as Prisma.InputJsonValue,
+          available_at: waitsUntil,
+        },
+        select: { id: true },
+      });
+      await this.recordWait(
+        { id: Number(id), store_id: instance.store_id, instance_id: instance.id, payload },
+        instance,
+        action,
+        waitsUntil,
+      );
+      return {
+        record_id: null,
+        data: { sent: false, waits_until: waitsUntil.toISOString(), reason: 'Horario legal de publicidad' },
+      };
+    }
     try {
       return await this.invoke(action, instance, publisher, { map });
     } catch (e) {
@@ -284,6 +353,83 @@ export class WorkflowActionsExecutor {
       }
       throw e;
     }
+  }
+
+  /**
+   * QUI-1495: until when this action waits because it sends advertising
+   * outside the legal hours. Advertising is an email the flow marks as such,
+   * or a WhatsApp whose template Meta approved as MARKETING («Enviar WhatsApp
+   * con plantilla» goes through the outbound queue, which checks it itself).
+   */
+  private async advertisingWait(
+    action: WorkflowVendixActionName,
+    storeId: number,
+    map: Record<string, unknown>,
+  ): Promise<Date | null> {
+    const waitsUntil = advertisingWaitsUntil();
+    if (!waitsUntil) return null;
+    if (action === 'vendix.whatsapp.send') {
+      const name = String(map.template ?? '').trim();
+      const language = String(map.language ?? '').trim();
+      const advertising = await isAdvertisingTemplate(this.prisma.withoutScope(), {
+        store_id: storeId,
+        name,
+        language,
+      });
+      return advertising ? waitsUntil : null;
+    }
+    return map.advertising === WORKFLOW_ADVERTISING_YES ? waitsUntil : null;
+  }
+
+  /** The history says why the message did not go out yet, and when it does. */
+  private recordWait(
+    row: ActionOutboxRow,
+    instance: WorkflowInstanceRow,
+    action: WorkflowVendixActionName,
+    waitsUntil: Date,
+  ): Promise<void> {
+    return this.record(row, instance, 'action_deferred', {
+      action,
+      stage_key: row.payload.stage_key ?? null,
+      waits_until: waitsUntil.toISOString(),
+    });
+  }
+
+  /**
+   * Why an action that waited for the legal hours no longer goes out: hours
+   * or days went by, and meanwhile the request was cancelled or the customer
+   * asked for no more WhatsApp marketing. `null` = it goes out.
+   */
+  private async stoppedWhileWaiting(
+    row: ActionOutboxRow,
+    instance: WorkflowInstanceRow,
+    action: WorkflowVendixActionName,
+    map: Record<string, unknown>,
+  ): Promise<'cancelled' | 'opted_out' | null> {
+    const wait = row.payload.advertising_wait as AdvertisingWait | undefined;
+    if (!wait) return null;
+    if (instance.status === 'cancelled') return 'cancelled';
+    if (action !== 'vendix.whatsapp.send') return null;
+    let address: string;
+    try {
+      address = normalizePhone(String(map.to ?? ''));
+    } catch {
+      return null; // The action itself reports the wrong number.
+    }
+    const db = this.prisma.withoutScope();
+    const chat = await db.crm_conversations.findFirst({
+      where: { store_id: row.store_id, channel: 'whatsapp', contact_address: address },
+      select: { id: true, customer_id: true },
+    });
+    if (!chat) return null;
+    const optedOut = await optedOutWhileWaiting(db, {
+      store_id: row.store_id,
+      conversation_id: chat.id,
+      address,
+      customer_ids: [chat.customer_id],
+      since: new Date(wait.since),
+    });
+    return optedOut ? 'opted_out' : null;
   }
 
   /** Calls the handler in the instance's store as the publisher. */
@@ -414,7 +560,7 @@ export class WorkflowActionsExecutor {
   private async record(
     row: ActionOutboxRow,
     instance: WorkflowInstanceRow,
-    type: 'action_executed' | 'action_failed',
+    type: 'action_executed' | 'action_failed' | 'action_deferred' | 'action_skipped',
     payload: Record<string, unknown>,
   ) {
     try {

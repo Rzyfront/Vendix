@@ -1,6 +1,7 @@
-import { Component, computed, input, model } from '@angular/core';
+import { Component, computed, input, model, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CampaignEstimate } from '../shared/crm-segments.interface';
+import { CampaignSendWindowComponent } from './campaign-send-window.component';
 import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.utils';
 
 /**
@@ -12,7 +13,7 @@ import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.
 @Component({
   selector: 'app-crm-campaign-estimate',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, CampaignSendWindowComponent],
   template: `
     @let est = estimate();
     <div class="flex flex-col gap-3" data-testid="campaign-estimate">
@@ -95,6 +96,11 @@ import { estimateBlocker, formatUsd, SCHEDULED_TEMPLATE_NOTE } from './segments.
         </div>
       }
 
+      <app-crm-campaign-send-window
+        [at]="sendAt()"
+        (movedChange)="movedChange.emit($event)"
+      ></app-crm-campaign-send-window>
+
       @if (scheduled() && emailTemplateName()) {
         <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" data-testid="campaign-template-live">
           {{ templateNote }}
@@ -138,6 +144,10 @@ export class CampaignEstimateComponent {
   readonly emailTemplateName = input<string | null>(null);
   /** It goes out on a date: the design of an email template may change until then. */
   readonly scheduled = input(false);
+  /** Date it is confirmed for (ISO); `null` = now. */
+  readonly sendAt = input<string | null>(null);
+  /** The legal hours move it to the next allowed time (QUI-1495). */
+  readonly movedChange = output<boolean>();
   readonly costChanged = input(false);
   readonly confirmed = model(false);
 

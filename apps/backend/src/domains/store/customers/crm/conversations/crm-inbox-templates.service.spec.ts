@@ -1,6 +1,7 @@
 import { PERMISSIONS_KEY } from '../../../../auth/decorators/permissions.decorator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { freezeDate } from '../../../../../testing/freeze-date';
 import { WhatsappTemplatesService } from '../templates/whatsapp-templates.service';
 import { CrmInboxTemplatesController } from './crm-inbox-templates.controller';
 import { CrmInboxTemplatesService } from './crm-inbox-templates.service';
@@ -70,7 +71,7 @@ describe('QUI-1337 · plantillas que ofrece la Bandeja', () => {
 
   it('solo pide las aprobadas y activas del canal conectado', async () => {
     const { service, prisma } = setup([]);
-    await expect(service.list(4)).resolves.toEqual({ connected: true, hidden_count: 0, templates: [] });
+    await expect(service.list(4)).resolves.toMatchObject({ connected: true, hidden_count: 0, templates: [] });
     expect(prisma.crm_message_templates.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { social_channel_id: 5, status: 'APPROVED', is_active: true } }),
     );
@@ -122,6 +123,15 @@ describe('QUI-1337 · plantillas que ofrece la Bandeja', () => {
     const { templates } = await service.list(4);
     expect(tokens.resolve).toHaveBeenCalledWith(10, { customer_id: null });
     expect(templates[0].fields[0].value).toBe('Anita');
+  });
+
+  it('QUI-1495: dice cuándo sale una de publicidad enviada ahora', async () => {
+    freezeDate('2026-10-25T15:00:00Z');
+    const { service } = setup([]);
+    expect((await service.list(4)).advertising_waits_until).toEqual(new Date('2026-10-26T12:00:00Z'));
+    freezeDate('2026-10-26T15:00:00Z');
+    expect((await service.list(4)).advertising_waits_until).toBeNull();
+    jest.useRealTimers();
   });
 
   it('las que Vendix no puede enviar se cuentan aparte', async () => {

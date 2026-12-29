@@ -1409,6 +1409,16 @@ const inText = (label: string, required = false): WorkflowActionInputSpec => ({
   type: "text",
   required,
 });
+/**
+ * QUI-1495: an email of a flow may be a notice (default) or advertising, which
+ * by law only goes out in certain hours; outside them it waits for the next.
+ */
+export const WORKFLOW_ADVERTISING_YES = "Sí";
+const IN_ADVERTISING: WorkflowActionInputSpec = {
+  label: "¿Es publicidad? (Sí: solo sale en el horario que permite la ley)",
+  type: "enum",
+  values: [WORKFLOW_ADVERTISING_YES, "No"],
+};
 const inMoney = (label: string, required = true): WorkflowActionInputSpec => ({
   label,
   type: "money",
@@ -2438,6 +2448,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       subject: inText("Asunto", true),
       body: inText("Mensaje", true),
       credential: inText("Credencial (API key del proveedor)"),
+      advertising: IN_ADVERTISING,
     },
   },
   /**
@@ -2463,6 +2474,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       subject: inText("Asunto", true),
       body: inText("Mensaje", true),
       smtp_port: { label: "Puerto (465, 587, 25 o 2525; por defecto 587)", type: "int", min: 25, max: 2525 },
+      advertising: IN_ADVERTISING,
     },
   },
   // ---- QUI-1225 (F6): external connectors, second batch (Alegra, Envía, Mercado Pago) ----
@@ -2621,6 +2633,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       to: inText("Para (correo)", true),
       subject: inText("Asunto", true),
       body: inText("Mensaje (plantilla con variables)", true),
+      advertising: IN_ADVERTISING,
     },
   },
   /**
@@ -2652,6 +2665,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       booking_id: inId("Reserva (para los datos)", false),
       // QUI-1225 (F3): the PDF of this invoice of the store goes attached.
       attach_invoice_id: inId("Factura a adjuntar (PDF)", false),
+      advertising: IN_ADVERTISING,
     },
   },
   /**

@@ -2,7 +2,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { FakeWorkflowDb } from '../../../../testing/workflows/fake-workflow-prisma';
 import { seedPeople } from '../../../../testing/workflows/workflow-test-kit';
-import { WorkflowBusyError, WorkflowNonRetryableError } from './workflow-engine.types';
+import { WorkflowBusyError, WorkflowDeferredError, WorkflowNonRetryableError } from './workflow-engine.types';
 import { OUTBOX_BUSY_MAX_RETRIES } from './workflow-outbox.dispatcher.constants';
 import { WorkflowOutboxDispatcher } from './workflow-outbox.dispatcher';
 
@@ -222,6 +222,24 @@ describe('WorkflowOutboxDispatcher · webhook / start_instance / action', () => 
       expect.objectContaining({ id: row().id }),
       'sin permiso',
     );
+  });
+
+  it('QUI-1495: publicidad fuera del horario legal espera a la apertura sin gastar intentos y sale una vez', async () => {
+    const opensAt = new Date(Date.now() + 60 * MIN);
+    actions.execute.mockRejectedValueOnce(new WorkflowDeferredError(opensAt));
+    enqueue('action', { action: 'vendix.email.send', map_resolved: {} });
+    expect(await dispatcher.dispatchBatch()).toMatchObject({ dead: 0 });
+    expect(row()).toMatchObject({ status: 'pending', attempts: 0, available_at: opensAt });
+    expect(actions.recordFailure).not.toHaveBeenCalled();
+
+    await dispatcher.dispatchBatch();
+    expect(actions.execute).toHaveBeenCalledTimes(1);
+    actions.execute.mockResolvedValue(undefined);
+    // The hours open.
+    row().available_at = new Date(Date.now() - MIN);
+    expect(await dispatcher.dispatchBatch()).toMatchObject({ done: 1 });
+    await dispatcher.dispatchBatch();
+    expect(actions.execute).toHaveBeenCalledTimes(2);
   });
 
   it('un webhook muerto no pasa por action_failed', async () => {

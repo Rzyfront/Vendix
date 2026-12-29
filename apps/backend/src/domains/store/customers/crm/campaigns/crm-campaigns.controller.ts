@@ -28,6 +28,7 @@ import {
   CrmCampaignLaunchAudienceDto,
   CrmCampaignPageQueryDto,
   CrmCampaignRecipientsQueryDto,
+  CrmCampaignSendWindowQueryDto,
   CrmCampaignTestEmailDto,
   CrmCampaignsQueryDto,
   LaunchCrmCampaignDto,
@@ -80,6 +81,12 @@ export class CrmCampaignsController {
         : await this.service.create(dto),
       dto.prepared ? 'Campaña guardada lista para lanzar' : 'Campaña creada',
     );
+  }
+
+  /** When a send confirmed now, or for `at`, goes out by the legal hours (QUI-1495). Before `:id`. */
+  @Get('send-window')
+  sendWindow(@Query() query: CrmCampaignSendWindowQueryDto) {
+    return this.response.success(this.service.sendWindow(query.at));
   }
 
   /** Every confirmed send, with search and filters (QUI-1482). Before `:id`. */

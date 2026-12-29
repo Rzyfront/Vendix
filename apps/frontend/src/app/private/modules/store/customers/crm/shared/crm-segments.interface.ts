@@ -255,6 +255,14 @@ export interface CampaignEstimate {
   sample: CampaignSample | null;
 }
 
+/** When a send goes out by the legal hours of advertising (QUI-1495). */
+export interface CampaignSendWindow {
+  /** At the moment asked for; otherwise `send_at` is the next allowed one. */
+  allowed: boolean;
+  reason: 'sunday' | 'holiday' | 'before_hours' | 'after_hours' | null;
+  send_at: string;
+}
+
 /** Person who sent or scheduled a campaign; internal, the customer never sees it. */
 export interface CampaignSender {
   id: number;
@@ -283,6 +291,8 @@ export interface CrmCampaign {
   /** Counted from the messages: total = sent + failed + pending (QUI-1482). */
   recipients_delivered?: number;
   recipients_pending?: number;
+  /** Its messages wait for the legal hours of advertising (QUI-1495). */
+  waiting_until?: string | null;
   /** Why a send that failed before starting did not go out. */
   failure_reason?: string | null;
   estimated_cost: string | number | null;

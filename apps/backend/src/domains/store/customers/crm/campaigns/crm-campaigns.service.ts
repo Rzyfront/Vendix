@@ -8,6 +8,12 @@ import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import {
+  advertisingSendWindow,
+  advertisingWaitsUntil,
+  nextAdvertisingTime,
+  type AdvertisingSendWindow,
+} from '../../../../../messaging/advertising-window';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { MessagingPricesService } from '../../../../../messaging/pricing/messaging-prices.service';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
@@ -442,6 +448,7 @@ function applyResults<T extends CampaignCounters>(row: T, results: CampaignResul
       recipients_pending: 0,
       recipients_maybe_charged: 0,
       charged_cost: null,
+      waiting_until: null,
     };
   }
   return {
@@ -456,6 +463,8 @@ function applyResults<T extends CampaignCounters>(row: T, results: CampaignResul
     recipients_pending: results.pending,
     recipients_maybe_charged: results.maybe_charged,
     charged_cost: results.charged,
+    // QUI-1495: what has not gone out waits for the legal hours.
+    waiting_until: row.status === 'sending' && results.pending ? advertisingWaitsUntil() : null,
   };
 }
 
@@ -487,6 +496,11 @@ export class CrmCampaignsService {
     const content = this.contentFromCampaign(campaign);
     await this.assertTemplateSendable(campaign.id, content.channel);
     return (await this.evaluate(content)).estimate;
+  }
+
+  /** When a send confirmed for `at` (now without a date) goes out (QUI-1495). */
+  sendWindow(at?: string): AdvertisingSendWindow {
+    return advertisingSendWindow(at ? new Date(at) : null);
   }
 
   /** Estimate of launching a prepared campaign to `segment_ids` (QUI-1133). */
@@ -854,12 +868,17 @@ export class CrmCampaignsService {
     await this.assertChannelConnected(viewer.store_id, content.channel);
 
     const now = new Date();
-    const scheduled = !!campaign.scheduled_at;
+    // QUI-1495: outside the legal hours it is scheduled for the next opening,
+    // as the screen (or Vex) told before confirming.
+    const wanted = campaign.scheduled_at ?? now;
+    const sendAt = nextAdvertisingTime(wanted);
+    const movedToLegalHours = sendAt.getTime() !== wanted.getTime();
+    const scheduled = !!campaign.scheduled_at || movedToLegalHours;
     const claimed = await this.prisma.crm_campaigns.updateMany({
       // Edited since it was read: the person confirmed other content (QUI-1482).
       where: { id, status: 'draft', ...unchangedSince(campaign.updated_at) },
       data: scheduled
-        ? { status: 'scheduled', estimated_cost: estimate.estimated_cost }
+        ? { status: 'scheduled', scheduled_at: sendAt, estimated_cost: estimate.estimated_cost }
         : { status: 'sending', started_at: now, estimated_cost: estimate.estimated_cost },
     });
     if (claimed.count === 0) {
@@ -881,7 +900,8 @@ export class CrmCampaignsService {
         recipients: estimate.recipients,
         excluded_no_consent: estimate.excluded_no_consent,
         estimated_cost: estimate.estimated_cost,
-        scheduled_at: campaign.scheduled_at?.toISOString() ?? null,
+        scheduled_at: scheduled ? sendAt.toISOString() : null,
+        ...(movedToLegalHours ? { moved_to_legal_hours: true } : {}),
         ...(via ? { via } : {}),
       },
     });
@@ -1931,13 +1951,14 @@ export class CrmCampaignsService {
     return row ? this.smsSpend.snapshot(row, now).remaining : null;
   }
 
+  /** A valid future date, moved to the next legal hours when it falls outside them. */
   private parseSchedule(value: string | undefined): Date | null {
     if (!value) return null;
     const date = new Date(value);
     if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_007);
     }
-    return date;
+    return nextAdvertisingTime(date);
   }
 
   /** A prepared campaign that can still be launched (not archived). */
