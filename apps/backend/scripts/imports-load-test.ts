@@ -798,10 +798,12 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
             const bajado = require('fs').readFileSync(archivo); original = new WeakRef(bajado.buffer);
             const pdf = await servicio.openPdf(bajado); L.releaseDownload?.(bajado); return pdf;
           };
-          const lector = new L.PdfPageRangePreparer(servicio, { putObjectEncrypted: async () => undefined }, abrir, { organization_id: 1, store_id: 1, public_id: 'x', source_id: 1 }, Array.from({ length: 50 }, (_, i) => i + 1));
+          // Antes de u5-48 el lector recibía el PDF ya abierto y lo cerraba quien lo usaba.
+          const abierto = L.releaseDownload ? null : await abrir();
+          const lector = new L.PdfPageRangePreparer(servicio, { putObjectEncrypted: async () => undefined }, abierto ?? abrir, { organization_id: 1, store_id: 1, public_id: 'x', source_id: 1 }, Array.from({ length: 50 }, (_, i) => i + 1));
           for (let p = 1; p <= 50; p += 2) { await lector.get([p, p + 1]); if (p % 10 === 1) await anotar('paginas_' + (p + 9)); }
           await anotar('ultima_pagina'); const original_mib = uno((original.deref()?.byteLength ?? 0) / 1048576);
-          await lector.close(); await anotar('cerrado');
+          await (abierto ?? lector).close(); await anotar('cerrado');
           decir({ pdf_mib: uno(require('fs').statSync(archivo).size / 1048576), fuera_mib, original_mib }); process.exit(0);
         })().catch((e) => { decir({ error: String(e?.stack ?? e).slice(0, 500) }); process.exit(0); });`, []],
     ];
