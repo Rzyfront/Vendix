@@ -177,6 +177,21 @@ describe('KitchenPrintService (QUI-1484)', () => {
     expect(t.db.rows('print_jobs')).toMatchObject([{ document_id: '90:station:1:round' }]);
   });
 
+  it('un área con impresora y otra sin ella: se anotan juntas y la otra espera al equipo marcado', async () => {
+    const t = setup();
+    t.db.add('kds', { id: 2, store_id: STORE, name: 'Bar', is_active: true, is_default: false });
+    const { printers } = t.linkAgent(STORE, 'Cocina');
+    t.route(STORE, 'kitchen_ticket', printers[0], { kds_id: 1 });
+    t.ticket();
+    t.db.rows('kitchen_tickets')[0].items[4].product.kds_id = 2;
+    await t.send();
+    await t.at(() => t.service.dispatchPending(500));
+    expect(t.tasks()).toMatchObject([
+      { document_id: '90:round', status: 'queued' },
+      { document_id: '90:station:2:round', status: 'waiting' },
+    ]);
+  });
+
   it('«Imprimir en este equipo» deja sin nada al equipo marcado', async () => {
     const t = setup();
     t.ticket();

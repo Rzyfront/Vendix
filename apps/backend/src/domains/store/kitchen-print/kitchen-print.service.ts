@@ -138,16 +138,22 @@ export class KitchenPrintService {
       await this.move(task.id, mine, { status: 'waiting', claim_id: null });
       return;
     }
-    await this.move(task.id, mine, {
-      status: 'queued',
-      claim_id: null,
-      print_job_ids: sent.jobs.map((job) => job.id),
-    });
-    // Un área sin impresora sale por el equipo marcado.
-    if (sent.browser_documents.length > 0) {
-      await this.prisma.kitchen_print_tasks.createMany({
+    const store_id = this.storeId();
+    // Juntos: si se corta aquí, el repaso la vuelve a despachar completa.
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const { count } = await tx.kitchen_print_tasks.updateMany({
+        where: { id: task.id, store_id, ...mine },
+        data: {
+          status: 'queued',
+          claim_id: null,
+          print_job_ids: sent.jobs.map((job) => job.id),
+        },
+      });
+      // Un área sin impresora sale por el equipo marcado.
+      if (count === 0 || sent.browser_documents.length === 0) return;
+      await tx.kitchen_print_tasks.createMany({
         data: sent.browser_documents.map((document_id) => ({
-          store_id: this.storeId(),
+          store_id,
           order_id: task.order_id,
           kitchen_ticket_id: task.kitchen_ticket_id,
           kind: task.kind,
@@ -157,7 +163,7 @@ export class KitchenPrintService {
         })),
         skipDuplicates: true,
       });
-    }
+    });
   }
 
   // --------------------------------------------------------------- cancelados

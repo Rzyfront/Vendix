@@ -33,8 +33,9 @@ const setup = (opts: { order?: Record<string, unknown>; fire?: unknown; on?: Rec
     prisma as any, {} as any, service,
     { runInStoreContext: (_id: number, run: () => unknown) => run() } as any,
   );
-  return { service, listener, fire, scheduled, notifications };
+  return { service, listener, fire, scheduled, notifications, unsent: prisma.order_items.findMany };
 };
+const taken = () => new VendixHttpException(ErrorCodes.KITCHEN_FIRE_ALL_ALREADY_CONSUMED);
 const request = { store_id: 7, order_id: 9, source: 'online' as const };
 const paid = { store_id: 7, order_id: 9, old_state: 'pending_payment', new_state: 'processing' };
 
@@ -125,9 +126,27 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     const failed = setup({ fire: new VendixHttpException(ErrorCodes.INV_STOCK_002) });
     await failed.service.send(request);
     expect(failed.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
-    const already = setup({ fire: new VendixHttpException(ErrorCodes.KITCHEN_FIRE_ALL_ALREADY_CONSUMED) });
+    const already = setup({ fire: taken() });
+    already.unsent.mockResolvedValueOnce([{ id: 1 }]).mockResolvedValue([]);
     await already.service.send(request);
+    expect(already.fire.fireOrderItems).toHaveBeenCalledTimes(1);
     expect(already.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('si otro envío tomó solo uno de los platos, envía los que quedaron', async () => {
+    const t = setup();
+    t.fire.fireOrderItems.mockRejectedValueOnce(taken());
+    t.unsent.mockResolvedValueOnce([{ id: 1 }, { id: 2 }]).mockResolvedValue([{ id: 2 }]);
+    await t.service.send(request);
+    expect(t.fire.fireOrderItems.mock.calls.map(([dto]) => dto.order_item_ids)).toEqual([[1, 2], [2]]);
+    expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('si siguen quedando platos sin enviar, la tienda se entera', async () => {
+    const t = setup({ fire: taken() });
+    await t.service.send(request);
+    expect(t.fire.fireOrderItems).toHaveBeenCalledTimes(3);
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
   it('un programado va a su hora y su falla se avisa una sola vez', async () => {

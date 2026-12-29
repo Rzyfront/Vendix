@@ -700,7 +700,10 @@ export class StoreAdminLayoutComponent {
         if (storeId) kitchenPrint.start();
       });
     });
-    this.destroyRef.onDestroy(() => vendixPrint.stop());
+    this.destroyRef.onDestroy(() => {
+      vendixPrint.stop();
+      kitchenPrint.stop();
+    });
 
     // ─── Weekly Report: fetch inicial cuando el store está disponible ───
     // Se ejecuta desde el layout (no desde el banner) para garantizar que

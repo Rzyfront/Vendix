@@ -6,6 +6,7 @@ import {
   isNothingToSend,
   kitchenSendFailedNotice,
   loadRestaurantSettings,
+  sendUnsentDishes,
   unsentDishesWhere,
   type KitchenAutoFireRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
@@ -76,16 +77,18 @@ export class KitchenAutoFireService {
     if (awaitsPayment(order)) return;
 
     try {
-      const dishes = await this.prisma.order_items.findMany({
-        where: unsentDishesWhere(order_id),
-        select: { id: true },
-      });
-      if (dishes.length > 0) {
-        await this.kitchenFire.fireOrderItems(
-          { order_id, order_item_ids: dishes.map((item) => item.id) },
-          { fromServer: true },
-        );
-      } else {
+      const sent = await sendUnsentDishes(
+        async () => {
+          const dishes = await this.prisma.order_items.findMany({
+            where: unsentDishesWhere(order_id),
+            select: { id: true },
+          });
+          return dishes.map((item) => item.id);
+        },
+        (order_item_ids) =>
+          this.kitchenFire.fireOrderItems({ order_id, order_item_ids }, { fromServer: true }),
+      );
+      if (sent === null) {
         await this.kitchenFire.sendPendingDeliveryLines(order_id, { fromServer: true });
       }
     } catch (error) {

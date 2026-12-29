@@ -100,6 +100,36 @@ const NOTHING_TO_SEND = new Set([
 export const isNothingToSend = (error: unknown): boolean =>
   error instanceof VendixHttpException && NOTHING_TO_SEND.has(String(error.errorCode));
 
+/** Un envío simultáneo tomó o canceló alguno de los platos leídos. */
+const DISHES_CHANGED = new Set(['KITCHEN_FIRE_ALL_ALREADY_CONSUMED', 'KITCHEN_FIRE_ITEM_NOT_FOUND']);
+const SEND_ATTEMPTS = 3;
+
+/**
+ * Envía los platos sin enviar de un pedido. La reserva es de todos o ninguno: si
+ * otro envío tomó uno en el intermedio, los demás siguen sin enviar, así que se
+ * leen de nuevo y se envían los que queden. `null` = no queda ninguno. Si después
+ * de varios intentos aún quedan, falla para que la tienda reciba el aviso.
+ */
+export async function sendUnsentDishes<T>(
+  readUnsent: () => Promise<number[]>,
+  send: (order_item_ids: number[]) => Promise<T>,
+): Promise<T | null> {
+  for (let attempt = 1; ; attempt++) {
+    const ids = await readUnsent();
+    if (ids.length === 0) return null;
+    if (attempt > SEND_ATTEMPTS) {
+      throw new Error(`Platos sin enviar tras ${SEND_ATTEMPTS} intentos: ${ids.join(', ')}`);
+    }
+    try {
+      return await send(ids);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException) || !DISHES_CHANGED.has(String(error.errorCode))) {
+        throw error;
+      }
+    }
+  }
+}
+
 /** Aviso «Un pedido no llegó a cocina»: el mismo venga de donde venga el pedido. */
 export function kitchenSendFailedNotice(
   order: { id: number; order_number: string },

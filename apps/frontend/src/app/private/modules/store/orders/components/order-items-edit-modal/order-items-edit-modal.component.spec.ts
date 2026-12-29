@@ -369,7 +369,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     component.increment(component.draft()[0]);
     await settle(fixture);
     component.save();
-    expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([8, 9], jasmine.any(Function));
+    expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([8, 9], jasmine.any(Function), 77);
     expect(order).toEqual(['print', 'saved']);
   });
 
@@ -551,7 +551,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     await settle(fixture);
     component.save();
     expect(toast.success).toHaveBeenCalledWith('Productos de la orden actualizados');
-    expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([8], jasmine.any(Function));
+    expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([8], jasmine.any(Function), 77);
     expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('Cerveza'));
     expect(ordersService.getOrderById).toHaveBeenCalledWith('77');
     expect(emitted).toEqual([fresh]);

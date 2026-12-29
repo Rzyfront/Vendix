@@ -3,7 +3,7 @@ import { EcommerceTablesService } from './ecommerce-tables.service';
 import { EcommerceTablesController } from './ecommerce-tables.controller';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { VendixHttpException } from '../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { TablesService } from '../../store/tables/tables.service';
 import { TableSessionsService } from '../../store/tables/table-sessions.service';
 import { SettingsService } from '../../store/settings/settings.service';
@@ -858,7 +858,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
   });
 
   describe('QUI-1484: el pedido del QR no se pudo enviar a cocina', () => {
-    const fail = (kitchen_auto_fire?: { enabled: boolean }) => {
+    const arrange = (kitchen_auto_fire?: { enabled: boolean }) => {
       prismaMock.stores = {
         ...prismaMock.stores,
         findUnique: jest.fn().mockResolvedValue({ industries: ['restaurant'] }),
@@ -866,9 +866,12 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.store_settings.findFirst = jest.fn().mockResolvedValue({
         settings: { restaurant: { kitchen_auto_fire } },
       });
+      notificationsService.createAndBroadcast = jest.fn().mockResolvedValue(null);
+    };
+    const fail = (kitchen_auto_fire?: { enabled: boolean }) => {
+      arrange(kitchen_auto_fire);
       prismaMock.orders.findFirst.mockResolvedValue({ order_number: 'ORD5', order_items: [{ id: 1 }] });
       kitchenFireService.prepareFireContext = jest.fn().mockRejectedValue(new Error('sin insumo'));
-      notificationsService.createAndBroadcast = jest.fn().mockResolvedValue(null);
       return (service as any).tryAutoFire(STORE_ID, ORDER_ID);
     };
 
@@ -882,6 +885,49 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         expect.stringContaining('ORD5'),
         expect.objectContaining({ order_id: ORDER_ID }),
       );
+    });
+
+    describe('dos pedidos de la misma mesa casi a la vez', () => {
+      const taken = () => new VendixHttpException(ErrorCodes.KITCHEN_FIRE_ALL_ALREADY_CONSUMED);
+      /** Lo que queda sin enviar en cada lectura de la cuenta. */
+      const race = (...reads: number[][]) => {
+        arrange({ enabled: true });
+        for (const ids of reads) {
+          prismaMock.orders.findFirst.mockResolvedValueOnce({ order_items: ids.map((id) => ({ id })) });
+        }
+        prismaMock.orders.findFirst.mockResolvedValue({ order_number: 'ORD5', order_items: [] });
+        prismaMock.$transaction = jest.fn((run: any) => run(prismaMock));
+        kitchenFireService.prepareFireContext = jest.fn(async (_id: number, ids: number[]) => ({
+          firedItemIds: ids,
+        }));
+        kitchenFireService.emitKitchenFiredAfterCommit = jest.fn();
+        return (service as any).tryAutoFire(STORE_ID, ORDER_ID);
+      };
+
+      it('si el otro envío tomó uno, el plato que quedó sí llega a cocina', async () => {
+        kitchenFireService.fireOrderItemsInTx = jest
+          .fn()
+          .mockRejectedValueOnce(taken())
+          .mockResolvedValue({ ticketId: 8, firedItemSnapshots: [{}] });
+        await expect(race([1, 2], [2])).resolves.toBe(true);
+        expect(kitchenFireService.prepareFireContext.mock.calls.map((c: any[]) => c[1])).toEqual([[1, 2], [2]]);
+        expect(kitchenFireService.emitKitchenFiredAfterCommit).toHaveBeenCalledTimes(1);
+        expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+      });
+
+      it('si el otro envío los tomó todos, calla', async () => {
+        kitchenFireService.fireOrderItemsInTx = jest.fn().mockRejectedValue(taken());
+        await expect(race([1, 2], [])).resolves.toBe(false);
+        expect(kitchenFireService.fireOrderItemsInTx).toHaveBeenCalledTimes(1);
+        expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+      });
+
+      it('si tras reintentar aún queda uno, avisa a la tienda', async () => {
+        kitchenFireService.fireOrderItemsInTx = jest.fn().mockRejectedValue(taken());
+        await expect(race([1, 2], [2], [2], [2])).resolves.toBe(false);
+        expect(kitchenFireService.fireOrderItemsInTx).toHaveBeenCalledTimes(3);
+        expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('sin «Enviar a cocina al pedir», como antes: sin aviso', async () => {

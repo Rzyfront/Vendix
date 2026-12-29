@@ -58,6 +58,7 @@ import {
   kitchenSendFailedNotice,
   loadRestaurantSettings,
   qrAutoFires,
+  sendUnsentDishes,
 } from '../../store/kitchen-fire/kitchen-auto-fire.util';
 import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
@@ -2228,45 +2229,43 @@ export class EcommerceTablesService {
         return false;
       }
 
-      // Resolve all order_item ids for the order (auto-fire targets all
-      // `prepared` items that haven't been consumed yet —
-      // `prepareFireContext` handles the partition).
-      const order = await this.prisma.orders.findFirst({
-        where: { id: order_id },
-        select: {
-          order_items: {
-            where: {
-              inventory_consumed_at_fire: false,
-              // [resid-fiscal] — Mismo criterio que
-              // payments.service.ts:1217: un ítem cancelado no se re-dispara
-              // a cocina. Sin esto, el domiciliario/cocinero recibe un
-              // plato fantasma en la comanda.
-              cancelled_at: null,
+      // Todos los platos sin enviar de la cuenta, no solo los recién pedidos.
+      // Si otro pedido de la mesa se envía a la vez, se reintenta con los que
+      // queden (QUI-1484).
+      const fireResult = await sendUnsentDishes(
+        async () => {
+          const order = await this.prisma.orders.findFirst({
+            where: { id: order_id },
+            select: {
+              order_items: {
+                where: {
+                  inventory_consumed_at_fire: false,
+                  // [resid-fiscal] — Mismo criterio que
+                  // payments.service.ts:1217: un ítem cancelado no se re-dispara
+                  // a cocina. Sin esto, el domiciliario/cocinero recibe un
+                  // plato fantasma en la comanda.
+                  cancelled_at: null,
+                  products: { product_type: 'prepared' },
+                },
+                select: { id: true },
+              },
             },
-            select: { id: true },
-          },
+          });
+          return (order?.order_items ?? []).map((i) => i.id);
         },
-      });
-      const candidateIds = (order?.order_items ?? []).map((i) => i.id);
-      if (candidateIds.length === 0) {
-        return false;
-      }
-
-      const ctx = await this.kitchenFireService.prepareFireContext(
-        order_id,
-        candidateIds,
+        async (candidateIds) => {
+          const ctx = await this.kitchenFireService.prepareFireContext(
+            order_id,
+            candidateIds,
+          );
+          // Otro envío los tomó todos entre la lectura y la preparación.
+          if (!ctx || ctx.firedItemIds.length === 0) return null;
+          return this.prisma.$transaction((tx) =>
+            this.kitchenFireService.fireOrderItemsInTx(tx, store_id, ctx),
+          );
+        },
       );
-      if (!ctx || ctx.firedItemIds.length === 0) {
-        return false;
-      }
-
-      const fireResult = await this.prisma.$transaction(async (tx) => {
-        return this.kitchenFireService.fireOrderItemsInTx(
-          tx,
-          store_id,
-          ctx,
-        );
-      });
+      if (!fireResult) return false;
       fired = true;
 
       await this.kitchenFireService.emitKitchenFiredAfterCommit(
