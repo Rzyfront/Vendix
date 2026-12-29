@@ -87,7 +87,7 @@ export class UnseenTransfersJob {
         waitingSince(payment) >= from &&
         waitingSince(payment) <= to &&
         // Un pedido en línea sin comprobante todavía no dice que pagó.
-        (payment.collected || !!payment.receipt_key || payment.channel === 'pos') &&
+        (payment.collected || payment.awaiting_bank || !!payment.receipt_key || payment.channel === 'pos') &&
         // A una cuenta que el banco no nos avisa no se le puede reclamar.
         (payment.bank_account_id == null || settings.destination_bank_account_ids.includes(payment.bank_account_id)),
     );

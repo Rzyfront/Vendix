@@ -35,6 +35,7 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
+import { isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
 import { paymentSourceSql } from './payment-source.sql';
 import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
@@ -58,6 +59,8 @@ export interface LoadedPayment extends ScorablePayment {
   /** Estado derivado de una transferencia ya cobrada (`payment-source.sql.ts`). */
   collected_state?: PaymentValidationState;
   currency?: string | null;
+  /** QUI-1488: transferencia que cobró la tienda con «Esperar la confirmación». */
+  awaiting_bank?: boolean;
 }
 
 /** Cuándo se registraron las transferencias ya cobradas que interesan. */
@@ -479,6 +482,7 @@ export class PaymentMatchingService {
       pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
       receipt_key: payment.receipt_s3_key ?? null,
+      awaiting_bank: isAwaitingBank(payment),
     };
   }
 

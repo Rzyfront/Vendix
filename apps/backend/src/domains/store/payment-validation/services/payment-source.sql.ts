@@ -291,6 +291,9 @@ export function paymentSourceSql(storeId: number): Prisma.Sql {
       AND sd.payment_request_id IS NULL
   `;
 
+  // Un abono devuelto por completo ya no se compara con el banco, igual que en una orden.
+  const receivableReturned = Prisma.sql`EXISTS (
+    SELECT 1 FROM refunds rf WHERE rf.ar_payment_id = ap.id AND rf.state::text = 'completed' AND rf.amount >= ap.amount)`;
   // Con «payment_id» el dinero ya está en «payments».
   const receivablePayments = Prisma.sql`
     SELECT
@@ -302,13 +305,14 @@ export function paymentSourceSql(storeId: number): Prisma.Sql {
       u.email::text, u.document_number::text,
       'bank_transfer'::text, 'Transferencia'::text,
       NULL::int, NULL::text, NULL::text,
-      ap.amount::numeric, ar.currency::text, 'succeeded'::text,
-      ${collectedState(Prisma.sql`TRUE`, Prisma.sql`ap.created_at`)},
+      ap.amount::numeric, ar.currency::text,
+      CASE WHEN ${receivableReturned} THEN 'refunded' ELSE 'succeeded' END,
+      ${collectedState(Prisma.sql`NOT ${receivableReturned}`, Prisma.sql`ap.created_at`)},
       FALSE, NULL::text, NULL::timestamp,
       NULL::text, ap.reference::text, COALESCE(ap.reference, '')::text, NULL::text,
       ap.created_at, ap.created_at, ap.created_at,
       ${RECORD_COLUMNS},
-      TRUE, ar.id
+      NOT ${receivableReturned}, ar.id
     FROM ar_payments ap
     JOIN accounts_receivable ar ON ar.id = ap.accounts_receivable_id
     LEFT JOIN users u ON u.id = ar.customer_id

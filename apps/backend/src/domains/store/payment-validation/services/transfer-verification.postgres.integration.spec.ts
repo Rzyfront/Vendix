@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { readSessionTransfers } from '../../cash-registers/sessions/session-transfers.util';
+import { PaymentTimeoutCleanupJob } from '../../../../jobs/payment-timeout-cleanup.job';
 import { UnseenTransfersJob } from '../alerts/unseen-transfers.job';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
 import { PaymentMatchingService } from './payment-matching.service';
@@ -77,6 +78,28 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     });
     const paymentId = order.payments[0].id;
     return { orderId: order.id, paymentId, ref: `order_payment:${paymentId}` };
+  }
+
+  /** Con «Esperar»: cobrada por la tienda, sin comprobante y pendiente hasta verificarse. */
+  async function awaitingBank(channel: 'ecommerce' | 'whatsapp', awaited = true, metadata: Prisma.InputJsonObject = {}) {
+    sequence += 1;
+    const amount = 200_000 + sequence * 1_000;
+    const order = await db.orders.create({
+      data: {
+        store_id: storeId, order_number: `TV-${run}-${sequence}`, state: 'pending_payment', channel,
+        delivery_type: channel === 'ecommerce' ? 'dine_in' : 'pickup',
+        subtotal_amount: amount, grand_total: amount, total_paid: 0, remaining_balance: amount,
+        created_at: new Date(Date.now() - 3 * 60 * MINUTE),
+        payments: {
+          create: [{
+            amount, state: 'pending', store_payment_method_id: transferId, bank_account_id: accountId,
+            gateway_response: awaited ? { metadata: { awaiting_bank: true, ...metadata } } : {},
+          }],
+        },
+      },
+      include: { payments: true },
+    });
+    return { orderId: order.id, ref: `order_payment:${order.payments[0].id}` };
   }
 
   async function bankNotice(amount: number, at = new Date()) {
@@ -267,6 +290,51 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     expect(missing.ref).toBeTruthy();
   });
 
+  it('un abono de Cartera por transferencia sale de «Por verificar» cuando se devolvió completo', async () => {
+    const amount = nextAmount();
+    const { orderId } = await soldAtCounter(nextAmount(), { method: cashId, account: null });
+    const receivable = await db.accounts_receivable.create({
+      data: {
+        store_id: storeId, organization_id: organizationId, customer_id: userId, source_type: 'credit_sale',
+        source_id: orderId, original_amount: amount, balance: 0, issue_date: new Date(), due_date: new Date(),
+        ar_payments: { create: [{ amount, payment_date: new Date(), payment_method: 'transferencia' }] },
+      },
+      include: { ar_payments: true },
+    });
+    const abonoId = receivable.ar_payments[0].id;
+    const ref = `ar_payment:${abonoId}`;
+    expect(await loaded(ref)).toMatchObject({ collected: true, collected_state: 'pending' });
+    const refund = await db.refunds.create({
+      data: { order_id: orderId, ar_payment_id: abonoId, amount, state: 'processing' },
+    });
+    expect((await loaded(ref)).collected_state).toBe('pending');
+    await db.refunds.update({ where: { id: refund.id }, data: { state: 'completed' } });
+    expect(await loaded(ref)).toMatchObject({ collected: false, collected_state: 'not_required' });
+  });
+
+  it('a las 2 horas no se cancela sola la mesa por QR ni el pedido de WhatsApp que espera al banco', async () => {
+    const waiting = [
+      await awaitingBank('ecommerce'),
+      await awaitingBank('whatsapp'),
+      await awaitingBank('ecommerce', true, { bank_rejected_at: new Date().toISOString() }),
+    ];
+    const abandoned = await awaitingBank('ecommerce', false);
+    const cleanup = new PaymentTimeoutCleanupJob(
+      db as any,
+      { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any,
+      { record: jest.fn().mockResolvedValue(null) } as any,
+      { cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [] }) } as any,
+    );
+    await cleanup.handlePendingPaymentTimeout();
+    const states = async (orderId: number) => {
+      const order = await db.orders.findUniqueOrThrow({ where: { id: orderId }, include: { payments: true } });
+      return [order.state, order.payments[0].state];
+    };
+    for (const { orderId } of waiting) expect(await states(orderId)).toEqual(['pending_payment', 'pending']);
+    // El pedido en línea que nadie pagó se sigue cancelando.
+    expect(await states(abandoned.orderId)).toEqual(['cancelled', 'cancelled']);
+  });
+
   describe('alerta «No hemos visto este pago en el banco»', () => {
     // Las ventas de los casos anteriores no cuentan: ya se dan por avisadas.
     beforeEach(async () => {
@@ -291,6 +359,14 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
       ]);
       expect(await money(orderId)).toEqual(before);
       expect((await loaded(ref)).collected_state).toBe('pending');
+    });
+
+    it('con «Esperar» avisa la de una mesa por QR y la de WhatsApp; el pedido en línea sin comprobante, no', async () => {
+      const table = await awaitingBank('ecommerce');
+      const chat = await awaitingBank('whatsapp');
+      await awaitingBank('ecommerce', false);
+      expect(await sweep(new Date(Date.now() + 11 * MINUTE))).toBe(2);
+      expect(notifications.createAndBroadcast.mock.calls[0][4].refs.sort()).toEqual([table.ref, chat.ref].sort());
     });
 
     it('no avisa si ya hay un aviso del banco que le sirve ni si alguien ya la verificó', async () => {
