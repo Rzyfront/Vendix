@@ -55,6 +55,7 @@ const WARNED_TARGETS: ReadonlySet<ImportTargetKey> = new Set([
   'chart_of_accounts',
   'receivables_opening',
   'payables_opening',
+  'wallets_opening',
 ]);
 
 /** Columns that make several rows one product with its variants. */

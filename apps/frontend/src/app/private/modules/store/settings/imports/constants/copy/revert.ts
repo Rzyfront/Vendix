@@ -28,6 +28,7 @@ const RECORD_NOUNS: Readonly<Partial<Record<ImportRevertNode, readonly [string, 
   journal_entries: ['asiento', 'asientos'],
   receivables_opening: ['cuenta por cobrar', 'cuentas por cobrar'],
   payables_opening: ['cuenta por pagar', 'cuentas por pagar'],
+  wallets_opening: ['saldo a favor', 'saldos a favor'],
   purchase_orders: ['orden de compra', 'órdenes de compra'],
   expenses: ['gasto', 'gastos'],
 };
