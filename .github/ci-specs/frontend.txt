@@ -9,6 +9,9 @@
 **/ai-image-cost/ai-image-cost.component.spec.ts
 **/ai-tier-badge/ai-pool-meter.component.spec.ts
 **/ai-tier-badge/ai-tier-badge.component.spec.ts
+**/ai-topup/ai-topup-balance.component.spec.ts
+**/ai-topup/ai-topup-history.component.spec.ts
+**/ai-topup/ai-topup-modal.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
 **/analytics/config/analytics-registry.spec.ts
 **/analytics/pages/customers/state/customer-acquisition.effects.spec.ts
@@ -929,6 +932,8 @@
 **/subscription/components/ai-usage-detail/ai-usage-detail.component.spec.ts
 **/subscription/pages/plans/plan-catalog.preselect.spec.ts
 **/super-admin/ai-engine/ai-engine.component.spec.ts
+**/super-admin/ai-engine/components/ai-connection-status.component.spec.ts
+**/super-admin/ai-engine/components/ai-cost-report-panel.component.spec.ts
 **/super-admin/ai-engine/components/ai-engine-config-modal.component.spec.ts
 **/super-admin/ai-engine/components/api-keys/ai-api-key-modal.component.spec.ts
 **/super-admin/ai-engine/components/api-keys/ai-api-keys-panel.component.spec.ts
@@ -944,6 +949,7 @@
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
 **/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
+**/super-admin/subscriptions/pages/ai-topups/ai-topup-offers.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts
 **/super-admin/workflows-ops/**/*.spec.ts

@@ -1,3 +1,4 @@
+import { withFailureCause } from './provider-failure';
 import {
   AIMessage,
   AIProvider,
@@ -108,7 +109,9 @@ export class GeminiSpeechProvider implements AIProvider {
       });
 
       if (!response.ok) {
-        throw new Error(await this.readTransportError(response));
+        throw Object.assign(new Error(await this.readTransportError(response)), {
+          status: response.status,
+        });
       }
 
       const json = (await response.json()) as {
@@ -166,10 +169,10 @@ export class GeminiSpeechProvider implements AIProvider {
         model: json.modelVersion || model,
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         error: error?.message || 'Gemini speech request failed',
-      };
+      }, error);
     }
   }
 

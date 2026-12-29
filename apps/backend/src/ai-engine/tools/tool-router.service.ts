@@ -17,8 +17,13 @@ import {
   composeWorkingSet,
   coreDiscovery,
   DESCRIBE_TOOL,
+  keepOfferedOrder,
+  onlyAsks,
   relevantTop,
   TOOL_WORKING_SET,
+  LEAN_OFF_CORE,
+  VEX_ON_DEMAND,
+  VEX_PREFETCH,
 } from './tool-working-set';
 
 const DISCOVERY = new Set([
@@ -102,6 +107,9 @@ const BLOCKS_ON_DEMAND = new Set([
   'vex_block_read',
   'vex_block_transform',
 ]);
+/** Discovery a lean turn loads only when asked (QUI-1474); empty otherwise. */
+const onDemandOf = (session: ToolRoutingSession): ReadonlySet<string> =>
+  new Set(session.lean ? Object.keys(VEX_ON_DEMAND) : []);
 const MIN_PLAN = new Set(['propose_plan', 'ask_user']);
 /**
  * Discovery backed by a per-turn subsystem session (M1): offered in the core
@@ -127,6 +135,13 @@ export interface ToolRoutingSession {
   used: string[];
   /** Operational tools loaded in this turn, in load order (append-only). */
   loaded: string[];
+  /**
+   * QUI-1474: reduced working set, for turns whose prompt carries the shop
+   * index (Vex chat). Voice has no index and keeps the full core.
+   */
+  lean?: boolean;
+  /** Lean turns: names in the order they were first offered (append-only). */
+  offered?: string[];
   /** agent_key of the turn; selects the fixed core. Undefined = Vexi. */
   agent?: string;
   /**
@@ -241,24 +256,36 @@ export class ToolRouterService {
     signature: string,
     dependencies: string[] = [],
     agent?: string,
-    options: { history?: string[] } = {},
+    /** `needed`: tools this turn surely uses (its attachments), beside the history. */
+    options: { history?: string[]; needed?: string[]; lean?: boolean } = {},
   ): ToolRoutingSession {
     const history = (options.history ?? []).map((n) =>
       this.registry.canonicalName(n),
     );
     // Keep the most recent ones when the history alone exceeds the room left
     // for the prefetch (topic change drops the oldest unused first).
-    const room = TOOL_WORKING_SET.maxLoaded - TOOL_WORKING_SET.prefetchTop;
+    const room = options.lean
+      ? VEX_PREFETCH.history
+      : TOOL_WORKING_SET.maxLoaded - TOOL_WORKING_SET.prefetchTop;
+    const needed = (options.needed ?? []).map((n) =>
+      this.registry.canonicalName(n),
+    );
     return {
       query: query.slice(0, 500),
       signature,
       dependencies,
       used: [...new Set(history)],
       // With what usually comes next: «ordénala» after a table of last turn.
-      loaded: history.length
-        ? this.withDependencies([...new Set(history)]).slice(-room)
-        : [],
+      loaded: [
+        ...new Set([
+          ...needed,
+          ...(history.length
+            ? this.withDependencies([...new Set(history)]).slice(-room)
+            : []),
+        ]),
+      ],
       agent,
+      ...(options.lean ? { lean: true } : {}),
       unloadedAuthorizedCalls: 0,
     };
   }
@@ -273,6 +300,7 @@ export class ToolRouterService {
     if (!Array.isArray(s.loaded)) s.loaded = [];
     if (!Array.isArray(s.used)) s.used = [];
     if (!Array.isArray(s.dependencies)) s.dependencies = [];
+    if (s.offered != null && !Array.isArray(s.offered)) s.offered = undefined;
     if (s.sessionDiscovery != null && !Array.isArray(s.sessionDiscovery))
       s.sessionDiscovery = undefined;
     if (!Number.isFinite(s.unloadedAuthorizedCalls))
@@ -352,7 +380,9 @@ export class ToolRouterService {
       ...coreDiscovery(),
       ...this.sessionDiscoveryNames(session),
       ...agentToolCore(session.agent),
-    ].map((n) => this.registry.canonicalName(n));
+    ]
+      .filter((n) => !session.lean || !LEAN_OFF_CORE.has(n))
+      .map((n) => this.registry.canonicalName(n));
   }
 
   /**
@@ -392,12 +422,14 @@ export class ToolRouterService {
       const coverage = result.coverage ?? 0;
       // Threshold relative to the best LOADABLE tool: a core tool (always in
       // hand) at top-1 must not push every real candidate under the bar.
-      const top = relevantTop(
+      const top = this.preloaded(
+        session,
         Object.fromEntries(
           Object.entries(result.scores ?? {}).filter(
             ([n]) => authorized.has(n) && !core.has(n),
           ),
         ),
+        operational,
       );
       session.retrieval = {
         source: result.source ?? 'none',
@@ -437,6 +469,34 @@ export class ToolRouterService {
     }
   }
 
+  /**
+   * What the message preloads out of the ranked names. A lean turn loads fewer, and a
+   * message that reads as a question loads no write: they are the heaviest
+   * definitions and it rarely needs them (QUI-1474). An order missed by
+   * `onlyAsks` still reaches its write by name. The rest keep the top-8.
+   */
+  private preloaded(
+    session: ToolRoutingSession,
+    scores: Readonly<Record<string, number>>,
+    operational: ToolDocument[],
+  ): string[] {
+    if (!session.lean) return relevantTop(scores);
+    if (!onlyAsks(session.query))
+      return relevantTop(scores, VEX_PREFETCH.change);
+    const reads = new Set(
+      operational
+        .filter(
+          (d) => d.metadata.read_only === true || BLOCKS_ON_DEMAND.has(d.name),
+        )
+        .map((d) => d.name),
+    );
+    const asked = relevantTop(
+      Object.fromEntries(Object.entries(scores).filter(([n]) => reads.has(n))),
+      VEX_PREFETCH.question,
+    );
+    return asked.length ? asked : relevantTop(scores, VEX_PREFETCH.question);
+  }
+
   /** The block the message asks for, if any (at most one). */
   private askedBlock(
     session: ToolRoutingSession,
@@ -471,8 +531,10 @@ export class ToolRouterService {
     }
     const docs = operational.filter((d) => !core.has(d.name));
     let step = 'widened_search';
-    let names = relevantTop(
+    let names = this.preloaded(
+      session,
       wideToolScores(session.query, docs, TOOL_WORKING_SET.widenLikeness),
+      docs,
     );
     if (!names.length) {
       step = 'widened_area';
@@ -535,7 +597,9 @@ export class ToolRouterService {
         Object.fromEntries(
           Object.entries(result.scores ?? {}).filter(([n]) => !core.has(n)),
         ),
-        TOOL_WORKING_SET.searchDefault,
+        session.lean
+          ? VEX_PREFETCH.planStep
+          : TOOL_WORKING_SET.searchDefault,
       );
       return this.load(session, top, authorizedDefinitions);
     } catch {
@@ -553,23 +617,28 @@ export class ToolRouterService {
     authorizedDefinitions: AIToolDefinition[],
     cap: number | null = TOOL_WORKING_SET.maxLoaded +
       TOOL_WORKING_SET.searchMax,
+    withDependencies = true,
   ): string[] {
     this.restore(session);
     // Session-backed discovery of this turn is loadable like any operational
     // tool (M1); the rest of DISCOVERY and plan tools never are.
-    const sessionDiscovery = new Set(this.sessionDiscoveryNames(session));
+    const loadable = new Set([
+      ...this.sessionDiscoveryNames(session),
+      ...onDemandOf(session),
+    ]);
     const authorized = new Set(
       authorizedDefinitions
         .map((d) => this.registry.canonicalName(d.function.name))
         .filter(
           (n) =>
-            (!DISCOVERY.has(n) || sessionDiscovery.has(n)) &&
+            (!DISCOVERY.has(n) || loadable.has(n)) &&
             !isAgentPlanTool(n),
         ),
     );
+    const canonical = names.map((n) => this.registry.canonicalName(n));
     return appendLoaded(
       session.loaded,
-      this.withDependencies(names.map((n) => this.registry.canonicalName(n))),
+      withDependencies ? this.withDependencies(canonical) : canonical,
       authorized,
       new Set(this.coreNames(session)),
       cap,
@@ -599,6 +668,7 @@ export class ToolRouterService {
     if (this.isLoaded(session, canonical)) return false;
     return (
       !DISCOVERY.has(canonical) ||
+      onDemandOf(session).has(canonical) ||
       this.sessionDiscoveryNames(session).includes(canonical)
     );
   }
@@ -655,6 +725,10 @@ export class ToolRouterService {
         .filter((name) => !listed.has(name) && DISCOVERY.has(name))
         .sort((a, b) => a.localeCompare(b));
       names = [...names, ...rest, ...scaffold];
+    }
+    if (session.lean) {
+      names = keepOfferedOrder(session.offered, names);
+      session.offered = names;
     }
     const degraded = [
       ...(session.retrieval?.degraded ?? []),
@@ -792,7 +866,10 @@ export class ToolRouterService {
    * it searches or calls it instead of giving up. Stable for a given
    * authority (sorted), so it stays in the cacheable prefix.
    */
-  buildToolIndexDigest(authorizedDefinitions: AIToolDefinition[]): string {
+  buildToolIndexDigest(
+    authorizedDefinitions: AIToolDefinition[],
+    options: { lean?: boolean } = {},
+  ): string {
     const byDomain = new Map<string, string[]>();
     for (const doc of this.operational(
       this.documents(authorizedDefinitions).docs,
@@ -811,6 +888,15 @@ export class ToolRouterService {
     const canSearch = authorizedDefinitions.some(
       (definition) => definition.function.name === 'search_tools',
     );
+    if (options.lean) {
+      const authorized = new Set(
+        authorizedDefinitions.map((d) => d.function.name),
+      );
+      const general = Object.entries(VEX_ON_DEMAND)
+        .filter(([name]) => authorized.has(name))
+        .map(([name, use]) => `${name} (${use})`);
+      if (general.length) lines.push(`- general: ${general.join('; ')}`);
+    }
     return [
       canSearch
         ? 'Índice del taller: herramientas que existen y puedes usar en este turno, por área. Las que no tengas cargadas búscalas con search_tools o llámalas directamente por su nombre exacto.'
@@ -862,7 +948,12 @@ export class ToolRouterService {
       .join(' ')
       .slice(0, 500);
     const domain = args.domain as string | undefined;
-    const operational = this.operational(this.documents(authorized).docs);
+    const onDemand = onDemandOf(session);
+    const { docs } = this.documents(authorized);
+    const operational = [
+      ...this.operational(docs),
+      ...docs.filter((d) => onDemand.has(d.name)),
+    ];
     let ranked: string[];
     let degraded: string[] = [];
     try {
@@ -894,7 +985,12 @@ export class ToolRouterService {
       .slice(0, limit);
     this.restore(session);
     session.lastSearch = { query, names };
-    this.load(session, names, authorized);
+    // Lean: an explicit limit is what the model asked to have in hand.
+    const inHand =
+      session.lean && args.limit == null
+        ? names.slice(0, VEX_PREFETCH.search)
+        : names;
+    this.load(session, inHand, authorized);
     const byName = new Map(
       authorized.map((d) => [this.registry.canonicalName(d.function.name), d]),
     );
@@ -909,7 +1005,9 @@ export class ToolRouterService {
       })),
       degraded,
       next_step: names.length
-        ? 'Estas herramientas quedaron cargadas: llama la adecuada en tu siguiente respuesta. Cada escritura necesita su aprobación.'
+        ? inHand.length < names.length
+          ? `Quedaron cargadas las ${inHand.length} primeras: llama la adecuada en tu siguiente respuesta. Si es otra de la lista, llámala por su nombre exacto. Cada escritura necesita su aprobación.`
+          : 'Estas herramientas quedaron cargadas: llama la adecuada en tu siguiente respuesta. Cada escritura necesita su aprobación.'
         : 'No encontré una herramienta para eso. Prueba otras palabras o revisa el índice del taller.',
     });
   }
@@ -932,7 +1030,12 @@ export class ToolRouterService {
     return (parsed.results ?? []).map((r) => r.name);
   }
 
-  /** Records an executed tool and keeps it loaded (hard rule included). */
+  /**
+   * Records an executed tool and keeps it loaded (hard rule included). In a
+   * lean turn what usually comes next is NOT added now: changing the list mid-message
+   * makes the provider charge everything again at full price. It arrives with
+   * the history of the next message, and meanwhile it answers to its name.
+   */
   markUsed(
     session: ToolRoutingSession,
     name: string,
@@ -942,7 +1045,13 @@ export class ToolRouterService {
     const canonical = this.registry.canonicalName(name);
     if (!session.used.includes(canonical)) session.used.push(canonical);
     return authorizedDefinitions
-      ? this.load(session, [canonical], authorizedDefinitions, null)
+      ? this.load(
+          session,
+          [canonical],
+          authorizedDefinitions,
+          null,
+          !session.lean,
+        )
       : [];
   }
 

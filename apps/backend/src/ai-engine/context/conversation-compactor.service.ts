@@ -298,7 +298,7 @@ export class ConversationCompactorService {
             transcript: lines.join('\n'),
           },
           undefined,
-          { signal: controller.signal },
+          { signal: controller.signal, thinking: false },
         ),
         timeout,
       ]);

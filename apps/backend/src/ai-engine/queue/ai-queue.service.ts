@@ -1,6 +1,7 @@
 import { withJobOrigin, JobOriginSource } from '../../common/queue/job-origin';
 import { RecipeMiningJob } from '../memory/recipe.interface';
 import { catalogHash } from '../tools/tool-catalog';
+import { embedJob } from '../embeddings/embed-job';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue, Job } from 'bullmq';
@@ -57,12 +58,8 @@ export class AIQueueService {
     source: JobOriginSource = 'system:ia-embeddings',
   ): Promise<Job> {
     try {
-      const job = await this.embeddingQueue.add('embed', withJobOrigin(params, source), {
-        attempts: 2,
-        backoff: { type: 'exponential', delay: 3000 },
-        removeOnComplete: { count: 500 },
-        removeOnFail: { count: 100 },
-      });
+      const { name, data, opts } = embedJob(params, source);
+      const job = await this.embeddingQueue.add(name, data, opts);
       this.logger.log(
         `Enqueued embedding job ${job.id} for ${params.entity_type}:${params.entity_id}`,
       );

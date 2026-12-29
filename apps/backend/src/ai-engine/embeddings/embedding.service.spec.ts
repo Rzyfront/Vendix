@@ -1,4 +1,8 @@
 import { EmbeddingService } from './embedding.service';
+import {
+  failureCauseOf,
+  withFailureCause,
+} from '../providers/provider-failure';
 import { VendixHttpException, ErrorCodes } from '../../common/errors';
 
 describe('EmbeddingService routing (EMBEDDING_APP_KEY vs direct SDK)', () => {
@@ -49,6 +53,24 @@ describe('EmbeddingService routing (EMBEDDING_APP_KEY vs direct SDK)', () => {
       'hello world',
     );
     expect((service as any).openai.embeddings.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the cause of a refusal without the provider text (QUI-1478)', async () => {
+    const { service, aiEngine } = buildService('emb-app');
+    aiEngine.runEmbedding.mockResolvedValue(
+      withFailureCause(
+        { success: false, error: 'bad key sk-secret' },
+        { status: 401 },
+      ),
+    );
+    const error = await service.generateEmbedding('x').catch((e) => e);
+    expect(failureCauseOf(error)).toEqual({
+      code: 'credentials_rejected',
+      status: 401,
+    });
+    expect(`${error.message} ${JSON.stringify(error)}`).not.toContain(
+      'sk-secret',
+    );
   });
 
   it('truncates the app-route input to 8000 chars', async () => {

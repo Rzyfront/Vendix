@@ -19,6 +19,8 @@ import { StoreSubscriptionsController } from './controllers/store-subscriptions.
 import { SubscriptionCheckoutController } from './controllers/subscription-checkout.controller';
 import { AiTopupController } from './controllers/ai-topup.controller';
 import { AiTopupService } from './services/ai-topup.service';
+import { AiTopupOffersService } from './services/ai-topup-offers.service';
+import { AiTopupPlanAdviceService } from './services/ai-topup-plan-advice.service';
 import { AiAccessGuard } from './guards/ai-access.guard';
 import { StoreOperationsGuard } from './guards/store-operations.guard';
 import { PlanAccessService } from './services/plan-access.service';
@@ -143,10 +145,13 @@ import { NotificationsModule } from '../notifications/notifications.module';
     AiTopupReconcileJob,
     // Cuotas de IA T7 — recarga paga de tokens (consumida por la bolsa de IA).
     AiTopupService,
+    AiTopupOffersService,
+    AiTopupPlanAdviceService,
   ],
   exports: [
     AiPoolRatesService,
     AiTopupService,
+    AiTopupOffersService,
     SubscriptionResolverService,
     SubscriptionAccessService,
     AIEntitlementsResolverService,

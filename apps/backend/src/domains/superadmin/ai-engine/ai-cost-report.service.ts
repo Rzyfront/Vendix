@@ -22,7 +22,7 @@ export interface AICostRow {
   calls: number;
   total_tokens: number;
   cost_usd: number;
-  /** Calls with tokens but no known price (cost 0): the cost is understated. */
+  /** Calls with tokens, or voice, but no known price (cost 0): the cost is understated. */
   unpriced_calls: number;
 }
 
@@ -67,11 +67,19 @@ interface SqlTotals {
 }
 
 const TOKENS = Prisma.sql`(l.prompt_tokens + l.completion_tokens + l.cache_read_tokens + l.cache_creation_tokens)`;
+/**
+ * Voice is billed per character: its rows never have tokens, so a delivered
+ * audio with cost 0 is one whose price is missing (QUI-1474).
+ */
+const IS_SPOKEN = Prisma.sql`(l.status = 'success' AND (
+  l.config_id IN (SELECT id FROM ai_engine_configs WHERE model_type = 'speech')
+  OR l.app_key IN (SELECT key FROM ai_engine_applications WHERE model_type = 'speech')))`;
+const UNPRICED = Prisma.sql`COUNT(*) FILTER (WHERE l.cost_usd = 0 AND (${TOKENS} > 0 OR ${IS_SPOKEN}))`;
 const ROW_AGGREGATES = Prisma.sql`
   COUNT(*) AS calls,
   COALESCE(SUM(${TOKENS}), 0) AS total_tokens,
   COALESCE(SUM(l.cost_usd), 0)::float8 AS cost_usd,
-  COUNT(*) FILTER (WHERE l.cost_usd = 0 AND ${TOKENS} > 0) AS unpriced_calls`;
+  ${UNPRICED} AS unpriced_calls`;
 const ROW_ORDER = Prisma.sql`ORDER BY cost_usd DESC, total_tokens DESC LIMIT ${COST_REPORT_ROW_LIMIT}`;
 
 /**
@@ -105,7 +113,7 @@ export class AICostReportService {
                  COALESCE(SUM(l.completion_tokens), 0) AS completion_tokens,
                  COALESCE(SUM(l.cache_read_tokens + l.cache_creation_tokens), 0) AS cache_tokens,
                  COALESCE(SUM(l.cost_usd), 0)::float8 AS cost_usd,
-                 COUNT(*) FILTER (WHERE l.cost_usd = 0 AND ${TOKENS} > 0) AS unpriced_calls
+                 ${UNPRICED} AS unpriced_calls
             FROM ai_engine_logs l
            WHERE ${range}`),
         this.prisma.$queryRaw<SqlRow[]>(Prisma.sql`
