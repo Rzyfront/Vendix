@@ -2,7 +2,9 @@
 
 > Como dueño de una tienda grande que viene de otro sistema, quiero subir mis 50.000 productos, clientes o saldos y que terminen de cargar, para no partir mis archivos ni quedarme esperando sin saber si algo falló.
 
-**Resultado vigente (28-dic): el peor escenario cabe en el tope de 2.253 MiB.** Con el código final de u5-48, seis corridas: 2.069, 2.113 y 2.087 MiB con 4 cargas a la vez; 2.078, 2.091 y 2.127 con 2. La más alta deja 126 MiB libres. **Lo que no se cumple es el inventario:** en dos de las seis corridas, 1 de 12.000 productos quedó creado sin inventario. Ver [Memoria después de u5-48](#memoria-después-de-u5-48).
+**Resultado vigente (28-dic): el peor escenario cabe en el tope de 2.253 MiB.** Con el código final de u5-48, seis corridas: 2.069, 2.113 y 2.087 MiB con 4 cargas a la vez; 2.078, 2.091 y 2.127 con 2. La más alta deja 126 MiB libres. Con u5-56 y u5-38 se repitió: 2.118 MiB y **12.000 de 12.000 productos con su inventario**. Ver [Memoria después de u5-48](#memoria-después-de-u5-48).
+
+**Cargar y deshacer 50.000 productos ya cabe en 30 minutos** (29-dic, u5-38): 22 y 21,4 minutos, con la vista previa del deshacer en 10,2 s. Ver [Productos después de u5-38](#productos-después-de-u5-38). **Clientes sigue sin cumplir:** cifrar una clave por cliente ocupa el 89 % del tiempo.
 
 **Saldos y numeración:** ya se cumplen con u5-37 (27-dic). Ver [Saldos y cartera después de u5-37](#saldos-y-cartera-después-de-u5-37).
 
@@ -115,7 +117,7 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez)
 
 - **Choques de número.** En esas dos corridas un ítem del deshacer llegó a su cuarto reintento; antes había tres. Los asientos automáticos no toman el candado de numeración, así que mientras otra tienda carga productos el choque es normal.
 - **La línea `dos-cargas-reemplazar` de `a8c08e9d1d` no terminó «Reemplazar»**, y está bien: la otra tienda registró su inventario después de analizar los saldos y la carga se frenó para no contarlo dos veces (§6.4). El script ahora lo registra antes.
-- **La espera por la apertura no cambió:** si dos tiendas cargan los saldos iniciales de la misma contabilidad a la vez, la segunda espera a que la primera termine (de 3,6 a 16,8 s) y se rechaza con aviso.
+- **La espera por la apertura no cambió con u5-37** (u5-38 la bajó, ver abajo): si dos tiendas cargan los saldos iniciales de la misma contabilidad a la vez, la segunda espera a que la primera termine (de 3,6 a 16,8 s) y se rechaza con aviso.
 - **No medido:** productos sin inventario con cuatro cargas a tamaño real. Se midió en u5-18: 0 o 1 de 12.000. El reintento del inventario se probó contra Postgres.
 
 ## Memoria después de u5-18
@@ -134,7 +136,7 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 | `1466db9012`, **final** | **Compartido** | **2.263**, 2.241 y **2.283** | 2.249, **2.264** y 2.239 |
 
 - **`1976e42064` no compartía el Excel, aunque se presentó así.** La condición que decidía compartirlo comparaba con un valor que ese campo nunca tiene, y el archivo se seguía copiando. Sus corridas sirven como medición del Excel copiado. `1466db9012` lo corrige y una prueba pasa por el servicio de análisis para comprobarlo.
-- **Compartir el archivo no baja el pico del escenario completo.** Ahorra en el hilo medido solo, pero aquí se pierde entre las diferencias de una corrida a otra: 42 MiB con el mismo código y las mismas cargas.
+- **Compartir el archivo no tiene un ahorro demostrado, ni en el escenario completo ni en el hilo solo.** En el escenario completo, cualquier diferencia queda dentro de lo que varía una corrida a otra: 42 MiB con el mismo código y las mismas cargas. El hilo solo, más abajo.
 - En las 17 corridas completas con cifra el worker terminó: el contenedor tiene 2.560 MiB y el tope de 2.253 deja un margen a propósito.
 - En las seis del código final: 12.000 de 12.000 productos creados en cada una, ninguno sin inventario, ningún trabajo atascado, ninguna transacción vencida (la mayor, 11,7 s) y ninguna lectura de más de 25 s.
 - En la de 2.225, con `1976e42064`, la máquina estaba muy cargada: dos transacciones vencieron (17,3 s) y se reintentaron, y una lectura tardó 91 s de los 120 permitidos.
@@ -198,9 +200,26 @@ La lectura con IA suelta el PDF y las páginas en cuanto deja de necesitarlos. M
 | 3 | 32 | 692 | `stock_not_loaded` / `write_failed`: «Failed to create inventory transaction: no time left in the page for this stock» |
 | 4 | 43 | 167 | El mismo |
 
-El producto quedó creado y la persona ve el aviso. La causa no es la memoria: a la página se le acabó el tiempo mientras el servicio de inventario escribía, ese servicio devolvió el corte como otro error y el reintento no lo reconoció (leído en el código, sin reproducir aparte). **Lo corrige u5-56 y lo demuestra u5-38**, que repite `peor` con ese arreglo. El campo `avisos_inventario` de la evidencia no lo registra (salió vacío en la corrida 4; en la 3 aún no existía): no sirve para afirmar que no falta inventario; el dato está en `created_without_stock` y el motivo, en la base.
+El producto quedó creado y la persona ve el aviso. La causa no es la memoria: a la página se le acabó el tiempo mientras el servicio de inventario escribía, ese servicio devolvió el corte como otro error y el reintento no lo reconoció (leído en el código, sin reproducir aparte). **Lo corrige u5-56 y lo demuestra u5-38**, que repite `peor` con ese arreglo. En estas seis corridas el campo `avisos_inventario` de la evidencia no lo registra (salió vacío en la corrida 4; en la 3 aún no existía): no sirve para afirmar que no falta inventario. Desde u5-38 sí guarda esa causa, con la importación, la fila y el motivo.
 
-**Qué retenía la lectura con IA.** Medido aparte, con un PDF de 50 MB y 50 páginas, después de limpiar la memoria:
+**Repetido con u5-56 (29-dic, `1a0a71b1ac`): ninguno sin inventario.**
+
+| Corrida | Creados | Sin inventario | Pico (MiB) | Transacción mayor; vencidas |
+|---|---|---|---|---|
+| `peor` completo, 4 cargas | 12.000 | **0** | 2.118 | 13,1 s; 0 |
+| Las 4 cargas de 3.000 sin el libro ancho (`U515_PEOR=cargas`) | 12.000 | **0** (antes, 34) | 1.711 | 5,2 s; 0 |
+
+En la primera, a 56 filas no les alcanzó el tiempo de su página: la ronda siguiente las cargó todas. Es una corrida de cada una.
+
+**Qué retenía la lectura con IA.** Con un PDF de 50 MB y 50 páginas, después de limpiar la memoria. u5-38 lo repitió con la fase `partes`, que ahora está en el repo:
+
+| Fuera del heap, en MiB | Antes (`b694257cda`) | Ahora (`d1f25b8a78`) |
+|---|---|---|
+| Mientras dibuja las páginas | 99,7 | 49,8 |
+| Al dibujar la última | 99,7 | 0 |
+| Con el PDF cerrado | 49,9 | 0 |
+
+El detalle que se anotó entonces, antes de tener el script en el repo. Las dos primeras filas las confirma la tabla anterior; las otras dos (de 16 a 35 MB por las páginas dibujadas, y las fotos sueltas) no se repitieron:
 
 | Qué | Antes | Ahora |
 |---|---|---|
@@ -209,7 +228,7 @@ El producto quedó creado y la persona ve el aviso. La causa no es la memoria: a
 | Las páginas dibujadas y su base64 | Solo el rango en curso (≤ 10 páginas): sube de 16 a 35 MB mientras dibuja y se recoge | Igual, y también se sueltan al terminar cada archivo |
 | Las fotos sueltas ya leídas | Hasta el final del trabajo | Hasta terminar cada una |
 
-Cada trabajo tenía entonces dos copias del mismo PDF, y hay tres a la vez. Las imágenes en base64 y los pedidos al proveedor no se acumulan: no se tocaron. Los RUT los lee `ai-scan`, fuera de `imports/`; su memoria no se separó.
+Cada trabajo tenía entonces dos copias del mismo PDF, y hay tres a la vez. Las imágenes en base64 y los pedidos al proveedor no se acumulan: no se tocaron. **Falta medir los RUT:** los lee `ai-scan`, fuera de `imports/`, y su memoria no se ha separado de la del resto.
 
 | Parte sola | Antes (`b694257cda`) | Ahora | Diferencia |
 |---|---|---|---|
@@ -222,17 +241,65 @@ Es una corrida de cada lado. El rango de u5-18 para la IA sola era de 1.830 a 1.
 
 **Reposo: no se bajó, porque el ahorro está fuera de `imports/`.**
 
-- Ninguna librería la carga solo el importador: `exceljs`, `adm-zip`, `csv-parse` y `sharp` también las piden otros módulos. Cargarlas al usarlas en `imports/` no ahorra nada. Pesan poco: 7,6, 0,4, 0,3 y 1,1 MiB de heap.
-- **Lo que pesa son los clientes de Prisma.** Cada `new PrismaClient` ocupa unos 142 MiB de heap, y `src/prisma/base/base-prisma.service.ts` crea uno por cada uno de los cuatro servicios (`Global`, `Organization`, `Store` y `Ecommerce`). Cuatro clientes solos usan 625 MiB de heap; el worker en reposo usa unos 900 tras limpiar. Compartir un cliente ahorraría hasta unos 425 MiB: es un cálculo, no se probó, y cambia también el grupo de conexiones. Necesita dueña fuera del importador.
+- Ninguna librería la carga solo el importador: `exceljs`, `adm-zip`, `csv-parse` y `sharp` también las piden otros módulos. Cargarlas al usarlas en `imports/` no ahorra nada. Pesan poco: 7,4, 0,3, 0,1 y 1,1 MiB de heap (repetido por u5-38; antes se anotó 7,6, 0,4, 0,3 y 1,1).
+- **Lo que pesa son los clientes de Prisma.** Cada `new PrismaClient` ocupa unos 142 MiB de heap (de 141 a 147, repetido por u5-38), y `src/prisma/base/base-prisma.service.ts` crea uno por cada uno de los cuatro servicios (`Global`, `Organization`, `Store` y `Ecommerce`). Cuatro clientes solos usan 572 MiB de heap, y 627 con lo que ya había antes de crearlos; el worker en reposo usa unos 900 tras limpiar. Compartir un cliente ahorraría hasta unos 425 MiB: es un cálculo, no se probó, y cambia también el grupo de conexiones. Necesita dueña fuera del importador.
 
 **El hilo lector solo** (fase `hilo-solo`, 100.000 × 40, tres veces cada modo):
 
 | Excel | Partida | Agrega el hilo | Suma |
 |---|---|---|---|
 | Compartido | 63 a 64 | 119 a 130 | 182 a 194 |
-| Copiado | 39 a 40 | 151 a 155 | 190 a 195 |
+| Copiado | 39 a 40 | 151 a 155 | 192, 190 y 194 |
 
 La partida del compartido ya incluye su copia, por eso se comparan las sumas: la diferencia es de pocos MiB, así que tampoco aquí hay un ahorro claro. Estas cifras no se comparan con las de 70 a 113 de u5-18, cuyo script no estaba en el repo: aquí el hilo también carga sus librerías. Leer tomó de 15,8 a 18,2 s.
+
+## Productos después de u5-38
+
+Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez, páginas de 50). La base es `29c951d8a8`, la integración antes de esta unidad, medida con el mismo script. En la evidencia, las líneas llevan `"unidad": "u5-38"` y el commit medido.
+
+| Qué | u5-15 | Base | u5-38 | Objetivo |
+|---|---|---|---|---|
+| Cargar 50.000 productos con existencias y asientos | 38,4 min | No se midió | **22 min** (1.321 s); 250.000 existencias, 50.000 asientos, 0 descuadrados | 30 min: cumple |
+| Deshacerlos (100.012 ítems) | 35,8 min | No se midió | **21,4 min** (1.282 s), sin fallos | 30 min: cumple |
+| Vista previa de ese deshacer | 79,4 s | No se midió | **10,2 s** | 20 s: cumple |
+| Cargar 10.000 | 479,2 s | 408,1 s | **248 s** | 30 min: cumple |
+| Deshacerlos; vista previa | 538,7 s; 13,7 s | 393,4 s; 2,7 s | **205,4 s; 1,4 s** | 30 min y 20 s: cumple |
+| Tarjetas de «Cantidad» y bodega, 50.000 productos | 26,9 y 21,1 s | 17 y 15,3 s | **12,7 y 12,6 s** | 20 s: cumple |
+| Las mismas, 50.000 filas con variantes | No se midió | **39 y 39,1 s** | **13,5 y 12,3 s** | 20 s: cumple |
+| Abrir la importación terminada de 50.000 | No se midió | No se midió | 0,4 s | 60 s: cumple |
+| Abrirla mientras se edita; editar una celda | 0,6; 0,9 s | 0,7 s; — | 0,6; 0,9 s | 60 s: cumple |
+| «Poner un valor» a 25.000 filas, con 50.000 repetidas | No se midió | 29,6 s | 28,1 s | 60 s: cumple |
+| Deshacer 10.000 miembros de segmentos | 196,6 s | 187,5 s | **18,7 s** | 30 min: cumple |
+| Factura de 50 páginas: editar una celda | 1,9 s | — | 2,5 s; nadie elige módulos uno por uno (u4-09) | 60 s: cumple |
+| Clientes: 3.000 | 578 s | — | 606,2 s, de los que 538 son cifrar; deshacer, 34,7 s | **10.000, 34 min; 50.000, 168: calculado, no cumple** |
+| Dos cargas de saldos a la vez, misma contabilidad | 2,4 s por la apertura | — | **3,3, 0,4 y 0,7 s**. Ver abajo | 5 s: cumple |
+
+- **Las cifras de 50.000 de la base no existen:** no se repitieron porque con 10.000 la diferencia ya estaba clara. La comparación directa es la de 10.000.
+- **Con estadísticas viejas, varias consultas leían la importación entera por cada página.** Justo después de subir un archivo grande, Postgres todavía no sabe cuántas filas tiene. Comparar inventario y contabilidad de una carga de 400 productos llegó a tardar 104 s. Ahora buscan cada fila por su clave.
+- **El límite de esa solución:** con 50.000 filas en una sola llamada (los saldos iniciales), la primera versión comparaba todas con todas. Lo mostró la medición de dos tiendas a la vez y se corrigió antes de entregar. Ver «Dos cargas de saldos a la vez».
+- **Con 4 cargas a la vez** la numeración de los asientos se toma por grupos de hasta 10 productos al deshacer. En `dos-cargas-reemplazar` se retuvo entre 1,9 y 4,4 s en las corridas normales y **6,4 s** en una con el registro completo de consultas encendido, que pasa el objetivo de 5. El margen es poco. Esperarla tomó 1,6 s como mucho.
+
+**Dos cargas de saldos a la vez, misma contabilidad.** La segunda espera a que la primera confirme y se rechaza con aviso; eso no cambia. Lo que cambió es cuánto dura la transacción. Todas las corridas de 50.000 saldos de cada una (`dos-cargas-saldos`):
+
+| Código | Espera de la segunda (objetivo: 5 s) | Qué la hacía larga |
+|---|---|---|
+| Antes de u5-38 (u5-15 y u5-37) | De 2,4 a 16,8 s | Depende de cuánto se cruzan las dos |
+| `d1f25b8a78` | 94,2 s | Al guardar el resultado de las filas (primera versión de u5-38) o al guardarlas en su ítem se comparaban todas con todas. No quedó registro de cuál |
+| `fb0c709032` | 8,9, 14,7 y 11,4 s | Las líneas del asiento se escribían de a 1.000 (9,4 de 14,8 s) y la hoja ya cargada se volvía a recorrer (2,4 s) |
+| `d89bf29ac6` | 92,6 y 4,9 s | Guardar las filas en su ítem leía las de todas las tiendas. Si Postgres creía que la tienda no tenía filas, comparaba las 50.000 con las 50.000: con ese plan, una décima parte tarda 9 s. Ya estaba antes de u5-38 |
+| `38d575a8e4`, **final** | **3,3, 0,4 y 0,7 s** | |
+
+- **La espera depende de cuánto se cruzan las dos.** Lo que baja el código es el tiempo que la primera retiene la apertura: de 14,8 a **3,6 s**, medidos con el registro completo de consultas encendido. Dos cargas que llegaran en el mismo instante esperarían eso: menos de 5 s.
+- La corrida de 11,4 s y la última también se hicieron con ese registro.
+
+**Retomar el inventario después de un corte** (`retomar-inventario`). Al continuar, la carga vuelve a intentar primero las filas que esperaban, desde la primera. Con 500 filas:
+
+| Situación al continuar | Tiempo antes del primer producto nuevo |
+|---|---|
+| Los productos siguen ocupados | 520,9 s: unos 17 min por cada 1.000 filas |
+| Ya están libres (550 filas) | 14,6 s: 27 s por cada 1.000, y quedan cargadas |
+
+Solo se midió. La propuesta está en el informe de u5-38: guardar hasta dónde llegó cambia código que cubre el visto bueno contable.
 
 ## Qué hacer con los límites (los integra el padre en `IMPORT_LIMITS`)
 
@@ -245,7 +312,7 @@ La partida del compartido ya incluye su copia, por eso se comparan las sumas: la
 | Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto. Corregido en u5-37: 91 ms |
 | `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
 | `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. **Hecho en u5-37:** ahora tarda 1,6 s |
-| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s, pero en la primera ronda; en el código integrado ningún «Reemplazar» terminó. Con u5-37 la mayor de saldos dura 27,9 s y la de cartera 28,7 s: sin cambio |
+| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s en la primera ronda; en la segunda, antes de u5-37, ningún «Reemplazar» terminó. Desde u5-37 sí termina: la mayor de saldos dura 27,9 s y la de cartera 28,7 s |
 
 **`tx.applyPage`, la transacción más larga de cada escenario:**
 
@@ -254,8 +321,10 @@ La partida del compartido ya incluye su copia, por eso se comparan las sumas: la
 | Una carga de 10.000 | 3,7 s | 0 | 0 |
 | Una carga de 50.000, tres tramos | 5,8, 5,8 y 3,7 s | 0 | 0 |
 | Peor escenario, 4 cargas de 3.000 (sin leer el libro ancho) | 14,1 s | 0 | 34 de 12.000 |
+| La misma con u5-37, u5-56 y u5-38 | 5,2 s | 0 | **0 de 12.000** |
+| Una carga de 50.000 de un tirón, u5-38 | 5,4 s | 0 | 0 |
 | Peor escenario, 4 cargas, heap de 1.536 | **16,7 s**; una de cada veinte pasó de 10,2 s | **4** | **747 de 12.000** |
 
 Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). Con u5-18, la más larga llegó a 14,9 s con 4 cargas sin vencer ninguna. Con 2 llegó a 17,3 s en una corrida con la máquina muy cargada: vencieron dos y se reintentaron. Los 15 s alcanzan sin margen. En las seis de u5-48 vencieron ocho y se reintentaron.
 
-Conviene pasar a segundo plano, con su avance en pantalla, la **vista previa del deshacer** (primero, porque es la que no cabe) y la respuesta de las tarjetas de «Cantidad» y bodega, si no se logra bajarlas a menos de 20 s (u5-38).
+No hace falta pasar a segundo plano la vista previa del deshacer ni la respuesta de las tarjetas de «Cantidad» y bodega: con 50.000 filas responden en menos de 20 s (u5-38).

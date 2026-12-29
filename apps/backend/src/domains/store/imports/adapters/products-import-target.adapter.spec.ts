@@ -212,6 +212,73 @@ describe('ProductsImportTargetAdapter · grupos de una tabla muy grande (u2-10)'
   });
 });
 
+describe('ProductsImportTargetAdapter · una pasada por la tabla entera (u5-38)', () => {
+  type Row = { id: number; row_number: number; row_ref: string; action: string; status: string; matched_by: null; data: Record<string, unknown> };
+  const shirt = (id: number, product: number, size: string | null): Row => ({
+    id,
+    row_number: id,
+    row_ref: `1:s1:${id}`,
+    action: 'create',
+    status: 'valid',
+    matched_by: null,
+    data: size ? { name: `Camisa ${product}`, sku: `C-${product}-${size}`, parent_sku: `C-${product}`, variant_size: size } : { name: `Camisa ${product}`, sku: `C-${product}` },
+  });
+  /** The table as the database has it, and how many times each reading of it was asked. */
+  const store = (table: Row[]) => {
+    const asked = { signals: 0, counting: 0, rows: 0 };
+    const counted = () => table.filter((row) => row.action !== 'skip');
+    const $queryRaw = jest.fn(async (sql: Prisma.Sql) => {
+      if (sql.sql.includes('AS yes')) return (asked.signals++, [{ yes: table.some((row) => 'parent_sku' in row.data) }]);
+      if (sql.sql.includes('AS counting')) return (asked.counting++, [{ counting: counted().map((row) => row.id).join() }]);
+      if (sql.sql.includes('ORDER BY r."row_number"')) return (asked.rows++, counted().map((row) => ({ ...row })));
+      return [];
+    });
+    const prisma = {
+      import_staging_rows: { findMany: jest.fn(async () => [{ run_id: 1, store_id: 1 }]) },
+      products: { findMany: jest.fn(async () => []) },
+      withoutScope: () => ({ $queryRaw }),
+    };
+    const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, prisma as never, {} as never, parsers);
+    const together = (page: Row[], scope: object) =>
+      RequestContextService.runIsolated({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: true } as never, () =>
+        target.rowsTogether(page.map((row) => ({ ...row, issues: [] })) as never, { table_id: '1', run_id: 1, ...scope } as never),
+      );
+    return { asked, together };
+  };
+
+  it('sin variantes: la tabla se recorre una vez, no una por página', async () => {
+    const table = Array.from({ length: 6 }, (_, i) => shirt(i + 1, i + 1, null));
+    const { asked, together } = store(table);
+    const scope = { pass: new Map(), whole_table: true };
+    for (let i = 0; i < 6; i += 2) expect(await together(table.slice(i, i + 2), scope)).toEqual([]);
+    expect(asked).toEqual({ signals: 1, counting: 0, rows: 0 });
+  });
+
+  it('con variantes: las páginas comparten los grupos, y si una fila deja de contar se arman otra vez', async () => {
+    const table = [1, 2, 3].flatMap((p) => [shirt(p * 10, p, null), shirt(p * 10 + 1, p, 'S'), shirt(p * 10 + 2, p, 'M')]);
+    const { asked, together } = store(table);
+    const scope = { pass: new Map(), whole_table: true };
+    // Pages that cut a product: each one still gets the rest of it.
+    expect(await together(table.slice(0, 2), scope)).toEqual([10, 11, 12]);
+    expect(await together(table.slice(2, 5), scope)).toEqual([10, 11, 12, 20, 21, 22]);
+    expect(await together(table.slice(5, 9), scope)).toEqual([20, 21, 22, 30, 31, 32]);
+    expect(asked).toEqual({ signals: 0, counting: 3, rows: 1 });
+
+    table[7].action = 'skip';
+    expect(await together(table.slice(6, 7), scope)).toEqual([30, 32]);
+    expect(asked.rows).toBe(2);
+  });
+
+  it('editar celdas no usa lo que se leyó antes de escribirlas', async () => {
+    const table = [shirt(1, 1, null), shirt(2, 2, null), shirt(3, 1, 'S')];
+    const { together } = store(table);
+    const scope = { pass: new Map() };
+    expect(await together(table.slice(2), scope)).toEqual([1, 3]);
+    table[2].data = { ...table[2].data, parent_sku: 'C-2' };
+    expect(await together(table.slice(2), scope)).toEqual([2, 3]);
+  });
+});
+
 // ─── Postgres (two stores) ───────────────────────────────────────────────────
 
 let seq = 0;

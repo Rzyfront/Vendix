@@ -3261,6 +3261,34 @@ describe('Pendientes de Revisar (u5-31)', () => {
     expect([page.total, page.rows.map((r) => r.row_number)]).toEqual([4, [1, 4, 2, 5]]);
   });
 
+  it('poner un valor en varias páginas cuenta los repetidos de la tabla una vez, y la tarjeta queda como al corregir fila por fila (u5-38)', async () => {
+    const rows = Array.from({ length: 1_700 }, (_, i) => productRow(i + 1, { category: '', ...(i % 3 === 2 ? { sku: `SKU-${i}` } : {}) }));
+    const count = (w: World) => jest.spyOn(w.validation as any, 'countRepeats');
+    const cardOf = (w: World, run: any) => w.db.rows('import_decisions', { run_id: run.id, kind: 'duplicate' }).filter((d: any) => d.status !== 'obsolete');
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, rows);
+    const counted = count(w);
+    const whole = jest.spyOn(w.repo, 'duplicateGroups');
+    const res = await asUser(AUTHOR, () =>
+      w.staging.bulk(run.public_id, tableId, { revision: run.revision, filter: { error_code: 'category_empty' }, set: { column: '3', value: 'Aseo' } }),
+    );
+    expect(res.updated).toBeGreaterThan(1_000);
+    expect(counted).toHaveBeenCalledTimes(1);
+    expect(whole.mock.calls.filter(([, , , keys]) => keys === undefined)).toHaveLength(1);
+
+    // The same file, with the good value from the start.
+    const other = build();
+    const good = await analyzed(other, AUTHOR, rows.map((row) => row.map((cell, i) => (i === 3 ? 'Aseo' : cell))));
+    const seen = (world: World, id: bigint) => rowsOf(world, id).map((r: any) => [r.row_number, r.match_key, r.action, r.status, r.errors]);
+    expect(seen(w, tableId)).toEqual(seen(other, good.tableId));
+    expect(cardOf(w, run)).toHaveLength(1);
+    const { details } = cardOf(w, run)[0].suggested;
+    expect(details).toEqual(cardOf(other, good.run)[0].suggested.details);
+    expect(details.keys).toBeGreaterThan(300);
+    const view = (world: World, r: any) => asUser(AUTHOR, async () => (await world.view.view(await world.access.reload(r))).tables[0].counts);
+    expect(await view(w, run)).toEqual(await view(other, good.run));
+  });
+
   it('al corregir los repetidos uno por uno, la tarjeta sigue contando los de toda la tabla y conserva «Revisar»', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3), productRow(4, { sku: 'SKU-1' }), productRow(5, { sku: 'SKU-2' })]);
@@ -3328,6 +3356,22 @@ describe('Pendientes de Revisar (u5-31)', () => {
     replace(other, far.tableId);
     const columns = await asUser(AUTHOR, () => other.view.columns(far.run as any, far.tableId));
     expect(columns.columns.some((c) => c.empty_of)).toBe(false);
+
+    // Only in the last row, and it is what the person wrote; and one the layout leaves without a value.
+    const edited = build();
+    const late = await analyzed(edited, AUTHOR, Array.from({ length: 1_200 }, (_, i) => productRow(i + 1, { category: '' })), { column_map: map });
+    replace(edited, late.tableId);
+    const said = async () =>
+      (await asUser(AUTHOR, async () => edited.view.columns(await edited.access.reload(late.run), late.tableId))).columns.filter((c) => c.empty_of).map((c) => c.header);
+    const read = jest.spyOn(edited.repo, 'rowsWithCells');
+    expect(await said()).toEqual(['Categoría']);
+    expect((await read.mock.results[0].value) as unknown[]).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+    const last = rowsOf(edited, late.tableId)[1_199];
+    last.raw = { ...last.raw, edits: { '3': 'Lácteos' } };
+    expect(await said()).toEqual([]);
+    last.raw = { ...last.raw, cells: last.raw.cells.map((c: string, i: number) => (i === 3 ? 'Lácteos' : c)), edits: { '3': '' } };
+    expect(await said()).toEqual(['Categoría']);
   });
 
   it('la relación declarada por el módulo dice su columna, y el conteo de otra se ve sin guardar nada', async () => {
@@ -3350,6 +3394,30 @@ describe('Pendientes de Revisar (u5-31)', () => {
     expect(fresh(w, run).revision).toBe(run.revision);
     await expectHttp(count('9'), 422, 'IMPORT_ROW_INVALID');
     await expectHttp(count('2', 'no_existe'), 422, 'IMPORT_ROW_INVALID');
+  });
+
+  it('el conteo de una relación hacia categorías o marcas dice cuáles ya están en la tienda, sin contar las de otra (u5-38)', async () => {
+    const w = build();
+    const map = [...PRODUCT_MAP.slice(0, 2), { column_index: 2, header: 'Rubro', field: null, decided_by: 'ai' }, { column_index: 3, header: 'Marca', field: null, decided_by: 'ai' }];
+    const { run, tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [['A', 'Uno', 'Bebidas, Café', 'Norte'], ['B', 'Dos', 'bebidas', 'NORTE '], ['C', 'Tres', 'Aseo', 'Sur'], ['D', 'Cuatro', '', '']],
+      { column_map: map },
+    );
+    w.db.insert('categories', { store_id: 1, organization_id: ORG, name: 'Bebidas', slug: 'bebidas' });
+    w.db.insert('categories', { store_id: 2, organization_id: ORG, name: 'Aseo', slug: 'aseo' });
+    w.db.insert('brands', { store_id: 1, organization_id: ORG, name: 'Norte' });
+    w.db.insert('brands', { store_id: 2, organization_id: ORG, name: 'Sur' });
+    const before = structuredClone(w.db.rows('import_tables', { id: tableId })[0]);
+    const count = (column: string, to_target: string, to_field = 'name') =>
+      asUser(AUTHOR, () => w.view.relationPreview(run as any, tableId, { column, to_target, to_field }));
+    // «Bebidas, Café» names two; the ones of another store are new here.
+    expect(await count('2', 'categories')).toEqual({ matched_count: 1, new_count: 2 });
+    expect(await count('3', 'brands')).toEqual({ matched_count: 1, new_count: 1 });
+    expect(w.db.rows('import_tables', { id: tableId })[0]).toEqual(before);
+    await expectHttp(count('2', 'categories', 'no_existe'), 422, 'IMPORT_ROW_INVALID');
+    await expectHttp(count('9', 'brands'), 422, 'IMPORT_ROW_INVALID');
   });
 
   it('al volver de Contabilidad, guardar el mismo «Qué hacer» valida otra vez y cierra la tarjeta sin leer ninguna página', async () => {

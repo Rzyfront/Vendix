@@ -1,9 +1,21 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('./import-apply.fakes-spec').bullmqDouble());
+/** `true`: the stock is written query by query, as before u5-38. */
+const mockOneByOne = { on: false };
+jest.mock('../../inventory/shared/helpers/stock-batch.helper', () => {
+  const real = jest.requireActual('../../inventory/shared/helpers/stock-batch.helper');
+  return { ...real, runStockBatch: (tx: any, work: any) => (mockOneByOne.on ? work() : real.runStockBatch(tx, work)) };
+});
+jest.mock('../adapters/import-fixed-reads', () => {
+  const real = jest.requireActual('../adapters/import-fixed-reads');
+  return { ...real, rememberFixedReads: (tx: any) => (mockOneByOne.on ? tx : real.rememberFixedReads(tx)) };
+});
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { Client } from 'pg';
 import type { TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -61,6 +73,8 @@ interface RunOptions {
 }
 
 const JOB = 'import-apply-u625';
+/** 107 with u5-38, 119 reading each fixed row again and 123 with one insert per effect, as before. */
+const QUERIES_PER_PRODUCT = 110;
 const PARTIAL_INDEXES: string[] =
   fs
     .readFileSync(
@@ -229,7 +243,8 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     const read = () =>
       db().accounting_entries.findMany({
         where: { organization_id: store.organization_id, source_type: 'inventory.adjusted', source_id },
-        include: { accounting_entry_lines: true },
+        include: { accounting_entry_lines: { orderBy: { id: 'asc' } } },
+        orderBy: { id: 'asc' },
       });
     for (let i = 0; i < 100; i += 1) {
       if ((await read()).length >= expected) break;
@@ -353,6 +368,134 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     const table = await db().import_tables.findFirst({ where: { run_id: job.run_id } });
     expect(table.apply_cursor.pages_done).toBe(2);
     expect(await entriesOf(a, job, 100)).toHaveLength(100);
+  });
+
+  describe('what is the same for the whole page is read once (u5-38)', () => {
+    afterEach(() => void (mockOneByOne.on = false));
+
+    /** Every query that reaches Postgres while `work` runs. */
+    async function queriesOf(work: () => Promise<unknown>): Promise<string[]> {
+      const seen: string[] = [];
+      const real = Client.prototype.query;
+      const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (this: unknown, ...args: any[]) {
+        seen.push(typeof args[0] === 'string' ? args[0] : String(args[0]?.text ?? ''));
+        return (real as any).apply(this, args);
+      } as any);
+      await work();
+      spy.mockRestore();
+      return seen;
+    }
+    const reading = (queries: string[], table: string): number =>
+      queries.filter((sql) => new RegExp(`^SELECT[\\s\\S]*?FROM "public"\\."${table}"`).test(sql)).length;
+
+    it('50 products with stock: the queries per product are bounded', async () => {
+      const measured = async (oneByOne: boolean): Promise<string[]> => {
+        const rows = products(50);
+        mockOneByOne.on = oneByOne;
+        const queries = await queriesOf(() => load(a, rows));
+        expect(await productsOf(a, rows)).toHaveLength(50);
+        return queries;
+      };
+      const before = await measured(true);
+      const queries = await measured(false);
+      const each = (value: number): number => Math.round((value / 50) * 10) / 10;
+      const fixed = ['stores', 'inventory_locations', 'store_settings', 'organization_settings', 'organizations', 'accounting_entities', 'users'];
+      const count = (list: string[]) => ({ all: each(list.length), ...Object.fromEntries(fixed.map((table) => [table, each(reading(list, table))])) });
+      if (process.env.U538_QUERIES) {
+        fs.writeFileSync(process.env.U538_QUERIES, [count(before), count(queries)].map((c) => JSON.stringify(c)).concat(queries.map((sql) => sql.replace(/\s+/g, ' '))).join('\n'));
+      }
+      expect(count(before).all).toBeGreaterThan(QUERIES_PER_PRODUCT);
+      expect(count(queries).all).toBeLessThanOrEqual(QUERIES_PER_PRODUCT);
+    });
+
+    /** What the load left of each product, without ids nor hours. */
+    async function written(store: SpecStore, job: ImportApplyJobData, rows: Data[]): Promise<unknown> {
+      const saved = await productsOf(store, rows);
+      const variants = new Map(saved.flatMap((p) => p.product_variants.map((v: any) => [v.id, String(v.sku).split('-').at(-1)])));
+      const plain = (row: any): Data =>
+        Object.fromEntries(
+          Object.entries(row).flatMap(([key, value]): [string, unknown][] => {
+            if (/(^id|_id|_at|_date|last_updated|slug|^sku|^name|source_module)$/.test(key) && key !== 'product_variant_id') return [];
+            if (key === 'product_variant_id') return [[key, variants.get(value as number) ?? null]];
+            return [[key, value instanceof Prisma.Decimal ? value.toString() : value]];
+          }),
+        );
+      const order = new Map(rows.map((row, i) => [row.sku, i]));
+      saved.sort((x, y) => order.get(x.sku)! - order.get(y.sku)!);
+      const withCost = (await effectsOf(job)).filter((effect) => effect.kind === 'accounting_entry' && Number(effect.amount) !== 0);
+      const entries = await entriesOf(store, job, withCost.length);
+      expect(entries).toHaveLength(withCost.length);
+      expect(entries.length).toBeGreaterThan(8);
+      const effects = await effectsOf(job);
+      const out: unknown[] = [];
+      for (const { product_variants, stock_levels, product_categories, ...product } of saved) {
+        const where = { where: { product_id: product.id }, orderBy: { id: 'asc' } };
+        const adjustments = await db().inventory_adjustments.findMany(where);
+        const ids = adjustments.map((adjustment: any) => adjustment.id);
+        out.push({
+          product: plain(product),
+          variants: product_variants.map(plain),
+          levels: [...stock_levels].sort((x: any, y: any) => (x.product_variant_id ?? 0) - (y.product_variant_id ?? 0)).map(plain),
+          adjustments: adjustments.map(plain),
+          movements: (await db().inventory_movements.findMany(where)).map(plain),
+          kardex: (await db().inventory_transactions.findMany(where)).map(plain),
+          layers: (await db().inventory_cost_layers.findMany(where)).map(plain),
+          valuations: (await db().inventory_valuation_snapshots.findMany(where)).map(plain),
+          linked: (await db().inventory_valuation_snapshots.findMany(where)).every((s: any) => s.source_id !== null && s.accounting_entity_id !== null),
+          effects: effects
+            .filter((effect) => effect.product_id === product.id)
+            .map((effect) => [effect.kind, effect.ref_table, variants.get(effect.variant_id) ?? null, String(effect.qty), String(effect.amount), String(effect.value_before), String(effect.value_after), effect.ref_status])
+            .sort(),
+          entries: entries
+            .filter((entry) => ids.includes(entry.source_id))
+            .map((entry) => [String(entry.total_debit), String(entry.total_credit), entry.status, entry.accounting_entry_lines.map((l: any) => [String(l.debit_amount), String(l.credit_amount)]).sort()]),
+        });
+      }
+      return out;
+    }
+
+    it('writes the same as reading one by one: products, variants, stock, movements, costs and entries', async () => {
+      const file = (): Data[] => {
+        const rows = products(12, (i) => (i % 4 === 0 ? { cost_price: null } : {}));
+        const parent = uid();
+        const base = { name: `Camisa ${parent}`, sku: `P-${parent}-0`, base_price: 20_000, cost_price: 9_000 };
+        return [
+          ...rows,
+          { ...base },
+          ...['S', 'M'].map((size, i) => ({ ...base, sku: `P-${parent}-${size}`, parent_sku: base.sku, variant_size: size, stock_quantity: 4 + i })),
+        ];
+      };
+      const run = async (oneByOne: boolean) => {
+        const store = await createStore(oneByOne ? 'before' : 'now');
+        const rows = file();
+        mockOneByOne.on = oneByOne;
+        const job = await load(store, rows);
+        const out = await written(store, job, rows);
+        mockOneByOne.on = false;
+        return out;
+      };
+      const before = await run(true);
+      expect(await run(false)).toEqual(before);
+      expect(before).toHaveLength(13);
+    });
+
+    it('a row the writer refuses takes nothing of the rows around it', async () => {
+      const rows = products(5);
+      const real = InventoryTransactionsService.prototype.createTransaction;
+      const bad = rows[2].sku;
+      jest.spyOn(InventoryTransactionsService.prototype, 'createTransaction').mockImplementation(async function (this: InventoryTransactionsService, data, tx) {
+        const product = await (tx as any).products.findUnique({ where: { id: data.productId }, select: { sku: true } });
+        if (product.sku === bad) throw new BadRequestException('no se puede');
+        return real.call(this, data, tx);
+      });
+      const job = await load(a, rows);
+      const saved = await productsOf(a, rows);
+      expect(saved.map((p) => p.stock_quantity)).toEqual(saved.map((p) => (p.sku === bad ? 0 : rows.find((r) => r.sku === p.sku)!.stock_quantity)));
+      const moves = await db().inventory_movements.groupBy({ by: ['product_id'], where: { product_id: { in: saved.map((p) => p.id) } }, _count: true });
+      expect(moves).toHaveLength(4);
+      expect(moves.every((m: any) => m._count === 1)).toBe(true);
+      expect(Object.keys(await noticesOf(job))).toEqual(['3']);
+    });
   });
 
   it('several pages with stock: every product has its stock and its own entry', async () => {

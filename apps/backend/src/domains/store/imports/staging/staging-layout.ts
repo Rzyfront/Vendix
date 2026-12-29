@@ -251,6 +251,15 @@ export function mergedColumn(index: number, layout: Pick<CompiledLayout, 'merges
   return layout.merges.reduce((at, [a]) => (at > a ? at - 1 : at), index);
 }
 
+/** Cells of the file the column `ref` is made of; `width`: cells of the widest row, for the merges. */
+export function cellsOfColumn(ref: string, layout: Pick<CompiledLayout, 'merges'>, width: number): number[] {
+  const written = /^~?(\d+)/.exec(ref);
+  if (!written) return [];
+  const column = Number(written[1]);
+  if (layout.merges.length === 0) return [column];
+  return Array.from({ length: width }, (_, i) => i).filter((i) => mergedColumn(i, layout) === column);
+}
+
 function splitValue(value: string, separator: LayoutSeparator): string[] {
   if (!value) return [value];
   let parts: string[];

@@ -142,7 +142,12 @@ export async function recordItemRows(db: Db, store_id: number, rows: readonly { 
     importScopedSql`UPDATE "import_run_items" i SET "normalized_row" = v.lines
       FROM (SELECT m.item_id, jsonb_agg(jsonb_build_object('row_ref', s."row_ref", 'data', s."data") ORDER BY s."row_number", s."id") AS lines
         FROM unnest(${rows.map((r) => r.item_id)}::bigint[], ${rows.map((r) => BigInt(r.row_id))}::bigint[]) AS m(item_id, row_id)
-        JOIN "import_staging_rows" s ON s."id" = m.row_id AND ${tenantSql({ store_id }, 's')}
+        -- Each row by its key, whatever the statistics say (OFFSET 0): it read the staged rows of
+        -- every store with the openings of the books locked.
+        CROSS JOIN LATERAL (
+          SELECT r."id", r."row_ref", r."row_number", r."data" FROM "import_staging_rows" r
+          WHERE r."id" = m.row_id AND ${tenantSql({ store_id }, 'r')} OFFSET 0
+        ) s
         GROUP BY m.item_id) v
       WHERE i."id" = v.item_id AND ${tenantSql({ store_id }, 'i')}`,
   );

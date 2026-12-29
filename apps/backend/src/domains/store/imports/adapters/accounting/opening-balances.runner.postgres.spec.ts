@@ -1093,6 +1093,60 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(by_import).toEqual(by_hand);
     });
 
+    it('las líneas de un asiento grande de una importación son las mismas que escribe el importador anterior, columna por columna y en orden (u5-38)', async () => {
+      const store = await createStore();
+      const { customer } = await people(store);
+      const month = await december(store);
+      const [cash, capital] = await Promise.all(
+        ['110505', '310505'].map((code) => db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, code } })),
+      );
+      const odd: Row[] = [
+        { description: null },
+        { description: '' },
+        { description: "con «comillas», \"dobles\", 'simples', {llaves}, \\ y NULL" },
+        { description: 'NULL' },
+        { description: `${'y'.repeat(499)}ñ` },
+        { third_party_id: customer.id, third_party_type: 'customer', third_party_name: 'Ana', third_party_tax_id: '900123456', third_party_dv: '7', third_party_document_type: 'NIT' },
+        { third_party_type: 'supplier', third_party_tax_id: '800' },
+      ];
+      const lines: any[] = Array.from({ length: 1_202 }, (_, i) => ({
+        account_id: i % 2 ? capital.id : cash.id, description: `Línea ${i}`,
+        debit_amount: i % 2 ? 0 : 0.1 + Math.floor(i / 2) * 3.35, credit_amount: i % 2 ? 0.1 + Math.floor(i / 2) * 3.35 : 0, ...odd[i],
+      }));
+      const entry = { reference: 'SALDOS', fiscal_period_id: month.id, entry_date: '2026-12-31', description: 'Saldos', lines };
+      const linesOfEntry = async (client: any, entry_id: number): Promise<any[]> =>
+        (await client.$queryRawUnsafe('SELECT to_jsonb(l) AS line FROM accounting_entry_lines l WHERE l.entry_id = $1::int ORDER BY l.id', entry_id)).map(
+          ({ line: { id: _id, entry_id: _entry, created_at, ...rest } }: any) => ({ ...rest, recent: Math.abs(Date.now() - new Date(`${created_at}Z`).getTime()) < 120_000 }),
+        );
+
+      const [before] = await inStore(store, () => entries.importEntries([entry]));
+      const create = jest.fn();
+      const by_import = await db().$transaction(async (tx: any) => {
+        const watched = new Proxy(tx, { get: (t, key) => (key === 'accounting_entry_lines' ? { ...t[key], createMany: create } : typeof t[key] === 'function' ? t[key].bind(t) : t[key]) });
+        const [written] = await inStore(store, () => entries.importEntries([entry], { tx: watched, provisional_number_prefix: 'IMP-u538-' }));
+        return linesOfEntry(tx, written.entry_id);
+      }, { timeout: 60_000 });
+      // One statement: block by block, the table held the openings of the books.
+      expect(create).not.toHaveBeenCalled();
+      expect(by_import).toHaveLength(1_202);
+      expect(by_import.every((line) => line.recent)).toBe(true);
+      expect(by_import).toEqual(await linesOfEntry(db(), before.entry_id));
+    });
+
+    it('la hoja se busca una sola vez: después de la última página no se vuelve a recorrer con el candado tomado (u5-38)', async () => {
+      const store = await createStore();
+      const pages = jest.spyOn(ImportApplyRepository.prototype, 'pageGroups');
+      try {
+        const job = await load(store, [big(100)]);
+        expect(await statusOf(job)).toBe('completed');
+        expect(pages).toHaveBeenCalledTimes(1);
+      } finally {
+        pages.mockRestore();
+      }
+      const [entry] = await openingsOf(store);
+      expect(entry.accounting_entry_lines).toHaveLength(LINES);
+    });
+
     it('deshacer un balance grande lo revierte completo, y la contabilidad queda en cero', async () => {
       const store = await createStore();
       const job = await load(store, [big(100)]);

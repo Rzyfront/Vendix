@@ -380,6 +380,25 @@ export class MemoryStagingRepository {
       .map(([match_key, n]) => ({ match_key, count: n.length, first_row: Math.min(...n), last_row: Math.max(...n) }));
   }
 
+  async rowIdsByKeys(tenant: StagingTenant, runId: number, tableId: bigint, keys: string[], without: bigint[]): Promise<bigint[]> {
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })
+      .filter((r) => keys.includes(r.match_key) && !without.includes(r.id))
+      .sort((a, b) => (a.match_key === b.match_key ? a.row_number - b.row_number : a.match_key < b.match_key ? -1 : 1))
+      .map((r) => r.id);
+  }
+
+  async rowsWithCells(tenant: StagingTenant, runId: number, tableId: bigint, { cells, refs }: { cells: number[]; refs: string[] }, after: bigint | null, limit: number) {
+    const written = (v: unknown) => v !== null && v !== undefined && String(v) !== '';
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })
+      .filter((r) => after === null || r.id > after)
+      .filter((r) => cells.some((i) => written((Array.isArray(r.raw) ? r.raw : r.raw?.cells)?.[i])) || refs.some((ref) => written(r.raw?.edits?.[ref]) || written(r.raw?.file?.[ref])))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map((r) => ({ id: r.id as bigint, row_ref: r.row_ref as string, raw: clone(r.raw) as unknown }));
+  }
+
   private reasonsOf(tenant: StagingTenant, runId: number, tableId: bigint) {
     return this.db
       .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false, action: 'error' })
