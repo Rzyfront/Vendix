@@ -58,7 +58,10 @@ export class MemoryQueue {
     const job: any = { id: opts.jobId, name, data: JSON.parse(JSON.stringify(data)), opts, progress: 0, finishedOn: undefined, state: 'waiting' };
     job.getState = async () => job.state;
     job.updateProgress = async (value: number) => void (job.progress = value);
-    job.remove = async () => void this.jobs.delete(job.id);
+    job.remove = async () => {
+      if (job.state === 'active') throw new Error(`Job ${job.id} could not be removed because it is locked by another worker`);
+      this.jobs.delete(job.id);
+    };
     this.jobs.set(job.id, job);
     return job;
   });
@@ -95,7 +98,7 @@ export async function archiveQueryWorld(h: TwoStoreHarness) {
   }).compile();
   const app: INestApplication = module.createNestApplication({ logger: false });
   app.setGlobalPrefix('api');
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true, transformOptions: { enableImplicitConversion: true } }));
   // What the JWT guard and the context interceptor leave for the handler.
   app.use((req: any, _res: unknown, next: () => void) => {
     req.user = { id: who.user_id, roles: [], permissions: who.permissions.map((name) => ({ name, path: '', method: 'GET', status: 'active' })) };
@@ -149,7 +152,7 @@ export async function archiveQueryWorld(h: TwoStoreHarness) {
     job.state = 'active';
     try {
       const done = await processor.process(job);
-      Object.assign(job, { state: 'completed', finishedOn: Date.now() });
+      Object.assign(job, { state: 'completed', returnvalue: done, finishedOn: Date.now() });
       return done;
     } catch (error) {
       job.state = 'failed';

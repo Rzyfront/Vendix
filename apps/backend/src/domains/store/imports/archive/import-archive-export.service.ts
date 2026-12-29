@@ -46,6 +46,10 @@ const PAGE_ROWS = 1_000;
 const EXPIRED_TEXT = 'Esta descarga ya no está disponible. Pídela de nuevo.';
 const NOT_READY_TEXT = 'Todavía estamos armando el archivo.';
 const STILL_WRITING_TEXT = 'Todavía estamos guardando estos datos. Intenta de nuevo en unos minutos.';
+/** Its attempt failed and is made again: nobody knows when. */
+const NOT_READY_YET_TEXT = 'Estos datos aún no están listos para descargar. Mientras tanto puedes consultarlos aquí.';
+const FAILED_TEXT = 'No pudimos armar este archivo. Pídelo de nuevo.';
+const CHANGED_TEXT = 'El estado de estas filas cambió mientras armábamos el archivo. Pídelo de nuevo en unos minutos.';
 const NOT_WHOLE_TEXT = 'Estos datos no quedaron guardados completos y no se pueden descargar en Excel. Usa el archivo original.';
 const ONLY_ORIGINAL_TEXT = 'Este documento se descarga desde su archivo original.';
 const NOTHING_TEXT = 'Ninguna fila cumple esos filtros.';
@@ -69,6 +73,14 @@ export interface ImportArchiveExportView {
   rows: number;
   file_name: string;
   expires_at: string | null;
+  /** Why there is no file, when `failed`. */
+  message: string | null;
+}
+
+/** `size` null: no file was made, because the state of its rows is being updated. */
+export interface ImportArchiveExportResult {
+  rows: number;
+  size: number | null;
 }
 
 const jobIdOf = (exportId: string): string => `import-archive-export-${exportId}`;
@@ -113,6 +125,11 @@ export class ImportArchiveExportService {
       const over = set.status === 'failed' && set.source.archive_deleted_at !== null;
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, over ? NOT_WHOLE_TEXT : STILL_WRITING_TEXT);
     }
+    // An Excel stays with whoever downloads it: it never says a state that is not the last word.
+    const standing = await this.archive.standing(set);
+    if (standing !== 'settled') {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, standing === 'late' ? NOT_READY_YET_TEXT : STILL_WRITING_TEXT);
+    }
     const filter = this.archive.filterOf(set, dto);
     const rows = await this.archive.count(set, filter);
     if (rows === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NOTHING_TEXT);
@@ -126,7 +143,15 @@ export class ImportArchiveExportService {
       const view = await this.viewOf(earlier);
       if (view.status === 'queued' || view.status === 'running') return view;
       // A finished one is made again: the state of its rows may have changed.
-      await earlier.remove();
+      try {
+        await earlier.remove();
+      } catch (error) {
+        // Somebody asked for the same at once, and the new one is already being made.
+        const now = (await this.queue.getJob(jobId)) as Job<ImportArchiveExportJobData> | undefined;
+        const again = now ? await this.viewOf(now) : null;
+        if (again?.status === 'queued' || again?.status === 'running') return again;
+        throw error;
+      }
     }
     const tz = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
     const data: ImportArchiveExportJobData = {
@@ -166,7 +191,7 @@ export class ImportArchiveExportService {
     // Again: the permission or the set itself may be gone since it was asked for.
     const set = await this.open(job.data.archive_id);
     const view = await this.viewOf(job);
-    if (view.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, view.status === 'failed' ? EXPIRED_TEXT : NOT_READY_TEXT);
+    if (view.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, view.message ?? NOT_READY_TEXT);
     let file: { body: Readable; size: number | null };
     try {
       file = await this.s3.downloadStream(importArchiveExportKey(job.data, exportId));
@@ -206,7 +231,8 @@ export class ImportArchiveExportService {
 
   private async viewOf(job: Job<ImportArchiveExportJobData>): Promise<ImportArchiveExportView> {
     const state = await job.getState();
-    const status = state === 'completed' ? 'ready' : state === 'failed' ? 'failed' : state === 'active' ? 'running' : 'queued';
+    const unmade = state === 'completed' && (job.returnvalue as ImportArchiveExportResult | null)?.size === null;
+    const status = unmade ? 'failed' : state === 'completed' ? 'ready' : state === 'failed' ? 'failed' : state === 'active' ? 'running' : 'queued';
     const { export_id, archive_id, rows, file_name } = job.data;
     return {
       export_id,
@@ -216,6 +242,7 @@ export class ImportArchiveExportService {
       rows,
       file_name,
       expires_at: status === 'ready' && job.finishedOn ? new Date(job.finishedOn + IMPORT_ARCHIVE_EXPORT_TTL_SECONDS * 1000).toISOString() : null,
+      message: status === 'failed' ? (unmade ? CHANGED_TEXT : FAILED_TEXT) : null,
     };
   }
 
@@ -225,10 +252,14 @@ export class ImportArchiveExportService {
    * Makes the file and leaves it in S3. It never holds the rows nor the file:
    * they go object by object to disk and from there to S3. Made twice, it is
    * the same key.
+   *
+   * An undo or a retry may have sent the import back to `pending` since it was
+   * asked for, or while it is made: then there is no file.
    */
-  async build(data: ImportArchiveExportJobData, progress: (rows: number) => Promise<unknown> = async () => undefined): Promise<{ rows: number; size: number }> {
+  async build(data: ImportArchiveExportJobData, progress: (rows: number) => Promise<unknown> = async () => undefined): Promise<ImportArchiveExportResult> {
     const set = await this.archive.find(data.archive_id);
     if (!set || set.run.organization_id !== data.organization_id) throw new Error(`archive ${data.archive_id} is not of store ${data.store_id} any more`);
+    if ((await this.archive.standing(set)) !== 'settled') return { rows: 0, size: null };
     const last = await this.archive.lastChunk(set);
     if (last === null) throw new Error(`archive ${set.id} has no rows`);
     const { columns } = await this.archive.readChunk(set, last);
@@ -246,6 +277,7 @@ export class ImportArchiveExportService {
     broken.catch(() => undefined);
     try {
       await Promise.race([writeImportReportWorkbook(file, sheets), broken]);
+      if ((await this.archive.standing(set)) !== 'settled') return { rows: 0, size: null };
       const { size } = await this.s3.putFileEncrypted(importArchiveExportKey(data, data.export_id), path, XLSX_CONTENT_TYPE);
       return { rows: total, size };
     } finally {
@@ -261,7 +293,7 @@ export class ImportArchiveExportService {
     for (let after = 0; ; ) {
       const entries = await this.archive.page(set, filter, after, PAGE_ROWS);
       if (entries.length === 0) return;
-      const views = await this.archive.views(set, entries);
+      const views = await this.archive.views(set, entries, 'settled');
       for (const [i, entry] of entries.entries()) {
         const { state_text, detail } = views[i];
         const cells: ImportReportCell[] = [{ kind: 'number', value: entry.row_number }, text(state_text), text(detail)];

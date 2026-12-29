@@ -2,7 +2,7 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
-import { IMPORT_ARCHIVE_EXPORT_QUEUE, ImportArchiveExportService, type ImportArchiveExportJobData } from './import-archive-export.service';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE, ImportArchiveExportService, type ImportArchiveExportJobData, type ImportArchiveExportResult } from './import-archive-export.service';
 
 /**
  * Worker of the Excel of the historical archive (§18.2, u6-04). The tenant
@@ -19,7 +19,7 @@ export class ImportArchiveExportProcessor extends WorkerHost {
     super();
   }
 
-  async process(job: Job<ImportArchiveExportJobData>): Promise<{ rows: number; size: number }> {
+  async process(job: Job<ImportArchiveExportJobData>): Promise<ImportArchiveExportResult> {
     const data = job.data;
     const result = await RequestContextService.runIsolated(
       {
@@ -34,7 +34,7 @@ export class ImportArchiveExportProcessor extends WorkerHost {
       },
       () => this.downloads.build(data, (rows) => job.updateProgress(rows)),
     );
-    this.logger.log(`[ImportArchiveExport] archive=${data.archive_id} job=${job.id} → ${result.rows} rows, ${result.size} bytes`);
+    this.logger.log(`[ImportArchiveExport] archive=${data.archive_id} job=${job.id} → ${result.size === null ? 'not made: its rows are being updated' : `${result.rows} rows, ${result.size} bytes`}`);
     return result;
   }
 }

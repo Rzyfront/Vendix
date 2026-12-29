@@ -7,8 +7,9 @@ import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
+import { SkipSubscriptionGate } from '../../subscriptions/decorators/skip-subscription-gate.decorator';
 import { AgentImportGuard } from '../vex/agent-import.guard';
-import { ImportArchiveFilterDto, QueryImportArchiveEntriesDto, QueryImportArchivesDto } from './dto/import-archive.dto';
+import { ImportArchiveFilterDto, SearchImportArchiveEntriesDto, QueryImportArchivesDto } from './dto/import-archive.dto';
 import { ImportArchiveExportService } from './import-archive-export.service';
 import { ImportArchiveQueryService } from './import-archive-query.service';
 import { originalDisposition } from './import-source-archive.controller';
@@ -20,6 +21,10 @@ import { originalDisposition } from './import-source-archive.controller';
  * Registered BEFORE `ImportsController`, whose `GET :public_id` would take
  * «archive» as an id. The route pattern of `export` is the one its permission
  * is seeded with.
+ *
+ * Searching rows is a POST so that the document of a third party goes in the
+ * body: an address is written whole in the log of nginx. It only reads, so it
+ * goes on with the subscription of the store suspended, as every GET does.
  */
 @Controller('store/imports/archive')
 @UseGuards(PermissionsGuard)
@@ -68,11 +73,14 @@ export class ImportArchiveController {
   }
 
   @ApiOperation({ summary: 'Buscar filas de un conjunto por fecha, número, documento del tercero, total o motivo' })
-  @Get(':archive_id/entries')
+  @Post(':archive_id/entries')
+  @HttpCode(200)
+  @SkipSubscriptionGate()
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions(IMPORT_PERMISSIONS.archive_read)
-  async entries(@Param('archive_id') archiveId: string, @Query() query: QueryImportArchiveEntriesDto) {
-    const { data, next_cursor, total } = await this.archive.entries(archiveId, query);
-    return this.responseService.success(data, 'Filas del sistema anterior', { next_cursor, ...(total === undefined ? {} : { total }) });
+  async entries(@Param('archive_id') archiveId: string, @Body() query: SearchImportArchiveEntriesDto) {
+    const { data, ...meta } = await this.archive.entries(archiveId, query);
+    return this.responseService.success(data, 'Filas del sistema anterior', meta);
   }
 
   @ApiOperation({ summary: 'Una fila completa, con todas sus columnas como venían' })

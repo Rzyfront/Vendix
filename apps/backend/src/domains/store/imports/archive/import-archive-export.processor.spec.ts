@@ -246,6 +246,64 @@ describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
     });
   });
 
+  it('no se arma un Excel con estados que no son los últimos: ni al pedirlo, ni si un deshacer llega antes o durante el trabajo', async () => {
+    await within(async (w, h) => {
+      const { run, sets } = await w.keep(h.a, [{ lines: [['SKU'], ['A'], ['B']], result: (n) => ({ outcome: 'created', entity: 'products', entity_id: n }) }]);
+      const move = (archive_status: string) => h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status } });
+      for (const [status, text] of [['pending', 'Todavía estamos guardando'], ['writing', 'Todavía estamos guardando'], ['failed', 'aún no están listos']]) {
+        await move(status);
+        expect(JSON.stringify((await ask(w, sets[0]).expect(409)).body)).toContain(text);
+      }
+      expect(w.queue.add).not.toHaveBeenCalled();
+
+      const unmade = async (id: string) => {
+        expect((await http(w).get(`${BASE}/exports/${id}`).expect(200)).body.data).toMatchObject({ status: 'failed', expires_at: null, message: expect.stringContaining('cambió mientras') });
+        await file(w, id).expect(409);
+        expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports/'))).toEqual([]);
+        expect(leftovers()).toEqual([]);
+      };
+      await move('complete');
+      const { export_id } = (await ask(w, sets[0]).expect(202)).body.data;
+      await move('pending');
+      await w.work(jobOf(w, export_id));
+      await unmade(export_id);
+
+      await move('complete');
+      await ask(w, sets[0]).expect(202);
+      const page = w.query.page.bind(w.query);
+      const during = jest.spyOn(w.query, 'page').mockImplementation(async (...args) => {
+        await move('pending');
+        return page(...args);
+      });
+      await w.work(jobOf(w, export_id));
+      during.mockRestore();
+      await unmade(export_id);
+
+      await move('complete');
+      await ask(w, sets[0]).expect(202);
+      await w.work(jobOf(w, export_id));
+      const { rows } = await sheetOf((await file(w, export_id).expect(200)).body);
+      expect(rows.slice(1).map((r) => r[1])).toEqual(['Cargada', 'Cargada']);
+    });
+  });
+
+  it('la misma descarga pedida a la vez desde dos pestañas cuando ya estaba lista: la segunda mira el que se está armando', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);
+      const { export_id } = (await ask(w, sets[0]).expect(202)).body.data;
+      const job = jobOf(w, export_id);
+      await w.work(job);
+      // It looked finished, and when it is going to be removed the other request already started it again.
+      const remove = job.remove;
+      job.remove = async () => {
+        job.state = 'active';
+        return remove();
+      };
+      expect((await ask(w, sets[0]).expect(202)).body.data).toMatchObject({ export_id, status: 'running' });
+      expect(w.queue.add).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('lo que todavía se está guardando no se descarga a medias, y si S3 falla el trabajo falla sin dejar nada', async () => {
     await within(async (w, h) => {
       const { run, sources, sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(700)], table: SALES_TABLE, result: out }]);

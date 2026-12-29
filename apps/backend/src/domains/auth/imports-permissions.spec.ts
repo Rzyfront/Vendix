@@ -163,7 +163,7 @@ function access(permissions: PermissionRow[]) {
     download: allows([ARCHIVE_READ], permissions, { method: 'GET', path: original }),
     remove: allows([ARCHIVE_DELETE], permissions, { method: 'DELETE', path: original }),
     consult: allows(required(ImportArchiveController.prototype.entries), permissions, {
-      method: 'GET',
+      method: 'POST',
       path: '/api/store/imports/archive/:archive_id/entries',
     }),
     export: allows(required(ImportArchiveController.prototype.export), permissions, {
@@ -251,6 +251,22 @@ describe('u6-00b · permisos del importador: seed, migración y decisiones', () 
     expect(executable.match(/r\."organization_id" IS NULL/g)).toHaveLength(2);
     expect(executable.match(/ON CONFLICT[^;]*DO NOTHING/g)).toHaveLength(2);
     expect(executable).not.toMatch(/\b(DELETE FROM|UPDATE|TRUNCATE|DROP|ALTER|CASCADE)\b/);
+  });
+
+  it('a quien no puede consultar el archivo se le niega sin dejar escrito el documento que buscó', () => {
+    const warn = jest.fn();
+    const guard = new PermissionsGuard({ getAllAndOverride: () => [ARCHIVE_READ] } as unknown as Reflector);
+    Object.assign(guard, { logger: { warn } });
+    const request = {
+      method: 'GET',
+      originalUrl: '/api/store/imports/archive/7/entries?limit=5&document=52.123.456',
+      user: { id: 9, roles: [], permissions: [] },
+    };
+    const context = { getHandler: () => undefined, getClass: () => undefined, switchToHttp: () => ({ getRequest: () => request }) };
+    expect(() => guard.canActivate(context as never)).toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('/api/store/imports/archive/7/entries?limit=5&document=[REDACTED]');
+    expect(warn.mock.calls[0][0]).not.toContain('52.123');
   });
 
   it('la de archive:export solo inserta su permiso, con lock_timeout y DATA IMPACT', () => {

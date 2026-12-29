@@ -93,10 +93,10 @@ describe('AuditInterceptor — archivo histórico del importador (u6-04)', () =>
 
   it('no guarda la búsqueda, que trae el documento de un tercero: su servicio lleva su propia auditoría', async () => {
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
-    for (const url of [`${PATH}?document=52123456`, '/api/store/customers?document=1']) {
-      const request = { method: 'GET', url, query: { document: '52123456' }, headers: {}, user: { id: 1 }, params: {} };
+    for (const url of [PATH, '/api/store/customers']) {
+      const request = { method: 'POST', url, body: { document: '52123456' }, query: {}, headers: {}, user: { id: 1 }, params: {} };
       const context = { getHandler: () => () => undefined, switchToHttp: () => ({ getRequest: () => request }) };
-      await lastValueFrom(new AuditInterceptor(audit as any).intercept(context as any, { handle: () => of({}) }));
+      await lastValueFrom(new AuditInterceptor(audit as any).intercept(context as any, { handle: () => of({ data: { id: 1 } }) }));
       await new Promise((resolve) => setImmediate(resolve));
     }
     // Only the other route.

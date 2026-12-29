@@ -11,7 +11,7 @@ import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/impo
 import { IMPORT_ROW_OUTCOMES, type ImportRowOutcome } from '../contracts/imports-contract';
 import { importOutcomeReasonText, importRowIssueText } from '../outcomes/import-row-outcomes.labels';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
-import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchiveEntriesDto, QueryImportArchivesDto } from './dto/import-archive.dto';
+import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchivesDto, SearchImportArchiveEntriesDto } from './dto/import-archive.dto';
 import { importArchiveSecret, importDocumentHmac } from './import-archive-index';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 import { importArchiveChunkKey } from './import-archive-writer.service';
@@ -21,6 +21,7 @@ import { IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './im
 const AUDIT_RESOURCE = 'import_run';
 export const IMPORT_ARCHIVE_AUDIT_ACTIONS = {
   row_viewed: 'import.archive_row_viewed',
+  searched: 'import.archive_searched',
   export_requested: 'import.archive_export_requested',
   export_downloaded: 'import.archive_export_downloaded',
 } as const;
@@ -44,9 +45,28 @@ const OUTCOME_TEXTS: Readonly<Record<ImportRowOutcome, string>> = {
   out_of_scope: 'Todavía no se carga aquí.',
   discarded: 'No traía datos para cargar.',
 };
+/** `unchanged` with no record: it was the same, or the person left it out. Only that is known. */
+const NOTHING_DONE_TEXT = 'No cambió nada en Vendix: ya estaba igual o se dejó por fuera.';
 const FOLDED_TEXT = 'Quedó en un mismo registro con otras filas del archivo.';
 const RESULT_GONE_TEXT = 'Ya no tenemos el detalle de lo que pasó con esta fila.';
-const RESULT_UPDATING_TEXT = 'Estamos actualizando lo que pasó con esta fila.';
+
+/**
+ * Whether the state of the rows is the last word. `updating`: the results of
+ * the import, of its undo or of a retry are still being taken to the rows.
+ * `late`: that failed and it is tried again, nobody knows when.
+ */
+export type ImportArchiveStanding = 'settled' | 'updating' | 'late';
+type Unsettled = Exclude<ImportArchiveStanding, 'settled'>;
+
+const UNSETTLED_STATE_TEXTS: Readonly<Record<Unsettled, string>> = { updating: 'Actualizando', late: 'Aún no está listo' };
+const UNSETTLED_DETAIL_TEXTS: Readonly<Record<Unsettled, string>> = {
+  updating: 'Estamos actualizando lo que pasó con esta fila.',
+  late: 'Lo que pasó con esta fila aún no está listo.',
+};
+const UNSETTLED_FILTER_TEXTS: Readonly<Record<Unsettled, string>> = {
+  updating: 'Estamos actualizando el estado de estas filas: a esta búsqueda le pueden faltar o sobrar resultados.',
+  late: 'El estado de estas filas aún no está listo: a esta búsqueda le pueden faltar o sobrar resultados.',
+};
 const NOT_FULLY_READ_TEXT = 'El archivo no se leyó completo. Consúltalo en su original.';
 
 const STATE_TEXTS: Readonly<Record<ImportArchiveState, string>> = {
@@ -82,7 +102,6 @@ const SET_SELECT = {
       store_id: true,
       organization_id: true,
       status: true,
-      archive_status: true,
       completed_at: true,
     },
   },
@@ -126,6 +145,19 @@ interface RowResult {
   folded: boolean;
 }
 
+interface FoundResult extends RowResult {
+  run_id: number;
+  entity: string | null;
+  entity_id: number | null;
+}
+
+/** Whether the state of the row was taken from that result. */
+function saysTheSame(entry: ImportArchiveEntryRow, result: FoundResult): boolean {
+  const kept = KEPT_OUTCOMES.includes(result.outcome);
+  if (entry.state === 'archive_only') return !kept && entry.reason === (result.failure_code ?? result.outcome);
+  return kept && entry.entity === result.entity && entry.entity_id === result.entity_id;
+}
+
 export interface ImportArchiveSetView {
   id: number;
   kind: string;
@@ -150,12 +182,14 @@ export interface ImportArchiveEntryView {
   document_number: string | null;
   total: string | null;
   state: string;
+  /** `true`: `state` and `reason` may still change; `state_text` and `detail` say so. */
+  provisional: boolean;
   state_text: string;
   /** Code of why it was not loaded or of its notice. */
   reason: string | null;
   /** What happened to it, in clear; also when it is not known any more. */
   detail: string;
-  /** `null`: its result is not kept any more (or it never had one). */
+  /** `null`: its result is not kept any more, it never had one or it is not final yet. */
   result: { outcome: ImportRowOutcome; with_other_rows: boolean } | null;
   /** Its record in Vendix. */
   entity: string | null;
@@ -290,35 +324,42 @@ export class ImportArchiveQueryService {
 
   async entries(
     archiveId: string,
-    query: QueryImportArchiveEntriesDto,
-  ): Promise<{ data: ImportArchiveEntryView[]; next_cursor: string | null; total?: number }> {
+    query: SearchImportArchiveEntriesDto,
+  ): Promise<{ data: ImportArchiveEntryView[]; next_cursor: string | null; total?: number; notice?: string }> {
     const set = await this.open(archiveId);
     const limit = query.limit ?? 50;
     const filter = this.filterOf(set, query);
-    const after = query.cursor === undefined ? null : this.cursorOf(set, query.cursor);
+    const after = query.cursor == null ? null : this.cursorOf(set, query.cursor);
+    // Before the rows: what changes after this look only makes them newer.
+    const standing = await this.standing(set);
     const [rows, total] = await Promise.all([
       this.page(set, filter, after ?? 0, limit + 1),
       after === null ? this.count(set, filter) : undefined,
     ]);
     const shown = rows.slice(0, limit);
-    const data = await this.views(set, shown);
+    const data = await this.views(set, shown, standing);
+    const filters = Object.keys(filter);
+    // Once per search: which filters, never what was typed in them.
+    if (after === null && filters.length) await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.searched, { filters });
     return {
       data,
       // By row of the file, which never changes: a page never repeats nor skips one, whatever is archived meanwhile.
       next_cursor: rows.length > limit ? Buffer.from(`${set.id}:${shown[shown.length - 1].row_number}`).toString('base64url') : null,
       ...(total === undefined ? {} : { total }),
+      ...(standing !== 'settled' && (filter.state || filter.reason) ? { notice: UNSETTLED_FILTER_TEXTS[standing] } : {}),
     };
   }
 
   /** One row whole, as it came. Every look is audited. */
   async row(archiveId: string, rowNumber: string): Promise<ImportArchiveRowView> {
     const set = await this.open(archiveId);
+    const standing = await this.standing(set);
     const entry = (await this.prisma.import_archive_entries.findFirst({
       where: { archive_id: set.id, store_id: set.run.store_id, row_number: idOf(rowNumber) },
       select: ENTRY_SELECT,
     })) as ImportArchiveEntryRow | null;
     if (!entry) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, ROW_NOT_FOUND_TEXT);
-    const [view] = await this.views(set, [entry]);
+    const [view] = await this.views(set, [entry], standing);
     const kept = await this.contentOf(set, entry);
     await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.row_viewed, { row_number: entry.row_number });
     return {
@@ -347,16 +388,17 @@ export class ImportArchiveQueryService {
 
   /** Rows past `after`, in the order of the file. */
   async page(set: ImportArchiveSet, filter: ImportArchiveFilter, after: number, take: number): Promise<ImportArchiveEntryRow[]> {
+    const where = await this.whereOf(set, filter);
     return (await this.prisma.import_archive_entries.findMany({
-      where: { ...this.whereOf(set, filter), row_number: { gt: after } },
+      where: { AND: [where, { row_number: { gt: after } }] },
       select: ENTRY_SELECT,
       orderBy: { row_number: 'asc' },
       take,
     })) as ImportArchiveEntryRow[];
   }
 
-  count(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<number> {
-    return this.prisma.import_archive_entries.count({ where: this.whereOf(set, filter) });
+  async count(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<number> {
+    return this.prisma.import_archive_entries.count({ where: await this.whereOf(set, filter) });
   }
 
   /** The last object of a set: its header has every column, also the ones that only appear in a late row. */
@@ -402,8 +444,8 @@ export class ImportArchiveQueryService {
     return {
       ...(date_from ? { date_from } : {}),
       ...(date_to ? { date_to } : {}),
-      // Exact, so it goes by the index: as it was typed, in capitals and in small letters.
-      ...(number ? { numbers: [...new Set([number, number.toUpperCase(), number.toLowerCase()])] } : {}),
+      // Exact, so it goes by the index: as it was typed, FV-1, fv-1 and Fv-1.
+      ...(number ? { numbers: [...new Set([number, number.toUpperCase(), number.toLowerCase(), capitalized(number)])] } : {}),
       ...(document ? { document_hmac: this.hmacOf(set, document) } : {}),
       ...(total_min !== undefined ? { total_min } : {}),
       ...(total_max !== undefined ? { total_max } : {}),
@@ -423,7 +465,28 @@ export class ImportArchiveQueryService {
     return hmac;
   }
 
-  private whereOf(set: ImportArchiveSet, filter: ImportArchiveFilter): Prisma.import_archive_entriesWhereInput {
+  /**
+   * First and last row with one of those numbers, from the index of numbers.
+   * With an import its statistics do not know, Postgres goes through the whole
+   * sheet to find one invoice; between these two rows there is little to go
+   * through. Number by number (`LATERAL … OFFSET 0`) so that it uses the index.
+   */
+  private async rowsWithNumber(set: ImportArchiveSet, numbers: readonly string[]): Promise<{ gte: number; lte: number }> {
+    const [{ first, last }] = await importScopedQueryRaw<{ first: number | null; last: number | null }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT MIN(f."row_number")::int AS first, MAX(f."row_number")::int AS last
+        FROM unnest(${[...numbers]}::text[]) AS n(number)
+        CROSS JOIN LATERAL (
+          SELECT e."archive_id", e."row_number" FROM "import_archive_entries" e
+          WHERE ${tenantSql({ store_id: set.run.store_id }, 'e')} AND e."document_number" = n.number
+          OFFSET 0
+        ) f WHERE f."archive_id" = ${set.id}`,
+    );
+    // None: no row is past 1 and before 0.
+    return { gte: first ?? 1, lte: last ?? 0 };
+  }
+
+  private async whereOf(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<Prisma.import_archive_entriesWhereInput> {
     const { date_from, date_to, numbers, document_hmac, total_min, total_max, state, reason } = filter;
     const day = (text: string) => new Date(`${text}T00:00:00.000Z`);
     return {
@@ -432,7 +495,7 @@ export class ImportArchiveQueryService {
       ...(date_from || date_to
         ? { entry_date: { ...(date_from ? { gte: day(date_from) } : {}), ...(date_to ? { lte: day(date_to) } : {}) } }
         : {}),
-      ...(numbers ? { document_number: { in: numbers } } : {}),
+      ...(numbers ? { document_number: { in: numbers }, row_number: await this.rowsWithNumber(set, numbers) } : {}),
       ...(document_hmac ? { document_hmac } : {}),
       ...(total_min !== undefined || total_max !== undefined
         ? { total: { ...(total_min !== undefined ? { gte: total_min } : {}), ...(total_max !== undefined ? { lte: total_max } : {}) } }
@@ -450,19 +513,41 @@ export class ImportArchiveQueryService {
 
   // ─── What happened to each row ──────────────────────────────────────────
 
-  async views(set: ImportArchiveSet, entries: readonly ImportArchiveEntryRow[]): Promise<ImportArchiveEntryView[]> {
-    const results = await this.results(set, entries.filter((e) => e.chunk !== null && e.state !== 'erased').map((e) => e.row_number));
+  /**
+   * The retries of an import write in the rows of its archive, so they count
+   * too. An import that asked for no archive (`archive_status` NULL) has
+   * nothing to bring.
+   */
+  async standing(set: ImportArchiveSet): Promise<ImportArchiveStanding> {
+    const store = { store_id: set.run.store_id };
+    const [{ failed, open }] = await importScopedQueryRaw<{ failed: boolean; open: boolean }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`WITH RECURSIVE runs AS (
+          SELECT r."id", r."archive_status" FROM "import_runs" r WHERE r."id" = ${set.run.id} AND ${tenantSql(store, 'r')}
+          UNION
+          SELECT c."id", c."archive_status" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs."id" WHERE ${tenantSql(store, 'c')}
+        )
+        SELECT COALESCE(BOOL_OR("archive_status" = 'failed'), false) AS failed, COALESCE(BOOL_OR("archive_status" <> 'complete'), false) AS open FROM runs`,
+    );
+    return failed ? 'late' : open ? 'updating' : 'settled';
+  }
+
+  async views(set: ImportArchiveSet, entries: readonly ImportArchiveEntryRow[], standing: ImportArchiveStanding): Promise<ImportArchiveEntryView[]> {
+    // Until they are final nobody is told what happened, so it is not looked for.
+    const results = standing === 'settled' ? await this.results(set, entries.filter((e) => e.chunk !== null && e.state !== 'erased')) : new Map<number, RowResult>();
     return entries.map((entry) => {
       const result = results.get(entry.row_number) ?? null;
+      const unsettled = standing !== 'settled' && entry.state !== 'erased' && entry.reason !== IMPORT_ARCHIVE_NOT_FULLY_READ ? standing : null;
       return {
         row_number: entry.row_number,
         ...(entry.state === 'erased'
           ? { entry_date: null, document_number: null, total: null }
           : { entry_date: dayOf(entry.entry_date), document_number: entry.document_number, total: entry.total?.toString() ?? null }),
         state: entry.state,
-        state_text: STATE_TEXTS[entry.state as ImportArchiveState] ?? entry.state,
+        provisional: unsettled !== null,
+        state_text: unsettled ? UNSETTLED_STATE_TEXTS[unsettled] : (STATE_TEXTS[entry.state as ImportArchiveState] ?? entry.state),
         reason: entry.reason,
-        detail: this.detailOf(set, entry, result),
+        detail: unsettled ? UNSETTLED_DETAIL_TEXTS[unsettled] : this.detailOf(entry, result),
         result: result ? { outcome: result.outcome, with_other_rows: result.folded } : null,
         entity: entry.entity,
         entity_id: entry.entity_id,
@@ -470,17 +555,17 @@ export class ImportArchiveQueryService {
     });
   }
 
-  private detailOf(set: ImportArchiveSet, entry: ImportArchiveEntryRow, result: RowResult | null): string {
+  private detailOf(entry: ImportArchiveEntryRow, result: RowResult | null): string {
     if (entry.state === 'erased') return STATE_TEXTS.erased;
     if (entry.reason === IMPORT_ARCHIVE_NOT_FULLY_READ) return NOT_FULLY_READ_TEXT;
     if (result) {
-      const did = result.folded ? FOLDED_TEXT : OUTCOME_TEXTS[result.outcome];
+      const did = result.folded ? FOLDED_TEXT : result.outcome === 'unchanged' && entry.entity === null ? NOTHING_DONE_TEXT : OUTCOME_TEXTS[result.outcome];
       const why = importOutcomeReasonText(result.outcome, result.failure_code);
       // Of a loaded row the code is a notice; of the rest, why it stayed out.
       return KEPT_OUTCOMES.includes(result.outcome) && why ? `${did} ${why}` : (why ?? did);
     }
     // Loaded, and nobody says any more how: never guessed.
-    if (entry.state !== 'archive_only') return set.run.archive_status === 'complete' ? RESULT_GONE_TEXT : RESULT_UPDATING_TEXT;
+    if (entry.state !== 'archive_only') return RESULT_GONE_TEXT;
     const { reason } = entry;
     if (reason && (IMPORT_ROW_OUTCOMES as readonly string[]).includes(reason)) return OUTCOME_TEXTS[reason as ImportRowOutcome];
     if (reason && importArchiveLabel(reason) !== importArchiveLabel('')) return importOutcomeReasonText('out_of_scope', reason) ?? RESULT_GONE_TEXT;
@@ -492,12 +577,17 @@ export class ImportArchiveQueryService {
    * from: the one of the import or of its retries that says the same record,
    * or the same reason. `loaded` covers the rows that were already the same and
    * the ones that went in the record of another row; only this tells them apart.
+   *
+   * It goes row by row through an index, whatever Postgres believes there is:
+   * a new import is not in its statistics, and joining the two big tables made
+   * it compare every row with every row. Each `OFFSET 0` keeps its lookup
+   * apart, and inside it there are only the columns of ONE index: the key of
+   * `import_row_outcomes`, and `(store_id, entity, entity_id)` of the items.
    */
-  private async results(set: ImportArchiveSet, rows: readonly number[]): Promise<Map<number, RowResult>> {
-    if (rows.length === 0) return new Map();
+  private async results(set: ImportArchiveSet, entries: readonly ImportArchiveEntryRow[]): Promise<Map<number, RowResult>> {
+    if (entries.length === 0) return new Map();
     const store = { store_id: set.run.store_id };
-    const loaded = [...KEPT_OUTCOMES];
-    const found = await importScopedQueryRaw<RowResult[]>(
+    const found = await importScopedQueryRaw<FoundResult[]>(
       this.prisma.withoutScope(),
       importScopedSql`WITH RECURSIVE runs AS (
           SELECT ${set.run.id}::int AS id
@@ -514,22 +604,31 @@ export class ImportArchiveQueryService {
           WHERE s."id" = ${set.source_id} AND s."run_id" = ${set.run.id} AND ${tenantSql(store, 's')}
             AND COALESCE((x."row_ledger" ->> 'retry')::boolean, false)
         )
-        SELECT DISTINCT ON (e."row_number") e."row_number", o."outcome", o."failure_code",
-          (o."outcome" = 'unchanged' AND EXISTS (
-            SELECT 1 FROM "import_run_items" m
-            WHERE m."run_id" = o."run_id" AND m."entity" = o."entity" AND m."entity_id" = o."entity_id" AND m."action" = 'created' AND ${tenantSql(store, 'm')}
-          )) AS folded
-        FROM "import_archive_entries" e
-        CROSS JOIN tries y
-        JOIN "import_row_outcomes" o ON o."run_id" = y.run_id AND o."source_id" = y.source_id AND o."table_key" = ${set.table_key}
-          AND o."row_number" = e."row_number" AND ${tenantSql(store, 'o')}
-        WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."row_number" = ANY(${[...rows]}::int[])
-          AND CASE WHEN e."state" = 'archive_only'
-            THEN o."outcome" <> ALL(${loaded}::text[]) AND e."reason" = COALESCE(o."failure_code", o."outcome")
-            ELSE o."outcome" = ANY(${loaded}::text[]) AND (o."entity", o."entity_id") IS NOT DISTINCT FROM (e."entity", e."entity_id") END
-        ORDER BY e."row_number", o."run_id" DESC`,
+        SELECT o."run_id", o."row_number", o."outcome", o."failure_code", o."entity", o."entity_id",
+          CASE WHEN o."outcome" = 'unchanged' AND o."entity_id" IS NOT NULL THEN EXISTS (
+            SELECT 1 FROM (
+              SELECT m."run_id", m."action" FROM "import_run_items" m
+              WHERE ${tenantSql(store, 'm')} AND m."entity" = o."entity" AND m."entity_id" = o."entity_id"
+              OFFSET 0
+            ) m WHERE m."run_id" = o."run_id" AND m."action" = 'created'
+          ) ELSE false END AS folded
+        FROM tries y
+        CROSS JOIN unnest(${entries.map((e) => e.row_number)}::int[]) AS w(row_number)
+        CROSS JOIN LATERAL (
+          SELECT r."store_id", r."run_id", r."row_number", r."outcome", r."failure_code", r."entity", r."entity_id"
+          FROM "import_row_outcomes" r
+          WHERE r."run_id" = y.run_id AND r."source_id" = y.source_id AND r."table_key" = ${set.table_key} AND r."row_number" = w.row_number
+          OFFSET 0
+        ) o
+        WHERE ${tenantSql(store, 'o')}`,
     );
-    return new Map(found.map((r) => [r.row_number, r]));
+    const entryOf = new Map(entries.map((e) => [e.row_number, e]));
+    const results = new Map<number, RowResult>();
+    // The newest try that says what the row says.
+    for (const result of found.sort((a, b) => b.run_id - a.run_id)) {
+      if (!results.has(result.row_number) && saysTheSame(entryOf.get(result.row_number)!, result)) results.set(result.row_number, result);
+    }
+    return results;
   }
 
   private async periods(ids: readonly number[]): Promise<Map<number, { from: string; to: string }>> {
@@ -648,5 +747,8 @@ export class ImportArchiveQueryService {
     });
   }
 }
+
+/** «fact-120» → «Fact-120». */
+const capitalized = (number: string): string => number.toLowerCase().replace(/\p{L}+/gu, (word) => word[0].toUpperCase() + word.slice(1));
 
 const invalid = (message: string): VendixHttpException => new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, message);

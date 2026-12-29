@@ -11,6 +11,14 @@ export type ImportArchiveState = (typeof IMPORT_ARCHIVE_STATES)[number];
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const trimmed = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
+/** A number, or nothing when it came empty: never 0. From `obj`, because the global pipe already made `''` a 0. */
+const optionalNumber = ({ obj, key }: { obj: Record<string, unknown>; key: string }) => {
+  const value = obj[key];
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'string') return value;
+  return value.trim() === '' ? undefined : Number(value);
+};
+
 /** Never accepts a `store_id`: the store always comes from the request context. */
 export class QueryImportArchivesDto {
   @ApiPropertyOptional({ description: 'Tipo de dato (`kind` de un conjunto)' })
@@ -70,13 +78,13 @@ export class ImportArchiveFilterDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @Type(() => Number)
+  @Transform(optionalNumber)
   @IsNumber({ maxDecimalPlaces: 4 }, { message: 'El total mínimo no es un número.' })
   total_min?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @Type(() => Number)
+  @Transform(optionalNumber)
   @IsNumber({ maxDecimalPlaces: 4 }, { message: 'El total máximo no es un número.' })
   total_max?: number;
 
@@ -91,7 +99,7 @@ export class ImportArchiveFilterDto {
   reason?: string;
 }
 
-export class QueryImportArchiveEntriesDto extends ImportArchiveFilterDto {
+export class SearchImportArchiveEntriesDto extends ImportArchiveFilterDto {
   @ApiPropertyOptional({ description: '`next_cursor` de la página anterior' })
   @IsOptional()
   @IsString()
