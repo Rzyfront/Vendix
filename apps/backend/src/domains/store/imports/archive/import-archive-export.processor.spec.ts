@@ -32,9 +32,9 @@ type World = Awaited<ReturnType<typeof archiveQueryWorld>>;
 
 const BASE = '/api/store/imports/archive';
 
-async function within(fn: (w: World, h: TwoStoreHarness) => Promise<void>): Promise<void> {
+async function within(fn: (w: World, h: TwoStoreHarness) => Promise<void>, sheet_rows?: number): Promise<void> {
   await withTwoStores(async (h) => {
-    const w = await archiveQueryWorld(h);
+    const w = await archiveQueryWorld(h, sheet_rows);
     try {
       await fn(w, h);
     } finally {
@@ -160,6 +160,79 @@ describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
       expect(JSON.stringify([job.id, job.data, await w.audits('import.archive_export_requested'), await w.audits('import.archive_export_downloaded')])).not.toMatch(/laura|g[oó]mez/i);
       await ask(w, sets[0], { name: 'lau' }).expect(409);
     });
+  });
+
+  it('una tienda con tres descargas en curso recibe el aviso y nada queda en la cola; otra tienda sí pide la suya (u6-37)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(8)], table: SALES_TABLE, result: out }]);
+      const { sets: others } = await w.keep(h.b, [{ lines: [SALES, ...sales(8)], table: SALES_TABLE, result: out }]);
+      const number = (n: number) => ({ number: `FV-${n}` });
+      const ready = (await ask(w, sets[0], number(8)).expect(202)).body.data.export_id;
+      await w.work(jobOf(w, ready));
+      const asked: string[] = [];
+      for (const n of [1, 2, 3]) asked.push((await ask(w, sets[0], number(n)).expect(202)).body.data.export_id);
+      jobOf(w, asked[0]).state = 'active';
+      jobOf(w, asked[1]).state = 'delayed';
+      const queued = w.queue.jobs.size;
+      for (const n of [4, 5, 8]) {
+        const res = await ask(w, sets[0], number(n)).expect(409);
+        expect(JSON.stringify(res.body)).toContain('Ya hay 3 descargas en curso en esta tienda');
+      }
+      expect(w.queue.jobs.size).toBe(queued);
+      // The one that was already made is still there.
+      await file(w, ready).expect(200);
+      expect((await ask(w, sets[0], number(2)).expect(202)).body.data).toMatchObject({ export_id: asked[1], status: 'queued' });
+      expect(await w.audits('import.archive_export_requested')).toHaveLength(4);
+
+      w.as(h.b);
+      await ask(w, others[0], number(1)).expect(202);
+      w.as(h.a);
+      await w.work(jobOf(w, asked[0]));
+      await ask(w, sets[0], number(4)).expect(202);
+      await ask(w, sets[0], number(5)).expect(409);
+    });
+  });
+
+  it('cinco descargas pedidas a la vez no pasan del tope (u6-37)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(8)], table: SALES_TABLE, result: out }]);
+      // Nobody is in the queue when they all look.
+      const add = w.queue.add.getMockImplementation()!;
+      let waiting = 0;
+      let open: () => void = () => undefined;
+      const all = new Promise<void>((resolve) => (open = resolve));
+      w.queue.add.mockImplementation(async (...args) => {
+        if ((waiting += 1) === 5) open();
+        await all;
+        return add(...args);
+      });
+      const statuses = await Promise.all([1, 2, 3, 4, 5].map(async (n) => (await ask(w, sets[0], { number: `FV-${n}` })).status));
+      expect(statuses.filter((s) => s === 202).length).toBeGreaterThan(0);
+      expect(statuses.filter((s) => s === 202).length).toBe(w.queue.jobs.size);
+      expect(w.queue.jobs.size).toBeLessThanOrEqual(3);
+      expect(new Set(statuses)).toEqual(new Set([202, 409]));
+    });
+  });
+
+  it('lo que no cabe en una hoja sigue en otra con sus encabezados, sin perder ni repetir filas (u6-37)', async () => {
+    for (const [cap, sizes] of [[700, [700, 500]], [600, [600, 600]], [1_200, [1_200]]] as const) {
+      await within(async (w, h) => {
+        const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(1_200)], table: SALES_TABLE, result: out }]);
+        const { data } = (await ask(w, sets[0]).expect(202)).body;
+        await w.work(jobOf(w, data.export_id));
+        const book = new Workbook();
+        await book.xlsx.load((await file(w, data.export_id).expect(200)).body as any);
+        const rows = book.worksheets.map((sheet) => {
+          const values: unknown[][] = [];
+          sheet.eachRow((row) => values.push(Array.from({ length: SALES.length + 3 }, (_, i) => row.getCell(i + 1).value)));
+          return values;
+        });
+        expect(rows.map((r) => r.length - 1)).toEqual([...sizes]);
+        for (const [headers] of rows) expect(headers).toEqual(['Fila', 'Estado', 'Detalle', ...SALES]);
+        expect(new Set(book.worksheets.map((sheet) => sheet.name)).size).toBe(sizes.length);
+        expect(rows.flatMap((r) => r.slice(1).map((cells) => [cells[0], ...cells.slice(3)]))).toEqual(sales(1_200).map((cells, i) => [i + 2, ...cells]));
+      }, cap);
+    }
   });
 
   it('el trabajo corre con la tienda, la organización y la persona que lo pidió, y no toca el contexto de nadie más', async () => {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { withJobOrigin } from '@common/queue/job-origin';
@@ -35,8 +35,15 @@ export const IMPORT_ARCHIVE_EXPORT_JOB = 'import-archive-export';
 /** How long the file can be downloaded; then it is asked for again. */
 export const IMPORT_ARCHIVE_EXPORT_TTL_SECONDS = 24 * 60 * 60;
 
+/** Downloads a store may have being made at once: they are made one at a time for every store. */
+export const IMPORT_ARCHIVE_EXPORTS_PER_STORE = 3;
+/** States of a job that still takes its turn. */
+const IN_PROGRESS = ['waiting', 'active', 'delayed', 'prioritized', 'paused'] as const;
+
 /** Rows of an Excel sheet, without its header. */
 const SHEET_ROWS = 1_048_575;
+/** Only a test gives another one. */
+export const IMPORT_ARCHIVE_SHEET_ROWS = 'IMPORT_ARCHIVE_SHEET_ROWS';
 /** Characters of an Excel cell: with one more the file does not open. */
 const CELL_CHARS = 32_767;
 const CUT_NOTE = '… (sigue en el archivo original)';
@@ -44,6 +51,7 @@ const CUT_NOTE = '… (sigue en el archivo original)';
 const PAGE_ROWS = 1_000;
 
 const EXPIRED_TEXT = 'Esta descarga ya no está disponible. Pídela de nuevo.';
+const TOO_MANY_TEXT = `Ya hay ${IMPORT_ARCHIVE_EXPORTS_PER_STORE} descargas en curso en esta tienda. Espera a que termine una y vuelve a pedir esta.`;
 const NOT_READY_TEXT = 'Todavía estamos armando el archivo.';
 const STILL_WRITING_TEXT = 'Todavía estamos guardando estos datos. Intenta de nuevo en unos minutos.';
 /** Its attempt failed and is made again: nobody knows when. */
@@ -101,7 +109,8 @@ export const importArchiveExportKey = (owner: { organization_id: number; store_i
  *
  * It asks for `store:imports:archive:export` besides what consulting the set
  * asks for, when it is requested and again when it is downloaded. Only whoever
- * asked for it gets it.
+ * asked for it gets it. A store has at most
+ * {@link IMPORT_ARCHIVE_EXPORTS_PER_STORE} being made, so it does not make the others wait.
  */
 @Injectable()
 export class ImportArchiveExportService {
@@ -113,6 +122,7 @@ export class ImportArchiveExportService {
     private readonly access: ImportRunAccessService,
     private readonly s3: S3Service,
     private readonly prisma: StorePrismaService,
+    @Optional() @Inject(IMPORT_ARCHIVE_SHEET_ROWS) private readonly sheetRows: number = SHEET_ROWS,
   ) {}
 
   // ─── Whoever asks ───────────────────────────────────────────────────────
@@ -139,9 +149,11 @@ export class ImportArchiveExportService {
     const export_id = createHash('sha256').update(JSON.stringify([store_id, user_id, set.id, filter])).digest('hex').slice(0, 40);
     const jobId = jobIdOf(export_id);
     const earlier = (await this.queue.getJob(jobId)) as Job<ImportArchiveExportJobData> | undefined;
+    const making = earlier ? await this.viewOf(earlier) : null;
+    if (making?.status === 'queued' || making?.status === 'running') return making;
+    // Before taking out the one already made: whoever has to wait keeps it.
+    if ((await this.inProgress(store_id)).length >= IMPORT_ARCHIVE_EXPORTS_PER_STORE) throw tooMany();
     if (earlier) {
-      const view = await this.viewOf(earlier);
-      if (view.status === 'queued' || view.status === 'running') return view;
       // A finished one is made again: the state of its rows may have changed.
       try {
         await earlier.remove();
@@ -176,6 +188,10 @@ export class ImportArchiveExportService {
       removeOnComplete: { age: IMPORT_ARCHIVE_EXPORT_TTL_SECONDS },
       removeOnFail: { age: IMPORT_ARCHIVE_EXPORT_TTL_SECONDS },
     })) as Job<ImportArchiveExportJobData>;
+    // Several asked for at once all saw room: the last ones give their place back, unless they already have their turn.
+    // Two in the same millisecond may both stay: one more, never a queue without an end.
+    const place = (await this.inProgress(store_id)).findIndex((other) => other.id === job.id);
+    if (place >= IMPORT_ARCHIVE_EXPORTS_PER_STORE && (await job.remove().then(() => true, () => false))) throw tooMany();
     await this.archive.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.export_requested, { export_id, rows, filters: Object.keys(filter) });
     return this.viewOf(job);
   }
@@ -206,6 +222,14 @@ export class ImportArchiveExportService {
       filters: Object.keys(job.data.filter),
     });
     return { file_name: job.data.file_name, ...file };
+  }
+
+  /** Downloads of the store still to be made, in the order they were asked for. */
+  private async inProgress(storeId: number): Promise<Job<ImportArchiveExportJobData>[]> {
+    const jobs = (await this.queue.getJobs([...IN_PROGRESS])) as (Job<ImportArchiveExportJobData> | undefined)[];
+    return jobs
+      .filter((job): job is Job<ImportArchiveExportJobData> => job?.data?.store_id === storeId)
+      .sort((a, b) => a.timestamp - b.timestamp || String(a.id).localeCompare(String(b.id)));
   }
 
   /** The guard lets in whoever has ANY of the permissions of a route: here they are two. */
@@ -265,10 +289,10 @@ export class ImportArchiveExportService {
     const { columns } = await this.archive.readChunk(set, last);
     const total = await this.archive.count(set, data.filter);
     const rows = this.rowsOf(set, data.filter, progress);
-    const sheets: ImportReportSheet[] = Array.from({ length: Math.max(1, Math.ceil(total / SHEET_ROWS)) }, () => ({
+    const sheets: ImportReportSheet[] = Array.from({ length: Math.max(1, Math.ceil(total / this.sheetRows)) }, () => ({
       name: set.name,
       headers: ['Fila', 'Estado', 'Detalle', ...columns],
-      rows: take(rows, SHEET_ROWS),
+      rows: take(rows, this.sheetRows),
     }));
 
     const path = join(tmpdir(), `vendix-archive-export-${randomUUID()}.xlsx`);
@@ -329,6 +353,10 @@ async function* take<T>(rows: AsyncGenerator<T>, count: number): AsyncGenerator<
 /** A cell exactly as it came, as text and never as a formula (u2-08). */
 function text(value: string): ImportReportCell {
   if (value === '') return { kind: 'empty' };
-  const safe = neutralizeReportText(value);
-  return { kind: 'text', value: safe.length > CELL_CHARS ? `${safe.slice(0, CELL_CHARS - CUT_NOTE.length)}${CUT_NOTE}` : safe };
+  return { kind: 'text', value: fitted(neutralizeReportText(value)) };
 }
+
+/** What fits in a cell of Excel. */
+const fitted = (value: string): string => (value.length > CELL_CHARS ? `${value.slice(0, CELL_CHARS - CUT_NOTE.length)}${CUT_NOTE}` : value);
+
+const tooMany = (): VendixHttpException => new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, TOO_MANY_TEXT);

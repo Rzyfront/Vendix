@@ -53,9 +53,10 @@ class UnexpectedErrors extends BaseExceptionFilter {
 /** BullMQ as the service sees it. */
 export class MemoryQueue {
   readonly jobs = new Map<string, any>();
+  private last = 0;
   readonly add = jest.fn(async (name: string, data: ImportArchiveExportJobData, opts: any) => {
     // What goes to Redis: nothing that JSON does not keep.
-    const job: any = { id: opts.jobId, name, data: JSON.parse(JSON.stringify(data)), opts, progress: 0, finishedOn: undefined, state: 'waiting' };
+    const job: any = { id: opts.jobId, name, data: JSON.parse(JSON.stringify(data)), opts, progress: 0, finishedOn: undefined, state: 'waiting', timestamp: (this.last = Math.max(this.last + 1, Date.now())) };
     job.getState = async () => job.state;
     job.updateProgress = async (value: number) => void (job.progress = value);
     job.remove = async () => {
@@ -66,9 +67,11 @@ export class MemoryQueue {
     return job;
   });
   readonly getJob = async (id: string) => this.jobs.get(id);
+  readonly getJobs = async (states: string[]) => [...this.jobs.values()].filter((job) => states.includes(job.state));
 }
 
-export async function archiveQueryWorld(h: TwoStoreHarness) {
+/** `sheet_rows`: rows that fit in a sheet of Excel, to cut one without a million of them. */
+export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number) {
   const client: any = new Proxy(h.tx as any, {
     get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
   });
@@ -80,7 +83,7 @@ export async function archiveQueryWorld(h: TwoStoreHarness) {
   const access = new ImportRunAccessService(prisma);
   const query = quiet(new ImportArchiveQueryService(prisma, access, s3, new AuditService(prisma), alerts as any));
   const queue = new MemoryQueue();
-  const downloads = quiet(new ImportArchiveExportService(queue as any, query, access, s3, prisma));
+  const downloads = quiet(new ImportArchiveExportService(queue as any, query, access, s3, prisma, sheet_rows));
   const processor = quiet(new ImportArchiveExportProcessor(downloads));
 
   /** Who asks. */
