@@ -54,7 +54,7 @@ describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
     const debits = lines.slice(0, -1).map((line) => [line.account_code, line.debit_amount]);
     expect(debits.reduce((sum, [, amount]) => sum + amount, 0)).toBe(100000);
     expect(lines.at(-1)).toMatchObject({ account_code: '280505', debit_amount: 0, credit_amount: 100000 });
-    return { account: debits[0][0], debits, recordSkip };
+    return { account: debits[0][0], debits, recordSkip, description: create.mock.calls[0][0].description };
   };
 
   it.each([
@@ -84,5 +84,20 @@ describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
       { payment_method: 'cash', amount: 40000 },
     ]);
     expect(debits).toEqual([['111005', 60000], ['110505', 40000]]);
+  });
+
+  it('una cancelación no usa la cuenta que la tienda eligió para las recargas', async () => {
+    const { debits, description } = await post(undefined, { origin: 'user', code: '111010' }, [
+      { payment_method: 'cash', amount: 70000 },
+      { payment_method: 'bank_transfer', amount: 30000 },
+    ]);
+    expect(debits).toEqual([['110505', 70000], ['111005', 30000]]);
+    // Lo lee el dueño: no es una recarga ni lleva un código técnico.
+    expect(description).toBe('Saldo a favor por cancelación - billetera #21');
+  });
+
+  it('una recarga en efectivo sí usa la cuenta que la tienda eligió', async () => {
+    const { account } = await post('cash', { origin: 'user', code: '111010' });
+    expect(account).toBe('111010');
   });
 });
