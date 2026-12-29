@@ -137,7 +137,7 @@
                 }
                 <h2>¡Qué bueno verte de nuevo!</h2>
                 <p>
-                  Ibas en {{ route()?.source === 'videos' ? 'el video' : 'la diapositiva' }}
+                  {{ route()?.source === 'videos' ? 'Te falta el video' : 'Ibas en la diapositiva' }}
                   {{ player.index() + 1 }} de {{ player.slides().length }}, «{{ player.slide()?.title }}».
                 </p>
                 <button #mainAction type="button" class="lv-btn lv-btn-main lv-btn-big" data-testid="viewer-continue" (click)="resume()">

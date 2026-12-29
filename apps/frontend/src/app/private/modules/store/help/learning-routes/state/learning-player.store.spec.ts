@@ -256,6 +256,35 @@ describe('LearningPlayerStore (QUI-1503)', () => {
     expect(store.playing()).toBeTrue();
   });
 
+  it('una voz que se queda cargando sin avisar da tiempo de leer, y al repetir se pide otra vez', () => {
+    store.open(route([slide('a'), slide('b')]));
+    store.start();
+    const audio = FakeAudio.playing(voice('a'));
+    jasmine.clock().tick(9_000);
+    audio.at(1);
+    jasmine.clock().tick(9_000);
+    expect(store.segment()?.kind).toBe('voice');
+
+    jasmine.clock().tick(1_000);
+    expect(store.index()).toBe(0);
+    expect(store.segment()?.kind).toBe('read');
+    expect(store.playing()).toBeTrue();
+    expect(audio.getAttribute()).toBeNull();
+
+    store.repeat();
+    expect(store.segment()?.kind).toBe('voice');
+    expect(FakeAudio.playing(voice('a'))).toBe(audio);
+  });
+
+  it('una voz en pausa no cuenta como colgada', () => {
+    store.open(route([slide('a'), slide('b')]));
+    store.start();
+    store.pause();
+    jasmine.clock().tick(30_000);
+    expect(store.segment()?.kind).toBe('voice');
+    expect(store.playing()).toBeFalse();
+  });
+
   it('si el navegador no deja sonar, queda en pausa esperando un toque', async () => {
     store.open(route([slide('a')]));
     FakeAudio.refuse = true;

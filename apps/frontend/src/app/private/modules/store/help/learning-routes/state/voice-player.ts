@@ -2,12 +2,15 @@
 const SILENCE =
   'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA==';
 
+/** Lo que se espera a una voz que no avanza ni da error, igual que a un video. */
+const STALL_MS = 10_000;
+
 export interface VoiceEvents {
   time: (seconds: number) => void;
   ended: () => void;
   /** El navegador no dejó sonar sin un toque. */
   blocked: () => void;
-  /** El archivo no se pudo leer: la diapositiva sigue con su texto. */
+  /** El archivo no se pudo leer o se quedó cargando: la diapositiva sigue con su texto. */
   failed: () => void;
 }
 
@@ -22,6 +25,7 @@ export class VoicePlayer {
   private url: string | null = null;
   private muted = false;
   private unlocked = false;
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly events: VoiceEvents) {}
 
@@ -49,6 +53,7 @@ export class VoicePlayer {
     if (player.getAttribute('src') !== url || player.error) player.src = url;
     if (Math.abs(player.currentTime - at) > 0.5 || player.ended) player.currentTime = at;
     player.muted = this.muted;
+    this.watch(player, url);
     player.play()?.catch((error: DOMException) => {
       // `AbortError`: la propia pausa o el cambio de archivo.
       if (error?.name === 'AbortError' || !this.isActive(player, url)) return;
@@ -67,6 +72,7 @@ export class VoicePlayer {
   }
 
   pause(): void {
+    this.unwatch();
     this.players[this.active]?.pause();
   }
 
@@ -88,6 +94,25 @@ export class VoicePlayer {
     this.unlocked = false;
   }
 
+  /** Una descarga colgada no avisa: si la voz no avanza, cuenta como fallida. */
+  private watch(player: HTMLAudioElement, url: string): void {
+    this.unwatch();
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+      // En pausa desde los controles del equipo: la persona decide cuándo sigue.
+      if (!this.isActive(player, url) || player.paused) return;
+      // Corta la descarga; al volver a la diapositiva se pide de nuevo.
+      player.removeAttribute('src');
+      player.load();
+      this.events.failed();
+    }, STALL_MS);
+  }
+
+  private unwatch(): void {
+    if (this.stallTimer) clearTimeout(this.stallTimer);
+    this.stallTimer = null;
+  }
+
   private isActive(player: HTMLAudioElement, url: string | null): boolean {
     return !!url && this.url === url && this.players[this.active] === player;
   }
@@ -100,7 +125,11 @@ export class VoicePlayer {
         const url = this.url;
         if (this.active === slot && url && player.getAttribute('src') === url) handler();
       });
-    listen('timeupdate', () => this.events.time(player.currentTime));
+    listen('timeupdate', () => {
+      // El salto al segundo guardado también avisa, pero ahí la voz aún no suena.
+      if (this.url && !player.seeking) this.watch(player, this.url);
+      this.events.time(player.currentTime);
+    });
     listen('ended', () => this.events.ended());
     listen('error', () => this.events.failed());
     return player;
