@@ -34,6 +34,7 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
+import { IMPORT_IGNORE_COLUMN } from '../../classify/cascade/target-labels';
 import { documentTablePage } from '../../extract/document/document-check.types';
 import { printedAmount } from '../../extract/document/document-figures';
 import { labelKey, summaryKind } from '../../extract/document/document-labels';
@@ -48,12 +49,13 @@ import {
 } from '../../match/import-existing.reader';
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import type { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { compileLayout, entryRef, fileCells, layoutRow, readColumnMap, readLayoutOps, type CompiledLayout } from '../../staging/staging-layout';
+import { CONSUMPTION_TAX, compileLayout, entryRef, fileCells, layoutRow, readColumnMap, readLayoutOps, type CompiledLayout } from '../../staging/staging-layout';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   isStagingTableReplaced,
   type ImportTargetCard,
+  type StagingColumnMapEntry,
   type StagingRaw,
 } from '../../staging/staging.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
@@ -458,7 +460,14 @@ export interface PurchaseTable {
   /** Titles of its columns, by field (or `#position` without one). */
   titles?: ReadonlyMap<string, string>;
   /** Where the discount of its lines is written. */
-  discount_cell?: { ref: string; layout: CompiledLayout } | null;
+  discount_cell?: CellPlace | null;
+  /** Columns of the consumption tax that no field took: next to «IVA», a line only loads one tax. */
+  unread_taxes?: readonly (CellPlace & { title: string })[];
+}
+
+interface CellPlace {
+  ref: string;
+  layout: CompiledLayout;
 }
 
 /** Page of the document the table was read from (or written by hand for); `null` = a sheet. */
@@ -533,7 +542,7 @@ function taxesIn(value: string | null | undefined): Set<SaidTax> {
   const key = headerKey((value ?? '').replace(/\d+(?:[.,]\d+)?|%/g, ' ')).replace(/\bret(?:e|encion(?:es)?)(?: (?:de|del|en|la|iva|ica|inc|fuente))*\b/g, 'retefuente');
   const names: readonly [SaidTax, RegExp][] = [
     ['icui', /\bicui\b/],
-    ['inc', /\b(inc|impo ?consumo|imp consumo|impuesto (nacional )?al consumo)\b/],
+    ['inc', CONSUMPTION_TAX],
     ['iva', /\biva\b/],
     ['other', /\b(ibua|ica|rete\w*|bolsas?)\b/],
   ];
@@ -545,6 +554,8 @@ function taxNamed(value: string | null | undefined): SaidTax | null {
   const names = [...taxesIn(value)];
   return names.length === 1 ? names[0] : null;
 }
+
+const TAX_NAMES: Record<SaidTax, string> = { inc: 'INC', icui: 'ICUI', iva: 'IVA', other: 'impuesto' };
 
 /** «Excluido», «Exento de IVA»: the line pays no VAT. */
 const NO_VAT = /^(iva )?(excluid[oa]s?|exent[oa]s?)( (de )?iva)?$/;
@@ -641,11 +652,11 @@ export function readPurchaseLine(data: Record<string, unknown> | null | undefine
   let rate = rateOf(row.tax_rate);
   // A percentage cell of a sheet may arrive as a fraction (0,19): no tax is under 1 %.
   if (typeof rate === 'number' && rate > 0 && rate < 1) rate = round100(rate);
+  const named = taxNamed(text(row.tax_rate)) ?? taxNamed(text(row.tax_type)) ?? taxNamed(tax_title);
   if (rate === 'invalid' || (rate !== null && (rate < 0 || rate > 100))) {
-    issues.push(issue('tax_rate', 'invalid', 'El IVA debe ser un porcentaje entre 0 y 100'));
+    issues.push(issue('tax_rate', 'invalid', `El ${TAX_NAMES[named ?? 'iva']} debe ser un porcentaje entre 0 y 100`));
     rate = null;
   }
-  const named = taxNamed(text(row.tax_rate)) ?? taxNamed(text(row.tax_type)) ?? taxNamed(tax_title);
   const own = named === 'inc' || named === 'icui' ? named : null;
   // 0 % of another tax does not say that the line has no VAT.
   const travels = rate !== null && (rate === 0 ? own === null && named !== 'other' : own !== null || (named !== 'other' && VAT_RATES.includes(rate)));
@@ -942,14 +953,22 @@ function documentFigures({ tables, rows, raws, excluded }: PurchaseDocument, asi
   ]);
 }
 
-/** «0,5 %» reaches the data of the row as «0.5»: the sign its OWN cell is written with, not the one of the VAT next to it. */
-function writtenSign(rowRef: string, raw: unknown, at: PurchaseTable['discount_cell']): DiscountSign | null {
-  if (!at) return null;
+/** A cell of the row as the file, or the person, wrote it. */
+function writtenCell(rowRef: string, raw: unknown, at: CellPlace): unknown {
   const stored = { ...asRecord(raw), cells: Array.isArray(asRecord(raw).cells) ? asRecord(raw).cells : [] } as StagingRaw;
   const edited = stored.edits?.[at.ref];
-  if (edited !== undefined) return discountSign(edited);
+  if (edited !== undefined) return edited;
   const whole = /^\d+$/.test(at.ref) && !at.layout.splits.some((op) => String(op.col) === at.ref);
-  return discountSign(whole ? fileCells(stored, at.layout)[Number(at.ref)] : layoutRow(rowRef, stored, at.layout)?.[at.ref]);
+  return whole ? fileCells(stored, at.layout)[Number(at.ref)] : layoutRow(rowRef, stored, at.layout)?.[at.ref];
+}
+
+/** «Impoconsumo: 500» next to «IVA: 19»: the line takes one tax and says the one it leaves out. */
+function unreadTaxes(row: Pick<ImportStagingRow, 'row_ref'>, raw: unknown, { unread_taxes = [] }: PurchaseTable): ImportRowIssue[] {
+  return unread_taxes.flatMap((at) => {
+    const said = text(writtenCell(row.row_ref, raw, at));
+    if (!said || !/[1-9]/.test(said)) return [];
+    return [issue(undefined, 'tax_left_out', `La factura trae «${said}» en «${at.title}» y esa columna no se carga en la orden: revísalo en Compras`, 'warning')];
+  });
 }
 
 /** The same figure in the header and in the table, or on two pages, is one. */
@@ -984,15 +1003,19 @@ const marginOf = (lines: readonly PurchaseLine[]): number => Math.max(1, lines.l
 /**
  * The charges in money. «Total descuentos» of discounts each line already
  * brings is not another one, and neither is «10 %» next to its own value.
+ * `general`: the one printed adds a general discount to the ones of the lines
+ * (1.500 = 1.000 + 500), or is the same percentage once more.
  */
-function ownCharges(lines: readonly PurchaseLine[], { charges }: PrintedFigures): PrintedCharge[] {
+function ownCharges(lines: readonly PurchaseLine[], { charges }: PrintedFigures, general = false): PrintedCharge[] {
   const margin = marginOf(lines);
   const own = lines.reduce((sum, l) => sum + l.discount, 0);
   const net = lines.reduce((sum, l) => sum + lineNet(l), 0);
   const isOwn = (amount: number): boolean => own > 0 && Math.abs(own + amount) <= margin;
-  const inMoney = charges.filter((c) => !c.percent && !(c.discount && isOwn(c.amount)));
+  const inMoney = charges
+    .filter((c) => !c.percent && !(c.discount && isOwn(c.amount)))
+    .map((c) => (general && c.discount && own > 0 && own + c.amount < 0 ? { ...c, amount: round(c.amount + own, 2) } : c));
   const shares = charges.flatMap((c) => {
-    if (!c.percent || isOwn((c.amount * (net + own)) / 100)) return [];
+    if (!c.percent || (!general && isOwn((c.amount * (net + own)) / 100))) return [];
     const amount = round((c.amount * net) / 100, 2);
     return charges.some((other) => !other.percent && other.discount && Math.abs(other.amount - amount) <= margin) ? [] : [{ ...c, amount }];
   });
@@ -1105,7 +1128,8 @@ function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages,
     if (used.some((c) => c.tax) && lines.every((l) => l.tax_rate === null)) said.push('Puede faltar el IVA: la factura no lo trae en cada línea');
     return notice(discount > 0 ? 'document_discount' : 'document_total_mismatch', said);
   };
-  const explain = (total: number): Explained | null => explainPrinted(lines, totals.total, total, charges);
+  const explain = (total: number): Explained | null =>
+    explainPrinted(lines, totals.total, total, charges) ?? explainPrinted(lines, totals.total, total, ownCharges(lines, figures, true));
   const discounts = charges.filter((c) => c.discount);
   // Nothing to compare with: the row left out already says so.
   if (printed === null) return discounts.length > 0 ? leftOut({ used: discounts, before_tax: false }, null) : null;
@@ -1389,8 +1413,12 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     for (const t of siblings) {
       if (String(t.id) !== tableId && (STAGING_IGNORED_TABLE_STATUSES.includes(t.status) || isStagingTableReplaced(t))) continue;
       const columns = (Array.isArray(t.column_map) ? t.column_map : []).map(asRecord);
-      const discount = readColumnMap(t.column_map).find((c) => c.field === 'discount_percentage');
-      const discountRef = discount ? entryRef(discount) : null;
+      const layout = compileLayout(readLayoutOps(t.layout_ops));
+      const placeOf = (entry: StagingColumnMapEntry): CellPlace[] => {
+        const ref = entryRef(entry);
+        return ref === null ? [] : [{ ref, layout }];
+      };
+      const mapped = readColumnMap(t.column_map);
       const table: PurchaseTable = {
         id: String(t.id),
         table_key: t.table_key,
@@ -1399,7 +1427,10 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         header: readPurchaseHeader(t.document_header),
         figures: headerFigures(t.document_header),
         held: heldTotal(t.document_header),
-        discount_cell: discountRef === null ? null : { ref: discountRef, layout: compileLayout(readLayoutOps(t.layout_ops)) },
+        discount_cell: mapped.filter((c) => c.field === 'discount_percentage').flatMap(placeOf)[0] ?? null,
+        unread_taxes: mapped
+          .filter((c) => (!c.field || c.field === IMPORT_IGNORE_COLUMN) && taxNamed(c.header) === 'inc')
+          .flatMap((c) => placeOf(c).map((at) => ({ ...at, title: String(c.header) }))),
         titles: new Map(columns.map((c, i) => [text(c.field) ?? `#${i}`, text(c.header) ?? ''])),
       };
       files.set(t.source_id, [...(files.get(t.source_id) ?? []), table]);
@@ -1469,7 +1500,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const cells = new Map(group.map((t) => [t.id, t.discount_cell]));
     const discount_signs = new Map(
       found.flatMap((row): [number, DiscountSign][] => {
-        const sign = writtenSign(row.row_ref, row.raw, cells.get(String(row.table_id)));
+        // «0,5 %» reaches the data as «0.5»: the sign of its OWN cell, not the one of the VAT next to it.
+        const at = cells.get(String(row.table_id));
+        const sign = at ? discountSign(writtenCell(row.row_ref, row.raw, at)) : null;
         return sign ? [[Number(row.id), sign]] : [];
       }),
     );
@@ -1530,7 +1563,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const products = await this.matchProducts(db, tenant, lines);
     const missing = new Map<string, string[]>();
     rows.forEach((row, index) => {
-      (out.issues.get(row.id) as ImportRowIssue[]).push(...lines[index].issues, ...products[index].issues);
+      const table = tables.get(row.table_id) as PurchaseTable;
+      (out.issues.get(row.id) as ImportRowIssue[]).push(...lines[index].issues, ...products[index].issues, ...unreadTaxes(row, document.raws.get(row.id), table));
       if (products[index].status === 'missing') missing.set(row.table_id, [...(missing.get(row.table_id) ?? []), String(row.id)]);
     });
     for (const [tableId, ids] of missing) {
@@ -1555,7 +1589,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const kept = rows.map((row, index) => ({ row, line: lines[index], product: products[index] })).filter(({ row }) => !out.left_out.has(row.id));
     if (kept.length === 0) {
       for (const { id } of rows) {
-        out.issues.set(id, [issue('sku', 'line_left_out', 'Ninguna línea de la factura está en tu catálogo: no se crea la orden. Crea los productos o corrige su SKU para cargarla', 'warning')]);
+        out.issues.set(id, [issue('sku', 'line_left_out', 'Ninguna de las líneas por cargar está en tu catálogo: no se crea la orden. Crea los productos o corrige su SKU para cargarla', 'warning')]);
       }
     }
 
@@ -1654,7 +1688,12 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
           return typeof said === 'number' ? said : null;
         }),
         // The original and its copy may be short of the same: two equal cards, each of its own lines.
-        held: pages.every((page) => page.held?.lines === settled.length && page.held.total === pages[0].held?.total),
+        // Pages that are not copies are compared one by one: the card of the misread one says it all.
+        held:
+          pages.every((page) => page.held?.lines === settled.length && page.held.total === pages[0].held?.total) ||
+          (alike !== null &&
+            pages.some((page) => page.held) &&
+            pages.every((page) => !!page.header.total && (!page.held || page.held.lines === whole.filter(({ table }) => table === page).length))),
         alike,
       });
       if (notice) notices.push(notice);

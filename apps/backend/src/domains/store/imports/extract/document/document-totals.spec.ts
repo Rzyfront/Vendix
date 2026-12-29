@@ -122,6 +122,30 @@ describe('groupDocuments · el NIT escrito y el del comprador (u5-50)', () => {
   });
 });
 
+describe('groupDocuments · el dígito de verificación mal leído (u5-50)', () => {
+  const misread = (nit: string) => `${nit}-${(Number(computeNitDv(nit)) + 1) % 10}`;
+  it.each<[string, Pairs, Pairs]>([
+    ['el mismo número de factura', [['Factura No.', 'FE-1']], [['Factura No.', 'FE-1']]],
+    ['el mismo número y cada una con su total', [['Factura No.', 'FE-1'], ['Total', '100']], [['Factura No.', 'FE-1'], ['Total', '60']]],
+    ['sin número', [], []],
+  ])('no junta a dos proveedores: %s', (_label, first, second) => {
+    expect(groups([...first, ['NIT', misread(A)]], [...second, ['NIT', B]])).toEqual([[1], [2]]);
+    expect(groups([...first, ['NIT', A]], [...second, ['NIT', misread(B)]])).toEqual([[1], [2]]);
+    expect(groups([...first, ['NIT', misread(A)]], [...second, ['NIT', misread(B)]])).toEqual([[1], [2]]);
+  });
+
+  it('el mismo número base es el mismo NIT, con el dígito bueno, malo o sin él', () => {
+    expect(groups([['NIT', misread(A)]], [['NIT', misread(A)], ['Factura No.', 'FE-1']])).toEqual([[1, 2]]);
+    for (const other of [A, withDv(A)]) {
+      expect(groups([['NIT', misread(A)]], [['NIT', other]])).toEqual([[1, 2]]);
+      expect(groups([['NIT', other]], [['NIT', misread(A)]])).toEqual([[1, 2]]);
+    }
+    // El mal leído que la persona corrigió sigue en su factura.
+    const corrected = { detected: read([['NIT', misread(B)]]), assigned: { nit: { value: A } } };
+    expect(groups(corrected, [['NIT', misread(B)]], [['NIT', '830111222']])).toEqual([[1, 2], [3]]);
+  });
+});
+
 /**
  * u5-50 · Como dueño que sube una factura con descuento e IVA por línea, quiero
  * que solo se dé por bueno el total que corresponde a sus líneas.
@@ -158,6 +182,63 @@ describe('una sola base para las líneas y su IVA (u5-50)', () => {
     ['el descuento es solo informativo', [['Total', '11.900']], line(), true],
   ])('descuento e IVA por línea, %s', (_label, pairs, one, right) => {
     expect(balanced(pairs, [one])).toEqual([right]);
+  });
+
+  it.each<[string, Line, Pairs, boolean]>([
+    ['5 % de 12.350, redondeado a la decena', { Cantidad: '1', 'Valor unitario': '12.350', 'Descuento %': '5' }, [['Subtotal', '12.350'], ['Descuento', '620'], ['IVA', '2.229'], ['Total', '13.959']], true],
+    ['«33 %» de lo que fue 33,3 %', { Cantidad: '1', 'Valor unitario': '1.000', 'Descuento %': '33' }, [['Descuento', '333'], ['IVA', '126,73'], ['Total', '793,73']], true],
+    ['el de la línea y uno general, juntos', {}, [['Descuento', '1.500'], ['IVA', '1.710'], ['Total', '10.210']], true],
+    ['5 % redondeado, sin restarlo del total', { Cantidad: '1', 'Valor unitario': '12.350', 'Descuento %': '5' }, [['Subtotal', '12.350'], ['Descuento', '620'], ['IVA', '2.229'], ['Total', '14.579']], false],
+    ['uno general sin el de la línea', {}, [['Descuento', '500'], ['IVA', '1.710'], ['Total', '11.210']], false],
+    ['un anticipo no es el descuento de la línea', {}, [['Anticipo', '2.000'], ['IVA', '1.710'], ['Total', '9.710']], false],
+    ['el anticipo, con el descuento restado', {}, [['Anticipo', '2.000'], ['IVA', '1.710'], ['Total', '8.710']], true],
+    ['otro 10 % general, con el IVA de lo que queda', {}, [['Descuento', '10 %'], ['Total', '9.639']], true],
+    ['ese 10 % sin el de la línea', {}, [['Descuento', '10 %'], ['Total', '10.810']], false],
+    ['el 10 % con su valor es el de la línea', {}, [['Descuento', '10 %'], ['Descuento', '1.000'], ['Total', '9.639']], false],
+  ])('el descuento impreso: %s', (_label, extra, pairs, right) => {
+    const totals = check(pairs, [line(extra)]);
+    expect(totals.map((t) => t.balanced)).toEqual([right]);
+    if (!right) expect(Math.abs(totals[0].difference)).toBeGreaterThan(1);
+  });
+
+  it.each<[string, boolean]>([['9.550', false], ['8.550', true], ['8.500', true], ['9.500', true]])('10 %% por línea y «Descuento: 5 %%» sin IVA, total %s', (total, right) => {
+    const totals = check([['Descuento', '5 %'], ['Total', total]], [line({ 'IVA %': '' })]);
+    expect(totals.map((t) => t.balanced)).toEqual([right]);
+    if (!right) expect(totals[0].difference).not.toBe(0);
+  });
+
+  it('facturas correctas con el descuento redondeado al peso o a la decena: todas cuadran', () => {
+    // Pseudoaleatorio con semilla fija: siempre las mismas facturas.
+    let seed = 7;
+    const next = (max: number): number => (seed = (seed * 48271) % 2147483647) % max;
+    const figure = (n: number): string => n.toLocaleString('es-CO', { useGrouping: true }).replace(/^(\d)(\d{3})$/, '$1.$2');
+    for (const unit of [1, 10]) {
+      const wrong: unknown[] = [];
+      for (let i = 0; i < 1000; i++) {
+        const items = Array.from({ length: 1 + next(4) }, () => ({ quantity: 1 + next(12), price: 500 + 50 * next(2000), rate: 1 + next(40) }));
+        const gross = items.reduce((sum, l) => sum + l.quantity * l.price, 0);
+        const off = Math.round(items.reduce((sum, l) => sum + (l.quantity * l.price * l.rate) / 100, 0) / unit) * unit;
+        const vat = Math.round((gross - off) * 0.19);
+        const said: Pairs = [['Subtotal', figure(gross)], ['Descuento', figure(off)], ['IVA', figure(vat)], ['Total', figure(gross - off + vat)]];
+        const right = balanced(said, items.map((l) => line({ Cantidad: String(l.quantity), 'Valor unitario': figure(l.price), 'Descuento %': String(l.rate) })));
+        if (right.length !== 1 || !right[0]) wrong.push([said, items]);
+      }
+      expect(wrong).toEqual([]);
+    }
+  });
+
+  it('con «INC» e «IVA» se coteja la columna que carga la línea', () => {
+    const table = (titles: string[], cells: string[]): DocumentCheckTable => {
+      const values = Object.fromEntries(cells.map((c, i) => [String(i), c]));
+      return {
+        id: 't1', page: 1, included: true, photo: false, header: read([['Total', '1.190']]),
+        columns: titles.map((header, i) => ({ ref: String(i), header, field: header === 'IVA' ? 'tax_rate' : null })),
+        rows: [{ id: 'r1', row_number: 1, page: 1, values, read: values, excluded: false, edited: new Set<string>(), uncertain: [], unrecovered: [] }],
+      };
+    };
+    const right = (titles: string[], cells: string[]) => validateDocumentExtraction([table(titles, cells)]).totals.map((t) => t.total.balanced);
+    expect(right(['Producto', 'Cantidad', 'Valor unitario', 'INC', 'IVA'], ['Arroz', '1', '1.000', '0', '19'])).toEqual([true]);
+    expect(right(['Producto', 'Cantidad', 'Valor unitario', 'IVA', 'INC'], ['Arroz', '1', '1.000', '19', '0'])).toEqual([true]);
   });
 
   const taxed: Line = { Producto: 'Arroz', Cantidad: '1', 'Valor unitario': '150.000', 'IVA %': '19', 'Valor total': '150.000' };

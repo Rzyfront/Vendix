@@ -75,10 +75,16 @@ function invoiceNumberOf(header: DocumentHeader): string | null {
 /** The NIT of who sells, never the one of the buyer («NIT cliente», {@link OTHER_NIT}): the labels a purchase reads. */
 const SUPPLIER_NIT = /^(nit( (del )?(proveedor|emisor|vendedor))?|rut)$/;
 
-/** A NIT that can tell two suppliers apart; one whose verification digit is wrong was misread. */
-function nitNumber(value: string | undefined): string | null {
+interface PrintedNit {
+  /** Without its verification digit. */
+  number: string;
+  /** Its verification digit is wrong: it does not say who it is, but it still tells two numbers apart. */
+  misread: boolean;
+}
+
+function readNit(value: string | undefined): PrintedNit | null {
   const read = value ? parseDocumentCell(value, 'nit') : null;
-  return read && !read.dv_mismatch ? read.document.number : null;
+  return read && { number: read.document.number, misread: read.dv_mismatch };
 }
 
 /**
@@ -97,6 +103,8 @@ export interface SupplierNit {
   own: string | null;
   /** Written by the person. */
   assigned: boolean;
+  /** The verification digit of `own` is wrong on every page that prints it. */
+  misread: boolean;
   /** `own`, the one the person corrected and the ones the next pages gave as theirs. */
   heads: string[];
   /** Every one read: a page may also print the one of the buyer as «NIT». */
@@ -125,17 +133,20 @@ export function readSupplierNit(stored: unknown): SupplierNit {
 }
 
 function supplierNitOf(header: DocumentHeader): SupplierNit {
-  const nits = (label: RegExp) => header.pairs.flatMap((p) => (label.test(headerKey(p.key)) ? (nitNumber(p.value) ?? []) : []));
+  const nits = (label: RegExp) => header.pairs.flatMap((p) => (label.test(headerKey(p.key)) ? (readNit(p.value) ?? []) : []));
+  const numbers = (list: readonly PrintedNit[]) => [...new Set(list.map((n) => n.number))];
   const read = nits(SUPPLIER_NIT);
-  const written = nitNumber(header.assigned.get('nit'));
-  const own = written ?? read[0] ?? null;
+  const printed = read.find((n) => !n.misread) ?? read[0];
+  const written = readNit(header.assigned.get('nit'));
+  const own = written ?? printed ?? null;
   return {
-    own,
+    own: own && own.number,
     assigned: written !== null,
-    heads: [...new Set([...(written ? [written] : []), ...read.slice(0, 1)])],
-    all: written ? [written, ...read] : read,
-    others: nits(OTHER_NIT),
-    named: written !== null || nits(NAMED_SUPPLIER_NIT).some((n) => n === own),
+    misread: own !== null && own.misread,
+    heads: numbers([...(written ? [written] : []), ...(printed ? [printed] : [])]),
+    all: numbers([...(written ? [written] : []), ...read]),
+    others: numbers(nits(OTHER_NIT)),
+    named: written !== null || nits(NAMED_SUPPLIER_NIT).some((n) => n.number === own?.number),
     name: header.assigned.get('supplier') ?? header.pairs.find((p) => SUPPLIER_NAME.test(headerKey(p.key)))?.value ?? null,
   };
 }
@@ -162,14 +173,16 @@ function isOthersNit(one: SupplierNit, other: SupplierNit): boolean {
 /**
  * What the NIT of two pages say of their supplier; `null` = one does not say
  * it. The check of the total and the purchases ask the same here, so that both
- * put together the same pages (u5-50). `same_number`: both print the same
- * invoice number; only then a page whose «NIT» is the one another page calls
- * «NIT cliente» is of the same invoice: two suppliers may use one number.
+ * put together the same pages (u5-50). A page whose «NIT» is the one another
+ * page calls «NIT cliente» is of the same invoice only when both print the
+ * same invoice number (`same_number`; two suppliers may use one number), or
+ * when its verification digit is wrong: it names nobody.
  */
 export function compareSupplierNit(current: SupplierNit, next: SupplierNit, same_number: boolean): 'same' | 'other' | null {
   if (!current.own || !next.own) return null;
   if (sharesNit(current, next)) return 'same';
-  return same_number && (isOthersNit(next, current) || isOthersNit(current, next)) ? null : 'other';
+  const ofOther = (one: SupplierNit, other: SupplierNit): boolean => (same_number || one.misread) && isOthersNit(one, other);
+  return ofOther(next, current) || ofOther(current, next) ? null : 'other';
 }
 
 /** The NIT of the pages put together so far, with one more. */
@@ -179,6 +192,7 @@ export function joinSupplierNit(current: SupplierNit, next: SupplierNit): Suppli
   return {
     own: wins ? next.own : current.own,
     assigned: current.assigned || next.assigned,
+    misread: (wins ? next : current).misread && !(agrees && current.own !== null && !next.misread),
     heads: agrees ? [...new Set([...current.heads, ...next.heads])] : wins ? next.heads : current.heads,
     all: [...new Set([...current.all, ...next.all])],
     others: [...new Set([...current.others, ...next.others])],
@@ -563,28 +577,44 @@ function pageFigures(tables: readonly DocumentTables[], whole: number): number[]
 
 /**
  * «Descuento: 10 %» in money. The same one that each line already brings, or
- * that is printed with its value too, is not another one.
+ * that is printed with its value too, is not another one. `again`: the same
+ * percentage may be one more, over what the lines leave.
  */
-function sharesOf(reading: LinesReading, { shares, adjustments }: PrintedFigures): Adjustment[] {
+function sharesOf(reading: LinesReading, { shares, adjustments, general }: PrintedFigures, again = false): Adjustment[] {
+  // With its value next to it, it is that one.
+  if (again && general.length) return [];
   return shares.flatMap((share): Adjustment[] => {
-    if (reading.off && Math.abs((reading.sum * share) / 100 - reading.off) <= 1) return [];
+    if (!again && reading.off && Math.abs((reading.sum * share) / 100 - reading.off) <= 1) return [];
     const amount = signed('discount', ((reading.sum - (reading.net ? reading.off : 0)) * share) / 100);
     return !amount || adjustments.some((a) => a.kind === 'discount' && Math.abs(a.amount - amount) <= 1) ? [] : [{ kind: 'discount', amount }];
   });
 }
 
 /**
- * The lines and their tax are of one base: the tax worked out after the
- * discount of each line, printed or not, only goes with that discount taken
+ * The lines, their tax and a percentage taken off them are of one base: what is
+ * worked out after the discount of each line only goes with that discount taken
  * off. 10.000 with 10 % and 19 % is 10.710, never 10.000 + 1.710.
  */
-function sameBase(readings: readonly LinesReading[]): (used: readonly Adjustment[]) => boolean {
+function sameBase(readings: readonly LinesReading[], printed: PrintedFigures): (reading: LinesReading, used: readonly Adjustment[]) => boolean {
   const net = readings.find((r) => r.net && r.off);
+  if (!net) return () => true;
   const taxOf = (reading: LinesReading | undefined): number => reading?.charges.find((c) => c.kind === 'tax')?.amount ?? 0;
   const [after, before] = [taxOf(net), taxOf(readings.find((r) => !r.net))];
-  if (!net || Math.abs(after - before) <= 1) return () => true;
-  return (used) =>
-    !used.some((a) => a.kind === 'tax' && Math.abs(a.amount - after) <= 1) || used.some((a) => a.kind === 'discount' && Math.abs(Math.abs(a.amount) - net.off) <= 1);
+  // «5 %» may be the rounding of what was taken off, and the discount printed
+  // below may add a general one to the ones of the lines. An advance is none.
+  const slack = Math.min(net.off / 2, Math.max(5, net.sum * 0.005));
+  // The tax worked out from that rounded discount moves along with it.
+  const near = Math.max(1, (Math.abs(before - after) / net.off) * slack);
+  const isAfter = (a: Adjustment): boolean => a.kind === 'tax' && Math.abs(after - before) > 1 && Math.abs(a.amount - after) <= near;
+  const isDiscount = ({ kind, amount }: Adjustment): boolean =>
+    kind === 'discount' && (Math.abs(Math.abs(amount) - net.off) <= 1 || printed.general.includes(amount));
+  const takesOff = (used: readonly Adjustment[]): boolean =>
+    used.reduce((sum, a) => sum + (isDiscount(a) ? Math.abs(a.amount) : 0), 0) >= net.off - slack;
+  return (reading, used) => {
+    const shares = reading.net ? [...sharesOf(reading, printed), ...sharesOf(reading, printed, true)] : [];
+    const isShare = (a: Adjustment): boolean => a.kind === 'discount' && shares.some((s) => s.amount === a.amount);
+    return used.some(isShare) ? takesOff(used.filter((a) => !isShare(a))) : !used.some(isAfter) || takesOff(used);
+  };
 }
 
 /**
@@ -592,12 +622,12 @@ function sameBase(readings: readonly LinesReading[]): (used: readonly Adjustment
  * print: 150.000 with 19 % and «Descuento 15.000» is 135.000 + 25.650. The
  * discount lowers the lines and their tax alike, whatever the rate of each.
  */
-function explainBeforeTax(total: number, reading: LinesReading, printed: PrintedFigures, margin: number): Adjustment[] | null {
+function explainBeforeTax(total: number, reading: LinesReading, printed: PrintedFigures, margin: number, again = false): Adjustment[] | null {
   const tax = reading.charges.find((c) => c.kind === 'tax')?.amount ?? 0;
   const base = reading.sum - (reading.net ? reading.off : 0);
-  if (!tax || base <= 0 || printed.adjustments.some((a) => a.kind === 'tax')) return null;
+  if (printed.several || !tax || base <= 0 || printed.adjustments.some((a) => a.kind === 'tax')) return null;
   const isOwn = (amount: number): boolean => reading.off > 0 && Math.abs(Math.abs(amount) - reading.off) <= 1;
-  const general = [...printed.general, ...sharesOf(reading, printed).map((a) => a.amount)].filter((amount) => !isOwn(amount));
+  const general = [...printed.general, ...sharesOf(reading, printed, again).map((a) => a.amount)].filter((amount) => !isOwn(amount));
   const apart = printed.adjustments.filter((a) => !(a.kind === 'discount' && (printed.general.includes(a.amount) || isOwn(a.amount))));
   const ways = [...general.map((amount) => [amount]), ...(general.length > 1 ? [general] : [])];
   for (const way of ways) {
@@ -629,9 +659,9 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   ].filter((r): r is LinesReading => r !== null);
   if (!readings.length) return null;
 
-  const known = (reading: LinesReading): Adjustment[] => {
+  const known = (reading: LinesReading, again = false): Adjustment[] => {
     if (against === 'subtotal') return [];
-    const own = [...adjustments, ...sharesOf(reading, printed)];
+    const own = [...adjustments, ...sharesOf(reading, printed, again)];
     const charges = [...own, ...reading.charges.filter((c) => !own.some((a) => a.kind === c.kind && Math.abs(a.amount - c.amount) <= 1))];
     // The lines are the subtotal with its VAT: adding it again would explain a
     // total that is wrong by just that much.
@@ -640,15 +670,19 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   };
   const marginOf = (reading: LinesReading, total: number): number =>
     reading.computed ? Math.max(tolerance(total), Math.min(reading.count * 0.5, Math.abs(total) * 0.001)) : tolerance(total);
-  const oneBase = sameBase(readings);
+  const oneBase = sameBase(readings, printed);
   const balance = (total: number): ImportDocumentTotalCheck | null => {
-    for (const reading of readings) {
-      const used = explain(total, reading.sum, known(reading), marginOf(reading, total), oneBase);
-      if (used) return totalCheck(against, total, reading, used, true, several);
-    }
-    for (const reading of against === 'total' ? readings : []) {
-      const used = explainBeforeTax(total, reading, printed, marginOf(reading, total));
-      if (used) return totalCheck(against, total, reading, used, true, several);
+    // Last, «10 %» of the invoice next to the 10 % of each line: one more.
+    const twice = printed.shares.length ? readings.filter((r) => r.net && r.off) : [];
+    for (const [list, again] of [[readings, false], [twice, true]] as const) {
+      for (const reading of list) {
+        const used = explain(total, reading.sum, known(reading, again), marginOf(reading, total), (charges) => oneBase(reading, charges));
+        if (used) return totalCheck(against, total, reading, used, true, several);
+      }
+      for (const reading of against === 'total' ? list : []) {
+        const used = explainBeforeTax(total, reading, printed, marginOf(reading, total), again);
+        if (used) return totalCheck(against, total, reading, used, true, several);
+      }
     }
     return null;
   };
@@ -698,9 +732,9 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   const pending = whole.length || printed.unnamed ? whole : unmatched;
   const main = finalOf(contested.length ? contested : pending);
   if (!main) return null;
-  // Nothing explains it: the difference is told by the closest reading.
+  // Nothing explains it: the difference is told by the closest reading, never by one already ruled out.
   const total = readings
-    .flatMap((reading) => [[], mainCharges(known(reading))].map((charges) => totalCheck(against, main.amount, reading, charges, false, several)))
+    .flatMap((reading) => [[], mainCharges(known(reading))].filter((charges) => oneBase(reading, charges)).map((charges) => totalCheck(against, main.amount, reading, charges, false, several)))
     .reduce((best, next) => (Math.abs(next.difference) < Math.abs(best.difference) ? next : best));
   return result(total, pending);
 }
@@ -725,8 +759,8 @@ function severalPrinted(parts: readonly PrintedFigures[]): PrintedFigures {
     against: 'total',
     totals: [{ amount: round(parts.reduce((sum, p) => sum + (finalOf(p.totals)?.amount ?? 0), 0)), money: true, bare: false, payable: true }],
     adjustments: parts.flatMap((p) => p.adjustments),
+    general: parts.flatMap((p) => p.general),
     // Each one is of the lines of its own invoice.
-    general: [],
     shares: [],
     subtotals: [],
     goods: [],
