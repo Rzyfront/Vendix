@@ -116,7 +116,7 @@ describe('LearningRouteEditorPage (QUI-1503)', () => {
 
   it('una ruta nueva empieza con el diseño escogido en la galería', async () => {
     await open();
-    expect(fixture.nativeElement.querySelectorAll('[data-testid="slide-strip"] li').length).toBe(5);
+    expect(fixture.nativeElement.querySelectorAll('[data-testid="slide-strip"] > li').length).toBe(5);
     expect(byId('slide-blocks')?.textContent).toContain('Bienvenidos a la ruta de meseros');
   });
 

@@ -125,7 +125,10 @@ export class LearningRouteEditorStore extends LearningEditorContext {
       onCleanup(() => clearTimeout(timer));
     });
     effect((onCleanup) => {
-      if (!this.doc() || !this.dirty() || this.held()) return;
+      // Lee `savedDoc` y no `dirty`: al terminar un guardado con más cambios escritos,
+      // `dirty` sigue en `true` y el efecto no volvería a programar el siguiente.
+      const doc = this.doc();
+      if (!doc || doc === this.savedDoc() || this.held()) return;
       if (untracked(this.saveState) === 'conflict') return;
       const timer = setTimeout(() => void this.save(), AUTOSAVE_MS);
       onCleanup(() => clearTimeout(timer));
