@@ -26,6 +26,7 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../../shared/components';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { CurrencyPipe as VendixCurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import {
   DIAN_CREDIT_NOTE_CONCEPTS,
@@ -44,6 +45,7 @@ import {
   buildPlatformNotePayload,
   estimateLineTotal,
   estimateLinesTotal,
+  lineDiscount,
   exceedsCreditBalance,
   toNumber,
   validatePlatformNote,
@@ -193,12 +195,21 @@ function readNoteError(err: unknown): string {
                       (ngModelChange)="patchLine(i, { quantity: toNum($event) })"
                     />
                     <app-input
-                      label="Precio unitario"
+                      [label]="
+                        line.inclusive_taxes
+                          ? 'Precio unitario (impuesto incluido)'
+                          : 'Precio unitario'
+                      "
                       [currency]="true"
                       [ngModel]="line.unit_price"
                       (ngModelChange)="patchLine(i, { unit_price: toNum($event) })"
                     />
                   </div>
+                  @if (discountOf(line); as discount) {
+                    <p class="text-xs text-text-secondary text-right">
+                      Descuento de la factura: −{{ discount | currency }}
+                    </p>
+                  }
                   <p class="text-xs text-text-secondary text-right">
                     Línea (con impuestos): {{ lineTotal(line) | currency }}
                   </p>
@@ -283,6 +294,7 @@ export class PlatformInvoiceNoteModalComponent {
   readonly reasonMax = NOTE_REASON_MAX_LENGTH;
   readonly toNum = toNumber;
   readonly lineTotal = estimateLineTotal;
+  readonly discountOf = lineDiscount;
 
   readonly loading = signal(false);
   readonly loadError = signal<string | null>(null);
@@ -294,6 +306,9 @@ export class PlatformInvoiceNoteModalComponent {
   readonly reason = signal('');
   readonly mode = signal<'total' | 'lines'>('total');
   readonly lines = signal<PlatformNoteFormLine[]>([]);
+
+  /** Same key for every retry while the modal stays open. */
+  private readonly requestKey = signal('');
 
   readonly isCredit = computed(() => this.noteType() === 'credit_note');
   readonly title = computed(() =>
@@ -367,6 +382,7 @@ export class PlatformInvoiceNoteModalComponent {
     this.loading.set(true);
     this.loadError.set(null);
     this.submitError.set(null);
+    this.requestKey.set(randomUuid());
     this.conceptCode.set('');
     this.reason.set('');
     this.mode.set('total');
@@ -398,6 +414,8 @@ export class PlatformInvoiceNoteModalComponent {
       unit_price: toNumber(l.unit_price),
       unit_code: l.unit_code,
       tax_rate: toNumber(l.tax_rate),
+      inclusive_taxes: l.inclusive?.taxes,
+      source: l.inclusive ?? undefined,
     }));
   }
 
@@ -408,6 +426,7 @@ export class PlatformInvoiceNoteModalComponent {
       unit_price: 0,
       unit_code: null,
       tax_rate: toNumber(data?.lines[0]?.tax_rate),
+      inclusive_taxes: data?.lines[0]?.inclusive?.taxes,
     };
   }
 
@@ -436,6 +455,7 @@ export class PlatformInvoiceNoteModalComponent {
       reason: this.reason(),
       mode: this.mode(),
       lines: this.lines(),
+      requestKey: this.requestKey(),
     });
     this.submitting.set(true);
     this.submitError.set(null);
@@ -461,7 +481,14 @@ export class PlatformInvoiceNoteModalComponent {
     const label = result.document_type === 'credit_note' ? 'Nota crédito' : 'Nota débito';
     const status = transmissionStatusLabel(result.dian_status);
     const text = `${label} ${result.document_number ?? ''} · DIAN: ${status}`.trim();
-    if (result.error_message || result.dian_status === 'rejected') {
+    if (result.idempotent_replay) {
+      const detail = result.error_message ? ` ${result.error_message}` : '';
+      this.toast.warning(
+        `${text}.${detail} No se creó otra; revísala en el listado.`,
+        'Esta nota ya existía',
+        6000,
+      );
+    } else if (result.error_message || result.dian_status === 'rejected') {
       this.toast.warning(
         `${text}. ${result.error_message ?? 'La DIAN rechazó la nota; puedes reintentar desde el listado.'}`,
         'Nota emitida con observaciones',

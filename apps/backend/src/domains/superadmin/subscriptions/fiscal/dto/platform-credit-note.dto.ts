@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsPositive,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
   MinLength,
@@ -83,11 +84,20 @@ class PlatformNoteLineDto {
 
   @IsOptional()
   @IsNumber(
-    { maxDecimalPlaces: 2 },
-    { message: 'unit_price debe ser un número con hasta 2 decimales.' },
+    { maxDecimalPlaces: 6 },
+    { message: 'unit_price debe ser un número con hasta 6 decimales.' },
   )
   @IsPositive({ message: 'unit_price debe ser mayor que 0.' })
   unit_price?: number;
+
+  /**
+   * Posición de la línea de la factura que se acredita. Sólo aplica con impuesto
+   * incluido: así la nota arrastra su descuento y la última cierra exacta.
+   */
+  @IsOptional()
+  @IsInt({ message: 'source_position debe ser un número entero.' })
+  @Min(1, { message: 'source_position mínimo es 1.' })
+  source_position?: number;
 
   /** Unidad de medida DIAN (UN/ECE rec. 20). Default 'NIU'; el mes es 'LUN', nunca 'MON'. */
   @IsOptional()
@@ -136,6 +146,10 @@ export class PlatformCreateCreditNoteDto {
   @Type(() => PlatformNoteLineDto)
   items?: PlatformNoteLineDto[];
 
+  /** Una por apertura del formulario: reintentar devuelve la misma nota. */
+  @IsOptional()
+  @IsUUID(undefined, { message: 'request_key debe ser un UUID.' })
+  request_key?: string;
 }
 
 export class PlatformCreateDebitNoteDto {
@@ -165,4 +179,8 @@ export class PlatformCreateDebitNoteDto {
   @Type(() => PlatformNoteLineDto)
   items?: PlatformNoteLineDto[];
 
+  /** Una por apertura del formulario: reintentar devuelve la misma nota. */
+  @IsOptional()
+  @IsUUID(undefined, { message: 'request_key debe ser un UUID.' })
+  request_key?: string;
 }
