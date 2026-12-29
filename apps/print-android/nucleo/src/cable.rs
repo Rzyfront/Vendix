@@ -20,6 +20,8 @@ const BYTES_PER_MS: u64 = 20;
 struct Cable<'a> {
     android: &'a dyn Android,
     usb: bool,
+    /// Por Bluetooth contestaba y dejó de hacerlo: cerrar puede botar el final de la hoja.
+    stuck: bool,
 }
 
 impl Wire for Cable<'_> {
@@ -36,22 +38,24 @@ impl Wire for Cable<'_> {
         if state != Health::Silent {
             // `GS r 1`: a diferencia de `DLE EOT`, contesta cuando le llega el turno,
             // es decir, después de imprimir todo lo anterior.
-            if self.write(&[0x1D, b'r', 1]) {
-                self.read(if self.usb { PRINTING_USB } else { PRINTING });
-            }
+            let wait = if self.usb { PRINTING_USB } else { PRINTING };
+            let answered = self.write(&[0x1D, b'r', 1]) && self.read(wait).is_some();
+            self.stuck = !self.usb && !answered;
         } else if !self.usb {
             std::thread::sleep(Duration::from_millis(500 + sent.min(BUFFER) as u64 / BYTES_PER_MS));
         }
     }
 }
 
-pub fn send(android: &dyn Android, key: &str, bytes: &[u8]) -> Result<Health, Fault> {
+/// `true`: se envió, pero a la impresora puede faltarle el final.
+pub fn send(android: &dyn Android, key: &str, bytes: &[u8]) -> Result<bool, Fault> {
     android.connect(key.to_owned()).map_err(String::from)?;
     let mut cable = Cable {
         android,
         usb: key.starts_with(USB),
+        stuck: false,
     };
     let result = deliver(&mut cable, bytes);
     let _ = android.disconnect();
-    result
+    result.map(|_| cable.stuck)
 }

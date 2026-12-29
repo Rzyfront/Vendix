@@ -37,7 +37,7 @@ pub fn run(rx: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, android: &Arc<dyn 
         match order {
             Order::Sheet(sheet, allowed_at) => {
                 let printer = lock(shared).settings.printer(&sheet.printer_key).cloned();
-                let outcome = put(&**android, &sheet, allowed_at, printer.as_ref())
+                let outcome = put(&**android, shared, &sheet, allowed_at, printer.as_ref())
                     .map_or_else(Outcome::from, |()| Outcome::Impreso);
                 if let Outcome::Fallo(why) | Outcome::Duda(why) = &outcome {
                     let name = printer.map_or(sheet.printer_key, |p| p.name);
@@ -60,7 +60,13 @@ pub fn run(rx: &Receiver<Order>, shared: &Arc<Mutex<Shared>>, android: &Arc<dyn 
     }
 }
 
-fn put(android: &dyn Android, s: &Sheet, allowed_at: SystemTime, printer: Option<&Printer>) -> Result<(), Fault> {
+fn put(
+    android: &dyn Android,
+    shared: &Mutex<Shared>,
+    s: &Sheet,
+    allowed_at: SystemTime,
+    printer: Option<&Printer>,
+) -> Result<(), Fault> {
     // Un reloj que retrocede no cuenta como espera.
     if allowed_at.elapsed().is_ok_and(|t| t > STALE) {
         return Err("El equipo estuvo suspendido antes de imprimir.".into());
@@ -84,7 +90,12 @@ fn put(android: &dyn Android, s: &Sheet, allowed_at: SystemTime, printer: Option
         head,
     )?;
     let copies = s.copies.clamp(1, MAX_COPIES) as usize;
-    deliver(android, printer, &sheet(&image, head, s.paper_width_mm).repeat(copies))
+    deliver(
+        android,
+        shared,
+        printer,
+        sheet(&image, head, s.paper_width_mm).repeat(copies),
+    )
 }
 
 fn test(android: &dyn Android, shared: &Arc<Mutex<Shared>>, key: &str) -> Result<(), Fault> {
@@ -102,7 +113,7 @@ fn test(android: &dyn Android, shared: &Arc<Mutex<Shared>>, key: &str) -> Result
     let date = android.now().map_err(String::from)?;
     let page = html::render(&sample_ticket(mark, date), printer.roll, layout, LOGO)?;
     let image = draw(android, page, html::MEASURE_JS.into(), layout, head)?;
-    deliver(android, &printer, &sheet(&image, head, paper))
+    deliver(android, shared, &printer, sheet(&image, head, paper))
 }
 
 /// El HTML ya en puntos, a todo el ancho del papel.
@@ -140,12 +151,33 @@ fn sheet(image: &Mono, head: Head, paper_mm: u32) -> Vec<u8> {
     out
 }
 
-fn deliver(android: &dyn Android, printer: &Printer, bytes: &[u8]) -> Result<(), Fault> {
-    match printer.address() {
-        Some(a) => net::send(*a.ip(), a.port(), bytes),
-        None => cable::send(android, &printer.key, bytes),
+/// Si el envío anterior se cortó (se acabó el papel, se cerró la app), la impresora sigue
+/// esperando el resto de una franja de imagen y tomaría por imagen el comienzo de esta hoja
+/// y por letras lo demás. Una franja entera en blanco la completa; lo que sobre son ceros,
+/// que no imprimen nada.
+pub fn deliver(
+    android: &dyn Android,
+    shared: &Mutex<Shared>,
+    printer: &Printer,
+    mut bytes: Vec<u8>,
+) -> Result<(), Fault> {
+    // Se anota antes de enviar, por si la app se cierra a mitad.
+    let before = lock(shared).set_halfway(&printer.key, true);
+    if before {
+        let widest = Head::full(80, Dpi::D203).dots / 8;
+        bytes.splice(..0, vec![0; (widest * escpos::BAND) as usize]);
     }
-    .map(|_| ())
+    let result = match printer.address() {
+        Some(a) => net::send(*a.ip(), a.port(), &bytes).map(|_| false),
+        None => cable::send(android, &printer.key, &bytes),
+    };
+    let after = match &result {
+        Ok(stuck) => *stuck,
+        // Si no se alcanzó a enviar nada, sigue como estaba.
+        Err(fault) => fault.doubtful || before,
+    };
+    lock(shared).set_halfway(&printer.key, after);
+    result.map(|_| ())
 }
 
 #[cfg(test)]

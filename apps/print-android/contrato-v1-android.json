@@ -8,7 +8,8 @@
           "name": "POS-58",
           "connection": "bluetooth",
           "paper_width_mm": 58,
-          "is_available": true
+          "is_available": true,
+          "status_message": "Emparejada"
         },
         {
           "key": "USB 0416:5011",

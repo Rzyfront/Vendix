@@ -131,7 +131,7 @@ pub struct Device {
 pub struct PrinterView {
     pub key: String,
     pub name: String,
-    /// «Lista» o qué le pasa.
+    /// «Lista», «Emparejada», «Conectada» o qué le pasa.
     pub state: String,
     pub ready: bool,
     pub paper_mm: u32,
@@ -197,6 +197,20 @@ impl Shared {
         }
     }
 
+    /// Anota si a esa impresora le puede faltar el final de una hoja. Devuelve lo que decía.
+    fn set_halfway(&mut self, key: &str, on: bool) -> bool {
+        let before = self.settings.halfway.contains(key);
+        if on != before {
+            if on {
+                self.settings.halfway.insert(key.to_owned());
+            } else {
+                self.settings.halfway.remove(key);
+            }
+            self.save();
+        }
+        before
+    }
+
     fn configured(&self, key: &str) -> Option<&Configured> {
         self.link.printers.iter().find(|c| c.printer_key == key)
     }
@@ -231,7 +245,7 @@ impl Shared {
                 connection: p.connection(),
                 paper_width_mm: p.roll.paper_mm(),
                 is_available: *ready,
-                status_message: (!ready || p.address().is_some()).then(|| text.clone()),
+                status_message: Some(text.clone()),
             })
         };
         self.settings.printers.iter().map(one).collect()
@@ -487,7 +501,9 @@ fn look(rx: &Receiver<()>, shared: &Arc<Mutex<Shared>>, android: &Arc<dyn Androi
                     Err(e) => (false, e),
                 },
                 None => match android.check(p.key.clone()) {
-                    Ok(()) => (true, "Lista".to_owned()),
+                    // Sin conectarse no se sabe si está encendida ni si tiene papel.
+                    Ok(()) if p.key.starts_with(settings::USB) => (true, "Conectada".to_owned()),
+                    Ok(()) => (true, "Emparejada".to_owned()),
                     Err(e) => (false, e.into()),
                 },
             };
@@ -527,8 +543,8 @@ mod tests {
         asked: Mutex<usize>,
         paper: Mutex<Vec<u8>>,
         off: bool,
-        /// Se corta después de esta cantidad de bytes.
-        cut: Option<usize>,
+        /// El primer envío se corta después de esta cantidad de bytes.
+        cut: Mutex<Option<usize>>,
     }
 
     impl Android for Fake {
@@ -553,9 +569,9 @@ mod tests {
                 *lock(&self.asked) += 1;
                 return Ok(());
             }
-            let keep = self.cut.unwrap_or(bytes.len());
-            lock(&self.paper).extend(&bytes[..keep]);
-            if self.cut.is_some() {
+            let cut = lock(&self.cut).take();
+            lock(&self.paper).extend(&bytes[..cut.unwrap_or(bytes.len())]);
+            if cut.is_some() {
                 Err("Se cortó.".to_owned().into())
             } else {
                 Ok(())
@@ -593,7 +609,7 @@ mod tests {
             answers: Mutex::new([0x12, 0x12, 0x00, 0x12, 0x12].into()),
             ..Fake::default()
         };
-        assert_eq!(cable::send(&ok, "USB 0416:5011", DATA), Ok(net::Health::Ready));
+        assert_eq!(cable::send(&ok, "USB 0416:5011", DATA), Ok(false));
         assert_eq!((lock(&ok.paper).as_slice(), *lock(&ok.asked)), (DATA, 5));
 
         // Sin papel no se manda nada y es seguro que no salió.
@@ -613,7 +629,7 @@ mod tests {
 
         // Se cortó a mitad: otra duda. Apagada: seguro que no salió.
         let cut = Fake {
-            cut: Some(4),
+            cut: Mutex::new(Some(4)),
             ..Fake::default()
         };
         assert!(
@@ -637,11 +653,82 @@ mod tests {
         let start = Instant::now();
         assert_eq!(
             cable::send(&silent, "Bluetooth 00:11:22:33:44:55", DATA),
-            Ok(net::Health::Silent)
+            Ok(false)
         );
         assert!(start.elapsed() >= Duration::from_millis(500));
         // No se le pregunta con `GS r` a quien no contesta: algunas lo imprimen.
         assert_eq!(*lock(&silent.asked), 1);
+    }
+
+    #[test]
+    fn a_bluetooth_printer_that_stops_answering_may_miss_the_end() {
+        let fake = Fake {
+            answers: Mutex::new([0x12, 0x12].into()),
+            ..Fake::default()
+        };
+        assert_eq!(cable::send(&fake, "Bluetooth 00:11:22:33:44:55", DATA), Ok(true));
+    }
+
+    /// Letras que saldrían sueltas en el papel: lo que llega fuera de una imagen.
+    fn stray(bytes: &[u8]) -> usize {
+        let (mut at, mut found) = (0, 0);
+        while at < bytes.len() {
+            at += match bytes[at..] {
+                [0x1D, b'v', b'0', _, wl, wh, hl, hh, ..] => {
+                    let n = |l: u8, h: u8| usize::from(l) | usize::from(h) << 8;
+                    8 + n(wl, wh) * n(hl, hh)
+                }
+                [0x1D, b'V', ..] => 4,
+                [0x1B | 0x1D, ..] => 2,
+                [c, ..] => {
+                    found += usize::from(c >= b' ');
+                    1
+                }
+                [] => unreachable!(),
+            };
+        }
+        found
+    }
+
+    #[test]
+    fn a_retry_after_a_cut_sheet_prints_no_stray_letters() {
+        let band = [&[0x1D, b'v', b'0', 0, 72, 0, 128, 0][..], &[b'U'; 72 * 128]].concat();
+        let sheet = [&[0x1B, b'@'][..], &band.repeat(3), b"\n", &[0x1D, b'V', 66, 0]].concat();
+        assert_eq!(stray(&sheet), 0);
+
+        let s = shared(&[("USB 0416:5011", "POS-80", Roll::Mm80)]);
+        let (file, printer) = (s.file.clone(), s.settings.printers[0].clone());
+        let s = Mutex::new(s);
+        let send = |fake: &Fake| worker::deliver(fake, &s, &printer, sheet.clone());
+        let halfway = || Settings::load(&file).halfway.contains(&printer.key);
+        // El primero, a mitad de los datos de una franja; el último, a mitad de su comando.
+        for cut in [4096, 8192, 12288, 16384, 20480, 6] {
+            let fake = Fake {
+                cut: Mutex::new(Some(cut)),
+                ..Fake::default()
+            };
+            assert!(send(&fake).unwrap_err().doubtful && halfway());
+            if cut > 6 {
+                assert!(stray(&[&sheet[..cut], &sheet].concat()) > 0, "{cut}: nada que arreglar");
+            }
+            // Apagada no recibe nada: hay que seguir recordándolo.
+            let off = Fake {
+                off: true,
+                ..Fake::default()
+            };
+            assert!(!send(&off).unwrap_err().doubtful && halfway());
+
+            assert_eq!(send(&fake), Ok(()));
+            assert!(!halfway());
+            let paper = lock(&fake.paper).clone();
+            assert_eq!(stray(&paper), 0, "cortada en {cut}");
+            assert!(paper.ends_with(&sheet));
+
+            // La siguiente ya no lleva nada de más.
+            assert_eq!(send(&fake), Ok(()));
+            assert_eq!(lock(&fake.paper).len(), paper.len() + sheet.len());
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     fn shared(printers: &[(&str, &str, Roll)]) -> Shared {
@@ -674,7 +761,7 @@ mod tests {
             ("USB 0416:5011", "USB Printing Support", Roll::Mm80),
         ]);
         s.health
-            .insert(s.settings.printers[0].key.clone(), (true, "Lista".into()));
+            .insert(s.settings.printers[0].key.clone(), (true, "Emparejada".into()));
         assert_eq!(s.reported(), None, "falta revisar una");
         let gone = "Desconectada. Revisa el cable y que esté encendida.";
         s.health

@@ -65,7 +65,7 @@ enum Align {
 
 /// Franjas de imagen de este alto: varias impresoras económicas tienen poca
 /// memoria y pierden líneas si reciben la imagen completa de una vez.
-const BAND: u32 = 128;
+pub const BAND: u32 = 128;
 
 struct Builder {
     out: Vec<u8>,

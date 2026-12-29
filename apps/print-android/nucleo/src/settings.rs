@@ -1,6 +1,7 @@
 //! Lo que este equipo recuerda, en un archivo de la carpeta privada de la app.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::net::SocketAddrV4;
 use std::path::Path;
 use vendix_print_core::paper::{Dpi, Roll};
@@ -49,6 +50,9 @@ pub struct Settings {
     pub server: String,
     pub last_number: u32,
     pub printers: Vec<Printer>,
+    /// Las que quizá recibieron una hoja a medias. Sobrevive a que se cierre la app: la
+    /// impresora sigue esperando el resto.
+    pub halfway: BTreeSet<String>,
 }
 
 impl Settings {
