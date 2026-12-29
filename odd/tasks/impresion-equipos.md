@@ -15,6 +15,7 @@ Decisiones:
 
 - Precedencia: regla de estación o caja → lo que eligió el equipo → «Todo» → (tickets de la caja, solo comanda automática) →
   respaldo → navegador. Está en `decidePrint` y es el único lugar que decide.
+- Cuentas y reservas sin regla propia salen en el equipo en «Todo»; siguen a los tickets solo si ninguno las recibe.
 - `print_routes` sigue siendo la fuente de las reglas. `print_sheet_routes` guarda solo cuentas y reservas, que antes no se
   podían elegir. «Nada» no se guarda: es no tener «Todo» ni reglas.
 - El equipo marcado para comandas pasa a ser un equipo con navegador, uno más de la vista.

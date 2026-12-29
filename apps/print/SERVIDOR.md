@@ -50,7 +50,7 @@ comanda automática y la tabla «Qué sale y dónde» (`GET /overview`). Precede
   estaba en cola pasa solo si es **seguro que no salió**: `pending` sin reclamar o `failed`. Lo que quedó `needs_review` no se
   mueve. Tampoco va al respaldo si él ya saca una copia de esa hoja.
 - Cuentas y precuentas (`bill`) y reservas y plan separé (`reservation`) se asignan en `print_sheet_routes`; sin regla propia
-  siguen a los tickets.
+  salen en el equipo en «Todo» y, si ninguno las recibe, siguen a los tickets.
 - Equipo con navegador (`kind = 'browser'`): un computador con Vendix abierto. Toma los trabajos con la sesión de la persona
   (`POST browser-agents/claim`, `…/jobs/:id/start`, `…/jobs/:id/result`) y solo recibe los documentos que ella puede ver.
 

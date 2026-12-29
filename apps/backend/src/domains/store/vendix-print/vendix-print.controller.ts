@@ -107,10 +107,9 @@ export class VendixPrintController {
   @Patch('printers/:id')
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async updatePrinter(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrintPrinterDto) {
-    return this.responseService.updated(
-      await this.agents.updatePrinter(id, dto),
-      'Impresora actualizada',
-    );
+    const printer = await this.agents.updatePrinter(id, dto);
+    this.announceChange(id);
+    return this.responseService.updated(printer, 'Impresora actualizada');
   }
 
   @Post('printers/:id/test')

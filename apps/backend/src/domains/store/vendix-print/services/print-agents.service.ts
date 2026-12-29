@@ -243,20 +243,26 @@ export class PrintAgentsService {
       if (conflicts.other_all || conflicts.other_rules) {
         throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_CONFLICT_001, undefined, conflicts);
       }
+      // Primero queda este en «Todo»: si algo falla después, nada se queda sin equipo.
+      await this.setPrintsAll(id, true);
       if (other_all === 'replace') {
         const leaving = (await this.routes.generalAgents()).filter((a) => a.prints_all && a.id !== id);
         await this.routes.keepOtherPapers(leaving, papers);
         await this.prisma.print_agents.updateMany({ where: others, data: { prints_all: false } });
       }
       if (other_rules === 'replace') await this.routes.releaseOthers(mine, papers);
-    } else if (mode === 'none') {
-      await this.routes.releasePrinters(mine);
+      return { id };
     }
+    if (mode === 'none') await this.routes.releasePrinters(mine);
+    await this.setPrintsAll(id, false);
+    return { id };
+  }
+
+  private async setPrintsAll(id: number, prints_all: boolean): Promise<void> {
     await this.prisma.print_agents.updateMany({
       where: { id, revoked_at: null },
-      data: { prints_all: mode === 'all' },
+      data: { prints_all },
     });
-    return { id };
   }
 
   private async linkedAgent(id: number) {

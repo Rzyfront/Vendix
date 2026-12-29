@@ -1,5 +1,7 @@
 import { buildVendixPrint, inStore } from '../../../testing/vendix-print.fixture';
 import { visibleJobs } from './utils/print-access.util';
+import { PRINT_CHOICES_EVENT } from './vendix-print.constants';
+import { VendixPrintController } from './vendix-print.controller';
 
 /**
  * QUI-1494 — cada equipo elige qué imprime. Precedencia: regla de área o caja, lo que
@@ -100,6 +102,36 @@ describe('qué imprime cada equipo (QUI-1494)', () => {
     expect(t.names((await t.send('pos_sale_ticket')).jobs)).toEqual(['Caja']);
   });
 
+  it('con la caja en «Todo», elegir tickets en otro equipo no se lleva las cuentas ni las reservas', async () => {
+    const t = setup();
+    t.route(STORE, 'pos_sale_ticket', t.bodega.printers[0]);
+    // Sin nadie en «Todo», siguen a los tickets como siempre.
+    expect((await t.bill(9)).job?.printer.name).toBe('Bodega');
+    t.caja.agent.prints_all = true;
+    expect(t.names((await t.send('pos_sale_ticket', 9)).jobs)).toEqual(['Bodega']);
+    expect((await t.bill(9)).job?.printer.name).toBe('Caja');
+    expect(t.names((await t.send('pos_sale_ticket', 9, { notices: ['pre_bill'] })).jobs)).toEqual(['Caja']);
+    const rows = await t.at(() => t.destinations.overview());
+    const where = (format: string) =>
+      rows.filter((r) => r.format_type === format).map((r) => r.places[0]?.printer_name);
+    expect([where('pos_sale_ticket'), where('bill'), where('reservation')]).toEqual([['Bodega'], ['Caja'], ['Caja']]);
+    // Si la caja no recibe de esa persona, la cuenta vuelve a seguir a los tickets.
+    t.caja.agent.only_user_ids = [8];
+    expect((await t.bill(9)).job?.printer.name).toBe('Bodega');
+  });
+
+  it('volver a encender una impresora avisa: las comandas que la esperaban la buscan', async () => {
+    const t = setup();
+    const events = { emit: jest.fn() };
+    const responses = { updated: (data: unknown) => data };
+    const controller = new VendixPrintController(
+      t.agents, t.routes, t.jobs, t.agentJobs, t.destinations, t.hub, responses as any, events as any,
+    );
+    t.caja.printers[0].is_active = false;
+    await t.at(() => controller.updatePrinter(t.caja.printers[0].id, { is_active: true }));
+    expect(events.emit).toHaveBeenCalledWith(PRINT_CHOICES_EVENT, { store_id: STORE });
+  });
+
   it('«Desde dónde»: solo recibe de las personas, cajas y áreas elegidas', async () => {
     const t = setup();
     Object.assign(t.caja.agent, { prints_all: true, only_user_ids: [9], only_cash_register_ids: [31] });
@@ -153,6 +185,20 @@ describe('qué imprime cada equipo (QUI-1494)', () => {
       await set({ other_rules: 'replace' });
       expect(t.names((await t.send('kitchen_ticket')).jobs)).toEqual(['Caja']);
     });
+  });
+
+  it('si «Pasan aquí» falla a la mitad, este equipo ya quedó en «Todo» y nada se queda sin salir', async () => {
+    const t = setup();
+    t.bodega.agent.prints_all = true;
+    t.route(STORE, 'kitchen_ticket', t.cocina.printers[0]);
+    jest.spyOn(t.routes, 'releaseOthers').mockRejectedValueOnce(new Error('sin base'));
+    await expect(
+      t.at(() =>
+        t.agents.setCoverage(t.caja.agent.id, { mode: 'all', other_all: 'replace', other_rules: 'replace' }),
+      ),
+    ).rejects.toThrow('sin base');
+    expect(t.names((await t.send('pos_sale_ticket')).jobs)).toEqual(['Caja']);
+    expect(t.names((await t.send('kitchen_ticket')).jobs)).toEqual(['Cocina']);
   });
 
   describe('una caja de rollo y una oficina con impresora de hojas', () => {
@@ -348,6 +394,25 @@ describe('qué imprime cada equipo (QUI-1494)', () => {
       t.route(STORE, 'kitchen_ticket', t.cocina.printers[0]);
       expect(await rowsOf(t, 'kitchen_ticket')).toMatchObject([{ issue: null, source: 'choice', scope_name: null }]);
       expect(await rowsOf(t, 'pos_sale_ticket')).toMatchObject([{ issue: 'nobody', places: [] }]);
+    });
+
+    it('la impresora de tickets cuenta para las comandas solo si salen solas', async () => {
+      const t = setup();
+      t.route(STORE, 'pos_sale_ticket', t.caja.printers[0]);
+      const { settings } = t.db.rows('store_settings')[0];
+      // Apagada «Enviar a cocina al pedir»: tocar «Imprimir comanda» abre el navegador.
+      expect(await rowsOf(t, 'kitchen_ticket')).toMatchObject([{ issue: 'nobody', source: 'browser', places: [] }]);
+      expect((await t.send('kitchen_ticket')).jobs).toEqual([]);
+      settings.restaurant.kitchen_auto_fire = { enabled: true };
+      expect(await rowsOf(t, 'kitchen_ticket')).toMatchObject([
+        { issue: 'auto_only', source: 'register', places: [{ printer_name: 'Caja' }] },
+      ]);
+      // Con respaldo, la que se imprime a mano también tiene por dónde salir.
+      t.bodega.agent.is_backup = true;
+      expect(await rowsOf(t, 'kitchen_ticket')).toMatchObject([
+        { issue: null, source: 'register', backup: { printer_name: 'Bodega' } },
+      ]);
+      expect(t.names((await t.send('kitchen_ticket')).jobs)).toEqual(['Bodega']);
     });
 
     it('separa por área o caja solo si salen distinto', async () => {

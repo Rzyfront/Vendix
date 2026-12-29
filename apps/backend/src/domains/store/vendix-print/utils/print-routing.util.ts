@@ -122,6 +122,8 @@ export function backupPlace(general: GeneralPrintAgent[], paper: PaperKind): Pri
  *  1. la regla de su estación o caja;
  *  2. lo que eligió un equipo para ese documento (la regla general);
  *  3. los equipos en «Todo»;
+ *     `inherited`: la regla de tickets, solo para una cuenta o reserva que nadie
+ *     eligió y que ningún equipo en «Todo» recibe;
  *  4. `register`: la impresora de tickets de la caja, solo para la comanda que sale
  *     sola (QUI-1484);
  *  5. el equipo de respaldo;
@@ -133,17 +135,19 @@ export function backupPlace(general: GeneralPrintAgent[], paper: PaperKind): Pri
  */
 export function decidePrint(options: {
   route: ActivePrintRoute | null;
+  inherited?: ActivePrintRoute | null;
   general: GeneralPrintAgent[];
   paper: PaperKind;
   origin: SheetOrigin;
   register?: ActivePrintRoute | null;
   now?: number;
 }): PrintDecision {
-  const { route, general, paper, origin, register, now } = options;
+  const { general, paper, origin, register, now } = options;
   const backup = backupPlace(general, paper);
   const all = general
     .filter((agent) => agent.prints_all && acceptsFrom(agent, origin))
     .flatMap((agent) => generalPlace(agent, paper) ?? []);
+  const route = options.route ?? (all.length === 0 ? options.inherited : null);
 
   let decision: PrintDecision;
   if (route) {

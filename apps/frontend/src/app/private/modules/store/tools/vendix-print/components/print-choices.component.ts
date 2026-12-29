@@ -54,6 +54,20 @@ interface ChoiceRow {
   open: boolean;
 }
 
+/** Los otros equipos que hoy sacan un documento, y por qué. */
+interface OtherAgents {
+  agents: PrintAgent[];
+  /** `rule`: por esa misma regla. `general`: por la de todas las áreas o cajas. */
+  via: 'rule' | 'general' | 'all' | null;
+  /** Con «En los dos», sus impresoras entran en la regla nueva. */
+  partners: number[];
+}
+
+const NOBODY: OtherAgents = { agents: [], via: null, partners: [] };
+
+const quoted = (agents: PrintAgent[]) =>
+  new Intl.ListFormat('es').format(agents.map((a) => `«${a.name}»`));
+
 const COPIES = [
   { value: 0, label: 'Copias de la plantilla' },
   { value: 1, label: '1 copia' },
@@ -232,8 +246,8 @@ export class PrintChoicesComponent {
     );
     const chosen = this.agent().printers.find((p) => p.id === printerId);
     const printers = chosen && !usable.includes(chosen) ? [...usable, chosen] : usable;
-    const others = this.otherNames(routes);
-    const all_ = this.otherInAll(paper, doc.scope, scopeId, all);
+    const other = this.othersOf(doc.formats, paper, doc.scope, scopeId, all);
+    const others = quoted(other.agents);
 
     let note: string | null = null;
     if (chosen && !usable.includes(chosen)) {
@@ -243,18 +257,20 @@ export class PrintChoicesComponent {
     } else if (on && mine.length < doc.formats.length) {
       note = 'Quedó a medias: apágalo y vuelve a encenderlo.';
     } else if (on) {
-      note = others ? `También sale en ${others}.` : null;
+      note = other.via === 'rule' ? `También sale en ${others}.` : null;
     } else if (usable.length === 0) {
       note = `Este equipo no tiene impresora de ${paper === 'sheet' ? 'hojas' : 'rollo'}.`;
-    } else if (others) {
+    } else if (other.via === 'rule') {
       note = `Hoy sale en ${others}.`;
     } else if (
       scopeId !== null &&
       all.some((r) => r[field!] === null && printersOfRoute(r).some((id) => this.mine().has(id)))
     ) {
       note = `Ya sale aquí, con todas las ${field === 'kds_id' ? 'áreas' : 'cajas'}.`;
-    } else if (all_ && !this.agent().prints_all) {
-      note = `Hoy sale en «${all_.name}», que imprime todo.`;
+    } else if (other.via === 'general') {
+      note = `Hoy sale en ${others}, con todas las ${field === 'kds_id' ? 'áreas' : 'cajas'}.`;
+    } else if (other.via === 'all' && !this.agent().prints_all) {
+      note = `Hoy sale en ${others}, que ${other.agents.length > 1 ? 'imprimen' : 'imprime'} todo.`;
     }
     return {
       key: `${doc.formats[0]}-${scopeId ?? 'all'}-${this.attempt()}`,
@@ -273,32 +289,60 @@ export class PrintChoicesComponent {
     };
   }
 
-  /** «Cocina» y «Bodega»: los otros equipos que ya tienen esa regla. */
-  private otherNames(routes: PrintRoute[]): string {
-    const ids = new Set(routes.flatMap(printersOfRoute));
-    const names = this.agents()
-      .filter((a) => a.id !== this.agent().id && a.printers.some((p) => p.is_active && ids.has(p.id)))
-      .map((a) => `«${a.name}»`);
-    return new Intl.ListFormat('es').format(names);
-  }
-
-  /** Otro equipo en «Todo» que hoy saca ese documento, o el de esa área o caja. */
-  private otherInAll(
+  /** Lo que se elige junto puede salir distinto: se nombran todos los equipos. */
+  private othersOf(
+    formats: readonly RouteFormat[],
     paper: 'roll' | 'sheet',
     field: ScopeField | undefined,
     scopeId: number | null,
     routes: PrintRoute[],
-  ): PrintAgent | undefined {
-    // Un área o caja sigue primero a la regla de todas.
-    if (field && scopeId !== null && routes.some((r) => r[field] === null)) return undefined;
+  ): OtherAgents {
+    const found = formats
+      .map((f) => this.others(paper, field, scopeId, routes.filter((r) => r.format_type === f)))
+      .filter((other) => other.via !== null);
+    const via = (['rule', 'general', 'all'] as const).find((v) => found.some((o) => o.via === v));
+    if (!via) return NOBODY;
+    const agents = [...new Set(found.flatMap((other) => other.agents))];
+    return { agents, via, partners: found.flatMap((other) => other.partners) };
+  }
+
+  /** Quién más saca hoy un documento, en el mismo orden que decide el servidor. */
+  private others(
+    paper: 'roll' | 'sheet',
+    field: ScopeField | undefined,
+    scopeId: number | null,
+    routes: PrintRoute[],
+  ): OtherAgents {
+    const active = (a: PrintAgent, ids: number[]) =>
+      a.printers.filter((p) => p.is_active && ids.includes(p.id)).map((p) => p.id);
+    const isOther = (a: PrintAgent) => a.id !== this.agent().id;
     const accepts = (a: PrintAgent) => {
       if (!field || scopeId === null) return true;
       const only = field === 'kds_id' ? a.only_kds_ids : a.only_cash_register_ids;
       return only.length === 0 || only.includes(scopeId);
     };
-    return this.agents().find(
-      (a) => a.id !== this.agent().id && a.prints_all && accepts(a) && generalPrinter(a, paper),
+    const scopeOf = (r: PrintRoute) => (field ? r[field] : null);
+
+    const own = routes.filter((r) => scopeOf(r) === scopeId).flatMap(printersOfRoute);
+    const named = this.agents().filter((a) => isOther(a) && active(a, own).length > 0);
+    if (named.length) return { agents: named, via: 'rule', partners: [] };
+
+    // Un área o caja sin la suya sigue primero a la regla de todas.
+    if (scopeId !== null) {
+      const general = routes.filter((r) => scopeOf(r) === null).flatMap(printersOfRoute);
+      const holders = this.agents().filter((a) => accepts(a) && active(a, general).length > 0);
+      const agents = holders.filter(isOther);
+      if (agents.length) {
+        return { agents, via: 'general', partners: agents.flatMap((a) => active(a, general)) };
+      }
+      if (holders.length) return NOBODY;
+    }
+
+    const all = this.agents().filter(
+      (a) => isOther(a) && a.prints_all && accepts(a) && generalPrinter(a, paper),
     );
+    if (all.length === 0) return NOBODY;
+    return { agents: all, via: 'all', partners: all.map((a) => generalPrinter(a, paper)!.id) };
   }
 
   protected toggleOpen(row: ChoiceRow): void {
@@ -310,33 +354,30 @@ export class PrintChoicesComponent {
     const printer_id = line.printers[0]?.value;
     if (!printer_id) return;
     const paper = this.scopes().papers?.[line.formats[0]] ?? 'roll';
-    const named = this.otherNames(line.routes);
     const ofDocument = this.routes().filter((r) => line.formats.includes(r.format_type));
-    const inAll = named
-      ? undefined
-      : this.otherInAll(paper, line.field, line.scopeId, ofDocument);
-    const other = named || (inAll && `«${inAll.name}»`);
+    const others = (formats: readonly RouteFormat[]) =>
+      this.othersOf(formats, paper, line.field, line.scopeId, ofDocument);
+    const { agents } = others(line.formats);
     let copy = false;
-    if (other) {
+    if (agents.length) {
       const answer = await this.dialog.confirmChoice({
         title: 'Otro equipo ya lo imprime',
-        message: `${line.label}: hoy sale en ${other}. ¿Dónde debe salir?`,
+        message: `${line.label}: hoy sale en ${quoted(agents)}. ¿Dónde debe salir?`,
         confirmText: 'Solo aquí',
-        cancelText: 'En los dos',
+        cancelText: agents.length > 1 ? 'En todos' : 'En los dos',
       });
       if (answer === 'dismiss') return this.revert();
       copy = answer === 'cancel';
     }
-    const partner = copy && inAll ? generalPrinter(inAll, paper) : undefined;
+    // Se mira antes de guardar: la regla nueva cambia quién lo saca.
+    const partners = line.formats.map((format) => (copy ? others([format]).partners : []));
     await this.save(async () => {
-      for (const format_type of line.formats) {
+      for (const [i, format_type] of line.formats.entries()) {
         const target = { format_type, ...this.scopeOf(line) };
         await firstValueFrom(this.api.saveRoute({ ...target, printer_id, ...(copy && { copy }) }));
-        // El que imprime todo deja de recibir lo que tiene regla: su copia va en ella.
-        if (partner) {
-          await firstValueFrom(
-            this.api.saveRoute({ ...target, printer_id: partner.id, copy: true }),
-          );
+        // Los que lo sacaban sin regla propia dejan de recibirlo: su copia va en ella.
+        for (const id of partners[i]) {
+          await firstValueFrom(this.api.saveRoute({ ...target, printer_id: id, copy: true }));
         }
       }
     });

@@ -493,6 +493,39 @@ describe('VendixPrintPage', () => {
       ]);
     });
 
+    it('elegir un área que otro equipo saca con todas también pregunta, y puede salir en los dos', async () => {
+      const stations = [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }];
+      const all = route({ format_type: 'kitchen_ticket', printer_id: 20 });
+      await openChoices({ ...NONE, stations }, [all], [agent(), BODEGA]);
+      one('scopes-kitchen_ticket')!.click();
+      await settle();
+      expect(line('kitchen_ticket-2').text).toContain('Hoy sale en «PC bodega», con todas las áreas.');
+      dialog.confirmChoice.and.resolveTo('cancel');
+      line('kitchen_ticket-2').toggle.click();
+      await settle();
+      expect(dialog.confirmChoice.calls.mostRecent().args[0].message).toContain('«PC bodega»');
+      expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+        { format_type: 'kitchen_ticket', kds_id: 2, printer_id: 7, copy: true },
+        { format_type: 'kitchen_ticket', kds_id: 2, printer_id: 20, copy: true },
+      ]);
+    });
+
+    it('con dos en «Todo» la pregunta nombra a los dos y ninguno deja de recibirlo', async () => {
+      const office = agent({
+        id: 3, name: 'PC oficina', prints_all: true,
+        printers: [{ ...agent().printers[0], id: 30, agent_id: 3, name: 'Oficina' }],
+      });
+      await openChoices(NONE, [], [agent(), { ...BODEGA, prints_all: true }, office]);
+      expect(line('cash_session_close-all').text).toContain('Hoy sale en «PC bodega» y «PC oficina», que imprimen todo.');
+      dialog.confirmChoice.and.resolveTo('cancel');
+      line('cash_session_close-all').toggle.click();
+      await settle();
+      const [question] = dialog.confirmChoice.calls.mostRecent().args;
+      expect(question.message).toContain('«PC bodega» y «PC oficina»');
+      expect(question.cancelText).toBe('En todos');
+      expect(api.saveRoute.calls.allArgs().map(([r]) => r.printer_id)).toEqual([7, 20, 30]);
+    });
+
     it('la pregunta dice que las hojas siguen en el equipo que sí las imprime', async () => {
       const laser = { ...BODEGA.printers[0], id: 21, name: 'Láser', paper_width_mm: 216 };
       const office = { ...BODEGA, printers: [...BODEGA.printers, laser] };
@@ -650,6 +683,15 @@ describe('VendixPrintPage', () => {
       expect(one('overview-quotation-all')!.textContent).toContain('Sale en 2');
       expect(one('overview-dispatch_note-all')!.textContent).toContain('Respaldo');
       expect(one('overview-purchase_order-all')!.textContent).toContain('Sin respaldo');
+    });
+
+    it('si solo las comandas automáticas tienen por dónde salir, no dice «Listo»', async () => {
+      api.routeScopes.and.returnValue(of({ ...NONE, stations: [{ id: 1, name: 'Parrilla' }] }));
+      await openOverview([outcome({ format_type: 'kitchen_ticket', source: 'register', issue: 'auto_only' })]);
+      const row = one('overview-kitchen_ticket-all')!.textContent;
+      expect(row).toContain('Solo las automáticas');
+      expect(row).toContain('Las que se impriman a mano, desde el navegador');
+      expect(row).not.toContain('Listo');
     });
 
     it('la prueba sale con el nombre del documento en cada impresora', async () => {

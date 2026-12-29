@@ -75,8 +75,8 @@ export type DirectPrintFormat = (typeof ROUTE_FORMATS)[number];
 
 /**
  * QUI-1494 — lo que se asigna aparte sin ser una plantilla: `bill`, cuentas y
- * precuentas; `reservation`, reservas y plan separé. Sin regla propia siguen a los
- * tickets, como antes de poder elegirlas.
+ * precuentas; `reservation`, reservas y plan separé. Sin regla propia ni equipo en
+ * «Todo» siguen a los tickets, como antes de poder elegirlas.
  */
 export const SHEET_ROUTE_FORMATS = ['bill', 'reservation'] as const;
 export type SheetRouteFormat = (typeof SHEET_ROUTE_FORMATS)[number];

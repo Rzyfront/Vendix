@@ -44,7 +44,7 @@ const WHY: Record<PrintOverviewRow['source'], string> = {
   rule: 'Elegido para esta área o caja',
   choice: 'Elegido en el equipo',
   all: 'Imprime todo',
-  register: 'Las que salen solas, con los tickets. Las demás, desde el navegador',
+  register: 'Las que salen solas, con los tickets',
   backup: 'Respaldo',
   browser: 'Se abre la ventana de impresión de quien imprime',
 };
@@ -84,13 +84,20 @@ function overviewLine(row: PrintOverviewRow, label: string, split: boolean): Ove
         ? ['Otro papel', 'warning']
         : row.issue === 'not_ready'
           ? ['No está listo', 'error']
-          : row.places.length > 1
-            ? [`Sale en ${row.places.length}`, 'warning']
-            : ['Listo', 'success'];
+          : row.issue === 'auto_only'
+            ? ['Solo las automáticas', 'warning']
+            : row.places.length > 1
+              ? [`Sale en ${row.places.length}`, 'warning']
+              : ['Listo', 'success'];
   const why = [
     row.issue === 'paper'
       ? 'Su plantilla es de otro papel: sale desde el navegador'
       : WHY[row.source],
+    row.source === 'register' &&
+      (row.backup
+        ? 'Las que se impriman a mano, en el respaldo'
+        : (row.issue === 'auto_only' || row.issue === 'not_ready') &&
+          'Las que se impriman a mano, desde el navegador'),
     row.issue === 'not_ready' && !row.backup && 'Sin respaldo: espera a que ese equipo vuelva',
     row.source !== 'backup' && row.backup && `Respaldo: ${row.backup.agent_name}`,
     main?.only_some_people && 'Solo de algunas personas',

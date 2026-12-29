@@ -34,7 +34,7 @@ export const PRINT_DOCUMENTS: readonly PrintDocumentGroup[] = [
         label: 'Cuentas y precuentas',
         formats: ['bill'],
         scope: 'cash_register_id',
-        hint: 'Si ningún equipo las elige, salen con los tickets.',
+        hint: 'Si ningún equipo las elige ni imprime todo, salen con los tickets.',
       },
       {
         label: 'Tickets y facturas',
@@ -45,7 +45,7 @@ export const PRINT_DOCUMENTS: readonly PrintDocumentGroup[] = [
       {
         label: 'Reservas y plan separé',
         formats: ['reservation'],
-        hint: 'Si ningún equipo las elige, salen con los tickets.',
+        hint: 'Si ningún equipo las elige ni imprime todo, salen con los tickets.',
       },
     ],
   },

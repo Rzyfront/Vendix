@@ -192,7 +192,8 @@ export interface PrintOverviewRow {
     only_some_people: boolean;
   }[];
   backup: { printer_name: string; agent_name: string } | null;
-  issue: 'nobody' | 'paper' | 'not_ready' | null;
+  /** `auto_only`: sale la comanda automática; la que alguien imprime a mano, no. */
+  issue: 'nobody' | 'paper' | 'not_ready' | 'auto_only' | null;
 }
 
 /** Una hoja que este navegador, como equipo que imprime, tiene que sacar. */
