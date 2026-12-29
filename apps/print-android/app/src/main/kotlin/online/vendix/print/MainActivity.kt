@@ -4,7 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
@@ -65,6 +67,10 @@ class MainActivity : Activity() {
         find<EditText>(R.id.codigo).setOnEditorActionListener { _, _, _ -> pair().let { true } }
         click(R.id.desvincular) { unlink() }
         click(R.id.agregar) { add() }
+        // En los ajustes y no con la pregunta de Android, que no sale más si ya la rechazaron.
+        click(R.id.avisos_abrir) {
+            go(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
     }
 
     override fun onResume() {
@@ -117,6 +123,8 @@ class MainActivity : Activity() {
             else -> " · ${s.openSheets} impresiones en curso"
         }
         find<TextView>(R.id.version).text = "Versión ${s.version}"
+        val notices = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        find<View>(R.id.avisos).visibility = visible(s.linked && !notices)
         showBattery(s.linked)
 
         val drawn = s.printers + s.testing
@@ -143,7 +151,11 @@ class MainActivity : Activity() {
             findViewById<View>(R.id.probar).apply {
                 isEnabled = !testing
                 contentDescription = "Imprimir prueba en ${p.name}"
-                setOnClickListener { bridge?.test(p.key) }
+                setOnClickListener {
+                    val blocked = Cables.usbPrinters(context)
+                        .firstOrNull { Cables.usbKey(it) == p.key && !Cables.usb(context).hasPermission(it) }
+                    if (blocked == null) bridge?.test(p.key) else askForUsb(blocked, insist = true)
+                }
             }
             findViewById<View>(R.id.quitar).apply {
                 contentDescription = "Quitar ${p.name}"
@@ -284,7 +296,7 @@ class MainActivity : Activity() {
         }
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
             ?: return toast("Este equipo no tiene Bluetooth.")
-        val devices = if (adapter.isEnabled) adapter.bondedDevices.toList() else emptyList()
+        val devices = if (adapter.isEnabled) adapter.bondedDevices.filter { it.bluetoothClass?.majorDeviceClass !in NEVER_PRINTERS } else emptyList()
         choose("Impresora Bluetooth", "Enciende el Bluetooth y empareja la impresora. El PIN casi siempre es 0000 o 1234.", devices, ::radioName) {
             choosePaper("¿Qué papel usa?") { mm, dpi -> bridge?.addCable(Cables.bluetoothKey(it), radioName(it), mm, dpi) }
         }.setNeutralButton("Emparejar otra") { _, _ -> go(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }.show()
@@ -298,7 +310,7 @@ class MainActivity : Activity() {
         choose("Impresora USB", "No se ve ninguna impresora. Conéctala con el adaptador, enciéndela y vuelve a intentar.", devices, ::cableName) {
             choosePaper("¿Qué papel usa?") { mm, dpi ->
                 bridge?.addCable(Cables.usbKey(it), cableName(it), mm, dpi)
-                askForUsb(it)
+                askForUsb(it, insist = true)
             }
         }.show()
     }
@@ -314,12 +326,13 @@ class MainActivity : Activity() {
     /** Las agregadas pierden el permiso al desconectar el cable. */
     private fun askForUsb() {
         val known = bridge?.view()?.printers.orEmpty().map { it.key }
-        Cables.usbPrinters(this).filter { Cables.usbKey(it) in known }.forEach(::askForUsb)
+        Cables.usbPrinters(this).filter { Cables.usbKey(it) in known }.forEach { askForUsb(it) }
     }
 
-    private fun askForUsb(device: UsbDevice) {
+    /** [insist]: lo pidió la persona; se pregunta aunque antes haya dicho que no. */
+    private fun askForUsb(device: UsbDevice, insist: Boolean = false) {
         val usb: UsbManager = Cables.usb(this)
-        if (usb.hasPermission(device) || !asked.add(device.deviceName)) return
+        if (usb.hasPermission(device) || (!asked.add(device.deviceName) && !insist)) return
         // Android escribe la respuesta en este aviso, que solo puede llegar a esta app.
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         val answer = Intent(USB_ANSWER).setPackage(packageName)
@@ -334,8 +347,8 @@ class MainActivity : Activity() {
         val options = listOf(80u to null, 58u to null, 80u to 203u, 58u to 203u, 80u to 180u, 58u to 180u)
         val names = options.map { (mm, dpi) ->
             "$mm mm" + when (dpi) {
-                null -> ""
-                180u -> " · 180 dpi (Epson TM-T88)"
+                null -> " · automático"
+                180u -> " · 180 dpi" + if (mm == 80u) " (Epson TM-T88)" else ""
                 else -> " · $dpi dpi"
             }
         }
@@ -393,6 +406,9 @@ class MainActivity : Activity() {
         const val ASK_NOTICES = 1
         const val ASK_BLUETOOTH = 2
         const val BRAND_DONE = "marca_lista"
+
+        /** Audífonos, parlantes y relojes. Lo demás se muestra: hay económicas que no dicen qué son. */
+        val NEVER_PRINTERS = setOf(BluetoothClass.Device.Major.AUDIO_VIDEO, BluetoothClass.Device.Major.WEARABLE)
 
         /** Marcas que cierran apps aunque tengan el permiso de Android. */
         val STRICT_BRANDS = setOf(

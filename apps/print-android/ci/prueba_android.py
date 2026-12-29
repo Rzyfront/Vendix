@@ -175,7 +175,7 @@ def main():
             shell("input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL KEYCODE_DEL")
             shell(f"input text {PAPER}")
             tap(text="Seguir")
-            tap(text=paper)
+            tap(text=f"{paper} · automático")
             until(lambda: seen("Imprimir prueba"), 20, "no agregó la impresora")
 
         add("58 mm")
@@ -339,7 +339,15 @@ def main():
 
         # 11 · La pantalla con todo
         shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        if level < 33:  # después, quitar el permiso cierra la app
+            shell(f"appops set {APP} POST_NOTIFICATION ignore")
+            shell(f"am start -W -n {APP}/.MainActivity")
+            until(lambda: seen("Avisos apagados"), 30, "no dijo que los avisos están apagados")
+            picture("avisos-apagados")
+            shell(f"appops set {APP} POST_NOTIFICATION allow; input keyevent KEYCODE_HOME")
+            time.sleep(2)
         shell(f"am start -W -n {APP}/.MainActivity")
+        until(lambda: nodes() and not seen("Avisos apagados"), 30, "siguió diciendo que los avisos están apagados")
         until(lambda: seen("Últimas impresiones") or seen("Impresoras"), 60, "no volvió a abrir")
         time.sleep(2)
         picture("3-con-impresiones")

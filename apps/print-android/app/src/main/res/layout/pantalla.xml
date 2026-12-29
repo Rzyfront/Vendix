@@ -90,6 +90,25 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/avisos"
+            style="@style/Tarjeta">
+
+            <TextView
+                style="@style/Texto.Titulo"
+                android:text="Avisos apagados" />
+
+            <TextView
+                style="@style/Texto.Suave"
+                android:text="Sin las notificaciones no te enteras si una hoja no salió, por ejemplo por falta de papel." />
+
+            <Button
+                android:id="@+id/avisos_abrir"
+                style="@style/Boton.Principal"
+                android:layout_marginTop="12dp"
+                android:text="Permitir avisos" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/bateria"
             style="@style/Tarjeta">
 

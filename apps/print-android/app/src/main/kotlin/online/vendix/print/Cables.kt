@@ -107,7 +107,7 @@ class Cables(private val app: Context) {
     private fun allowed(key: String): UsbDevice {
         val device = usbPrinters(app).firstOrNull { usbKey(it) == key }
             ?: fail("Desconectada. Revisa el cable y que esté encendida.")
-        if (!usb(app).hasPermission(device)) fail("Falta el permiso de USB. Abre Vendix Print y dale permiso.")
+        if (!usb(app).hasPermission(device)) fail("Falta el permiso de USB. En Vendix Print toca «Imprimir prueba» y acéptalo.")
         return device
     }
 

@@ -28,7 +28,7 @@ ella a los pocos segundos.
 ## Que no se cierre
 
 - Servicio en primer plano con el aviso «Vendix Print está activo», solo mientras haya una tienda vinculada.
-- Vuelve sola al encender el equipo, al actualizarse y si Android la cierra.
+- Vuelve sola al encender el equipo (si tiene PIN, tras desbloquearlo la primera vez), al actualizarse y si Android la cierra.
 - Si se cierra a mitad de una hoja, queda «por verificar» en Vendix: nunca la repite por su cuenta.
 
 ## Límites conocidos
@@ -36,6 +36,9 @@ ella a los pocos segundos.
 - Dos impresoras USB del mismo modelo en un equipo se ven como una sola.
 - Por USB se ven las que se anuncian como impresora y las que se anuncian como equipo del fabricante (muchas Epson TM). Las que
   van por un adaptador de puerto serie, no.
+- Si el equipo se reinicia y tiene PIN, patrón o clave, no imprime hasta que alguien lo desbloquee una vez: antes, Android
+  guarda bajo llave los datos de la app. Lo que llegue mientras tanto sale después.
+- Una Bluetooth o USB aparece «Emparejada» o «Conectada»: sin imprimir no se sabe si está encendida o tiene papel.
 - Las Bluetooth se emparejan en los ajustes de Android; así la app no pide la ubicación.
 - Bluetooth de bajo consumo (BLE) y las impresoras integradas en datáfonos no están incluidas.
 
