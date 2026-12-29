@@ -55,6 +55,7 @@ import { ImportApplyProcessor } from '../apply/import-apply.processor';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { BullImportArchiveQueue, ImportArchiveQueue } from '../apply/import-archive-job';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE } from '../archive/import-archive-export.service';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportSplitService } from '../split/import-split.service';
@@ -200,7 +201,7 @@ const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null,
     { provide: S3Service, useValue: s3 },
     { provide: REDIS_CLIENT, useValue: redis },
     { provide: ClassifierClientService, useValue: aiEngine },
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => ({
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => ({
       provide: getQueueToken(name),
       useValue: queue,
     })),
@@ -210,7 +211,7 @@ const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null,
     S3Service,
     REDIS_CLIENT,
     ClassifierClientService,
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => getQueueToken(name)),
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => getQueueToken(name)),
   ],
 })
 class OutsideModule {}
