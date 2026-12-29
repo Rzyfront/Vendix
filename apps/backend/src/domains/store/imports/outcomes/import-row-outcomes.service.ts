@@ -16,7 +16,7 @@ import type { StagingRunRecord } from '../staging/staging.types';
 import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
 import { IMPORT_TALLY_NEEDS_ANALYSIS, importNotLoadedText, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
 import { IMPORT_EXCLUSION_CODES, IMPORT_OUTCOME_CODES, type ImportRunTally } from './import-row-outcomes.types';
-import { importRowReason } from './import-row-reason';
+import { importRowReason, type StagedRowOfReason, type TableOfReason } from './import-row-reason';
 
 export interface ImportRowOutcomeView {
   table_id: string | null;
@@ -245,8 +245,8 @@ export class ImportRowOutcomesService {
         select: { table_id: true, row_number: true, row_ref: true, raw: true, data: true, errors: true },
       }),
     ]);
-    const layouts = new Map(tables.map((table) => [table.id, table]));
-    const rowOf = new Map(staged.map((row) => [`${row.table_id}:${row.row_number}`, row]));
+    const layouts = new Map<bigint, TableOfReason>(tables.map((table) => [table.id, table]));
+    const rowOf = new Map<string, StagedRowOfReason>(staged.map((row) => [`${row.table_id}:${row.row_number}`, row]));
     for (const { table, row_number, outcome, code } of readable) {
       const key = `${table.id}:${row_number}`;
       const row = rowOf.get(key);
