@@ -14,16 +14,20 @@ import {
 } from '../kitchen-fire/kitchen-auto-fire.util';
 import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from '../kitchen-fire/kitchen-mode.util';
 import { kitchenItemStationId } from '../kitchen-fire/kitchen-station-document.util';
-import { KITCHEN_FORMAT } from '../vendix-print/vendix-print.constants';
+import {
+  AGENT_OFFLINE_AFTER_MS,
+  BROWSER_AGENT,
+  KITCHEN_FORMAT,
+} from '../vendix-print/vendix-print.constants';
 import { PrintAgentHubService } from '../vendix-print/services/print-agent-hub.service';
+import { PrintAgentsService } from '../vendix-print/services/print-agents.service';
 import { PrintDestinationsService } from '../vendix-print/services/print-destinations.service';
 import { PrintJobsService } from '../vendix-print/services/print-jobs.service';
+import { PrintRoutesService } from '../vendix-print/services/print-routes.service';
+import { paperKindOf } from '../vendix-print/utils/print-paper.util';
 import {
   ALERT_AFTER_MS,
   DEVICE_LEASE_MS,
-  DEVICE_MAX_TASKS,
-  DEVICE_OFFLINE_AFTER_MS,
-  DEVICE_SEEN_THROTTLE_MS,
   DISPATCH_GIVE_UP_MS,
   DISPATCH_RECHECK_MS,
   KitchenPrintTask,
@@ -47,7 +51,7 @@ const stateError = () => new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_STA
 /**
  * QUI-1484 — cola de las comandas que salen solas donde está la impresora. Nace
  * en la transacción del envío a cocina (`queueComandasInTx`) y aquí se saca: por
- * Vendix Print o por el equipo marcado de la tienda. Cada cambio de estado repite
+ * el equipo que la tienda eligió para las comandas (QUI-1494). Cada cambio de estado repite
  * su condición en el `UPDATE`: dos equipos, el servidor y el repaso pueden
  * intentarlo a la vez y solo uno la lleva.
  */
@@ -61,6 +65,8 @@ export class KitchenPrintService {
     private readonly destinations: PrintDestinationsService,
     private readonly hub: PrintAgentHubService,
     private readonly notifications: NotificationsService,
+    private readonly agents: PrintAgentsService,
+    private readonly routes: PrintRoutesService,
   ) {}
 
   // ------------------------------------------------------------------ despacho
@@ -118,7 +124,8 @@ export class KitchenPrintService {
           // La misma salida nunca entra dos veces; un reintento pedido, sí.
           ...(task.attempts > 0 && { request_id: `r${task.attempts}` }),
         },
-        { kitchen_to_register: true },
+        // Quien pidió: el despacho puede correr en el servidor, sin sesión.
+        { kitchen_to_register: true, requested_by: task.requested_by },
       );
     } catch (error) {
       this.logger.warn(`Comanda ${task.document_id} sin despachar: ${(error as Error)?.message}`);
@@ -149,7 +156,7 @@ export class KitchenPrintService {
           print_job_ids: sent.jobs.map((job) => job.id),
         },
       });
-      // Un área sin impresora sale por el equipo marcado.
+      // Un área sin impresora espera a que alguien la imprima.
       if (count === 0 || sent.browser_documents.length === 0) return;
       await tx.kitchen_print_tasks.createMany({
         data: sent.browser_documents.map((document_id) => ({
@@ -279,72 +286,53 @@ export class KitchenPrintService {
     if (order_id) await this.dispatchPending(order_id);
   }
 
-  // ------------------------------------------------------------ equipo marcado
+  // ------------------------------------------------------ este equipo, comandas
 
-  /** Marca este equipo. Uno por tienda: marcar otro reemplaza al anterior. */
+  /**
+   * «Este equipo imprime las comandas»: atajo de Configuración → Impresoras. El
+   * navegador queda como un equipo más, con las comandas elegidas.
+   */
   async markDevice(device_key: string, name: string) {
-    const data = {
-      device_key,
-      name: name.trim(),
-      last_seen_at: new Date(),
-      marked_by: RequestContextService.getUserId() ?? null,
-    };
-    await this.prisma.kitchen_print_devices.createMany({
-      data: [{ store_id: this.storeId(), ...data }],
-      skipDuplicates: true,
+    const agent = await this.agents.registerBrowser(device_key, name);
+    const roll = agent.printers.find((p) => paperKindOf(p.paper_width_mm) === 'roll');
+    if (roll) await this.routes.save({ format_type: KITCHEN_FORMAT, printer_id: roll.id });
+    // Lo que esperaba impresora ya tiene.
+    await this.prisma.kitchen_print_tasks.updateMany({
+      where: { status: 'waiting', claim_id: null },
+      data: { status: 'pending' },
     });
-    await this.prisma.kitchen_print_devices.updateMany({ data });
+    await this.dispatchPending();
     this.announce([0]);
     return this.status(device_key);
   }
 
+  /** Las comandas dejan de salir por el navegador que las tenía elegidas. */
   async unmarkDevice(device_key?: string) {
-    await this.prisma.kitchen_print_devices.deleteMany({});
+    const { device } = await this.destinations.comandaPrinters();
+    const printers: Array<{ id: number }> = device
+      ? await this.prisma.print_printers.findMany({
+          where: { agent_id: device.id },
+          select: { id: true },
+        })
+      : [];
+    for (const { id } of printers) {
+      await this.routes.release({ format_type: KITCHEN_FORMAT, printer_id: id });
+    }
     this.announce([0]);
     return this.status(device_key);
-  }
-
-  /** El equipo marcado pregunta qué imprimir. Otro equipo recibe `is_device: false`. */
-  async claimForDevice(
-    device_key: string,
-  ): Promise<{ is_device: boolean; tasks: KitchenPrintClaim[] }> {
-    const device = await this.prisma.kitchen_print_devices.findFirst({
-      select: { id: true, device_key: true, last_seen_at: true },
-    });
-    if (device?.device_key !== device_key) return { is_device: false, tasks: [] };
-    if (!device.last_seen_at || device.last_seen_at < ago(DEVICE_SEEN_THROTTLE_MS)) {
-      await this.prisma.kitchen_print_devices.updateMany({
-        where: { id: device.id },
-        data: { last_seen_at: new Date() },
-      });
-    }
-    const waiting = await this.prisma.kitchen_print_tasks.findMany({
-      where: { status: 'waiting', queued_at: { gt: ago(TASK_TTL_MS) } },
-      orderBy: { id: 'asc' },
-      take: DEVICE_MAX_TASKS,
-      select: TASK_VIEW,
-    });
-    const tasks: KitchenPrintClaim[] = [];
-    for (const task of waiting) {
-      const claim = await this.claim(task, ['waiting']);
-      if (claim) tasks.push(claim);
-    }
-    return { is_device: true, tasks };
   }
 
   /** «Imprimir en este equipo»: solo lo que ninguna impresora tiene ya en su cola. */
   async take(id: number): Promise<KitchenPrintClaim> {
-    const claim = await this.claim(await this.own(id), ['pending', 'waiting', 'failed']);
-    if (!claim) throw stateError();
-    return claim;
-  }
-
-  private async claim(task: KitchenPrintTask, from: string[]): Promise<KitchenPrintClaim | null> {
+    const task = await this.own(id);
     const claim_id = randomUUID();
     const won = await this.move(
       task.id,
       // Un pendiente con reserva se está mandando a la impresora ahora mismo.
-      { status: { in: from }, OR: [{ claim_id: null }, { status: 'failed' }] },
+      {
+        status: { in: ['pending', 'waiting', 'failed'] },
+        OR: [{ claim_id: null }, { status: 'failed' }],
+      },
       {
         status: 'printing',
         claim_id,
@@ -353,9 +341,8 @@ export class KitchenPrintService {
         error_message: null,
       },
     );
-    return won
-      ? { id: task.id, claim_id, document_id: task.document_id, order_id: task.order_id }
-      : null;
+    if (!won) throw stateError();
+    return { id: task.id, claim_id, document_id: task.document_id, order_id: task.order_id };
   }
 
   /** Respuesta del navegador. Vale aunque llegue tarde, si nadie más la movió. */
@@ -390,7 +377,7 @@ export class KitchenPrintService {
 
   // ---------------------------------------------------------------- decisiones
 
-  /** «Reintentar»: vuelve a buscar impresora, o al equipo marcado. */
+  /** «Reintentar»: vuelve a buscar quién la imprima. */
   async retry(id: number): Promise<void> {
     const task = await this.own(id);
     const back = await this.move(
@@ -446,10 +433,13 @@ export class KitchenPrintService {
     const restaurant = await loadRestaurantSettings(this.prisma, this.storeId());
     // La lista de «solo pantalla» es del modo híbrido: en física imprimen todas.
     const policy = resolveHybridPrintPolicyFrom(restaurant);
-    const [device, printers, issues] = await Promise.all([
-      this.prisma.kitchen_print_devices.findFirst({
-        select: { name: true, device_key: true, last_seen_at: true },
-      }),
+    const [mine, printers, issues] = await Promise.all([
+      device_key
+        ? this.prisma.print_agents.findFirst({
+            where: { installation_id: device_key, kind: BROWSER_AGENT },
+            select: { id: true },
+          })
+        : null,
       this.destinations.comandaPrinters(policy.enabled ? policy.screenOnlyKdsIds : undefined),
       this.prisma.kitchen_print_tasks.findMany({
         // Las que tiene Vendix Print (`queued`) ya salen en su propia lista.
@@ -464,6 +454,7 @@ export class KitchenPrintService {
         select: TASK_VIEW,
       }),
     ]);
+    const { device } = printers;
     return {
       enabled: isKitchenAutoFireOn(restaurant),
       prints: printsAnyComandaCentrally(restaurant),
@@ -471,9 +462,9 @@ export class KitchenPrintService {
       areas_without_printer: printers.missing,
       device: device && {
         name: device.name,
-        is_this: device.device_key === device_key,
+        is_this: device.id === mine?.id,
         is_online:
-          device.last_seen_at !== null && device.last_seen_at > ago(DEVICE_OFFLINE_AFTER_MS),
+          device.last_seen_at !== null && device.last_seen_at > ago(AGENT_OFFLINE_AFTER_MS),
       },
       issues: await this.withOrderNumbers(issues),
     };
@@ -677,7 +668,7 @@ export class KitchenPrintService {
     return count === 1;
   }
 
-  /** Despierta al equipo marcado y refresca las pantallas abiertas. */
+  /** Refresca las pantallas abiertas. */
   private announce(orderIds: Iterable<number>): void {
     for (const order_id of new Set(orderIds)) {
       this.hub.notifyPanel(this.storeId(), { type: 'kitchen_print.updated', data: { order_id } });

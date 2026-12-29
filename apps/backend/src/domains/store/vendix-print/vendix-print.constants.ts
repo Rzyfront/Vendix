@@ -41,9 +41,10 @@ export type CertificateFormat = (typeof CERTIFICATE_FORMATS)[number];
 /** Todo lo que se le puede asignar a una impresora. */
 export const ROUTE_FORMATS = [...DIRECT_PRINT_FORMATS, ...CERTIFICATE_FORMATS] as const;
 /** Los que se asignan por caja. */
-export const CASH_REGISTER_FORMATS: readonly DirectPrintFormat[] = [
+export const CASH_REGISTER_FORMATS: readonly RouteFormat[] = [
   ...POS_FORMATS,
   'cash_session_close',
+  'bill',
 ];
 /**
  * Documentos que arma la pantalla y no el servidor. Los de rollo salen por la
@@ -71,6 +72,34 @@ export const POS_DOCUMENT_PERMISSIONS = [
 /** El mismo que pide `GET withholding-tax/certificates/*`. */
 export const CERTIFICATE_PERMISSION = 'withholding:read';
 export type DirectPrintFormat = (typeof ROUTE_FORMATS)[number];
+
+/**
+ * QUI-1494 — lo que se asigna aparte sin ser una plantilla: `bill`, cuentas y
+ * precuentas; `reservation`, reservas y plan separé. Sin regla propia siguen a los
+ * tickets, como antes de poder elegirlas.
+ */
+export const SHEET_ROUTE_FORMATS = ['bill', 'reservation'] as const;
+export type SheetRouteFormat = (typeof SHEET_ROUTE_FORMATS)[number];
+export type RouteFormat = DirectPrintFormat | SheetRouteFormat;
+export const ALL_ROUTE_FORMATS = [...ROUTE_FORMATS, ...SHEET_ROUTE_FORMATS] as const;
+export const isSheetRoute = (format: string): format is SheetRouteFormat =>
+  (SHEET_ROUTE_FORMATS as readonly string[]).includes(format);
+
+/** Con qué regla se busca una hoja que arma la pantalla. */
+export const localRouteFormat = (document: LocalPrintDocument): RouteFormat => {
+  if (isCertificate(document)) return document;
+  if (document === 'pre_bill' || document === 'split_ticket') return 'bill';
+  return document === 'refund_ticket' ? LOCAL_DOCUMENT_FORMAT : 'reservation';
+};
+
+/** Clase de equipo: la app instalada, o Vendix abierto en su navegador. */
+export const APP_AGENT = 'app';
+export const BROWSER_AGENT = 'browser';
+/** Las dos impresoras de un equipo con navegador: Chrome no dice cuáles tiene. */
+export const BROWSER_PRINTERS = [
+  { printer_key: 'rollo', name: 'Tickets', paper_width_mm: 80 },
+  { printer_key: 'hojas', name: 'Hojas', paper_width_mm: 216 },
+] as const;
 
 export const isCertificate = (document: string | null): document is CertificateFormat =>
   (CERTIFICATE_FORMATS as readonly (string | null)[]).includes(document);

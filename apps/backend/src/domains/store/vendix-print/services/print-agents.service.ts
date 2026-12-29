@@ -8,6 +8,9 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import {
   AGENT_HEARTBEAT_SECONDS,
   AGENT_OFFLINE_AFTER_MS,
+  AGENT_SEEN_THROTTLE_MS,
+  BROWSER_AGENT,
+  BROWSER_PRINTERS,
   PAIRING_CODE_TTL_SECONDS,
   PRINT_JOB_REASONS,
 } from '../vendix-print.constants';
@@ -23,7 +26,11 @@ import {
   PrintAgentHeartbeatDto,
   SyncPrintersDto,
 } from '../dto/print-agent.dto';
-import { UpdatePrintPrinterDto } from '../dto/vendix-print.dto';
+import {
+  PrintCoverageDto,
+  UpdatePrintAgentDto,
+  UpdatePrintPrinterDto,
+} from '../dto/vendix-print.dto';
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintJobsService } from './print-jobs.service';
 import { PrintRoutesService } from './print-routes.service';
@@ -138,7 +145,7 @@ export class PrintAgentsService {
     return typeof raw === 'string' ? JSON.parse(raw) : null;
   }
 
-  async listAgents() {
+  async listAgents(deviceKey?: string) {
     const agents = await this.prisma.print_agents.findMany({
       where: { revoked_at: null },
       orderBy: { id: 'asc' },
@@ -149,19 +156,111 @@ export class PrintAgentsService {
         os_version: true,
         last_seen_at: true,
         created_at: true,
+        kind: true,
+        installation_id: true,
+        prints_all: true,
+        is_backup: true,
+        roll_printer_id: true,
+        sheet_printer_id: true,
+        only_cash_register_ids: true,
+        only_kds_ids: true,
+        only_user_ids: true,
         printers: { select: PRINTER_VIEW, orderBy: { id: 'asc' } },
       },
     });
-    return agents.map((agent) => ({ ...agent, is_online: isAgentOnline(agent) }));
+    // La clave del navegador identifica al equipo: no sale de aquí.
+    return agents.map(({ installation_id, ...agent }) => ({
+      ...agent,
+      is_online: isAgentOnline(agent),
+      is_this: agent.kind === BROWSER_AGENT && installation_id === deviceKey,
+    }));
   }
 
-  async renameAgent(id: number, name: string) {
-    const { count } = await this.prisma.print_agents.updateMany({
+  /** Nombre, respaldo, con cuál impresora sale cada papel y desde dónde recibe. */
+  async updateAgent(id: number, { name, ...dto }: UpdatePrintAgentDto) {
+    const agent = await this.linkedAgent(id);
+    for (const [printerId, paper] of [
+      [dto.roll_printer_id, 'roll'],
+      [dto.sheet_printer_id, 'sheet'],
+    ] as const) {
+      if (!printerId) continue;
+      const printer = agent.printers.find((p) => p.id === printerId);
+      if (!printer) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PRINTER_NOT_FOUND_001);
+      if (paperKindOf(printer.paper_width_mm) !== paper) {
+        throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PAPER_MISMATCH_001);
+      }
+    }
+    await this.assertOwnScopes(dto);
+    // Un respaldo por tienda: elegir otro reemplaza al anterior.
+    if (dto.is_backup) {
+      await this.prisma.print_agents.updateMany({
+        where: { id: { not: id }, is_backup: true },
+        data: { is_backup: false },
+      });
+    }
+    await this.prisma.print_agents.updateMany({
       where: { id, revoked_at: null },
-      data: { name: name.trim() },
+      data: { ...dto, ...(name !== undefined && { name: name.trim() }) },
     });
-    if (count === 0) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_NOT_FOUND_001);
-    return { id, name: name.trim() };
+    return { id };
+  }
+
+  /** Lo que limita a un equipo tiene que ser de esta tienda. */
+  private async assertOwnScopes(dto: UpdatePrintAgentDto): Promise<void> {
+    const counts = await Promise.all([
+      dto.only_cash_register_ids?.length
+        ? this.prisma.cash_registers.count({ where: { id: { in: dto.only_cash_register_ids } } })
+        : 0,
+      dto.only_kds_ids?.length
+        ? this.prisma.kds.count({ where: { id: { in: dto.only_kds_ids } } })
+        : 0,
+      dto.only_user_ids?.length
+        ? this.prisma.store_users.count({ where: { user_id: { in: dto.only_user_ids } } })
+        : 0,
+    ]);
+    const asked = [dto.only_cash_register_ids, dto.only_kds_ids, dto.only_user_ids];
+    if (asked.some((ids, i) => (ids?.length ?? 0) !== counts[i])) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_ROUTE_INVALID_001);
+    }
+  }
+
+  /**
+   * «Qué imprime aquí»: todo, solo lo que elija o nada. Si otro equipo ya imprime
+   * todo, o tiene cosas elegidas, no adivina: pide decir quién manda.
+   */
+  async setCoverage(id: number, { mode, other_all, other_rules }: PrintCoverageDto) {
+    const agent = await this.linkedAgent(id);
+    const mine = agent.printers.map((p) => p.id);
+    if (mode === 'all') {
+      const others = { id: { not: id }, prints_all: true, revoked_at: null };
+      const conflicts = {
+        other_all: !other_all && (await this.prisma.print_agents.count({ where: others })) > 0,
+        other_rules: !other_rules && (await this.routes.hasOthers(mine)),
+      };
+      if (conflicts.other_all || conflicts.other_rules) {
+        throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_CONFLICT_001, undefined, conflicts);
+      }
+      if (other_all === 'replace') {
+        await this.prisma.print_agents.updateMany({ where: others, data: { prints_all: false } });
+      }
+      if (other_rules === 'replace') await this.routes.releaseOthers(mine);
+    } else if (mode === 'none') {
+      await this.routes.releasePrinters(mine);
+    }
+    await this.prisma.print_agents.updateMany({
+      where: { id, revoked_at: null },
+      data: { prints_all: mode === 'all' },
+    });
+    return { id };
+  }
+
+  private async linkedAgent(id: number) {
+    const agent = await this.prisma.print_agents.findFirst({
+      where: { id, revoked_at: null },
+      select: { id: true, printers: { select: { id: true, paper_width_mm: true } } },
+    });
+    if (!agent) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_NOT_FOUND_001);
+    return agent;
   }
 
   /**
@@ -172,7 +271,7 @@ export class PrintAgentsService {
   async revokeAgent(id: number) {
     const { count } = await this.prisma.print_agents.updateMany({
       where: { id, revoked_at: null },
-      data: { token_hash: null, revoked_at: new Date() },
+      data: { token_hash: null, revoked_at: new Date(), prints_all: false, is_backup: false },
     });
     if (count === 0) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_NOT_FOUND_001);
     this.hub.notify(id, 'revoked');
@@ -233,6 +332,52 @@ export class PrintAgentsService {
     }
     this.hub.notify(printer.agent_id, 'config');
     return this.prisma.print_printers.findFirst({ where: { id }, select: PRINTER_VIEW });
+  }
+
+  // ---------------------------------------------------- equipo con navegador
+
+  /**
+   * «Usar este equipo»: un computador con Vendix abierto imprime como los demás, con
+   * la clave que guarda su navegador. Empieza sin imprimir nada: eso se elige después.
+   */
+  async registerBrowser(installation_id: string, name: string) {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const where = { installation_id, kind: BROWSER_AGENT };
+    const data = { name: name.trim(), last_seen_at: new Date(), revoked_at: null };
+    await this.prisma.print_agents.createMany({
+      data: [{ store_id, ...where, ...data, linked_by: RequestContextService.getUserId() ?? null }],
+      skipDuplicates: true,
+    });
+    await this.prisma.print_agents.updateMany({ where, data });
+    const agent = await this.prisma.print_agents.findFirst({ where, select: { id: true } });
+    if (!agent) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_NOT_FOUND_001);
+    await this.prisma.print_printers.createMany({
+      data: BROWSER_PRINTERS.map((printer) => ({
+        ...printer,
+        store_id,
+        agent_id: agent.id,
+        connection: 'browser',
+      })),
+      skipDuplicates: true,
+    });
+    return this.linkedAgent(agent.id);
+  }
+
+  /** El equipo de ese navegador, y anota que sigue abierto. `null` si no es uno. */
+  async seenBrowser(installation_id: string): Promise<{ id: number } | null> {
+    const agent = await this.prisma.print_agents.findFirst({
+      where: { installation_id, kind: BROWSER_AGENT, revoked_at: null },
+      select: { id: true, last_seen_at: true },
+    });
+    if (!agent) return null;
+    if (Date.now() - (agent.last_seen_at?.getTime() ?? 0) > AGENT_SEEN_THROTTLE_MS) {
+      await this.prisma.print_agents.updateMany({
+        where: { id: agent.id },
+        data: { last_seen_at: new Date() },
+      });
+    }
+    return { id: agent.id };
   }
 
   // ------------------------------------------------------------ lado de la app

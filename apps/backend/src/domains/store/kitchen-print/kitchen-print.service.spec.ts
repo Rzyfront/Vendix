@@ -12,7 +12,6 @@ import { KitchenPrintService } from './kitchen-print.service';
  */
 const STORE = 7;
 const CAJA = '11111111-1111-4111-8111-111111111111';
-const OTRO = '22222222-2222-4222-8222-222222222222';
 const ON = { kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true } };
 
 const setup = (restaurant: Record<string, unknown> = ON) => {
@@ -26,6 +25,8 @@ const setup = (restaurant: Record<string, unknown> = ON) => {
     vendix.destinations,
     vendix.hub,
     notifications as any,
+    vendix.agents,
+    vendix.routes,
   );
   db.add('store_settings', { store_id: STORE, settings: { restaurant } });
   db.add('orders', {
@@ -50,7 +51,12 @@ const setup = (restaurant: Record<string, unknown> = ON) => {
       }),
     );
   const tasks = () => db.rows('kitchen_print_tasks');
-  return { ...vendix, prisma, service, notifications, ticket, at, send, tasks };
+  /** El navegador marcado pide lo suyo, como la pantalla abierta en ese equipo. */
+  const claim = async () => {
+    const agent = await vendix.agents.seenBrowser(CAJA);
+    return agent ? ((await vendix.agentJobs.claim(agent.id, 1)) as any[]) : [];
+  };
+  return { ...vendix, prisma, service, notifications, ticket, at, send, tasks, claim };
 };
 
 describe('KitchenPrintService (QUI-1484)', () => {
@@ -87,25 +93,25 @@ describe('KitchenPrintService (QUI-1484)', () => {
     expect(t.db.rows('print_jobs')).toHaveLength(1);
   });
 
-  it('sin Vendix Print sale en el equipo marcado, una vez, aunque pregunten dos', async () => {
+  it('sin app sale en el equipo marcado, una vez, aunque pregunte dos veces', async () => {
     const t = setup();
     t.ticket();
     await t.send();
     await t.at(async () => {
-      await t.service.markDevice(CAJA, 'Caja');
+      // Se pidió antes de tener quién la imprimiera: al marcar el equipo, sale.
       await t.service.dispatchPending(500);
-      const [first, second, other] = await Promise.all([
-        t.service.claimForDevice(CAJA),
-        t.service.claimForDevice(CAJA),
-        t.service.claimForDevice(OTRO),
-      ]);
-      expect([...first.tasks, ...second.tasks]).toHaveLength(1);
-      expect(other).toEqual({ is_device: false, tasks: [] });
-      const [claim] = [...first.tasks, ...second.tasks];
-      expect(claim.document_id).toBe('90:round');
-      await t.service.finish(claim.id, claim.claim_id, true);
+      expect(t.tasks()[0].status).toBe('waiting');
+      const { device } = await t.service.markDevice(CAJA, 'Caja');
+      expect(device).toEqual({ name: 'Caja', is_this: true, is_online: true });
+      const claimed = (await Promise.all([t.claim(), t.claim()])).flat();
+      expect(claimed).toHaveLength(1);
+      const agent = (await t.agents.seenBrowser(CAJA))!;
+      expect(await t.agentJobs.start(agent.id, claimed[0].id, claimed[0].claim_id)).toEqual({ can_print: true });
+      await t.agentJobs.result(agent.id, claimed[0].id, { claim_id: claimed[0].claim_id, result: 'printed' });
       expect(await t.service.orderStatus(500)).toEqual({ order_id: 500, state: 'printed' });
+      expect((await t.service.unmarkDevice(CAJA)).device).toBeNull();
     });
+    expect(t.db.rows('print_routes')).toEqual([]);
   });
 
   it('si nadie la imprime avisa una vez, sigue pendiente y Reintentar la saca una vez', async () => {
@@ -130,20 +136,18 @@ describe('KitchenPrintService (QUI-1484)', () => {
     expect(t.db.rows('print_jobs')).toHaveLength(1);
   });
 
-  it('lo que se cortó mientras imprimía pregunta y no se repite solo', async () => {
+  it('lo que se cortó mientras imprimía en este equipo pregunta y no se repite solo', async () => {
     const t = setup();
     t.ticket();
     await t.send();
     await t.at(async () => {
-      await t.service.markDevice(CAJA, 'Caja');
       await t.service.dispatchPending(500);
-      const { tasks } = await t.service.claimForDevice(CAJA);
+      const taken = await t.service.take(t.tasks()[0].id);
       t.tasks()[0].lease_expires_at = new Date(0);
       await t.service.settle();
       expect(t.tasks()[0]).toMatchObject({ status: 'failed', error_code: 'unconfirmed' });
-      expect((await t.service.claimForDevice(CAJA)).tasks).toEqual([]);
       // La respuesta llegó tarde: sí había salido.
-      await t.service.finish(tasks[0].id, tasks[0].claim_id, true);
+      await t.service.finish(taken.id, taken.claim_id, true);
     });
     expect(t.tasks()[0].status).toBe('printed');
   });
@@ -155,16 +159,13 @@ describe('KitchenPrintService (QUI-1484)', () => {
     await t.send(90);
     await t.send(91);
     await t.at(async () => {
-      await t.service.markDevice(CAJA, 'Caja');
       await t.service.dispatchPending(500);
-      const first = (await t.service.claimForDevice(CAJA)).tasks;
-      expect(first.map((x) => x.document_id)).toEqual(['90:round']);
-      // La segunda sigue esperando: su plazo no corre mientras sale la primera.
-      expect(t.tasks()[1]).toMatchObject({ status: 'waiting', lease_expires_at: null });
-      await t.service.finish(first[0].id, first[0].claim_id, true);
-      const second = (await t.service.claimForDevice(CAJA)).tasks;
-      expect(second.map((x) => x.document_id)).toEqual(['91:round']);
+      await t.service.markDevice(CAJA, 'Caja');
+      expect((await t.claim()).map((x) => x.title)).toHaveLength(1);
+      expect((await t.claim()).map((x) => x.title)).toHaveLength(1);
+      expect(await t.claim()).toEqual([]);
     });
+    expect(t.db.rows('print_jobs').map((j) => j.document_id)).toEqual(['90:round', '91:round']);
   });
 
   it('quien envía la segunda ronda sabe de la suya, no de una anterior sin resolver', async () => {
@@ -235,10 +236,10 @@ describe('KitchenPrintService (QUI-1484)', () => {
     t.ticket();
     await t.send();
     await t.at(async () => {
-      await t.service.markDevice(CAJA, 'Caja');
       await t.service.dispatchPending(500);
       await t.service.take(t.tasks()[0].id);
-      expect((await t.service.claimForDevice(CAJA)).tasks).toEqual([]);
+      await t.service.markDevice(CAJA, 'Caja');
+      expect(await t.claim()).toEqual([]);
       await expect(t.service.take(t.tasks()[0].id)).rejects.toThrow();
     });
   });

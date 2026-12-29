@@ -794,7 +794,13 @@ export const ErrorCodes = {
     code: 'VENDIX_PRINT_PAPER_IN_USE_001',
     httpStatus: 409,
     devMessage:
-      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime cada una» y vuelve a intentar.',
+      'Esta impresora ya tiene documentos de otro papel. Pásalos a otra en «Qué imprime aquí» y vuelve a intentar.',
+  },
+  // QUI-1494 — dos equipos eligen lo mismo.
+  VENDIX_PRINT_CONFLICT_001: {
+    code: 'VENDIX_PRINT_CONFLICT_001',
+    httpStatus: 409,
+    devMessage: 'Otro equipo ya imprime esto. Elige cuál manda o si sale en los dos.',
   },
   VENDIX_PRINT_SHEETS_UNSUPPORTED_001: {
     code: 'VENDIX_PRINT_SHEETS_UNSUPPORTED_001',

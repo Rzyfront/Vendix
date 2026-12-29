@@ -19,21 +19,30 @@ import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import {
+  BrowserAgentKeyDto,
+  BrowserAgentQueryDto,
+  BrowserPrintJobResultDto,
   CreateLocalPrintJobDto,
   CreatePrintJobDto,
   ListPrintJobsQueryDto,
+  PrintCoverageDto,
   PrintTestDto,
+  RegisterBrowserAgentDto,
+  ReleasePrintRouteDto,
   RetryPrintJobDto,
   TakePrintJobDto,
   SavePrintRouteDto,
+  StartBrowserPrintJobDto,
   UpdatePrintAgentDto,
   UpdatePrintPrinterDto,
 } from './dto/vendix-print.dto';
 import { PrintAgentHubService } from './services/print-agent-hub.service';
+import { PrintAgentJobsService } from './services/print-agent-jobs.service';
 import { PrintAgentsService } from './services/print-agents.service';
+import { PrintDestinationsService } from './services/print-destinations.service';
 import { PrintJobsService } from './services/print-jobs.service';
 import { PrintRoutesService } from './services/print-routes.service';
-import { printAccess } from './utils/print-access.util';
+import { printAccess, visibleJobs } from './utils/print-access.util';
 import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
 
 /**
@@ -48,6 +57,8 @@ export class VendixPrintController {
     private readonly agents: PrintAgentsService,
     private readonly routes: PrintRoutesService,
     private readonly jobs: PrintJobsService,
+    private readonly agentJobs: PrintAgentJobsService,
+    private readonly destinations: PrintDestinationsService,
     private readonly hub: PrintAgentHubService,
     private readonly responseService: ResponseService,
   ) {}
@@ -62,23 +73,33 @@ export class VendixPrintController {
 
   @Get('agents')
   @Permissions(VENDIX_PRINT_PERMISSIONS.READ)
-  async listAgents() {
-    return this.responseService.success(await this.agents.listAgents());
+  async listAgents(@Query() query: BrowserAgentQueryDto) {
+    return this.responseService.success(await this.agents.listAgents(query.device_key));
   }
 
   @Patch('agents/:id')
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
-  async renameAgent(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrintAgentDto) {
-    return this.responseService.updated(
-      await this.agents.renameAgent(id, dto.name),
-      'Equipo actualizado',
-    );
+  async updateAgent(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrintAgentDto) {
+    const agent = await this.agents.updateAgent(id, dto);
+    this.announceChange(id);
+    return this.responseService.updated(agent, 'Equipo actualizado');
+  }
+
+  /** «Qué imprime aquí»: todo, solo lo que elija o nada. */
+  @Put('agents/:id/coverage')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async setCoverage(@Param('id', ParseIntPipe) id: number, @Body() dto: PrintCoverageDto) {
+    const agent = await this.agents.setCoverage(id, dto);
+    this.announceChange(id);
+    return this.responseService.updated(agent, 'Equipo actualizado');
   }
 
   @Delete('agents/:id')
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async revokeAgent(@Param('id', ParseIntPipe) id: number) {
-    return this.responseService.success(await this.agents.revokeAgent(id), 'Equipo desvinculado');
+    const revoked = await this.agents.revokeAgent(id);
+    this.announceChange(id);
+    return this.responseService.success(revoked, 'Equipo desvinculado');
   }
 
   @Patch('printers/:id')
@@ -94,9 +115,16 @@ export class VendixPrintController {
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async printTest(@Param('id', ParseIntPipe) id: number, @Body() dto: PrintTestDto) {
     return this.responseService.success(
-      await this.jobs.printTest(id, dto.request_id),
+      await this.jobs.printTest(id, dto.request_id, dto.label),
       'Prueba enviada a la impresora',
     );
+  }
+
+  /** «Qué sale y dónde», con el mismo código que decide al imprimir. */
+  @Get('overview')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.READ)
+  async overview() {
+    return this.responseService.success(await this.destinations.overview());
   }
 
   @Get('routes')
@@ -115,7 +143,7 @@ export class VendixPrintController {
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async saveRoute(@Body() dto: SavePrintRouteDto) {
     const route = await this.routes.save(dto);
-    this.announceRoutes(dto.printer_id);
+    this.announceChange(dto.printer_id);
     return this.responseService.updated(route, 'Regla guardada');
   }
 
@@ -123,22 +151,86 @@ export class VendixPrintController {
   @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
   async removeRoute(@Param('id', ParseIntPipe) id: number) {
     const removed = await this.routes.remove(id);
-    this.announceRoutes(id);
+    this.announceChange(id);
     return this.responseService.success(removed, 'Regla eliminada');
   }
 
-  /** Los demás equipos de la tienda dejan de usar las reglas viejas al instante. */
-  private announceRoutes(id: number): void {
+  /** Esa impresora deja de imprimir ese documento; las demás de la regla siguen. */
+  @Post('routes/release')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async releaseRoute(@Body() dto: ReleasePrintRouteDto) {
+    const released = await this.routes.release(dto);
+    this.announceChange(dto.printer_id);
+    return this.responseService.success(released, 'Regla guardada');
+  }
+
+  /** Las pantallas abiertas de la tienda dejan de usar lo viejo al instante. */
+  private announceChange(id: number): void {
     const storeId = RequestContextService.getStoreId();
     if (storeId) this.hub.notifyPanel(storeId, { type: 'print_agent.updated', data: { id } });
+  }
+
+  // ---------------------------------------------------- equipo con navegador
+
+  /** «Usar este equipo»: este navegador pasa a ser un equipo que imprime. */
+  @Post('browser-agents')
+  @Permissions(VENDIX_PRINT_PERMISSIONS.MANAGE)
+  async registerBrowser(@Body() dto: RegisterBrowserAgentDto) {
+    const agent = await this.agents.registerBrowser(dto.device_key, dto.name);
+    this.announceChange(agent.id);
+    return this.responseService.success(agent, 'Este equipo ya puede imprimir');
+  }
+
+  /**
+   * Lo que le toca imprimir a este navegador, de a una hoja. El equipo no da acceso a
+   * nada: solo entrega lo que la persona con sesión abierta puede imprimir.
+   */
+  @Post('browser-agents/claim')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async claimInBrowser(@Body() dto: BrowserAgentKeyDto) {
+    const agent = await this.agents.seenBrowser(dto.device_key);
+    return this.responseService.success({
+      is_agent: agent !== null,
+      jobs: agent ? await this.agentJobs.claim(agent.id, 1, visibleJobs()) : [],
+    });
+  }
+
+  @Post('browser-agents/jobs/:id/start')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async startInBrowser(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: StartBrowserPrintJobDto,
+  ) {
+    const agent = await this.browserAgent(dto.device_key);
+    return this.responseService.success(await this.agentJobs.start(agent.id, id, dto.claim_id));
+  }
+
+  @Post('browser-agents/jobs/:id/result')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async resultInBrowser(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: BrowserPrintJobResultDto,
+  ) {
+    const agent = await this.browserAgent(dto.device_key);
+    return this.responseService.success(await this.agentJobs.result(agent.id, id, dto));
+  }
+
+  private async browserAgent(deviceKey: string): Promise<{ id: number }> {
+    const agent = await this.agents.seenBrowser(deviceKey);
+    if (!agent) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_AGENT_NOT_FOUND_001);
+    return agent;
   }
 
   // --------------------------------------------------------------- impresiones
 
   @Get('summary')
   @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
-  async summary() {
-    return this.responseService.success(await this.jobs.summary());
+  async summary(@Query() query: BrowserAgentQueryDto) {
+    return this.responseService.success(await this.jobs.summary(query.device_key));
   }
 
   /**
