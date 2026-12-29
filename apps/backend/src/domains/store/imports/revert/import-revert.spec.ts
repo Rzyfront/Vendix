@@ -504,7 +504,7 @@ class MissingJobs extends ImportApplyJobProbe {
 
 /** A fake adapter: probes from `blocked`, undoes by deleting `entity:id`. */
 class FakeHandler implements ImportRevertHandler {
-  revertUnit?: 'item' | 'target';
+  revertUnit?: 'item' | 'target' | 'page';
   readonly blocked = new Map<number, Omit<LaterActivity, 'item_id'>>();
   readonly errors = new Map<number, unknown[]>();
   readonly outcomes = new Map<number, Partial<RevertOutcome>>();
@@ -1896,6 +1896,117 @@ describe('D17 soft dependents (§9.5)', () => {
     expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([]);
   });
 
+  it('the balance goes and part of what it included stays: it is said, with what stays (u5-38)', async () => {
+    const h = new Harness();
+    balance(h);
+    h.addItem(h.table('inventory_adjustments'), 4, 'inventory_adjustments', 501);
+    h.effect(4, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '30000000' });
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'stock_moved_after' });
+    const all = () => h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    const stays =
+      'Al deshacer el balance, contabilidad ya no tendrá este inventario por $120.000.000, que se queda porque no se puede deshacer: ajústalo con un asiento.';
+    const { preview } = await all();
+    expect([preview.to_revert, preview.blocked_total, preview.soft_dependencies]).toEqual([3, 1, []]);
+    expect(preview.notices).toEqual([stays]);
+    h.handler('receivables_opening').blocked.set(3, { reason: 'payment_registered' });
+    expect((await all()).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá este inventario ni esta cartera por $120.000.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+    // Already gone by hand: nothing of it stays.
+    h.handler('receivables_opening').blocked.delete(3);
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'not_found' });
+    expect((await all()).preview.notices).toEqual([]);
+  });
+
+  it('only Stock, all of it waiting for approval: its warning and its box too (u5-38)', async () => {
+    const h = new Harness();
+    balance(h);
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'approval_required' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }));
+    const notice =
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.';
+    expect(only.preview.to_revert).toBe(0);
+    expect(only.preview.soft_dependencies).toEqual([
+      { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice },
+    ]);
+    expect(only.preview.notices[0]).toBe(notice);
+    // With the balance too, what waits is not told as something that stays.
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.notices.filter((text) => text.includes('balance'))).toEqual([]);
+  });
+
+  it('only the balance, and it stays: no «si deshaces solo el balance» nor its box, unless it is ticked (u5-38)', async () => {
+    const h = new Harness();
+    balance(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const of = (include_soft?: boolean) =>
+      h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'], ...(include_soft ? { include_soft } : {}) }));
+    const plain = await of();
+    expect([plain.preview.to_revert, plain.preview.blocked_total]).toEqual([0, 1]);
+    expect([plain.preview.soft_dependencies, plain.preview.notices]).toEqual([[], []]);
+    const ticked = await of(true);
+    expect(ticked.preview.to_revert).toBe(2);
+    expect(ticked.preview.soft_dependencies).toEqual([
+      { target: 'inventory_adjustments', count: 1, direction: 'opening_only' },
+      { target: 'receivables_opening', count: 1, direction: 'opening_only' },
+    ]);
+    expect(ticked.preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario y esta cartera por $120.000.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+  });
+
+  /** A balance and two customer balances of $50.000 it already included. */
+  function balanceAndWallets(h: Harness) {
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    const wallets = h.table('wallets_opening');
+    for (const id of [2, 3]) {
+      h.addItem(wallets, id, 'wallets_opening', 500 + id);
+      h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'wallet_transactions', ref_id: 500 + id, ref_status: 'skipped_by_decision', amount: '50000' });
+    }
+  }
+
+  it('customer balances without entry (u6-09): counted when only the balance goes, named when only they go', async () => {
+    const h = new Harness();
+    balanceAndWallets(h);
+    const balanceOnly = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(balanceOnly.preview.notices).toEqual([
+      '2 saldos a favor de clientes se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+    ]);
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['wallets_opening'] }));
+    expect(only.preview.notices).toEqual([
+      'El balance seguirá mostrando estos saldos a favor de clientes por $100.000 aunque los deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    ]);
+  });
+
+  it('customer balances that stay while the balance goes are said; and a balance that stays is not counted against them', async () => {
+    const h = new Harness();
+    balanceAndWallets(h);
+    const all = () => h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    h.handler('wallets_opening').blocked.set(2, { reason: 'used_downstream' }).set(3, { reason: 'used_downstream' });
+    expect((await all()).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá estos saldos a favor de clientes por $100.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+    // With stock and portfolio that stay too, the three are listed.
+    h.addItem(h.table('inventory_adjustments'), 4, 'inventory_adjustments', 600);
+    h.addItem(h.table('receivables_opening'), 5, 'receivables_opening', 900);
+    for (const id of [4, 5]) h.effect(id, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision', amount: '50000' });
+    h.handler('inventory_adjustments').blocked.set(4, { reason: 'stock_moved_after' });
+    h.handler('receivables_opening').blocked.set(5, { reason: 'payment_registered' });
+    expect((await all()).preview.notices).toEqual([
+      'Al deshacer el balance, contabilidad ya no tendrá este inventario, esta cartera ni estos saldos a favor de clientes por $200.000, que se quedan porque no se pueden deshacer: ajústalo con un asiento.',
+    ]);
+
+    const held = new Harness();
+    balanceAndWallets(held);
+    held.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const only = await held.admin(() => held.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(only.preview.notices).toEqual([]);
+    expect((await held.admin(() => held.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([
+      'El balance seguirá mostrando estos saldos a favor de clientes por $100.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+  });
+
   it('stock of the organization is stock too: undone alone, or with the balance held, it is named', async () => {
     const h = new Harness();
     h.addRun();
@@ -2092,6 +2203,22 @@ describe('job: transactions, retries and pages', () => {
     expect(await seen()).toEqual({ screen: generic, file: generic, notices: ['sin valor'] });
     const whole = expect.stringMatching(/AE-77 por \$1\.000 es de Octubre 2026/);
     expect(await seen('store:accounting:journal_entries:read')).toEqual({ screen: whole, file: whole, notices: ['con valor'] });
+  });
+
+  it('the notices of a module know what is undone with it, of every module (u6-09)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 600);
+    h.addItem(h.table('wallets_opening'), 2, 'wallets_opening', 700);
+    const notices = jest.fn(async (..._args: unknown[]) => [] as string[]);
+    for (const target of ['journal_entries', 'wallets_opening'] as const) Object.assign(h.handler(target), { revertNotices: notices });
+    const seen = async (request: Parameters<typeof h.service.preview>[1]) => {
+      notices.mockClear();
+      await h.admin(() => h.service.preview(RUN_UUID, request));
+      return notices.mock.calls.map((call) => [call[1], [...(call[4] as number[])].sort()]).sort();
+    };
+    expect(await seen({ scope: 'all' })).toEqual([[[1], [1, 2]], [[2], [1, 2]]]);
+    expect(await seen({ scope: 'modules', modules: ['wallets_opening'] })).toEqual([[[2], [2]]]);
   });
 
   it('an undone import with an entry that counts again: only that one is undone, once (PERLA-U311 N1)', async () => {

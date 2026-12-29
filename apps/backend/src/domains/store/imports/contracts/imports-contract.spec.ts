@@ -544,13 +544,14 @@ describe('imports contracts v2 · catálogos (§5)', () => {
     const contract = read(SHARED_FILES[0].canonical);
     expect(contract.match(/export const IMPORT_ARCHIVE_KINDS\b/g)).toHaveLength(1);
     // No other file of the importer redefines the list (a rule that answers
-    // with one of its kinds, `kind: 'payroll_history'`, is a use of it).
+    // with one of its kinds, `kind: 'payroll_history'`, is a use of it). Specs
+    // name the kinds in their cases, so they are not searched.
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
         if (statSync(path).isDirectory()) walk(path);
-        else if (path.endsWith('.ts') && !path.includes('/contracts/') && /(?<!\bkind: )'payroll_history'/.test(readFileSync(path, 'utf8'))) offenders.push(path);
+        else if (path.endsWith('.ts') && !path.endsWith('spec.ts') && !path.includes('/contracts/') && /(?<!\bkind: )'payroll_history'/.test(readFileSync(path, 'utf8'))) offenders.push(path);
       }
     };
     walk(join(__dirname, '..'));

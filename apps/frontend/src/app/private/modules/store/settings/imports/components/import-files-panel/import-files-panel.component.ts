@@ -76,8 +76,10 @@ interface FileTableLine {
   truncated: string | null;
   outIcon: string;
   received: ReceivedLine | null;
-  /** «Importar esta hoja». */
-  canImport: boolean;
+  /** Text of the button that sends the sheet to a module; `null` = it goes to none. */
+  move: string | null;
+  moveLabel: string;
+  moduleOptions: SelectorOption[];
   templateRoute: string | null;
 }
 
@@ -287,7 +289,7 @@ interface FileTableLine {
                         <app-icon name="external-link" [size]="12" aria-hidden="true" />
                       </a>
                     }
-                    @if (table.canImport && !readOnly()) {
+                    @if (table.move && !readOnly()) {
                       @if (choosing() === table.id) {
                         <div class="flex flex-wrap items-end gap-2">
                           <app-selector
@@ -295,7 +297,7 @@ interface FileTableLine {
                             size="sm"
                             [label]="copy.importSheetAs(table.name)"
                             [placeholder]="copy.modulePlaceholder"
-                            [options]="modules()"
+                            [options]="table.moduleOptions"
                             [disabled]="busy()"
                             (valueChange)="importAs(table.id, $event)"
                           />
@@ -305,9 +307,14 @@ interface FileTableLine {
                         </div>
                       } @else {
                         <div>
-                          <app-button variant="outline" size="sm" (clicked)="choosing.set(table.id)">{{
-                            copy.importSheet
-                          }}</app-button>
+                          <app-button
+                            variant="outline"
+                            size="sm"
+                            [ariaLabel]="table.moveLabel"
+                            [disabled]="busy()"
+                            (clicked)="choosing.set(table.id)"
+                            >{{ table.move }}</app-button
+                          >
                         </div>
                       }
                     }
@@ -365,7 +372,7 @@ export class ImportFilesPanelComponent {
   readonly accept = IMPORT_ACCEPT_ATTRIBUTE;
   readonly titleId = 'import-files-title';
   readonly expanded = signal(false);
-  /** Table whose «Importar esta hoja» is being answered. */
+  /** Table whose «Importar esta hoja» or «Cambiar destino» is being answered. */
   readonly choosing = signal<string | null>(null);
 
   readonly uploading = computed(() => this.localFiles().some((file) => file.status === 'uploading'));
@@ -451,22 +458,32 @@ export class ImportFilesPanelComponent {
 
   private lineOf(table: ImportReviewTable): FileTableLine {
     const deferred = table.deferred_kind ? IMPORT_DEFERRED_KINDS[table.deferred_kind] : undefined;
+    const name = importTableName(table, this.sources());
+    const archived = !!table.unsupported_kind;
+    // The server says which modules a sheet of the archive may go to (§18.3).
+    const moduleOptions = archived
+      ? this.modules().filter((option) => table.move_to?.some((key) => key === option.value))
+      : this.modules();
+    // A table of totals has nothing to load by hand.
+    const comesBack =
+      !archived &&
+      !table.deferred_kind &&
+      importTableRows(table) > 0 &&
+      (!!table.left_out || (!!table.ignored_reason && table.ignored_reason !== 'totals'));
+    const changes = archived && moduleOptions.length > 0;
     return {
       id: table.table_id,
-      name: importTableName(table, this.sources()),
+      name,
       rows: this.copy.rowsRead(importTableRows(table)),
       detected: importTableStaysOut(table) ? null : importDetectedText(table),
       text: importTableFate(table),
       out: importTableStaysOut(table),
-      outIcon: table.deferred_kind ? 'inbox' : 'ban',
+      outIcon: archived && table.unsupported_kind !== 'hidden_sheet' ? 'archive' : table.deferred_kind ? 'inbox' : 'ban',
       received: this.receivedOf(table),
       truncated: importTableStaysOut(table) ? importTruncatedText(table) : null,
-      // A hidden sheet and a table of totals have nothing to load by hand.
-      canImport:
-        !table.unsupported_kind &&
-        !table.deferred_kind &&
-        importTableRows(table) > 0 &&
-        (!!table.left_out || (!!table.ignored_reason && table.ignored_reason !== 'totals')),
+      move: changes ? this.copy.changeDestination : comesBack ? this.copy.importSheet : null,
+      moveLabel: changes ? this.copy.changeDestinationOf(name) : `${this.copy.importSheet}: ${name}`,
+      moduleOptions,
       templateRoute: deferred?.route ?? null,
     };
   }

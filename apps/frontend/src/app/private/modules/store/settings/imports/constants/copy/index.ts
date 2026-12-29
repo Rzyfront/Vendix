@@ -4,6 +4,7 @@
  */
 export * from './analyze';
 export * from './apply';
+export * from './archive';
 export * from './common';
 export * from './history';
 export * from './revert';

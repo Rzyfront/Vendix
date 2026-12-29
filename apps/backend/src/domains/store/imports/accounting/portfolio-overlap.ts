@@ -47,7 +47,12 @@ export const isIncludedPortfolioChoice = (value: string | undefined): boolean =>
 
 type Db = Prisma.TransactionClient;
 export const HISTORICAL_SOURCE = 'import_journal';
-type PortfolioSource = 'import_opening_receivable' | 'import_opening_payable';
+type PortfolioSource = 'import_opening_receivable' | 'import_opening_payable' | 'import_opening_wallet';
+const PORTFOLIO_LABELS: Readonly<Record<PortfolioSource, string>> = {
+  import_opening_receivable: 'Cuentas por cobrar',
+  import_opening_payable: 'Cuentas por pagar',
+  import_opening_wallet: 'Saldos a favor de clientes',
+};
 
 /** What historical entries leave in the accounts of a portfolio. */
 export interface PortfolioHistory {
@@ -89,13 +94,16 @@ export async function historyOfPortfolio(db: Db, scope: EntityScope, prefix: str
   return live.map((r): PortfolioHistory => ({ net: new Prisma.Decimal(r.net), accounts: [...r.accounts].sort() })).reduce<PortfolioHistory | null>(addHistory, null);
 }
 
-/** Opening portfolio in the books with its own entries. */
+/** Opening portfolio, or balances in favour of customers (u6-09), in the books with their own entries. */
 export interface LivePortfolio {
+  /** 4 digits of the portfolio; of the customer balances the whole code: their group has other advances. */
   prefix: string;
   /** Exact codes it is in, in order. */
   accounts: string[];
-  /** «Cuentas por cobrar» / «Cuentas por pagar». */
+  /** «Cuentas por cobrar» / «Cuentas por pagar» / «Saldos a favor de clientes». */
   label: string;
+  /** Balances in favour of customers, not portfolio. */
+  advances: boolean;
   /** Latest cut-off, AAAA-MM-DD. */
   until: string;
   /** What it opened, on its own side. */
@@ -109,12 +117,13 @@ export async function livePortfolio(db: Db, scope: EntityScope): Promise<LivePor
   const rows = await importScopedQueryRaw<{ id: number | null; source: PortfolioSource; prefix: string; accounts: string[]; until: string; net: Prisma.Decimal }[]>(
     db,
     // The other line of each entry is the opening equity.
-    importScopedSql`SELECT CASE WHEN e."status"::text = 'voided' THEN e."id" END AS id, e."source_type" AS source, left(c."code", ${PORTFOLIO_PREFIX_DIGITS}::int) AS prefix,
+    importScopedSql`SELECT CASE WHEN e."status"::text = 'voided' THEN e."id" END AS id, e."source_type" AS source,
+        CASE WHEN e."source_type" = 'import_opening_wallet' THEN c."code" ELSE left(c."code", ${PORTFOLIO_PREFIX_DIGITS}::int) END AS prefix,
         array_agg(DISTINCT c."code"::text) AS accounts, to_char(MAX(e."entry_date"), 'YYYY-MM-DD') AS until, SUM(l."debit_amount" + l."credit_amount") AS net
       FROM "accounting_entries" e JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
       WHERE ${tenantSql({ organization_id: scope.organization_id }, 'e')} AND e."accounting_entity_id" = ${scope.accounting_entity_id}
         AND e."status"::text IN ('posted', 'voided')
-        AND ((e."source_type" = 'import_opening_receivable' AND l."debit_amount" > 0) OR (e."source_type" = 'import_opening_payable' AND l."credit_amount" > 0))
+        AND ((e."source_type" = 'import_opening_receivable' AND l."debit_amount" > 0) OR (e."source_type" IN ('import_opening_payable', 'import_opening_wallet') AND l."credit_amount" > 0))
       GROUP BY 1, 2, 3`,
   );
   const out = new Map<string, LivePortfolio>();
@@ -125,7 +134,8 @@ export async function livePortfolio(db: Db, scope: EntityScope): Promise<LivePor
     out.set(key, {
       prefix: r.prefix,
       accounts: [...new Set([...(own?.accounts ?? []), ...r.accounts])].sort(),
-      label: receivable ? 'Cuentas por cobrar' : 'Cuentas por pagar',
+      label: PORTFOLIO_LABELS[r.source],
+      advances: r.source === 'import_opening_wallet',
       side: receivable ? 'debit' : 'credit',
       until: own && own.until > r.until ? own.until : r.until,
       amount: new Prisma.Decimal(r.net).plus(own?.amount ?? 0),

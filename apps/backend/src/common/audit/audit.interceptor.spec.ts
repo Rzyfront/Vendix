@@ -2,6 +2,7 @@ import { SSE_METADATA } from '@nestjs/common/constants';
 import { lastValueFrom, of } from 'rxjs';
 import { AuditInterceptor } from './audit.interceptor';
 import { AuditService } from './audit.service';
+import { redactSensitiveRoute } from '../utils/sensitive-route.util';
 
 describe('AuditInterceptor — extractIdFromUrl (B3, release-855)', () => {
   let interceptor: AuditInterceptor;
@@ -84,5 +85,27 @@ describe('AuditInterceptor — respuestas en vivo (QUI-1396)', () => {
 
   it('una consulta normal se sigue guardando igual', async () => {
     expect(await run(false, { data: [] })).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AuditInterceptor — archivo histórico del importador (u6-04)', () => {
+  const PATH = '/api/store/imports/archive/7/entries';
+
+  it('no guarda la búsqueda, que trae el documento de un tercero: su servicio lleva su propia auditoría', async () => {
+    const audit = { log: jest.fn().mockResolvedValue(undefined) };
+    for (const url of [PATH, '/api/store/customers']) {
+      const request = { method: 'POST', url, body: { document: '52123456' }, query: {}, headers: {}, user: { id: 1 }, params: {} };
+      const context = { getHandler: () => () => undefined, switchToHttp: () => ({ getRequest: () => request }) };
+      await lastValueFrom(new AuditInterceptor(audit as any).intercept(context as any, { handle: () => of({ data: { id: 1 } }) }));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // Only the other route.
+    expect(audit.log).toHaveBeenCalledTimes(1);
+  });
+
+  it('el documento no queda en los registros de la aplicación', () => {
+    expect(redactSensitiveRoute(`${PATH}?document=52123456&limit=5`)).toBe(`${PATH}?document=[REDACTED]&limit=5`);
+    expect(redactSensitiveRoute(`${PATH}?limit=5&document=52.123.456`)).toBe(`${PATH}?limit=5&document=[REDACTED]`);
+    expect(redactSensitiveRoute(`${PATH}?number=FV-1`)).toBe(`${PATH}?number=FV-1`);
   });
 });

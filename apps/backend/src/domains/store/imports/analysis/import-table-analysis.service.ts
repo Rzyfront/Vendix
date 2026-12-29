@@ -2,9 +2,11 @@ import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile-catalog';
 import type { CascadeTableInput } from '../classify/cascade/cascade.types';
+import { RowsBeyondSample, tableNameOf } from '../classify/cascade/signatures';
 import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
 import {
@@ -98,7 +100,10 @@ interface TableLayout {
   locator: string;
   sheet_name?: string;
   columns: NormalizedColumn[];
+  header_source: NormalizedTable['header_source'];
   sample: NormalizedRow[];
+  /** What the rows out of the sample say of a plan or a booking (§18.3). */
+  beyond_sample?: 'ended' | 'current';
   rows: number;
   last_row_number: number;
   row_ledger: ImportRowLedger;
@@ -299,6 +304,7 @@ export class ImportTableAnalysisService {
     const found = new Map<string, FoundRows>();
     const tables: TableLayout[] = [];
     let redeclared = false;
+    const today = await this.todayOf(run);
     for await (const part of this.normalized(run, source, buffer, signal)) {
       await stages.checkpoint();
       for (const batch of part.batches) {
@@ -322,6 +328,10 @@ export class ImportTableAnalysisService {
           // Past the sample, only the first row with data of a column that
           // looked empty: the cascade must not take it for an empty one.
           if (first || entry.sample.length < NORMALIZER_SAMPLE_ROWS) entry.sample.push(row);
+          else {
+            entry.beyond ??= new RowsBeyondSample(isWorkbook(source, part.locator) ? sheetNameOf(part.locator) : tableNameOf(part.locator), today);
+            entry.beyond.add(batch.columns, row.cells);
+          }
         }
       }
       if (!part.tables) continue;
@@ -358,7 +368,9 @@ export class ImportTableAnalysisService {
           locator: table.locator,
           ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
           columns: table.columns,
+          header_source: table.header_source,
           sample: part.hidden && table.header_source !== 'positional' ? [] : entry.sample,
+          ...(entry.beyond?.beyond ? { beyond_sample: entry.beyond.beyond } : {}),
           rows: entry.count,
           last_row_number: entry.last,
           row_ledger,
@@ -531,7 +543,8 @@ export class ImportTableAnalysisService {
       format: !t.source.verification.format || t.source.verification.format === 'zip'
         ? 'sheet'
         : t.source.verification.format,
-      table: { columns: t.columns, rows: t.sample },
+      table: { columns: t.columns, rows: t.sample, header_source: t.header_source },
+      ...(t.beyond_sample ? { beyond_sample: t.beyond_sample } : {}),
       row_ledger: t.row_ledger,
       ...(t.set_aside ? { set_aside: t.set_aside } : {}),
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
@@ -548,6 +561,7 @@ export class ImportTableAnalysisService {
       user_id: run.user_id,
       context_hint: toImportRunContext(run.context)?.module ?? null,
       ai_disabled: !IMPORT_ENABLED_SCOPE.classifier,
+      today: await this.todayOf(run),
       tables,
     });
     await this.noticeCutColumns(run, layouts, result.table_ids);
@@ -563,6 +577,11 @@ export class ImportTableAnalysisService {
       const target = id === undefined ? undefined : live.get(id.toString());
       return id !== undefined && target !== undefined ? [{ ...layout, id, target_key: target }] : [];
     });
+  }
+
+  /** Today in the store: a booking for today is not over. */
+  private async todayOf(run: StagingRunRecord): Promise<string> {
+    return localDateString(new Date(), await resolveStoreTimezoneOrDefault(this.prisma, run.store_id));
   }
 
   /** Columns past the cap are not read: the table says so, loaded or not (D21). */
@@ -786,6 +805,8 @@ interface FoundRows {
   sample: NormalizedRow[];
   /** Columns that already showed a value. */
   seen: Set<number>;
+  /** The rows that are not in the sample. */
+  beyond?: RowsBeyondSample;
 }
 
 const noRows = (): FoundRows => ({ count: 0, first: 0, last: 0, sample: [], seen: new Set() });

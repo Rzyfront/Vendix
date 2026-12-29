@@ -6,6 +6,9 @@ export const IMPORTS_BASE_ROUTE = '/admin/settings/imports';
 /** History route: where «Volver» goes without a valid return. */
 export const IMPORTS_HISTORY_ROUTE = `${IMPORTS_BASE_ROUTE}/history`;
 
+/** «Datos del sistema anterior» (ODD §18.5). */
+export const IMPORTS_ARCHIVE_ROUTE = `${IMPORTS_BASE_ROUTE}/archive`;
+
 /**
  * Back arrow of «Historial» without a valid return: the settings page the
  * importer hangs from (the F0 shell used the same route), so the arrow never

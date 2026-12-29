@@ -72,15 +72,50 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
     expect(sent).toEqual([{ table_id: '10', target: 'suppliers' }]);
   });
 
-  it('lo que aún no se importa aquí ofrece «Carga con plantilla»; lo no soportado dice cuándo', () => {
+  it('lo que aún no se importa aquí ofrece «Carga con plantilla»; lo del archivo dice que se guarda', () => {
     show([
       out({ table_id: '11', locator: 'Empleados', deferred_kind: 'employees' }),
       out({ table_id: '12', locator: 'Ventas', unsupported_kind: 'historical_sales' }),
     ]);
     expect(line('11').textContent).toContain('Empleados: aún no se importa aquí');
     expect(line('11').querySelector('a')!.getAttribute('href')).toBe('/admin/payroll/employees');
-    expect(line('12').textContent).toContain('Se podrá cargar en la próxima versión. Tu archivo queda guardado.');
+    expect(line('12').textContent).toContain('Ventas históricas: Se guarda para consulta');
     expect(line('12').querySelector('a, button')).toBeNull();
+  });
+
+  /** Como dueño, en Revisar, quiero saber qué hojas solo se guardan y mandarlas a un módulo si me equivoqué de nombre. */
+  describe('hojas que van al archivo (u6-03)', () => {
+    const options = (id: string) =>
+      Array.from(line(id).querySelector('select')!.options, (option) => option.text.trim()).filter((text) => text !== 'Elige un módulo');
+    const quotes = () => out({ table_id: '12', locator: 'Cotizaciones', unsupported_kind: 'quotes', destination: 'archive', move_to: ['suppliers'] });
+
+    it('«Cambiar destino» ofrece solo los módulos que dice el servidor y envía el elegido', () => {
+      show([quotes()]);
+      expect(line('12').textContent).toContain('Cotizaciones: Se guarda para consulta');
+      const sent: unknown[] = [];
+      fixture.componentInstance.importSheet.subscribe((change) => sent.push(change));
+      button('Cambiar destino', line('12'))!.click();
+      fixture.detectChanges();
+      expect(options('12')).toEqual(['Proveedores']);
+      const select = line('12').querySelector('select')!;
+      select.selectedIndex = Array.from(select.options).findIndex((option) => option.text.trim() === 'Proveedores');
+      select.dispatchEvent(new Event('change'));
+      expect(sent).toEqual([{ table_id: '12', target: 'suppliers' }]);
+    });
+
+    it('una hoja que nadie reconoce se nombra «Este tipo de dato»', () => {
+      show([out({ table_id: '12', unsupported_kind: 'other', destination: 'archive', move_to: [] })]);
+      expect(line('12').textContent).toContain('Este tipo de dato: Se guarda para consulta');
+      expect(button('Cambiar destino', line('12'))).toBeUndefined();
+    });
+
+    it('en solo lectura no se cambia el destino; una hoja oculta tampoco lo ofrece', () => {
+      show([quotes(), out({ table_id: '13', unsupported_kind: 'hidden_sheet', destination: 'archive', move_to: [] })]);
+      expect(button('Cambiar destino', line('13'))).toBeUndefined();
+      fixture.componentRef.setInput('readOnly', true);
+      fixture.detectChanges();
+      expect(button('Cambiar destino')).toBeUndefined();
+    });
   });
 
   it('archivo pasado del máximo: el aviso del servidor y «Quitar archivo»', () => {

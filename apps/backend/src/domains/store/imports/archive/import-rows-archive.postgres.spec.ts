@@ -34,7 +34,7 @@ import { ImportStagingWriterService } from '../staging/import-staging-writer.ser
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
-import { confirmService, sha, versionedS3 } from './import-archive.world-spec';
+import { confirmService, ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
 import { ImportArchiveWriterService } from './import-archive-writer.service';
 import { ImportArchiveRepository } from './import-archive.repository';
 import { ImportSourceArchiveService } from './import-source-archive.service';
@@ -82,7 +82,7 @@ const photoOf = (height: number): Promise<Buffer> =>
 async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   const env = await makeEnv(h, [widgetHandler('products', options)]);
   const client: any = new Proxy(h.tx as any, {
-    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
+    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => Promise<unknown>) => ownTransaction(h.tx, fn) : target[prop]),
   });
   const prisma: any = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
   const { s3, bucket } = versionedS3();

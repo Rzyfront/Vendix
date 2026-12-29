@@ -21,6 +21,7 @@ src/domains/store/imports/adapters/rooms/rooms.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/product-images-zip.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/serial-numbers.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/serials-images.postgres.spec.ts
+src/domains/store/imports/adapters/wallets/wallets-opening.runner.postgres.spec.ts
 src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
 src/domains/store/imports/analysis/import-ai-tables.postgres.spec.ts
 src/domains/store/imports/analysis/import-reread.postgres.spec.ts
@@ -30,7 +31,9 @@ src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.products.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.runner.spec.ts
 src/domains/store/imports/apply/import-archive-job.spec.ts
+src/domains/store/imports/archive/import-archive-export.processor.spec.ts
 src/domains/store/imports/archive/import-archive-folded.postgres.spec.ts
+src/domains/store/imports/archive/import-archive-query.service.spec.ts
 src/domains/store/imports/archive/import-archive-writer.service.spec.ts
 src/domains/store/imports/archive/import-rows-archive.postgres.spec.ts
 src/domains/store/imports/cleanup/import-retention.service.spec.ts

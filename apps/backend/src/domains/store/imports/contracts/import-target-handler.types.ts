@@ -57,6 +57,8 @@ export interface ImportValidateScope {
    * pass validates the pages of this table.
    */
   pass?: Map<string, unknown>;
+  /** The pass goes over the whole table, already projected: what its rows say (`data`) no longer changes until it ends. */
+  whole_table?: boolean;
 }
 
 /**

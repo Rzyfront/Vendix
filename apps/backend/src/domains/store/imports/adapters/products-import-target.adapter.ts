@@ -291,6 +291,12 @@ const WRITER_CHUNK = 100;
 /** Parent SKUs per query: a whole table may name more than the 32.767 parameters Postgres takes. */
 const PARENT_LOOKUP_CHUNK = 5_000;
 
+/** Filter of the products of the store with one of `skus`, ignoring capitals: many of them read the store once, not once each. */
+async function withSku(db: ExistingRawClient, store_id: number, skus: string[]): Promise<Prisma.productsWhereInput> {
+  if (skus.length < MANY_VALUES) return { OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' } })) };
+  return { id: { in: await idsByText(db, { store_id }, 'products', [[{ column: 'sku', values: skus }]]) } };
+}
+
 /** Length of `products.slug`. */
 const SLUG_MAX = 255;
 
@@ -852,6 +858,15 @@ async function splitTableFacts(
   return (await importSplitNamedParentSku(db(), storeId, String(tableId))) ? { has_parent_sku: true } : {};
 }
 
+/** What {@link ProductsRowValidator} keeps for the pages of a whole-table pass (`scope.pass`). */
+const ANCHOR_IN_PASS = 'products_anchor';
+const SIGNALS_IN_PASS = 'products_variant_signals';
+const TREE_IN_PASS = 'products_tree';
+interface TreeInPass {
+  counting: string;
+  tree: { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole>; data: Map<number, Record<string, unknown>> };
+}
+
 /**
  * Row validation of the products target: the base adapter (fields, in-file
  * duplicates by SKU or barcode, existing products by SKU like the writer)
@@ -1044,7 +1059,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   /**
    * The writer's tree of the table, or an empty one when no row of the table
    * can be a variant (then every row is a product). Loaded rows count with
-   * their current, possibly edited, data.
+   * their current, possibly edited, data. The pages of a whole-table pass
+   * share it: which rows count is asked again on each page.
    */
   async tree(
     active: ImportStagingRow[],
@@ -1057,9 +1073,16 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     if (!local && !(anchor && (await this.tableHasVariantSignals(anchor, scope)))) {
       return empty;
     }
+    const activeIds = new Set(active.map((row) => row.id));
+    /** The rows given are the ones of the table that count, with no other in or out. */
+    const sameRows = (counted: ReadonlyMap<number, unknown>): boolean =>
+      active.every((row) => counted.has(row.id)) && loaded.every((row) => activeIds.has(row.id) || !counted.has(row.id));
+    const pass = scope.whole_table ? scope.pass : undefined;
+    const counting = pass && anchor ? await this.countingRows(anchor, scope) : null;
+    const kept = pass?.get(TREE_IN_PASS) as TreeInPass | undefined;
+    if (kept && kept.counting === counting && sameRows(kept.tree.data)) return kept.tree;
     const tableRows = anchor ? await this.loadTableRows(anchor, scope) : [];
     const current = new Map(loaded.map((row) => [row.id, row]));
-    const activeIds = new Set(active.map((row) => row.id));
     const merged: TableRow[] = [];
     const seen = new Set<number>();
     for (const row of tableRows) {
@@ -1075,15 +1098,9 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     }
     const storeProducts = await this.storeParents(merged);
     const facts = await splitTableFacts(() => this.prisma.withoutScope() as unknown as Db, anchor?.storeId, scope.table_id, merged);
-    return { ...buildGroups(merged, storeProducts, this.parsers, facts), data: new Map(merged.map((row) => [row.id, row.data])) };
-  }
-
-  /** Filter of the products of the store with one of `skus`, ignoring capitals. */
-  private async withSku(skus: string[]): Promise<Prisma.productsWhereInput> {
-    if (skus.length < MANY_VALUES) return { OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' } })) };
-    const { store_id } = requestReadScope(this.key);
-    const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
-    return { id: { in: await idsByText(db, { store_id }, 'products', [[{ column: 'sku', values: skus }]]) } };
+    const tree = { ...buildGroups(merged, storeProducts, this.parsers, facts), data: new Map(merged.map((row) => [row.id, row.data])) };
+    if (counting !== null && sameRows(new Map(tableRows.map((row) => [row.id, row])))) pass?.set(TREE_IN_PASS, { counting, tree } satisfies TreeInPass);
+    return tree;
   }
 
   /** Non-archived store products whose SKU some row names as its parent. */
@@ -1101,7 +1118,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         ...((await this.prisma.products.findMany({
           where: {
             state: { not: 'archived' },
-            ...(await this.withSku(skus.slice(i, i + PARENT_LOOKUP_CHUNK))),
+            ...(await withSku(this.prisma.withoutScope() as unknown as ExistingRawClient, requestReadScope(this.key).store_id, skus.slice(i, i + PARENT_LOOKUP_CHUNK))),
           },
           select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
         })) as StoreProductRow[]),
@@ -1356,7 +1373,11 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     return out;
   }
 
+  /** Reads the whole table: once per whole-table pass, whatever its pages. */
   private async tableHasVariantSignals(anchor: StagingAnchor, scope: ImportValidateScope): Promise<boolean> {
+    const pass = scope.whole_table ? scope.pass : undefined;
+    const known = pass?.get(SIGNALS_IN_PASS) as boolean | undefined;
+    if (known !== undefined) return known;
     const filledSql = (field: string) => Prisma.sql`coalesce(btrim(r."data" ->> ${field}::text), '') <> ''`;
     const [found] = await rows<{ yes: boolean }>(
       this.prisma.withoutScope() as unknown as Db,
@@ -1376,7 +1397,26 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
             )})
         ) AS yes`,
     );
+    pass?.set(SIGNALS_IN_PASS, found?.yes === true);
     return found?.yes === true;
+  }
+
+  /** The rows of the table that count in the tree; the store goes in each query. */
+  private countedSql(anchor: StagingAnchor, scope: ImportValidateScope): Prisma.Sql {
+    return Prisma.sql`r."run_id" = ${anchor.runId}
+          AND r."table_id"::text = ${scope.table_id}
+          AND r."status" <> 'excluded' AND (coalesce(r."action", '') <> 'skip' OR r."matched_by" IS NOT NULL)`;
+  }
+
+  /** Which rows count now, as one value: another set of rows gives another. */
+  private async countingRows(anchor: StagingAnchor, scope: ImportValidateScope): Promise<string> {
+    const [found] = await rows<{ counting: string }>(
+      this.prisma.withoutScope() as unknown as Db,
+      importScopedSql`
+        SELECT count(*) || ':' || coalesce(sum(hashint8extended(r."id", 0)::numeric), 0) AS counting
+        FROM "import_staging_rows" r WHERE ${tenantSql({ store_id: anchor.storeId }, 'r')} AND ${this.countedSql(anchor, scope)}`,
+    );
+    return found.counting;
   }
 
   /** Every active row of the table (whole groups), in sheet order. */
@@ -1386,9 +1426,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       importScopedSql`
         SELECT r."id", r."row_number", r."row_ref", r."data"
         FROM "import_staging_rows" r
-        WHERE ${tenantSql({ store_id: anchor.storeId }, 'r')} AND r."run_id" = ${anchor.runId}
-          AND r."table_id"::text = ${scope.table_id}
-          AND r."status" <> 'excluded' AND (coalesce(r."action", '') <> 'skip' OR r."matched_by" IS NOT NULL)
+        WHERE ${tenantSql({ store_id: anchor.storeId }, 'r')} AND ${this.countedSql(anchor, scope)}
         ORDER BY r."row_number", r."id"`,
     );
     return found.map((r) => ({
@@ -1402,7 +1440,10 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   /** Store and run of the rows, read with the store scope. */
   async loadAnchor(rowIds: number[], scope: ImportValidateScope): Promise<StagingAnchor | null> {
     if (rowIds.length === 0) return null;
-    const [anchor] = (await this.prisma.import_staging_rows.findMany({
+    const pass = scope.whole_table ? scope.pass : undefined;
+    const known = pass?.get(ANCHOR_IN_PASS) as StagingAnchor | undefined;
+    if (known) return known;
+    const [found] = (await this.prisma.import_staging_rows.findMany({
       where: {
         id: { in: rowIds.map((id) => BigInt(id)) },
         table_id: BigInt(scope.table_id),
@@ -1411,7 +1452,10 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       select: { run_id: true, store_id: true },
       take: 1,
     })) as { run_id: number | bigint; store_id: number | bigint }[];
-    return anchor ? { storeId: Number(anchor.store_id), runId: Number(anchor.run_id) } : null;
+    if (!found) return null;
+    const anchor: StagingAnchor = { storeId: Number(found.store_id), runId: Number(found.run_id) };
+    pass?.set(ANCHOR_IN_PASS, anchor);
+    return anchor;
   }
 
   /**
@@ -2300,7 +2344,7 @@ export class ProductsImportTargetAdapter
     const live = new Set<string>();
     if (skus.length > 0 && movement !== 'upsert') {
       const found = (await ctx.tx.products.findMany({
-        where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+        where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(ctx.tx, storeId, skus)) },
         select: { sku: true },
       })) as { sku: string | null }[];
       for (const p of found) {
@@ -2504,7 +2548,8 @@ export class ProductsImportTargetAdapter
         const notices = tax_kept && !saysTaxNotApproved(head.issues) ? { notices: [TAX_NOT_APPROVED] } : {};
         answer((id) => {
           const result = results.get(id);
-          return result ? { ...result, ...(id === head.id ? notices : {}) } : null;
+          if (!result) return null;
+          return id === head.id ? { ...(tax_kept ? onlyTaxStayed(result, head) : result), ...notices } : result;
         });
       } else if (!untouched) {
         answer(() => null);
@@ -3197,7 +3242,7 @@ export class ProductsImportTargetAdapter
     const out = new Map<string, StoreProductRef>();
     if (skus.length === 0) return out;
     const found = (await tx.products.findMany({
-      where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+      where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(tx, storeId, skus)) },
       select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
     })) as StoreProductRow[];
     for (const p of found) {
@@ -3440,7 +3485,7 @@ export class ProductsImportTargetAdapter
     const liveBySku = new Map<string, number>();
     if (skus.length > 0) {
       const live = (await ctx.tx.products.findMany({
-        where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+        where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(ctx.tx, storeId, skus)) },
         select: { id: true, sku: true },
       })) as { id: number; sku: string | null }[];
       for (const p of live) {
@@ -3465,7 +3510,8 @@ export class ProductsImportTargetAdapter
       for (const [id, values] of Object.entries(kept)) beforeVariants.set(Number(id), values as Record<string, unknown> & { product_id: number });
     }
 
-    /** Head rows whose tax would have changed. */
+    /** Head rows whose tax would have changed; `taxKept`: the ones «Revisar» had not told. */
+    const taxStays = new Set<number>();
     const taxKept = new Set<number>();
     const pending: { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[] = [];
     const reactivatedHeads: { group: ProductsPreviewGroup; item: RunProductItem; productId: number }[] = [];
@@ -3490,9 +3536,12 @@ export class ProductsImportTargetAdapter
         fail(group, prepared.error);
         continue;
       }
-      if (prepared.tax_kept && existingId !== null && !saysTaxNotApproved(head.issues)) {
+      if (prepared.tax_kept && existingId !== null) {
         const sent = await ctx.tx.tax_categories.findMany({ where: { id: { in: prepared.tax_kept } }, select: { id: true, tax_type: true } });
-        if (taxesChange(now.get(existingId), sent).changes) taxKept.add(head.id);
+        if (taxesChange(now.get(existingId), sent).changes) {
+          taxStays.add(head.id);
+          if (!saysTaxNotApproved(head.issues)) taxKept.add(head.id);
+        }
       }
       pending.push({ group, payload: prepared.payload as Record<string, unknown>, existingId });
     }
@@ -3534,7 +3583,11 @@ export class ProductsImportTargetAdapter
         }
         const productId = Number(written.product.id);
         const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, runItems.get(productId));
-        for (const [rowId, result] of rowResults) out.set(rowId, taxKept.has(rowId) ? { ...result, notices: [TAX_NOT_APPROVED] } : result);
+        const head = rowById.get(group.head_row_id) as ImportStagingRow;
+        for (const [rowId, result] of rowResults) {
+          const own = taxStays.has(rowId) ? onlyTaxStayed(result, head) : result;
+          out.set(rowId, taxKept.has(rowId) ? { ...own, notices: [TAX_NOT_APPROVED] } : own);
+        }
       }
     }
     // A product prepareReferences reactivated whose row then failed goes back
@@ -3790,6 +3843,18 @@ export class ProductsImportTargetAdapter
     }
     return out;
   }
+}
+
+/**
+ * The tax of the file stays out for lack of its approver. When it was all the
+ * row brought new, the product is as it was: the row is not an update, and
+ * there is nothing of it to undo. One with a quantity still has its stock to load.
+ */
+function onlyTaxStayed(result: ProductsApplyRowResult, head: ImportStagingRow): ProductsApplyRowResult {
+  const [item, ...others] = result.items ?? [];
+  if (result.status !== 'updated' || !item || others.length > 0 || item.entity !== 'products' || item.action !== 'updated') return result;
+  if (filled(head.data, 'stock_quantity') || !item.before || hashOf(item.before) !== hashOf(item.after ?? {})) return result;
+  return { row_id: result.row_id, status: 'skipped', entity_id: item.entity_id, group_key: result.group_key, items: [], ...(result.warnings ? { warnings: result.warnings } : {}) };
 }
 
 /** Pending item this run holds for a product (merged into by later pages). */

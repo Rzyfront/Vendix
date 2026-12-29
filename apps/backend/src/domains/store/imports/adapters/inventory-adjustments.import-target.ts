@@ -17,7 +17,9 @@ import {
   type GateDecision,
   type GateRow,
 } from '../../workflows/gates/approval-gate';
+import { runStockBatch } from '../../inventory/shared/helpers/stock-batch.helper';
 import { withdrawGate, type GateRequestCanceller } from '../../workflows/gates/gate-resolution';
+import { rememberFixedReads } from './import-fixed-reads';
 import { IMPORT_WITHDRAW_BATCH, importRequestsToWithdraw, markImportRequests } from './import-approval-marks';
 import {
   ImportEntryReversalAdapter,
@@ -2177,6 +2179,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const seen = await this.seenInLoad(tx, { id: toId(run.id), store_id: storeId }, catalog);
     const governedStore = await this.storeIsGoverned();
     let savepoints = 0;
+    const writer = rememberFixedReads(tx);
     const stockStore = this.stockStoreId(storeId);
     const included = subledgersAnswer(decisions, stockStore);
     const included_yes = isSubledgersYes(included);
@@ -2315,7 +2318,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // savepoint the runner opened around the page.
       savepoints += 1;
       const savepoint = `import_inventory_adjustments_row_${savepoints}`;
-      const watched = watchDbFailure(tx);
+      const watched = watchDbFailure(writer);
       await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
         const written = await this.writeRow(watched.db, {
@@ -2472,13 +2475,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       )[0]?.id ?? 0,
     );
 
-    const result = await this.adjustments.createAdjustmentInTransaction(
-      tx,
-      plan.dto,
-      {
+    // One batch per row, not per page: the effects below read what it wrote, and a refused row takes only its own.
+    const result = await runStockBatch(tx, () =>
+      this.adjustments.createAdjustmentInTransaction(tx, plan.dto, {
         approval: input.decision,
         source_module: input.mark,
-      },
+      }),
     );
     const adjustmentId = toId(result.adjustment.id);
     const quantityChange = result.quantity_change;
@@ -2889,7 +2891,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     ctx: RevertCtx,
   ): Promise<RevertOutcome[]> {
     const outcomes: RevertOutcome[] = [];
-    for (const item of items) outcomes.push(await this.revertItem(item, ctx));
+    // What no item changes (store, location, settings) is read once for all of them.
+    const once = { ...ctx, tx: rememberFixedReads(ctx.tx) };
+    for (const item of items) outcomes.push(await this.revertItem(item, once));
     return outcomes;
   }
 
@@ -3045,10 +3049,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         )
       )[0]?.id ?? 0,
     );
-    const compensation = await this.adjustments.createAdjustmentInTransaction(tx, dto, {
-      approval: approval.state === 'approved' ? approval.decision : { status: 'free' },
-      source_module: importRevertSourceModule(ctx.revert_public_id),
-    });
+    const compensation = await runStockBatch(tx, () =>
+      this.adjustments.createAdjustmentInTransaction(tx, dto, {
+        approval: approval.state === 'approved' ? approval.decision : { status: 'free' },
+        source_module: importRevertSourceModule(ctx.revert_public_id),
+      }),
+    );
     const compensationId = toId(compensation.adjustment.id);
 
     // Layers back to the target state (the writer consumed by the store's method).

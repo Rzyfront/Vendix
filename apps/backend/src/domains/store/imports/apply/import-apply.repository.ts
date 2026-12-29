@@ -231,6 +231,14 @@ interface TransactionStarter {
   $transaction<R>(fn: (tx: ImportApplyDb) => Promise<R>, options: { maxWait?: number; timeout?: number }): Promise<R>;
 }
 
+/**
+ * Rows of a page found by their key alone, like `updateRows` of the staging: a
+ * big load runs before Postgres has statistics of it, and with the plain
+ * condition it reads every row of the run for each page. `+ 0` keeps the
+ * indexes of the run out of the search; the condition is still checked.
+ */
+const ofRun = (runId: number): Prisma.Sql => Prisma.sql`s."run_id" + 0 = ${runId}::int`;
+
 @Injectable()
 export class ImportApplyRepository {
   /**
@@ -504,7 +512,7 @@ export class ImportApplyRepository {
         SET "action" = 'skip', "status" = 'warning', "matched_by" = v.matched_by,
             "existing_id" = v.existing_id, "errors" = v.errors, "updated_at" = now()
         FROM jsonb_to_recordset(${jsonb(values)}) AS v(id bigint, matched_by text, existing_id int, errors jsonb)
-        WHERE s."id" = v.id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+        WHERE s."id" = v.id AND ${ofRun(runId)} AND ${tenantSql(store(storeId), 's')}`,
     );
   }
 
@@ -522,7 +530,7 @@ export class ImportApplyRepository {
       importScopedSql`UPDATE "import_staging_rows" AS s SET "group_key" = v.group_key
         FROM unnest(${entries.map((e) => BigInt(e.row_id))}::bigint[], ${entries.map((e) => e.group_key)}::text[])
           AS v(row_id, group_key)
-        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND s."table_id" = ${tableId}
+        WHERE s."id" = v.row_id AND ${ofRun(runId)} AND s."table_id" + 0 = ${tableId}::bigint
           AND ${tenantSql(store(storeId), 's')}`,
     );
   }
@@ -724,33 +732,44 @@ export class ImportApplyRepository {
     return BigInt(rows[0].id);
   }
 
-  /** Effects of one item (§4.2 rule 5), ids and amounts only. */
+  /** Effects of one item (§4.2 rule 5), ids and amounts only: all in one query, their ids in the order they come. */
   async insertEffects(
     tx: ImportApplyDb,
     run: { id: number; store_id: number; organization_id: number },
     itemId: bigint,
     effects: readonly ImportApplyRowEffect[],
   ): Promise<number> {
-    let written = 0;
-    for (const e of effects) {
-      written += await importScopedExecuteRaw(
-        tx,
-        importScopedSql`INSERT INTO "import_run_effects" (
-            "run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id",
-            "product_id", "variant_id", "location_id", "qty", "amount", "value_before",
-            "value_after", "ref_status")
-          SELECT ${run.id}::int, ${run.store_id}::int, ${run.organization_id}::int,
-            ${itemId}::bigint, ${e.kind}::text, ${e.ref_table}::text, ${e.ref_id ?? null}::int,
-            ${e.product_id ?? null}::int, ${e.variant_id ?? null}::int, ${e.location_id ?? null}::int,
-            ${e.qty ?? null}::numeric, ${e.amount ?? null}::numeric,
-            ${e.value_before ?? null}::numeric, ${e.value_after ?? null}::numeric,
-            ${e.ref_status ?? null}::text
-          WHERE EXISTS (
-            SELECT 1 FROM "import_run_items" i
-            WHERE i."id" = ${itemId} AND i."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 'i')})`,
-      );
-    }
-    return written;
+    if (effects.length === 0) return 0;
+    const values = effects.map((e) => ({
+      kind: e.kind,
+      ref_table: e.ref_table,
+      ref_id: e.ref_id ?? null,
+      product_id: e.product_id ?? null,
+      variant_id: e.variant_id ?? null,
+      location_id: e.location_id ?? null,
+      qty: e.qty ?? null,
+      amount: e.amount ?? null,
+      value_before: e.value_before ?? null,
+      value_after: e.value_after ?? null,
+      ref_status: e.ref_status ?? null,
+    }));
+    return importScopedExecuteRaw(
+      tx,
+      importScopedSql`INSERT INTO "import_run_effects" (
+          "run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id",
+          "product_id", "variant_id", "location_id", "qty", "amount", "value_before",
+          "value_after", "ref_status")
+        SELECT ${run.id}::int, ${run.store_id}::int, ${run.organization_id}::int, ${itemId}::bigint,
+          e.v ->> 'kind', e.v ->> 'ref_table', (e.v ->> 'ref_id')::int,
+          (e.v ->> 'product_id')::int, (e.v ->> 'variant_id')::int, (e.v ->> 'location_id')::int,
+          (e.v ->> 'qty')::numeric, (e.v ->> 'amount')::numeric,
+          (e.v ->> 'value_before')::numeric, (e.v ->> 'value_after')::numeric, e.v ->> 'ref_status'
+        FROM jsonb_array_elements(${jsonb(values)}) WITH ORDINALITY AS e(v, n)
+        WHERE EXISTS (
+          SELECT 1 FROM "import_run_items" i
+          WHERE i."id" = ${itemId} AND i."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 'i')})
+        ORDER BY e.n`,
+    );
   }
 
   /** Writes the load errors on their staging rows (error report, §13.5). */
@@ -817,6 +836,21 @@ export class ImportApplyRepository {
     return new Set(rows.map((row) => Number(row.id)));
   }
 
+  /**
+   * Since when a movement of a product of this page is somebody else's (`late.since`):
+   * the clock of the database, the only one every process shares. Whoever writes the
+   * movement may stamp it with the clock of its own server (Prisma does), so when
+   * the server of the load is behind, its time is the one that misses nothing.
+   */
+  async pageClock(db: ImportApplyDb, storeId: number, runId: number, started: Date): Promise<Date> {
+    const [row] = await importScopedQueryRaw<{ since: Date }[]>(
+      db,
+      importScopedSql`SELECT LEAST(now(), ${started.toISOString()}::timestamptz) AS since FROM "import_runs"
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}`,
+    );
+    return row?.since ?? started;
+  }
+
   /** Adds to the notice of the rows whose stock still waits: what is needed to load it after a cut, or why it waits now. */
   async updateLateNotices(db: ImportApplyDb, storeId: number, runId: number, notices: readonly { row_id: number; patch: object }[]): Promise<void> {
     if (notices.length === 0) return;
@@ -829,7 +863,7 @@ export class ImportApplyRepository {
               THEN i.issue || v.patch::jsonb ELSE i.issue END ORDER BY i.n)
           FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n))
         FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${notices.map((n) => JSON.stringify(n.patch))}::text[]) AS v(row_id, patch)
-        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')} AND ${isLateRow}`,
+        WHERE s."id" = v.row_id AND ${ofRun(runId)} AND ${tenantSql(store(storeId), 's')} AND ${isLateRow}`,
     );
   }
 
@@ -940,7 +974,11 @@ export class ImportApplyRepository {
     );
   }
 
-  /** Adds a notice to rows that did load; what «Revisar» told them stays. */
+  /**
+   * Adds a notice to rows that did load; what «Revisar» told them stays. The
+   * notices of a row go together, in their order: an UPDATE writes each row
+   * once, so with one line per notice only one of them would be kept.
+   */
   async addRowNotices(
     db: ImportApplyDb,
     storeId: number,
@@ -948,13 +986,14 @@ export class ImportApplyRepository {
     notices: readonly { row_id: number; issue: ImportRowIssue & { reason?: string } }[],
   ): Promise<void> {
     if (notices.length === 0) return;
-    const issues = notices.map(({ issue }) => JSON.stringify([{ ...issue, stage: 'apply' }]));
+    const byRow = new Map<number, object[]>();
+    for (const { row_id, issue } of notices) byRow.set(row_id, [...(byRow.get(row_id) ?? []), { ...issue, stage: 'apply' }]);
     await importScopedExecuteRaw(
       db,
       importScopedSql`UPDATE "import_staging_rows" AS s
         SET "errors" = COALESCE(s."errors", '[]'::jsonb) || v.issue::jsonb
-        FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${issues}::text[]) AS v(row_id, issue)
-        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+        FROM unnest(${[...byRow.keys()].map((id) => BigInt(id))}::bigint[], ${[...byRow.values()].map((issues) => JSON.stringify(issues))}::text[]) AS v(row_id, issue)
+        WHERE s."id" = v.row_id AND ${ofRun(runId)} AND ${tenantSql(store(storeId), 's')}`,
     );
   }
 

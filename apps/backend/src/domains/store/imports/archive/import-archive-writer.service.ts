@@ -12,7 +12,7 @@ import { ImportExtractError } from '../extract/tabular/tabular-limits';
 import { buildHeaderNames } from '../normalize/layout-detection';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { readColumnMap } from '../staging/staging-layout';
-import { ImportArchiveIndexer, importArchiveSecret, maskArchiveLabel } from './import-archive-index';
+import { ImportArchiveIndexer, importArchiveSecret, maskArchiveColumns, maskArchiveLabel } from './import-archive-index';
 import { ImportArchiveReader, archiveCells, hasArchiveContent, type ArchiveFilePart, type ArchiveRow } from './import-archive-reader';
 import type { ImportReadRow } from './import-rows-archive';
 import {
@@ -93,7 +93,8 @@ export const importArchiveChunkKey = (
  *   sheet as it came and in `head` what it had above the table (titles and
  *   its header row).
  * - Postgres has one `import_archives` per table and one entry per row, with
- *   its date, number, total, state and the HMAC of its third party.
+ *   its date, number, total, state and the HMAC of the document and of each
+ *   word of the name of its third party.
  * - Object first, index after, chunk by chunk: a dead worker goes on from the
  *   last indexed chunk, and writing one twice changes nothing.
  * - A failure never touches the load: the run stays `completed`, its
@@ -191,8 +192,11 @@ export class ImportArchiveWriterService {
   private async failed(run: ArchiveRun, error: unknown): Promise<void> {
     const message = String((error as Error)?.message ?? error);
     this.logger.error(`[ImportArchive] run=${run.public_id}: ${message}`);
-    await this.repo.move(run, ['writing', 'pending'], 'failed');
+    // Before it says `failed`: with the mark of an earlier attempt it would read as finished.
+    // And after the half-written tables: a document half-read is not such a mark.
     await this.repo.failOpen(run);
+    await this.repo.doubtUnreadable(run);
+    await this.repo.move(run, ['writing', 'pending'], 'failed');
     const secret = error instanceof ArchiveSecretMissingError;
     if (secret) {
       this.tell(run, 'IMPORT_ARCHIVE_SECRET_MISSING', 'Falta IMPORT_ARCHIVE_SECRET: el importador no puede guardar el archivo histórico', message);
@@ -650,6 +654,7 @@ class SourceArchive {
         entry_date: null,
         document_number: null,
         document_hmac: null,
+        name_hmacs: null,
         total: null,
       },
     ]);
@@ -707,7 +712,7 @@ class TableSink {
   }
 
   private columns(): { name: string }[] {
-    return this.names().map((name) => ({ name: maskArchiveLabel(name) }));
+    return maskArchiveColumns(this.names()).map((name) => ({ name }));
   }
 
   private async flush(): Promise<void> {

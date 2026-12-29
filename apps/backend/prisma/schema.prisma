@@ -3433,8 +3433,8 @@ model import_archives {
   @@map("import_archives")
 }
 
-// Índice de búsqueda de cada fila archivada. El documento de un tercero nunca
-// va en claro: solo su HMAC por tienda.
+// Índice de búsqueda de cada fila archivada. El documento y el nombre de un
+// tercero nunca van en claro: solo su HMAC por tienda.
 model import_archive_entries {
   id              BigInt          @id @default(autoincrement())
   archive_id      Int
@@ -3448,6 +3448,8 @@ model import_archive_entries {
   // Número de factura, recibo o comprobante; nunca el documento de una persona.
   document_number String?         @db.VarChar(64)
   document_hmac   String?         @db.VarChar(64)
+  // HMAC por tienda de cada palabra del nombre del tercero (u6-37); NULL = ninguna columna lo nombra.
+  name_hmacs      String[]        @db.VarChar(32)
   total           Decimal?        @db.Decimal(20, 4)
   // loaded | reverted | erased | archive_only
   state           String          @default("archive_only") @db.VarChar(12)
@@ -3464,6 +3466,7 @@ model import_archive_entries {
   @@index([store_id, document_hmac])
   @@index([store_id, archive_id, entry_date])
   @@index([store_id, document_number])
+  @@index([name_hmacs], type: Gin)
   @@map("import_archive_entries")
 }
 

@@ -30,8 +30,11 @@ import type { importStatusBadge } from '../import-status-badge/import-status-bad
           </app-button>
           <div class="flex min-w-0 flex-col justify-center gap-1 md:flex-row md:items-center md:gap-3">
             <p class="truncate text-sm font-bold leading-none text-text-primary md:text-lg" data-testid="header-title">
-              {{ copy.headerTitle }}
+              {{ title() }}
             </p>
+            @if (note()) {
+              <app-badge class="shrink-0 leading-none" variant="info" size="sm" data-testid="header-note">{{ note() }}</app-badge>
+            }
             @if (step() !== null) {
               <p
                 class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-semibold leading-none text-text-secondary xl:hidden"
@@ -120,7 +123,7 @@ import type { importStatusBadge } from '../import-status-badge/import-status-bad
               @if (tab.icon) {
                 <app-icon [name]="tab.icon" [size]="16" aria-hidden="true" />
               }
-              <span class="hidden md:inline" aria-hidden="true">{{ tab.shortLabel ?? tab.label }}</span>
+              <span class="hidden" [class]="wide(tab.id) ? '2xl:inline' : 'md:inline'" aria-hidden="true">{{ tab.shortLabel ?? tab.label }}</span>
             </a>
           }
         </nav>
@@ -155,6 +158,11 @@ export class ImportsHeaderComponent {
   readonly activeTab = input.required<string>();
   readonly back = output<void>();
 
+  /** Name of the section, when it is not the import itself. */
+  readonly title = input<string>(IMPORT_COMMON_COPY.headerTitle);
+  /** What is always true of the section («Solo consulta»): it is read at every width. */
+  readonly note = input('');
+
   readonly copy = IMPORT_COMMON_COPY;
   readonly step = computed(() => this.screen()?.step ?? null);
   readonly steps = computed(() => {
@@ -176,6 +184,11 @@ export class ImportsHeaderComponent {
   circle(state: string): string {
     if (state === 'done') return 'bg-primary/15 text-primary-on-tint';
     return state === 'now' ? 'bg-primary text-on-primary' : 'bg-text-secondary/10 text-text-secondary';
+  }
+
+  /** Next to the steps there is only room for the names of two sections: the third shows its icon. */
+  wide(tab: string): boolean {
+    return tab === 'archive' && this.step() !== null;
   }
 
   /** Arrows, Home and End walk the tabs, as in every header of the panel. */

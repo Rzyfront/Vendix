@@ -10,7 +10,7 @@ import { IMPORT_TARGET_NOTICES } from '../staging/staging.types';
  * undoes there changes the accounting of every store, so besides each
  * accounting permission of the store its pair `organization:accounting:*` is
  * asked for. The ONE rule of the targets that write there (chart of accounts,
- * historical entries, opening balances and portfolio): the preview, the confirmation, the worker and the undo
+ * historical entries, opening balances, portfolio and customer balances): the preview, the confirmation, the worker and the undo
  * read it here. With books per store it asks for nothing.
  */
 
@@ -59,7 +59,7 @@ export const sharedBooksNotice = (stores: number | null): ImportTableNotice[] =>
 
 /**
  * Whether any of these items is in books of the organization: its entry (the
- * opening portfolio keeps the one of each document in its receipt; without
+ * opening portfolio and the customer balances keep theirs in the receipt; without
  * entry, undoing it moves no books) or its account. By the entity of that
  * record, not by the scope of today: that is the one the undo changes.
  */
@@ -70,7 +70,7 @@ async function undoesSharedBooks(db: Db, run: { id: number; store_id: number }, 
     importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_items" i
         LEFT JOIN "accounting_entries" e ON e."organization_id" = i."organization_id" AND e."id" = CASE
           WHEN i."entity" IN ('journal_entries', 'opening_balances') THEN i."entity_id"
-          WHEN i."entity" IN ('receivables_opening', 'payables_opening') THEN (i."receipt" ->> 'opening_entry_id')::int END
+          WHEN i."entity" IN ('receivables_opening', 'payables_opening', 'wallets_opening') THEN (i."receipt" ->> 'opening_entry_id')::int END
         LEFT JOIN "chart_of_accounts" c ON i."entity" = 'chart_of_accounts' AND c."id" = i."entity_id" AND c."organization_id" = i."organization_id"
         JOIN "accounting_entities" n ON n."id" = COALESCE(e."accounting_entity_id", c."accounting_entity_id")
         WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')}

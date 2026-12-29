@@ -5,7 +5,7 @@ import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSq
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
-import { LOADED_NOTICES, NOTICED_CHOICES, NOTICED_OUTCOMES } from './import-loaded-notices';
+import { LOADED_NOTICES, NOTICED_CHOICES, NOTICED_OUTCOMES, REFERENCE_ENTITIES, TAX_NOTICE } from './import-loaded-notices';
 import {
   IMPORT_EXCLUSION_CODES,
   IMPORT_OUTCOME_CODES,
@@ -98,7 +98,12 @@ export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: re
       SELECT ${TABLE_COLUMNS}, s."row_number", v.outcome, ${safeCode(Prisma.sql`v.failure_code`)}, NULL, v.entity, v.entity_id, now(), now()
       FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb)
         AS v(row_id bigint, outcome text, failure_code text, entity text, entity_id int)
-      JOIN "import_staging_rows" s ON s."id" = v.row_id AND s."run_id" = ${run.id} AND s."table_id" = ${tableId}
+      -- Each row by its key, whatever the statistics say (OFFSET 0): a page never reads the
+      -- whole run, and the 50.000 rows of an entry are never compared with each other.
+      CROSS JOIN LATERAL (
+        SELECT r."run_id", r."table_id", r."row_number" FROM "import_staging_rows" r
+        WHERE r."id" = v.row_id AND r."run_id" + 0 = ${run.id}::int AND r."table_id" + 0 = ${tableId}::bigint OFFSET 0
+      ) s
       JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
       WHERE ${tenantSql({ store_id: run.store_id }, 't')} AND t."row_ledger" IS NOT NULL
       ${onConflict()}`,
@@ -108,7 +113,8 @@ export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: re
 /**
  * Results the staging already tells: excluded, with an error and repeated
  * rows. A row still to load is not one of them, and one that is already in the
- * store keeps its result whatever its staging says later.
+ * store keeps its result whatever its staging says later. One the load looked at
+ * and left as it was is not «Ya existía»: a cut page marks it to not load it again.
  */
 export async function saveStagedRows(
   tx: Db,
@@ -156,7 +162,7 @@ export async function saveStagedRows(
       ) r ON r."table_id" = t."id"
       WHERE t."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 't')} ${table}
         AND t."row_ledger" IS NOT NULL AND ${isLoadTable} AND NOT ${isReplaced}
-      ${onConflict(Prisma.sql`o."outcome" IN ('created', 'updated')`)}`,
+      ${onConflict(Prisma.sql`o."outcome" IN ('created', 'updated') OR (o."outcome" = 'unchanged' AND EXCLUDED."outcome" = 'existing')`)}`,
   );
 }
 
@@ -381,12 +387,17 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'c
  * Rows the load reached that left something to check, by table: the same ones
  * the download brings (`ImportReportsService.loadedRows`). Of a row of the file
  * its result says it; of one written by hand, its item, or that the load went
- * past it ({@link handwrittenReached}). Grouped by row for the same reason as
- * {@link stockReasons}.
+ * past it ({@link handwrittenReached}). A row that failed or never loaded is
+ * not one of them, also when its page did create its category or its brand.
+ * Grouped by row for the same reason as {@link stockReasons}.
  */
-function loadedNotices(tx: Db, run: Run): Promise<{ table_id: string; n: number }[]> {
+function loadedNotices(
+  tx: Pick<Db, '$queryRaw'>,
+  run: Run,
+  notices: readonly (typeof LOADED_NOTICES)[number][] = LOADED_NOTICES,
+): Promise<{ table_id: string; n: number }[]> {
   const store = { store_id: run.store_id };
-  const says = Prisma.join(LOADED_NOTICES.map((notice) => Prisma.sql`s."errors" @> ${JSON.stringify([notice])}::jsonb`), ' OR ');
+  const says = Prisma.join(notices.map((notice) => Prisma.sql`s."errors" @> ${JSON.stringify([notice])}::jsonb`), ' OR ');
   return importScopedQueryRaw(
     tx,
     importScopedSql`WITH noticed AS MATERIALIZED (
@@ -416,15 +427,22 @@ function loadedNotices(tx: Db, run: Run): Promise<{ table_id: string; n: number 
           UNION ALL
           SELECT i."table_id", i."row_ref", NULL::bigint, true, NULL::boolean, NULL::text
           FROM "import_run_items" i
-          WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND i."row_ref" IS NOT NULL AND EXISTS (SELECT 1 FROM noticed)
+          WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND i."row_ref" IS NOT NULL
+            AND i."entity" <> ALL(${[...REFERENCE_ENTITIES]}::text[]) AND EXISTS (SELECT 1 FROM noticed)
         ) y
         GROUP BY y.table_id, y.row_ref
         HAVING MAX(y.id) IS NOT NULL
       )
       SELECT b.table_id::text AS table_id, COUNT(*)::int AS n FROM by_item b
-      WHERE b.item OR b.outcome = ANY(${[...NOTICED_OUTCOMES]}::text[]) OR (COALESCE(b.outcome, 'discarded') = 'discarded' AND b.reached)
+      WHERE CASE WHEN COALESCE(b.outcome, 'discarded') = 'discarded' THEN b.item OR b.reached
+        ELSE b.outcome = ANY(${[...NOTICED_OUTCOMES]}::text[]) END
       GROUP BY b.table_id`,
   );
+}
+
+/** Rows the load reached whose tax stayed as it was: only its approver may change it. */
+export async function countTaxesNotChanged(db: Pick<Db, '$queryRaw'>, run: Run): Promise<number> {
+  return (await loadedNotices(db, run, [TAX_NOTICE])).reduce((sum, { n }) => sum + n, 0);
 }
 
 async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {

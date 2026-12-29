@@ -394,6 +394,11 @@ export const CLASSIFIER_SAMPLE_ROWS = 5;
  * D9 · Targets loaded with `atomicity = 'table'`: PUC, opening balances,
  * historical entries and opening receivables / payables. A table never loads
  * partially.
+ *
+ * `wallets_opening` is left out on purpose, although its atomicity is `table`
+ * too: here one row with an error blocks «Cargar», and a customer with a
+ * negative balance must not stop the others (§18.6.1). What is wrong with its
+ * whole table marks every row instead (`planWallets`).
  */
 export const IMPORT_ALL_OR_NOTHING_TARGETS: readonly string[] = [
   'chart_of_accounts',

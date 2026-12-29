@@ -2,8 +2,8 @@ import { Prisma } from '@prisma/client';
 
 /**
  * Double count of an opening balance loaded AFTER the entries of the initial
- * stock or of the opening receivables and payables
- * (odd/tasks/importador-universal.md §6.4, u3-12). Pure: no database, no texts.
+ * stock, of the opening receivables and payables or of the customer balances
+ * (odd/tasks/importador-universal.md §6.4, §18.6.1; u3-12, u6-09). Pure: no database, no texts.
  *
  * Those entries use the account of each mapping key (1435, 3105…); the balance
  * brings the leaves of the accountant (143505, 310505…). Each recorded account
@@ -18,6 +18,8 @@ import { Prisma } from '@prisma/client';
  *   | Stock or portfolio with a balance in the run | card D17, never this one |
  *   | Stock or portfolio after a live balance      | card D17                 |
  *   | Balance after those entries                  | this rule                |
+ *   | Customer balances with or after a balance    | card of the advances     |
+ *   | Balance after customer balances              | this rule                |
  */
 
 type Decimal = Prisma.Decimal;
@@ -26,7 +28,8 @@ const ZERO = new Prisma.Decimal(0);
 /** Answer of the selector of one account. */
 export const NOT_IN_FILE = 'not_in_file';
 
-export type RecordedSource = 'stock' | 'portfolio';
+/** `advances`: balances in favour of customers and layaway plans. */
+export type RecordedSource = 'stock' | 'portfolio' | 'advances';
 
 /** What the previous entries left in one account, per third party. Debit (+), credit (−). */
 export interface RecordedAmount {

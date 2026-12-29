@@ -19,8 +19,10 @@ import type {
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
+import { takesColumn } from '../../staging/staging-layout';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
+  currentPlanOrBooking,
   formatSignature,
   headerSignature,
   historyEvidence,
@@ -30,10 +32,15 @@ import {
   isListSheet,
   isPastStock,
   isSupplierDataHeader,
+  mayBeList,
   mentionsSupplier,
+  namesRecord,
+  SETTLED_PAYROLL,
   offModuleSignature,
   tableNameOf,
   type HistoryEvidence,
+  type HistoryReading,
+  type Resemblance,
   type SignatureKind,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile, SourceProfileMatch } from './source-profiles';
@@ -45,7 +52,7 @@ import {
   IMPORT_TARGET_YIELDS_TO,
   type CascadeTargetSpec,
 } from './target-catalog';
-import { IMPORT_IGNORE_COLUMN } from './target-labels';
+import { IMPORT_IGNORE_COLUMN, IMPORT_STOCK_FIELDS } from './target-labels';
 
 /** `source_system` of a table recognised as a Vendix template. */
 export const VENDIX_TEMPLATE_SYSTEM = 'vendix_template';
@@ -90,6 +97,8 @@ export type RuleOutcome =
       via: 'format' | 'headers' | 'profile';
       /** Header that says it is history (§18.3); without it, the name of the sheet does. */
       history_column?: string;
+      /** History under a name of its own: no module is offered. */
+      locked?: true;
       profile?: SourceProfile;
     }
   | {
@@ -110,6 +119,8 @@ export type RuleOutcome =
       candidates: RuleCandidate[];
       /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
       undecided?: true;
+      /** Nothing in it is of a module (§18.3): unless a later level names one, it is only kept. */
+      unknown?: true;
     };
 
 export interface RuleLevelOptions {
@@ -117,6 +128,8 @@ export interface RuleLevelOptions {
   profiles?: ImportSourceProfileRegistry | null;
   deferredKinds: Readonly<Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>>;
   contextHint?: ImportTargetKey | null;
+  /** Today in the store (`YYYY-MM-DD`): a booking for today is not over. */
+  today?: string;
 }
 
 function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
@@ -180,7 +193,8 @@ function score(
   const headers = withData
     .map((c) => c.header)
     .filter((h) => !ofProducts || !mentionsSupplier(h) || names.has(headerKey(h)));
-  const mapping = mapColumnsBySynonyms(headers, synonyms);
+  const titles = columns.map((c) => c.header);
+  const mapping = mapColumnsBySynonyms(headers, synonyms, (header, field) => takesColumn(header, field, titles));
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
   for (const [header, field] of mapping) {
@@ -205,6 +219,13 @@ function isDemoted(c: RuleCandidate): boolean {
 /** A target R could decide alone: its required fields and half the columns. */
 function isStrongCandidate(c: RuleCandidate): boolean {
   return !isDemoted(c) && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
+}
+
+/** The module finds in the table the price, the cost or the stock of its products («Valor» is one too). */
+function findsPriceOrStock(c: RuleCandidate, options: RuleLevelOptions): boolean {
+  if (!isProductTarget(c.key)) return false;
+  const fields = options.catalog.find((s) => s.key === c.key)!.fields;
+  return [...c.columns.values()].some((key) => IMPORT_STOCK_FIELDS.has(key) || fields.find((f) => f.key === key)?.type === 'money');
 }
 
 /** Every column of the table equals a field label or key of the target. */
@@ -359,15 +380,67 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   return identified ? best : null;
 }
 
-/** How sure the headers, the name and the sampled cells of a table are about it being history. */
-function historyOf(input: CascadeTableInput): HistoryEvidence | null {
-  const columns = input.table?.columns ?? [];
-  return historyEvidence(
-    columns.map((c) => c.header),
-    tableName(input),
-    (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? '')),
+/** Fields that do not name a record. */
+const FIGURE_TYPES: ReadonlySet<string> = new Set(['date', 'money', 'number', 'integer', 'percent']);
+
+/** Headers of any list: alone they do not tell which module it is of. */
+const ANY_LIST_HEADERS: ReadonlySet<string> = new Set(['codigo', 'cod', 'nombre', 'descripcion', 'item']);
+
+/** What the module needs is in the table under a header that says more than «Código» or «Nombre». */
+function hasOwnRequired(key: ImportTargetKey, scored: readonly RuleCandidate[], options: RuleLevelOptions, columns: readonly NormalizedColumn[]): boolean {
+  const required = new Set(options.catalog.find((s) => s.key === key)!.required_groups.flat());
+  return [...(scored.find((c) => c.key === key)?.columns ?? [])].some(
+    ([index, field]) => required.has(field) && !ANY_LIST_HEADERS.has(headerKey(columns.find((c) => c.index === index)!.header)),
   );
 }
+
+/**
+ * Nobody knows what the table is: no module finds in it what names one of its
+ * records («Producto», «NIT»; a date or an amount is of anything), nor a header
+ * that may be one shortened («Desc art», «Ref int»), which the person would
+ * recognize. Without its own headers there is nothing to say so.
+ */
+function isUnknownTable(input: CascadeTableInput, scored: readonly RuleCandidate[], options: RuleLevelOptions): boolean {
+  const table = input.table;
+  if (!table || table.header_source === 'positional' || table.rows.length === 0 || options.contextHint) return false;
+  // A document or free text was written by the reader, not by the person.
+  if (input.format !== 'sheet' && input.format !== 'zip') return false;
+  const names = (spec: CascadeTargetSpec): string[] => {
+    const synonyms = synonymsOf(spec);
+    return spec.required_groups.flat().flatMap((key) => (FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? '') ? [] : synonyms[key] ?? []));
+  };
+  const explains = (c: RuleCandidate): boolean => {
+    const spec = options.catalog.find((s) => s.key === c.key)!;
+    const required = new Set(spec.required_groups.flat());
+    return c.required_ok || [...c.columns.values()].some((key) => required.has(key) && !FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? ''));
+  };
+  const headers = table.columns.map((c) => c.header);
+  if (scored.some(explains) || namesRecord(headers, options.catalog.flatMap(names)) || mayBeList(headers, tableName(input))) return false;
+  const needed = new Set(
+    options.catalog.flatMap((spec) => {
+      const synonyms = synonymsOf(spec);
+      return spec.required_groups.flat().flatMap((field) => (synonyms[field] ?? []).flatMap((name) => headerKey(name).split(' ')));
+    }),
+  );
+  const words = table.columns.flatMap((c) => headerKey(c.header).split(' ')).filter((word) => word.length >= 3 && !needed.has(word));
+  return !words.some((word) => [...needed].some((name) => name.length > word.length + 1 && name.startsWith(word)));
+}
+
+/** How sure the headers, the name and the sampled cells of a table are about it being history. */
+function historyOf(input: CascadeTableInput, reading: HistoryReading = {}): HistoryEvidence | null {
+  return historyEvidence(
+    (input.table?.columns ?? []).map((c) => c.header),
+    tableName(input),
+    cellsOf(input),
+    { beyond: input.beyond_sample, ...reading },
+  );
+}
+
+/** The sampled cells, in the order of the headers. */
+const cellsOf = (input: CascadeTableInput): string[][] => {
+  const columns = input.table?.columns ?? [];
+  return (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? ''));
+};
 
 /** The sheet, or the file when it has no sheets («ventas.csv»). */
 const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tableNameOf(input.locator);
@@ -377,11 +450,22 @@ const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tabl
  * to: it already happened, so it never loads. A recognised export of another
  * system is what its profile says.
  */
-export function isStockHistory(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): boolean {
-  if (!input.table) return false;
-  const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
-  if (match) return isPastStock(match.sheet.unsupported);
-  return isHistoryRecord(historyOf(input));
+export function isStockHistory(input: CascadeTableInput, options: RuleLevelOptions): boolean {
+  return stockHistoryKind(input, options) !== null;
+}
+
+/**
+ * Which history {@link isStockHistory} says it is, or `null`. The invoices only
+ * their headers tell count when level R sets them aside: the same decision.
+ */
+export function stockHistoryKind(input: CascadeTableInput, options: RuleLevelOptions): ImportUnsupportedKind | null {
+  if (!input.table) return null;
+  const match = options.profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
+  if (match) return isPastStock(match.sheet.unsupported) ? match.sheet.unsupported! : null;
+  const history = historyOf(input);
+  if (isHistoryRecord(history)) return history.kind;
+  const rule = ruleLevel(input, options);
+  return rule.kind === 'unsupported' && (rule.locked || isPastStock(rule.unsupported_kind)) ? rule.unsupported_kind : null;
 }
 
 /** Default movement R picks when the table did not say (low impact first). */
@@ -520,21 +604,64 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // costos» stays in its module (D11: classified by its content).
   // Except the history that says it is (§18.3): it wins even over a strong
   // candidate. When it only may be, nobody decides: the person is asked.
-  const history = historyOf(input);
-  if (history?.level === 'strong') {
-    return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}) };
-  }
-  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
-  const offKind =
-    offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ??
-    (history ? null : bestDeferred(scored, options, table.columns, input.sheet_name));
-  if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
-  if (history) return undecided;
+  const reading: HistoryReading = { today: options.today, beyond: input.beyond_sample };
+  const off = () => bestDeferred(scored, options, table.columns, input.sheet_name);
+  const offModule = offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]);
   const supported = candidates.some(isStrongCandidate) && !isInvoiceList(headers);
   const headerSig = supported ? null : headerSignature(headers);
+  let history = historyOf(input, reading);
+  // The invoices and the open balances only their headers tell are as much of
+  // what happened as the rest: no kind of the archive, plan or booking takes
+  // them for having a quote, a plate or a booking (§5.6).
+  const recorded = historyOf(input, { ...reading, archive: false });
+  const invoices = !offModule && !recorded && isPastStock(headerSig?.kind) && !off();
+  if (history?.level === 'strong' && history.kind === SETTLED_PAYROLL.kind) {
+    // A payroll already paid keeps its name, and the lock.
+    if (invoices) history = { ...history, locked: true };
+  } else if (offModule || invoices) {
+    history = recorded;
+  }
+  let doubtful = false;
+  // What only resembles data of no module gives way to the module that
+  // explains it; without one, a product or a person in it is asked about.
+  const explaining = candidates.filter(isStrongCandidate);
+  const valued = explaining.some((c) => findsPriceOrStock(c, options));
+  // A module that is off keeps the name of its table and the way to load it
+  // today. On a sheet called as the kind it needs all its required fields, and
+  // «Código, Nombre» are of anything: a cost center is not a dish.
+  const isOff = (r: Resemblance): boolean => {
+    const key = off();
+    if (key && (!r.named || hasOwnRequired(key, scored, options, table.columns))) return true;
+    if (headerSig?.outcome !== 'deferrable' || !options.deferredKinds[headerSig.kind]) return false;
+    return !r.named || scored.find((c) => c.key === headerSig.kind)?.required_ok !== false;
+  };
+  const verdict = (r: Resemblance): 'stays' | 'asks' | 'archive' => {
+    if (explaining.length > 0) return valued ? r.valued : r.enabled;
+    return isOff(r) ? 'stays' : r.nobody;
+  };
+  let stays = false;
+  if (history?.level === 'strong' && history.resembles) {
+    const said = verdict(history.resembles);
+    stays = said === 'stays';
+    doubtful = said === 'asks';
+    if (stays) history = historyOf(input, { ...reading, archive: false });
+  }
+  if (history?.level === 'strong' && !doubtful) {
+    return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}), ...(history.locked ? { locked: true } : {}) };
+  }
+  const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
+  if (doubtful) return undecided;
+  const plan = offModule || invoices || stays ? null : currentPlanOrBooking(headers, tableName(input), cellsOf(input), reading);
+  const planIs = plan && options.deferredKinds[plan.kind] ? verdict(plan.resembles) : null;
+  if (planIs === 'asks') return undecided;
+  const offKind = offModule ?? (planIs === 'archive' ? plan!.kind : null) ?? (history ? null : off());
+  if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
+  if (history) return undecided;
   if (headerSig?.outcome === 'unsupported') {
     // Loose words of an invoice on a sheet called «Productos» do not decide either.
     if (isPastStock(headerSig.kind) && isListSheet(tableName(input))) return undecided;
+    // The same signs as for the rest of the archive: «Bodega, Dirección, Producto» may be a list.
+    if (!isPastStock(headerSig.kind) && headerSig.kind !== SETTLED_PAYROLL.kind && mayBeList(headers, tableName(input), { kind: headerSig.kind })) return undecided;
     const said = isPastStock(headerSig.kind) ? invoiceColumn(headers) : undefined;
     return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers', ...(said ? { history_column: said } : {}) };
   }
@@ -542,7 +669,8 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
     if (deferred) return deferred;
   }
-  if (candidates.length === 0) return empty;
+  const unknown = isUnknownTable(input, scored, options) ? { unknown: true as const } : {};
+  if (candidates.length === 0) return { ...empty, ...unknown } as RuleOutcome;
 
   const templateCandidates = candidates.filter((candidate) => {
     if (isDemoted(candidate) || !candidate.required_ok) return false;
@@ -571,7 +699,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
 
   const live = candidates.filter((c) => !isDemoted(c));
   const [best, second] = live;
-  if (!best) return { ...empty, candidates } as RuleOutcome;
+  if (!best) return { ...empty, candidates, ...unknown } as RuleOutcome;
   const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
   const party = partyOf(best, live, [tableName(input), ...headers]);
   const strong = isStrongCandidate;
@@ -592,7 +720,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
       decidedBy = 'context';
     }
   }
-  if (!winner) return { ...empty, candidates } as RuleOutcome;
+  if (!winner) return { ...empty, candidates, ...unknown } as RuleOutcome;
 
   const spec = options.catalog.find((s) => s.key === winner!.key)!;
   return {

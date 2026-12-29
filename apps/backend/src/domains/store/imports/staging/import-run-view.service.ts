@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
+import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
@@ -18,11 +19,13 @@ import {
   importRunCanExtend,
 } from '../contracts/import-decisions';
 import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
-import { historyEvidence, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
+import { IMPORT_FORMAT_TARGETS } from '../classify/cascade/target-catalog';
+import { historyEvidence, isChosenHistoryTarget, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
   IMPORT_SOURCE_ERROR_CODES,
+  IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
   importTargetEnabled,
@@ -111,6 +114,7 @@ import {
   autoMapColumns,
   applyStructural,
   cellForField,
+  cellsOfColumn,
   compileLayout,
   entryRef,
   fieldReadings,
@@ -161,6 +165,10 @@ export type StagingTableView = ImportTableView & {
   columns: StagingTableColumnSummary[];
   /** Rows that repeat a record and are not loaded (§18.4.1); inside `counts.skip`. */
   existing: ImportExistingCounts;
+  /** Only kept, in the archive of the import: «Se guarda para consulta» (§18.3). */
+  destination?: 'archive';
+  /** …and the modules «Cambiar destino» offers for it; empty when it goes to none. */
+  move_to?: ImportTargetKey[];
   /** «No importar esta hoja»: the person left it out; its rows stay and it can come back. */
   left_out?: true;
   /** Opened by hand for a page and still with nothing written in it, blank rows included. */
@@ -535,7 +543,7 @@ export class ImportRunViewService {
     const accesses = this.access.isEditable(run) ? await this.newAccesses(run, tables) : new Map<bigint, number>();
     const readsEntries = importCanReadTarget('journal_entries', viewer.permissions, viewer.is_super_admin);
     const tableViews = tables.map((t) => {
-      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable, readsEntries);
+      const view = this.tableView(this.access.isEditable(run), t, sourceById.get(t.source_id), countsByTable, existingByTable, readsEntries);
       const received_rows = received.get(t.id.toString());
       return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
@@ -726,7 +734,15 @@ export class ImportRunViewService {
     const products = tables.filter((t) => t.target_key === 'products' && t.movement !== 'price_update' && this.isIncluded(t));
     const tenant = this.access.tenantOf(run);
     const cells = await this.repo.newReferenceCells(tenant, run.id, products.map((t) => t.id));
-    if (cells.length === 0) return { categories: 0, brands: 0 };
+    const { categories, brands } = await this.catalogMatches(tenant, cells);
+    return { categories: categories.fresh, brands: brands.fresh };
+  }
+
+  /** How many different categories and brands `cells` name, and how many of them the store does not have. */
+  private async catalogMatches(
+    tenant: StagingTenant,
+    cells: readonly { kind: 'categories' | 'brands'; value: string }[],
+  ): Promise<Record<'categories' | 'brands', { named: number; fresh: number }>> {
     // Two sheets, or two spellings, of the same category create one.
     const categories = new Map<string, string[]>();
     const brands = new Set<string>();
@@ -740,10 +756,13 @@ export class ImportRunViewService {
         if (slug) categories.set(slug, [...(categories.get(slug) ?? []), ...slugLookupCandidates(name)]);
       }
     }
-    const known = await this.repo.catalogReferences(tenant, { slugs: [...new Set([...categories.values()].flat())], brands: [...brands] });
+    const known =
+      categories.size + brands.size > 0
+        ? await this.repo.catalogReferences(tenant, { slugs: [...new Set([...categories.values()].flat())], brands: [...brands] })
+        : { slugs: new Set<string>(), brands: new Set<string>() };
     return {
-      categories: [...categories.values()].filter((slugs) => !slugs.some((slug) => known.slugs.has(slug))).length,
-      brands: [...brands].filter((name) => !known.brands.has(name)).length,
+      categories: { named: categories.size, fresh: [...categories.values()].filter((slugs) => !slugs.some((slug) => known.slugs.has(slug))).length },
+      brands: { named: brands.size, fresh: [...brands].filter((name) => !known.brands.has(name)).length },
     };
   }
 
@@ -835,20 +854,10 @@ export class ImportRunViewService {
       where.excluded = false;
     }
     if (query.doubtful) Object.assign(where, { extraction_confidence: { not: null, lt: 1 }, excluded: false });
-    if (query.repeated) {
-      const { keys, without } = await this.validation!.repeatedRows(run, tableId);
-      Object.assign(where, { match_key: { in: keys }, excluded: false, ...(without.length ? { id: { notIn: without } } : {}) });
-    }
 
-    const [total, rows] = await Promise.all([
-      this.prisma.import_staging_rows.count({ where }),
-      this.prisma.import_staging_rows.findMany({
-        where,
-        orderBy: query.repeated ? [{ match_key: 'asc' }, { row_number: 'asc' }] : { row_number: 'asc' },
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }) as Promise<StagingRowRecord[]>,
-    ]);
+    const { total, rows } = query.repeated
+      ? await this.repeatedPage(run, tableId, where, (page - 1) * pageSize, pageSize)
+      : await this.plainPage(where, (page - 1) * pageSize, pageSize);
     const columns = [...(await this.columnsOf(run, table)), ...this.derivedColumnsOf(table)];
     const matches = await this.matchesOf(run, table, rows, columns);
     return {
@@ -860,6 +869,43 @@ export class ImportRunViewService {
       rows: rows.map((row) => this.rowView(row, table, columns, matches)),
       ...(query.action === 'error' ? await this.errorGroups(run, table, columns) : {}),
     };
+  }
+
+  private async plainPage(where: Record<string, unknown>, skip: number, take: number): Promise<{ total: number; rows: StagingRowRecord[] }> {
+    const [total, rows] = await Promise.all([
+      this.prisma.import_staging_rows.count({ where }),
+      this.prisma.import_staging_rows.findMany({ where, orderBy: { row_number: 'asc' }, skip, take }) as Promise<StagingRowRecord[]>,
+    ]);
+    return { total, rows };
+  }
+
+  /**
+   * «Repetidos en el archivo»: each key together, in the order of the file. A
+   * big table repeats more keys than the parameters a query takes, so the ids
+   * come from SQL and only the ones of the page are read.
+   */
+  private async repeatedPage(
+    run: StagingRunRecord,
+    tableId: bigint,
+    where: Record<string, unknown>,
+    skip: number,
+    take: number,
+  ): Promise<{ total: number; rows: StagingRowRecord[] }> {
+    const { keys, without } = await this.validation!.repeatedRows(run, tableId);
+    let ids = await this.repo.rowIdsByKeys(this.access.tenantOf(run), run.id, tableId, keys, without);
+    // With another filter as well, only the ones that pass it.
+    if (ids.length > 0 && Object.keys(where).some((key) => !['run_id', 'table_id'].includes(key))) {
+      const passing = (await this.prisma.import_staging_rows.findMany({ where, select: { id: true } })) as { id: bigint }[];
+      const pass = new Set(passing.map((row) => row.id));
+      ids = ids.filter((id) => pass.has(id));
+    }
+    const asked = ids.slice(skip, skip + take);
+    if (asked.length === 0) return { total: ids.length, rows: [] };
+    const found = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: tableId, id: { in: asked } },
+    })) as StagingRowRecord[];
+    const byId = new Map(found.map((row) => [row.id, row]));
+    return { total: ids.length, rows: asked.flatMap((id) => byId.get(id) ?? []) };
   }
 
   private async errorGroups(
@@ -949,7 +995,7 @@ export class ImportRunViewService {
   /**
    * Columns nobody decided about, with a known header and without a value in
    * any row that loads. Only with a row that replaces its record: nothing else
-   * clears data, and knowing it takes reading the whole table.
+   * clears data. Only the rows with something written in those columns are read.
    */
   private async emptyColumns(
     run: StagingRunRecord,
@@ -969,17 +1015,17 @@ export class ImportRunViewService {
     });
     if (!replaced) return new Map();
     const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const tenant = this.access.tenantOf(run);
+    const width = layout.merges.length ? await this.repo.maxWidth(tenant, run.id, table.id) : 0;
     let after: bigint | null = null;
     while (left.size > 0) {
-      const rows = (await this.prisma.import_staging_rows.findMany({
-        where: { run_id: run.id, table_id: table.id, excluded: false, ...(after !== null ? { id: { gt: after } } : {}) },
-        orderBy: { id: 'asc' },
-        take: IMPORT_LIMITS.validatePageSize,
-        select: { id: true, row_ref: true, raw: true },
-      })) as Pick<StagingRowRecord, 'id' | 'row_ref' | 'raw'>[];
+      const refs = [...left];
+      const cells = [...new Set(refs.flatMap((ref) => cellsOfColumn(ref, layout, width)))];
+      const rows = await this.repo.rowsWithCells(tenant, run.id, table.id, { cells, refs: [...refs, ...refs.map((ref) => ref.replace(/^~(\d+).*$/, '$1'))] }, after, IMPORT_LIMITS.validatePageSize);
       for (const row of rows) {
+        // A layout may still leave without a value what the file says.
         const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
-        if (values) for (const ref of [...left]) if (String(values[ref] ?? '').trim()) left.delete(ref);
+        if (values) for (const ref of refs) if (String(values[ref] ?? '').trim()) left.delete(ref);
       }
       if (rows.length < IMPORT_LIMITS.validatePageSize) break;
       after = rows[rows.length - 1].id;
@@ -1055,6 +1101,20 @@ export class ImportRunViewService {
     return isPastStock(table.unsupported_kind) || this.readsAsHistory(run, table);
   }
 
+  /**
+   * §18.3 · whether a table of history may go to `target`: only the purchases
+   * already made, to «Compras», when the person says so (D18).
+   */
+  async historyMayGoTo(run: StagingRunRecord, table: StagingTableRecord, target: string | null): Promise<boolean> {
+    if (table.unsupported_kind) return isChosenHistoryTarget(table.unsupported_kind, target);
+    // Without rows yet it is what the cascade reads next, which checks it again.
+    const evidence = target === null ? null : await this.historyEvidence(run, table);
+    if (isHistoryRecord(evidence)) return isChosenHistoryTarget(evidence.kind, target);
+    // Its columns do not say it for sure (the export of another system, by its profile):
+    // the mark does, and only purchases already made keep it inside a module.
+    return record(table.decided_by)[STOCK_HISTORY_KEY] === true && table.target_key === target && isChosenHistoryTarget('purchases_history', target);
+  }
+
   /** What the columns and the first rows of the table say, without looking at its mark. */
   async readsAsHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
     return isHistoryRecord(await this.historyEvidence(run, table));
@@ -1080,19 +1140,25 @@ export class ImportRunViewService {
     const rows = (await this.prisma.import_staging_rows.findMany({
       where: { run_id: run.id, table_id: table.id },
       orderBy: { row_number: 'asc' },
-      take: IMPORT_LIMITS.validatePageSize,
+      // One more, to know whether the table goes on.
+      take: IMPORT_LIMITS.validatePageSize + 1,
     })) as StagingRowRecord[];
-    const cells = rows.flatMap((row) => {
+    const cells = rows.slice(0, IMPORT_LIMITS.validatePageSize).flatMap((row) => {
       const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
       return values ? [columns.map((c) => values[c.ref] ?? '')] : [];
     });
-    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells);
+    return historyEvidence(columns.map((c) => c.header ?? ''), tableNameOf(table.locator), cells, {
+      // As the analysis: a table with more rows than these may have some that are not over.
+      ...(rows.length > IMPORT_LIMITS.validatePageSize ? { beyond: 'current' as const } : {}),
+      today: localDateString(new Date(), await resolveStoreTimezoneOrDefault(this.prisma, run.store_id)),
+    });
   }
 
   /** The first table of history that would load, or `null`. */
   async historyToLoad(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<StagingTableRecord | null> {
     for (const table of tables) {
-      if (this.isIncluded(table) && (await this.isStockHistory(run, table))) return table;
+      if (!this.isIncluded(table) || !(await this.isStockHistory(run, table))) continue;
+      if (!(await this.historyMayGoTo(run, table, table.target_key))) return table;
     }
     return null;
   }
@@ -1422,7 +1488,28 @@ export class ImportRunViewService {
     return { ...view, details: { ...view.details, reason: total.message, printed, expected, difference } };
   }
 
+  /**
+   * The modules a table of the archive may be moved to today. The same rules
+   * as the move itself (`planMove`), read from the table alone.
+   */
+  private archiveMoves(table: StagingTableRecord): ImportTargetKey[] {
+    const kind = isImportUnsupportedKind(table.unsupported_kind) ? table.unsupported_kind : 'other';
+    if (kind === 'hidden_sheet') return [];
+    const mark = record(table.decided_by)[STOCK_HISTORY_KEY];
+    // A voucher that does not say what it was; only the mark tells it from a sheet nobody knows.
+    if (kind === 'other' && mark !== false) return [];
+    const history = isPastStock(kind) || mark === true;
+    return IMPORT_TARGET_KEYS.filter(
+      (key) =>
+        this.registry.has(key) &&
+        importTargetEnabled(key) &&
+        !IMPORT_FORMAT_TARGETS.has(key) &&
+        (!history || isChosenHistoryTarget(kind, key)),
+    );
+  }
+
   private tableView(
+    editable: boolean,
     table: StagingTableRecord,
     source: StagingSourceRecord | undefined,
     counts: Map<string, ImportTableCounts>,
@@ -1456,7 +1543,7 @@ export class ImportRunViewService {
           ? { left_out: true as const }
           : {}),
       ...(isImportDeferredKind(table.deferred_kind) ? { deferred_kind: table.deferred_kind } : {}),
-      ...(isImportUnsupportedKind(table.unsupported_kind) ? { unsupported_kind: table.unsupported_kind } : {}),
+      ...this.archiveView(table, editable),
       counts: counts.get(table.id.toString()) ?? {
         total: 0,
         create: 0,
@@ -1469,6 +1556,21 @@ export class ImportRunViewService {
       existing: existing.get(table.id.toString()) ?? { existing: 0, possible: 0, other_store: 0 },
       columns: this.tableColumnsSummary(table),
       ...(notices.length ? { notices } : {}),
+    };
+  }
+
+  /**
+   * A table without a module is one of the archive (§18.3). An old import may
+   * have it without a kind this version knows: it is read as «other», and
+   * nothing is written.
+   */
+  private archiveView(table: StagingTableRecord, editable: boolean): Pick<StagingTableView, 'unsupported_kind' | 'destination' | 'move_to'> {
+    const known = isImportUnsupportedKind(table.unsupported_kind) ? table.unsupported_kind : null;
+    if (!known && table.status !== 'unsupported') return {};
+    return {
+      unsupported_kind: known ?? 'other',
+      destination: 'archive',
+      move_to: editable ? this.archiveMoves(table) : [],
     };
   }
 
@@ -1794,11 +1896,11 @@ export class ImportRunViewService {
         }
       }
       for (const pair of pairs.values()) {
-        const values = await this.repo.distinctValues(tenant, run.id, table.id, pair.field, RELATION_SAMPLE_LIMIT);
-        const fresh = await this.unmatched(run, tenant, tables, table, pair, values);
         if (!isImportTargetKey(pair.to_target)) continue;
         // Warehouses are only looked up until their module is on (u6-01b).
         if (pair.to_target === 'locations' && !importTargetEnabled(pair.to_target)) continue;
+        const values = await this.repo.distinctValues(tenant, run.id, table.id, pair.field, RELATION_SAMPLE_LIMIT);
+        const fresh = await this.unmatched(run, tenant, tables, table, pair, values);
         // The `relation` card of this table (and column, when it names one).
         const card = relationCards.find(
           (d) => d.table_id === table.id.toString() && (!d.column || !pair.column || d.column === pair.column),
@@ -1851,13 +1953,19 @@ export class ImportRunViewService {
     const table = await this.table(run.id, tableId);
     const column = (await this.columnsOf(run, table)).find((c) => c.ref === query.column);
     const target = isImportTargetKey(query.to_target) ? this.registry.get(query.to_target) : undefined;
-    if (!column || !target?.fields.some((f) => f.key === query.to_field)) {
+    // What a product names without a module of its own: found by name, like the load does.
+    const catalog = query.to_target === 'categories' || query.to_target === 'brands' ? query.to_target : null;
+    if (!column || !(catalog ? query.to_field === 'name' : target?.fields.some((f) => f.key === query.to_field))) {
       throw new VendixHttpException(ErrorCodes.IMPORT_ROW_INVALID, 'Elige una columna de esta tabla y un campo del otro módulo.');
     }
     const tenant = this.access.tenantOf(run);
     const values = column.field
       ? await this.repo.distinctValues(tenant, run.id, table.id, column.field, RELATION_SAMPLE_LIMIT)
       : await this.columnValues(run, table, column.ref);
+    if (catalog) {
+      const { named, fresh } = (await this.catalogMatches(tenant, values.map((value) => ({ kind: catalog, value }))))[catalog];
+      return { matched_count: named - fresh, new_count: fresh };
+    }
     const fresh = await this.unmatched(run, tenant, await this.tables(run.id), table, query, values);
     return { matched_count: values.length - fresh.length, new_count: fresh.length };
   }

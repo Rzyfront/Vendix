@@ -24,7 +24,8 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
-import { settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
+import { recordItemRows } from '../adapters/accounting/accounting-table-reader';
+import { countTaxesNotChanged, saveLoadedRows, settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
 
 /**
  * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
@@ -431,6 +432,40 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
     });
   });
 
+  it('una fila con error que creó su categoría y una pendiente que creó su marca no son cargadas con aviso, ni escritas a mano (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      // The fifth one was written by hand in «Revisar».
+      await setLedger(h, table, ledger(1, 4));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await mark(h, table, 1, 5, `errors = '[{"code":"tax_not_approved","severity":"warning"}]'::jsonb`);
+      const set = (row: number, outcome: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = $3 WHERE run_id = $1 AND row_number = $2`, run.id, row, outcome);
+      const becomes = (row: number, entity: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_run_items SET entity = $3 WHERE run_id = $1 AND row_ref LIKE '%:' || $2::text`, run.id, String(row), entity);
+      await set(1, 'error');
+      await becomes(1, 'categories');
+      await set(2, 'pending');
+      await becomes(2, 'brands');
+      await becomes(5, 'categories');
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      // Only the third and the fourth, which are in the store.
+      expect((await tallyOf(h, run.id)).total.loaded_with_notice).toBe(2);
+      expect(await countTaxesNotChanged(h.tx as any, { id: run.id, store_id: h.a.store_id })).toBe(2);
+      expect(await countTaxesNotChanged(h.tx as any, { id: run.id, store_id: h.b.store_id })).toBe(0);
+
+      const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
+      const access = { visible: async () => stored, context: () => ({ permissions: [], is_super_admin: true }) };
+      const { buffer } = await new ImportReportsService(h.tx as any, access as any, env.registry).errors(run.public_id, new Date(env.clock.now()));
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const states: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && states.push([line.getCell(3).text.split(':').pop()!, line.getCell(10).text]));
+      expect(states).toEqual([['3', 'Cargada con aviso'], ['4', 'Cargada con aviso']]);
+    });
+  });
+
   it('continuar una parcial sin el permiso de cargar: lo creado sigue creado, solo lo pendiente queda con error y solo eso se reintenta', async () => {
     await withTwoStores(async (h) => {
       const handler = productsHandler();
@@ -471,6 +506,67 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect((await runRow(h, run.id)).counters).toMatchObject({ created: 100, errors: 150 });
       const { public_id } = await as(h.a, () => env.control.retryErrors(run.public_id));
       expect((await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } })).row_count).toBe(150);
+    });
+  });
+
+  it('guardar en su ítem las filas de un asiento grande lee solo esas filas, no las de todas las tiendas (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const n = 5_000;
+      const stage = (store: typeof h.a, spec: { run: { id: number }; table: unknown }, count: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+           SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', jsonb_build_object('n', n) FROM generate_series(1, ${count}) n`,
+          spec.run.id, store.store_id, store.organization_id, spec.table,
+        );
+      const [other, spec] = [await setupRun(h, h.b, []), await setupRun(h, h.a, [])];
+      // As after an upload: the statistics only know the other store. Undone with the transaction.
+      await stage(h.b, other, 300);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      await stage(h.a, spec, n);
+      const [item] = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(
+        `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, movement, undo_mode)
+         VALUES ($1, $2, $3, $4, 'big:1', 'opening_balances', 1, 'posted', 'opening_balance', 'exact') RETURNING id`,
+        spec.run.id, h.a.store_id, h.a.organization_id, spec.table,
+      );
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY id DESC', spec.table);
+      const strange = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 LIMIT 3', other.table);
+      /** Rows of whole-table reads in this transaction. */
+      const walked = async (): Promise<number> =>
+        (await h.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT seq_tup_read::int AS n FROM pg_stat_xact_user_tables WHERE relid = 'import_staging_rows'::regclass`))[0].n;
+      const before = await walked();
+      await recordItemRows(h.tx as any, h.a.store_id, [...strange, ...rows].map(({ id }) => ({ item_id: item.id, row_id: Number(id) })));
+      expect(await walked()).toBe(before);
+      const [saved] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT jsonb_array_length(normalized_row)::int AS n, normalized_row -> 0 AS first, normalized_row -> -1 AS last FROM import_run_items WHERE id = $1`, item.id);
+      // In the order of the file, and nothing of the other store.
+      expect(saved).toEqual({ n, first: { row_ref: 'big:1', data: { n: 1 } }, last: { row_ref: `big:${n}`, data: { n } } });
+    });
+  });
+
+  it('guardar de una vez el resultado de una hoja grande no depende de las estadísticas de la base (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const n = 25_000;
+      const spec = await setupRun(h, h.a, []);
+      await h.tx.$executeRawUnsafe(
+        `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+         SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', '{}'::jsonb FROM generate_series(1, ${n}) n`,
+        spec.run.id, h.a.store_id, h.a.organization_id, spec.table,
+      );
+      await setLedger(h, spec.table, ledger(1, n));
+      // As a table that grew since its last ANALYZE; undone with the transaction of the test.
+      await h.tx.$executeRawUnsafe(`DELETE FROM pg_statistic WHERE starelid IN ('import_staging_rows'::regclass, 'import_tables'::regclass)`);
+      await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '5s'`);
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(`SELECT id FROM import_staging_rows WHERE table_id = $1`, spec.table);
+      const loaded = rows.map(({ id }) => ({ row_id: Number(id), outcome: 'created' as const, entity: 'products', entity_id: 1 }));
+      const run = { id: spec.run.id, store_id: h.a.store_id };
+      await saveLoadedRows(h.tx as any, run as any, BigInt(spec.table), loaded);
+      const saved = async () => (await outcomesOf(h, spec.run.id)).length;
+      expect(await saved()).toBe(n);
+      // Neither the rows of another table nor another store's.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_row_outcomes WHERE run_id = $1`, spec.run.id);
+      await saveLoadedRows(h.tx as any, run as any, BigInt(spec.table) + 1n, loaded.slice(0, 5));
+      await saveLoadedRows(h.tx as any, { ...run, store_id: h.b.store_id } as any, BigInt(spec.table), loaded.slice(0, 5));
+      expect(await saved()).toBe(0);
     });
   });
 

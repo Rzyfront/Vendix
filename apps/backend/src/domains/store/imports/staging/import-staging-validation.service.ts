@@ -44,6 +44,7 @@ import { IMPORT_MATCHED_OTHER_STORE } from '../match/import-existing.types';
 import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file-repeats';
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
+import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
@@ -95,6 +96,7 @@ import {
   type FieldReading,
 } from './staging-layout';
 import {
+  ADVANCES_KIND,
   importDecisionKey,
   isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,
@@ -120,6 +122,7 @@ interface ValidatingHandler {
       movement?: MovementKind;
       decisions?: Partial<Record<ImportDecisionKind, string>>;
       pass?: Map<string, unknown>;
+      whole_table?: boolean;
     },
   ): Promise<ImportRowValidation[]>;
   /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
@@ -162,6 +165,11 @@ interface ValidatingHandler {
   asideTables?(scope: { run_id: number; source_id?: number }): Promise<ReadonlyMap<string, 'box' | 'copy'>>;
 }
 
+/** Pages of a mass action: the answer of the `duplicate` card, set once a page needs it (see `closeBatch`). */
+export interface StagingEditBatch {
+  duplicate?: string;
+}
+
 interface TableValidationContext {
   run: StagingRunRecord;
   tenant: StagingTenant;
@@ -181,6 +189,9 @@ interface TableValidationContext {
   hits: Map<number, ImportLookupHit | null>;
   /** What the target read of the other tables of the run in this pass. */
   pass: Map<string, unknown>;
+  /** The whole table is being checked and its rows are already projected (`ImportValidateScope.whole_table`). */
+  whole_table?: boolean;
+  batch?: StagingEditBatch;
   /** Stops a long pass between pages (`revalidateTable`). */
   checkpoint?: () => Promise<void>;
 }
@@ -189,6 +200,8 @@ const PAGE = IMPORT_LIMITS.validatePageSize;
 
 /** Rows compared at once with the records of the store: each comparison reads all of them, whatever the rows are. */
 const MATCH_PAGE = PAGE * 5;
+/** Pages projected at once: each one only reads and writes its own rows. */
+const PROJECTED_AT_ONCE = 3;
 
 /** Answer of the `document_total` card. It names the difference: another one is asked again. */
 const ACCEPT_DOCUMENT_TOTAL = 'accept:';
@@ -209,16 +222,21 @@ const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 /** What the historical entries look at in the other tables of the run (§6.5). */
 const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
 
-/** Opening receivables and payables (u3-12), and what each one looks at in the other tables of the run. */
+/** Opening receivables, payables (u3-12) and customer balances (u6-09), and what each one looks at in the other tables of the run. */
 const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
   // Another sheet of the same portfolio: the two share what the historical entries leave.
   receivables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers', 'receivables_opening'],
   payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers', 'payables_opening'],
+  wallets_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
 };
 const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 
 /** The opening balance target says whether the run has to ask D17 (§6.4). */
 type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCards'>;
+
+const WALLETS_TARGET = 'wallets_opening';
+/** The target of the customer balances says what to ask about the advances (§18.6.1). */
+type AsksAdvances = Pick<WalletsOpeningImportTarget, 'advancesCards'>;
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
@@ -415,12 +433,13 @@ export class ImportStagingValidationService {
 
   /** {@link revalidateTable} without the stock sheets that depend on the table. */
   private async validateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<StagingTableRecord> {
-    const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
+    const ctx: TableValidationContext = { ...(await this.contextOf(run, tableId)), checkpoint };
 
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
       await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
-    });
+    }, PAGE, PROJECTED_AT_ONCE);
+    ctx.whole_table = true;
 
     await this.syncSegmentCard(ctx);
 
@@ -468,11 +487,21 @@ export class ImportStagingValidationService {
    * key): «editar una celda revalida la fila y sus hermanas». The whole
    * table when its target decides it as one ({@link decidesWholeTable}).
    * `documents: false` when the caller checks the document once, after its
-   * last page.
+   * last page. `batch`: one of the pages of a mass action; the caller counts
+   * the repeated rows of the table once, with {@link closeBatch}.
    */
-  async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[], { documents = true } = {}): Promise<void> {
+  async revalidateRows(
+    run: StagingRunRecord,
+    tableId: bigint,
+    rowIds: bigint[],
+    { documents = true, batch }: { documents?: boolean; batch?: StagingEditBatch } = {},
+  ): Promise<void> {
     if (rowIds.length === 0) return;
     const ctx = await this.contextOf(run, tableId);
+    if (batch) {
+      ctx.batch = batch;
+      if (batch.duplicate) ctx.decisions = { ...ctx.decisions, duplicate: batch.duplicate };
+    }
     if (this.decidesWholeTable(ctx.table)) return this.revalidateTable(run, tableId);
     if (this.comparesWholeTable(ctx.table)) {
       await this.validateTable(run, tableId);
@@ -493,6 +522,11 @@ export class ImportStagingValidationService {
       await this.revalidateStockSheets(run, ctx.table, undefined, { stock: ctx.table.target_key !== 'customers' });
     }
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+  }
+
+  /** The `duplicate` card of a mass action, once all its pages are validated. */
+  async closeBatch(run: StagingRunRecord, tableId: bigint, batch: StagingEditBatch): Promise<void> {
+    if (batch.duplicate) await this.countRepeats(await this.contextOf(run, tableId), null);
   }
 
   /**
@@ -653,6 +687,10 @@ export class ImportStagingValidationService {
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
     }, PORTFOLIO_TARGETS);
+    // After them: it compares what every sheet of customer balances loads with the books.
+    if (await this.syncAdvancesCards(run)) await this.revalidateAdvances(run, checkpoint);
+    // «Antes y después» of a customer adds what the sheets before it bring.
+    else if (from?.target_key === WALLETS_TARGET) await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id, [WALLETS_TARGET]);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
   }
 
@@ -685,7 +723,7 @@ export class ImportStagingValidationService {
     if (!target?.subledgersCards) return false;
     const answersOf = (cards: readonly StagingDecisionRecord[]): string =>
       JSON.stringify(cards.map((card) => this.decisions.toView(card)).flatMap(({ column, chosen }) => (chosen ? [[column, chosen]] : [])).sort());
-    const before = await this.decisions.ofRun(run.id, IMPORT_SUBLEDGERS_KIND);
+    const before = await this.decisions.ofRun(run.id, [IMPORT_SUBLEDGERS_KIND]);
     const tenant = { store_id: run.store_id, organization_id: run.organization_id };
     const cards = await target.subledgersCards(tenant, run.id, await subledgersPlaces(this.registry, run), () => comingSubledgers(this.registry, run));
     for (const card of before) {
@@ -695,7 +733,36 @@ export class ImportStagingValidationService {
     for (const card of cards) {
       await this.decisions.ensure(run, { kind: IMPORT_SUBLEDGERS_KIND, table_id: null, impact: 'high', suggested_by: 'rule', ...card });
     }
-    return answersOf(await this.decisions.ofRun(run.id, IMPORT_SUBLEDGERS_KIND)) !== answersOf(before);
+    return answersOf(await this.decisions.ofRun(run.id, [IMPORT_SUBLEDGERS_KIND])) !== answersOf(before);
+  }
+
+  /**
+   * Cards `opening_includes_advances` (§18.6.1): one per account for the whole
+   * run, opened, refreshed or withdrawn when a table changes. Returns whether
+   * some answer in force is another one.
+   */
+  private async syncAdvancesCards(run: StagingRunRecord): Promise<boolean> {
+    const target = this.registry.get(WALLETS_TARGET) as unknown as Partial<AsksAdvances> | undefined;
+    if (!target?.advancesCards) return false;
+    const before = await this.decisions.ofRun(run.id, [ADVANCES_KIND]);
+    const answers = new Map(before.map((d) => [decisionColumn(d.suggested), this.decisions.toView(d).chosen]));
+    const cards = await target.advancesCards({ store_id: run.store_id, organization_id: run.organization_id }, run.id);
+    let changed = false;
+    for (const card of cards) {
+      const saved = await this.decisions.ensure(run, { ...card, kind: ADVANCES_KIND, table_id: null, impact: 'high', suggested_by: 'rule', details: { ...card.details } });
+      if ((this.decisions.toView(saved).chosen ?? null) !== (answers.get(card.column) ?? null)) changed = true;
+    }
+    for (const [column, answer] of answers) {
+      if (cards.some((card) => card.column === column)) continue;
+      await this.decisions.obsolete(run.id, null, ADVANCES_KIND, column);
+      if (answer) changed = true;
+    }
+    return changed;
+  }
+
+  /** The sheets whose entries depend on what the person said of the advances. */
+  revalidateAdvances(run: StagingRunRecord, checkpoint?: () => Promise<void>): Promise<void> {
+    return this.revalidateSheets(run, checkpoint, () => true, [WALLETS_TARGET]);
   }
 
   /**
@@ -996,6 +1063,12 @@ export class ImportStagingValidationService {
     return !!this.handlerOf(table)?.decisionCards;
   }
 
+  /** Its target writes the table in one transaction: when it fails, every row has the reason of the sheet. */
+  loadsWhole(table: StagingTableRecord): boolean {
+    const handler = this.handlerOf(table) as { atomicity?: unknown } | undefined;
+    return handler?.atomicity === 'table';
+  }
+
   /** The card is one the module of the table opens: its answer changes the rows. */
   isTargetCard(table: StagingTableRecord, kind: string): boolean {
     return (this.handlerOf(table)?.decisionKinds as readonly string[] | undefined)?.includes(kind) ?? false;
@@ -1150,11 +1223,34 @@ export class ImportStagingValidationService {
     return handler && hasExistingHooks(handler) && importKeepsExisting(table.movement) ? handler : null;
   }
 
+  /**
+   * `fn` over the table page by page. `at_once` > 1 only for a `fn` that keeps
+   * to the rows it gets: the pages may end in any order. Whatever stops it,
+   * nothing of it is still writing when it returns.
+   */
   private async forEachPage(
     ctx: TableValidationContext,
     fn: (rows: StagingRowRecord[]) => Promise<void>,
     size: number = PAGE,
+    at_once = 1,
   ): Promise<void> {
+    const going = new Set<Promise<void>>();
+    try {
+      await this.readPages(ctx, size, async (rows) => {
+        if (at_once === 1) return fn(rows);
+        const page: Promise<void> = fn(rows).then(() => void going.delete(page));
+        // One that fails stays in `going` and is thrown below, not on its own.
+        page.catch(() => undefined);
+        going.add(page);
+        if (going.size >= at_once) await Promise.race(going);
+      });
+      await Promise.all(going);
+    } finally {
+      await Promise.allSettled(going);
+    }
+  }
+
+  private async readPages(ctx: TableValidationContext, size: number, fn: (rows: StagingRowRecord[]) => Promise<void>): Promise<void> {
     let cursor: bigint | null = null;
     for (;;) {
       const rows = (await this.prisma.import_staging_rows.findMany({
@@ -1244,19 +1340,11 @@ export class ImportStagingValidationService {
     // the person may be going through the repeated ones, and its answer stays
     // while they do, even once none is left.
     if (repeated.length > 0 || choice) {
-      const all = subset ? (await this.repeatsOf(ctx, await this.repo.duplicateGroups(ctx.tenant, run.id, table.id))).repeated : repeated;
-      const card = await this.decisions.ensure(run, {
-        kind: 'duplicate',
-        table_id: table.id,
-        impact: 'low',
-        options: DUPLICATE_OPTIONS,
-        suggested: 'keep_last',
-        suggested_by: 'rule',
-        resolve_with_suggestion: true,
-        details: { keys: all.length, rows: all.reduce((n, g) => n + g.count, 0) },
-      });
-      const chosen = card.chosen && typeof card.chosen === 'object' ? (card.chosen as { value?: string }).value : null;
-      choice = chosen ?? choice ?? 'keep_last';
+      if (ctx.batch) {
+        // The card is written after the last page: until then, what it would answer.
+        choice ??= 'keep_last';
+        ctx.batch.duplicate = choice;
+      } else choice = (await this.countRepeats(ctx, subset ? null : repeated)) ?? choice ?? 'keep_last';
       ctx.decisions = { ...ctx.decisions, duplicate: choice };
     }
     if (keys.length === 0) return;
@@ -1285,6 +1373,23 @@ export class ImportStagingValidationService {
     for (let i = 0; i < updates.length; i += PAGE) {
       await this.repo.updateRows(ctx.tenant, run.id, updates.slice(i, i + PAGE));
     }
+  }
+
+  /** Writes the `duplicate` card with the count of the whole table (`null`: read it), and returns its answer. */
+  private async countRepeats(ctx: TableValidationContext, repeated: StagingDuplicateGroup[] | null): Promise<string | null> {
+    const { run, table } = ctx;
+    const all = repeated ?? (await this.repeatsOf(ctx, await this.repo.duplicateGroups(ctx.tenant, run.id, table.id))).repeated;
+    const card = await this.decisions.ensure(run, {
+      kind: 'duplicate',
+      table_id: table.id,
+      impact: 'low',
+      options: DUPLICATE_OPTIONS,
+      suggested: 'keep_last',
+      suggested_by: 'rule',
+      resolve_with_suggestion: true,
+      details: { keys: all.length, rows: all.reduce((n, g) => n + g.count, 0) },
+    });
+    return card.chosen && typeof card.chosen === 'object' ? ((card.chosen as { value?: string }).value ?? null) : null;
   }
 
   /** The card is only about the rows that say nothing new (`repeated`), and the one it keeps. */
@@ -1613,6 +1718,7 @@ export class ImportStagingValidationService {
       ...(ctx.table.movement ? { movement: ctx.table.movement as MovementKind } : {}),
       decisions: ctx.decisions,
       pass: ctx.pass,
+      ...(ctx.whole_table ? { whole_table: true } : {}),
     };
   }
 

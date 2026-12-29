@@ -1055,6 +1055,67 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect([of('receivables')?.status, of('payables')?.status]).toEqual(['resolved', 'open']);
       });
 
+      it('anticipos (u6-09): una tarjeta por cuenta para toda la importación; la que declara de más pide CARGAR, y si el balance cambia se pregunta otra vez', async () => {
+        const ADVANCES = 'opening_includes_advances';
+        const card = (code: string, balance: number, missing: Record<string, number> = {}) => ({
+          column: `account:${code}`, options: ['wallets', 'none'].map(option), suggested: null, subject: `${code}|${balance}`,
+          details: { message: `¿${code}?`, account_code: code, balance, missing },
+        });
+        const advancesCards = jest.fn(async (_tenant: unknown, _run: number) => [card('A', 50), card('B', 10, { wallets: 40 })]);
+        const wallets = {
+          ...fakeHandler({ key: 'wallets_opening', fields: [field('balance', 'Saldo a favor', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] }),
+          advancesCards, atomicity: 'table',
+        };
+        const w = build({ handlers: [wallets as any] });
+        const { run, tableId } = await analyzed(w, AUTHOR, [['50']], {
+          target_key: 'wallets_opening', movement: 'opening_balance', column_map: [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }],
+        });
+        const again = () => asUser(AUTHOR, async () => {
+          await w.validation.revalidateTable(await w.access.reload(run), tableId);
+          await w.decisions.settle(await w.access.reload(run));
+        });
+        const at = (code: string) => w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === ADVANCES && c.status !== 'obsolete' && c.suggested.column === `account:${code}`);
+        const decide = (code: string, value: string, typed_confirmation?: string) =>
+          asUser(AUTHOR, () => w.staging.decide(run.public_id, at(code).id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
+        const seen = () => (wallets.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
+        await again();
+        expect([at('A'), at('B')]).toEqual([expect.objectContaining({ table_id: null, status: 'open', impact: 'high' }), expect.objectContaining({ table_id: null, status: 'open' })]);
+        expect(advancesCards.mock.calls[0][0]).toMatchObject({ store_id: run.store_id, organization_id: run.organization_id });
+        expect(fresh(w, run).status).not.toBe('ready');
+
+        await decide('A', 'wallets');
+        await expect(decide('B', 'wallets')).rejects.toBeDefined();
+        expect(at('B').status).toBe('open');
+        await decide('B', 'wallets', 'CARGAR');
+        expect(seen()).toMatchObject({ [`${ADVANCES}:account:A`]: 'wallets', [`${ADVANCES}:account:B`]: 'wallets' });
+
+        advancesCards.mockResolvedValue([card('A', 60)]);
+        await again();
+        expect([at('A').status, at('B')]).toEqual(['open', undefined]);
+        expect(Object.keys(seen()).filter((k) => k.startsWith(ADVANCES))).toEqual([]);
+      });
+
+      it('dos hojas de saldos a favor (u6-09): validar una vuelve a leer las que siguen, que muestran el «antes», y no las anteriores', async () => {
+        const map = [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }];
+        const wallets = fakeHandler({ key: 'wallets_opening', fields: [field('balance', 'Saldo a favor', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] });
+        const w = build({ handlers: [wallets] });
+        const { run, source, tableId: first } = await analyzed(w, AUTHOR, [['50']], { target_key: 'wallets_opening', movement: 'opening_balance', column_map: map });
+        w.db.rows('import_runs', { id: run.id })[0].status = 'analyzing';
+        const second = await asUser(AUTHOR, async () => {
+          const id = (await w.writer.ensureTable(run, { source_id: source.id, table_key: 's2', locator: 'Hoja 2', layout: 'grid' }))!;
+          Object.assign(w.db.rows('import_tables', { id })[0], { target_key: 'wallets_opening', movement: 'opening_balance', column_map: map, status: 'ready' });
+          await w.writer.writeRows(run, { id, source_id: source.id, table_key: 's2' }, [{ row_number: 1, cells: ['30'] }]);
+          return id;
+        });
+        w.db.rows('import_runs', { id: run.id })[0].status = 'ready';
+        const validated = async (id: number) => {
+          wallets.validateRows.mockClear();
+          await asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), id));
+          return (wallets.validateRows.mock.calls as any[]).map(([, scope]) => scope.table_id);
+        };
+        expect([await validated(first), await validated(second)]).toEqual([[String(first), String(second)], [String(second)]]);
+      });
+
       it('responder D17 valida una sola vez la hoja de existencias de la organización (u5-25)', async () => {
         const question = { options: [option(YES), option('no')], suggested: YES, column: 'receivables', subject: 'run', details: { message: '¿Ya incluyen…?' } };
         const subledgersCards = jest.fn(async (..._args: unknown[]) => [{ ...question, column: 'stock' }]);
@@ -3226,6 +3287,34 @@ describe('Pendientes de Revisar (u5-31)', () => {
     expect([page.total, page.rows.map((r) => r.row_number)]).toEqual([4, [1, 4, 2, 5]]);
   });
 
+  it('poner un valor en varias páginas cuenta los repetidos de la tabla una vez, y la tarjeta queda como al corregir fila por fila (u5-38)', async () => {
+    const rows = Array.from({ length: 1_700 }, (_, i) => productRow(i + 1, { category: '', ...(i % 3 === 2 ? { sku: `SKU-${i}` } : {}) }));
+    const count = (w: World) => jest.spyOn(w.validation as any, 'countRepeats');
+    const cardOf = (w: World, run: any) => w.db.rows('import_decisions', { run_id: run.id, kind: 'duplicate' }).filter((d: any) => d.status !== 'obsolete');
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, rows);
+    const counted = count(w);
+    const whole = jest.spyOn(w.repo, 'duplicateGroups');
+    const res = await asUser(AUTHOR, () =>
+      w.staging.bulk(run.public_id, tableId, { revision: run.revision, filter: { error_code: 'category_empty' }, set: { column: '3', value: 'Aseo' } }),
+    );
+    expect(res.updated).toBeGreaterThan(1_000);
+    expect(counted).toHaveBeenCalledTimes(1);
+    expect(whole.mock.calls.filter(([, , , keys]) => keys === undefined)).toHaveLength(1);
+
+    // The same file, with the good value from the start.
+    const other = build();
+    const good = await analyzed(other, AUTHOR, rows.map((row) => row.map((cell, i) => (i === 3 ? 'Aseo' : cell))));
+    const seen = (world: World, id: bigint) => rowsOf(world, id).map((r: any) => [r.row_number, r.match_key, r.action, r.status, r.errors]);
+    expect(seen(w, tableId)).toEqual(seen(other, good.tableId));
+    expect(cardOf(w, run)).toHaveLength(1);
+    const { details } = cardOf(w, run)[0].suggested;
+    expect(details).toEqual(cardOf(other, good.run)[0].suggested.details);
+    expect(details.keys).toBeGreaterThan(300);
+    const view = (world: World, r: any) => asUser(AUTHOR, async () => (await world.view.view(await world.access.reload(r))).tables[0].counts);
+    expect(await view(w, run)).toEqual(await view(other, good.run));
+  });
+
   it('al corregir los repetidos uno por uno, la tarjeta sigue contando los de toda la tabla y conserva «Revisar»', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3), productRow(4, { sku: 'SKU-1' }), productRow(5, { sku: 'SKU-2' })]);
@@ -3293,6 +3382,22 @@ describe('Pendientes de Revisar (u5-31)', () => {
     replace(other, far.tableId);
     const columns = await asUser(AUTHOR, () => other.view.columns(far.run as any, far.tableId));
     expect(columns.columns.some((c) => c.empty_of)).toBe(false);
+
+    // Only in the last row, and it is what the person wrote; and one the layout leaves without a value.
+    const edited = build();
+    const late = await analyzed(edited, AUTHOR, Array.from({ length: 1_200 }, (_, i) => productRow(i + 1, { category: '' })), { column_map: map });
+    replace(edited, late.tableId);
+    const said = async () =>
+      (await asUser(AUTHOR, async () => edited.view.columns(await edited.access.reload(late.run), late.tableId))).columns.filter((c) => c.empty_of).map((c) => c.header);
+    const read = jest.spyOn(edited.repo, 'rowsWithCells');
+    expect(await said()).toEqual(['Categoría']);
+    expect((await read.mock.results[0].value) as unknown[]).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+    const last = rowsOf(edited, late.tableId)[1_199];
+    last.raw = { ...last.raw, edits: { '3': 'Lácteos' } };
+    expect(await said()).toEqual([]);
+    last.raw = { ...last.raw, cells: last.raw.cells.map((c: string, i: number) => (i === 3 ? 'Lácteos' : c)), edits: { '3': '' } };
+    expect(await said()).toEqual(['Categoría']);
   });
 
   it('la relación declarada por el módulo dice su columna, y el conteo de otra se ve sin guardar nada', async () => {
@@ -3315,6 +3420,30 @@ describe('Pendientes de Revisar (u5-31)', () => {
     expect(fresh(w, run).revision).toBe(run.revision);
     await expectHttp(count('9'), 422, 'IMPORT_ROW_INVALID');
     await expectHttp(count('2', 'no_existe'), 422, 'IMPORT_ROW_INVALID');
+  });
+
+  it('el conteo de una relación hacia categorías o marcas dice cuáles ya están en la tienda, sin contar las de otra (u5-38)', async () => {
+    const w = build();
+    const map = [...PRODUCT_MAP.slice(0, 2), { column_index: 2, header: 'Rubro', field: null, decided_by: 'ai' }, { column_index: 3, header: 'Marca', field: null, decided_by: 'ai' }];
+    const { run, tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [['A', 'Uno', 'Bebidas, Café', 'Norte'], ['B', 'Dos', 'bebidas', 'NORTE '], ['C', 'Tres', 'Aseo', 'Sur'], ['D', 'Cuatro', '', '']],
+      { column_map: map },
+    );
+    w.db.insert('categories', { store_id: 1, organization_id: ORG, name: 'Bebidas', slug: 'bebidas' });
+    w.db.insert('categories', { store_id: 2, organization_id: ORG, name: 'Aseo', slug: 'aseo' });
+    w.db.insert('brands', { store_id: 1, organization_id: ORG, name: 'Norte' });
+    w.db.insert('brands', { store_id: 2, organization_id: ORG, name: 'Sur' });
+    const before = structuredClone(w.db.rows('import_tables', { id: tableId })[0]);
+    const count = (column: string, to_target: string, to_field = 'name') =>
+      asUser(AUTHOR, () => w.view.relationPreview(run as any, tableId, { column, to_target, to_field }));
+    // «Bebidas, Café» names two; the ones of another store are new here.
+    expect(await count('2', 'categories')).toEqual({ matched_count: 1, new_count: 2 });
+    expect(await count('3', 'brands')).toEqual({ matched_count: 1, new_count: 1 });
+    expect(w.db.rows('import_tables', { id: tableId })[0]).toEqual(before);
+    await expectHttp(count('2', 'categories', 'no_existe'), 422, 'IMPORT_ROW_INVALID');
+    await expectHttp(count('9', 'brands'), 422, 'IMPORT_ROW_INVALID');
   });
 
   it('al volver de Contabilidad, guardar el mismo «Qué hacer» valida otra vez y cierra la tarjeta sin leer ninguna página', async () => {
@@ -3538,6 +3667,136 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     expect(fresh(w, run).revision).toBe(revision);
   });
 
+  describe('hojas que solo se guardan para consulta (u6-03, §18.3)', () => {
+    const KNOWN = { status: 'unsupported', decided_by: { target: { key: null, decided_by: 'rule' } } };
+    const modules = () =>
+      build({
+        handlers: [
+          fakeHandler({ key: 'products', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [['sku']], movements: ['create'] }),
+          fakeHandler({ key: 'inventory_adjustments', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [['sku']], movements: ['initial_stock'] }),
+          fakeHandler({ key: 'purchase_orders', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [['sku']], movements: ['purchase'] }),
+        ],
+      });
+    const move = (w: World, run: any, id: bigint, target_key: string) =>
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, id, { revision: fresh(w, run).revision, target_key }));
+    const shown = async (w: World, run: any, id: bigint): Promise<any> =>
+      (await at(w, run)).tables.find((t: any) => t.table_id === id.toString());
+    const book = async (w: World, tables: Record<string, unknown>[]) => {
+      const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+      w.db.rows('import_tables', { id: tableId })[0].status = 'skipped';
+      return { run, source, rows: tables.map((data) => aside(w, run, source, data)) };
+    };
+
+    it('un run viejo «unsupported» se ve como archivo, sin modificar ninguna fila', async () => {
+      const w = modules();
+      // As older versions left them: without a kind, with one nobody knows, or without the mark.
+      const { run, rows } = await book(w, [
+        { status: 'unsupported', unsupported_kind: null },
+        { status: 'unsupported', unsupported_kind: 'algo_viejo' },
+        { status: 'unsupported', unsupported_kind: 'other' },
+        { status: 'unsupported', unsupported_kind: 'historical_sales' },
+        { status: 'unsupported', unsupported_kind: 'fixed_assets' },
+      ]);
+      const before = JSON.stringify(w.db.rows('import_tables', { run_id: run.id }), (_k, v) => (typeof v === 'bigint' ? String(v) : v));
+      const view = await at(w, run);
+      expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+      const seen = rows.map((r) => (view.tables as any[]).find((t) => t.table_id === r.id.toString()));
+      expect(seen.map((t) => [t.destination, t.unsupported_kind])).toEqual([
+        ['archive', 'other'],
+        ['archive', 'other'],
+        ['archive', 'other'],
+        ['archive', 'historical_sales'],
+        ['archive', 'fixed_assets'],
+      ]);
+      expect(seen.slice(0, 4).map((t) => t.move_to)).toEqual([[], [], [], []]);
+      expect(JSON.stringify(w.db.rows('import_tables', { run_id: run.id }), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).toBe(before);
+      for (const row of rows.slice(0, 4)) await expectHttp(move(w, run, row.id, 'products'), 422, 'IMPORT_ROW_INVALID');
+      // Closed, it is only read.
+      w.db.rows('import_runs', { id: run.id })[0].status = 'completed';
+      expect((await shown(w, run, rows[4].id)).move_to).toEqual([]);
+    });
+
+    it('con «Compras» apagado, unas compras anteriores no ofrecen ningún módulo', async () => {
+      const w = modules();
+      const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history' }]);
+      expect(await shown(w, run, rows[0].id)).toMatchObject({ destination: 'archive', move_to: [] });
+      await expectHttp(move(w, run, rows[0].id, 'purchase_orders'), 422, 'IMPORT_ROW_INVALID');
+    });
+
+    describe('con todos los módulos encendidos', () => {
+      useImportScope();
+
+      it('lo que ofrece «Cambiar destino» es lo que el servidor acepta', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [
+          { ...KNOWN, unsupported_kind: 'quotes' },
+          { ...KNOWN, unsupported_kind: 'other', decided_by: { ...KNOWN.decided_by, stock_history: false } },
+          { ...KNOWN, unsupported_kind: 'inventory_movements' },
+          { ...KNOWN, unsupported_kind: 'payments_history', decided_by: { stock_history: false } },
+          { ...KNOWN, unsupported_kind: 'purchases_history' },
+          { ...KNOWN, unsupported_kind: 'hidden_sheet' },
+        ]);
+        const all = ['inventory_adjustments', 'products', 'purchase_orders'];
+        const offers = await Promise.all(rows.map(async (r) => [...(await shown(w, run, r.id)).move_to].sort()));
+        expect(offers).toEqual([all, all, [], [], ['purchase_orders'], []]);
+        for (const [i, table] of rows.entries()) {
+          for (const target of all.filter((key) => !offers[i].includes(key))) {
+            await expectHttp(move(w, run, table.id, target), 422, 'IMPORT_ROW_INVALID');
+          }
+        }
+        // A sheet nobody knew goes where the person says, and its file waits for «Analizar».
+        await move(w, run, rows[1].id, 'products');
+        expect(w.db.rows('import_tables', { id: rows[1].id })[0]).toMatchObject({ target_key: 'products', unsupported_kind: null, status: 'pending' });
+        expect((await at(w, run)).can_confirm).toBe(false);
+      });
+
+      it('compras anteriores que la persona manda a «Compras» no siguen después a ajustes', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', locator: 'Compras' }]);
+        await move(w, run, rows[0].id, 'purchase_orders');
+        expect(w.db.rows('import_tables', { id: rows[0].id })[0]).toMatchObject({ target_key: 'purchase_orders', decided_by: { stock_history: true } });
+        await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      });
+
+      it.each([
+        ['de otro sistema, que solo su perfil reconoce', 'siigo', []],
+        // Weak evidence does not contradict what the person said.
+        ['con columnas que lo dejan en duda', null, ['Fecha', 'Proveedor', 'Producto', 'Cantidad']],
+      ])('compras %s: en «Compras» se aceptan y de ahí no salen', async (_what, source_system, headers) => {
+        const w = modules();
+        const column_map = headers.map((header, i) => ({ column_index: i, header, field: null, decided_by: 'rule' }));
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', source_system, locator: 'Reporte', column_map }]);
+        await move(w, run, rows[0].id, 'purchase_orders');
+        const table = w.db.rows('import_tables', { id: rows[0].id })[0] as any;
+        expect(await asUser(AUTHOR, () => w.view.historyMayGoTo(run, table, 'purchase_orders'))).toBe(true);
+        expect(await asUser(AUTHOR, () => w.view.historyToLoad(run, [table]))).toBeNull();
+        await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      });
+
+      it('unas ventas que solo dicen sus encabezados, en «Cotizaciones» o «Vehículos», no ofrecen ni aceptan ningún módulo y el archivo se guarda', async () => {
+        const w = modules();
+        const { run, rows } = await book(
+          w,
+          ['Cotizaciones', 'Vehículos'].map((locator) => ({ ...KNOWN, unsupported_kind: 'historical_sales', locator, decided_by: { ...KNOWN.decided_by, stock_history: true } })),
+        );
+        for (const row of rows) {
+          expect(await shown(w, run, row.id)).toMatchObject({ destination: 'archive', move_to: [] });
+          for (const target of ['products', 'inventory_adjustments', 'purchase_orders']) {
+            await expectHttp(move(w, run, row.id, target), 422, 'IMPORT_ROW_INVALID');
+          }
+        }
+        expect(await at(w, run)).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+      });
+
+      it('una nómina ya pagada, marcada como historial, no ofrece ni acepta ningún módulo', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'payroll_history', decided_by: { ...KNOWN.decided_by, stock_history: true } }]);
+        expect((await shown(w, run, rows[0].id)).move_to).toEqual([]);
+        await expectHttp(move(w, run, rows[0].id, 'products'), 422, 'IMPORT_ROW_INVALID');
+      });
+    });
+  });
+
   describe('un kardex no carga sus cantidades, por el camino que sea (§18.3)', () => {
     const stockProducts = fakeHandler({
       key: 'products',
@@ -3587,6 +3846,26 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
         }
       }
       expect(tableOf(w, tableId)).toMatchObject({ target_key: null });
+    });
+
+    it.each([
+      ['Movimientos activos fijos', ['Fecha', 'Código', 'Nombre', 'Entradas', 'Salidas', 'Saldo'], 5],
+      ['Vehículos', ['Fecha', 'SKU', 'Producto', 'Marca', 'Tipo', 'Cantidad'], 5],
+      ['Ventas promociones', ['Fecha', 'Código', 'Producto', 'Cantidad', 'Descuento'], 3],
+      ['Repuestos vehículos', ['Código', 'Producto', 'Marca', 'Entradas', 'Salidas', 'Saldo'], 5],
+    ])('u6-03 · «%s» se parece a un tipo del archivo y sigue siendo historial: ni módulo, ni existencias, ni confirmar', async (locator, headers, stock) => {
+      const w = world();
+      const rows = [0, 1].map((i) => headers.map((h) => (h === 'Tipo' ? ['Entrada', 'Salida'][i] : h === 'Fecha' ? `2025-11-0${i + 1}` : /Entradas|Salidas|Saldo|Cantidad/.test(h) ? '3' : `${h} ${i}`)));
+      const fields = headers.map((h) => (h === 'SKU' || h === 'Código' ? 'sku' : h === 'Nombre' || h === 'Producto' ? 'name' : null));
+      const { run, tableId } = await analyzed(w, AUTHOR, rows, { ...CREATE, column_map: map(headers, fields) });
+      tableOf(w, tableId).locator = locator;
+      await expectHttp(move(w, run, tableId, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, String(stock), { revision: fresh(w, run).revision, field: 'stock_quantity' })),
+        422,
+        'IMPORT_ROW_INVALID',
+      );
+      expect(reasonOf(await expectHttp(confirm(w, run), 409, 'IMPORT_RUN_STATE_CONFLICT'))).toBe('stock_history');
     });
 
     it('unas compras ya hechas tampoco (4b-M1)', async () => {
