@@ -2019,12 +2019,13 @@ export async function seedPermissionsAndRoles(
       method: 'GET',
     },
     // Importador universal (odd/tasks/importador-universal.md §7, T0.2). Los
-    // nombres viven en `IMPORT_PERMISSIONS`. Owner recibe los cinco; admin, todos
+    // nombres viven en `IMPORT_PERMISSIONS`. Owner recibe los seis; admin, todos
     // menos `archive:delete`; manager, use, read y revert (sus filtros excluyen
     // el resto). Los roles operativos, ninguno: PENDING_DECISION. Cada carga
     // exige además el permiso de escritura del módulo destino (handler).
-    // Mismas filas y pares en 20270425090000_imports_permissions; los compara
-    // `src/domains/auth/imports-permissions.spec.ts`.
+    // Mismas filas y pares en 20270425090000_imports_permissions y, el de
+    // `archive:export` (u6-04), en 20270622090000_imports_archive_export_permission;
+    // los compara `src/domains/auth/imports-permissions.spec.ts`.
     {
       name: IMPORT_PERMISSIONS.use,
       description: 'Abrir el importador, subir y analizar archivos',
@@ -2054,6 +2055,12 @@ export async function seedPermissionsAndRoles(
       description: 'Eliminar el archivo original de una importación',
       path: '/api/store/imports/:public_id/sources/:source_id/original',
       method: 'DELETE',
+    },
+    {
+      name: IMPORT_PERMISSIONS.archive_export,
+      description: 'Descargar en Excel los datos guardados del sistema anterior',
+      path: '/api/store/imports/archive/:archive_id/export',
+      method: 'POST',
     },
     {
       name: 'store:settings:update',
@@ -6039,9 +6046,11 @@ export async function seedPermissionsAndRoles(
       // API keys: credenciales de integración, solo owner/admin (§5.5).
       p.name !== 'store:integrations:api_keys' &&
       // Importador (D21): el archivo original trae la base completa del sistema
-      // anterior (datos personales); el gerente no lo descarga ni lo elimina.
+      // anterior (datos personales); el gerente no lo consulta, no lo descarga
+      // ni lo elimina.
       p.name !== IMPORT_PERMISSIONS.archive_read &&
       p.name !== IMPORT_PERMISSIONS.archive_delete &&
+      p.name !== IMPORT_PERMISSIONS.archive_export &&
       // QUI-1385: conectar una IA externa saca datos de la tienda: owner/admin.
       !p.name.startsWith('store:integrations:mcp') &&
       // Documentos recibidos en el espacio de organización requieren un rol
