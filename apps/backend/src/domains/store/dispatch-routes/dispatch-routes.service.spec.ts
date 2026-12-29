@@ -355,7 +355,7 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
       { generateNextNumber: jest.fn() } as any,
       {} as any,
       routeFlow,
-      { emit: jest.fn() } as any,
+      eventEmitterMock as any,
     );
   });
 
