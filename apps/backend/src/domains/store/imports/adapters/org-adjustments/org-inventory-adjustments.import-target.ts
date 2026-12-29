@@ -28,11 +28,11 @@ import type {
 } from '../../contracts/import-target-handler.types';
 import { PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../../staging/staging.types';
-import { subledgersStoresOfRun, type SubledgersStores } from '../import-subledgers-answer';
+import { isSubledgersYes, subledgersStoresOfRun, type SubledgersStores } from '../import-subledgers-answer';
 import {
   INVENTORY_ADJUSTMENT_IMPORT_FIELDS,
   INVENTORY_APPROVAL_DECISION,
-  INVENTORY_NO_ENTRY_DECISION,
+  INVENTORY_SUBLEDGERS_KEY,
   ImportApprovalRequiredError,
   InventoryAdjustmentsImportTarget,
   decisionReader,
@@ -280,10 +280,10 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   }
 
   /** Of the store that holds the stock: only its own balance may already include it. */
-  protected override async asksSubledgers(tenant: { store_id: number; organization_id: number }, runId: number): Promise<boolean> {
+  protected override async balanceAsked(tenant: { store_id: number; organization_id: number }, runId: number): Promise<string | null> {
     const store = this.stockStoreId();
-    const card = await this.balances()?.subledgersCard(tenant, runId, [store]);
-    return !!card?.details.stores?.some(({ id }) => id === store);
+    const question = await this.balances()?.subledgersQuestion(tenant, runId, 'stock', [store]);
+    return question?.books.find((b) => b.stores.includes(store))?.subject ?? null;
   }
 
   /**
@@ -325,7 +325,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
 
   /** «Sí» of D17 is only about the stores its card named. */
   protected override async emitsInPreview(db: Db, scope: ImportValidateScope, location: LocationRow): Promise<boolean> {
-    if (scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value) return true;
+    if (!isSubledgersYes(scope.decisions?.[INVENTORY_SUBLEDGERS_KEY])) return true;
     if (scope.run_id === undefined) return false;
     const key = 'org_stock_answered';
     let stores = scope.pass?.get(key) as SubledgersStores | null | undefined;
@@ -862,7 +862,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
       const unit_cost = values.unit_cost ?? costs.of(product);
       out.initial.push({
         table_id, row_id, store_id, sku: values.sku, location_id: location.id, quantity: values.quantity, unit_cost,
-        emits: subledgersAnswer(answers, store_id) !== INVENTORY_NO_ENTRY_DECISION.value,
+        emits: !isSubledgersYes(subledgersAnswer(answers, store_id)),
       });
       costs.receive(product, location, values.quantity, unit_cost, shared);
     }

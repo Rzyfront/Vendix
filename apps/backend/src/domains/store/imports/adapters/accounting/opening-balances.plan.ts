@@ -19,10 +19,13 @@ import { IMPORT_TARGET_NOTICES, importDecisionKey, type ImportTargetCard } from 
 import { PARTY_TAX_ID_TOO_LONG, partyTaxId, partyTaxIdTooLong } from './accounting-table-reader';
 import { classTypeNature, normalizeChartCode, parseNature } from './chart-of-accounts.import-target';
 import {
+  ACCOUNT_GROUP_DIGITS,
   NOT_IN_FILE,
   attributeRecorded,
   compareLeaves,
   discountRecorded,
+  isBelow,
+  sameGroup,
   type BalanceRow,
   type ComparedLeaf,
   type RecordedAccount,
@@ -1068,7 +1071,7 @@ interface Counted {
   /** What comes out of a leaf without a row of its own for that third party. */
   lines: OpeningLine[];
   /** Recorded accounts the person said the file does not bring. */
-  absent: RecordedAccount[];
+  absent: AbsentAccount[];
   /** An account still waits for its answer: what the entry carries is not known yet. */
   waiting: boolean;
 }
@@ -1106,7 +1109,12 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
   ].join(' y ');
   const shown = leaves.slice(0, 5).map(leafText);
   if (leaves.length > shown.length) shown.push(`y ${leaves.length - shown.length} cuentas más`);
-  const card = add(DOUBLE_COUNT, `Ya registraste ${what} con asiento: el balance completo los contaría dos veces`, [
+  // Recorded after the cut-off: between the two dates the books have the balance without them (PERLA-CARTERA N3).
+  const last = recorded.reduce((max, r) => (r.until && r.until > max ? r.until : max), '');
+  const later = last > input.cutoff.date
+    ? `Hay ${what} con asiento posterior al corte (${formatDay(input.cutoff.date)}): si descuentas, tus reportes coinciden con tu balance desde el ${formatDay(last)}; entre las dos fechas mostrarán de menos`
+    : null;
+  const card = add(DOUBLE_COUNT, `Ya registraste ${what} con asiento: el balance completo los contaría dos veces${later ? `. ${later}` : ''}`, [
     {
       value: OPENING_VALUES.discount,
       label: 'Descontar lo ya registrado',
@@ -1116,6 +1124,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
   ], {
     accounts: attributed.map((a) => a.code),
     count: attributed.length,
+    ...(later ? { matches_from: last } : {}),
     leaves: leaves.slice(0, 50).map((l) => ({ code: l.code, file: l.file.toFixed(2), recorded: l.recorded.toFixed(2), loads: l.loads.toFixed(2), from: l.from })),
   });
   const chosen = chosenIn(card, decisions[DOUBLE_COUNT]) ? decisions[DOUBLE_COUNT] : null;
@@ -1127,9 +1136,13 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
       ...account.options.map((code) => ({ value: code, label: [code, accounts.get(code)?.name].filter(Boolean).join(' ') })),
       { value: NOT_IN_FILE, label: 'No está en el archivo' },
     ];
-    add(DOUBLE_COUNT, `¿En qué subcuenta del archivo está esto? · ${account.code} ${account.name} ${formatAmount(account.net.abs())}`, options, {
+    const group = groupInFile(account.code, balance);
+    // None hangs from it: the ones offered are its sisters, which the person has to recognise.
+    const sisters = group && !account.options.some((code) => isBelow(code, account.code, (c) => accounts.get(c)?.parent_code));
+    add(DOUBLE_COUNT, `¿En qué subcuenta del archivo está esto? · ${account.code} ${account.name} ${formatAmount(account.net.abs())}${sisters ? `. Tu archivo no trae ${account.code}, pero ${groupText(group)}: si es lo mismo, elígela para no contarlo dos veces` : ''}`, options, {
       account_code: account.code,
       amount: account.net.toFixed(2),
+      ...(group ? { group: group.code, in_group: group.net.toFixed(2) } : {}),
       subtree_options: options.map(({ value, label }) => ({ key: value, label })),
     }, doubleCountColumn(account.code));
   }
@@ -1178,14 +1191,37 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     kept.push(head);
   }
   for (const p of emptied) skip(p, 'already_recorded', `Ya está registrado (${signed(p.net)}): no se vuelve a cargar.`);
-  return { rows: kept, lines, absent: attributed.filter((a) => a.how === 'absent'), waiting: attributed.some((a) => a.how === 'asks') };
+  const absent = attributed.filter((a) => a.how === 'absent').map((a) => ({ ...a, group: groupInFile(a.code, balance) }));
+  return { rows: kept, lines, absent, waiting: attributed.some((a) => a.how === 'asks') };
 }
 
-/** «Al no descontar 1435 (120.000.000, que no está en el archivo) el balance queda descuadrado por…». */
-function absentText(absent: readonly RecordedAccount[], amount: Decimal): string {
+/** What the file brings in the account of 4 digits of a recorded one. */
+interface GroupInFile {
+  code: string;
+  leaves: string[];
+  net: Decimal;
+}
+type AbsentAccount = RecordedAccount & { group: GroupInFile | null };
+
+function groupInFile(code: string, balance: readonly BalanceRow[]): GroupInFile | null {
+  const own = balance.filter((r) => !r.net.isZero() && sameGroup(r.code, code));
+  if (own.length === 0) return null;
+  return { code: code.slice(0, ACCOUNT_GROUP_DIGITS), leaves: [...new Set(own.map((r) => r.code))].sort(), net: own.reduce((sum, r) => sum.plus(r.net), ZERO) };
+}
+
+/** «trae $120 en 143501, de la misma cuenta 1435» */
+const groupText = (group: GroupInFile): string => `trae $${formatAmount(group.net.abs())} en ${list(group.leaves, 3)}, de la misma cuenta ${group.code}`;
+
+/**
+ * «Al no descontar 1435 (120.000.000, que no está en el archivo) el balance
+ * queda descuadrado por…». What the file does bring in that group goes first:
+ * squared against equity, it stays twice (PERLA-CARTERA N2).
+ */
+function absentText(absent: readonly AbsentAccount[], amount: Decimal): string {
   const portfolio = absent.filter((a) => !a.sources.has('stock'));
   const stock = absent.filter((a) => a.sources.has('stock'));
   return [
+    ...absent.flatMap((a) => (a.group ? [`Dijiste que ${a.code} no está en tu archivo, pero ${groupText(a.group)}: si es lo mismo, quedará dos veces. Cambia esa respuesta antes de cuadrar`] : [])),
     ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de la cartera`),
     `Al no descontar ${(stock.length > 0 ? stock : portfolio).map((a) => `${a.code} (${formatAmount(a.net.abs())}, que no está en el archivo)`).join(' ni ')} el balance queda descuadrado por ${formatAmount(amount)}`,
   ].join('. ');
@@ -1225,7 +1261,7 @@ export const mappingError = (label: string, configured_code: string | null): str
 export const PLUG_DESCRIPTION = 'Cuadre de apertura';
 
 /** Exact, no tolerance. Adds the line the person confirmed. */
-function plug(lines: OpeningLine[], input: OpeningPlanInput, absent: readonly RecordedAccount[], add: AddCard, table_errors: string[]): void {
+function plug(lines: OpeningLine[], input: OpeningPlanInput, absent: readonly AbsentAccount[], add: AddCard, table_errors: string[]): void {
   const { debits, credits } = totals(lines);
   const difference = debits.minus(credits);
   if (difference.isZero()) return;

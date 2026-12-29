@@ -55,6 +55,9 @@ import { CostingService } from '../../../inventory/shared/services/costing.servi
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
 import { ImportStockEntryCheck } from '../../accounting/import-stock-entry.check';
+import { comingSubledgers, subledgersPlaces } from '../../accounting/subledgers-coming';
+import { isTypedSubledgersYes, type SubledgerColumn } from '../import-subledgers-answer';
+import type { SubledgersCard } from './subledgers-card';
 import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { InventoryAdjustmentsImportTargetsRegistrar } from '../inventory-adjustments-import-targets.registrar';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../org-adjustments/org-adjustments-import-targets.registrar';
@@ -1420,10 +1423,31 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     await december(store);
     return { store, ...(await people(store)) };
   }
+  const D17 = 'opening_includes_subledgers';
+  /** The three questions of D17, as «Revisar» opens them. */
+  const subledgersOf = (store: SpecStore, job: { run_id: number }): Promise<SubledgersCard[]> =>
+    inStore(store, async () => {
+      const own = { id: job.run_id, store_id: store.store_id, organization_id: store.organization_id };
+      return target().subledgersCards(own, own.id, await subledgersPlaces(registry, own), () => comingSubledgers(registry, own));
+    });
+  const yesOf = (card: SubledgersCard): string | undefined => card.options.find((o) => o.value !== 'no')?.value;
+  /** Answers them as the person does: `say` picks one by one; «Sí» only when the card offers it. */
+  async function answerSubledgers(store: SpecStore, job: { run_id: number }, say: 'yes' | 'no' | Partial<Record<SubledgerColumn, 'yes' | 'no'>>): Promise<SubledgersCard[]> {
+    const cards = await subledgersOf(store, job);
+    for (const card of cards) {
+      const said = typeof say === 'string' ? say : say[card.column];
+      if (!said) continue;
+      const value = said === 'no' ? 'no' : yesOf(card);
+      if (!value) throw new Error(`«Sí» is not an option of ${card.column}`);
+      await answer({ id: job.run_id, ...store }, null, D17, value, card.details, card.column);
+    }
+    return cards;
+  }
+
   /** Loads without any answer but the ones given for the whole run. */
   async function run(store: SpecStore, sheets: Sheet[], d17: 'yes' | 'no' | null = null, granted: readonly string[] | 'all' = 'all', chartDecisions: Record<string, string> = {}) {
     const job = await createRun(store, sheets, chartDecisions);
-    if (d17) await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', d17);
+    if (d17) await answerSubledgers(store, job, d17);
     await execute(store, job, granted);
     return job;
   }
@@ -1689,14 +1713,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const { store, customer } = await ready();
     const sheets = [balance([dc('110505', 500), dc('370505', null, 500)]), receivables([doc('FV-1', customer.document_number, 100)])];
     const asked = await run(store, sheets);
-    expect((await errorsOf(asked)).map((e) => [e.code, e.message])).toContainEqual(['decision_required', '¿Tus saldos contables ya incluyen el inventario y la cartera?']);
+    expect((await errorsOf(asked)).map((e) => [e.code, e.message])).toContainEqual(['decision_required', expect.stringContaining('falta decir si ya incluyen la cartera de clientes')]);
     expect(await documents(store, 'accounts_receivable')).toEqual([]);
 
     const no = await ready();
     const both = [sheets[0], receivables([doc('FV-1', no.customer.document_number, 100)])];
     const job = await createRun(no.store, both);
     expect((await preview(no.store, job)).cards.map((c) => c.kind)).toEqual([]);
-    await answer({ id: job.run_id, ...no.store }, null, 'opening_includes_subledgers', 'no');
+    await answerSubledgers(no.store, job, 'no');
     await execute(no.store, job);
     expect(await errorsOf(job)).toEqual([]);
     expect((await entriesOf(no.store)).map((e) => [e.source_type, e.entry_date.toISOString().slice(0, 10)])).toEqual([['import_opening', '2026-12-31'], ['import_opening_receivable', '2026-12-31']]);
@@ -1716,25 +1740,25 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const sheet = receivables([doc('FV-1', customer.document_number, 100)]);
     const ask = async (sheets: Sheet[]) => {
       const job = await createRun(store, sheets);
-      return inStore(store, () => target().subledgersCard({ organization_id: store.organization_id, store_id: store.store_id }, job.run_id));
+      return subledgersOf(store, job);
     };
-    expect(await ask([sheet])).toBeNull();
-    expect(await ask([balance(SQUARE)])).toBeNull();
-    expect(await ask([balance([dc('130505', 5), dc('370505', null, 5)]), sheet])).toMatchObject({ suggested: 'yes' });
-    expect(await ask([balance([dc('110505', 5), dc('370505', null, 5)]), sheet])).toMatchObject({ suggested: 'no' });
+    expect(await ask([sheet])).toEqual([]);
+    expect(await ask([balance(SQUARE)])).toEqual([]);
+    expect(await ask([balance([dc('130505', 100), dc('370505', null, 100)]), sheet])).toMatchObject([{ column: 'receivables', suggested: 'yes:100.00:100.00' }]);
+    expect(await ask([balance([dc('110505', 5), dc('370505', null, 5)]), sheet])).toMatchObject([{ column: 'receivables', suggested: 'no' }]);
     await load(store, [balance(SQUARE)]);
-    expect(await ask([sheet])).toMatchObject({ subject: expect.stringMatching(/^live:/) });
+    expect(await ask([sheet])).toMatchObject([{ details: { books: [{ subject: expect.stringMatching(/^live:/) }] } }]);
   });
 
   it('D17 con los saldos iniciales sin encender: productos con stock y un balance manual vigente no preguntan nada', async () => {
     const { store } = await ready();
     await manual(store, SQUARE.map((r) => [r.account_code as string, Number(r.debit ?? 0), Number(r.credit ?? 0)]), { source_type: 'import_opening' });
     const job = await createRun(store, [{ target: 'products', rows: [{ name: 'Café', stock_quantity: 5 }] }]);
-    const ask = () => inStore(store, () => target().subledgersCard({ organization_id: store.organization_id, store_id: store.store_id }, job.run_id));
-    expect(await ask()).toMatchObject({ subject: expect.stringMatching(/^live:/) });
+    const ask = () => subledgersOf(store, job);
+    expect(await ask()).toMatchObject([{ column: 'stock', details: { books: [{ subject: expect.stringMatching(/^live:/) }] } }]);
     // `useImportScope` puts the list back.
     (IMPORT_DEFERRED_KINDS as Record<string, unknown>).opening_balances = 'O5';
-    expect(await ask()).toBeNull();
+    expect(await ask()).toEqual([]);
   });
 
   /** A product to load stock of; `created` makes it one that the import created. */
@@ -1792,7 +1816,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const { store: a } = await ready();
     const c = await createStore({ of: a.organization_id });
     await december(c);
-    const org = orgStock();
+    orgStock();
     const nameOf = async (store: SpecStore) => (await db().stores.findUniqueOrThrow({ where: { id: store.store_id } })).name as string;
     const rowOf = async (store: SpecStore) => {
       const { sku, product } = await stockable(store);
@@ -1803,22 +1827,22 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const [inA, inC] = [await rowOf(a), await rowOf(c)];
       const job = await createRun(a, [{ target: 'org_inventory_adjustments', rows: [inA.row, inC.row] }]);
       await db().import_runs.update({ where: { id: job.run_id }, data: { context: { scope: 'organization' } } });
-      const run = { id: job.run_id, store_id: a.store_id, organization_id: a.organization_id };
-      const card = await inStore(a, async () => target().subledgersCard(run, job.run_id, await org.initialStockStores(run)));
-      return { job, card };
+      return { job, card: (await subledgersOf(a, job))[0] as SubledgersCard | undefined };
     };
     // Nobody has a balance: nothing to ask.
-    expect((await orgRun()).card).toBeNull();
+    expect((await orgRun()).card).toBeUndefined();
 
-    await load(c, [balance(SQUARE)]);
+    await load(c, [balance([dc('143505', 60), dc('370505', null, 60)])]);
     const { job, card } = await orgRun();
-    expect(card?.details).toEqual({
+    expect(card?.details).toMatchObject({
       message: expect.stringContaining(await nameOf(c)),
       stores: [{ id: c.store_id, name: await nameOf(c) }],
+      without: [],
+      books: [{ stores: [c.store_id], account: '1435', balance: '60.00', coming: '60.00', difference: '0.00' }],
     });
     expect((card?.details as { message: string }).message).not.toContain(await nameOf(a));
 
-    await answer({ id: job.run_id, ...a }, null, 'opening_includes_subledgers', 'yes', card?.details);
+    await answerSubledgers(a, job, 'yes');
     postStockEntries();
     await execute(a, job);
     expect(await errorsOf(job)).toEqual([]);
@@ -1872,8 +1896,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       for (const row of checked) {
         await db().import_staging_rows.update({ where: { id: row.row_id }, data: { status: row.status, action: row.action, errors: row.issues as any } });
       }
-      const run = { id: job.run_id, store_id: a.store_id, organization_id: a.organization_id };
-      const card = () => inStore(a, async () => target().subledgersCard(run, job.run_id, await org.initialStockStores(run)));
+      const card = async () => (await subledgersOf(a, job))[0] as SubledgersCard | undefined;
       const stock = async () => {
         const out: (number | null)[] = [];
         for (const p of products) {
@@ -1891,7 +1914,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await load(c, [balance(SQUARE)]);
       const { job, card, stock, codes } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 10 }]);
       expect(codes).toEqual([[], ['count_fallback']]);
-      expect(await card()).toBeNull();
+      expect(await card()).toBeUndefined();
       postStockEntries();
       await execute(a, job);
       expect(await codesOf(job)).toEqual([]);
@@ -1901,11 +1924,11 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
 
     it('una sola contabilidad para las dos: la tarjeta nombra a A, y la de C carga como conteo', async () => {
       const { a, c } = await twoStores(true);
-      await manual(a, SQUARE.map((r) => [r.account_code as string, Number(r.debit ?? 0), Number(r.credit ?? 0)]), { source_type: 'import_opening' });
+      await manual(a, [['143505', 150, 0], ['370505', 0, 150]], { source_type: 'import_opening' });
       const { job, card, stock } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 10 }]);
       const asked = await card();
       expect(asked?.details).toMatchObject({ stores: [{ id: a.store_id }] });
-      await answer({ id: job.run_id, ...a }, null, 'opening_includes_subledgers', 'yes', asked?.details);
+      await answerSubledgers(a, job, 'yes');
       postStockEntries();
       await execute(a, job);
       expect(await codesOf(job)).toEqual([]);
@@ -1917,7 +1940,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     it('C con balance, sin existencias y sin respuesta: la fila sigue esperando la pregunta y no escribe', async () => {
       const { a, c } = await twoStores(false);
       const { job, card, stock } = await reviewed(a, [{ store: a, has: 0 }, { store: c, has: 0 }]);
-      expect(await card()).toBeNull();
+      expect(await card()).toBeUndefined();
       // Published after the review.
       await load(c, [balance(SQUARE)]);
       postStockEntries();
@@ -1933,7 +1956,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const { a, c } = await twoStores(false);
       await load(a, [balance(SQUARE)]);
       const { job, card, stock } = await reviewed(a, [{ store: a, has: 10 }, { store: c, has: 10 }]);
-      expect(await card()).toBeNull();
+      expect(await card()).toBeUndefined();
       postStockEntries();
       await execute(a, job);
       expect(await codesOf(job)).toEqual([]);
@@ -1954,7 +1977,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     ]);
     await created(job);
     expect((await preview(store, job)).cards.map((c) => c.kind)).toEqual([]);
-    await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', d17);
+    expect((await answerSubledgers(store, job, d17)).map((c) => c.column)).toEqual(['stock', 'receivables']);
     postStockEntries();
     await execute(store, job);
     expect(await errorsOf(job)).toEqual([]);
@@ -2399,14 +2422,15 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const yes = await ready();
       const mine = receivables([doc('FV-1', yes.customer.document_number, 100), doc('FV-9', yes.customer.document_number, 70, { issue_date: '2027-01-05' })]);
       const both = await createRun(yes.store, [balance([dc('130505', 100), dc('370505', null, 100)]), mine]);
-      await answer({ id: both.run_id, ...yes.store }, null, 'opening_includes_subledgers', 'yes');
+      // The document after the cut-off is not in what loads: the balance has exactly the other one.
+      expect((await answerSubledgers(yes.store, both, 'yes'))[0].suggested).toBe('yes:100.00:100.00');
       await reviewed(yes.store, both, 'receivables_opening');
       await execute(yes.store, both);
       expect((await documents(yes.store, 'accounts_receivable')).map((d) => d.document_number)).toEqual(['FV-1']);
       expect((await rowsOf(both, 'receivables_opening')).map((r) => [r.outcome, r.failure_code])).toEqual([['created', null], ['excluded', 'issued_after_cutoff']]);
       const check = await createRun(yes.store, [receivables(mine.rows.slice(1))]);
       const { table } = await portfolioCards(yes.store, check);
-      const scope = { table_id: String(table.id), decisions: { opening_includes_subledgers: 'yes' }, pass: new Map() } as any;
+      const scope = { table_id: String(table.id), decisions: { [`${D17}:receivables`]: 'yes:100.00:0.00' }, pass: new Map() } as any;
       await inStore(yes.store, () => (registry.require('receivables_opening') as any).decisionCards(scope));
       expect([...scope.pass.get('receivables_opening').plan.rows.values()].map((r: any) => [r.action, r.issues[0].message])).toEqual([['skip', expect.stringContaining('registra el documento como venta')]]);
     });
@@ -2423,7 +2447,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       await run(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
       const job = await createRun(store, [balance([dc('130505', 100), dc('370505', null, 100)]), receivables([doc('FV-2', customer.document_number, 40)])]);
       expect(await respond(store, job, discount)).toEqual([]);
-      await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', 'yes');
+      await answer({ id: job.run_id, ...store }, null, D17, 'yes:100.00:40.00', { message: 'x' }, 'receivables');
       await execute(store, job);
       const said = (await errorsOf(job)).map((e) => e.message).join('\n');
       expect(said).toContain('tu balance no publicó ningún asiento: todo lo que traía ya estaba registrado');
@@ -2438,7 +2462,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const job = await createRun(store, [stock([{ sku, quantity: 6, unit_cost: 10 }]), balance([dc('110505', 50), dc('130505', 100), dc('370505', null, 150)])]);
       await created(job);
       expect(await respond(store, job, discount)).toEqual([]);
-      await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', 'no');
+      await answerSubledgers(store, job, 'no');
       postStockEntries();
       await execute(store, job);
       expect(await errorsOf(job)).toEqual([]);
@@ -2895,6 +2919,270 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         expect((await cardsOf(store, await createRun(store, [past(account, 100)]), 'journal_entries')).cards.map((c) => c.kind)).toContain(OVERLAP);
         await undo(store, job);
         expect((await cardsOf(store, await createRun(store, [past(account, 100)]), 'journal_entries')).cards.map((c) => c.kind)).not.toContain(OVERLAP);
+      });
+    });
+
+    // ── Por grupo de cuenta, antes de encender la cartera (PERLA-CARTERA Q1, N1, N2 y N3; u5-39) ──
+    //
+    // Como contador, quiero que Vendix me muestre lo que trae mi balance frente a
+    // lo que cargo, para que nada quede por fuera de mis libros ni dos veces.
+
+    describe('balance y lo ya registrado, por grupo de cuenta (u5-39)', () => {
+      const [people_, owe] = [sides[0], sides[1]];
+      const file = (accounts: [string, number][]) => {
+        const net = accounts.reduce((sum, [, n]) => sum + n, 0);
+        return balance([...accounts, ['370505', -net] as [string, number]].map(([code, n]) => dc(code, n > 0 ? n : null, n < 0 ? -n : null)));
+      };
+      const mapTo = async (store: SpecStore, mapping_key: string, code: string) => {
+        const { id: account_id } = await leaf(store, code);
+        await db().accounting_account_mappings.create({ data: { organization_id: store.organization_id, store_id: store.store_id, mapping_key, account_id, origin: 'user', is_active: true } });
+      };
+      /** A postable subaccount, created when the chart does not bring it. */
+      async function leaf(store: SpecStore, code: string): Promise<{ id: number }> {
+        const found = await db().chart_of_accounts.findFirst({ where: { accounting_entity_id: store.entity, code } });
+        if (found) return found;
+        const parent = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, code: code.slice(0, 4) } });
+        return db().chart_of_accounts.create({
+          data: {
+            organization_id: store.organization_id, accounting_entity_id: store.entity, code, name: `Subcuenta ${code}`, account_type: parent.account_type, nature: parent.nature,
+            level: 5, parent_id: parent.id, accepts_entries: true, is_active: true,
+          },
+        });
+      }
+      /** 120 of stock already in the books, in the account of the mapping. */
+      async function stocked(store: SpecStore): Promise<void> {
+        const { sku, created } = await stockable(store);
+        const job = await createRun(store, [stock([{ sku, quantity: 12, unit_cost: 10 }])]);
+        await created(job);
+        postStockEntries();
+        await execute(store, job);
+        expect(await errorsOf(job)).toEqual([]);
+        expect(await booked(store, '1435')).toBe(120);
+      }
+
+      it('N1: balance con 1435 y sin 1305: no se puede declarar incluida, y la cartera genera su asiento', async () => {
+        const { store, customer } = await ready();
+        const job = await createRun(store, [file([['143505', 500]]), receivables([doc('FV-1', customer.document_number, 100)])]);
+        const [card] = await subledgersOf(store, job);
+        expect(card).toMatchObject({ column: 'receivables', options: [{ value: 'no' }], suggested: 'no', details: { books: [{ account: '1305', balance: '0.00', coming: '100.00', difference: '100.00' }] } });
+        expect(card.details.message).toMatch(/no trae saldo de Cuentas por cobrar \(1305\).*\(\$100\) se carga con su asiento/);
+        await answerSubledgers(store, job, 'no');
+        await done(store, job);
+        expect([await booked(store, '1435'), await booked(store, '1305')]).toEqual([500, 100]);
+      });
+
+      it.each(sides)('N1 · %s: si alguien declara incluido lo que el balance no trae, no carga y lo dice', async (...side) => {
+        const { store, file: documents_, loaded } = await owing(side);
+        const job = await createRun(store, [file([['143505', 500]]), documents_()]);
+        await answer({ id: job.run_id, ...store }, null, D17, 'yes:100.00:100.00', { message: 'x' }, side[1].split('_')[0]);
+        await execute(store, job);
+        expect(await errorsOf(job)).toContainEqual(expect.objectContaining({ code: 'decision_required', message: expect.stringContaining('no trae ese saldo') }));
+        expect(await loaded()).toBe(0);
+      });
+
+      it.each(sides)('N1 · %s: balance con 80 y cartera de 100 → la diferencia de 20 y confirmación escrita', async (...side) => {
+        const [, , prefix, account, sign] = side;
+        const { store, file: documents_, loaded } = await owing(side);
+        const job = await createRun(store, [file([['110505', 500], [account, 80 * sign]]), documents_()]);
+        const [card] = await answerSubledgers(store, job, 'yes');
+        expect(card).toMatchObject({ suggested: null, details: { books: [{ account: prefix, balance: '80.00', coming: '100.00', difference: '20.00' }] } });
+        expect(card.details.message).toContain('Al balance le faltan $20');
+        expect([yesOf(card), isTypedSubledgersYes(yesOf(card)!)]).toEqual(['yes:80.00:100.00', true]);
+        await done(store, job);
+        expect([await booked(store, prefix), await loaded()]).toEqual([80 * sign, 1]);
+      });
+
+      it('N1: cada pregunta va por su lado: «Sí» al inventario no deja la cartera por fuera de los libros', async () => {
+        const { store, customer, supplier } = await ready();
+        const { sku, created } = await stockable(store);
+        const job = await createRun(store, [
+          stock([{ sku, quantity: 6, unit_cost: 10 }]), file([['143505', 60], ['220505', -40]]),
+          receivables([doc('FV-1', customer.document_number, 100)]), payables([doc('FC-1', supplier.tax_id, 40)]),
+        ]);
+        await created(job);
+        const cards = await answerSubledgers(store, job, { stock: 'yes', receivables: 'no', payables: 'yes' });
+        expect(cards.map((c) => [c.column, c.options.length])).toEqual([['stock', 2], ['receivables', 1], ['payables', 2]]);
+        postStockEntries();
+        await done(store, job);
+        expect((await entriesOf(store)).map((e) => e.source_type).sort()).toEqual(['import_opening', 'import_opening_receivable']);
+        expect([await booked(store, '1435'), await booked(store, '1305'), await booked(store, '2205')]).toEqual([60, 100, -40]);
+      });
+
+      it.each([['clientes', 'receivables_opening', '1305', '130505', 1, '130510'], ['proveedores', 'payables_opening', '2205', '220505', -1, '220510']] as const)(
+        'N1 · %s: el saldo está en otra subcuenta del grupo → sugiere «Sí» y avisa la cuenta',
+        async (...side) => {
+          const [, , prefix, mapped, sign, other] = side;
+          const { store, file: documents_, loaded } = await owing(side as never);
+          await leaf(store, other);
+          const job = await createRun(store, [file([['110505', 500], [other, 100 * sign]]), documents_()]);
+          const [card] = await answerSubledgers(store, job, 'yes');
+          expect(card.suggested).toBe('yes:100.00:100.00');
+          expect(card.details.message).toMatch(new RegExp(`Tu balance usa la cuenta ${other} y tu mapeo la ${mapped}`));
+          await done(store, job);
+          expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 1]);
+        },
+      );
+
+      it('N1: el inventario de una tienda se compara con su valor, y si difiere pide confirmación', async () => {
+        const { store } = await ready();
+        orgStock();
+        const { sku } = await stockable(store);
+        const { code } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+        await load(store, [file([['143505', 50]])]);
+        const job = await createRun(store, [{ target: 'org_inventory_adjustments', rows: [{ sku, location: code, quantity: 6, unit_cost: 10 }] }]);
+        await db().import_runs.update({ where: { id: job.run_id }, data: { context: { scope: 'organization' } } });
+        const [card] = await subledgersOf(store, job);
+        expect(card).toMatchObject({ column: 'stock', details: { books: [{ balance: '50.00', coming: '60.00', difference: '10.00' }] } });
+        expect(isTypedSubledgersYes(yesOf(card)!)).toBe(true);
+      });
+
+      it('N1: el balance que se revisó ya no es el de los libros → no carga y vuelve a preguntar', async () => {
+        const { store, customer } = await ready();
+        const first_ = await load(store, [file([['130505', 100]])]);
+        const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+        await answerSubledgers(store, job, 'yes');
+        await undo(store, first_);
+        await load(store, [file([['130505', 70]])]);
+        await execute(store, job);
+        expect(await errorsOf(job)).toContainEqual(expect.objectContaining({ code: 'decision_required', message: expect.stringMatching(/ahora traen \$70 .*\$100 que revisaste/) }));
+        expect(await documents(store, 'accounts_receivable')).toEqual([]);
+      });
+
+      it('N1: el saldo del balance que ya usó otra cartera no se ofrece dos veces', async () => {
+        const { store, customer } = await ready();
+        await load(store, [file([['130505', 100]])]);
+        const a = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+        await answerSubledgers(store, a, 'yes');
+        await done(store, a);
+        const [card] = await subledgersOf(store, await createRun(store, [receivables([doc('FV-2', customer.document_number, 100)])]));
+        expect([card.suggested, yesOf(card)]).toEqual(['no', undefined]);
+        expect(card.details.message).toContain('ya corresponden a lo que cargaste antes');
+      });
+
+      it('N2: 143505 registrado con 120 y 143501 en el archivo con 120 → la ofrece sin elegirla, y el grupo queda en 120', async () => {
+        const { store } = await ready();
+        await mapTo(store, 'inventory.adjusted.inventory', '143505');
+        await leaf(store, '143501');
+        await stocked(store);
+        const job = await createRun(store, [file([['143501', 120]])]);
+        const asked = (await preview(store, job, { [DOUBLE]: 'discount' })).plan.pending!;
+        expect(asked).toMatchObject({ column: 'account:143505', details: { group: '1435', in_group: '120.00' } });
+        expect(asked.options.map((o) => o.value)).toEqual(['143501', 'not_in_file']);
+        expect(asked.message).toContain('trae $120 en 143501, de la misma cuenta 1435');
+        expect(await respond(store, job, { ...discount, [`${DOUBLE}:account:143505`]: '143501' })).toEqual([]);
+        await execute(store, job);
+        expect(await booked(store, '1435')).toBe(120);
+      });
+
+      it.each([[...people_, '130510'], [...owe, '220510']] as const)('N2 · %s: la subcuenta hermana se ofrece y el grupo queda una vez', async (...side) => {
+        const [, , prefix, mapped, sign, other] = side;
+        const { store, file: documents_ } = await owing(side as never);
+        await leaf(store, other);
+        await done(store, await createRun(store, [documents_()]));
+        const job = await createRun(store, [file([['110505', 500], [other, 100 * sign]])]);
+        const asked = (await preview(store, job, { [DOUBLE]: 'discount' })).plan.pending!;
+        expect(asked.options.map((o) => o.value)).toEqual([other, 'not_in_file']);
+        expect(await respond(store, job, { ...discount, [`${DOUBLE}:account:${mapped}`]: other })).toEqual([]);
+        await execute(store, job);
+        expect(await booked(store, prefix)).toBe(100 * sign);
+      });
+
+      it('N2: dice que no está y el archivo trae saldo en ese grupo → se muestra antes de cuadrar contra patrimonio', async () => {
+        const { store } = await ready();
+        await mapTo(store, 'inventory.adjusted.inventory', '143505');
+        await leaf(store, '143501');
+        await stocked(store);
+        const job = await createRun(store, [file([['143501', 120]])]);
+        const { plan } = await preview(store, job, { [DOUBLE]: 'discount', [`${DOUBLE}:account:143505`]: 'not_in_file' });
+        expect(plan.cards.find((c) => c.kind === 'opening_plug')?.message).toMatch(/^Dijiste que 143505 no está en tu archivo, pero trae \$120 en 143501, de la misma cuenta 1435: .*Al no descontar 143505/);
+      });
+
+      it('N3: corte al 31/12 y stock del 10/01 → la tarjeta dice desde qué fecha coinciden los reportes', async () => {
+        const { store } = await ready();
+        await stocked(store);
+        const card = async () => (await preview(store, await createRun(store, [file([['143505', 120]])]))).cards.find((c) => c.kind === DOUBLE)!;
+        expect((await card()).message).not.toContain('coinciden con tu balance desde');
+        await db().accounting_entries.updateMany({ where: { accounting_entity_id: store.entity, source_type: 'inventory.adjusted' }, data: { entry_date: new Date('2027-01-10') } });
+        const later = await card();
+        expect(later.message).toContain('tus reportes coinciden con tu balance desde el 10/01/2027');
+        expect(later.details).toMatchObject({ matches_from: '2027-01-10' });
+      });
+
+      it.each(sides)('Q1 · %s: deshacer la cartera sin asiento se permite con permiso de tienda, no cambia los libros y avisa', async (...side) => {
+        const [, , prefix, account, sign] = side;
+        const { store, file: documents_, loaded } = await owing(side);
+        await load(store, [file([['110505', 500], [account, 100 * sign]])]);
+        const job = await createRun(store, [documents_()]);
+        await answerSubledgers(store, job, 'yes');
+        await done(store, job);
+        const before = await entriesOf(store);
+        const seen: any = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }));
+        // Without reading entries it warns the same, only without the amount.
+        expect(JSON.stringify(seen)).toContain('Tus saldos iniciales siguen trayendo esta cartera aunque la deshagas');
+        expect(JSON.stringify(await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true }))).toContain('siguen trayendo esta cartera por $100');
+        expect((seen.preview ?? seen).missing_permissions).toEqual([]);
+        await undo(store, job);
+        expect([await loaded(), await booked(store, prefix)]).toEqual([0, 100 * sign]);
+        expect(await entriesOf(store)).toEqual(before);
+      });
+
+      // ── Cartera en varias partes contra los históricos (revisiones de u5-33) ──
+
+      const other = (sheet: Sheet, document_number: string, amount: number): Sheet => ({ ...sheet, rows: [{ ...sheet.rows[0], document_number, balance: amount }] });
+      const overlapOf = async (store: SpecStore, job: ImportApplyJobData, target_key: string): Promise<{ table_id: bigint; card: any }[]> => {
+        const out: { table_id: bigint; card: any }[] = [];
+        for (const table of await db().import_tables.findMany({ where: { run_id: job.run_id, target_key }, orderBy: { id: 'asc' } })) {
+          const cards: any[] = await inStore(store, () => (registry.require(target_key as any) as any).decisionCards({ table_id: String(table.id), decisions: {}, pass: new Map() }));
+          out.push({ table_id: table.id, card: cards.find((c) => c.kind === OVERLAP) });
+        }
+        return out;
+      };
+      const saySo = async (store: SpecStore, job: ImportApplyJobData, target_key: string) => {
+        const asked = await overlapOf(store, job, target_key);
+        for (const { table_id, card } of asked) await answer({ id: job.run_id, ...store }, table_id, OVERLAP, included(card), card.details);
+        await done(store, job);
+        return asked.map(({ card }) => card);
+      };
+
+      it.each(sides)('%s: históricos con 100, cartera A de 100 con «Sí» y luego B de 100 → B no dice «Coinciden» ni recomienda «Sí»', async (...side) => {
+        const [, target_key, prefix, account, sign] = side;
+        const { store, file: documents_, loaded } = await owing(side);
+        await loadPast(store, past(account, 100));
+        await saySo(store, await createRun(store, [documents_()]), target_key);
+        const b = await createRun(store, [other(documents_(), 'B-1', 100)]);
+        const [{ table_id, card }] = await overlapOf(store, b, target_key);
+        expect(JSON.stringify(card)).not.toMatch(/Coinciden|Recomendada|included:/);
+        expect(card.message).toContain('de los que $100 ya son de la cartera que cargaste antes');
+        // With its own entry the books have the two, as Cartera does.
+        await answer({ id: b.run_id, ...store }, table_id, OVERLAP, posted(card), card.details);
+        await done(store, b);
+        expect([await booked(store, prefix), await loaded()]).toEqual([200 * sign, 2]);
+      });
+
+      it.each(sides)('%s: cartera partida en 60 y 40, en dos importaciones → ninguna dice que sobra y la segunda coincide', async (...side) => {
+        const [, target_key, prefix, account, sign] = side;
+        const { store, file: documents_, loaded } = await owing(side);
+        await loadPast(store, past(account, 100));
+        const [first_] = await saySo(store, await createRun(store, [other(documents_(), 'A-1', 60)]), target_key);
+        const [second] = await saySo(store, await createRun(store, [other(documents_(), 'B-1', 40)]), target_key);
+        expect(JSON.stringify([first_, second])).not.toMatch(/de más|sobra/);
+        expect(first_.options[0].description).toContain('quedan $40 sin documentos');
+        expect(second.options[0]).toMatchObject({ value: 'included:40.00:40.00', description: expect.stringContaining('Coinciden') });
+        expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 2]);
+      });
+
+      it.each(sides)('%s: dos hojas de la misma importación: 60 y 40 coinciden entre las dos; 100 y 100 no', async (...side) => {
+        const [, target_key, prefix, account, sign] = side;
+        const { store, file: documents_, loaded } = await owing(side);
+        await loadPast(store, past(account, 100));
+        const twice = await overlapOf(store, await createRun(store, [other(documents_(), 'A-1', 100), other(documents_(), 'B-1', 100)]), target_key);
+        for (const { card } of twice) {
+          expect(JSON.stringify(card)).not.toMatch(/Coinciden|Recomendada/);
+          expect(card.options[0].value).toBe('included:100.00:200.00');
+        }
+        const split = await saySo(store, await createRun(store, [other(documents_(), 'A-2', 60), other(documents_(), 'B-2', 40)]), target_key);
+        for (const card of split) expect(card.options[0]).toMatchObject({ value: 'included:100.00:100.00', description: expect.stringContaining('Coinciden entre todas las hojas') });
+        expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 2]);
       });
     });
 

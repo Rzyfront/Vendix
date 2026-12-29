@@ -210,7 +210,7 @@ const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
 async function world(
   h: TwoStoreHarness,
-  options: { method?: Method; store?: HarnessStore; opening?: () => { subledgersCard: jest.Mock } } = {},
+  options: { method?: Method; store?: HarnessStore; opening?: () => { subledgersQuestion: jest.Mock } } = {},
 ): Promise<World> {
   const store = options.store ?? h.a;
   const tx = h.tx;
@@ -672,7 +672,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         kind: 'opening_includes_subledgers',
         impact: 'high',
         status: 'resolved',
-        chosen: { value: 'yes' },
+        chosen: { value: 'yes:15.00:15.00' },
+        suggested: { value: null, column: 'stock' },
       });
       const sku = `SKU-${uid()}`;
       await w.product({ sku });
@@ -692,8 +693,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
 
   it('un balance publicado después de revisar, sin respuesta de D17: la fila falla con la pregunta y no escribe; respondida, carga', async () => {
     await withTwoStores(async (h) => {
-      const subledgersCard = jest.fn(async () => ({ subject: 'live:1' }));
-      const w = await world(h, { opening: () => ({ subledgersCard }) });
+      const subledgersQuestion = jest.fn(async (tenant: { store_id: number }) => ({ message: 'x', books: [{ stores: [tenant.store_id], subject: 'live:1' }] }));
+      const w = await world(h, { opening: () => ({ subledgersQuestion }) });
       const sku = `SKU-${uid()}`;
       const productId = await w.product({ sku });
       const other = `SKU-${uid()}`;
@@ -702,16 +703,33 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const { results } = await w.load('initial_stock', rows);
       expect(results.map((r) => r.status)).toEqual(['error', 'error']);
       expect(JSON.stringify(results, (_key, value) => (typeof value === 'bigint' ? String(value) : value))).toContain('opening_unanswered');
-      expect(subledgersCard).toHaveBeenCalledTimes(1);
+      expect(subledgersQuestion).toHaveBeenCalledTimes(1);
       expect(await w.all(Prisma.sql`SELECT id FROM inventory_adjustments WHERE product_id = ${productId}`)).toEqual([]);
 
       await h.insert('import_decisions', {
         run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
-        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'no' },
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'no' }, suggested: { value: null, column: 'stock' },
       });
       const answered = await w.load('initial_stock', rows);
       expect(answered.results.map((r) => r.status)).toEqual(['created', 'created']);
-      expect(subledgersCard).toHaveBeenCalledTimes(1);
+      expect(subledgersQuestion).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('D17 = «Sí» sobre un balance que ya es otro: la fila no entra sin asiento, vuelve a preguntar (u5-39)', async () => {
+    await withTwoStores(async (h) => {
+      const subledgersQuestion = jest.fn(async (tenant: { store_id: number }) => ({ message: 'x', books: [{ stores: [tenant.store_id], subject: 'live:2' }] }));
+      const w = await world(h, { opening: () => ({ subledgersQuestion }) });
+      const answer = (subject: string) => ({ value: null, column: 'stock', details: { books: [{ stores: [w.store.store_id], subject }] } });
+      const [decision] = await h.insert('import_decisions', {
+        run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes:15.00:15.00' }, suggested: answer('live:1'),
+      }).then((row: any) => [row]);
+      expect(decision).toBeDefined();
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku });
+      const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
+      expect(results[0]).toMatchObject({ status: 'error', error: { code: 'opening_unanswered', message: expect.stringContaining('ya no son los que revisaste') } });
     });
   });
 
@@ -725,7 +743,8 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         kind: 'opening_includes_subledgers',
         impact: 'high',
         status: 'resolved',
-        chosen: { value: 'yes' },
+        chosen: { value: 'yes:15.00:15.00' },
+        suggested: { value: null, column: 'stock' },
       });
       const sku = `SKU-${uid()}`;
       const productId = await w.product({ sku });

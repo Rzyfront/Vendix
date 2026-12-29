@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isTypedPortfolioChoice } from '../accounting/portfolio-overlap';
+import { SUBLEDGERS_KIND, isTypedSubledgersYes } from '../adapters/import-subledgers-answer';
 import { isPickedInitialStock, isRepeatedAgain, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
@@ -72,8 +73,8 @@ export function decisionColumn(suggested: unknown): string | null {
   return null;
 }
 
-/** D17: one card for the whole run (`table_id = null`), read by the stock, the portfolio and the entries. */
-export const IMPORT_SUBLEDGERS_KIND = 'opening_includes_subledgers' satisfies ImportDecisionKind;
+/** D17: cards of the whole run (`table_id = null`), one for the stock, the receivables and the payables, read by them and by the entries. */
+export const IMPORT_SUBLEDGERS_KIND = SUBLEDGERS_KIND;
 
 /** Kinds whose card asks to type CARGAR (§14.5 «Confirmación escrita»). */
 const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, readonly string[]>>> = {
@@ -89,6 +90,7 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   // Its value carries the amount: whichever it is, the inventory of the books stays different.
   stock_difference: [],
   portfolio_overlap: [],
+  opening_includes_subledgers: [],
 };
 
 /** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
@@ -100,7 +102,8 @@ const isTypedConfirmation = (kind: string, value: string): boolean =>
   (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
   kind === 'stock_difference' ||
   (kind === 'journal_repeated' && isRepeatedAgain(value)) ||
-  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value));
+  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value)) ||
+  (kind === IMPORT_SUBLEDGERS_KIND && isTypedSubledgersYes(value));
 
 /** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */
 export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
@@ -149,12 +152,19 @@ export class ImportStagingDecisionsService {
    */
   async resolvedOf(runId: number, tableId: bigint): Promise<Partial<Record<ImportDecisionKind, string>>> {
     const out: Partial<Record<ImportDecisionKind, string>> = {};
-    const whole = await this.find(runId, null, IMPORT_SUBLEDGERS_KIND);
-    for (const d of [...(whole ? [whole] : []), ...(await this.list(runId, tableId))]) {
+    for (const d of [...(await this.ofRun(runId, IMPORT_SUBLEDGERS_KIND)), ...(await this.list(runId, tableId))]) {
       const value = valueOf(d.chosen);
       if (d.status === 'resolved' && value) out[importDecisionKey(d.kind, decisionColumn(d.suggested)) as ImportDecisionKind] = value;
     }
     return out;
+  }
+
+  /** The live cards of a kind about the whole run. */
+  async ofRun(runId: number, kind: ImportDecisionKind): Promise<StagingDecisionRecord[]> {
+    return (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, table_id: null, kind, status: { not: 'obsolete' } },
+      orderBy: { id: 'asc' },
+    })) as StagingDecisionRecord[];
   }
 
   /** The live card of a kind (and column) of a table, if any. */

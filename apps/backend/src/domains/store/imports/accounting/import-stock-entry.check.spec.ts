@@ -531,7 +531,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     await db().import_decisions.create({
       data: {
         store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, table_id: null,
-        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes' },
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes:5000.00:5000.00' }, suggested: { value: null, column: 'stock' },
       },
     });
     expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 0, total: '0.00', without_cost: 0, block: null });
@@ -567,7 +567,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
         data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'failed' },
       });
       await db().import_decisions.create({
-        data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 }, chosen_by: 'user' },
+        data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 === 'yes' ? 'yes:5000.00:5000.00' : d17 }, suggested: { value: null, column: 'stock' }, chosen_by: 'user' },
       });
       await execute(a, run);
       await db().import_tables.update({ where: { id: balance.id }, data: { status } });
@@ -1374,8 +1374,8 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       await db().import_decisions.create({
         data: {
           run_id: run.id, store_id: a.store_id, organization_id: a.organization_id, table_id: null,
-          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes' },
-          suggested: { value: 'yes', details: { message: 'x', stores: [{ id: c.store_id, name: inC.name }] } },
+          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes:10000.00:10000.00' },
+          suggested: { value: null, column: 'stock', details: { message: 'x', stores: [{ id: c.store_id, name: inC.name }] } },
         },
       });
       const plan = await inStore(a, async () => app.get(ImportStockEntryCheck, { strict: false }).preview(await current(run)));

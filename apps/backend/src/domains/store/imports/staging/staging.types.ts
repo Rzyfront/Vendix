@@ -42,10 +42,11 @@ export interface ImportTargetCard {
 
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
- * also asks one card per account, so there it carries which one (§6.4).
+ * also asks one card per account, and `opening_includes_subledgers` one for
+ * the stock, the receivables and the payables: there it carries which (§6.4).
  */
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  kind === 'opening_double_count' && column ? `${kind}:${column}` : kind;
+  (kind === 'opening_double_count' || kind === 'opening_includes_subledgers') && column ? `${kind}:${column}` : kind;
 
 /** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
 export const IMPORT_TARGET_NOTICES = {
