@@ -113,6 +113,17 @@ export class LearningVoiceActionsComponent {
           {{ slide.image_key ? 'Crear otra con IA' : 'Crear imagen con IA' }}
         </app-button>
       }
+      @if (offered(); as offer) {
+        <div class="mt-2 flex flex-col items-start gap-2 rounded-xl border border-border p-2" data-testid="image-offer">
+          <p class="text-xs text-text-primary" role="status">Vex creó esta imagen y no está puesta en la diapositiva.</p>
+          @if (offer.image?.url; as url) {
+            <img class="max-h-32 w-full rounded-lg object-cover" alt="Imagen que creó Vex" [src]="url" />
+          }
+          <app-button size="sm" variant="outline" data-testid="image-use" (clicked)="piece.session.useOffered(slide.key)">
+            <app-icon slot="icon" name="check" [size]="14" /> Usar esta imagen
+          </app-button>
+        </div>
+      }
       @if (piece.problem(); as problem) {
         <p class="mt-1 text-xs text-text-primary" role="alert" data-testid="image-problem">{{ problem }}</p>
       }
@@ -125,6 +136,10 @@ export class LearningImageActionsComponent {
   /** Diapositiva que se está describiendo: al cambiar de diapositiva se cierra. */
   protected readonly writingFor = signal<string | null>(null);
   protected readonly writing = computed(() => this.writingFor() === this.piece.slide()?.key);
+  protected readonly offered = computed(() => {
+    const slide = this.piece.slide();
+    return slide && this.piece.session.offered(slide.key);
+  });
   /** Empieza con lo último que se pidió para esa diapositiva. */
   protected readonly prompt = linkedSignal({
     source: this.writingFor,

@@ -1,12 +1,14 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseArrayPipe,
   ParseIntPipe,
+  ParseUUIDPipe,
   Post,
   Req,
   UseGuards,
@@ -78,6 +80,16 @@ export class LearningRoutesAiController {
         `Pide entre 1 y ${MAX_PIECES} voces o imágenes a la vez.`,
       );
     return this.responses.success(await this.media.request(id, req.user.id, items));
+  }
+
+  /** Se deshizo la propuesta que la pidió: la imagen ya no se pone sola. */
+  @Delete('media/:slideKey/image')
+  async releaseImage(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('slideKey', ParseUUIDPipe) slideKey: string,
+  ) {
+    await this.media.releaseImage(id, slideKey);
+    return this.responses.success(null);
   }
 
   @Get('media')

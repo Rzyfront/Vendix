@@ -3,7 +3,7 @@ import { ai_model_type_enum } from '@prisma/client';
 /**
  * QUI-1503 — aplicaciones de IA de las rutas de aprendizaje en Súper Admin. Mismo
  * contenido que la migración `20270628110000_learning_routes_ai`
- * (`learning-routes-ai.migration.spec.ts` lo comprueba). Nacen sin `config_id` a
+ * (`learning-routes-ai.guard.spec.ts` lo comprueba). Nacen sin `config_id` a
  * propósito: usan el modelo por defecto del motor. Nada de `src/` se importa aquí
  * (#1438).
  */

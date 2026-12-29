@@ -79,6 +79,14 @@ export class FakeEditor extends LearningEditorContext {
   }
   useSlideImage(slide: string, image: { key: string; url: string | null }): void {
     this.images.push({ slide, key: image.key });
+    this.setSlide(slide, { image_key: image.key });
+  }
+  /** Lo que hace una persona en el editor. */
+  setSlide(key: string, over: Partial<LearningSlideInput>): void {
+    this.draft.update(
+      (draft) =>
+        draft && { ...draft, slides: draft.slides.map((s) => (s.key === key ? { ...s, ...over } : s)) },
+    );
   }
 }
 
@@ -89,6 +97,8 @@ export class FakeAi {
   readonly requested: LearningMediaRequest[][] = [];
 
   readonly propose = jasmine.createSpy('propose');
+  readonly follow = jasmine.createSpy('follow');
+  readonly releaseImage = jasmine.createSpy('releaseImage').and.callFake(() => of(null));
   readonly media = jasmine.createSpy('media').and.callFake(() => of(this.server));
   readonly requestMedia = jasmine
     .createSpy('requestMedia')

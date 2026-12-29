@@ -1,6 +1,6 @@
 import { Subject, of, throwError } from 'rxjs';
 import type { LearningAiProposal } from '../learning-routes.contract';
-import { LearningAiService, LearningProposalError } from './learning-ai.service';
+import { LearningAiService, LearningProposalError, LearningProposalPending } from './learning-ai.service';
 import { LearningAiSession } from './learning-ai.session';
 import { FakeAi, FakeEditor, draftOf, proposalOf, settle, slideOf } from './learning-ai.testing';
 
@@ -125,7 +125,7 @@ describe('Sesión de IA de una ruta (QUI-1503)', () => {
     ]);
     editor.calls.length = 0;
     api.finish('a', 'audio');
-    api.finish('b', 'image', { image: { key: 'k', url: 'u' } });
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
     await tick();
     expect(editor.images).toEqual([{ slide: 'b', key: 'k' }]);
     expect(editor.calls).toEqual(['refreshMedia']);
@@ -162,9 +162,76 @@ describe('Sesión de IA de una ruta (QUI-1503)', () => {
     expect(session.unsent()).toEqual([]);
   });
 
+  it('la foto que la persona puso mientras tanto se queda y la de Vex se ofrece', async () => {
+    await session.create([{ kind: 'image', slide_key: 'b', prompt: 'Una caja' }]);
+    editor.setSlide('b', { image_key: 'mi-foto' });
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
+    await tick();
+    expect(editor.images).toEqual([]);
+    expect(editor.draft()?.slides[1].image_key).toBe('mi-foto');
+    expect(session.offered('b')?.image?.key).toBe('k');
+
+    session.useOffered('b');
+    expect(editor.images).toEqual([{ slide: 'b', key: 'k' }]);
+    expect(session.offered('b')).toBeNull();
+  });
+
+  const applyImage = async () => {
+    const before = editor.draft()!;
+    offer(proposalOf(draftOf([slideOf('a'), slideOf('b')]), [], { image_prompts: [{ slide_key: 'b', prompt: 'Una caja' }] }));
+    await session.apply();
+    return before;
+  };
+
+  it('después de «Deshacer», la imagen que pidió esa propuesta no llega sola', async () => {
+    editor.draft.set(await applyImage());
+    session.watchUndo();
+    expect(api.releaseImage).toHaveBeenCalledOnceWith(7, 'b');
+    // Aunque se siga editando esa diapositiva y el aviso no haya llegado al servidor.
+    editor.setSlide('b', { script: 'Mío' });
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
+    await tick();
+    expect(editor.images).toEqual([]);
+    expect(session.offered('b')).not.toBeNull();
+  });
+
+  it('sin «Deshacer», llega aunque se edite el texto de esa diapositiva', async () => {
+    await applyImage();
+    editor.setSlide('b', { script: 'Mío' });
+    session.watchUndo();
+    api.finish('b', 'image', { image: { key: 'k', url: 'u', replaces: null } });
+    await tick();
+    expect(api.releaseImage).not.toHaveBeenCalled();
+    expect(editor.images).toEqual([{ slide: 'b', key: 'k' }]);
+  });
+
+  it('si se perdió la conexión, reintentar retoma el mismo pedido sin pagarlo otra vez', () => {
+    api.propose.and.returnValue(throwError(() => new LearningProposalPending('5')));
+    session.ask('Hazla corta', null);
+    expect(session.turns().at(-1)).toEqual(jasmine.objectContaining({ failed: true }));
+
+    api.follow.and.returnValue(of(proposalOf(draftOf([slideOf('a')]), ['a'])));
+    session.retryAsk();
+    expect(api.follow).toHaveBeenCalledOnceWith(7, '5');
+    expect(api.propose).toHaveBeenCalledTimes(1);
+    expect(session.open()?.offer?.proposal.changed_slides).toEqual(['a']);
+  });
+
+  it('al abrir la ruta ofrece una imagen lista que el editor no alcanzó a recibir', async () => {
+    api.server = [
+      { slide_key: 'a', kind: 'image', status: 'ready', error: null, image: { key: 'k', url: null, replaces: null } },
+    ];
+    session.openRoute(8);
+    await settle();
+    expect(editor.images).toEqual([]);
+    expect(session.offered('a')?.image?.key).toBe('k');
+    editor.setSlide('a', { image_key: 'k' });
+    expect(session.offered('a')).toBeNull();
+  });
+
   it('al abrir otra ruta empieza limpia y no pone imágenes viejas', async () => {
     offer(proposalOf(draftOf([slideOf('z')]), ['z']));
-    api.server = [{ slide_key: 'a', kind: 'image', status: 'ready', error: null, image: { key: 'k', url: null } }];
+    api.server = [{ slide_key: 'a', kind: 'image', status: 'ready', error: null, image: { key: 'k', url: null, replaces: null } }];
     session.openRoute(8);
     await settle();
     expect(session.turns()).toEqual([]);

@@ -98,6 +98,12 @@ interface PieceRow {
                     @if (turn.state === 'open') {
                       <ul class="flex flex-col gap-1 text-xs text-text-primary">
                         @if (!offer.slideKey) {
+                          @for (change of headChanges(proposal); track change.label) {
+                            <li class="break-words"><strong>{{ change.label }}:</strong> {{ change.text }}</li>
+                          }
+                          @if (removed(proposal); as titles) {
+                            <li class="break-words" data-testid="ai-removed"><strong>Se quitan:</strong> {{ titles }}</li>
+                          }
                           <li><strong>Para:</strong> {{ audience(proposal) }}</li>
                         }
                         @if (proposal.videos.length) {
@@ -128,6 +134,33 @@ interface PieceRow {
                                 <p>Con imagen nueva.</p>
                               }
                             </div>
+                          </details>
+                        }
+                        @if (!offer.slideKey && proposal.draft.exam.enabled) {
+                          <details class="rounded-xl border border-border px-2.5 py-2 text-xs text-text-primary" data-testid="ai-exam">
+                            <summary class="cursor-pointer rounded font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                              Preguntas del examen
+                            </summary>
+                            <ol class="mt-2 flex list-decimal flex-col gap-2 pl-4">
+                              @for (question of proposal.draft.exam.questions; track question.id) {
+                                <li class="break-words">
+                                  <p class="font-semibold">{{ question.question }}</p>
+                                  <ul class="mt-1 flex flex-col gap-0.5">
+                                    @for (option of question.options; track $index) {
+                                      <li>
+                                        {{ option }}
+                                        @if ($index === question.correct) {
+                                          <strong>· Correcta</strong>
+                                        }
+                                      </li>
+                                    }
+                                  </ul>
+                                  @if (question.explanation) {
+                                    <p class="mt-1">{{ question.explanation }}</p>
+                                  }
+                                </li>
+                              }
+                            </ol>
                           </details>
                         }
                       </div>
@@ -198,6 +231,16 @@ interface PieceRow {
                           (click)="session.retryFailed(job)"
                         >
                           Reintentar
+                        </button>
+                      } @else if (isOffered(job)) {
+                        <button
+                          type="button"
+                          [class]="chip"
+                          data-testid="ai-piece-use"
+                          [attr.aria-label]="'Usar la imagen de Vex en ' + row.title"
+                          (click)="session.useOffered(job.slide_key)"
+                        >
+                          Usar esta imagen
                         </button>
                       }
                     </div>
@@ -363,6 +406,27 @@ export class LearningAiPanelComponent {
     return `${industries.join(', ') || 'todas las industrias'} · ${roles.join(', ') || 'todos los roles'}`;
   }
 
+  /** Lo que la ruta tiene hoy y la propuesta no trae: al aplicar desaparece. */
+  protected removed({ draft }: LearningAiProposal): string {
+    const kept = new Set(draft.slides.map((slide) => slide.key));
+    return (this.ctx.draft()?.slides ?? [])
+      .filter((slide) => !kept.has(slide.key))
+      .map((slide) => slide.title || 'Sin nombre')
+      .join(', ');
+  }
+
+  protected headChanges({ draft }: LearningAiProposal): { label: string; text: string }[] {
+    const now = this.ctx.draft();
+    return [
+      { label: 'Título', text: draft.title, before: now?.title },
+      { label: 'Resumen', text: draft.summary, before: now?.summary },
+    ].filter(({ text, before }) => text && text !== before);
+  }
+
+  protected isOffered(job: LearningMediaJob): boolean {
+    return job.kind === 'image' && !!this.session.offered(job.slide_key);
+  }
+
   protected videoTitles({ videos }: LearningAiProposal): string {
     return videos.map((video) => video.title).join(', ');
   }
@@ -396,6 +460,7 @@ export class LearningAiPanelComponent {
   protected pieceLabel(job: LearningMediaJob): string {
     const name = job.kind === 'audio' ? 'Voz' : 'Imagen';
     if (job.status === 'failed') return `${name}: ${job.error ?? 'no se pudo crear.'}`;
+    if (this.isOffered(job)) return `${name}: lista, sin poner en la diapositiva`;
     return `${name}: ${job.status === 'ready' ? 'lista' : 'creando…'}`;
   }
 

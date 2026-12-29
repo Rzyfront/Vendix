@@ -2,7 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { LearningAiService, LearningProposalError } from './learning-ai.service';
+import { LearningAiService, LearningProposalError, LearningProposalPending } from './learning-ai.service';
 import { draftOf, proposalOf, slideOf } from './learning-ai.testing';
 
 describe('LearningAiService (QUI-1503)', () => {
@@ -38,6 +38,31 @@ describe('LearningAiService (QUI-1503)', () => {
     const proposal = proposalOf(request.draft, []);
     answer({ status: 'ready', proposal, error: null });
     expect(seen).toEqual([proposal]);
+  });
+
+  const cut = () =>
+    http
+      .expectOne((r) => r.url.endsWith('/7/ai/propose/5'))
+      .flush(null, { status: 502, statusText: 'Bad Gateway' });
+
+  it('un corte breve se reintenta sin perder el pedido', () => {
+    const seen = start();
+    cut();
+    jasmine.clock().tick(1_100);
+    const proposal = proposalOf(request.draft, []);
+    answer({ status: 'ready', proposal, error: null });
+    expect(seen).toEqual([proposal]);
+  });
+
+  it('si el corte sigue, dice qué pedido quedó en el servidor', () => {
+    const seen = start();
+    for (const wait of [1_100, 2_100, 4_100]) {
+      cut();
+      jasmine.clock().tick(wait);
+    }
+    cut();
+    expect(seen[0]).toBeInstanceOf(LearningProposalPending);
+    expect((seen[0] as LearningProposalPending).jobId).toBe('5');
   });
 
   it('un fallo trae la frase para la persona', () => {

@@ -1,15 +1,18 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
-import { Subscription, firstValueFrom } from 'rxjs';
+import { Observable, Subscription, firstValueFrom } from 'rxjs';
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { LearningEditorContext } from '../learning-editor-ai';
 import {
   LEARNING_LIMITS,
   learningScriptText,
+  type LearningAiProposal,
   type LearningMediaJob,
   type LearningMediaRequest,
+  type LearningRouteDraftInput,
+  type LearningSlideInput,
 } from '../learning-routes.contract';
-import { LearningAiService, LearningProposalError } from './learning-ai.service';
+import { LearningAiService, LearningProposalError, LearningProposalPending } from './learning-ai.service';
 import { isStale, mergeProposal, refineProposal, type OpenProposal } from './learning-proposal';
 
 export type ProposalState = 'open' | 'applied' | 'discarded' | 'replaced';
@@ -26,10 +29,29 @@ export interface AiTurn {
 
 export type MediaKind = LearningMediaJob['kind'];
 
+/** Un pedido a Vex, con lo que había cuando se hizo. */
+interface Asked {
+  previous: AiTurn | null;
+  /** Lo que se veía en el editor. */
+  current: LearningRouteDraftInput;
+  /** Lo que se le mandó a Vex: la propuesta anterior sin aplicar, o lo del editor. */
+  sent: LearningRouteDraftInput;
+  slideKey: string | null;
+}
+
+/** Imagen que pidió una propuesta al aplicarse. */
+interface ImageOrigin {
+  /** La diapositiva de antes; `undefined` si la propuesta la creó. */
+  before: LearningSlideInput | undefined;
+  undone: boolean;
+}
+
 const POLL_MS = 2_500;
 const SLOW_POLL_MS = 10_000;
 const HISTORY = 20;
 const NO_ANSWER = 'Vex no respondió. Intenta de nuevo en un momento.';
+const LOST_TOUCH =
+  'Perdimos la conexión con Vex, pero tu pedido sigue en marcha. Toca «Intentar de nuevo» para verlo.';
 const NOT_SAVED = 'No pudimos guardar la ruta. Guárdala y vuelve a intentar.';
 
 const pieceOf = (item: { slide_key: string; kind: MediaKind }) => `${item.slide_key}|${item.kind}`;
@@ -51,6 +73,8 @@ export class LearningAiSession {
   private readonly sending = signal<ReadonlySet<string>>(new Set());
   private readonly hidden = signal<ReadonlySet<string>>(new Set());
   private readonly seen = signal<ReadonlySet<string>>(new Set());
+  /** Imágenes listas que no se pusieron solas, por diapositiva: las decide la persona. */
+  private readonly held = signal<ReadonlyMap<string, string>>(new Map());
 
   /** La propuesta que se puede aplicar: solo la última. */
   readonly open = computed(() => this.turns().find((turn) => turn.state === 'open') ?? null);
@@ -76,6 +100,9 @@ export class LearningAiSession {
   private users = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private asking: Subscription | null = null;
+  /** El pedido del que se dejó de saber. */
+  private cut: { jobId: string; asked: Asked } | null = null;
+  private readonly origins = new Map<string, ImageOrigin>();
 
   constructor(
     private readonly ctx: LearningEditorContext,
@@ -97,6 +124,9 @@ export class LearningAiSession {
     this.stopPolling();
     this.asking?.unsubscribe();
     this.asking = null;
+    this.cut = null;
+    this.origins.clear();
+    this.held.set(new Map());
     this.routeId = id;
     this.turns.set([]);
     this.busy.set(false);
@@ -139,28 +169,46 @@ export class LearningAiSession {
       .map(({ role, text: said }) => ({ role, text: said }));
     this.say({ role: 'user', text });
     this.lastAsk.set({ text, slideKey });
-    this.busy.set(true);
-    this.asking = this.api
-      .propose(this.routeId, { instruction: text, slide_key: slideKey, draft, history })
-      .subscribe({
-        next: (proposal) => {
-          if (previous) this.mark(previous.id, 'replaced');
-          this.say({
-            role: 'assistant',
-            text: proposal.message,
-            offer: refineProposal(offer, proposal, current, slideKey),
-            state: 'open',
-          });
-          this.busy.set(false);
-        },
-        error: (error: unknown) => {
-          this.say({ role: 'assistant', text: reasonOf(error), failed: true });
-          this.busy.set(false);
-        },
-      });
+    this.wait(
+      this.api.propose(this.routeId, { instruction: text, slide_key: slideKey, draft, history }),
+      { previous, current, sent: draft, slideKey },
+    );
   }
 
+  private wait(answer: Observable<LearningAiProposal>, asked: Asked): void {
+    const { previous, current, sent, slideKey } = asked;
+    this.cut = null;
+    this.busy.set(true);
+    this.asking = answer.subscribe({
+      next: (proposal) => {
+        // Tras un corte se pudo aplicar o descartar la anterior: entonces ya no se suma.
+        const same = this.open()?.id === previous?.id;
+        if (same && previous) this.mark(previous.id, 'replaced');
+        this.say({
+          role: 'assistant',
+          text: proposal.message,
+          offer: same
+            ? refineProposal(previous?.offer ?? null, proposal, current, slideKey)
+            : refineProposal(null, proposal, sent, slideKey),
+          state: 'open',
+        });
+        this.busy.set(false);
+      },
+      error: (error: unknown) => {
+        if (error instanceof LearningProposalPending) this.cut = { jobId: error.jobId, asked };
+        this.say({ role: 'assistant', text: reasonOf(error), failed: true });
+        this.busy.set(false);
+      },
+    });
+  }
+
+  /** Si el pedido sigue en el servidor lo retoma; si no, lo hace otra vez. */
   retryAsk(): void {
+    if (this.busy()) return;
+    if (this.cut && this.routeId !== null) {
+      this.wait(this.api.follow(this.routeId, this.cut.jobId), this.cut.asked);
+      return;
+    }
     const last = this.lastAsk();
     if (last) this.ask(last.text, last.slideKey);
   }
@@ -183,14 +231,18 @@ export class LearningAiSession {
     this.mark(turn.id, 'applied');
     const { proposal } = turn.offer;
     const changed = new Set(proposal.changed_slides);
-    await this.create([
-      ...draft.slides
-        .filter((slide) => changed.has(slide.key) && learningScriptText(slide.script))
-        .map((slide) => ({ kind: 'audio' as const, slide_key: slide.key })),
-      ...proposal.image_prompts
-        .filter(({ slide_key }) => draft.slides.some((slide) => slide.key === slide_key))
-        .map(({ slide_key, prompt }) => ({ kind: 'image' as const, slide_key, prompt })),
-    ]);
+    const before = new Map(current.slides.map((slide) => [slide.key, slide]));
+    await this.create(
+      [
+        ...draft.slides
+          .filter((slide) => changed.has(slide.key) && learningScriptText(slide.script))
+          .map((slide) => ({ kind: 'audio' as const, slide_key: slide.key })),
+        ...proposal.image_prompts
+          .filter(({ slide_key }) => draft.slides.some((slide) => slide.key === slide_key))
+          .map(({ slide_key, prompt }) => ({ kind: 'image' as const, slide_key, prompt })),
+      ],
+      (key) => ({ before: before.get(key), undone: false }),
+    );
     return true;
   }
 
@@ -201,12 +253,20 @@ export class LearningAiSession {
 
   // ── Voces e imágenes ──
 
-  /** Guarda primero: la voz lee el guion guardado. */
-  async create(items: readonly LearningMediaRequest[]): Promise<void> {
+  /** Guarda primero: la voz lee el guion guardado. `origin`, si lo pide una propuesta. */
+  async create(
+    items: readonly LearningMediaRequest[],
+    origin?: (slideKey: string) => ImageOrigin,
+  ): Promise<void> {
     const fresh = items.filter((item) => !this.sending().has(pieceOf(item)));
     const routeId = this.routeId;
     if (!fresh.length || routeId === null) return;
     const pieces = fresh.map(pieceOf);
+    for (const { kind, slide_key } of fresh)
+      if (kind === 'image') {
+        if (origin) this.origins.set(slide_key, origin(slide_key));
+        else this.origins.delete(slide_key);
+      }
     this.notice.set('');
     this.sending.update((set) => new Set([...set, ...pieces]));
     try {
@@ -215,8 +275,15 @@ export class LearningAiSession {
         this.notice.set(NOT_SAVED);
         return;
       }
-      const jobs = await firstValueFrom(this.api.requestMedia(routeId, [...fresh]));
+      this.watchUndo();
+      const wanted = fresh.filter((item) => item.kind !== 'image' || !this.undone(item.slide_key));
+      if (!wanted.length || this.routeId !== routeId) return;
+      const jobs = await firstValueFrom(this.api.requestMedia(routeId, wanted));
       if (this.routeId !== routeId) return;
+      // Lo que se deshizo mientras se pedía: el servidor todavía no lo sabía.
+      this.watchUndo();
+      for (const { kind, slide_key } of wanted)
+        if (kind === 'image' && this.undone(slide_key)) this.release(slide_key);
       this.unsent.update((list) => list.filter((item) => !pieces.includes(pieceOf(item))));
       this.seen.update((set) => new Set([...set, ...pieces]));
       this.hidden.update((set) => new Set([...set].filter((piece) => !pieces.includes(piece))));
@@ -249,6 +316,47 @@ export class LearningAiSession {
     this.hidden.set(new Set(this.jobs().map(pieceOf)));
   }
 
+  /** La imagen lista que no se puso sola en esa diapositiva, si hay. */
+  offered(slideKey: string): LearningMediaJob | null {
+    const job = this.job(slideKey, 'image');
+    if (job?.status !== 'ready' || !job.image) return null;
+    const slide = this.slide(slideKey);
+    const waiting = this.held().get(slideKey) === job.image.key;
+    return slide && waiting && slide.image_key !== job.image.key ? job : null;
+  }
+
+  useOffered(slideKey: string): void {
+    const image = this.offered(slideKey)?.image;
+    if (image) this.ctx.useSlideImage(slideKey, { key: image.key, url: image.url });
+  }
+
+  /**
+   * «Deshacer» devuelve la misma diapositiva de antes de aplicar: lo que pidió esa
+   * propuesta ya no se pone solo, ni en pantalla ni en el servidor.
+   */
+  watchUndo(): void {
+    if (!this.ctx.draft()) return;
+    for (const [slideKey, origin] of this.origins) {
+      if (origin.undone || this.slide(slideKey) !== origin.before) continue;
+      origin.undone = true;
+      if (!this.sending().has(pieceOf({ slide_key: slideKey, kind: 'image' }))) this.release(slideKey);
+    }
+  }
+
+  private undone(slideKey: string): boolean {
+    return !!this.origins.get(slideKey)?.undone;
+  }
+
+  private release(slideKey: string): void {
+    if (this.routeId === null) return;
+    // Si no llega, aquí igual no se pone sola.
+    this.api.releaseImage(this.routeId, slideKey).subscribe({ error: () => undefined });
+  }
+
+  private slide(key: string): LearningSlideInput | undefined {
+    return this.ctx.draft()?.slides.find((slide) => slide.key === key);
+  }
+
   private async refresh(): Promise<void> {
     const routeId = this.routeId;
     if (routeId === null) return;
@@ -265,7 +373,14 @@ export class LearningAiSession {
       );
       const busy = new Set(kept.map(pieceOf));
       this.jobs.set([...jobs.filter((job) => !busy.has(pieceOf(job))), ...kept]);
-      // Solo lo que se vio en curso: al abrir la ruta, lo listo ya está en su sitio.
+      // Al abrir la ruta lo listo suele estar en su sitio. Una imagen que terminó justo
+      // entonces pudo no llegar al editor: se ofrece, no se pone.
+      for (const job of jobs) {
+        if (job.status !== 'ready' || !job.image || before.has(pieceOf(job))) continue;
+        const now = this.slide(job.slide_key)?.image_key ?? null;
+        if (!now || now === job.image.replaces) this.hold(job.slide_key, job.image.key);
+      }
+      // Solo lo que se vio en curso.
       await this.deliver(
         jobs.filter((job) => job.status === 'ready' && before.get(pieceOf(job)) === 'pending'),
       );
@@ -277,8 +392,27 @@ export class LearningAiSession {
   }
 
   private async deliver(ready: readonly LearningMediaJob[]): Promise<void> {
-    for (const { slide_key, image } of ready) if (image) this.ctx.useSlideImage(slide_key, image);
+    this.watchUndo();
+    for (const job of ready) {
+      const { slide_key, image } = job;
+      if (!image) continue;
+      const slide = this.slide(slide_key);
+      const undone = this.undone(slide_key);
+      this.origins.delete(slide_key);
+      if (slide?.image_key === image.key) continue;
+      // Si la persona cambió la imagen mientras tanto, la suya se queda.
+      if (slide && !undone && (slide.image_key ?? null) === image.replaces) {
+        this.ctx.useSlideImage(slide_key, { key: image.key, url: image.url });
+        continue;
+      }
+      this.hold(slide_key, image.key);
+      this.seen.update((set) => new Set([...set, pieceOf(job)]));
+    }
     if (ready.some((job) => job.kind === 'audio')) await this.ctx.refreshMedia();
+  }
+
+  private hold(slideKey: string, imageKey: string): void {
+    this.held.update((held) => new Map([...held, [slideKey, imageKey]]));
   }
 
   private keepUnsent(items: readonly LearningMediaRequest[]): void {
@@ -307,6 +441,7 @@ export class LearningAiSession {
 }
 
 function reasonOf(error: unknown): string {
+  if (error instanceof LearningProposalPending) return LOST_TOUCH;
   if (error instanceof LearningProposalError) return error.message || NO_ANSWER;
   return error instanceof HttpErrorResponse && error.status ? parseApiError(error).userMessage : NO_ANSWER;
 }
@@ -332,6 +467,10 @@ export function useLearningAiSession(): LearningAiSession {
   effect(() => {
     const id = ctx.routeId();
     if (id !== null) untracked(() => session.openRoute(id));
+  });
+  effect(() => {
+    ctx.draft();
+    untracked(() => session.watchUndo());
   });
   return session;
 }

@@ -65,7 +65,7 @@ describe('Piezas de IA del editor de rutas (QUI-1503)', () => {
     expect(find(fixture, 'ai-said')?.textContent).toContain('Ruta para meseros nuevos');
     expect(find(fixture, 'ai-summary')?.textContent).toContain('Preparé 2 diapositivas · 9 min');
     const card = find(fixture, 'ai-proposal')?.textContent ?? '';
-    for (const text of ['Restaurante', 'Mesero', 'Tomar un pedido', '3 preguntas']) expect(card).toContain(text);
+    for (const text of ['Diapositiva a, Diapositiva b', '¿?', 'Correcta', 'Restaurante', 'Mesero', 'Tomar un pedido', '3 preguntas']) expect(card).toContain(text);
     expect(fixture.nativeElement.querySelectorAll('[data-testid="ai-slide"]').length).toBe(2);
     expect(editor.calls).toEqual([]);
 
@@ -100,6 +100,19 @@ describe('Piezas de IA del editor de rutas (QUI-1503)', () => {
     editor.draft.set(draftOf([slideOf('a', { script: ' ' })]));
     await stable(fixture);
     expect(find(fixture, 'voice-generate')?.querySelector('button')?.disabled).toBeTrue();
+    fixture.destroy();
+  });
+
+  it('la imagen que no se puso sola se ofrece y se puede usar', async () => {
+    editor.setSlide('a', { image_key: 'mi-foto' });
+    api.server = [
+      { slide_key: 'a', kind: 'image', status: 'ready', error: null, image: { key: 'k', url: null, replaces: 'mi-foto' } },
+    ];
+    const fixture = await open(LEARNING_AI_PARTS.imageActions);
+    expect(find(fixture, 'image-offer')).not.toBeNull();
+    await click(fixture, 'image-use');
+    expect(editor.images).toEqual([{ slide: 'a', key: 'k' }]);
+    expect(find(fixture, 'image-offer')).toBeNull();
     fixture.destroy();
   });
 

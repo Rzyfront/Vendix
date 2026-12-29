@@ -90,6 +90,7 @@ En `/api/superadmin/learning-routes/:id/ai`, con el mismo guard de Súper Admin.
 | GET | `/propose/:jobId` | | `LearningAiJob` (solo a quien la pidió) |
 | POST | `/media` | `LearningMediaRequest[]` | `LearningMediaJob[]` |
 | GET | `/media` | | `LearningMediaJob[]` |
+| DELETE | `/media/:slideKey/image` | | `null`: la imagen pedida ya no se pone sola (se deshizo la propuesta) |
 
 - Una propuesta no guarda nada. «Aplicar» usa `PUT /:id/draft`, que valida todo otra vez. No existe un camino de la IA a publicar.
 - Antes de devolverla: `readLearningContent` en cada diapositiva, `readLearningExam` en el examen y cada video contra los publicados (`LearningRouteMediaService.publishedVideos`).
@@ -97,7 +98,7 @@ En `/api/superadmin/learning-routes/:id/ai`, con el mismo guard de Súper Admin.
 - Archivos de voz en `global/learning-routes/audio/`; imágenes en `global/learning-routes/images/`.
 - Reproducir nunca genera: el visor solo lee `audio_url`.
 - Proponer tarda más que una petición: corre en la cola `learning-routes-ai`, sin tienda en el contexto. Así el motor no revisa planes ni descuenta saldo y registra el consumo como de la plataforma.
-- `learning_route_media_requests` guarda lo último que se pidió por diapositiva; un mismo archivo puede llegar a varias. Una imagen solo se pone si la diapositiva sigue con la que tenía al pedirla.
+- `learning_route_media_requests` guarda lo último que se pidió por diapositiva; un mismo archivo puede llegar a varias. Una imagen solo se pone si la diapositiva sigue con la que tenía al pedirla (`image.replaces`), en el servidor y en pantalla. Si no, el editor la ofrece con «Usar esta imagen».
 - Aplicaciones del motor: `learning_route_designer`, `learning_route_image` y `learning_route_voice`, sin modelo fijo.
 - Piezas del editor: `LEARNING_AI_PARTS` (`shared/learning-routes/ai/learning-ai-parts.ts`). Falta conectarlas en la ruta del editor con `LEARNING_EDITOR_AI`: lo hace `rutas-cierre`.
 
@@ -138,6 +139,7 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · IA, corrección 1: la imagen de Vex no reemplaza la que puso la persona ni llega después de «Deshacer»; un corte de red o de almacenamiento no vuelve a pagar; la propuesta dice qué quita y muestra el examen.
 - 2026-12-29 · IA: propuesta de ruta o diapositiva con examen, voces e imágenes en segundo plano, panel «Con IA» y botones listos para el editor. Migración `20270628110000_learning_routes_ai`.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.

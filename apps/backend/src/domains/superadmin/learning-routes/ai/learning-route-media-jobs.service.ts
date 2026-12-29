@@ -35,6 +35,12 @@ import {
 const LOCK_MS = 10 * 60_000;
 /** Lo más que una pieza puede esperar turno en la cola. */
 const QUEUE_WAIT_MS = 30 * 60_000;
+/** Lo que se le da a la cola para retomar sola una pieza que quedó a medias. */
+const RESUME_GRACE_MS = 60_000;
+/** Esperas entre intentos de guardar un archivo que ya se pagó. */
+const SAVE_WAITS_MS = [1_000, 3_000];
+/** No coincide con ninguna imagen: `attachImage` no la pone. */
+const NOT_EXPECTED = '';
 export const MEDIA_ATTEMPTS = 3;
 
 export const MEDIA_ERRORS = {
@@ -92,7 +98,7 @@ export class LearningRouteMediaJobsService {
       orderBy: { id: 'asc' },
     });
     return Promise.all(
-      rows.map((row) => this.toJob(row.slide_key, row.media as MediaRow, row.prompt)),
+      rows.map((row) => this.toJob(row.slide_key, row.media as MediaRow, row)),
     );
   }
 
@@ -120,6 +126,7 @@ export class LearningRouteMediaJobsService {
       ).map((slide) => [slide.key, slide]),
     );
     const voice = items.some((item) => item.kind === 'audio') ? await this.voice() : null;
+    const canDraw = items.some((item) => item.kind === 'image') && (await this.hasImageModel());
 
     const jobs: LearningMediaJob[] = [];
     for (const { kind, slide_key, prompt: asked } of items) {
@@ -150,6 +157,7 @@ export class LearningRouteMediaJobsService {
       }
       const prompt = asked?.trim() || (await this.lastPrompt(routeId, slide_key));
       if (!prompt) fail(MEDIA_ERRORS.no_prompt);
+      else if (!canDraw) fail(MEDIA_ERRORS.image_config);
       else {
         // Con la imagen actual en la huella, dos toques seguidos son la misma y pedirla
         // de nuevo cuando ya se ve la primera crea otra versión.
@@ -167,6 +175,17 @@ export class LearningRouteMediaJobsService {
     return jobs;
   }
 
+  /**
+   * Se deshizo la propuesta que pidió la imagen: cuando termine queda disponible, pero ya
+   * no se pone sola. Pedirla de nuevo la vuelve a esperar.
+   */
+  async releaseImage(routeId: number, slideKey: string): Promise<void> {
+    await this.prisma.learning_route_media_requests.updateMany({
+      where: { route_id: routeId, slide_key: slideKey, kind: 'image' },
+      data: { base_image_key: NOT_EXPECTED, updated_at: new Date() },
+    });
+  }
+
   private async start(
     routeId: number,
     slideKey: string,
@@ -174,7 +193,6 @@ export class LearningRouteMediaJobsService {
     job: Without<MediaJob, 'media_id'>,
   ): Promise<LearningMediaJob> {
     const { kind, fingerprint } = job;
-    const prompt = asked.prompt ?? null;
     await this.prisma.learning_route_media.createMany({
       data: [{ kind, fingerprint }],
       skipDuplicates: true,
@@ -196,7 +214,7 @@ export class LearningRouteMediaJobsService {
     })) as MediaRow;
     if (row.status === 'ready') {
       await this.deliver(row, routeId);
-      return this.toJob(slideKey, row, prompt);
+      return this.toJob(slideKey, row, asked);
     }
     // Una fallida o interrumpida vuelve a empezar; una en curso sigue como está.
     const now = new Date();
@@ -226,13 +244,16 @@ export class LearningRouteMediaJobsService {
       );
     } catch (error) {
       this.logger.error(`La pieza ${id} no entró a la cola: ${(error as Error)?.message}`);
-      return this.toJob(slideKey, await this.fail(id, MEDIA_ERRORS[kind]), prompt);
+      return this.toJob(slideKey, await this.fail(id, MEDIA_ERRORS[kind]), asked);
     }
-    return this.toJob(slideKey, { ...row, status: 'pending', updated_at: now }, prompt, true);
+    return this.toJob(slideKey, { ...row, status: 'pending', updated_at: now }, asked, true);
   }
 
-  /** En el proceso de trabajos, ya dentro de `platformContext`. */
-  async run(job: MediaJob, lastAttempt: boolean): Promise<void> {
+  /**
+   * En el proceso de trabajos, ya dentro de `platformContext`. Devuelve cuándo volver a
+   * intentar si otro proceso tiene la pieza: pudo morir con ella en la mano.
+   */
+  async run(job: MediaJob, lastAttempt: boolean): Promise<Date | null> {
     const now = new Date();
     // Solo uno la crea, aunque el trabajo llegue repetido.
     const { count } = await this.prisma.learning_route_media.updateMany({
@@ -249,7 +270,13 @@ export class LearningRouteMediaJobsService {
         updated_at: now,
       },
     });
-    if (!count) return;
+    if (!count) {
+      const busy = await this.prisma.learning_route_media.findUnique({
+        where: { id: job.media_id },
+        select: { status: true, locked_until: true },
+      });
+      return busy?.status === 'pending' ? busy.locked_until : null;
+    }
     let ready: MediaRow;
     try {
       const made = job.kind === 'audio' ? await this.createAudio(job) : await this.createImage(job);
@@ -272,9 +299,10 @@ export class LearningRouteMediaJobsService {
         job.media_id,
         MEDIA_ERRORS[isNotConfigured(error) ? (`${job.kind}_config` as const) : job.kind],
       );
-      return;
+      return null;
     }
     await this.deliver(ready);
+    return null;
   }
 
   /** Pone el archivo en todas las diapositivas que lo esperan, o solo en las de una ruta. */
@@ -322,7 +350,8 @@ export class LearningRouteMediaJobsService {
     }
     const { ext, type } = audioFormat(spoken.contentType);
     const s3_key = `${LEARNING_AUDIO_PATH}/${fingerprint}.${ext}`;
-    await this.s3.uploadFile(Buffer.from(spoken.audioBase64, 'base64'), s3_key, type);
+    const file = Buffer.from(spoken.audioBase64, 'base64');
+    await this.save(() => this.s3.uploadFile(file, s3_key, type));
     const seconds = estimateSpeechSeconds(spoken.audioBase64, type, text, voice.options.speed);
     return { s3_key, seconds: Math.max(1, Math.round(seconds)), voice: voice.label };
   }
@@ -333,12 +362,42 @@ export class LearningRouteMediaJobsService {
       const passing = drawn.retryable || drawn.failure_reason === 'rate_limited';
       throw new (passing ? PassingFailure : Error)(drawn.error ?? 'sin imagen');
     }
-    const { key } = await this.s3.uploadImage(
-      Buffer.from(drawn.imageBase64.replace(/^data:[^,]+,/, ''), 'base64'),
-      `${LEARNING_IMAGES_PATH}/${job.fingerprint}.webp`,
-      { context: ImageContext.HELP_CENTER },
+    const file = Buffer.from(drawn.imageBase64.replace(/^data:[^,]+,/, ''), 'base64');
+    const { key } = await this.save(() =>
+      this.s3.uploadImage(file, `${LEARNING_IMAGES_PATH}/${job.fingerprint}.webp`, {
+        context: ImageContext.HELP_CENTER,
+      }),
     );
     return { s3_key: key };
+  }
+
+  /** El archivo ya se pagó: un tropiezo al guardarlo se reintenta sin volver a la IA. */
+  private async save<T>(upload: () => Promise<T>): Promise<T> {
+    for (const wait of SAVE_WAITS_MS) {
+      try {
+        return await upload();
+      } catch (error) {
+        this.logger.warn(`Archivo sin guardar, se reintenta: ${(error as Error)?.message}`);
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+    return upload();
+  }
+
+  /** Sin uno, el motor usaría el modelo de texto y la persona reintentaría en vano. */
+  private async hasImageModel(): Promise<boolean> {
+    const app = await this.prisma.ai_engine_applications.findUnique({
+      where: { key: LEARNING_IMAGE_APP_KEY },
+      select: { config_id: true },
+    });
+    const config = await this.prisma.ai_engine_configs.findFirst({
+      where: {
+        is_active: true,
+        ...(app?.config_id ? { id: app.config_id } : { model_type: 'image' as const }),
+      },
+      select: { id: true },
+    });
+    return !!config;
   }
 
   /**
@@ -405,7 +464,7 @@ export class LearningRouteMediaJobsService {
   private async toJob(
     slide_key: string,
     row: MediaRow,
-    prompt: string | null,
+    { prompt, base_image_key }: { prompt?: string | null; base_image_key?: string | null },
     queued = false,
   ): Promise<LearningMediaJob> {
     const lost = !queued && interrupted(row);
@@ -418,7 +477,13 @@ export class LearningRouteMediaJobsService {
       ...(prompt && { prompt }),
       ...(row.kind === 'image' &&
         status === 'ready' &&
-        row.s3_key && { image: { key: row.s3_key, url: await this.media.sign(row.s3_key) } }),
+        row.s3_key && {
+          image: {
+            key: row.s3_key,
+            url: await this.media.sign(row.s3_key),
+            replaces: base_image_key ?? null,
+          },
+        }),
     };
   }
 }
@@ -435,7 +500,7 @@ const speechOf = (metadata: unknown): Record<string, unknown> =>
 function interrupted(row: Pick<MediaRow, 'status' | 'locked_until' | 'updated_at'>): boolean {
   if (row.status !== 'pending') return false;
   return row.locked_until
-    ? row.locked_until.getTime() < Date.now()
+    ? row.locked_until.getTime() < Date.now() - RESUME_GRACE_MS
     : row.updated_at.getTime() < Date.now() - QUEUE_WAIT_MS;
 }
 

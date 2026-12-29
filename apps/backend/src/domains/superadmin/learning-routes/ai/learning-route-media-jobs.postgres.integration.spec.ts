@@ -67,6 +67,7 @@ describeDestructiveE2E('Voces e imágenes de las rutas contra Postgres real (QUI
   };
 
   let author: number;
+  let imageModel: number;
   const slide = (title: string, over: Partial<LearningSlideInput> = {}): LearningSlideInput => ({
     key: randomUUID(),
     kind: 'text',
@@ -135,6 +136,18 @@ describeDestructiveE2E('Voces e imágenes de las rutas contra Postgres real (QUI
         is_active: true,
       },
     });
+    imageModel = (
+      await prisma.ai_engine_configs.create({
+        data: {
+          provider: 'proveedor-de-prueba',
+          sdk_type: 'openai_compatible',
+          label: `Imagen ${run}`,
+          model_id: `imagen-de-prueba-${run}`,
+          model_type: 'image',
+          is_active: true,
+        },
+      })
+    ).id;
   });
 
   beforeEach(() => {
@@ -262,7 +275,7 @@ describeDestructiveE2E('Voces e imágenes de las rutas contra Postgres real (QUI
     expect(job).toMatchObject({
       status: 'ready',
       prompt: 'Un mesero sonriendo',
-      image: { key: first, url: `https://firmado.example/${first}` },
+      image: { key: first, url: `https://firmado.example/${first}`, replaces: null },
     });
 
     // «Otra versión», sin escribir la descripción de nuevo.
@@ -280,6 +293,74 @@ describeDestructiveE2E('Voces e imágenes de las rutas contra Postgres real (QUI
     await save(route.id, route.revision, [{ ...one, image_key: chosen }]);
     await work();
     expect((await admin.findOne(route.id)).slides[0].image_key).toBe(chosen);
+  });
+
+  it('si se deshizo la propuesta que la pidió, no se pone sola; pedirla de nuevo no la vuelve a pagar', async () => {
+    const one = slide('Uno');
+    const route = await newRoute([one]);
+    await jobs.request(route.id, author, image(one, 'Una vitrina'));
+    await jobs.releaseImage(route.id, one.key);
+    await work();
+    expect((await admin.findOne(route.id)).slides[0].image_key).toBeNull();
+    const [job] = await jobs.list(route.id);
+    expect(job).toMatchObject({ status: 'ready', image: { replaces: '' } });
+
+    await jobs.request(route.id, author, image(one, 'Una vitrina'));
+    expect(ai.runImage).toHaveBeenCalledTimes(1);
+    expect((await admin.findOne(route.id)).slides[0].image_key).toBe(job.image!.key);
+  });
+
+  it('un tropiezo al guardar el archivo no vuelve a pagar la voz ni la imagen', async () => {
+    const one = slide('Uno');
+    const route = await newRoute([one]);
+    s3.uploadFile.mockRejectedValueOnce(new Error('S3 no responde'));
+    s3.uploadImage.mockRejectedValueOnce(new Error('S3 no responde'));
+    await jobs.request(route.id, author, [...audio(one), ...image(one, 'Una bodega')]);
+    await work();
+    expect(await statuses(route.id)).toEqual(['ready', 'ready']);
+    expect([ai.runSpeech.mock.calls.length, ai.runImage.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('si el proceso murió con la pieza, dice cuándo retomarla y después la termina', async () => {
+    const one = slide('Uno');
+    const route = await newRoute([one]);
+    await jobs.request(route.id, author, audio(one));
+    const [job] = [...waiting.values()];
+    const until = new Date(Date.now() + 60_000);
+    const lock = (locked_until: Date) =>
+      prisma.learning_route_media.update({ where: { id: job.media_id }, data: { locked_until } });
+    await lock(until);
+    expect(await jobs.run(job, false)).toEqual(until);
+    expect(ai.runSpeech).not.toHaveBeenCalled();
+
+    // Recién vencido, la cola ya la va a retomar: todavía no se da por perdida.
+    await lock(new Date(Date.now() - 1_000));
+    expect(await statuses(route.id)).toEqual(['pending']);
+    expect(await jobs.run(job, false)).toBeNull();
+    expect(await statuses(route.id)).toEqual(['ready']);
+  });
+
+  it('sin un modelo de imágenes activo lo dice y no encola nada', async () => {
+    const one = slide('Uno');
+    const route = await newRoute([one]);
+    const active = await prisma.ai_engine_configs.findMany({
+      where: { model_type: 'image', is_active: true },
+      select: { id: true },
+    });
+    expect(active.map(({ id }) => id)).toContain(imageModel);
+    const turn = (is_active: boolean) =>
+      prisma.ai_engine_configs.updateMany({
+        where: { id: { in: active.map(({ id }) => id) } },
+        data: { is_active },
+      });
+    await turn(false);
+    try {
+      const [job] = await jobs.request(route.id, author, image(one, 'Una mesa'));
+      expect(job).toMatchObject({ status: 'failed', error: MEDIA_ERRORS.image_config });
+      expect(waiting.size).toBe(0);
+    } finally {
+      await turn(true);
+    }
   });
 
   it('dice qué falta sin gastar, pieza por pieza', async () => {

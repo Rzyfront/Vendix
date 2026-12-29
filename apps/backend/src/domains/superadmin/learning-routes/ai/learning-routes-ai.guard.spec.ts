@@ -1,4 +1,5 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { DelayedError } from 'bullmq';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { LEARNING_ROUTES_AI_APPLICATIONS } from '../../../../../prisma/seeds/learning-routes-ai.application';
@@ -14,7 +15,7 @@ describe('IA de rutas: quién entra y quién paga (QUI-1503)', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, LearningRoutesAiController)).toContain(RolesGuard);
     expect(Reflect.getMetadata(ROLES_KEY, LearningRoutesAiController)).toEqual([UserRole.SUPER_ADMIN]);
     // Ningún método afloja la regla de la clase.
-    for (const name of ['propose', 'proposal', 'requestMedia', 'listMedia'] as const)
+    for (const name of ['propose', 'proposal', 'requestMedia', 'releaseImage', 'listMedia'] as const)
       expect(Reflect.getMetadata(ROLES_KEY, LearningRoutesAiController.prototype[name])).toBeUndefined();
   });
 
@@ -24,7 +25,7 @@ describe('IA de rutas: quién entra y quién paga (QUI-1503)', () => {
       seen.push(RequestContextService.getContext());
       return { ok: false as const, error: '' };
     };
-    const processor = new LearningRoutesAiProcessor({ propose: look } as never, { run: look } as never);
+    const processor = new LearningRoutesAiProcessor({ propose: look } as never, { run: async () => void (await look()) } as never);
     const session = { user_id: 3, store_id: 55, organization_id: 9, is_super_admin: true, is_owner: false };
     await RequestContextService.run(session, async () => {
       for (const name of ['propose', 'media'])
@@ -36,6 +37,15 @@ describe('IA de rutas: quién entra y quién paga (QUI-1503)', () => {
       expect(context.store_id).toBeUndefined();
       expect(context.organization_id).toBeUndefined();
     }
+  });
+
+  it('una pieza que otro proceso dejó a medias se retoma cuando vence su bloqueo', async () => {
+    const until = new Date(Date.now() + 60_000);
+    const moveToDelayed = jest.fn();
+    const processor = new LearningRoutesAiProcessor({} as never, { run: async () => until } as never);
+    const job = { name: 'media', data: { user_id: 3 }, attemptsMade: 0, opts: {}, moveToDelayed };
+    await expect(processor.process(job as never, 'llave')).rejects.toBeInstanceOf(DelayedError);
+    expect(moveToDelayed).toHaveBeenCalledWith(until.getTime() + 1_000, 'llave');
   });
 });
 

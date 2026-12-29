@@ -547,7 +547,15 @@ export interface LearningMediaJob {
   /** Solo imagen: lo que se pidió ver. */
   prompt?: string;
   /** Solo imagen lista. */
-  image?: { key: string; url: string | null };
+  image?: {
+    key: string;
+    url: string | null;
+    /**
+     * La que tenía la diapositiva al pedirla. Solo se pone sola si sigue igual; vacío
+     * (`''`) = ya no se espera, porque se deshizo la propuesta que la pidió.
+     */
+    replaces: string | null;
+  };
 }
 
 // ── Reglas puras ────────────────────────────────────────────────────────────
