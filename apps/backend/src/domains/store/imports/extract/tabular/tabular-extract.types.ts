@@ -65,6 +65,12 @@ export interface TabularChunk extends RawTableChunk {
    * are not these (§18.1): a lost row never becomes a count that adds up.
    */
   value_rows?: number;
+  /**
+   * Only reading a file whole (`whole`): the numbers of a spreadsheet that
+   * `rows` does not have whole because of their format («1,235» of 1234.5678),
+   * by position in `rows` and by column. Nobody loads them: the archive keeps them.
+   */
+  raw_numbers?: Record<number, Record<number, string>>;
 }
 
 /** An `Extractor` of §3.5 that also honours the tabular context. */

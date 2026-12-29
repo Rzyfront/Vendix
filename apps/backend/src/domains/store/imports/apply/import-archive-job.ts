@@ -35,6 +35,21 @@ const ARCHIVE_PRIORITY = 10;
 export const importArchiveGuardKey = (publicId: string): string => `import:archive-wait:${publicId}`;
 export const importArchiveTriesKey = (publicId: string): string => `import:archive-tries:${publicId}`;
 
+/**
+ * What {@link importArchiveTriesKey} keeps, `tries:cuts`: the attempts nobody
+ * finished, which make the next one wait longer, and how many of the last ones
+ * died without a word. Together, whoever forgets one forgets the other.
+ */
+export interface ImportArchiveTries {
+  tries: number;
+  cuts: number;
+}
+export const readArchiveTries = (value: string | null): ImportArchiveTries => {
+  const [tries, cuts] = (value ?? '').split(':').map((part) => Number(part) || 0);
+  return { tries, cuts: cuts ?? 0 };
+};
+export const writeArchiveTries = ({ tries, cuts }: ImportArchiveTries): string => `${tries}:${cuts}`;
+
 export interface ImportArchiveJobRun {
   id: number;
   public_id: string;

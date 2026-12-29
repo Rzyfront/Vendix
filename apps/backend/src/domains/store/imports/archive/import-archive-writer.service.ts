@@ -3,7 +3,9 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { S3Service } from '@common/services/s3.service';
-import { importRunArchivePrefix, ownsImportArchiveKey } from '../cleanup/import-archive-key';
+import { importRunArchivePrefix, ownsImportArchiveKey, purgeImportArchiveKey } from '../cleanup/import-archive-key';
+import { purgeS3Versions } from '../cleanup/import-s3-purge';
+import { tellStoreFilesLeft } from '../cleanup/import-store-purge';
 import { isSplitAiBatch, type ImportAiBatch } from '../contracts/imports-contract';
 import { documentTablePage } from '../extract/document/document-check.types';
 import { ImportExtractError } from '../extract/tabular/tabular-limits';
@@ -11,12 +13,15 @@ import { buildHeaderNames } from '../normalize/layout-detection';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { readColumnMap } from '../staging/staging-layout';
 import { ImportArchiveIndexer, importArchiveSecret, maskArchiveLabel } from './import-archive-index';
-import { ImportArchiveReader, archiveCells, type ArchiveFilePart, type ArchiveRow } from './import-archive-reader';
+import { ImportArchiveReader, archiveCells, hasArchiveContent, type ArchiveFilePart, type ArchiveRow } from './import-archive-reader';
 import type { ImportReadRow } from './import-rows-archive';
 import {
+  IMPORT_ARCHIVE_MAX_UNREADABLE,
   IMPORT_ARCHIVE_NOT_FULLY_READ,
   IMPORT_ARCHIVE_ORIGINAL_KEY,
+  ImportArchiveGoneError,
   ImportArchiveRepository,
+  type ArchiveCursor,
   type ArchiveHead,
   type ArchiveRun,
   type ArchiveSource,
@@ -36,6 +41,29 @@ export type ImportArchiveOutcome = 'complete' | 'chained' | 'failed' | 'skipped'
 /** The worker is closing or the job is long: the next delivery goes on from the last chunk. */
 class ArchiveStop extends Error {}
 class ArchiveSecretMissingError extends Error {}
+/** What was read is not what the analysis received. */
+class ArchiveRowCountError extends Error {}
+
+/** A file that could not be read, and why. */
+interface Unreadable {
+  source: ArchiveSource;
+  reason: string;
+  message: string;
+}
+
+/** The file is not where it was kept. */
+const MISSING = 'original_missing';
+
+/**
+ * Why an original cannot be read however many times it is tried; `null` for the
+ * rest (S3 or the database down, a deploy), which ends by itself.
+ */
+function unreadableReason(error: unknown): string | null {
+  if (error instanceof ImportExtractError) return error.reason === 'cancelled' ? null : error.reason;
+  if (error instanceof ArchiveRowCountError) return 'row_count';
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === 'NoSuchKey' || name === 'NotFound' ? MISSING : null;
+}
 
 /**
  * `imports-archive/<org>/<store>/<public_id>/tables/<source_id>/<table_key>/<chunk>.ndjson.gz`,
@@ -60,7 +88,8 @@ export const importArchiveChunkKey = (
  *
  * - The rows go to S3 (NDJSON, gzip, encrypted, {@link IMPORT_ARCHIVE_CHUNK_ROWS}
  *   per object): the first line has the columns, the next ones `{ n, c }`
- *   (row of the file and its cells). Object 0 also has the `name` of the
+ *   (row of the file and its cells), plus `r` with the numbers whose format
+ *   shows them cut. Object 0 also has the `name` of the
  *   sheet as it came and in `head` what it had above the table (titles and
  *   its header row).
  * - Postgres has one `import_archives` per table and one entry per row, with
@@ -69,7 +98,9 @@ export const importArchiveChunkKey = (
  *   last indexed chunk, and writing one twice changes nothing.
  * - A failure never touches the load: the run stays `completed`, its
  *   `archive_status` says `failed`, the platform is told and the reconciler
- *   tries again.
+ *   tries again. An original that cannot be read leaves its reason in the
+ *   archive, and after {@link IMPORT_ARCHIVE_MAX_UNREADABLE} times in a row it
+ *   waits until the import changes; the other files are archived all the same.
  * - A retry shares the original of its import: it only updates the state of
  *   those rows there. The rows somebody wrote by hand in the retry are of no
  *   other file, so it does archive those.
@@ -78,6 +109,11 @@ export const importArchiveChunkKey = (
 export class ImportArchiveWriterService {
   private readonly logger = new Logger(ImportArchiveWriterService.name);
   private readonly reader: ImportArchiveReader;
+  /**
+   * Where each run stopped writing its states. A million rows take several
+   * turns and each one would start again; another worker just does so.
+   */
+  private readonly halfway = new Map<number, { version: string; next: ArchiveCursor }>();
 
   constructor(
     private readonly repo: ImportArchiveRepository,
@@ -94,25 +130,62 @@ export class ImportArchiveWriterService {
    */
   async execute(ref: { id: number; store_id: number }, stop: () => boolean = () => false, deaths = 0): Promise<ImportArchiveOutcome> {
     const run = await this.repo.run(ref);
+    if (!run) this.halfway.delete(ref.id);
     if (!run || run.archive_status === null || run.archive_status === 'complete') return 'skipped';
     if (deaths >= IMPORT_ARCHIVE_ALERT_DEATHS) {
       this.tell(run, 'IMPORT_ARCHIVE_INTERRUPTED', 'El archivo histórico de una importación se corta siempre antes de terminar', `Se cortó ${deaths} veces seguidas. La carga sí terminó y se sigue intentando.`);
     }
     try {
       for (let round = 0; round < MAX_ROUNDS; round += 1) {
-        if (!(await this.repo.move(run, ['pending', 'writing', 'failed'], 'writing'))) return 'skipped';
-        await this.write(run, stop);
-        await this.repo.syncStates(run);
+        // The import changed: what could not be read before is tried again from the start.
+        if (round > 0 || run.archive_status === 'pending') await this.repo.forgetUnreadable(run);
+        const left = this.halfway.get(run.id);
+        this.halfway.delete(run.id);
+        const resumed = left ? await this.repo.begin(run, left.version) : null;
+        const version = resumed ?? (await this.repo.begin(run));
+        if (version === null) return 'skipped';
+        const unreadable = await this.write(run, stop);
+        // With a file that may still be read in the next turn there is no going on from here: it goes to the end.
+        const next = await this.repo.syncStates(run, unreadable.length > 0 ? undefined : stop, resumed && left ? left.next : null);
+        if (next) {
+          this.halfway.set(run.id, { version, next });
+          return 'chained';
+        }
         // Not when it went back to `pending` meanwhile: its results changed again.
-        if (await this.repo.move(run, ['writing'], 'complete')) return 'complete';
+        if (unreadable.length > 0) {
+          if (await this.unreadable(run, unreadable)) return 'failed';
+        } else if (await this.repo.move(run, ['writing'], 'complete')) return 'complete';
       }
       // Still `pending`: the same job goes on later.
       return 'chained';
     } catch (error) {
       if (error instanceof ArchiveStop) return 'chained';
+      if (error instanceof ImportArchiveGoneError) return 'skipped';
       await this.failed(run, error);
       return 'failed';
     }
+  }
+
+  /** `false` when its results changed meanwhile: it is tried again at once. */
+  private async unreadable(run: ArchiveRun, files: readonly Unreadable[]): Promise<boolean> {
+    const times: number[] = [];
+    for (const { source, reason, message } of files) {
+      this.logger.error(`[ImportArchive] run=${run.public_id} source=${source.id}: ${message}`);
+      times.push(await this.repo.noteUnreadable(run, source.id, nameOf(source.file_name), reason));
+    }
+    if (!(await this.repo.move(run, ['writing'], 'failed'))) return false;
+    const least = Math.min(...times);
+    if (least <= IMPORT_ARCHIVE_MAX_UNREADABLE) {
+      const kept = files.some((f) => f.reason === MISSING)
+        ? 'El archivo guardado no está en su lugar: hay que buscarlo en las versiones de S3.'
+        : 'El original sigue guardado.';
+      const next =
+        least < IMPORT_ARCHIVE_MAX_UNREADABLE
+          ? ''
+          : ` Ya se intentó ${least} veces seguidas: no se intenta más hasta que la importación cambie. ${kept}`;
+      this.tell(run, 'IMPORT_ARCHIVE_FAILED', FAILED_TITLE, `${files[0].message.slice(0, 300)}${next}`);
+    }
+    return true;
   }
 
   private async failed(run: ArchiveRun, error: unknown): Promise<void> {
@@ -124,7 +197,7 @@ export class ImportArchiveWriterService {
     if (secret) {
       this.tell(run, 'IMPORT_ARCHIVE_SECRET_MISSING', 'Falta IMPORT_ARCHIVE_SECRET: el importador no puede guardar el archivo histórico', message);
     } else {
-      this.tell(run, 'IMPORT_ARCHIVE_FAILED', 'El importador no pudo guardar el archivo histórico de una importación (la carga sí terminó)', message);
+      this.tell(run, 'IMPORT_ARCHIVE_FAILED', FAILED_TITLE, message);
     }
   }
 
@@ -146,28 +219,37 @@ export class ImportArchiveWriterService {
 
   // ─── What each file has ─────────────────────────────────────────────────
 
-  private async write(run: ArchiveRun, stop: () => boolean): Promise<void> {
+  /** Answers the files that cannot be read: the others are written all the same. */
+  private async write(run: ArchiveRun, stop: () => boolean): Promise<Unreadable[]> {
+    const unreadable: Unreadable[] = [];
     for (const source of await this.repo.sources(run)) {
       if (source.archive_deleted_at) {
-        // What an earlier attempt left half-written never says that it is still being written.
+        // What an earlier attempt left half-written never says that it is still being written, nor that it is tried again.
         await this.repo.failOpen(run, source.id);
+        await this.repo.forgetUnreadable(run, source.id);
         continue;
       }
       if (await this.repo.isSourceArchived(run, source.id)) continue;
       const secret = importArchiveSecret();
       if (!secret) throw new ArchiveSecretMissingError('IMPORT_ARCHIVE_SECRET is not set');
-      const file = new SourceArchive(this.repo, this.s3, run, source, secret, stop);
+      const file = new SourceArchive(this.repo, this.s3, run, source, secret, stop, this.alerts);
       try {
         if (run.parent_run_id === null) await this.writeSource(run, source, file);
         else await this.writeAddedByHand(run, source, file);
       } catch (error) {
+        if (error instanceof ArchiveStop || error instanceof ImportArchiveGoneError) throw error;
         // Its owner deleted the original meanwhile: there is nothing left to read.
-        if (error instanceof ArchiveStop || !(await this.repo.originalDeleted(run, source.id))) throw error;
+        const deleted = await this.repo.originalDeleted(run, source.id);
+        const reason = deleted ? null : unreadableReason(error);
+        if (!deleted && reason === null) throw error;
         await this.repo.failOpen(run, source.id);
+        if (reason !== null) unreadable.push({ source, reason, message: String((error as Error)?.message ?? error) });
+        else await this.repo.forgetUnreadable(run, source.id);
         continue;
       }
       await file.close();
     }
+    return unreadable;
   }
 
   private async writeSource(run: ArchiveRun, source: ArchiveSource, file: SourceArchive): Promise<void> {
@@ -194,8 +276,8 @@ export class ImportArchiveWriterService {
       } catch (error) {
         // The analysis could not read it either: the archive says so, with its original.
         if (!(error instanceof ImportExtractError) || all.length > 0) throw error;
-        // A table it had already begun is not whole, and nobody goes on with it.
-        await this.repo.failOpen(run, source.id);
+        // A table it had already begun is not whole, and nobody goes on with it: its rows are in the original.
+        await file.discardUnfinished();
         await file.original();
         return;
       }
@@ -265,6 +347,9 @@ function hasLeftOutPages(value: unknown): boolean {
   }
   return [...last.values()].some((batch) => batch.status !== 'saved');
 }
+const FAILED_TITLE = 'El importador no pudo guardar el archivo histórico de una importación (la carga sí terminó)';
+/** `import_archives.name` of a sheet or a file. */
+const nameOf = (text: string): string => maskArchiveLabel(text).slice(0, 255);
 const hasPages = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
 
 function headOf(sourceId: number, key: string, table: ArchiveTable | null, name: string): Omit<ArchiveHead, 'columns'> {
@@ -287,7 +372,7 @@ function isOwnRow(ledger: NonNullable<ArchiveTable['row_ledger']>, n: number): b
 }
 
 const rowCountError = (sourceId: number, key: string, received: number, archived: number): Error =>
-  new Error(`IMPORT_ARCHIVE_ROW_COUNT: source ${sourceId} table ${key} received ${received} rows and ${archived} were read to archive`);
+  new ArchiveRowCountError(`IMPORT_ARCHIVE_ROW_COUNT: source ${sourceId} table ${key} received ${received} rows and ${archived} were read to archive`);
 
 // ─── From the rows of a sheet to its tables ─────────────────────────────────
 
@@ -310,7 +395,7 @@ interface Sheet {
   /** Rows above the next table: titles and its header. */
   above: ArchiveRow[];
   /** What the analysis did not register: the sheet is archived as it is. */
-  loose: { head: Omit<ArchiveHead, 'columns'>; sink?: TableSink; blanks: ArchiveRow[] } | null;
+  loose: { head: Omit<ArchiveHead, 'columns'>; sink?: TableSink; above: ArchiveRow[]; blanks: ArchiveRow[] } | null;
   /** Nothing of it goes here. */
   skip: boolean;
 }
@@ -346,7 +431,7 @@ class Sheets {
     }
     if (!part.done) return;
     for (const span of sheet.spans) await this.endSpan(span, part);
-    if (sheet.loose) await sheet.loose.sink?.end();
+    if (sheet.loose) await this.endLoose(sheet.loose, part);
     this.sheets.set(part.raw_key, { spans: [], above: [], loose: null, skip: true });
   }
 
@@ -393,7 +478,7 @@ class Sheets {
     return {
       spans: [],
       above: [],
-      loose: { head: headOf(this.file.source.id, table?.table_key ?? key, table, part.locator), blanks: [] },
+      loose: { head: headOf(this.file.source.id, table?.table_key ?? key, table, part.locator), above: [], blanks: [] },
       skip: false,
     };
   }
@@ -404,13 +489,13 @@ class Sheets {
       // Past the last table: only a column nobody read has something there.
       const last = sheet.spans[sheet.spans.length - 1];
       // Of a divided file, whoever has that table keeps it; the first part, when both do.
-      if (row.c.length && last.mine && (!last.shared || this.run.split_part === 1)) {
+      if (hasArchiveContent(row) && last.mine && (!last.shared || this.run.split_part === 1)) {
         await this.sinkOf(sheet, last, part).push(row);
       }
       return;
     }
     if (row.n < span.first) {
-      if (row.c.length) sheet.above.push(row);
+      if (hasArchiveContent(row)) sheet.above.push(row);
       return;
     }
     if (!span.mine) {
@@ -448,22 +533,35 @@ class Sheets {
   /** The first row with something is the header; the blank ones only count between two with data. */
   private async pushLoose(loose: NonNullable<Sheet['loose']>, row: ArchiveRow, part: ArchiveFilePart): Promise<void> {
     if (!loose.sink) {
-      if (!row.c.length) return;
+      if (!row.c.length) {
+        // Only figures the sheet does not show: they name no column.
+        if (hasArchiveContent(row)) loose.above.push(row);
+        return;
+      }
       loose.sink = this.file.table(loose.head, part.rendered);
+      loose.sink.head = loose.above;
       if (!part.headers) {
-        loose.sink.head = [row];
+        loose.sink.head = [...loose.above, row];
         loose.sink.header = row.c;
         return;
       }
     }
     if (part.headers) loose.sink.header = part.headers;
-    if (!row.c.length) {
+    if (!hasArchiveContent(row)) {
       loose.blanks.push(row);
       return;
     }
     for (const blank of loose.blanks) await loose.sink.push(blank);
     loose.blanks = [];
     await loose.sink.push(row);
+  }
+
+  private async endLoose(loose: NonNullable<Sheet['loose']>, part: ArchiveFilePart): Promise<void> {
+    if (!loose.sink && loose.above.length) {
+      loose.sink = this.file.table(loose.head, part.rendered);
+      for (const row of loose.above) await loose.sink.push(row);
+    }
+    await loose.sink?.end();
   }
 }
 
@@ -474,7 +572,7 @@ function headerOf(table: ArchiveTable, above: readonly ArchiveRow[]): string[] {
     if (typeof column_index === 'number' && typeof header === 'string' && header) mapped[column_index] = header;
   }
   const names = Array.from(mapped, (name) => name ?? '');
-  const row = above[above.length - 1]?.c ?? [];
+  const row = [...above].reverse().find(({ c }) => c.length > 0)?.c ?? [];
   const known = new Set(names.filter(Boolean).map(headerKey));
   if (row.some((cell) => cell.trim() !== '' && known.has(headerKey(cell)))) return row;
   // The purge took the names: a row with more than a title is the header.
@@ -497,20 +595,51 @@ class SourceArchive {
     readonly source: ArchiveSource,
     readonly secret: string,
     readonly stop: () => boolean,
+    private readonly alerts?: PlatformAlertService,
   ) {}
 
   table(head: Omit<ArchiveHead, 'columns'>, rendered: boolean): TableSink {
     return new TableSink(this, head, rendered);
   }
 
+  /**
+   * Takes out the tables this file left half-written, their objects first: S3
+   * down leaves the row that names them for the next attempt.
+   */
+  async discardUnfinished(): Promise<void> {
+    for (const { id, table_key } of await this.repo.unfinished(this.run, this.source.id)) {
+      if (this.done.has(id)) continue;
+      const prefix = `${importRunArchivePrefix(this.run)}tables/${this.source.id}/${table_key}/`;
+      const { complete } = await purgeS3Versions(this.s3, prefix);
+      if (!complete) throw new Error(`versions left under ${prefix}`);
+      await this.repo.drop(this.run, id);
+    }
+  }
+
+  /**
+   * After a chunk that left no row in the index (S3 or the database failed, or
+   * its only row was taken as the header): with the store or the import
+   * gone, whoever deleted its files may have passed before this one arrived.
+   */
+  async assertThere(key: string): Promise<void> {
+    if (await this.repo.run(this.run)) return;
+    try {
+      await purgeImportArchiveKey(this.s3, this.run, key);
+    } catch (error) {
+      tellStoreFilesLeft({ id: this.run.store_id, organization_id: this.run.organization_id }, key, error, this.alerts);
+    }
+    throw new ImportArchiveGoneError();
+  }
+
   /** A document that was not read whole is also an entry that leads to its original. */
   async original(): Promise<void> {
+    await this.repo.forgetUnreadable(this.run, this.source.id);
     const { id } = await this.repo.open(this.run, {
       source_id: this.source.id,
       table_key: IMPORT_ARCHIVE_ORIGINAL_KEY,
       kind: 'document',
       source_system: null,
-      name: maskArchiveLabel(this.source.file_name).slice(0, 255),
+      name: nameOf(this.source.file_name),
       columns: [],
     });
     await this.repo.insertEntries(this.run, id, [
@@ -533,8 +662,9 @@ class SourceArchive {
     this.done.set(id, { rows, columns });
   }
 
-  close(): Promise<void> {
-    return this.repo.closeSource(this.run, this.source.id, this.done);
+  async close(): Promise<void> {
+    await this.repo.forgetUnreadable(this.run, this.source.id);
+    await this.repo.closeSource(this.run, this.source.id, this.done);
   }
 }
 
@@ -563,7 +693,7 @@ class TableSink {
   async push(row: ChunkRow): Promise<void> {
     this.rows.push(row);
     this.total += 1;
-    if (row.c.length > this.width) this.width = row.c.length;
+    this.width = Math.max(this.width, row.c.length, ...Object.keys(row.r ?? {}).map((at) => Number(at) + 1));
     if (this.rows.length === IMPORT_ARCHIVE_CHUNK_ROWS) await this.flush();
   }
 
@@ -582,7 +712,7 @@ class TableSink {
 
   private async flush(): Promise<void> {
     const { repo, run, secret, s3 } = this.file;
-    this.opened ??= await repo.open(run, { ...this.meta, name: maskArchiveLabel(this.meta.name).slice(0, 255), columns: this.columns() });
+    this.opened ??= await repo.open(run, { ...this.meta, name: nameOf(this.meta.name), columns: this.columns() });
     const { rows, chunk } = this;
     this.rows = [];
     this.chunk += 1;
@@ -600,13 +730,15 @@ class TableSink {
       ...(chunk === 0 && this.head.length ? { head: this.head } : {}),
     };
     const body = [first, ...rows].map((line) => `${JSON.stringify(line)}\n`).join('');
-    await s3.putObjectEncrypted(
-      importArchiveChunkKey(run, this.meta.source_id, this.meta.table_key, chunk),
-      gzipSync(Buffer.from(body, 'utf8')),
-      CHUNK_CONTENT_TYPE,
-    );
+    const key = importArchiveChunkKey(run, this.meta.source_id, this.meta.table_key, chunk);
     const indexer = this.indexer;
-    await repo.insertEntries(run, this.opened.id, rows.map((row) => ({ row_number: row.n, chunk, reason: null, ...indexer.read(row.c) })));
+    let indexed = 0;
+    try {
+      await s3.putObjectEncrypted(key, gzipSync(Buffer.from(body, 'utf8')), CHUNK_CONTENT_TYPE);
+      indexed = await repo.insertEntries(run, this.opened.id, rows.map((row) => ({ row_number: row.n, chunk, reason: null, ...indexer.read(row.c) })));
+    } finally {
+      if (indexed === 0) await this.file.assertThere(key);
+    }
     // After the chunk, never before: a delivery that only finds written ones still moves on.
     if (this.file.stop()) throw new ArchiveStop();
   }

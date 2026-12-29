@@ -164,4 +164,31 @@ describeDestructiveE2E('Archivo histórico · líneas de un documento, con carga
     expect(undone.map((e) => e.slice(1))).toEqual([mine('reverted'), mine('reverted'), mine('reverted'), ['archive_only', null, null]]);
     expect(await purged(run)).toEqual(undone);
   });
+
+  /** Acceptance of u6-36: the record was deleted by hand before the undo. */
+  it('un gasto de 3 líneas que ya se borró en Gastos: al deshacer, las 3 dicen «Carga deshecha»', async () => {
+    const run = await review('expenses', 'create', ['description', 'quantity', 'amount'], [
+      { header: { Establecimiento: 'Papelería El Cid', Fecha: '2026-12-05', Total: '60000' }, lines: [['Resma', 1, 30000], ['Tóner', 1, 20000], ['Cinta', 1, 10000]] },
+    ]);
+    await w.load(a, run);
+    const [expense] = await w.items(run, 'expenses');
+    expect((await states(run)).map(([, state]) => state)).toEqual(['loaded', 'loaded', 'loaded']);
+    await w.db().expenses.delete({ where: { id: expense.entity_id } });
+    await w.undo(a, run);
+    expect((await w.items(run, 'expenses')).map((i) => [i.action, i.revert_status])).toEqual([['created', 'not_applicable']]);
+    const undone = await states(run);
+    expect(undone.map(([, state]) => state)).toEqual(['reverted', 'reverted', 'reverted']);
+    expect(await purged(run)).toEqual(undone);
+  });
+
+  it('una factura de 3 líneas cuya orden ya se borró: las 3 dicen «Carga deshecha»', async () => {
+    const run = await invoice(2);
+    await w.load(a, run);
+    const [order] = await w.items(run, 'purchase_orders');
+    await w.db().purchase_order_items.deleteMany({ where: { purchase_order_id: order.entity_id } });
+    await w.db().purchase_orders.delete({ where: { id: order.entity_id } });
+    await w.undo(a, run);
+    expect((await w.items(run, 'purchase_orders')).map((i) => [i.action, i.revert_status])).toEqual([['created', 'not_applicable']]);
+    expect((await states(run)).map(([, state]) => state)).toEqual(['reverted', 'reverted', 'reverted']);
+  });
 });

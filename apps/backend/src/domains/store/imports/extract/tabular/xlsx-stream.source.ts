@@ -320,6 +320,7 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
   };
 
   let head = null;
+  let rowOpen = '';
   let rowEnd = '';
   let rowsEnd = '';
   let rest = NO_BYTES;
@@ -358,6 +359,7 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
       }
       const start = open.index + open[0].length;
       head = text.slice(0, start);
+      rowOpen = '<' + open[1] + 'row';
       rowEnd = '</' + open[1] + 'row>';
       rowsEnd = '</' + open[1] + 'sheetData>';
       data = data.subarray(start);
@@ -375,6 +377,9 @@ async function* sheetWindows(XLSX, book, s, origin, cap) {
       const tag = rowTagOf(data, at, end);
       const row = (tag.number || last + 2) - 1;
       if (row < last || row < 0) throw NOT_STREAMABLE;
+      // The row above has no end, or a comment names one: whoever reads it whole tells whether some cell is lost.
+      const inner = data.indexOf(rowOpen, tag.name_end);
+      if (inner >= 0 && inner < end) throw NOT_STREAMABLE;
       if (last >= 0 && row > last && ((size >= opts.windowBytes && blockOf(row) > blockOf(last)) || (last < cap && row >= cap))) {
         flush();
         yield close(last < cap && row >= cap ? cap : origin + blockOf(row) * CHUNK);
@@ -580,12 +585,14 @@ async function extractStreamed(XLSX, book) {
     const last = Math.max(inside.last, beyond.last);
     if (last >= SHEET_MAX_ROWS) return rowLimit(SHEET_MAX_ROWS, true);
     if (last < 0) continue;
-    const range = { s: { r: 0, c: 0 }, e: { r: last, c: Math.max(s.inside.size.e.c, s.beyond.size.e.c) } };
-    if (opts.whole) range.e.c = Math.max(0, s.inside.last_col, s.beyond.last_col);
+    const range = { s: { r: 0, c: firstColumnOf(s, s.range) }, e: { r: last, c: Math.max(s.inside.size.e.c, s.beyond.size.e.c) } };
+    // Nothing that is only past the read window stays out.
+    s.beyond.filled.forEach((_seen, c) => { range.s.c = Math.min(range.s.c, c); });
+    if (opts.whole) range.e.c = Math.max(range.s.c, s.inside.last_col, s.beyond.last_col);
     else notedCells(s, (_r, c) => { range.e.c = Math.max(range.e.c, c); });
     range.e.c = Math.min(range.e.c, lastCol);
     if (s.beyond.size.e.c >= opts.maxColumns) capColumns({ s: { r: 0, c: 0 }, e: { ...s.beyond.size.e } }, s.name);
-    const merges = mergesOf(s.frame || s.ws, { s: { r: 0, c: 0 }, e: { r: SHEET_MAX_ROWS - 1, c: lastCol } });
+    const merges = mergesOf(s.frame || s.ws, { s: { r: 0, c: range.s.c }, e: { r: SHEET_MAX_ROWS - 1, c: lastCol } });
     await emitStreamed(XLSX, book, s, range, Infinity, inside.value_rows + beyond.value_rows, merges.length ? { merges } : {});
   }
   done({ tables: counted.tables, rows: counted.total });
