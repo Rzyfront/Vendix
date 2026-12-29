@@ -617,10 +617,15 @@ export class OrderItemChangesService {
         // como «Por entregar», igual que un plato agregado va a cocina. Con
         // fire, ya viajó en él; sin fire se envía aquí. Sin inventario.
         let kdsDeliveryTicketIds: number[] = [];
-        if (!fireResult && newItemIds.length > 0) {
+        // QUI-1507 — en papel también cuentan las unidades de más de una línea.
+        const raisedIds = plan.updates
+          .filter((u) => u.new_quantity > u.line.quantity)
+          .map((u) => u.line.id as number);
+        if (!fireResult && newItemIds.length + raisedIds.length > 0) {
           kdsDeliveryTicketIds = (
             await this.kitchenFireService.sendDeliveryLinesInTx(tx, storeId, orderId, {
               orderItemIds: newItemIds,
+              paper: { orderItemIds: [...newItemIds, ...raisedIds] },
             })
           ).createdTicketIds;
         }

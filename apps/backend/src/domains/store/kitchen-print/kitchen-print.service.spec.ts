@@ -421,4 +421,63 @@ describe('queueCorrectionInTx', () => {
     expect(comandaMayBeOnPaper({ ...task, claim_id: 'x' })).toBe(true);
     expect(comandaMayBeOnPaper({ ...task, claim_id: null })).toBe(false);
   });
+
+  describe('QUI-1507: lo que solo va en papel', () => {
+    const withSoda = (ticket: Record<string, unknown> = {}) => {
+      const t = setup({ ...ON, kds_delivery_mode: 'selected' });
+      const { printers } = t.linkAgent(STORE, 'Cocina');
+      t.route(STORE, 'kitchen_ticket', printers[0]);
+      t.db.add('stores', { id: STORE, industries: ['restaurant'] });
+      const row = t.db.add('kitchen_tickets', {
+        id: 90, store_id: STORE, order_id: 500, kds_id: 1, daily_number: null, status: 'delivered',
+        auto_printed_at: null, items: [], ...ticket,
+      });
+      const line = t.db.add('order_items', {
+        id: 50, store_id: STORE, order_id: 500, product_id: 5, product_variant_id: null, service_line_kind: null,
+        quantity: 2, cancelled_at: null, delivered_at: null, products: { kds_id: null },
+      });
+      t.db.add('order_events', {
+        store_id: STORE, order_id: 500, event_type: 'kitchen_fired', order_item_id: null,
+        payload: { ticket_ids: [90], paper_items: [{ order_item_id: 50, product_id: 5, quantity: 2 }] },
+      });
+      const cancel = () => (t.db.rows('order_items').find((r) => r.id === line.id)!.cancelled_at = new Date());
+      return { ...t, row, cancel };
+    };
+
+    it('una hoja sin platos sale mientras tenga algo por entregar', async () => {
+      const t = withSoda();
+      await t.send();
+      await t.at(() => t.service.dispatchPending(500));
+      expect(t.db.rows('print_jobs')).toMatchObject([{ document_id: '90:round' }]);
+    });
+
+    it('con los platos cancelados, la bebida que sigue viva sale igual', async () => {
+      const t = withSoda({ status: 'cancelled', items: [{ id: 901, order_item_id: 1, status: 'cancelled' }] });
+      await t.send();
+      await t.at(() => t.service.dispatchPending(500));
+      expect(t.db.rows('print_jobs')).toHaveLength(1);
+    });
+
+    it('cancelada antes de imprimir no gasta papel', async () => {
+      const t = withSoda();
+      await t.send();
+      t.cancel();
+      await t.at(() => t.service.dispatchPending(500));
+      expect(t.db.rows('print_jobs')).toHaveLength(0);
+      expect(t.tasks()).toMatchObject([{ status: 'cancelled', error_code: 'not_needed' }]);
+    });
+
+    it('cancelada después de imprimir saca su hoja «Cancelado», una sola vez', async () => {
+      const t = withSoda();
+      await t.send();
+      await t.at(() => t.service.dispatchPending(500));
+      t.cancel();
+      await t.at(() => t.service.reconcilePaper(500));
+      await t.at(() => t.service.reconcilePaper(500));
+      expect(t.tasks().filter((task) => task.kind === 'cancelled')).toMatchObject([
+        { document_id: '90:cancelled:-50', item_ids: [-50] },
+      ]);
+      expect(t.db.rows('print_jobs')).toHaveLength(2);
+    });
+  });
 });

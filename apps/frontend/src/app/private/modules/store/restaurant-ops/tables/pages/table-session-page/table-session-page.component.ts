@@ -895,7 +895,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
 
   /** Ids distintos de tickets de cocina no cancelados de la cuenta actual. */
   readonly printableTicketIds = computed<number[]>(() => {
-    const ids = new Set<number>();
+    const ids = new Set<number>(this.session()?.order?.kitchen_paper_ticket_ids ?? []);
     for (const item of this.items()) {
       for (const row of item.kitchen_ticket_items ?? []) {
         if (row.status === 'cancelled' || row.kitchen_ticket?.status === 'cancelled') continue;

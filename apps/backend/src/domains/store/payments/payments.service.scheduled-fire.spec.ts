@@ -818,6 +818,23 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
     expect(kitchenPendingArg(statusSpy)).toBe(true);
   });
 
+  it('QUI-1507: solo bebidas en cocina física se cierra igual que hoy y la caja recibe su comanda', async () => {
+    arrange(false, false);
+    (kitchenFire as any).sendDeliveryLinesInTx.mockResolvedValueOnce({
+      createdTicketIds: [500],
+      joinedTicketIds: [],
+      orderItemIds: [],
+      paperItemIds: [77],
+    });
+    const statusSpy = jest
+      .spyOn(service, 'updateOrderPaymentStatus')
+      .mockResolvedValue(undefined as any);
+    const sale: any = await service.processPosPayment(dto(), posUser);
+    expect(kitchenPendingArg(statusSpy)).toBe(false);
+    expect((kitchenFire as any).emitKitchenFiredAfterCommit).not.toHaveBeenCalled();
+    expect(sale.kitchen_fire).toMatchObject({ fired_count: 1, kitchen_ticket_ids: [500] });
+  });
+
   it('una venta no programada que dispara a cocina sigue quedando abierta', async () => {
     arrange(false);
     const statusSpy = jest

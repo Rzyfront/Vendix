@@ -13,6 +13,7 @@ import {
   printsAnyComandaCentrally,
 } from '../kitchen-fire/kitchen-auto-fire.util';
 import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from '../kitchen-fire/kitchen-mode.util';
+import { loadKitchenPaper, paperItemsOfTicket, type KitchenPaper } from '../kitchen-fire/kitchen-paper.util';
 import { kitchenItemStationId } from '../kitchen-fire/kitchen-station-document.util';
 import {
   AGENT_OFFLINE_AFTER_MS,
@@ -45,6 +46,10 @@ export interface KitchenPrintClaim {
 }
 
 const ago = (ms: number, now = Date.now()) => new Date(now - ms);
+
+/** QUI-1507 — ¿a esa hoja le queda algo por entregar que solo va en papel? */
+const livesOnPaper = (paper: KitchenPaper | null, ticketId: number): boolean =>
+  paperItemsOfTicket(paper, ticketId).some((item) => item.status !== 'cancelled');
 
 const stateError = () => new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_STATE_001);
 
@@ -102,9 +107,19 @@ export class KitchenPrintService {
     if (task.kind === 'comanda') {
       const ticket = await this.prisma.kitchen_tickets.findFirst({
         where: { id: task.kitchen_ticket_id },
-        select: { status: true },
+        select: { status: true, items: { take: 1, select: { id: true } } },
       });
-      if (!ticket || ticket.status === 'cancelled') {
+      // QUI-1507 — con solo bebidas por entregar la hoja todavía hace falta; una
+      // hoja sin platos a la que le cancelaron todo, no.
+      const dishes = ticket?.items?.length !== 0 && ticket?.status !== 'cancelled';
+      const needed =
+        ticket &&
+        (dishes ||
+          livesOnPaper(
+            await loadKitchenPaper(this.prisma, this.storeId(), task.order_id),
+            task.kitchen_ticket_id,
+          ));
+      if (!needed) {
         await this.move(task.id, mine, {
           status: 'cancelled',
           claim_id: null,
@@ -211,7 +226,9 @@ export class KitchenPrintService {
         },
       });
       if (!ticket) return null;
-      if (ticket.status === 'cancelled') {
+      const paper = await loadKitchenPaper(tx, store_id, ticket.order_id);
+      const nothingLeft = ticket.status === 'cancelled' || ticket.items.length === 0;
+      if (nothingLeft && !livesOnPaper(paper, ticketId)) {
         await tx.kitchen_print_tasks.updateMany({
           where: {
             ...mine,
@@ -240,11 +257,14 @@ export class KitchenPrintService {
       if (comandas.length === 0) return null;
 
       const covered = new Set(tasks.flatMap((task) => task.item_ids));
-      const gone = ticket.items.filter((i) => i.status === 'cancelled' && !covered.has(i.id));
-      if (gone.length === 0) return ticket.order_id;
+      const isGone = (i: { id: number; status: string }) =>
+        i.status === 'cancelled' && !covered.has(i.id);
+      const gone = ticket.items.filter(isGone);
+      const goneOnPaper = paperItemsOfTicket(paper, ticketId).filter(isGone);
+      if (gone.length + goneOnPaper.length === 0) return ticket.order_id;
       // Reenviada a cocina: la línea vive en otra comanda, no está cancelada.
       const resent = new Set(
-        (
+        gone.length === 0 ? [] : (
           await tx.kitchen_ticket_items.findMany({
             where: {
               order_item_id: { in: gone.map((i) => i.order_item_id) },
@@ -255,7 +275,7 @@ export class KitchenPrintService {
           })
         ).map((i) => i.order_item_id),
       );
-      const items = gone.filter((i) => !resent.has(i.order_item_id));
+      const items = [...gone.filter((i) => !resent.has(i.order_item_id)), ...goneOnPaper];
       if (items.length === 0) return ticket.order_id;
 
       const onPaper = comandas.some(comandaMayBeOnPaper);
@@ -284,6 +304,18 @@ export class KitchenPrintService {
       return ticket.order_id;
     });
     if (order_id) await this.dispatchPending(order_id);
+  }
+
+  /**
+   * QUI-1507 — se quitó algo de la orden. Una línea que solo va en papel no tiene
+   * fila de cocina que avise: se revisan las hojas donde salió.
+   */
+  async reconcilePaper(orderId: number): Promise<void> {
+    const paper = await loadKitchenPaper(this.prisma, this.storeId(), orderId);
+    const tickets = new Set(
+      paper?.sends.filter((send) => send.line.cancelled_at).map((send) => send.ticket_id),
+    );
+    for (const ticketId of tickets) await this.reconcileCancelled(ticketId);
   }
 
   // ------------------------------------------------------ este equipo, comandas

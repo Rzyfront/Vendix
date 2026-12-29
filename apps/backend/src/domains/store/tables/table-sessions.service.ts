@@ -169,6 +169,7 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { nextPosOrderNumber } from '../orders/utils/pos-order-number.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import { loadKitchenPaperView } from '../kitchen-fire/kitchen-paper.util';
 import {
   type KeptCouponResult,
   type OpenOrderCoupon,
@@ -240,6 +241,9 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1507 — ver `KitchenPaperView`. Solo con cocina física y productos elegidos. */
+    kitchen_paper_pending_item_ids?: number[];
+    kitchen_paper_ticket_ids?: number[];
     /** QUI-1488 — la cuenta espera que Pagos verifique su transferencia (booleano, sin montos). */
     awaiting_transfer: boolean;
     /** QUI-1440 — lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
@@ -3955,7 +3959,7 @@ export class TableSessionsService {
     >();
     const forStaff = !!order && !this.isKitchenRole();
     // QUI-1396 — lecturas independientes entre sí, en un solo viaje.
-    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel] =
+    const [ratesByProductId, promotionLabels, creditOrder, imageUrlByItemId, deliveredCancel, kitchenPaper] =
       await Promise.all([
         forStaff
           ? this.resolveLineRatesByProductId(order.order_items)
@@ -3964,6 +3968,8 @@ export class TableSessionsService {
         forStaff ? withCreditReceivable(this.prisma, order) : null,
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
         forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
+        // QUI-1507 — cocina física: lo elegido que va en la comanda sin prepararse.
+        forStaff ? loadKitchenPaperView(this.prisma, order.store_id, order.id) : null,
       ]);
     if (forStaff) {
       for (const it of order.order_items) {
@@ -4059,6 +4065,7 @@ export class TableSessionsService {
             has_settled_payment: hasSettledLinePayment(order.payments),
             awaiting_transfer: (order.payments ?? []).some(isAwaitingBank),
             ...(deliveredCancel ? { delivered_cancel: deliveredCancel } : {}),
+            ...kitchenPaper,
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
             ...(!creditOrder
               ? {}

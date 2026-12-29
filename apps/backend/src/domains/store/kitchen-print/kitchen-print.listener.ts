@@ -11,6 +11,7 @@ import {
   type KitchenAutoFireRequest,
   type KitchenPrintRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
+import { ORDER_ITEMS_CHANGED_EVENT } from '../orders/services/order-sse.service';
 import { PRINT_CHOICES_EVENT } from '../vendix-print/vendix-print.constants';
 import { KitchenAutoFireService } from './kitchen-auto-fire.service';
 import { KitchenPrintService } from './kitchen-print.service';
@@ -41,6 +42,14 @@ export class KitchenPrintListener {
     );
   }
 
+  /** QUI-1507 — cambió la cuenta: puede faltar la hoja «Cancelado» de una bebida. */
+  @OnEvent(ORDER_ITEMS_CHANGED_EVENT)
+  async handleItemsChanged(event: { store_id?: number; order_id?: number }): Promise<void> {
+    const { store_id, order_id } = event ?? {};
+    if (!store_id || !order_id) return;
+    await this.inStore(store_id, () => this.print.reconcilePaper(order_id));
+  }
+
   /** Alguien eligió en Impresoras qué imprime un equipo. */
   @OnEvent(PRINT_CHOICES_EVENT)
   async handleChoices({ store_id }: { store_id: number }): Promise<void> {
@@ -65,6 +74,7 @@ export class KitchenPrintListener {
     old_state?: string;
     new_state?: string;
   }): Promise<void> {
+    if (event?.new_state === 'cancelled') return this.handleItemsChanged(event);
     if (event?.new_state !== 'processing') return;
     if (!['draft', 'created', 'pending_payment'].includes(event.old_state ?? '')) return;
     const { store_id, order_id } = event;

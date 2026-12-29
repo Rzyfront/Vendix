@@ -58,6 +58,7 @@ import {
   normalizeKdsDeliveryMode,
   DELIVERY_REOPENED_ACTION,
 } from './kds-delivery.util';
+import { loadKitchenPaper, pendingPaperOf, type KitchenPaper } from './kitchen-paper.util';
 import { loadAutoDeliveryStore, requestAutoDelivery } from './auto-delivery.util';
 import {
   loadRestaurantSettings,
@@ -321,6 +322,8 @@ export interface FireOrderItemsResult {
   skipped_item_ids: number[];
   cogs_total: number;
   consumed_line_count: number;
+  /** QUI-1507 — cocina física: solo salió papel; ningún estado cambió. */
+  paper_only?: true;
   /**
    * docs/plans/no-overselling-stock-guard-plan.md step 9 — present ONLY when
    * the store's "Permitir sobre-uso de insumos" switch was ON and at least
@@ -340,6 +343,11 @@ export interface KdsDeliverySendResult {
   orderItemIds: number[];
   /** Ajustes de la tienda leídos aquí, para que quien llama no los lea otra vez. */
   settings?: unknown;
+  /**
+   * QUI-1507 — cocina física: líneas que solo van en la hoja. No están en
+   * `orderItemIds`: no dejan la orden esperando ni cambian su entrega.
+   */
+  paperItemIds?: number[];
 }
 
 /**
@@ -2208,6 +2216,15 @@ export class KitchenFireService {
       }
     }
 
+    // QUI-1507 — en papel, lo elegido que no se prepara va al final de esta hoja.
+    // Un reenvío repite platos: no lleva lo que nadie ha pedido enviar.
+    const paperItems =
+      isPhysicalKitchen && !preComputed.historyExtras?.resend
+        ? pendingPaperOf(await this.lockKitchenPaper(tx, store_id, order.id), {
+            allowScheduled: true,
+          })
+        : [];
+
     // Historial de orden: un `kitchen_fired` por fire (cubre las N estaciones),
     // en el MISMO tx que creó los tickets. Cubre el fire manual y los
     // auto-fire (POS, cierre de mesa, split) que delegan aquí.
@@ -2217,7 +2234,10 @@ export class KitchenFireService {
       ticketIds,
       orderItemIds: firedOrderItemIds,
       kdsIds: [...snapshotsByKds.keys()].sort((a, b) => a - b),
-      extras: preComputed.historyExtras,
+      extras: {
+        ...preComputed.historyExtras,
+        ...(paperItems.length > 0 && { paper_items: paperItems as unknown as Prisma.InputJsonValue }),
+      },
     });
 
     // QUI-1278 — productos que no se preparan con entrega por KDS: viajan con
@@ -3885,6 +3905,12 @@ export class KitchenFireService {
       onlyScheduled?: boolean;
       /** QUI-1484 — ver `FireOrderItemsOptions.fromServer`. */
       fromServer?: boolean;
+      /**
+       * QUI-1507 — cocina física: saca en papel lo que falte. Solo lo piden los
+       * envíos de verdad; al agregar a una mesa espera a «Enviar a cocina». Con
+       * `orderItemIds`, solo esas líneas.
+       */
+      paper?: true | { orderItemIds: number[] };
     } = {},
   ): Promise<KdsDeliverySendResult> {
     const empty: KdsDeliverySendResult = {
@@ -3908,7 +3934,11 @@ export class KitchenFireService {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(${store_id}::int, hashtext(${`kds-delivery:${orderId}`})::int)`;
           },
     });
-    if (!pending) return empty;
+    if (!pending) {
+      if (!opts.paper) return empty;
+      const only = opts.paper === true ? {} : opts.paper;
+      return this.sendPaperInTx(tx, store_id, orderId, { ...opts, ...only }, empty);
+    }
     const { settings, tableId, lines } = pending;
 
     const defaultKds = await client.kds.findFirst({
@@ -4026,6 +4056,83 @@ export class KitchenFireService {
     return result;
   }
 
+  /** QUI-1507 — lo que va en papel, con el mismo candado del envío «Por entregar». */
+  private lockKitchenPaper(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    orderId: number,
+    settings?: unknown,
+  ): Promise<KitchenPaper | null> {
+    return loadKitchenPaper(tx, store_id, orderId, {
+      settings,
+      beforeLinesRead: async () => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${store_id}::int, hashtext(${`kds-delivery:${orderId}`})::int)`;
+      },
+    });
+  }
+
+  /**
+   * QUI-1507 — envío sin ningún plato en cocina física: solo sale la hoja. El
+   * ticket es el soporte del papel: sin platos, ya cerrado y sin consecutivo, así
+   * ningún conteo, vencimiento ni cierre lo toma por trabajo de cocina.
+   */
+  private async sendPaperInTx(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    orderId: number,
+    opts: {
+      orderItemIds?: number[];
+      allowScheduled?: boolean;
+      dryRun?: boolean;
+      fromServer?: boolean;
+    },
+    empty: KdsDeliverySendResult,
+  ): Promise<KdsDeliverySendResult> {
+    const paper = opts.dryRun
+      ? await loadKitchenPaper(tx, store_id, orderId, { settings: empty.settings })
+      : await this.lockKitchenPaper(tx, store_id, orderId, empty.settings);
+    const paperItems = pendingPaperOf(paper, opts);
+    if (paperItems.length === 0) return empty;
+    const result = { ...empty, paperItemIds: paperItems.map((item) => item.order_item_id) };
+    if (opts.dryRun) return result;
+    const station = await tx.kds.findFirst({
+      where: { store_id, is_default: true, is_active: true },
+      select: { id: true },
+    });
+    if (!station) return empty;
+    const ticket = await tx.kitchen_tickets.create({
+      data: {
+        store_id,
+        order_id: orderId,
+        table_id: paper!.tableId,
+        kds_id: station.id,
+        status: 'delivered',
+        fired_at: new Date(),
+      },
+      select: { id: true },
+    });
+    await this.recordKitchenFiredEvent(tx, {
+      orderId,
+      storeId: store_id,
+      ticketIds: [ticket.id],
+      orderItemIds: [],
+      kdsIds: [station.id],
+      extras: {
+        kds_delivery: true,
+        paper_items: paperItems as unknown as Prisma.InputJsonValue,
+      },
+    });
+    await queueComandasInTx(tx, {
+      store_id,
+      order_id: orderId,
+      restaurant: (paper!.settings as { restaurant?: unknown } | null)?.restaurant,
+      tickets: [{ id: ticket.id, kds_id: station.id }],
+      requested_by: RequestContextService.getUserId(),
+      from_server: opts.fromServer,
+    });
+    return { ...result, createdTicketIds: [ticket.id] };
+  }
+
   /** QUI-1278 — SSE `ticket.created` de los tickets «Por entregar», tras el commit. */
   async emitDeliveryTicketsAfterCommit(
     store_id: number,
@@ -4039,6 +4146,8 @@ export class KitchenFireService {
       });
       await this.signTicketPayload(tickets);
       for (const ticket of tickets) {
+        // QUI-1507 — una hoja sin platos no es un ticket para ningún tablero.
+        if (ticket.items?.length === 0) continue;
         this.pushKitchenEvent(store_id, {
           type: 'ticket.created',
           ticket,
@@ -4086,8 +4195,10 @@ export class KitchenFireService {
           orderItemIds: opts.orderItemIds,
           allowScheduled: opts.allowScheduled,
           fromServer: opts.fromServer,
+          paper: true,
         });
-        if (r.createdTicketIds.length > 0 && opts.withinTx) {
+        // En papel no cambia ningún estado: quien envía decide el resto (QUI-1507).
+        if (r.createdTicketIds.length > 0 && !r.paperItemIds && opts.withinTx) {
           await opts.withinTx(tx, afterCommit);
         }
         return r;
@@ -4103,6 +4214,16 @@ export class KitchenFireService {
       }
     }
     await this.emitDeliveryTicketsAfterCommit(store_id, sent.createdTicketIds);
+    const result: FireOrderItemsResult = {
+      kitchen_ticket_id: sent.createdTicketIds[0],
+      kitchen_ticket_ids: sent.createdTicketIds,
+      order_id: orderId,
+      fired_item_ids: sent.paperItemIds ?? sent.orderItemIds,
+      skipped_item_ids: [],
+      cogs_total: 0,
+      consumed_line_count: 0,
+    };
+    if (sent.paperItemIds) return { ...result, paper_only: true };
     // QUI-1458: el pedido se envió sin platos (no hay `kitchen.fired` que avise).
     requestAutoDelivery(this.eventEmitter, {
       store_id,
@@ -4110,15 +4231,7 @@ export class KitchenFireService {
       order_item_ids: sent.orderItemIds,
       trigger: 'sent',
     });
-    return {
-      kitchen_ticket_id: sent.createdTicketIds[0],
-      kitchen_ticket_ids: sent.createdTicketIds,
-      order_id: orderId,
-      fired_item_ids: sent.orderItemIds,
-      skipped_item_ids: [],
-      cogs_total: 0,
-      consumed_line_count: 0,
-    };
+    return result;
   }
 
   /**
@@ -5574,7 +5687,8 @@ export class KitchenFireService {
   ): Promise<void> {
     try {
       const orderTickets = await this.prisma.kitchen_tickets.findMany({
-        where: { order_id: orderId, store_id: storeId },
+        // QUI-1507 — una hoja sin platos no es trabajo de cocina.
+        where: { order_id: orderId, store_id: storeId, items: { some: {} } },
         select: { status: true },
       });
       // QUI-761 — `expired` is deliberately NOT terminal here: nobody

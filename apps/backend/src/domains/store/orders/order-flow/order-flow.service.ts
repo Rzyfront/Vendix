@@ -231,6 +231,7 @@ import {
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
+import { loadKitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
 import {
   PARTIAL_DISPOSITION_ACTION,
   proportionalPartialLeaves,
@@ -9511,8 +9512,37 @@ export class OrderFlowService {
         if (central) effects.printsCentrally = true;
         else effects.correctionDocumentIds = [documentId];
       }
+    } else if (!kti) {
+      await this.correctPaperLineInTx(tx, order, orderItemId, units, line.quantity, effects);
     }
     return effects;
+  }
+
+  /**
+   * QUI-1507 — cocina física: la línea no pasa por cocina pero ya salió en una
+   * hoja. La corrección usa su id en negativo (`kitchen-paper.util.ts`).
+   */
+  private async correctPaperLineInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+    orderItemId: number,
+    units: number,
+    unitsBefore: number,
+    effects: OrderItemCancelEffects,
+  ): Promise<void> {
+    const paper = await loadKitchenPaper(tx, order.store_id, order.id);
+    const send = paper?.sends.filter((s) => s.line.id === orderItemId && s.quantity > 0).pop();
+    if (!send) return;
+    const documentId = kitchenCorrectionDocumentId(send.ticket_id, -orderItemId, units, unitsBefore);
+    const central = await queueCorrectionInTx(tx, {
+      store_id: order.store_id,
+      order_id: order.id,
+      ticket_id: send.ticket_id,
+      document_id: documentId,
+      requested_by: RequestContextService.getUserId(),
+    });
+    if (central) effects.printsCentrally = true;
+    else effects.correctionDocumentIds = [documentId];
   }
 
   /**
@@ -15468,7 +15498,8 @@ export class OrderFlowService {
       where: {
         state: 'delivered',
         updated_at: { lte: cutoff24h },
-        NOT: { channel: 'pos', kitchen_tickets: { some: {} } },
+        // QUI-1507 — una hoja sin platos no convierte la venta en una de cocina.
+        NOT: { channel: 'pos', kitchen_tickets: { some: { items: { some: {} } } } },
       },
       select: { id: true },
     });
@@ -15486,7 +15517,7 @@ export class OrderFlowService {
     const restaurantOrders = await this.prisma.orders.findMany({
       where: {
         channel: 'pos',
-        kitchen_tickets: { some: {} },
+        kitchen_tickets: { some: { items: { some: {} } } },
         state: { in: ['processing', 'delivered'] },
         updated_at: { lte: cutoff4h },
         NOT: [

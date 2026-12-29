@@ -216,6 +216,13 @@ export interface Order {
    * aún no llegan a su estación. «Enviar a cocina» también las envía.
    */
   kds_delivery_pending_item_ids?: number[];
+  /**
+   * QUI-1507 — cocina física: productos que no se preparan y van en la comanda.
+   * Se envían con «Enviar a cocina», pero la orden no espera por ellos.
+   */
+  kitchen_paper_pending_item_ids?: number[];
+  /** QUI-1507 — comandas ya enviadas con esos productos, para reimprimirlas. */
+  kitchen_paper_ticket_ids?: number[];
   /** Financial accounts share this physical order; they are not child orders. */
   active_financial_split_id?: number | null;
   channel?: OrderChannel;

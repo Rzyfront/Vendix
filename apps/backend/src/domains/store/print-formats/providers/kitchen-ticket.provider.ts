@@ -10,9 +10,10 @@ import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import { resolveOrderLinePrintedGross, roundMoney2 } from '../../taxes/utils/final-price.util';
 import { resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../lib/kitchen-fire-log';
-import { KitchenSheetInfo, KitchenSheetMark, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
+import { KitchenSheetInfo, KitchenSheetMark, TO_DELIVER, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { kitchenPaperItems, loadKitchenPaper, paperItemsOfTicket } from '../../kitchen-fire/kitchen-paper.util';
 import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
 import { startEarly } from '../lib/early-read.util';
 import { parseKitchenCancelledDocumentId } from '../../kitchen-fire/kitchen-auto-fire.util';
@@ -258,13 +259,16 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     // enviarse: los platos de ESTA comanda salen igual en su hoja.
     const printsDelivered =
       isPhysical && (await loadAutoDeliveryStore(this.prisma, storeId)) != null;
+    // QUI-1507 — lo que se entrega sin preparar y salió (o sale) en papel.
+    const paper =
+      isPhysical && order?.id ? await loadKitchenPaper(this.prisma, storeId, order.id) : null;
     if (cancelledSheet) {
       const task = await this.prisma.kitchen_print_tasks.findFirst({
         where: { document_id: documentId, kind: 'cancelled' },
         select: { item_ids: true },
       });
       const cancelledIds = new Set<number>(task?.item_ids ?? []);
-      sheetItems = sheetItems.filter((it: any) => cancelledIds.has(it.id));
+      sheetItems = [...sheetItems, ...paperItemsOfTicket(paper, ticket.id)].filter((it: any) => cancelledIds.has(it.id));
     } else if (isPhysical && only_round) {
       sheetItems = sheetItems.filter(
         (it: any) => isLiveItem(it) || (printsDelivered && it.status === 'delivered'),
@@ -289,6 +293,15 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         },
       });
       sheetItems = siblings.flatMap((t) => t.items || []);
+    }
+    if (paper && !cancelledSheet) {
+      // De otros envíos, solo lo que falta por entregar: igual que los platos.
+      const sent = paper.sends.filter(
+        (send) =>
+          !send.line.cancelled_at &&
+          (send.ticket_id === ticket.id || (!only_round && !correction && !send.line.delivered_at)),
+      );
+      sheetItems = [...sheetItems, ...kitchenPaperItems(sent)];
     }
     const orderItems = sheetItems;
     // Física guarda todo en la estación por defecto: el área sale del producto.
@@ -384,7 +397,10 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
               `CORRECCIÓN: −${correction.unitsCancelled} (antes ×${before}, quedan ×${left})`,
               ...exclusionNames,
             ]
-          : exclusionNames;
+          : it.on_paper_only
+            ? // Una comanda personalizada no tiene la sección: lo dice el renglón.
+              [TO_DELIVER]
+            : exclusionNames;
         return {
           index: idx + 1,
           product_name: it.product?.name || '',
@@ -404,6 +420,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           kitchen: {
             lines: kitchenItemLines(it, exclusionNames),
             mark: sheet.itemMarks.get(it.id),
+            ...(it.on_paper_only && !correction && !cancelledSheet && { to_deliver: true }),
             // La hoja de cancelación no lleva valores.
             ...(!correction && !cancelledSheet && { value: kitchenItemValue(it) }),
             ...(correction && {
@@ -506,7 +523,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
 
     const info: KitchenSheetInfo = { time: time(ticket.fired_at ?? ticket.created_at) };
     if (opts.isPhysical && opts.stationId === null) {
-      info.several_areas = new Set(items.map((it) => kitchenItemStationId(it, ticket.kds_id))).size > 1;
+      // Lo «Para entregar» va aparte: no cambia cómo se cuentan los platos.
+      const dishes = items.filter((it) => !it.on_paper_only);
+      info.several_areas = new Set(dishes.map((it) => kitchenItemStationId(it, ticket.kds_id))).size > 1;
     }
     const live = items.filter((it) => it.status !== 'cancelled');
     if (items.length > 0 && live.length === 0) return { info: { ...info, mark: 'CANCELADO' }, itemMarks };

@@ -793,7 +793,7 @@ export const BULK_EDITABLE_FIELDS = [
     keywords: ['cocina', 'kds', 'entrega', 'por entregar', 'barra', 'comanda', 'bebidas'],
     label: 'Entrega por KDS',
     description:
-      'Si este producto llega al KDS como «Por entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
+      'Si este producto llega al KDS como «Por entregar» o, con comandas en papel, sale en la comanda. «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
     group: 'restaurant',
     control: 'selector',
     productTypes: STOCKABLE_TYPES,

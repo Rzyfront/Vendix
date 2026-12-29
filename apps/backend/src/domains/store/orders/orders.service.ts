@@ -14,6 +14,7 @@ import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
+import { loadKitchenPaperView } from '../kitchen-fire/kitchen-paper.util';
 import { DELIVERED_STOCK_COST_KEY } from '../inventory/shared/helpers/delivered-stock-cost.helper';
 import { loadScheduledLinesDeliveredOnSend } from '../kitchen-fire/auto-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -2982,7 +2983,7 @@ export class OrdersService {
     );
     // Modo cocina: UNA lectura por orden (no por item). Solo gobierna la
     // elegibilidad de `deliver` (fisico: sin KDS, entregable desde pending).
-    const { kitchenMode, kds_delivery_pending_item_ids } = kitchenReads;
+    const { kitchenMode, kds_delivery_pending_item_ids, kitchenPaper } = kitchenReads;
     const orderItemsWithActions = (order.order_items ?? []).map((item: any) => ({
       ...item,
       available_actions: computeItemActions({
@@ -3016,6 +3017,7 @@ export class OrdersService {
       service_session,
       forced_transition,
       kds_delivery_pending_item_ids,
+      ...kitchenPaper,
       payments: (order.payments ?? []).map((p: any) => ({
         ...p,
         financial_account_id: p.financial_account_id ?? null,
@@ -3214,7 +3216,14 @@ export class OrdersService {
         return [];
       });
     const restaurant = (settings as { restaurant?: { kitchen_mode?: unknown } } | null)?.restaurant;
+    const kitchenPaper = await loadKitchenPaperView(
+      this.prisma,
+      order.store_id,
+      order.id,
+      settings,
+    );
     return {
+      kitchenPaper,
       kitchenMode: normalizeKitchenMode(restaurant?.kitchen_mode),
       kds_delivery_pending_item_ids,
     };

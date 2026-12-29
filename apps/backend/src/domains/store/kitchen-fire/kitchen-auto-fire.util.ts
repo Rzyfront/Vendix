@@ -377,7 +377,7 @@ export async function queueCorrectionInTx(
  * `document_id` de la hoja con los platos cancelados de una comanda:
  * `"<ticketId>:cancelled:<primera línea>"`. Las líneas están en la cola
  * (`kitchen_print_tasks.item_ids`): cancelar todo el pedido saca una hoja, no
- * una por plato.
+ * una por plato. Negativa = línea que solo va en papel (`kitchen-paper.util.ts`).
  */
 export const kitchenCancelledDocumentId = (ticketId: number, firstItemId: number): string =>
   `${ticketId}:cancelled:${firstItemId}`;
@@ -385,6 +385,6 @@ export const kitchenCancelledDocumentId = (ticketId: number, firstItemId: number
 export function parseKitchenCancelledDocumentId(
   documentId: number | string,
 ): { ticketId: number; kitchenTicketItemId: number } | null {
-  const match = /^([1-9]\d*):cancelled:([1-9]\d*)$/.exec(String(documentId));
+  const match = /^([1-9]\d*):cancelled:(-?[1-9]\d*)$/.exec(String(documentId));
   return match ? { ticketId: Number(match[1]), kitchenTicketItemId: Number(match[2]) } : null;
 }

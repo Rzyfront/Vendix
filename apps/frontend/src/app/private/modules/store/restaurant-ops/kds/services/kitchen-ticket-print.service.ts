@@ -17,9 +17,9 @@ import { KitchenTicketsService } from './kitchen-tickets.service';
 /**
  * QUI-1333 — `document_id` de la comanda de corrección que arma el backend
  * (`kitchenCorrectionDocumentId`): `"<ticketId>:correction:<ktiId>:<n>:<antes>"`
- * (`<antes>` opcional en ids viejos).
+ * (`<antes>` opcional en ids viejos; `<ktiId>` negativo: solo va en papel, QUI-1507).
  */
-const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:\d+:\d+(?::\d+)?$/;
+const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:-?\d+:\d+(?::\d+)?$/;
 
 /** Aviso cuando la hoja de corrección no sale: cocina seguiría con el papel viejo. */
 export const KITCHEN_CORRECTION_PRINT_FAILED =
@@ -123,6 +123,18 @@ export class KitchenTicketPrintService {
   /** QUI-1301 — «Imprimir comanda» disponible (física o híbrida). */
   readonly canPrintTickets = computed(
     () => this.isPhysicalKitchen() || this.isHybridKitchen(),
+  );
+
+  /**
+   * QUI-1507 — con productos que no se preparan en la comanda, cada envío imprime
+   * solo lo nuevo. Con «No», la hoja de la orden completa de siempre.
+   */
+  private readonly printsOnlyNew = computed(
+    () =>
+      this.isPhysicalKitchen() &&
+      ['selected', 'all'].includes(
+        this.settingsFacade.settings()?.restaurant?.kds_delivery_mode ?? 'off',
+      ),
   );
 
   /** QUI-1301 — disparador de la impresión automática en híbrida. */
@@ -300,7 +312,12 @@ export class KitchenTicketPrintService {
       }
       claimed = ticketIds;
     }
-    for (const id of this.collapseForMode(claimed)) this.enqueue(id, 'automatic', { onFailure });
+    for (const id of this.collapseForMode(claimed)) {
+      this.enqueue(id, 'automatic', {
+        onFailure,
+        ...(this.printsOnlyNew() && { documentId: `${id}:round` }),
+      });
+    }
   }
 
   /**
