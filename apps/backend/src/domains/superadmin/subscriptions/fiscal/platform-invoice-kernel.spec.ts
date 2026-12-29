@@ -113,6 +113,26 @@ const CASES: Array<{ name: string; items: Item[] }> = [
     ],
   },
   {
+    name: 'centavo suelto: 4 × 40.000 con IVA incluido (QUI-1490)',
+    items: [
+      { description: 'Horas', quantity: 4, unit_price: 40000, taxes: [iva(true)] },
+    ],
+  },
+  {
+    name: 'centavo suelto con varias líneas, decimales, descuento y tarifas',
+    items: [
+      { description: 'Horas', quantity: 4, unit_price: 40000, taxes: [iva(true)] },
+      { description: 'Media hora', quantity: 2.5, unit_price: 64000, taxes: [iva(true)] },
+      {
+        description: 'Consumo',
+        quantity: 1,
+        unit_price: 20,
+        discount_amount: 3,
+        taxes: [{ tax_type: 'INC', rate: 0.08, is_inclusive: true }],
+      },
+    ],
+  },
+  {
     name: 'sin impuestos (excluido art. 476)',
     items: [{ description: 'Capacitación', quantity: 4, unit_price: 250000 }],
   },
@@ -200,22 +220,37 @@ describe('Factura de plataforma — cálculo por kernel DIAN (F1.1)', () => {
     expect(forged.taxTotal).toBe(honest.taxTotal);
   });
 
-  it('un impuesto incluido irreducible a centavos ($17 @ 8 %) se rechaza antes de numerar', () => {
-    const items: Item[] = [
-      {
-        description: 'Cargo',
-        quantity: 1,
-        unit_price: 17,
-        taxes: [{ tax_type: 'INC', rate: 0.08, is_inclusive: true }],
-      },
-    ];
-    let error: unknown;
+  it.each([
+    [4, 40000],
+    [2, 80000],
+    [1, 160000],
+  ])('%d × $%d con IVA incluido ⇒ $160.000,00 exactos (QUI-1490)', (quantity, unit_price) => {
+    const r = service.computePlatformInvoiceTotals({
+      items: [{ description: 'Horas de soporte', quantity, unit_price, taxes: [iva(true)] }],
+    });
+    expect([r.subtotal, r.taxTotal, r.payable]).toEqual(['134453.78', '25546.22', '160000.00']);
+    // PDF, vista previa y contabilidad leen el snapshot y el desglose.
+    expect(r.snapshotItems[0].line_total).toBe(134453.78);
+    expect(r.snapshotItems[0].taxes[0].tax_amount).toBe(25546.22);
+    expect(r.taxBreakdown).toEqual([
+      { tax_type: 'IVA', code: '01', rate: 0.19, base: '134453.78', amount: '25546.22' },
+    ]);
+  });
+
+  it('dato inválido: dice cuál es y qué hacer, sin códigos internos', () => {
+    let error: any;
     try {
-      service.computePlatformInvoiceTotals({ items });
+      service.computePlatformInvoiceTotals({
+        items: [
+          { description: 'Cargo', quantity: 1, unit_price: 1000, discount_amount: 2000, taxes: [iva(true)] },
+        ],
+      });
     } catch (e) {
       error = e;
     }
     expect(error).toBeInstanceOf(VendixHttpException);
+    const body = JSON.stringify(error.getResponse());
+    expect(body).toContain('Línea 1: el descuento es mayor que el valor de la línea: bájalo');
   });
 });
 

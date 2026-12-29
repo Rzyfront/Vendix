@@ -458,7 +458,7 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   INVOICING_CALC_004:
     'El cliente del documento no está en esta organización. Vuelve a elegirlo desde el buscador de clientes.',
   INVOICING_CALC_005:
-    'Ese importe con esos impuestos no cierra al centavo: ni moviendo la base de a 1 centavo la base más los impuestos iguala el precio cobrado, así que el documento se detuvo antes de tomar consecutivo y no se gastó numeración. Ajusta el precio, la cantidad o el descuento en 1 centavo y vuelve a intentarlo; re-guardar el mismo importe repite el mismo rechazo.',
+    'Los impuestos de una línea no se pueden repartir dentro de su valor. El documento se detuvo antes de tomar consecutivo y no se gastó numeración. Abre la línea señalada, revisa la tarifa de cada impuesto y vuelve a guardar: no hace falta cambiar el precio.',
   INVOICING_CALC_006:
     'Una línea trae un dato que no se puede facturar (un número inválido, un descuento mayor que el precio o una escala de precio desconocida) y el documento se detuvo antes de tomar consecutivo: no se gastó numeración. Corrige la línea señalada en el detalle en vez de emitirla en cero.',
   INVOICING_PREVALIDATION_001:

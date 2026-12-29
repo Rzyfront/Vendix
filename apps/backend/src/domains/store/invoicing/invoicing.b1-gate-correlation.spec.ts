@@ -132,7 +132,7 @@ describe('InvoicingService · correlación del gate y reparo (B.1)', () => {
   });
 
   describe('422 con correlación (F-063)', () => {
-    it('$17/INC 8% ⇒ CALC_005 con correlation {store, org}', async () => {
+    it('tarifa imposible (500 %) ⇒ CALC_005 con correlation {store, org}', async () => {
       const { service, generator } = createService();
 
       const thrown: any = await withContext(() =>
@@ -153,7 +153,7 @@ describe('InvoicingService · correlación del gate y reparo (B.1)', () => {
                 taxes: [
                   {
                     tax_name: 'INC',
-                    tax_rate: 8,
+                    tax_rate: 500,
                     tax_type: 'inc',
                     taxable_amount: 0,
                     tax_amount: 0,

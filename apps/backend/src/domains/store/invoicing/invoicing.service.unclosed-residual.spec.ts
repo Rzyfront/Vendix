@@ -118,9 +118,9 @@ describe('InvoicingService · bloqueo pre-numeración del residuo (A.2)', () => 
       ...extra,
     }) as CreateInvoiceDto;
 
-  it('$17 con INC 8% ⇒ 422 INVOICING_CALC_005 SIN gastar consecutivo', async () => {
-    // f(15.74) = 16.99; f(15.75) = 17.01 > 17: bruto inalcanzable, el kernel
-    // persiste closest-below y el gate bloquea antes de numerar.
+  it('tarifa imposible (500 %) ⇒ 422 INVOICING_CALC_005 SIN gastar consecutivo', async () => {
+    // f(2.83) = 16.98; f(2.84) = 17.04: faltan 2¢ y la cuota sólo admite uno.
+    // Con tarifas reales no ocurre (QUI-1490): el gate queda para el dato malo.
     const { service, generator } = createService();
 
     const thrown: any = await withContext(() =>
@@ -136,7 +136,7 @@ describe('InvoicingService · bloqueo pre-numeración del residuo (A.2)', () => 
               taxes: [
                 {
                   tax_name: 'INC',
-                  tax_rate: 8,
+                  tax_rate: 500,
                   tax_type: 'inc',
                   taxable_amount: 0,
                   tax_amount: 0,
@@ -158,9 +158,10 @@ describe('InvoicingService · bloqueo pre-numeración del residuo (A.2)', () => 
     expect(body?.details).toMatchObject({
       line_index: 0,
       expected: '17.00',
-      received: '16.99',
-      difference: '-0.01',
+      received: '16.98',
+      difference: '-0.02',
     });
+    expect(JSON.stringify(body)).toContain('Revisa la tarifa');
     expect(typeof body?.details?.input_hash).toBe('string');
     // LO IMPORTANTE: el número autorizado no se tocó.
     expect(generator.generateNextNumber).not.toHaveBeenCalled();
@@ -227,5 +228,35 @@ describe('InvoicingService · bloqueo pre-numeración del residuo (A.2)', () => 
     expect(generator.generateNextNumber).toHaveBeenCalledTimes(1);
     expect(Number(created[0].total_amount)).toBe(3000);
     expect(Number(created[0].subtotal_amount)).toBe(2777.78);
+  });
+
+  it.each([
+    [4, 40000],
+    [2, 80000],
+    [1, 160000],
+  ])('a mano: %d × $%d con IVA incluido nace por $160.000 exactos (QUI-1490)', async (quantity, unit_price) => {
+    const { service, generator, created } = createService();
+
+    await withContext(() =>
+      service.create(
+        baseDto([
+          {
+            description: 'Horas',
+            quantity,
+            unit_price,
+            is_inclusive: true,
+            tax_amount: 0,
+            taxes: [
+              { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva', taxable_amount: 0, tax_amount: 0, is_inclusive: true },
+            ],
+          },
+        ] as any),
+      ),
+    );
+
+    expect(generator.generateNextNumber).toHaveBeenCalledTimes(1);
+    expect(Number(created[0].subtotal_amount)).toBe(134453.78);
+    expect(Number(created[0].tax_amount)).toBe(25546.22);
+    expect(Number(created[0].total_amount)).toBe(160000);
   });
 });

@@ -1,3 +1,4 @@
+import { describeInvalidLineInput } from './utils/dian-money.util';
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
 import {
   VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
@@ -8482,9 +8483,8 @@ export class InvoicingService {
         ErrorCodes.INVOICING_CALC_005,
         `La línea ${unclosed.line_index + 1}${
           unclosed.line_description ? ` («${unclosed.line_description}»)` : ''
-        } con precio impuesto-incluido no puede cerrar al total cobrado de ${unclosed.expected}: ` +
-          `base más cuotas truncadas llega a ${unclosed.received} (residuo ${unclosed.difference}, ${unclosed.detail ?? 'sin traza'}). ` +
-          `Ajusta el precio o el descuento para que base más cuotas truncadas igualen el total — emitir el corto descuadra TOTAL, letras, XML y CUFE, y sobrecobrar no es una opción.`,
+        }: el valor de ${unclosed.expected} con impuesto incluido ` +
+          `no se puede repartir entre base e impuesto con las tarifas elegidas. Revisa la tarifa de cada impuesto de esa línea y vuelve a intentarlo; no se gastó numeración.`,
         {
           line_index: unclosed.line_index,
           expected: unclosed.expected,
@@ -8511,8 +8511,7 @@ export class InvoicingService {
         ErrorCodes.INVOICING_CALC_006,
         `La línea ${invalid.line_index + 1}${
           invalid.line_description ? ` («${invalid.line_description}»)` : ''
-        } trae una entrada inválida (${invalid.detail ?? 'ver detail'}): ` +
-          `corrige la línea en vez de facturar un cero silencioso.`,
+        }: ${describeInvalidLineInput(invalid.detail)}. No se gastó numeración.`,
         {
           line_index: invalid.line_index,
           expected: invalid.expected,

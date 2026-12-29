@@ -80,15 +80,41 @@ describe('invoice-flow · puerta aritmética del borrador (B.1)', () => {
       }
     });
 
-    it('bruto inalcanzable ($17/INC 8%) ⇒ unclosed_residual', () => {
+    it('borrador viejo un centavo corto (4 × $40.000 en 159999.99) ⇒ pre_fix_residual', () => {
       const judgment = judgeDraftLineSnapshot(
         line({
-          unit_price: 17,
-          tax_amount: 1.25,
-          total_amount: 16.99,
-          description: 'Inalcanzable',
+          quantity: 4,
+          unit_price: 40000,
+          tax_amount: 25546.21,
+          total_amount: 159999.99,
         }),
-        [taxRow()],
+        [taxRow({ tax_type: 'iva', tax_rate: 19, tax_amount: 25546.21 })],
+      );
+      expect(judgment.kind).toBe('pre_fix_residual');
+      if (judgment.kind === 'pre_fix_residual') {
+        expect(judgment.snapshot_quota.toString()).toBe('25546.21');
+        expect(judgment.kernel_quota.toString()).toBe('25546.22');
+      }
+    });
+
+    it('borrador guardado con el centavo en la cuota (160000.00) ⇒ ok', () => {
+      expect(
+        judgeDraftLineSnapshot(
+          line({
+            quantity: 4,
+            unit_price: 40000,
+            tax_amount: 25546.22,
+            total_amount: 160000,
+          }),
+          [taxRow({ tax_type: 'iva', tax_rate: 19, tax_amount: 25546.22 })],
+        ).kind,
+      ).toBe('ok');
+    });
+
+    it('tarifa imposible (500 %) ⇒ unclosed_residual', () => {
+      const judgment = judgeDraftLineSnapshot(
+        line({ unit_price: 17, tax_amount: 14.15, total_amount: 16.98 }),
+        [taxRow({ tax_rate: 500 })],
       );
       expect(judgment.kind).toBe('unclosed_residual');
     });
