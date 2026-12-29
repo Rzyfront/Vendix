@@ -20,6 +20,7 @@ describe('OperationalNoticesListener', () => {
       payroll_runs: {
         findFirst: jest.fn().mockResolvedValue({ store_id: 5, payroll_number: 'NOM-001' }),
       },
+      stores: { findUnique: jest.fn().mockResolvedValue({ timezone: 'America/Bogota' }) },
       subscription_plans: { findFirst: jest.fn().mockResolvedValue({ name: 'Navidad' }) },
       orders: {
         findFirst: jest.fn().mockResolvedValue({ order_number: 'ORD-9', stores: { timezone: 'America/Bogota' } }),
@@ -382,12 +383,29 @@ describe('OperationalNoticesListener', () => {
     expect(call(n)[3]).toContain('Navidad');
   });
 
-  it('ai_pool.threshold_reached -> ai_balance_low at 80 % and 100 %', async () => {
+  it('ai_pool.threshold_reached -> ai_balance_low to the administrators: what is left, when it renews and «Uso de IA» (QUI-1485)', async () => {
     const n = make();
-    await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 80, tokens_used: 40, tokens_cap: 50 });
-    await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 100, tokens_used: 50, tokens_cap: 50 });
-    expect(call(n, 0).slice(1, 3)).toEqual(['ai_balance_low', 'Saldo de IA bajo']);
-    expect(call(n, 1)[2]).toBe('Saldo de IA agotado');
+    // 03:00 UTC is still the day before in Bogotá.
+    const resets_at = '2026-12-15T03:00:00.000Z';
+    await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 80, tokens_used: 40.6, tokens_cap: 50, resets_at });
+    await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 100, tokens_used: 51, tokens_cap: 50, resets_at });
+    const [low, spent] = n.notifications.createForStoreAdmins.mock.calls;
+    expect(low.slice(0, 3)).toEqual([3, 'ai_balance_low', 'Saldo de IA bajo']);
+    expect(low[3]).toContain('Te queda el 19 %');
+    expect(low[3]).toContain('Se renueva el 14/12/2026');
+    expect(low[4]).toEqual(expect.objectContaining({ threshold: 80, resets_at, route: '/admin/ai-usage' }));
+    expect(spent[2]).toBe('Saldo de IA agotado');
+    expect(spent[3]).toContain('Se renueva el 14/12/2026');
+    expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('the AI balance notice still goes out when the store time zone cannot be read (QUI-1485)', async () => {
+    const n = make();
+    n.prisma.stores.findUnique.mockRejectedValue(new Error('db'));
+    await n.listener.handleAiBalanceLow({
+      store_id: 3, threshold: 80, tokens_used: 40, tokens_cap: 50, resets_at: '2026-12-15T14:00:00.000Z',
+    });
+    expect(n.notifications.createForStoreAdmins.mock.calls[0][3]).toContain('Se renueva el 15/12/2026');
   });
 
   it('never throws when the hub or a lookup fails', async () => {
