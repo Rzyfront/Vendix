@@ -14,7 +14,7 @@ import { importReviewProviders, importTableFixture } from '../../pages/run/revie
 import type { ImportRevertRetry } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
 import { ImportRevertDialogComponent } from './import-revert-dialog.component';
-import { canUndoImport } from './import-revert-model';
+import { canUndoImport, importRevertSoft } from './import-revert-model';
 import { importRevertBlockedFixture, importRevertPreviewFixture, importRevertRecordsFixture } from './import-revert.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -856,5 +856,25 @@ describe('«Deshacer» en una importación ya deshecha (u5-33)', () => {
     expect(offered({})).toBe(false);
     expect(offered({ counts_again: true })).toBe(true);
     expect(offered({ counts_again: true, undo_until: '2020-01-01T00:00:00.000Z' })).toBe(false);
+  });
+});
+
+describe('importRevertSoft · saldos a favor de clientes (u6-09, §18.6.1)', () => {
+  type SoftPreview = Parameters<typeof importRevertSoft>[0];
+  const none = { stock: false, balance: null };
+
+  it('deshacer solo el balance los nombra y los cuenta: no son stock ni cartera', () => {
+    const preview = { nodes: ['opening_balances'], soft_dependencies: [{ target: 'wallets_opening', count: 3, direction: 'opening_only' }] } as unknown as SoftPreview;
+    const [soft] = importRevertSoft(preview, none);
+    expect(soft.notice).toContain('3 saldos a favor de clientes de esta importación se cargaron sin asiento');
+    expect(soft.label).toBe('Deshacer también Saldos a favor (3)');
+  });
+
+  it('deshacer solo los saldos avisa que el balance los sigue mostrando', () => {
+    const preview = {
+      nodes: ['wallets_opening'],
+      soft_dependencies: [{ target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['wallets_opening'] }],
+    } as unknown as SoftPreview;
+    expect(importRevertSoft(preview, none)[0].notice).toContain('incluyen estos saldos a favor de clientes');
   });
 });

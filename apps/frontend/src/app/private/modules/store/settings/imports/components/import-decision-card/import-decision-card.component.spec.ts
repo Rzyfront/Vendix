@@ -331,7 +331,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
-      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers',
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances',
       'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];
@@ -368,6 +368,53 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
         if (consequence) expect(el.querySelector('[data-testid="consequence"]')!.textContent).toMatch(consequence);
       });
     }
+  });
+
+  describe('anticipos de clientes (u6-09, §18.6.1)', () => {
+    const advances = (balance: number, missing: Record<string, number>, suggested: string | null) => ({
+      kind: 'opening_includes_advances' as const,
+      impact: 'high' as const,
+      requires_typed_confirmation: true,
+      suggested,
+      suggested_by: 'rule' as const,
+      details: { account_code: 'A-1', account_name: 'Anticipos', balance, wallets: 50000, layaway: 120000, total: 170000, difference: balance - 170000, missing },
+      options: ['both', 'wallets', 'layaway', 'none'].map((value) => ({ value, label: value })),
+    });
+    const pick = (el: HTMLElement, value: string): void => {
+      el.querySelector<HTMLInputElement>(`input[value="${value}"]`)!.click();
+      fixture.detectChanges();
+      button(el, 'Guardar decisión').click();
+      fixture.detectChanges();
+    };
+
+    it('muestra el balance, los saldos, los planes, la suma y la diferencia, con la recomendada sin marcar', () => {
+      const el = show(advances(170000, {}, 'both'));
+      const rows = Array.from(el.querySelectorAll('app-import-advances-table [data-row] dd')).map((cell) => cell.textContent!.trim());
+      expect(rows).toEqual(['$170.000', '$50.000', '$120.000', '$170.000', '$0']);
+      expect(el.querySelectorAll('input:checked').length).toBe(0);
+      expect(el.querySelector('label')!.textContent).toContain('Recomendada');
+      pick(el, 'both');
+      expect(answers).toEqual([{ value: 'both' }]);
+    });
+
+    it('si el balance trae menos de lo declarado, dice qué pasa y pide CARGAR; «No» no lo pide', () => {
+      const el = show(advances(100000, { both: 70000, layaway: 20000 }, null));
+      expect(el.querySelector('[data-row="difference"]')!.textContent).toContain('-$70.000');
+      expect(el.textContent).not.toContain('Recomendada');
+      pick(el, 'both');
+      expect(answers).toEqual([]);
+      expect(el.querySelector('[data-testid="consequence"]')!.textContent).toContain('trae menos');
+      pick(el, 'none');
+      expect(answers).toEqual([{ value: 'none' }]);
+    });
+
+    it('cada cuenta tiene su nombre; los clientes con saldo de otra apertura, el suyo', () => {
+      const where = { sheet: '', column: '' };
+      expect(importDecisionText(importDecisionFixture(advances(0, {}, null)), where).name).toBe('Anticipos de clientes en A-1');
+      const again = importDecisionFixture({ kind: 'opening_double_count', details: { wallets: 2 } });
+      expect(importDecisionText(again, where).name).toBe('Saldos a favor repetidos');
+      expect(importTypedConsequence(again)).toBe('Esos clientes quedarán con los dos saldos a favor');
+    });
   });
 
   it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {

@@ -33,6 +33,7 @@ import {
   importOptionLabel,
   importTypedConsequence,
 } from '../../constants/copy/review';
+import { type ImportAdvances, ImportAdvancesTableComponent } from './advances-table.component';
 import { type ImportDoubleCountLeaf, ImportDoubleCountTableComponent } from './double-count-table.component';
 import { type ImportStockLoad, ImportStockLoadsPickerComponent } from './stock-loads-picker.component';
 
@@ -71,6 +72,7 @@ let nextId = 0;
     ButtonComponent,
     FormsModule,
     IconComponent,
+    ImportAdvancesTableComponent,
     ImportDoubleCountTableComponent,
     ImportStockLoadsPickerComponent,
     InputComponent,
@@ -110,6 +112,9 @@ let nextId = 0;
 
       @if (leaves().length > 0) {
         <app-import-double-count-table [leaves]="leaves()" />
+      }
+      @if (advances(); as amounts) {
+        <app-import-advances-table [advances]="amounts" />
       }
 
       @if (asSelector()) {
@@ -391,6 +396,19 @@ export class ImportDecisionCardComponent {
   readonly leaves = computed(() =>
     this.decision().kind === 'opening_double_count' ? (this.listOf('leaves') as ImportDoubleCountLeaf[]) : [],
   );
+  /** What the balance brings of customer advances against this import (§18.6.1). */
+  readonly advances = computed<ImportAdvances | null>(() => {
+    const { kind, details } = this.decision();
+    if (kind !== 'opening_includes_advances' || !details) return null;
+    const amount = (key: keyof ImportAdvances): number => Number(details[key] ?? 0);
+    return {
+      balance: amount('balance'),
+      wallets: amount('wallets'),
+      layaway: amount('layaway'),
+      total: amount('total'),
+      difference: amount('difference'),
+    };
+  });
   /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick, nor does not being allowed to revert. */
   readonly stockLoads = computed(() => {
     // Whether this person may void entries (`journal-entries.plan.ts`); a card saved before it was sent does not say.

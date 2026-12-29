@@ -1742,6 +1742,7 @@ export class ReviewStepComponent {
         // The server writes them: how many entries load, who shares the books, what waits to be counted.
         case 'imports.notice.journal_entries':
         case 'imports.notice.organization_accounting':
+        case 'imports.notice.wallet_flow_off':
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
           break;
         case 'imports.notice.initial_stock_waiting':
