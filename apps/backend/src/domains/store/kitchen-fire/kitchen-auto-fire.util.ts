@@ -1,0 +1,254 @@
+import type { Prisma } from '@prisma/client';
+import {
+  type KitchenAutoFireSource,
+  type KitchenAutoFireSettings,
+} from '../settings/interfaces/store-settings.interface';
+import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from './kitchen-mode.util';
+
+/**
+ * QUI-1484 — «Enviar a cocina al pedir» (`restaurant.kitchen_auto_fire`). Regla
+ * ÚNICA de qué orígenes envían solos y de cuándo la comanda la imprime el
+ * servidor donde está la impresora, y no la pantalla que hizo el pedido.
+ * Ausente = apagado: nada cambia.
+ *
+ * Mesas y QR no viven aquí: siguen en `tables_auto_fire_on_add` y `qr_auto_fire`.
+ */
+export const KITCHEN_AUTO_FIRE_SOURCES = [
+  'counter',
+  'online',
+  'delivery_chat',
+  'scheduled',
+  'vex',
+] as const satisfies readonly KitchenAutoFireSource[];
+
+/** Un pedido guardado que debe ir solo a cocina. Interno, después de guardar. */
+export const KITCHEN_AUTO_FIRE_EVENT = 'kitchen.auto_fire_requested';
+/** Hay comandas en la cola por sacar. Interno, después de guardar. */
+export const KITCHEN_PRINT_EVENT = 'kitchen.print_requested';
+
+export interface KitchenAutoFireRequest {
+  store_id: number;
+  order_id: number;
+  source: KitchenAutoFireSource;
+}
+
+export interface KitchenPrintRequest {
+  store_id: number;
+  order_id: number;
+  /** Se canceló algo de este ticket: puede tocar una hoja «Cancelado». */
+  cancelled_ticket_id?: number;
+}
+
+interface Emitter {
+  emit?: (event: string, payload: unknown) => unknown;
+}
+
+/** Avisa después de guardar. Nunca lanza: el pedido no depende de esto. */
+export function requestKitchenAutoFire(
+  emitter: Emitter | null | undefined,
+  request: KitchenAutoFireRequest,
+): void {
+  try {
+    emitter?.emit?.(KITCHEN_AUTO_FIRE_EVENT, request);
+  } catch {
+    // El pedido queda guardado; se envía a mano como siempre.
+  }
+}
+
+export function requestKitchenPrint(
+  emitter: Emitter | null | undefined,
+  request: KitchenPrintRequest,
+): void {
+  try {
+    emitter?.emit?.(KITCHEN_PRINT_EVENT, request);
+  } catch {
+    // La fila ya está en la cola: el repaso del worker la saca.
+  }
+}
+
+const autoFireOf = (restaurant: unknown): KitchenAutoFireSettings | undefined =>
+  (restaurant as { kitchen_auto_fire?: KitchenAutoFireSettings } | null | undefined)
+    ?.kitchen_auto_fire;
+
+export function isKitchenAutoFireOn(restaurant: unknown): boolean {
+  return autoFireOf(restaurant)?.enabled === true;
+}
+
+/** Encendida, todos los orígenes van incluidos salvo el que la tienda apague. */
+export function autoFiresSource(restaurant: unknown, source: KitchenAutoFireSource): boolean {
+  const settings = autoFireOf(restaurant);
+  return settings?.enabled === true && settings.sources?.[source] !== false;
+}
+
+/**
+ * El QR envía solo si su ajuste está encendido. En cocina física además pide la
+ * opción general: antes no había dónde sacar esa comanda sin una persona.
+ */
+export function qrAutoFires(restaurant: unknown): boolean {
+  if ((restaurant as { qr_auto_fire?: unknown } | null | undefined)?.qr_auto_fire !== true) {
+    return false;
+  }
+  const mode = (restaurant as { kitchen_mode?: unknown }).kitchen_mode;
+  return normalizeKitchenMode(mode) !== 'physical' || isKitchenAutoFireOn(restaurant);
+}
+
+/**
+ * ¿La comanda de esta estación la imprime el servidor? Física, o híbrida con
+ * «Al enviar» en una estación que imprime. «Al preparar» y «Solo si la pides»
+ * siguen igual, y virtual no imprime.
+ */
+export function printsComandaCentrally(restaurant: unknown, kdsId: number): boolean {
+  if (!isKitchenAutoFireOn(restaurant)) return false;
+  const mode = normalizeKitchenMode((restaurant as { kitchen_mode?: unknown }).kitchen_mode);
+  if (mode === 'physical') return true;
+  const policy = resolveHybridPrintPolicyFrom(restaurant);
+  return policy.enabled && policy.trigger === 'on_fire' && !policy.screenOnlyKdsIds.has(kdsId);
+}
+
+/** ¿La tienda imprime así alguna comanda? Para avisar si no hay quién imprima. */
+export function printsAnyComandaCentrally(restaurant: unknown): boolean {
+  // Ninguna estación tiene id 0: solo pregunta por el modo y el momento.
+  return printsComandaCentrally(restaurant, 0);
+}
+
+/** Bloque `settings.restaurant` crudo de la tienda. `client`: tx o prisma con scope. */
+export async function loadRestaurantSettings(client: any, store_id: number): Promise<unknown> {
+  const row = await client.store_settings.findFirst({
+    where: { store_id },
+    select: { settings: true },
+  });
+  return (row?.settings as { restaurant?: unknown } | null)?.restaurant;
+}
+
+/**
+ * Pedido de caja con la caja apagada en «Ajustar por origen»: la comanda la
+ * imprime el equipo que cobra, como antes. Solo consulta si la caja está apagada.
+ */
+async function printsAtCounter(
+  tx: Prisma.TransactionClient,
+  restaurant: unknown,
+  store_id: number,
+  order_id: number,
+): Promise<boolean> {
+  if (autoFiresSource(restaurant, 'counter')) return false;
+  const order = await tx.orders.findFirst({
+    where: { id: order_id, store_id },
+    select: {
+      channel: true,
+      service_session_id: true,
+      fulfillment_schedule: { select: { id: true } },
+      table_sessions: { take: 1, select: { id: true } },
+    },
+  });
+  return (
+    order?.channel === 'pos' &&
+    order.service_session_id == null &&
+    order.fulfillment_schedule == null &&
+    order.table_sessions.length === 0
+  );
+}
+
+/**
+ * Deja en la cola las comandas recién creadas, en la MISMA transacción del envío.
+ * `auto_printed_at` es el candado de siempre: quien lo pone imprime, así ninguna
+ * pantalla la repite. Con la opción apagada sale sin consultar nada.
+ */
+export async function queueComandasInTx(
+  tx: Prisma.TransactionClient,
+  args: {
+    store_id: number;
+    order_id: number;
+    restaurant: unknown;
+    tickets: Array<{ id: number; kds_id: number }>;
+    requested_by?: number | null;
+  },
+): Promise<void> {
+  const tickets = args.tickets.filter((t) => printsComandaCentrally(args.restaurant, t.kds_id));
+  if (tickets.length === 0) return;
+  if (await printsAtCounter(tx, args.restaurant, args.store_id, args.order_id)) return;
+  const now = new Date();
+  await tx.kitchen_tickets.updateMany({
+    where: { id: { in: tickets.map((t) => t.id) }, store_id: args.store_id },
+    data: { auto_printed_at: now },
+  });
+  await tx.kitchen_print_tasks.createMany({
+    data: tickets.map((t) => ({
+      store_id: args.store_id,
+      order_id: args.order_id,
+      kitchen_ticket_id: t.id,
+      kind: 'comanda',
+      document_id: String(t.id),
+      requested_by: args.requested_by ?? null,
+      queued_at: now,
+    })),
+    skipDuplicates: true,
+  });
+}
+
+/** ¿Esa comanda ya pudo salir en papel? Si no, lo cancelado no necesita hoja. */
+export const comandaMayBeOnPaper = (task: {
+  status: string;
+  error_code: string | null;
+  claim_id: string | null;
+}): boolean =>
+  ['queued', 'printing', 'printed'].includes(task.status) ||
+  // Se está mandando a la impresora en este momento.
+  (task.status === 'pending' && task.claim_id !== null) ||
+  (task.status === 'failed' && task.error_code === 'unconfirmed');
+
+/**
+ * Cancelación de solo parte de un plato: deja en la cola su hoja de corrección.
+ * `true` = el servidor se encarga (la imprime, o no hace falta porque la comanda
+ * no ha salido y saldrá ya corregida). `false` = la imprime la pantalla, como antes.
+ */
+export async function queueCorrectionInTx(
+  tx: Prisma.TransactionClient,
+  args: {
+    store_id: number;
+    order_id: number;
+    ticket_id: number;
+    document_id: string;
+    requested_by?: number | null;
+  },
+): Promise<boolean> {
+  const comanda = await tx.kitchen_print_tasks.findFirst({
+    where: { store_id: args.store_id, kitchen_ticket_id: args.ticket_id, kind: 'comanda' },
+    orderBy: { id: 'asc' },
+    select: { status: true, error_code: true, claim_id: true },
+  });
+  if (!comanda) return false;
+  if (comandaMayBeOnPaper(comanda)) {
+    await tx.kitchen_print_tasks.createMany({
+      data: [
+        {
+          store_id: args.store_id,
+          order_id: args.order_id,
+          kitchen_ticket_id: args.ticket_id,
+          kind: 'correction',
+          document_id: args.document_id,
+          requested_by: args.requested_by ?? null,
+        },
+      ],
+      skipDuplicates: true,
+    });
+  }
+  return true;
+}
+
+// ------------------------------------------------- hoja «Cancelado» completa
+
+/**
+ * `document_id` de la hoja con los platos cancelados de una comanda:
+ * `"<ticketId>:cancelled:<primera línea>"`. Las líneas están en la cola
+ * (`kitchen_print_tasks.item_ids`): cancelar todo el pedido saca una hoja, no
+ * una por plato.
+ */
+export const kitchenCancelledDocumentId = (ticketId: number, firstItemId: number): string =>
+  `${ticketId}:cancelled:${firstItemId}`;
+
+export function parseKitchenCancelledDocumentId(
+  documentId: number | string,
+): { ticketId: number; kitchenTicketItemId: number } | null {
+  const match = /^([1-9]\d*):cancelled:([1-9]\d*)$/.exec(String(documentId));
+  return match ? { ticketId: Number(match[1]), kitchenTicketItemId: Number(match[2]) } : null;
+}

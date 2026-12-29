@@ -34,6 +34,6 @@ import { VendixPrintController } from './vendix-print.controller';
     // Instancia propia: los fallos de la app no cuentan para las API keys.
     ApiKeyFailureLimiter,
   ],
-  exports: [PrintJobsService],
+  exports: [PrintJobsService, PrintDestinationsService, PrintAgentHubService],
 })
 export class VendixPrintModule {}

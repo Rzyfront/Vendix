@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import * as crypto from 'crypto';
+import { requestKitchenAutoFire } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { Prisma, refunds_state_enum } from '@prisma/client';
@@ -1261,6 +1262,15 @@ export class PaymentGatewayService {
         fromState: previousState,
         toState: newState,
       });
+      // QUI-1484 — este camino no emite `order.status_changed`: un pedido en
+      // línea recién pagado entra solo a cocina si la tienda lo pidió.
+      if (newState === 'processing' && order.channel !== 'pos') {
+        requestKitchenAutoFire(this.eventEmitter, {
+          store_id: order.store_id,
+          order_id: orderId,
+          source: order.channel === 'whatsapp' ? 'delivery_chat' : 'online',
+        });
+      }
     }
   }
 

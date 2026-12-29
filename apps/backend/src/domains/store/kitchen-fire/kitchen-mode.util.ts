@@ -58,6 +58,11 @@ export interface HybridPrintPolicy {
   trigger: HybridPrintTrigger;
   /** Estaciones que solo muestran en pantalla. */
   screenOnlyKdsIds: ReadonlySet<number>;
+  /**
+   * QUI-1484 — cocina física con «Enviar a cocina al pedir»: las pantallas
+   * también reclaman la comanda, así comparten el candado con el servidor.
+   */
+  physicalClaims?: boolean;
 }
 
 export function normalizeHybridPrintTrigger(raw: unknown): HybridPrintTrigger {
@@ -77,6 +82,8 @@ export function resolveHybridPrintPolicyFrom(restaurant: unknown): HybridPrintPo
     enabled: normalizeKitchenMode(r.kitchen_mode) === 'hybrid',
     trigger: normalizeHybridPrintTrigger(printing.print_trigger),
     screenOnlyKdsIds: new Set(ids),
+    physicalClaims:
+      normalizeKitchenMode(r.kitchen_mode) === 'physical' && r.kitchen_auto_fire?.enabled === true,
   };
 }
 
@@ -101,6 +108,7 @@ export function shouldAutoPrintTicket(
   event: 'on_fire' | 'on_preparation',
   kdsId: number,
 ): boolean {
+  if (policy.physicalClaims) return event === 'on_fire';
   return (
     policy.enabled &&
     policy.trigger === event &&

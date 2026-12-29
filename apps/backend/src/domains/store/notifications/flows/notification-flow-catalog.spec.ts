@@ -748,7 +748,11 @@ describe('notification flow catalog', () => {
      */
     const ON_BY_PLAN = ['import_needs_review', 'import_completed', 'import_undo_expiring'];
     /** QUI-1463 asks for this notice to reach the owner without turning it on first. */
-    const ON_BY_TICKET = ['payment_attempts_rising'];
+    const ON_BY_TICKET = [
+      'payment_attempts_rising',
+      // QUI-1484: it only exists in stores that turned «Enviar a cocina al pedir» on.
+      'kitchen_dispatch_failed',
+    ];
     const isNew = (key: string) => ![...STAFF_SENT_TODAY, ...ON_BY_PLAN, ...ON_BY_TICKET].includes(key);
 
     it('the rise of stopped payments starts on in the bell, without email nor WhatsApp (QUI-1463)', () => {

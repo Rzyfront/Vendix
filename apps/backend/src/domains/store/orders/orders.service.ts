@@ -102,6 +102,7 @@ import { assertSaleNatureLines } from '../products/services/product-usage-nature
 import { serviceBudgetBlocks, serviceOrderTxOptions } from './utils/service-budget-cap.util';
 import { SettingsService } from '../settings/settings.service';
 import { ScheduleValidationService } from '../settings/schedule-validation.service';
+import { requestKitchenAutoFire } from '../kitchen-fire/kitchen-auto-fire.util';
 import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
@@ -906,6 +907,8 @@ export class OrdersService {
       enforcePriceOverridePermission?: boolean;
       /** La creó Vexi: elige su aviso. El canal guardado no cambia (de él dependen cobro, inventario y factura). */
       created_by_agent?: boolean;
+      /** La creó un flujo (QUI-1484: cuenta como «Vex y flujos» al enviar a cocina). */
+      created_by_flow?: boolean;
     } = {},
   ) {
     // Enforce store context
@@ -1482,6 +1485,13 @@ export class OrdersService {
           channel: order.channel,
           ...(options.created_by_agent && { created_by_agent: true }),
         });
+        if (options.created_by_agent || options.created_by_flow) {
+          requestKitchenAutoFire(this.eventEmitter, {
+            store_id: order.store_id,
+            order_id: order.id,
+            source: 'vex',
+          });
+        }
 
         // QUI-995: one production order per `production` product of the sale.
         await requestProductionSaleSync(

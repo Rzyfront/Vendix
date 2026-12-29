@@ -21,7 +21,12 @@ import {
   ListPrintJobsQueryDto,
 } from '../dto/vendix-print.dto';
 import { PrintAgentHubService } from './print-agent-hub.service';
-import { PrintDestination, PrintDestinationsService, PrintTarget } from './print-destinations.service';
+import {
+  PrintDestination,
+  PrintDestinationsService,
+  PrintResolveOptions,
+  PrintTarget,
+} from './print-destinations.service';
 import { assertCanPrint, visibleJobs } from '../utils/print-access.util';
 import { PaperKind, SheetPage, isSheetPaper, sheetPageOf } from '../utils/print-paper.util';
 import {
@@ -74,13 +79,16 @@ export class PrintJobsService {
    * siempre, con el cuadro del navegador. Una tienda sin equipos o sin reglas
    * recibe ahí el mismo documento que pidió y nada se guarda.
    */
-  async enqueue(dto: CreatePrintJobDto): Promise<{
+  async enqueue(
+    dto: CreatePrintJobDto,
+    options: PrintResolveOptions = {},
+  ): Promise<{
     jobs: PrintJobView[];
     browser_documents: string[];
   }> {
     const storeId = this.requireStoreId();
     assertCanPrint(dto.format_type);
-    const sheets = await this.destinations.resolve(dto);
+    const sheets = await this.destinations.resolve(dto, options);
     if (sheets.every((s) => s.target === null)) {
       return { jobs: [], browser_documents: [dto.document_id] };
     }

@@ -31,6 +31,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     kitchenMode?: 'virtual' | 'physical' | 'hybrid';
     autoPrinted?: boolean;
     manualPrinted?: boolean;
+    centralComanda?: { status: string; error_code: string | null; claim_id: string | null };
     deliveryOnly?: boolean;
     options?: Array<{ scope: string }>;
     weight?: number | null;
@@ -164,6 +165,11 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
           auto_printed_at: o.autoPrinted ? new Date() : null,
           manual_printed_at: o.manualPrinted ? new Date() : null,
         })),
+      },
+      // QUI-1484: `comanda` = la imprimió el servidor; sin ella, la pantalla.
+      kitchen_print_tasks: {
+        findFirst: jest.fn(async () => o.centralComanda ?? null),
+        createMany: jest.fn(async () => ({ count: 1 })),
       },
       store_settings: {
         findFirst: jest.fn(async () => ({
@@ -472,6 +478,20 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
 
     const hybridNotPrinted = build({ kti, kitchenMode: 'hybrid', autoPrinted: false });
     expect(((await cancel(hybridNotPrinted, 1, 4)) as any).kitchen_correction_document_ids).toBeUndefined();
+  });
+
+  it('QUI-1484 · si la comanda la imprimió el servidor, la corrección también: la pantalla no imprime', async () => {
+    const ctx = build({
+      kti: { status: 'pending', ticketStatus: 'pending' },
+      kitchenMode: 'physical',
+      centralComanda: { status: 'printed', error_code: null, claim_id: null },
+    });
+    expect(((await cancel(ctx, 1, 4)) as any).kitchen_correction_document_ids).toBeUndefined();
+    expect(ctx.tx.kitchen_print_tasks.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ kind: 'correction', document_id: `${TICKET_ID}:correction:${KTI_ID}:1:4` })],
+      }),
+    );
   });
 
   it('MINOR-4 · híbrida con la comanda impresa a mano («Imprimir comanda») también recibe la corrección', async () => {

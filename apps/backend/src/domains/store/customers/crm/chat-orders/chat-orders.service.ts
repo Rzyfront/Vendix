@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
@@ -13,6 +14,7 @@ import {
   findChatOrders,
   overlappingChatOrders,
 } from '../../../orders/order-history/chat-order-origin.util';
+import { requestKitchenAutoFire } from '../../../kitchen-fire/kitchen-auto-fire.util';
 import { CreatePosPaymentDto } from '../../../payments/dto/create-pos-payment.dto';
 import { PaymentsService } from '../../../payments/payments.service';
 import { ProductOptionsService } from '../../../product-options/product-options.service';
@@ -145,6 +147,7 @@ export class ChatOrdersService {
     private readonly productOptions: ProductOptionsService,
     private readonly ai: AIEngineService,
     private readonly schedule: ScheduleValidationService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async draft(conversationId: number, dto: DraftChatOrderDto, user: ChatOrderUser) {
@@ -249,6 +252,13 @@ export class ChatOrdersService {
       }
       throw error;
     }
+
+    // QUI-1484: with «Enviar a cocina al pedir» the kitchen gets it right away.
+    requestKitchenAutoFire(this.eventEmitter, {
+      store_id,
+      order_id: Number(order.id),
+      source: 'delivery_chat',
+    });
 
     // The order exists: a failed note must not look like a failed order.
     try {

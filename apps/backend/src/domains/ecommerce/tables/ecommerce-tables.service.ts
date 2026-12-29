@@ -52,7 +52,7 @@ import {
 } from '../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
-import { normalizeKitchenMode } from '../../store/kitchen-fire/kitchen-mode.util';
+import { qrAutoFires } from '../../store/kitchen-fire/kitchen-auto-fire.util';
 import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — mismo resolvedor que
@@ -477,12 +477,8 @@ export class EcommerceTablesService {
 
     return {
       behavior: (restaurant.qr_scan_behavior as QrScanBehavior) ?? 'menu_only',
-      // Modo cocina fisico: no hay KDS ni auto-fire desde QR. Efectivo, sin
-      // tocar el valor guardado.
-      auto_fire:
-        normalizeKitchenMode(restaurant.kitchen_mode) === 'physical'
-          ? false
-          : !!restaurant.qr_auto_fire,
+      // En cocina física solo con «Enviar a cocina al pedir» (QUI-1484).
+      auto_fire: qrAutoFires(restaurant),
       enable_table_checkout: !!restaurant.enable_table_checkout,
       allow_anonymous_sales: pos.allow_anonymous_sales === true,
       anonymous_sales_as_default: pos.anonymous_sales_as_default === true,

@@ -221,6 +221,10 @@ import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fir
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import {
+  queueCorrectionInTx,
+  requestKitchenPrint,
+} from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
@@ -618,6 +622,8 @@ export interface OrderItemCancelEffects {
    * con el ítem afectado y las unidades canceladas ESTA vez.
    */
   correctionDocumentIds?: string[];
+  /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
+  printsCentrally?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
   /**
@@ -9238,14 +9244,23 @@ export class OrderFlowService {
       // fijados al cancelar (no al imprimir): la hoja no se corre si entra
       // otra cancelación antes de imprimir.
       if (printed && kti && ticketUnitsCancelled > 0) {
-        effects.correctionDocumentIds = [
-          kitchenCorrectionDocumentId(
-            effects.updatedTicketId,
-            kti.id,
-            ticketUnitsCancelled,
-            ticketUnitsBefore,
-          ),
-        ];
+        const documentId = kitchenCorrectionDocumentId(
+          effects.updatedTicketId,
+          kti.id,
+          ticketUnitsCancelled,
+          ticketUnitsBefore,
+        );
+        // QUI-1484 — si la comanda la sacó el servidor, la corrección sale por
+        // la misma impresora; si no, la imprime el equipo que canceló.
+        const central = await queueCorrectionInTx(tx, {
+          store_id: order.store_id,
+          order_id: orderId,
+          ticket_id: effects.updatedTicketId,
+          document_id: documentId,
+          requested_by: RequestContextService.getUserId(),
+        });
+        if (central) effects.printsCentrally = true;
+        else effects.correctionDocumentIds = [documentId];
       }
     }
     return effects;
@@ -9596,6 +9611,9 @@ export class OrderFlowService {
     }
     if (effects.updatedTicketId != null) {
       await kds?.emitTicketUpdatedEvent(effects.updatedTicketId);
+    }
+    if (effects.printsCentrally) {
+      requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
     for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
       if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);

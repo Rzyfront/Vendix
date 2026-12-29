@@ -1,5 +1,8 @@
 import { Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RequestContextService } from '@common/context/request-context.service';
+import { requestKitchenAutoFire } from '../kitchen-fire/kitchen-auto-fire.util';
 import { createTablesTools } from '../../../ai-engine/tools/domains/tables.tools';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
@@ -89,6 +92,7 @@ export class TablesModule implements OnModuleInit {
     private readonly tablesService: TablesService,
     private readonly tableSessionsService: TableSessionsService,
     private readonly splitOrderService: SplitOrderService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /**
@@ -101,6 +105,10 @@ export class TablesModule implements OnModuleInit {
         tablesService: this.tablesService,
         tableSessionsService: this.tableSessionsService,
         splitOrderService: this.splitOrderService,
+        sendToKitchen: (order_id) => {
+          const store_id = RequestContextService.getStoreId();
+          if (store_id) requestKitchenAutoFire(this.eventEmitter, { store_id, order_id, source: 'vex' });
+        },
       }),
     );
   }

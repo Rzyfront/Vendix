@@ -9,6 +9,7 @@ import {
   kitchenStationDocumentId,
   parseKitchenStationDocumentId,
 } from '../../kitchen-fire/kitchen-station-document.util';
+import { parseKitchenCancelledDocumentId } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
@@ -44,6 +45,14 @@ export interface PrintRequest {
   document_id: string;
   trigger: 'auto' | 'manual';
   cash_register_id?: number;
+}
+
+export interface PrintResolveOptions {
+  /**
+   * QUI-1484 — la comanda sale sola, sin nadie frente a un navegador: el área sin
+   * impresora usa la de tickets de la caja.
+   */
+  kitchen_to_register?: boolean;
 }
 
 interface PrintStation {
@@ -82,12 +91,42 @@ export class PrintDestinationsService {
   ) {}
 
   /** `[]` = la tienda no tiene ninguna regla activa para ese documento. */
-  async resolve(request: PrintRequest): Promise<PrintDestination[]> {
-    const routes = await this.routes.activeRoutes(request.format_type);
-    if (routes.length === 0) return [];
-    return request.format_type === KITCHEN_FORMAT
-      ? this.kitchen(request, routes)
+  async resolve(
+    request: PrintRequest,
+    { kitchen_to_register }: PrintResolveOptions = {},
+  ): Promise<PrintDestination[]> {
+    const kitchen = request.format_type === KITCHEN_FORMAT;
+    const [routes, registerRoutes] = await Promise.all([
+      this.routes.activeRoutes(request.format_type),
+      kitchen && kitchen_to_register ? this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT) : [],
+    ]);
+    if (routes.length === 0 && registerRoutes.length === 0) return [];
+    return kitchen
+      ? this.kitchen(request, routes, registerRoutes)
       : [await this.document(request, routes)];
+  }
+
+  /** ¿Una comanda tiene por dónde salir sin navegador? La del área o la de la caja. */
+  async hasComandaPrinter(): Promise<boolean> {
+    const [kitchen, register] = await Promise.all([
+      this.routes.activeRoutes(KITCHEN_FORMAT),
+      this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT),
+    ]);
+    return kitchen.length > 0 || register.length > 0;
+  }
+
+  /** ¿La cocina física separa una hoja por área? */
+  async separatesKitchenAreas(): Promise<boolean> {
+    return (await this.routes.activeRoutes(KITCHEN_FORMAT)).some((r) => r.kds_id !== null);
+  }
+
+  private async registerTarget(
+    routes: ActivePrintRoute[],
+    orderId: number,
+  ): Promise<PrintTarget | null> {
+    if (routes.length === 0) return null;
+    const cash_register_id = await this.cashRegisterOf(undefined, orderId);
+    return targetOf(pickPrintRoute(routes, { cash_register_id }) ?? routes[0]);
   }
 
   /** Un certificado de retención: no depende de ninguna caja. */
@@ -113,8 +152,11 @@ export class PrintDestinationsService {
   private async kitchen(
     { document_id, trigger }: PrintRequest,
     routes: ActivePrintRoute[],
+    registerRoutes: ActivePrintRoute[],
   ): Promise<PrintDestination[]> {
-    const correction = parseKitchenCorrectionDocumentId(document_id);
+    // QUI-1484 — la hoja «Cancelado» va como una corrección: a la impresora de la original.
+    const cancelled = parseKitchenCancelledDocumentId(document_id);
+    const correction = cancelled ?? parseKitchenCorrectionDocumentId(document_id);
     const station = parseKitchenStationDocumentId(document_id);
     const ticketId = correction?.ticketId ?? station?.ticketId ?? Number(document_id);
     if (!isDbId(ticketId) || (station && !isDbId(station.kdsId))) throw notFound();
@@ -185,6 +227,7 @@ export class PrintDestinationsService {
         : pickPrintRoute(routes, { kds_id: defaultStation.id });
     };
     const number = `#${ticket.daily_number ?? ticket.id}`;
+    const register = await this.registerTarget(registerRoutes, ticket.order_id);
 
     return Promise.all(
       sheets.map(async (sheet) => ({
@@ -192,14 +235,15 @@ export class PrintDestinationsService {
         source_id: ticket.id,
         cash_register_id: null,
         title: [
-          `${correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
+          `${cancelled ? 'Cancelado de comanda' : correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
           stations.get(sheet.kds_id)?.name,
         ]
           .filter(Boolean)
           .join(' · '),
         target:
           (correction && (await this.originalTarget(ticket.id, sheet.kds_id))) ||
-          targetOf(await routeOf(sheet.kds_id)),
+          targetOf(await routeOf(sheet.kds_id)) ||
+          register,
       })),
     );
   }

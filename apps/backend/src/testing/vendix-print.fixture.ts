@@ -20,6 +20,8 @@ const UNIQUE: Record<string, (row: Row) => string> = {
   print_routes: (r) =>
     `${r.store_id}|${r.format_type}|${r.kds_id ?? 0}|${r.cash_register_id ?? 0}`,
   print_jobs: (r) => `${r.store_id}|${r.dedupe_key}`,
+  kitchen_print_tasks: (r) => `${r.store_id}|${r.document_id}`,
+  kitchen_print_devices: (r) => `${r.store_id}`,
 };
 
 const DEFAULTS: Record<string, () => Row> = {
@@ -30,6 +32,11 @@ const DEFAULTS: Record<string, () => Row> = {
     format_type: null, status: 'pending', copies: 1, attempts: 0, claim_id: null, lease_expires_at: null,
     printing_started_at: null, printed_at: null, error_code: null, error_message: null,
   }),
+  kitchen_print_tasks: () => ({
+    status: 'pending', item_ids: [], print_job_ids: [], attempts: 0, claim_id: null, lease_expires_at: null,
+    error_code: null, error_message: null, requested_by: null, queued_at: new Date(), alerted_at: null, printed_at: null,
+  }),
+  kitchen_print_devices: () => ({ last_seen_at: null }),
 };
 
 /** `{ agent: { ... } }` es la forma corta de Prisma de `{ agent: { is: { ... } } }`. */
@@ -153,7 +160,18 @@ export class FakeStoreDb {
         },
       };
     };
-    return new Proxy({}, { get: (_t, name: string) => model(name) });
+    const client: any = new Proxy(
+      {},
+      {
+        get: (_t, name: string) => {
+          if (name === '$transaction') return (run: (tx: unknown) => unknown) => run(client);
+          // `SELECT … FOR UPDATE`: en memoria no hay nada que bloquear.
+          if (name === '$executeRaw') return async () => 1;
+          return model(name);
+        },
+      },
+    );
+    return client;
   }
 }
 

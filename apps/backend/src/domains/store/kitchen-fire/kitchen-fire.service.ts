@@ -42,6 +42,7 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
   confirmsKdsStatusChange,
+  normalizeKitchenMode,
   type HybridPrintPolicy,
   resolveHybridPrintPolicy,
   resolveKitchenMode,
@@ -53,6 +54,11 @@ import {
   DELIVERY_REOPENED_ACTION,
 } from './kds-delivery.util';
 import { loadAutoDeliveryStore, requestAutoDelivery } from './auto-delivery.util';
+import {
+  loadRestaurantSettings,
+  queueComandasInTx,
+  requestKitchenPrint,
+} from './kitchen-auto-fire.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import {
   kitchenTicketRevertTimes,
@@ -1267,6 +1273,7 @@ export class KitchenFireService {
           ticket: fullTicket,
           ts: Date.now(),
         });
+        this.requestComandaPrint(store_id, [fullTicket]);
       }
 
       // QUI-651 — un fire de dos estaciones produce DOS tickets, y cada tablero
@@ -1289,6 +1296,7 @@ export class KitchenFireService {
             ts: Date.now(),
           });
         }
+        this.requestComandaPrint(store_id, others);
       }
     } catch (err) {
       this.logger.warn(
@@ -1691,7 +1699,10 @@ export class KitchenFireService {
 
     // Modo cocina fisico: no existen estaciones, una ronda = un ticket. Todo va
     // al KDS por defecto e ignora `products.kds_id` (solo se ignora, no se toca).
-    const kitchenMode = await resolveKitchenMode(tx, store_id);
+    const restaurant = await loadRestaurantSettings(tx, store_id);
+    const kitchenMode = normalizeKitchenMode(
+      (restaurant as { kitchen_mode?: unknown } | null | undefined)?.kitchen_mode,
+    );
     const isPhysicalKitchen = kitchenMode === 'physical';
 
     const kdsByProduct = new Map<number, number>();
@@ -2082,6 +2093,7 @@ export class KitchenFireService {
 
     const businessDateAsDate = new Date(`${businessDate}T00:00:00.000Z`);
     const ticketIds: number[] = [];
+    const comandas: Array<{ id: number; kds_id: number }> = [];
 
     // Orden estable por kds_id: hace el resultado determinista entre corridas
     // y deja el ticket "primario" (el primero) siempre en la misma estacion.
@@ -2135,6 +2147,7 @@ export class KitchenFireService {
         include: { items: true },
       });
       ticketIds.push(ticket.id);
+      comandas.push({ id: ticket.id, kds_id: kdsId });
 
       // ----------------------------------------------------------- QUI-655
       // Persistir LO CONSUMIDO y propagar la nota, ya con los
@@ -2193,6 +2206,15 @@ export class KitchenFireService {
       allowScheduled: true,
     });
     ticketIds.push(...delivery.createdTicketIds);
+
+    // QUI-1484 — la comanda sale sola: queda en la cola con este mismo envío.
+    await queueComandasInTx(tx, {
+      store_id,
+      order_id: order.id,
+      restaurant,
+      tickets: comandas,
+      requested_by: user_id,
+    });
 
     return {
       // `ticketId` es el ticket PRIMARIO del fire (la estacion de menor id).
@@ -2485,7 +2507,10 @@ export class KitchenFireService {
     }
 
     // Modo cocina fisico: sin estaciones, todo al KDS por defecto (un ticket).
-    const kitchenMode = await resolveKitchenMode(this.prisma, store_id);
+    const restaurant = await loadRestaurantSettings(this.prisma, store_id);
+    const kitchenMode = normalizeKitchenMode(
+      (restaurant as { kitchen_mode?: unknown } | null | undefined)?.kitchen_mode,
+    );
     const isPhysicalKitchen = kitchenMode === 'physical';
 
     const kdsByProduct = new Map<number, number>();
@@ -2745,6 +2770,7 @@ export class KitchenFireService {
     const plainTicketIds: number[] = await this.prisma.$transaction(
       async (tx) => {
         const ids: number[] = [];
+        const comandas: Array<{ id: number; kds_id: number }> = [];
 
         // 6c.i Cancelar los tickets viejos en la MISMA transaccion. Solo
         // se invoca si la razon es `lost_command` — si el operador eligio
@@ -2816,7 +2842,15 @@ export class KitchenFireService {
             include: { items: true },
           });
           ids.push(ticket.id);
+          comandas.push({ id: ticket.id, kds_id: kdsId });
         }
+        await queueComandasInTx(tx, {
+          store_id,
+          order_id: order.id,
+          restaurant,
+          tickets: comandas,
+          requested_by: user_id,
+        });
 
         // Historial de orden: reimpresión sin consumo = `kitchen_fired` con
         // `resend: true`, en el mismo tx que creó los tickets nuevos.
@@ -2890,6 +2924,7 @@ export class KitchenFireService {
           ts: Date.now(),
         });
       }
+      this.requestComandaPrint(store_id, tickets);
     } catch (err) {
       this.logger.warn(
         `Failed to push SSE for resend tickets ${ticketIds.join(', ')}: ${
@@ -3764,6 +3799,7 @@ export class KitchenFireService {
           ts: Date.now(),
         });
       }
+      this.requestComandaPrint(store_id, allTickets);
     } catch (err) {
       this.logger.warn(
         `Failed to build SSE payload for tickets ${result.ticketIds.join(', ')}: ${
@@ -3948,6 +3984,13 @@ export class KitchenFireService {
         kdsIds: createdKdsIds,
         extras: { kds_delivery: true },
       });
+      await queueComandasInTx(tx, {
+        store_id,
+        order_id: orderId,
+        restaurant: (settings as { restaurant?: unknown } | null)?.restaurant,
+        tickets: result.createdTicketIds.map((id, at) => ({ id, kds_id: createdKdsIds[at] })),
+        requested_by: RequestContextService.getUserId(),
+      });
     }
     return result;
   }
@@ -3971,6 +4014,7 @@ export class KitchenFireService {
           ts: Date.now(),
         });
       }
+      this.requestComandaPrint(store_id, tickets);
     } catch (err) {
       this.logger.warn(
         `QUI-1278: no se pudo avisar al KDS de los tickets ${ticketIds.join(', ')}: ${(err as Error).message}`,
@@ -4526,6 +4570,34 @@ export class KitchenFireService {
       it.is_delivery_only === true &&
       (it.status === 'pending' || it.status === 'in_preparation' || it.status === 'ready')
     );
+  }
+
+  /** QUI-1484 — avisa que hay comandas en la cola. Solo si alguna quedó ahí. */
+  private requestComandaPrint(
+    store_id: number,
+    tickets: Array<{ order_id: number; auto_printed_at?: Date | null }>,
+  ): void {
+    const queued = tickets.find((ticket) => ticket.auto_printed_at != null);
+    if (queued) requestKitchenPrint(this.eventEmitter, { store_id, order_id: queued.order_id });
+  }
+
+  /** QUI-1484 — lo cancelado de una comanda que salió sola también sale en papel. */
+  private requestCancelledPrint(
+    store_id: number,
+    ticket: {
+      id: number;
+      order_id: number;
+      auto_printed_at?: Date | null;
+      items?: Array<{ status: string }>;
+    },
+  ): void {
+    if (ticket.auto_printed_at == null) return;
+    if (!ticket.items?.some((item) => item.status === 'cancelled')) return;
+    requestKitchenPrint(this.eventEmitter, {
+      store_id,
+      order_id: ticket.order_id,
+      cancelled_ticket_id: ticket.id,
+    });
   }
 
   /**
@@ -5784,6 +5856,7 @@ export class KitchenFireService {
       ticket: full.ticket,
       ts: Date.now(),
     });
+    this.requestCancelledPrint(store_id, full.ticket);
     try {
       await this.kdsSessionsService.attributeOpenSessionToTicketConsumption(ticketId);
     } catch (err) {
@@ -5890,6 +5963,7 @@ export class KitchenFireService {
         ticket,
         ts: Date.now(),
       });
+      this.requestCancelledPrint(store_id, ticket);
     } catch (err) {
       this.logger.warn(
         `Failed to emit ticket.cancelled for ticket ${ticketId}: ${
@@ -6011,6 +6085,7 @@ export class KitchenFireService {
   ): Promise<void> {
     try {
       const { ticket, store_id } = await this.getTicketForStore(ticketId);
+      this.requestCancelledPrint(store_id, ticket);
       const lines = ticket.items ?? [];
       const dishes = lines.filter((it) => it.is_delivery_only !== true);
       const pendingLines = lines.some(

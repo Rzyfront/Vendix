@@ -575,6 +575,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       // QUI-1301 — solo aplica en cocina híbrida: nada se imprime solo y
       // todas las estaciones imprimen cuando se pide.
       hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
+      // QUI-1484 — apagado: se envía a cocina y se imprime como hoy.
+      kitchen_auto_fire: { enabled: false },
       kds_voice_enabled: false,
       // QUI-1457 — encendido: «Iniciar» y «Listo» abren la ventana de confirmación.
       kds_confirm_status_change: true,

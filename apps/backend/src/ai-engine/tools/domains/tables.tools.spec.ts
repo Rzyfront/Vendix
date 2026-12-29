@@ -280,7 +280,7 @@ describe('tables.tools · K-6/K-7/K-8/K-9 + comensal K-10/K-11', () => {
 
       expect(withoutReadBack(answer)).toEqual({
         resumen:
-          'Agregados 2 plato(s) a Mesa 3 (sesión #55) (borrador, sin disparar a cocina)',
+          'Agregados 2 plato(s) a Mesa 3 (sesión #55). A cocina van solos si la tienda tiene encendido «Enviar a cocina al pedir»; si no, falta enviarlos',
         session_id: 55,
         order_id: 501,
       });
