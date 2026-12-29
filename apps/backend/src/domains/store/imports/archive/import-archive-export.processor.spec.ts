@@ -32,9 +32,9 @@ type World = Awaited<ReturnType<typeof archiveQueryWorld>>;
 
 const BASE = '/api/store/imports/archive';
 
-async function within(fn: (w: World, h: TwoStoreHarness) => Promise<void>): Promise<void> {
+async function within(fn: (w: World, h: TwoStoreHarness) => Promise<void>, sheet_rows?: number): Promise<void> {
   await withTwoStores(async (h) => {
-    const w = await archiveQueryWorld(h);
+    const w = await archiveQueryWorld(h, sheet_rows);
     try {
       await fn(w, h);
     } finally {
@@ -141,6 +141,149 @@ describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
       expect(rows.slice(1).map((r) => r[0])).toEqual(wanted);
       expect(JSON.stringify([job.data, await w.audits('import.archive_export_requested')])).not.toMatch(/52\.?123\.?456/);
       await ask(w, sets[0], { document: '99999999' }).expect(409);
+    });
+  });
+
+  it('filtrado por nombre: solo sus filas, y el nombre buscado no queda en la cola ni en la auditoría (u6-37)', async () => {
+    await within(async (w, h) => {
+      const row = (n: number, name: string) => [`FV-${n}`, '2025-01-01', '900123456', name, '100', 'Ana'];
+      const lines = [SALES, row(1, 'Laura Gómez'), row(2, 'Laura Muñoz'), row(3, 'GÓMEZ LAURA'), row(4, 'Pedro Gómez')];
+      const { sets } = await w.keep(h.a, [{ lines, table: SALES_TABLE, result: out }]);
+      const { data } = (await ask(w, sets[0], { name: 'gomez laura' }).expect(202)).body;
+      expect(data.rows).toBe(2);
+      // The same words are the same download.
+      expect((await ask(w, sets[0], { name: 'Laura GÓMEZ' }).expect(202)).body.data.export_id).toBe(data.export_id);
+      const job = jobOf(w, data.export_id);
+      await w.work(job);
+      const { rows } = await sheetOf((await file(w, data.export_id).expect(200)).body);
+      expect(rows.slice(1).map((r) => [r[0], r[6]])).toEqual([[2, 'Laura Gómez'], [4, 'GÓMEZ LAURA']]);
+      expect(JSON.stringify([job.id, job.data, await w.audits('import.archive_export_requested'), await w.audits('import.archive_export_downloaded')])).not.toMatch(/laura|g[oó]mez/i);
+      await ask(w, sets[0], { name: 'lau' }).expect(409);
+    });
+  });
+
+  it('una tienda con tres descargas en curso recibe el aviso y nada queda en la cola; otra tienda sí pide la suya (u6-37)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(8)], table: SALES_TABLE, result: out }]);
+      const { sets: others } = await w.keep(h.b, [{ lines: [SALES, ...sales(8)], table: SALES_TABLE, result: out }]);
+      const number = (n: number) => ({ number: `FV-${n}` });
+      const ready = (await ask(w, sets[0], number(8)).expect(202)).body.data.export_id;
+      await w.work(jobOf(w, ready));
+      const asked: string[] = [];
+      for (const n of [1, 2, 3]) asked.push((await ask(w, sets[0], number(n)).expect(202)).body.data.export_id);
+      jobOf(w, asked[0]).state = 'active';
+      jobOf(w, asked[1]).state = 'delayed';
+      const queued = w.queue.jobs.size;
+      for (const n of [4, 5, 8]) {
+        const res = await ask(w, sets[0], number(n)).expect(409);
+        expect(JSON.stringify(res.body)).toContain('Ya hay 3 descargas en curso en esta tienda');
+      }
+      expect(w.queue.jobs.size).toBe(queued);
+      // The one that was already made is still there.
+      await file(w, ready).expect(200);
+      expect((await ask(w, sets[0], number(2)).expect(202)).body.data).toMatchObject({ export_id: asked[1], status: 'queued' });
+      expect(await w.audits('import.archive_export_requested')).toHaveLength(4);
+
+      w.as(h.b);
+      await ask(w, others[0], number(1)).expect(202);
+      w.as(h.a);
+      await w.work(jobOf(w, asked[0]));
+      await ask(w, sets[0], number(4)).expect(202);
+      await ask(w, sets[0], number(5)).expect(409);
+    });
+  });
+
+  it('cinco descargas pedidas a la vez no pasan del tope (u6-37)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(8)], table: SALES_TABLE, result: out }]);
+      // Nobody is in the queue when they all look.
+      const add = w.queue.add.getMockImplementation()!;
+      let waiting = 0;
+      let open: () => void = () => undefined;
+      const all = new Promise<void>((resolve) => (open = resolve));
+      w.queue.add.mockImplementation(async (...args) => {
+        if ((waiting += 1) === 5) open();
+        await all;
+        return add(...args);
+      });
+      const statuses = await Promise.all([1, 2, 3, 4, 5].map(async (n) => (await ask(w, sets[0], { number: `FV-${n}` })).status));
+      expect(statuses.filter((s) => s === 202).length).toBeGreaterThan(0);
+      expect(statuses.filter((s) => s === 202).length).toBe(w.queue.jobs.size);
+      expect(w.queue.jobs.size).toBeLessThanOrEqual(3);
+      expect(new Set(statuses)).toEqual(new Set([202, 409]));
+    });
+  });
+
+  it('lo que no cabe en una hoja sigue en otra con sus encabezados, sin perder ni repetir filas (u6-37)', async () => {
+    for (const [cap, sizes] of [[700, [700, 500]], [600, [600, 600]], [1_200, [1_200]]] as const) {
+      await within(async (w, h) => {
+        const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(1_200)], table: SALES_TABLE, result: out }]);
+        const { data } = (await ask(w, sets[0]).expect(202)).body;
+        await w.work(jobOf(w, data.export_id));
+        const book = new Workbook();
+        await book.xlsx.load((await file(w, data.export_id).expect(200)).body as any);
+        const rows = book.worksheets.map((sheet) => {
+          const values: unknown[][] = [];
+          sheet.eachRow((row) => values.push(Array.from({ length: SALES.length + 3 }, (_, i) => row.getCell(i + 1).value)));
+          return values;
+        });
+        expect(rows.map((r) => r.length - 1)).toEqual([...sizes]);
+        for (const [headers] of rows) expect(headers).toEqual(['Fila', 'Estado', 'Detalle', ...SALES]);
+        expect(new Set(book.worksheets.map((sheet) => sheet.name)).size).toBe(sizes.length);
+        expect(rows.flatMap((r) => r.slice(1).map((cells) => [cells[0], ...cells.slice(3)]))).toEqual(sales(1_200).map((cells, i) => [i + 2, ...cells]));
+      }, cap);
+    }
+  });
+
+  it('a las 23 horas se descarga; a las 25 dice que venció aunque el trabajo siga en la cola, y pedirla otra vez la arma de nuevo (u6-37)', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);
+      const { export_id } = (await ask(w, sets[0]).expect(202)).body.data;
+      const job = jobOf(w, export_id);
+      await w.work(job);
+      const made = job.finishedOn;
+      const HOUR = 3_600_000;
+      const clock = jest.spyOn(Date, 'now');
+      try {
+        clock.mockReturnValue(made + 23 * HOUR);
+        expect((await http(w).get(`${BASE}/exports/${export_id}`).expect(200)).body.data).toMatchObject({ status: 'ready', expires_at: new Date(made + 24 * HOUR).toISOString() });
+        await file(w, export_id).expect(200);
+
+        clock.mockReturnValue(made + 25 * HOUR);
+        expect(jobOf(w, export_id)).toBe(job);
+        for (const path of ['', '/file']) {
+          const res = await http(w).get(`${BASE}/exports/${export_id}${path}`).expect(404);
+          expect(JSON.stringify(res.body)).toContain('Esta descarga ya no está disponible. Pídela de nuevo.');
+        }
+        expect(await w.audits('import.archive_export_downloaded')).toHaveLength(1);
+
+        expect((await ask(w, sets[0]).expect(202)).body.data).toMatchObject({ export_id, status: 'queued', expires_at: null });
+        const again = jobOf(w, export_id);
+        expect(again).not.toBe(job);
+        await w.work(again);
+        await file(w, export_id).expect(200);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  it('un nombre de columna más largo que una celda de Excel se corta igual que ella, y el archivo abre (u6-37)', async () => {
+    await within(async (w, h) => {
+      const headers = ['x'.repeat(40_000), `=${'y'.repeat(32_766)}`, 'z'.repeat(32_767)];
+      const { sets } = await w.keep(h.a, headers.map((header) => ({ lines: [['SKU', header], ['A', '1']], result: out })));
+      const names: string[] = [];
+      for (const set of sets) {
+        const { data } = (await ask(w, set).expect(202)).body;
+        await w.work(jobOf(w, data.export_id));
+        const { rows } = await sheetOf((await file(w, data.export_id).expect(200)).body);
+        expect(rows[1].slice(3)).toEqual(['A', '1']);
+        names.push(rows[0][4] as string);
+      }
+      expect(names.map((name) => name.length)).toEqual([32_767, 32_767, 32_767]);
+      for (const cut of names.slice(0, 2)) expect(cut).toMatch(/… \(sigue en el archivo original\)$/);
+      expect(names[1].startsWith("'=y")).toBe(true);
+      expect(names[2]).toBe(headers[2]);
     });
   });
 

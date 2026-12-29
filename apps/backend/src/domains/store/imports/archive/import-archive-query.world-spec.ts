@@ -14,7 +14,7 @@ import { ImportArchiveExportService, type ImportArchiveExportJobData } from './i
 import { ImportArchiveQueryService } from './import-archive-query.service';
 import { ImportArchiveWriterService } from './import-archive-writer.service';
 import { ImportArchiveRepository } from './import-archive.repository';
-import { sha, versionedS3 } from './import-archive.world-spec';
+import { ownTransaction, sha, versionedS3 } from './import-archive.world-spec';
 
 /**
  * World of the u6-04 specs: the real routes with their guard, services, writer
@@ -53,9 +53,10 @@ class UnexpectedErrors extends BaseExceptionFilter {
 /** BullMQ as the service sees it. */
 export class MemoryQueue {
   readonly jobs = new Map<string, any>();
+  private last = 0;
   readonly add = jest.fn(async (name: string, data: ImportArchiveExportJobData, opts: any) => {
     // What goes to Redis: nothing that JSON does not keep.
-    const job: any = { id: opts.jobId, name, data: JSON.parse(JSON.stringify(data)), opts, progress: 0, finishedOn: undefined, state: 'waiting' };
+    const job: any = { id: opts.jobId, name, data: JSON.parse(JSON.stringify(data)), opts, progress: 0, finishedOn: undefined, state: 'waiting', timestamp: (this.last = Math.max(this.last + 1, Date.now())) };
     job.getState = async () => job.state;
     job.updateProgress = async (value: number) => void (job.progress = value);
     job.remove = async () => {
@@ -66,11 +67,13 @@ export class MemoryQueue {
     return job;
   });
   readonly getJob = async (id: string) => this.jobs.get(id);
+  readonly getJobs = async (states: string[]) => [...this.jobs.values()].filter((job) => states.includes(job.state));
 }
 
-export async function archiveQueryWorld(h: TwoStoreHarness) {
+/** `sheet_rows`: rows that fit in a sheet of Excel, to cut one without a million of them. */
+export async function archiveQueryWorld(h: TwoStoreHarness, sheet_rows?: number) {
   const client: any = new Proxy(h.tx as any, {
-    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => unknown) => fn(h.tx) : target[prop]),
+    get: (target, prop) => (prop === '$transaction' ? (fn: (tx: any) => Promise<unknown>) => ownTransaction(h.tx, fn) : target[prop]),
   });
   const prisma: any = new Proxy(client, { get: (target, prop) => (prop === 'withoutScope' ? () => client : target[prop]) });
   const { s3, bucket, hooks } = versionedS3();
@@ -80,7 +83,7 @@ export async function archiveQueryWorld(h: TwoStoreHarness) {
   const access = new ImportRunAccessService(prisma);
   const query = quiet(new ImportArchiveQueryService(prisma, access, s3, new AuditService(prisma), alerts as any));
   const queue = new MemoryQueue();
-  const downloads = quiet(new ImportArchiveExportService(queue as any, query, access, s3, prisma));
+  const downloads = quiet(new ImportArchiveExportService(queue as any, query, access, s3, prisma, sheet_rows));
   const processor = quiet(new ImportArchiveExportProcessor(downloads));
 
   /** Who asks. */
@@ -105,7 +108,8 @@ export async function archiveQueryWorld(h: TwoStoreHarness) {
     void RequestContextService.runIsolated({ ...who, roles: [], is_super_admin: false, is_owner: false, request_id: 'u604' } as any, async () => next());
   });
   app.useGlobalFilters(new UnexpectedErrors(app.getHttpAdapter()));
-  await app.init();
+  // One server for the whole case: one per request ends now and then in a «socket hang up».
+  await app.listen(0, '127.0.0.1');
 
   /** An import that loaded `sheets` (one CSV each) and whose archive is written by the real writer. */
   async function keep(store: HarnessStore, sheets: KeptSheet[], run_values: Record<string, any> = {}) {

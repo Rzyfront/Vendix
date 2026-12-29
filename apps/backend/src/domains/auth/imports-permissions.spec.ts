@@ -8,6 +8,7 @@ import {
   describeDestructiveE2E,
 } from '../../testing/destructive-e2e.guard';
 import { fakeSeedClient } from '../../testing/fake-seed-client';
+import { redactSensitiveRoute } from '../../common/utils/sensitive-route.util';
 import { ImportArchiveController } from '../store/imports/archive/import-archive.controller';
 import { ImportsController } from '../store/imports/imports.controller';
 import { PermissionsGuard } from './guards/permissions.guard';
@@ -267,6 +268,13 @@ describe('u6-00b · permisos del importador: seed, migración y decisiones', () 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('/api/store/imports/archive/7/entries?limit=5&document=[REDACTED]');
     expect(warn.mock.calls[0][0]).not.toContain('52.123');
+  });
+
+  it('ni el nombre, si alguien lo pone en la dirección, solo o junto al documento (u6-37)', () => {
+    const base = '/api/store/imports/archive/kinds/historical_sales/entries';
+    expect(redactSensitiveRoute(`${base}?name=Laura%20G%C3%B3mez&limit=5`)).toBe(`${base}?name=[REDACTED]&limit=5`);
+    expect(redactSensitiveRoute(`${base}?document=52123456&limit=5&name=Laura`)).toBe(`${base}?document=[REDACTED]&limit=5&name=[REDACTED]`);
+    expect(redactSensitiveRoute('/api/store/products?name=Laura')).toBe('/api/store/products?name=Laura');
   });
 
   it('la de archive:export solo inserta su permiso, con lock_timeout y DATA IMPACT', () => {

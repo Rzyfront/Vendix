@@ -30,6 +30,13 @@ export const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 let seq = 0;
 export const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
 
+/** The `$transaction` of a service inside the one of the harness: what it sets for itself ends with it. */
+export async function ownTransaction<T>(tx: any, fn: (tx: any) => Promise<T>): Promise<T> {
+  const done = await fn(tx);
+  for (const plan of ['enable_nestloop', 'enable_mergejoin']) await tx.$executeRawUnsafe(`SET LOCAL ${plan} = on`);
+  return done;
+}
+
 /** The real `S3Service` over a versioned bucket in memory. */
 export function versionedS3() {
   const env: Record<string, string> = {

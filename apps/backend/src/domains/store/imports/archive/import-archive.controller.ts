@@ -22,8 +22,8 @@ import { originalDisposition } from './import-source-archive.controller';
  * «archive» as an id. The route pattern of `export` is the one its permission
  * is seeded with.
  *
- * Searching rows is a POST so that the document of a third party goes in the
- * body: an address is written whole in the log of nginx. It only reads, so it
+ * Searching rows is a POST so that the document or the name of a third party
+ * goes in the body: an address is written whole in the log of nginx. It only reads, so it
  * goes on with the subscription of the store suspended, as every GET does.
  */
 @Controller('store/imports/archive')
@@ -43,6 +43,24 @@ export class ImportArchiveController {
   async list(@Query() query: QueryImportArchivesDto) {
     const { data, total, page, limit } = await this.archive.sets(query);
     return this.responseService.paginated(data, total, page, limit, 'Datos del sistema anterior');
+  }
+
+  @ApiOperation({ summary: 'Tipos de dato guardados, con el total de filas de cada uno' })
+  @Get('kinds')
+  @Permissions(IMPORT_PERMISSIONS.archive_read)
+  async kinds() {
+    return this.responseService.success(await this.archive.kinds(), 'Datos del sistema anterior por tipo');
+  }
+
+  @ApiOperation({ summary: 'Buscar filas de todos los conjuntos de un tipo, de la más reciente a la más antigua' })
+  @Post('kinds/:kind/entries')
+  @HttpCode(200)
+  @SkipSubscriptionGate()
+  @AgentImportGuard('pass', { reason: 'reads_only' })
+  @Permissions(IMPORT_PERMISSIONS.archive_read)
+  async kindEntries(@Param('kind') kind: string, @Body() query: SearchImportArchiveEntriesDto) {
+    const { data, ...meta } = await this.archive.kindEntries(kind, query);
+    return this.responseService.success(data, 'Filas del sistema anterior', meta);
   }
 
   @ApiOperation({ summary: 'Estado de una descarga en Excel pedida antes' })
@@ -72,7 +90,7 @@ export class ImportArchiveController {
     }
   }
 
-  @ApiOperation({ summary: 'Buscar filas de un conjunto por fecha, número, documento del tercero, total o motivo' })
+  @ApiOperation({ summary: 'Buscar filas de un conjunto por fecha, número, documento o nombre del tercero, total o motivo' })
   @Post(':archive_id/entries')
   @HttpCode(200)
   @SkipSubscriptionGate()
