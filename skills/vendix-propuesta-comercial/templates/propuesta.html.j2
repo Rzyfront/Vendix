@@ -116,13 +116,14 @@ h3.sub{font-size:15pt;margin:22px 0 4px}
   <div class="summary">
     <small class="h">Resumen comercial</small>
     <div class="row"><div><b>Plan {{ d.plan.nombre }}  ·  {{ d.plan.ciclo }}</b><i>{{ d.plan.detalle|default("Suscripción de software en la nube · IVA 0%") }}</i></div><div class="v">{{ d.plan.precio|cop }} COP / {{ {"Anual":"año","Mensual":"mes","Trimestral":"trimestre"}[d.plan.ciclo] }}</div></div>
-    <div class="row"><div><b>Puesta en marcha</b><i>Sesión inicial de configuración y capacitación de arranque</i></div><div class="v">Gratis</div></div>
-    <div class="row"><div><b>Sesiones de implementación adicional</b><i>{{ d.implementacion_detalle|default("Instalación técnica, configuración avanzada y personalización de marca") }} · IVA incluido</i></div><div class="v">$40.000 COP / hora</div></div>
+    <div class="row"><div><b>Implementación inicial</b><i>Un solo paquete: 4 horas o 2 visitas, lo que se complete primero</i></div><div class="v">Gratis</div></div>
+    <div class="row"><div><b>Asistencia avanzada, después de la gratuita</b><i>{{ d.implementacion_detalle|default("Configurar equipos, capacitar, cargar información y personalizar") }} · 4 horas o 2 visitas · IVA incluido</i></div><div class="v">$160.000 COP / paquete</div></div>
   </div>
   <div class="cond">
     <h3>Condiciones responsables</h3>
     <p>Los términos, precios y alcances pueden cambiar por infraestructura, mercado, proveedores externos, regulación, crecimiento de uso o cambios solicitados que usted puede sugerir sin problema. Cualquier incremento o decremento será informado con previo aviso y pactado por canales formales, de manera personal o digital.</p>
-    <p>Implementación: $40.000 COP por hora, IVA incluido, acordada antes de cada sesión.</p>
+    <p><b>Asistencia personalizada:</b> al terminar el paquete gratuito, toda visita o sesión adicional se cobra por paquetes de 4 horas a $160.000 COP ($40.000 por hora), IVA incluido. Se acuerda contigo antes de prestarla.</p>
+    <p><b>Facturación electrónica:</b> es opcional en Vendix. {% if d.plan.incluye_fe %}Tu plan la incluye y tú decides si la activas; solo en ese caso necesitas la resolución de numeración de la DIAN y el certificado digital.{% else %}Puedes usar todo tu plan sin ella y, si tu negocio la necesita, pasar a un plan que la incluya.{% endif %}</p>
     {% for c in d.condiciones_extra|default([]) %}<p>{{ c }}</p>{% endfor %}
     <p class="legal">Esta propuesta es una base comercial y no reemplaza el contrato, orden de servicio, términos y condiciones o anexos técnicos que formalicen la relación.</p>
   </div>
