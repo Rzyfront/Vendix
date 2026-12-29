@@ -88,6 +88,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
         user_id: userId,
         is_super_admin: false,
         is_owner: true,
+        roles: ['owner'],
         permissions: [],
       } as never,
       fn,
