@@ -506,10 +506,26 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       // The balance has a question of its own first: it keeps the run from loading.
       if (figures.length < books.length) continue;
       // Nothing of it loads with a value: there is nothing the balance could already have.
-      if (figures.every((f) => f.coming.isZero())) continue;
+      if (figures.every((f) => f.coming.isZero()) && (column !== 'stock' || (await this.countStockToLoad(db, tenant, run_id)) <= loads.stock.length)) continue;
       out.push(subledgersCardOf(column, figures, several, stores.length > books.flatMap((b) => b.stores).length));
     }
     return out;
+  }
+
+  /**
+   * Rows with stock that load. When the review works out the value of fewer,
+   * a zero is not to be trusted: the load would ask what no card did.
+   */
+  private async countStockToLoad(db: Db, tenant: Tenant, run_id: number): Promise<number> {
+    const [found] = await query<{ rows: number }>(
+      db,
+      importScopedSql`SELECT COUNT(*)::int AS rows FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+        WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND r."excluded" = false AND r."status" IN ('valid', 'warning')
+          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+          AND ((t."target_key" IN ('inventory_adjustments', 'org_inventory_adjustments') AND t."movement" = 'initial_stock' AND r."action" = 'create')
+            OR (t."target_key" = 'products' AND r."action" IN ('create', 'update') AND COALESCE(r."data" ->> 'stock_quantity', '') !~ '^\\s*0*([.,]0*)?\\s*$'))`,
+    );
+    return Number(found?.rows ?? 0);
   }
 
   /**

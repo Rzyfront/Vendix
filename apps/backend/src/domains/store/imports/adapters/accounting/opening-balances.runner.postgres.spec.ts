@@ -3441,8 +3441,9 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         await execute(store, b.job);
         expect(await failedOf(b.job)).toEqual([expect.objectContaining({ code: 'opening_unanswered', message: expect.stringContaining('ya no les queda saldo de inventario') })]);
         expect([await a.units(), await b.units(), await booked(store, '1435')]).toEqual([10, 0, 100]);
-        // Reviewed again, «Sí» is no longer there.
+        // Reviewed again, with its rows as a review leaves them, «Sí» is no longer there.
         await db().import_decisions.deleteMany({ where: { run_id: b.job.run_id } });
+        await db().import_staging_rows.updateMany({ where: { run_id: b.job.run_id }, data: { status: 'valid' } });
         expect((await subledgersOf(store, b.job))[0].options.map((o) => o.value)).toEqual(['no']);
       });
 
@@ -3815,6 +3816,11 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         await load(store, [holding(60)]);
         const [free, later] = [await stockRun(store, [{ quantity: 6, unit_cost: 0 }]), await stockRun(store, [{ quantity: 6, unit_cost: undefined as never }])];
         for (const { job } of [free, later]) expect(await subledgersOf(store, job)).toEqual([]);
+        // A product the review does not know has no value yet, which is not $0.
+        const owners = ownersOf.get(later.job.run_id)!;
+        ownersOf.set(later.job.run_id, new Map());
+        expect(await subledgersOf(store, later.job)).toMatchObject([{ column: 'stock', details: { books: [{ coming: '0.00' }] } }]);
+        ownersOf.set(later.job.run_id, owners);
         postStockEntries();
         await done(store, free.job);
         expect(await free.units()).toBe(6);

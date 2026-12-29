@@ -1282,7 +1282,7 @@ Un balance trae inventario (1435), clientes (1305) y proveedores (2205). Si adem
 **D17 por separado (u5-39, `subledgers-card.ts`).** Una tarjeta de la clase `opening_includes_subledgers` por `column` = `stock`, `receivables`, `payables`, solo por lo que esta importación carga. Cada una compara, por contabilidad, el saldo del balance en la cuenta de 4 dígitos de la llave del mapeo con lo que se va a cargar; al balance se le resta lo que otra importación vigente ya cargó con «Sí».
 - El balance no trae ese saldo → solo se ofrece «No»: genera su asiento. Si lo trae al lado contrario, o falta la cuenta en Mapeo de cuentas, la tarjeta lo dice así.
 - Con un saldo inicial vigente que se queda junto al de la importación («Cargar igual»), se comparan los dos sumados; el que se reemplaza no cuenta. Hasta responder `opening_exists` no se pregunta D17. Al cargar se compara también lo que le queda al vigente: si otra importación usó una parte, se vuelve a preguntar (u5-57).
-- Si no hay nada que cargar (todas las filas por fuera, o inventario en $0) no se pregunta, y la carga no exige respuesta (u5-57).
+- Si no hay nada que cargar (todas las filas por fuera, o inventario que se sabe en $0) no se pregunta, y la carga no exige respuesta (u5-57).
 - Una hoja de cartera que falló a medias cuenta los documentos que sí cargó; los que no entraron no descuentan nada (u5-57).
 - Lo ya usado se suma al centavo por fila, como sus asientos.
 - Coinciden → recomienda «Sí». No coinciden → muestra los dos valores y la diferencia, no recomienda nada y «Sí» pide escribir CARGAR.
