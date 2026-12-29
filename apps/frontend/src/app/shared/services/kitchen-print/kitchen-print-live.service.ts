@@ -47,8 +47,8 @@ const FOLLOW_MS = [3_000, 6_000, 12_000, 30_000];
 
 /**
  * QUI-1484 — comandas que salen solas donde está la impresora. Con «Enviar a
- * cocina al pedir» encendido: cualquier pantalla ve lo que no salió, y quien pidió se entera si ya salió. Apagado no
- * consulta nada.
+ * cocina al pedir» encendido: cualquier pantalla ve lo que no salió, y quien pidió
+ * se entera si ya salió. Apagado no consulta nada.
  */
 @Injectable({ providedIn: 'root' })
 export class KitchenPrintLiveService {

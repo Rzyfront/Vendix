@@ -7,6 +7,7 @@ import {
   signal,
   computed,
   DestroyRef,
+  Injector,
   afterNextRender,
   effect,
   untracked,
@@ -47,7 +48,6 @@ import { WeeklyReportService } from '../../modules/store/weekly-report/services/
 import { PqrAdminService } from '../../modules/store/pqr/services/pqr-admin.service';
 import { PrintIssuesNoticeComponent } from '../../../shared/components/print-issues/print-issues-notice.component';
 import { VendixPrintLiveService } from '../../../shared/services/vendix-print/vendix-print-live.service';
-import { BrowserPrintStationService } from '../../../shared/services/vendix-print/browser-print-station.service';
 import { KitchenPrintLiveService } from '../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { VENDIX_PRINT_PERMISSIONS } from '../../../shared/services/vendix-print/vendix-print.models';
 import { ArrivalBannerComponent } from '../components/arrival-banner/arrival-banner.component';
@@ -688,7 +688,14 @@ export class StoreAdminLayoutComponent {
       untracked(() => (storeId ? vendixPrint.start() : vendixPrint.stop()));
     });
     // QUI-1494: si este navegador es un equipo que imprime, saca lo suyo.
-    inject(BrowserPrintStationService);
+    const injector = inject(Injector);
+    effect(() => {
+      if (!vendixPrint.summary()?.this_agent) return;
+      import('../../../shared/services/vendix-print/browser-print-station.service')
+        .then(({ BrowserPrintStationService }) => injector.get(BrowserPrintStationService))
+        // Sin internet: se vuelve a intentar con el siguiente aviso.
+        .catch(() => undefined);
+    });
     // QUI-1484: comandas que salen solas, solo con la opción encendida.
     const kitchenPrint = inject(KitchenPrintLiveService);
     const kitchenPrintStoreId = computed(() =>

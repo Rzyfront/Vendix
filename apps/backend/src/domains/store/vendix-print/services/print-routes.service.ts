@@ -55,7 +55,7 @@ const ROUTE_VIEW = {
   printer: { select: { name: true, is_active: true, is_available: true } },
 } as const;
 
-interface SavedRoute extends PrintRouteScope {
+export interface SavedRoute extends PrintRouteScope {
   id: number;
   format_type: RouteFormat;
   printer_id: number;

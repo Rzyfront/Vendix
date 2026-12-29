@@ -65,6 +65,7 @@ describe('Avisos de falla de Vendix Print', () => {
     api.jobs.and.returnValue(of(jobs));
     summary.set({
       direct_formats: [],
+      this_agent: null,
       needs_attention: jobs.length,
       waiting_offline: 0,
       printers: [printer(7, 'Cocina'), printer(8, 'Barra')],
@@ -136,7 +137,7 @@ describe('Avisos de falla de Vendix Print', () => {
   });
 
   it('dice en una línea qué no salió y qué espera a un equipo desconectado', async () => {
-    summary.set({ direct_formats: [], needs_attention: 1, waiting_offline: 2, printers: [] });
+    summary.set({ direct_formats: [], this_agent: null, needs_attention: 1, waiting_offline: 2, printers: [] });
     await settle();
     expect(page().querySelector('[data-testid="print-issues-notice"]')?.textContent).toContain(
       '1 impresión no salió · 2 impresiones esperan a un equipo desconectado',
