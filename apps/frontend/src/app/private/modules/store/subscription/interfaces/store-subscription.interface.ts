@@ -32,8 +32,8 @@ export interface SubscriptionPlan {
    * = plan without AI (API plan): no badge.
    */
   ai_pool?: AiPoolLimitsView | null;
-  /** QUI-1297: minutos mensuales de voz incluidos en el plan. */
-  voice_monthly_minutes?: number | null;
+  /** QUI-1477: el plan trae voz; gasta el mismo saldo de IA. */
+  includes_voice?: boolean;
   /**
    * Plan terms and conditions. When present the checkout shows them with a
    * required checkbox; the commit sends `terms_version` back.

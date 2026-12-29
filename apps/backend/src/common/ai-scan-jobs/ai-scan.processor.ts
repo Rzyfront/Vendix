@@ -77,6 +77,7 @@ export class AiScanProcessor extends WorkerHost {
               files,
               params: data.params ?? {},
               context: ctx,
+              ...(job.id ? { jobId: String(job.id) } : {}),
               reportProgress: async (progress) => {
                 try {
                   // `at`: a job that keeps reporting is alive, not stalled

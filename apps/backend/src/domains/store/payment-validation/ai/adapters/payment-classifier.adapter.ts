@@ -148,9 +148,9 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
       cost_usd: result.cost > 0 ? result.cost : null,
       error_code: result.ok ? null : result.reason,
     });
-    if (tokens > 0) await this.charge(storeId, tokens, `${dedupId}:decisions`);
-
     if (!result.ok || !isAiVerdict(result.choice)) return null;
+    // QUI-1477: only an answer that is used takes one classification.
+    await this.charge(storeId, `${dedupId}:decisions`);
     return { verdict: result.choice, confidence: result.confidence, reason: null };
   }
 
@@ -181,9 +181,9 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
     }
   }
 
-  private async charge(storeId: number, tokens: number, dedupId: string): Promise<void> {
+  private async charge(storeId: number, dedupId: string): Promise<void> {
     try {
-      await this.aiPool.consume(storeId, tokens, dedupId);
+      await this.aiPool.consumeUse(storeId, 'classification', 1, dedupId);
     } catch {
       this.logger.warn(`payment decisions pool charge failed store=${storeId} dedup=${dedupId}`);
     }

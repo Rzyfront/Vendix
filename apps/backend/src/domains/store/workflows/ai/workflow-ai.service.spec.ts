@@ -316,8 +316,13 @@ describe('WorkflowAiService', () => {
     it('transcribe returns the text and writes one success ledger row', async () => {
       const { service, ai, create } = build();
       ai.runTranscription.mockResolvedValue({ success: true, text: ' Hola ', model: 'stt', usage: { totalTokens: 12 } });
-      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
-      expect(ai.runTranscription).toHaveBeenCalledWith('vexi_voice_stt', { inputAudio: { data: 'YWJj', format: 'mp3' } });
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' }, 'step:1');
+      expect(ai.runTranscription).toHaveBeenCalledWith(
+        'vexi_voice_stt',
+        { inputAudio: { data: 'YWJj', format: 'mp3' } },
+        undefined,
+        'step:1',
+      );
       expect(r).toMatchObject({ status: 'success', value: { text: 'Hola' }, tokens: { total: 12 } });
       expect(create.mock.calls[0][0].data).toMatchObject({ purpose: 'ai_step', status: 'success', total_tokens: 12, stage_key: 'voz' });
     });
@@ -326,8 +331,23 @@ describe('WorkflowAiService', () => {
       const { service, ai } = build();
       ai.runSpeech.mockResolvedValue({ success: true, audioBase64: 'SUQz', contentType: 'audio/mpeg' });
       const r = await service.speak({ ...ref, appKey: 'vexi_voice_tts' }, 'Hola');
-      expect(ai.runSpeech).toHaveBeenCalledWith('vexi_voice_tts', { text: 'Hola' });
+      expect(ai.runSpeech).toHaveBeenCalledWith('vexi_voice_tts', { text: 'Hola' }, undefined, {
+        chargeId: undefined,
+      });
       expect(r).toMatchObject({ status: 'success', value: { audioBase64: 'SUQz', contentType: 'audio/mpeg' } });
+    });
+
+    it('QUI-1477: an audio that could not be saved fails as retryable', async () => {
+      const { service, ai } = build();
+      ai.runSpeech.mockImplementation(async (_key, _vars, _options, execution) => {
+        const answer = { success: true, audioBase64: 'SUQz' };
+        await execution.deliver(answer);
+        return answer;
+      });
+      const deliver = jest.fn().mockRejectedValue(new Error('S3'));
+      const r = await service.speak({ ...ref, appKey: 'vexi_voice_tts' }, 'Hola', { deliver });
+      expect(deliver).toHaveBeenCalledWith({ audioBase64: 'SUQz', contentType: 'audio/mpeg' });
+      expect(r).toMatchObject({ status: 'failed', error: 'S3', retryable: true });
     });
 
     it('with the quota used up the audio call is skipped and recorded', async () => {

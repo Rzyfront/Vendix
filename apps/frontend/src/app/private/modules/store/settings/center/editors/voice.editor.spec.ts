@@ -3,7 +3,7 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
-import { VoiceUsageService } from '../../../../../../core/services/voice-usage.service';
+import { type VoiceUsage, VoiceUsageService } from '../../../../../../core/services/voice-usage.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { PanelVoiceSelectorComponent } from '../../../../../../shared/components/panel-voice-selector/panel-voice-selector.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -43,7 +43,7 @@ describe('VoiceEditor', () => {
       settings = { ...settings, ...changes };
       return of({ data: settings });
     });
-    const usage = { enabled: true, used: 600, cap: 1800 };
+    const usage: VoiceUsage = { enabled: true, used: 600, balance: { tokens: 6_400_000, from: 'window', paused: null }, minuteTokens: 320_000 };
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -76,7 +76,7 @@ describe('VoiceEditor', () => {
   it('empieza en la del dispositivo y muestra lo gastado y lo que queda', () => {
     expect(option('device')!.getAttribute('aria-checked')).toBe('true');
     expect(el().textContent).toContain('10 min');
-    expect(el().textContent).toContain('Quedan 20 min de 30 min este mes');
+    expect(el().textContent).toContain('que alcanza para 20 min de voz');
     expect(drafts.dirty()).toBeFalse();
   });
 

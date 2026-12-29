@@ -3,11 +3,11 @@ import { Injectable, Injector, inject } from '@angular/core';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { PanelVoicePreferencesService } from './panel-voice-preferences.service';
 import {
-  VOICE_COST_MESSAGE,
   type VoiceUsage,
   VoiceUsageService,
   hasVoiceBalance,
   voiceBalanceMessage,
+  voiceCostMessage,
 } from './voice-usage.service';
 
 const TITLE = 'Ahora habla la voz del dispositivo';
@@ -30,7 +30,7 @@ export class VoiceMoveNoticeService {
     this.toast.show({
       title: TITLE,
       description: canPay
-        ? `Es gratis. La Voz de Vendix gasta saldo de IA. ${VOICE_COST_MESSAGE} ${voiceBalanceMessage(usage)}`
+        ? `Es gratis. La Voz de Vendix no. ${voiceCostMessage(usage)} ${voiceBalanceMessage(usage)}`
         : 'Es gratis y no gasta saldo de IA.',
       variant: 'info',
       duration: canPay ? 0 : 6000,

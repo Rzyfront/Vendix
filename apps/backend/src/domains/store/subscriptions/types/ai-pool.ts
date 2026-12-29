@@ -24,6 +24,9 @@
  * Messages are never counted: the customer sees an approximation of how many
  * messages the tokens are worth (R26, ~200 000 tokens per message).
  *
+ * Images, voice, dictation and classifications spend the same tokens through
+ * an equivalence the super admin can change (QUI-1477, `ai-pool-rates.ts`).
+ *
  * Phase 2 (paid top-up, T7) plugs in through the `topupTokens` argument of
  * `aiPoolBlockingWindow` (always 0 today).
  *
@@ -62,9 +65,9 @@ export const AI_POOL_TIER_MONTHLY_TOKENS: Record<AiPoolTier, number> = {
 };
 
 /**
- * QUI-1297 — tope mensual compartido de voz generada con IA (segundos por mes)
- * según el nivel de IA del plan: Esencial 30 min, Potenciada 150 min, Turbo 300 min.
- * Igual sin importar si el ciclo de cobro es mensual, trimestral o anual.
+ * QUI-1297 — segundos de voz con que nace un plan según su nivel de IA. Desde
+ * QUI-1477 no frenan a nadie (la voz gasta el saldo único): el valor solo dice
+ * que el plan incluye voz, y 0 que no la incluye.
  */
 export const AI_VOICE_TIER_MONTHLY_SECONDS: Record<AiPoolTier, number> = {
   esencial: 1_800,
@@ -116,14 +119,6 @@ export function voiceMonthlySecondsFromPlan(plan: {
     if (Number.isFinite(cap) && cap > 0) return Math.floor(cap);
   }
   return defaultVoiceSecondsForTier(plan.ai_tier);
-}
-
-export function voiceMonthlyMinutesFromPlan(
-  plan: Parameters<typeof voiceMonthlySecondsFromPlan>[0],
-): number | null {
-  const seconds = voiceMonthlySecondsFromPlan(plan);
-  if (seconds === null) return null;
-  return Math.round(seconds / 60);
 }
 
 /** Week = 45 % of the month, 5 h = 20 % of the month (R4, QUI-1473). */
@@ -469,6 +464,14 @@ export function aiPoolBlockingWindow(
   return latestRenewal(status.windows.filter((w) => w.level === 'paused')) ?? null;
 }
 
+/** Tokens the plan can still pay: the least any of its windows has left. */
+export function aiPoolPlanLeft(status: AiPoolStatus): number {
+  return Math.max(
+    0,
+    Math.min(...status.windows.map((w) => w.tokens_cap - w.tokens_used)),
+  );
+}
+
 /** Most a message in progress may go past a full window (QUI-1473). */
 export function aiPoolOverrunTokens(windowTokensCap: number): number {
   // A tiny custom plan never gets more overrun than its own 5-hour window.
@@ -533,6 +536,43 @@ export function aiPoolWarningMessage(
     ? ` Se renueva en ${formatWait(new Date(window.resets_at).getTime() - now.getTime())}.`
     : '';
   return `Tu tienda lleva el ${window.percent} % del tope de IA ${AI_POOL_WINDOW_LABELS[window.key]} de su plan.${pace}${renews}`;
+}
+
+/**
+ * QUI-1477 — the window without room for a use of `needed` tokens (an image),
+ * or `null` when it fits. A full fresh window always fits it, so a small
+ * custom plan is never locked out for good.
+ */
+export function aiPoolShortWindow(
+  status: AiPoolStatus,
+  needed: number,
+): AiPoolWindowStatus | null {
+  const short = status.windows.filter(
+    (w) => w.tokens_cap - w.tokens_used < Math.min(needed, w.tokens_cap),
+  );
+  return latestRenewal(short) ?? null;
+}
+
+/** Customer-facing: the image does not fit in what is left (QUI-1477). */
+export function aiPoolImageShortMessage(
+  window: AiPoolWindowStatus,
+  needed: number,
+  now: Date,
+): string {
+  const renews = window.resets_at
+    ? `Se renueva en ${formatWait(new Date(window.resets_at).getTime() - now.getTime())}; también puedes comprar una recarga en Suscripción.`
+    : 'Puedes comprar una recarga en Suscripción.';
+  return `Crear esta imagen gasta ${approxMessagesText(needed)} de IA y a tu tienda le queda menos en el tope ${AI_POOL_WINDOW_LABELS[window.key]} de su plan. ${renews}`;
+}
+
+/** «unos 2 mensajes», «1 mensaje y medio»: rounded to half a message. */
+export function approxMessagesText(tokens: number): string {
+  const halves = Math.round((Math.max(0, tokens) / AI_POOL_TOKENS_PER_MESSAGE) * 2);
+  if (halves < 1) return 'menos de medio mensaje';
+  if (halves === 1) return 'medio mensaje';
+  const whole = Math.floor(halves / 2);
+  const half = halves % 2 === 1 ? ' y medio' : '';
+  return whole === 1 ? `1 mensaje${half}` : `unos ${whole} mensajes${half}`;
 }
 
 function formatWait(ms: number): string {

@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import {
   VexiSpeechSegmenter,
   firstSentenceEnd,
@@ -416,6 +417,24 @@ describe('VexiSpeechService', () => {
     );
     // Retries wait real milliseconds in production; specs record them instead.
     jest.spyOn(service as any, 'wait').mockResolvedValue(undefined);
+  });
+
+  describe('voice and the AI balance (QUI-1477)', () => {
+    it('without balance it stops at once instead of retrying', async () => {
+      aiEngine.runSpeech.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.AI_POOL_001),
+      );
+      expect(isSynthesisLoss(await service.synthesize('Hola', params))).toBe(true);
+      expect(aiEngine.runSpeech).toHaveBeenCalledTimes(1);
+    });
+
+    it('the shared fillers are not charged to the store', async () => {
+      prisma.ai_engine_applications.findUnique.mockResolvedValue(null);
+      await service.warmFillers();
+      expect(aiEngine.runSpeech).toHaveBeenCalledTimes(VOICE_FILLERS.length);
+      for (const call of aiEngine.runSpeech.mock.calls)
+        expect(call[3]).toEqual({ platformAudio: true });
+    });
   });
 
   describe('resolveParams', () => {
@@ -992,7 +1011,7 @@ describe('VexiSpeechService', () => {
       expect(complete).toBe(true);
       // Every call went to the profile's provider config, never the app's.
       for (const call of aiEngine.runSpeech.mock.calls) {
-        expect(call[3]).toEqual({ configId: 20 });
+        expect(call[3]).toEqual({ configId: 20, deliver: expect.any(Function) });
         expect(call[2]).toEqual(
           expect.objectContaining({
             voice: 'Puck',

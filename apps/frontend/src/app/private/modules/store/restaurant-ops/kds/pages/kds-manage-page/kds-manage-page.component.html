@@ -179,12 +179,9 @@
             <strong>Voz de Vendix este mes:</strong>
             @if (!quota.enabled) {
               No incluida en tu plan (puedes usar la voz del dispositivo, que es gratis).
-            } @else if (quota.cap === null) {
-              {{ formatVoiceMinutes(quota.used) }} usados · Sin límite.
             } @else {
-              {{ formatVoiceMinutes(quota.used) }} usados ·
-              {{ formatVoiceMinutes(voiceQuotaRemaining(quota)) }} disponibles de
-              {{ formatVoiceMinutes(quota.cap) }} (compartidos con Vex y Vexi).
+              {{ formatVoiceMinutes(quota.used) }} usados entre la cocina, Vex y Vexi.
+              Salen del saldo de IA de la tienda.
             }
           </p>
         }

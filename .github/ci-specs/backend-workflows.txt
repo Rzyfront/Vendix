@@ -4,10 +4,14 @@ src/ai-engine/ai-agent.long-tasks.spec.ts
 src/ai-engine/ai-agent.no-progress.spec.ts
 src/ai-engine/ai-agent.parallel-reads.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
+src/ai-engine/ai-engine.pool-dedup.spec.ts
+src/ai-engine/ai-engine.pool-uses.spec.ts
 src/ai-engine/ai-config-security.spec.ts
 src/ai-engine/ai-engine.reload.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
+src/ai-engine/ai-engine.service.plan-gate.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
+src/ai-engine/guardrail/agent-guardrail.service.spec.ts
 src/ai-engine/classifier/classifier-client.service.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
 src/ai-engine/sandbox/codemode-bridge.service.spec.ts
@@ -20,6 +24,7 @@ src/ai-engine/tools/ai-tool-registry.merge.spec.ts
 src/ai-engine/tools/ai-tool-registry.spec.ts
 src/ai-engine/tools/applied-output.spec.ts
 src/ai-engine/tools/domains/accounting.tools.spec.ts
+src/ai-engine/tools/domains/ai-toolbox.generate-image.spec.ts
 src/ai-engine/tools/domains/bulk-purchase-orders.tools.spec.ts
 src/ai-engine/tools/domains/bulk-recipes.tools.spec.ts
 src/ai-engine/tools/domains/code-execution.code-mode.spec.ts
@@ -62,6 +67,7 @@ src/ai-engine/tools/tool-page.spec.ts
 src/ai-engine/tools/tool-router.agent-core.spec.ts
 src/ai-engine/tools/tool-router.service.spec.ts
 src/ai-engine/tools/tool-sheets.spec.ts
+src/ai-engine/vex-classifier.service.spec.ts
 src/ai-engine/vex-classifier.regression.spec.ts
 src/common/access/home-panels.parity.spec.ts
 src/common/access/module-industries.parity.spec.ts
@@ -73,6 +79,7 @@ src/common/ai-ingest/documents/queued-document.spec.ts
 src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
+src/common/ai-scan-jobs/ai-job-failure.util.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/banks/colombian-banks.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
@@ -117,6 +124,7 @@ src/domains/platform-crm/platform-crm-links.controller.spec.ts
 src/domains/platform-crm/platform-crm-links.service.spec.ts
 src/domains/platform-crm/platform-crm.seed.spec.ts
 src/domains/platform-crm/platform-permission-assignment.spec.ts
+src/domains/public/subscriptions/public-plans.service.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
@@ -166,6 +174,7 @@ src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/addresses/addresses.customer-locations.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
+src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
@@ -511,6 +520,7 @@ src/domains/store/products/products-bulk-edit.relations-adjustments.spec.ts
 src/domains/store/products/products-bulk-edit.service.spec.ts
 src/domains/store/products/products-bulk-edit.units.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
+src/domains/store/products/products-image-scan.spec.ts
 src/domains/store/products/products.service.spec.ts
 src/domains/store/products/services/packaging.util.spec.ts
 src/domains/store/products/services/product-catalog-filters.util.spec.ts
@@ -543,6 +553,14 @@ src/domains/store/service-stations/booking-offer/booking-offer.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
 src/domains/store/settings/settings.service.rnt.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
+src/domains/store/subscriptions/contracts/ai-usage-groups.contract.spec.ts
+src/domains/store/subscriptions/controllers/subscription-access.controller.agent-usage.spec.ts
+src/domains/store/subscriptions/services/agent-quota.service.spec.ts
+src/domains/store/subscriptions/services/ai-pool-detail.service.spec.ts
+src/domains/store/subscriptions/services/ai-pool.redis.spec.ts
+src/domains/store/subscriptions/services/ai-pool.service.spec.ts
+src/domains/store/subscriptions/types/ai-pool-rates.spec.ts
+src/domains/store/subscriptions/types/ai-pool.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
 src/domains/store/tables/order-table-assignment.spec.ts
@@ -564,6 +582,10 @@ src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/wallet/wallet.service.cash-movement.spec.ts
+src/domains/store/vexi/vexi-realtime.service.spec.ts
+src/domains/store/vexi/vexi-speech.pipeline.spec.ts
+src/domains/store/vexi/vexi-speech.service.spec.ts
+src/domains/store/vexi/vexi.controller.voice-quota.spec.ts
 src/domains/store/withholding-tax/withholding-flow.service.spec.ts
 src/domains/store/withholding-tax/withholding-resolver.service.spec.ts
 src/domains/store/withholding-tax/withholding-tax.controller.spec.ts
@@ -608,6 +630,7 @@ src/domains/store/workflows/engine/producers/purchase-payment.producers.spec.ts
 src/domains/store/workflows/engine/workflow-action-registry.spec.ts
 src/domains/store/workflows/engine/workflow-actions.spec.ts
 src/domains/store/workflows/engine/workflow-advanced-engine.spec.ts
+src/domains/store/workflows/engine/workflow-ai-media.spec.ts
 src/domains/store/workflows/engine/workflow-ai-step.spec.ts
 src/domains/store/workflows/engine/workflow-assignment.access.spec.ts
 src/domains/store/workflows/engine/workflow-assignment.spec.ts
@@ -661,6 +684,8 @@ src/domains/store/workflows/templates/workflow-templates.service.spec.ts
 src/domains/store/workflows/workflows.controllers.spec.ts
 src/domains/superadmin/ai-engine/ai-api-keys.service.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.controller.app-health.spec.ts
+src/domains/superadmin/subscriptions/services/active-subscriptions.service.spec.ts
+src/domains/superadmin/subscriptions/services/ai-pool-rates-admin.service.spec.ts
 src/domains/superadmin/ai-engine/ai-engine.service.spec.ts
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts
 src/domains/superadmin/support/support.service.stats.spec.ts

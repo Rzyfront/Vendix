@@ -105,11 +105,17 @@ export class WorkflowAiMediaService {
       stageKey: stage.key,
     };
     const data = instance.data ?? {};
+    // QUI-1477: the retries of this stage entry charge a single audio.
+    const chargeId = `workflow-ai:${instance.id}:${stage.key}:${instance.stage_entry_seq}`;
 
     if (ai.task === 'transcribe') {
       const audio = await this.readAudio(data[input]);
       if (!audio) return { failure: aiStepFailure('no_input') };
-      const result = await this.ai.transcribe({ ...ref, appKey: WORKFLOW_TRANSCRIBE_APP_KEY }, audio);
+      const result = await this.ai.transcribe(
+        { ...ref, appKey: WORKFLOW_TRANSCRIBE_APP_KEY },
+        audio,
+        chargeId,
+      );
       if (result.status !== 'success') return this.failed(result);
       const field = (definition.fields ?? []).find((f) => f.key === output);
       const max = field?.type === 'text' ? MAX_TEXT : MAX_TEXTAREA;
@@ -122,26 +128,32 @@ export class WorkflowAiMediaService {
 
     const text = typeof data[input] === 'string' ? (data[input] as string).trim() : '';
     if (!text) return { failure: aiStepFailure('no_input') };
+    let fileId = 0;
     const result = await this.ai.speak(
       { ...ref, appKey: WORKFLOW_SPEAK_APP_KEY },
       text.slice(0, MAX_SPEAK_CHARS),
+      {
+        chargeId,
+        deliver: async ({ audioBase64, contentType }) => {
+          const mimeType = contentType.split(';')[0].trim() || 'audio/mpeg';
+          const file = await this.files.upload({
+            buffer: Buffer.from(audioBase64, 'base64'),
+            originalName: `${instance.reference}-${stage.key}.${extensionOf(mimeType)}`,
+            mimeType,
+            source: 'generated',
+            folder: `workflows/${instance.id}`,
+            actor: AI_ACTOR,
+          });
+          fileId = file.id;
+        },
+      },
     );
     if (result.status !== 'success') return this.failed(result);
-    const buffer = Buffer.from(result.value.audioBase64, 'base64');
-    const mimeType = result.value.contentType.split(';')[0].trim() || 'audio/mpeg';
-    const file = await this.files.upload({
-      buffer,
-      originalName: `${instance.reference}-${stage.key}.${extensionOf(mimeType)}`,
-      mimeType,
-      source: 'generated',
-      folder: `workflows/${instance.id}`,
-      actor: AI_ACTOR,
-    });
     return {
-      answer: { values: { [output]: file.id }, confidence: null, reason: null },
+      answer: { values: { [output]: fileId }, confidence: null, reason: null },
       model: result.model,
       tokens: result.tokens,
-      attach: { fieldKey: output, fileId: file.id },
+      attach: { fieldKey: output, fileId },
     };
   }
 

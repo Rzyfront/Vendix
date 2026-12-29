@@ -143,16 +143,17 @@ describe('AiPoolService', () => {
   it('consume adds the real tokens to the three windows, deduplicated', async () => {
     await build().consume(STORE, 1234.9, 'req-1:call-1:pool', now);
     const args = redis.eval.mock.calls[0];
-    expect(args.slice(1, 8)).toEqual([
-      5,
+    expect(args.slice(1, 9)).toEqual([
+      6,
       monthKey,
       weekKey,
       `ai:pool:${STORE}:s`,
       `ai:pool:dedup:${STORE}:${anchor.getTime()}`,
       paceKey(0),
+      `ai:pool:${STORE}:d:${anchor.getTime()}`,
       'req-1:call-1:pool',
     ]);
-    expect(args[8]).toBe(1234);
+    expect(args[9]).toBe(1234);
   });
 
   it('consume without a dedup id is a bug; zero tokens do nothing', async () => {
@@ -442,7 +443,7 @@ describe('AiPoolService', () => {
       });
     });
 
-    const planEvals = () => redis.eval.mock.calls.filter((c) => c[1] === 5);
+    const planEvals = () => redis.eval.mock.calls.filter((c) => c[1] === 6);
 
     it('plan full + live top-up: allowed, charged ONLY to the top-up', async () => {
       store[monthKey] = '50000000';
@@ -521,7 +522,7 @@ describe('AiPoolService', () => {
       await service.consume(STORE, 1_500, 'req-5:pool', now);
       expect(topups[0].used).toBe(1_000);
       expect(planEvals()).toHaveLength(1);
-      expect(planEvals()[0][8]).toBe(500);
+      expect(planEvals()[0][9]).toBe(500);
 
       const d = await service.check(STORE, now);
       expect(d).toMatchObject({ allowed: false, source: 'plan' });
@@ -548,6 +549,93 @@ describe('AiPoolService', () => {
     it('without the top-up service (not wired): the pause stands', async () => {
       store[monthKey] = '50000000';
       expect((await build().check(STORE, now)).allowed).toBe(false);
+    });
+  });
+
+  describe('QUI-1477: one balance for images, voice and classifications', () => {
+    const charge = () => redis.eval.mock.calls.filter((c) => c[1] === 6);
+    const service = (rates?: object, topupTokens = 0) =>
+      new AiPoolService(
+        resolver as never,
+        redis as never,
+        events as never,
+        {
+          getActiveBalance: jest.fn().mockResolvedValue({ tokens: topupTokens }),
+          consume: jest.fn(async (_s: number, tokens: number) => ({
+            consumed: Math.min(tokens, topupTokens),
+            unconsumed: Math.max(0, tokens - topupTokens),
+          })),
+        } as never,
+        undefined,
+        rates ? ({ get: jest.fn().mockResolvedValue(rates) } as never) : undefined,
+      );
+
+    it('charges each use with the equivalence in force', async () => {
+      const pool = service();
+      await expect(pool.consumeUse(STORE, 'image', 1, 'i', { userId: 4 }, now)).resolves.toBe(350_000);
+      await pool.consumeUse(STORE, 'voice', 30, 'v', {}, now);
+      await pool.consumeUse(STORE, 'classification', 1, 'c', {}, now);
+      expect(charge().map((c) => [c[9], c[16], c[17], c[20]])).toEqual([
+        [350_000, 'image', 1, '4'],
+        [160_000, 'voice', 30_000, 'auto'],
+        [1_600, 'other', '', 'auto'],
+      ]);
+    });
+
+    it('a changed equivalence only moves what is spent afterwards', async () => {
+      const rates = { image: 350_000, voice_minute: 1, dictation_minute: 1, classification: 1 };
+      const pool = service(rates);
+      await pool.consumeUse(STORE, 'image', 1, 'a', {}, now);
+      rates.image = 500_000;
+      await pool.consumeUse(STORE, 'image', 1, 'b', {}, now);
+      expect(charge().map((c) => c[9])).toEqual([350_000, 500_000]);
+    });
+
+    it('an image that does not fit is stopped before it is created, a message is not', async () => {
+      openWindow(9_800_000);
+      const pool = service();
+      await expect(pool.check(STORE, now)).resolves.toMatchObject({ allowed: true });
+      const image = await pool.check(STORE, now, { images: 1 });
+      expect(image).toMatchObject({ allowed: false, blockedBy: { key: 'window' } });
+      expect(image.message).toContain('unos 2 mensajes');
+      expect(image.message).toContain('4 h');
+      // A message in progress gets no margin for an image either.
+      await expect(
+        pool.check(STORE, now, { images: 1, finishing: true }),
+      ).resolves.toMatchObject({ allowed: false });
+    });
+
+    it('a top-up pays the image the plan cannot, if it reaches', async () => {
+      store[monthKey] = '50000000';
+      await expect(service(undefined, 400_000).check(STORE, now, { images: 1 })).resolves.toMatchObject({
+        allowed: true,
+        source: 'topup',
+      });
+      await expect(service(undefined, 100_000).check(STORE, now, { images: 1 })).resolves.toMatchObject({
+        allowed: false,
+      });
+    });
+
+    it('an image that does not fit in the plan is split; the voice is not', async () => {
+      openWindow(9_900_000);
+      await service(undefined, 1_000_000).consumeUse(STORE, 'image', 1, 'i', {}, now);
+      expect(charge().map((c) => c[9])).toEqual([100_000]);
+
+      openWindow(9_900_000);
+      await service(undefined, 1_000_000).consumeUse(STORE, 'voice', 60, 'v', {}, now);
+      expect(charge().map((c) => c[9])).toEqual([100_000, 320_000]);
+    });
+
+    it('a plan without AI creates no image', async () => {
+      resolver.resolveSubscription.mockResolvedValue({
+        found: true,
+        aiPool: deriveAiPoolLimits(null, 0),
+        currentPeriodStart: anchor,
+      });
+      await expect(service(undefined, 9e8).check(STORE, now, { images: 1 })).resolves.toMatchObject({
+        allowed: false,
+        message: 'Tu plan no incluye uso de IA.',
+      });
     });
   });
 });

@@ -67,7 +67,7 @@ describe('AIChatService — voz por agente (T14)', () => {
     consumeAgentVoice: jest.fn().mockResolvedValue(undefined),
   });
 
-  it('cupo de voz agotado: la respuesta va en texto con «Se acabó la lectura en voz de este mes»', async () => {
+  it('cupo de voz agotado: la respuesta va en texto con «Tu tienda se quedó sin saldo de IA para la voz»', async () => {
     const agentQuota = quota('exhausted');
     const service = serviceWith({ agentQuota });
 
@@ -82,7 +82,7 @@ describe('AIChatService — voz por agente (T14)', () => {
       notice: {
         type: 'voice_notice',
         code: 'voice_quota_exhausted',
-        message: 'Se acabó la lectura en voz de este mes',
+        message: 'Tu tienda se quedó sin saldo de IA para la voz',
       },
     });
   });
