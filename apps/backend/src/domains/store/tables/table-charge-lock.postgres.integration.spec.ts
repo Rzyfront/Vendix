@@ -392,7 +392,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
         await expect(charge(check)).rejects.toMatchObject(awaitingError);
         expect(await listed(transfer.id)).toMatchObject({ pending_basis: true, awaiting_bank: true, at_table: true });
         const [row] = await db.$queryRaw<Array<{ validation_state: string }>>(
-          Prisma.sql`SELECT validation_state FROM (${paymentSourceSql(storeId)}) u
+          Prisma.sql`${paymentSourceSql(storeId)} SELECT u.validation_state FROM u
             WHERE u.source_type = 'order_payment' AND u.source_id = ${transfer.id}`,
         );
         expect(row.validation_state).toBe('pending');
