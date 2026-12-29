@@ -25,7 +25,7 @@ import { FIELD_CLASS, LABEL_CLASS, valueOf } from './learning-field';
         @if (creating()) {
           <label class="block">
             <span [class]="label">Nombre de la ruta</span>
-            <input type="text" [class]="field" data-testid="gallery-title" placeholder="Ej.: Meseros con Vendix" [maxlength]="maxTitle" [value]="title()" (input)="title.set(value($event))" />
+            <input type="text" [class]="field" data-testid="gallery-title" placeholder="Ej.: Meseros con Vendix" [maxLength]="maxTitle" [value]="title()" (input)="title.set(value($event))" />
           </label>
         }
         <div>

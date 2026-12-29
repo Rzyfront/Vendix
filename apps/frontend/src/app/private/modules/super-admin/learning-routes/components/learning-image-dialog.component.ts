@@ -50,7 +50,7 @@ const MAX_BYTES = 10 * 1024 * 1024;
         @if (withAlt()) {
           <label class="block">
             <span [class]="label">Qué muestra la imagen</span>
-            <input type="text" [class]="field" placeholder="Ej.: Un mesero sirve un plato" [maxlength]="maxAlt" [value]="alt()" (input)="alt.set(value($event))" />
+            <input type="text" [class]="field" placeholder="Ej.: Un mesero sirve un plato" [maxLength]="maxAlt" [value]="alt()" (input)="alt.set(value($event))" />
             <span class="mt-1 block text-xs text-text-primary">La oyen quienes no pueden verla.</span>
           </label>
         }

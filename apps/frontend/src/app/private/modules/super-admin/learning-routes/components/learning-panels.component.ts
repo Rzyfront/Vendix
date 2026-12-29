@@ -184,7 +184,7 @@ export class LearningBlocksPanelComponent {
           type="text"
           [class]="field"
           data-testid="slide-title"
-          [maxlength]="limits.slide_title"
+          [maxLength]="limits.slide_title"
           [value]="slide.title"
           (input)="store.patchSlide(slide.key, { title: value($event) }, 'title')"
         />
@@ -227,7 +227,7 @@ export class LearningBlocksPanelComponent {
                 type="text"
                 [class]="field"
                 placeholder="Ej.: Un mesero sirve un plato"
-                [maxlength]="limits.image_alt"
+                [maxLength]="limits.image_alt"
                 [value]="slide.image_alt"
                 (input)="store.patchSlide(slide.key, { image_alt: value($event) }, 'image_alt')"
               />
@@ -252,7 +252,7 @@ export class LearningBlocksPanelComponent {
             <section class="flex flex-col gap-2 border-t border-border pt-3">
               <label class="block">
                 <span [class]="label">Qué muestra la imagen del bloque</span>
-                <input type="text" [class]="field" [maxlength]="limits.image_alt" [value]="block.alt" (input)="setAlt(value($event))" />
+                <input type="text" [class]="field" [maxLength]="limits.image_alt" [value]="block.alt" (input)="setAlt(value($event))" />
               </label>
               <button type="button" [class]="secondary" (click)="blockMedia.emit()">
                 <app-icon name="image" [size]="14" /> Cambiar la imagen del bloque
@@ -284,7 +284,7 @@ export class LearningBlocksPanelComponent {
                     [class]="field"
                     placeholder="/admin/pos o https://…"
                     data-testid="button-href"
-                    [maxlength]="limits.href"
+                    [maxLength]="limits.href"
                     [value]="block.href ?? ''"
                     [attr.aria-invalid]="badHref()"
                     (input)="setHref(value($event))"
@@ -386,7 +386,7 @@ export class LearningStylePanelComponent {
           [class]="field"
           data-testid="slide-script"
           placeholder="Escribe como si se lo contaras a la persona."
-          [maxlength]="limits.script"
+          [maxLength]="limits.script"
           [value]="slide.script"
           (input)="store.patchSlide(slide.key, { script: value($event) }, 'script')"
         ></textarea>
@@ -444,7 +444,7 @@ export class LearningVoicePanelComponent {
           <textarea
             rows="2"
             [class]="field"
-            [maxlength]="limits.exam_text"
+            [maxLength]="limits.exam_text"
             placeholder="Escribe la pregunta"
             [attr.aria-label]="'Pregunta ' + (index + 1)"
             [value]="question.question"
@@ -463,7 +463,7 @@ export class LearningVoicePanelComponent {
               <input
                 type="text"
                 [class]="field"
-                [maxlength]="limits.exam_text"
+                [maxLength]="limits.exam_text"
                 [placeholder]="'Respuesta ' + (position + 1)"
                 [attr.aria-label]="'Respuesta ' + (position + 1)"
                 [value]="option"
@@ -485,7 +485,7 @@ export class LearningVoicePanelComponent {
           <input
             type="text"
             [class]="field"
-            [maxlength]="limits.exam_text"
+            [maxLength]="limits.exam_text"
             placeholder="Explicación corta"
             [attr.aria-label]="'Explicación de la pregunta ' + (index + 1)"
             [value]="question.explanation"
@@ -562,15 +562,15 @@ export class LearningExamPanelComponent {
     @if (store.doc(); as doc) {
       <label class="block">
         <span [class]="label">Nombre de la ruta</span>
-        <input type="text" [class]="field" data-testid="route-title" [maxlength]="limits.title" [value]="doc.title" (input)="store.patch({ title: value($event) }, 'title')" />
+        <input type="text" [class]="field" data-testid="route-title" [maxLength]="limits.title" [value]="doc.title" (input)="store.patch({ title: value($event) }, 'title')" />
       </label>
       <label class="block">
         <span [class]="label">Resumen</span>
-        <textarea rows="2" [class]="field" placeholder="Qué va a aprender la persona, en una frase" [maxlength]="limits.summary" [value]="doc.summary" (input)="store.patch({ summary: value($event) }, 'summary')"></textarea>
+        <textarea rows="2" [class]="field" placeholder="Qué va a aprender la persona, en una frase" [maxLength]="limits.summary" [value]="doc.summary" (input)="store.patch({ summary: value($event) }, 'summary')"></textarea>
       </label>
       <label class="block">
         <span [class]="label">Descripción (opcional)</span>
-        <textarea rows="3" [class]="field" [maxlength]="limits.description" [value]="doc.description" (input)="store.patch({ description: value($event) }, 'description')"></textarea>
+        <textarea rows="3" [class]="field" [maxLength]="limits.description" [value]="doc.description" (input)="store.patch({ description: value($event) }, 'description')"></textarea>
       </label>
       <section class="flex flex-col gap-2">
         <h3 [class]="label">Portada</h3>

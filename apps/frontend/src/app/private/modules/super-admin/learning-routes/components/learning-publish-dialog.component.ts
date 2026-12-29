@@ -41,7 +41,7 @@ import { FIELD_CLASS, LABEL_CLASS, valueOf } from './learning-field';
           }
           <label class="block">
             <span [class]="label">Nota para el historial (opcional)</span>
-            <input type="text" [class]="field" placeholder="Ej.: Se agregó el repaso" [maxlength]="maxNote" [value]="note()" (input)="note.set(value($event))" />
+            <input type="text" [class]="field" placeholder="Ej.: Se agregó el repaso" [maxLength]="maxNote" [value]="note()" (input)="note.set(value($event))" />
           </label>
         }
       </div>
