@@ -398,6 +398,7 @@ describe('WhatsappTemplateSender', () => {
       expect(s3.getPresignedUrl.mock.calls.map(([key]) => key)).toEqual([`${folder}/c1.jpg`, `${folder}/c2.jpg`]);
       expect(created[0].template_variables).toEqual({
         variables: ['Tienda Demo'],
+        customer_id: 7,
         carousel: [
           {
             card_index: 0,
