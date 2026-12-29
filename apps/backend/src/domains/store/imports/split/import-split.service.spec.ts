@@ -43,6 +43,7 @@ import {
   type ImportSplitOutcome,
   type ImportSplitTable,
 } from './import-split.rules';
+import { UNSOLVED_PAGES_DETAIL, UNSOLVED_PAGES_MESSAGE, waitsForUnsolvedPages } from './import-split-notice';
 import { ImportSplitService } from './import-split.service';
 
 /**
@@ -650,6 +651,19 @@ describe('ImportSplitService · páginas sin resolver (u5-34)', () => {
     await expect((h.service as any).hasUnsolvedPages(10, [1])).resolves.toBe(false);
   });
 
+  it.each([
+    ['con su código, aunque el texto cambie', { row_limit: { ...reviewing.error_detail.row_limit, reason: 'Otro texto' }, split_waits: 'unsolved_pages' }, true],
+    ['marcada antes, solo con el texto', { row_limit: { ...reviewing.error_detail.row_limit, reason: UNSOLVED_PAGES_MESSAGE } }, true],
+    ['por otro motivo', { row_limit: { ...reviewing.error_detail.row_limit, reason: 'Otro texto' } }, false],
+    ['sin el máximo de filas', { split_waits: 'unsolved_pages' }, false],
+  ])('reconoce que esperaba esas páginas %s (u5-43)', async (_what, error_detail, waits) => {
+    expect(waitsForUnsolvedPages(error_detail)).toBe(waits);
+    const h = unitHarness({ run: { ...reviewing, error_detail }, sources: [sheet, { ...photo, pages_pending: [] }], staged: 49_000, tables: [{ id: 1n, source_id: 1, status: 'ready', row_count: 49_000 }] });
+    const close = jest.spyOn(h.service, 'closeStructure').mockResolvedValue({ kind: 'not_needed' });
+    await h.service.requestSplit(PUBLIC_ID).catch(() => undefined);
+    expect(close).toHaveBeenCalledTimes(waits ? 1 : 0);
+  });
+
   it('excluida la página, si ya cabe en una sola importación, «Dividir» cierra la tarjeta sin cortar ni volver a leer', async () => {
     const reason = 'Quedaron páginas sin leer. Antes de dividir, vuelve a leerlas, escríbelas a mano o exclúyelas.';
     const row_limit = { ...reviewing.error_detail.row_limit, reason };
@@ -940,6 +954,14 @@ describe('Carril rápido · cierre del análisis con «Dividir»', () => {
     const result = await p.analyze();
     expect(result).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: limit } });
     expect(p.stage.closeStructure).toHaveBeenCalledWith({ id: 1 });
+  });
+
+  it('sin cortar por páginas sin resolver: el análisis guarda por qué espera fuera de row_limit (u5-43)', async () => {
+    const limit = { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null, reason: UNSOLVED_PAGES_MESSAGE };
+    const p = pipelineWith({ kind: 'row_limit', row_limit: limit, detail: UNSOLVED_PAGES_DETAIL }, { phase: 'after_ai' });
+    const { error_detail } = (await p.analyze()) as any;
+    expect(error_detail).toEqual({ row_limit: limit, ...UNSOLVED_PAGES_DETAIL });
+    expect(waitsForUnsolvedPages(error_detail)).toBe(true);
   });
 
   it('corte hecho tras leer con IA → la parte 1 sigue a ready con row_limit.can_split = true', async () => {
@@ -1522,6 +1544,9 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       expect(await h.tx.import_runs.count({ where: { store_id: a.store_id, split_part: 2 } })).toBe(0);
       const card = await h.tx.import_decisions.findFirstOrThrow({ where: { run_id: a.id, store_id: a.store_id, kind: 'row_limit' } });
       expect((card.options as any[]).map((o) => o.value)).toContain('split');
+      // Its code goes apart: neither the card nor `row_limit`, which the screen receives, carry it (u5-43).
+      expect((outcome as any).detail).toEqual(UNSOLVED_PAGES_DETAIL);
+      expect(JSON.stringify([card.suggested, card.options, (outcome as any).row_limit])).not.toContain('unsolved_pages');
 
       // As the pipeline leaves it.
       await h.tx.import_runs.updateMany({

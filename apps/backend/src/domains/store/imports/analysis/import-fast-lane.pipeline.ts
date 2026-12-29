@@ -312,7 +312,12 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     const rowLimit = cut?.kind === 'split' || cut?.kind === 'row_limit' ? cut.row_limit : undefined;
     const detail = this.errorDetail(run, kept, problems, rowLimit);
     if (cut?.kind === 'row_limit') {
-      return { status: 'needs_input', needs_input_reason: 'decisions', stage_progress: progress, ...detail };
+      return {
+        status: 'needs_input',
+        needs_input_reason: 'decisions',
+        stage_progress: progress,
+        error_detail: { ...detail.error_detail, ...cut.detail },
+      };
     }
     return { ...(await this.review(run.id, progress)), ...detail };
   }
