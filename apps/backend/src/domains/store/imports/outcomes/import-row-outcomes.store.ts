@@ -98,8 +98,12 @@ export async function saveLoadedRows(tx: Db, run: Run, tableId: bigint, rows: re
       SELECT ${TABLE_COLUMNS}, s."row_number", v.outcome, ${safeCode(Prisma.sql`v.failure_code`)}, NULL, v.entity, v.entity_id, now(), now()
       FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb)
         AS v(row_id bigint, outcome text, failure_code text, entity text, entity_id int)
-      -- By key alone (+ 0): with old statistics it would read the whole run for each page.
-      JOIN "import_staging_rows" s ON s."id" = v.row_id AND s."run_id" + 0 = ${run.id}::int AND s."table_id" + 0 = ${tableId}::bigint
+      -- Each row by its key, whatever the statistics say (OFFSET 0): a page never reads the
+      -- whole run, and the 50.000 rows of an entry are never compared with each other.
+      CROSS JOIN LATERAL (
+        SELECT r."run_id", r."table_id", r."row_number" FROM "import_staging_rows" r
+        WHERE r."id" = v.row_id AND r."run_id" + 0 = ${run.id}::int AND r."table_id" + 0 = ${tableId}::bigint OFFSET 0
+      ) s
       JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
       WHERE ${tenantSql({ store_id: run.store_id }, 't')} AND t."row_ledger" IS NOT NULL
       ${onConflict()}`,

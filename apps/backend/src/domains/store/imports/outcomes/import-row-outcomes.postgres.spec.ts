@@ -24,7 +24,7 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
-import { countTaxesNotChanged, settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
+import { countTaxesNotChanged, saveLoadedRows, settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
 
 /**
  * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
@@ -505,6 +505,33 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect((await runRow(h, run.id)).counters).toMatchObject({ created: 100, errors: 150 });
       const { public_id } = await as(h.a, () => env.control.retryErrors(run.public_id));
       expect((await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } })).row_count).toBe(150);
+    });
+  });
+
+  it('guardar de una vez el resultado de una hoja grande no depende de las estadísticas de la base (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const n = 25_000;
+      const spec = await setupRun(h, h.a, []);
+      await h.tx.$executeRawUnsafe(
+        `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+         SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', '{}'::jsonb FROM generate_series(1, ${n}) n`,
+        spec.run.id, h.a.store_id, h.a.organization_id, spec.table,
+      );
+      await setLedger(h, spec.table, ledger(1, n));
+      // As a table that grew since its last ANALYZE; undone with the transaction of the test.
+      await h.tx.$executeRawUnsafe(`DELETE FROM pg_statistic WHERE starelid IN ('import_staging_rows'::regclass, 'import_tables'::regclass)`);
+      await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '5s'`);
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(`SELECT id FROM import_staging_rows WHERE table_id = $1`, spec.table);
+      const loaded = rows.map(({ id }) => ({ row_id: Number(id), outcome: 'created' as const, entity: 'products', entity_id: 1 }));
+      const run = { id: spec.run.id, store_id: h.a.store_id };
+      await saveLoadedRows(h.tx as any, run as any, BigInt(spec.table), loaded);
+      const saved = async () => (await outcomesOf(h, spec.run.id)).length;
+      expect(await saved()).toBe(n);
+      // Neither the rows of another table nor another store's.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_row_outcomes WHERE run_id = $1`, spec.run.id);
+      await saveLoadedRows(h.tx as any, run as any, BigInt(spec.table) + 1n, loaded.slice(0, 5));
+      await saveLoadedRows(h.tx as any, { ...run, store_id: h.b.store_id } as any, BigInt(spec.table), loaded.slice(0, 5));
+      expect(await saved()).toBe(0);
     });
   });
 
