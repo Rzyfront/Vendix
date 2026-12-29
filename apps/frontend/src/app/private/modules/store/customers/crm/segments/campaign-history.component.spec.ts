@@ -109,6 +109,27 @@ describe('CampaignHistoryComponent', () => {
     expect(asked()).toEqual(jasmine.objectContaining({ search: '', channel: '', status: '', segment_id: null }));
   });
 
+  it('clearing the filters empties the search box, and the same text can be searched again', async () => {
+    await open([send()]);
+    const box = host().querySelector<HTMLInputElement>('app-inputsearch input')!;
+    const debounce = () => new Promise((resolve) => setTimeout(resolve, 350));
+    const type = async (text: string) => {
+      box.value = text;
+      box.dispatchEvent(new Event('input'));
+      await debounce();
+      await settle();
+    };
+    await type('Juan');
+    expect(asked().search).toBe('Juan');
+    internals().clearFilters();
+    await settle();
+    expect(box.value).toBe('');
+    expect(asked().search).toBe('');
+    await debounce();
+    await type('Juan');
+    expect(asked().search).toBe('Juan');
+  });
+
   it('without results it tells a filter apart from an empty history', async () => {
     await open([]);
     expect(host().textContent).toContain('Aún no hay envíos');

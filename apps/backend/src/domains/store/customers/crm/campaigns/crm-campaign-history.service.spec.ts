@@ -206,6 +206,8 @@ describe('CrmCampaignHistoryService (QUI-1482)', () => {
     expect(sendCost({ ...row, recipients_maybe_charged: 2 })).toBe(0.12);
     expect(sendCost({ ...row, charged_cost: 0.09, recipients_maybe_charged: 2 })).toBe(0.11);
     expect(sendCost({ ...row, recipients_total: 0, recipients_sent: 0 })).toBe(0);
+    // Closed as «sent» with nobody left to send to, before QUI-1482.
+    expect(sendCost({ ...row, status: 'sent', recipients_total: 0, recipients_sent: 0 })).toBe(0);
     // Still going out, or scheduled: the confirmed one.
     expect(sendCost({ ...row, status: 'sending', recipients_pending: 490 })).toBe(5);
     expect(sendCost({ ...row, status: 'scheduled', recipients_total: 0, recipients_sent: 0 })).toBe(5);
@@ -229,6 +231,16 @@ describe('CrmCampaignHistoryService (QUI-1482)', () => {
     const costs = Object.fromEntries(data.map((row) => [row.id, row.cost]));
     expect(costs).toEqual({ 1: 1.25, 2: 13.625, 3: 1.225, 4: 12.5 });
     expect(data.every((row) => row.estimated_cost === 12.5)).toBe(true);
+  });
+
+  it('el filtro «Fallido» trae los viejos que se cerraron sin nadie, y «Enviado» no', async () => {
+    const { service, prisma } = setup();
+    const nobodyLeft = { recipients_total: 0, messages: { none: {} } };
+    const asked = () => JSON.stringify(prisma.crm_campaigns.findMany.mock.calls.at(-1)?.[0].where);
+    await inStore(() => service.list({ status: 'failed' }));
+    expect(asked()).toContain(JSON.stringify(nobodyLeft));
+    await inStore(() => service.list({ status: 'sent' }));
+    expect(asked()).toMatch(/"NOT":\{"status":"sent","OR":\[.*"recipients_total":0/);
   });
 
   it('en la ficha del cliente, sin permiso de chats no va la conversación', async () => {

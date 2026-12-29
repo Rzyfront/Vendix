@@ -77,7 +77,11 @@ const OPEN_OR_LEFT = {
 function statusWhere(status: CampaignHistoryStatus): Prisma.crm_campaignsWhereInput {
   const nothingLeft: Prisma.crm_campaignsWhereInput = {
     status: 'sent',
-    messages: { some: {}, none: OPEN_OR_LEFT },
+    OR: [
+      { messages: { some: {}, none: OPEN_OR_LEFT } },
+      // Closed as «sent» before QUI-1482 with nobody left to send to.
+      { recipients_total: 0, messages: { none: {} } },
+    ],
   };
   const leftAfterAll: Prisma.crm_campaignsWhereInput = { status: 'failed', messages: { some: LEFT } };
   if (status === 'failed') {
@@ -518,7 +522,7 @@ export class CrmCampaignHistoryService {
       counted.map((row) => ({
         ...row,
         ...templates(row.id),
-        failure_reason: reasons.get(row.id) ?? null,
+        failure_reason: reasons.get(row.id) ?? row.failure_reason,
       })),
     );
   }

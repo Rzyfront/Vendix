@@ -24,6 +24,9 @@ const CAMPAIGN_FAILURES: Record<string, string> = {
     '«Enviar este WhatsApp» estaba apagado cuando iba a salir. No se envió nada.',
 };
 
+/** Sends closed as «sent» with nobody left, before QUI-1482, kept no audit row with it. */
+export const NO_RECIPIENTS_LEFT = CAMPAIGN_FAILURES.crm_campaign_no_recipients;
+
 /** Plain reason of a campaign that failed before sending, or `null` for other audit rows. */
 export function campaignFailureText(metadata: unknown): string | null {
   const data = (metadata ?? {}) as { reason?: unknown; detail?: unknown };

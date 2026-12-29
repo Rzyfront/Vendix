@@ -46,7 +46,7 @@ import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 import { campaignRecipientTokens } from './campaign-recipient-tokens';
 import { dispatchedCosts, sendCost, type DispatchedCost } from './campaign-cost';
-import { campaignFailureText, campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
+import { NO_RECIPIENTS_LEFT, campaignFailureText, campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
 import {
   campaignAnswersSql,
   campaignCustomersSql,
@@ -431,8 +431,12 @@ function statusOf<S extends string>(status: S, results: CampaignResults): S | 's
 function applyResults<T extends CampaignCounters>(row: T, results: CampaignResults | null) {
   const counted = results ? results.sent + results.failed + results.pending : 0;
   if (!results || !counted) {
+    // Before QUI-1482 a send with nobody left to receive it closed as «sent».
+    const nobodyLeft = row.status === 'sent' && row.recipients_total === 0;
     return {
       ...row,
+      status: nobodyLeft ? ('failed' as const) : (row.status as T['status']),
+      failure_reason: nobodyLeft ? NO_RECIPIENTS_LEFT : null,
       recipients_delivered: 0,
       recipients_read: 0,
       recipients_pending: 0,
@@ -443,6 +447,7 @@ function applyResults<T extends CampaignCounters>(row: T, results: CampaignResul
   return {
     ...row,
     status: statusOf(row.status as T['status'], results),
+    failure_reason: null,
     recipients_total: counted,
     recipients_sent: results.sent,
     recipients_delivered: results.delivered,
@@ -1054,22 +1059,23 @@ export class CrmCampaignsService {
           launches.map((run) => run.id),
         )
       : new Map<number, DispatchedCost>();
+    const counted = applyResults(presented, {
+      sent: metrics.sent,
+      delivered: metrics.delivered,
+      read: metrics.read,
+      failed: metrics.failed,
+      pending: metrics.queued,
+      charged: metrics.charged,
+      maybe_charged: metrics.maybe_charged,
+    });
     return {
-      ...applyResults(presented, {
-        sent: metrics.sent,
-        delivered: metrics.delivered,
-        read: metrics.read,
-        failed: metrics.failed,
-        pending: metrics.queued,
-        charged: metrics.charged,
-        maybe_charged: metrics.maybe_charged,
-      }),
+      ...counted,
       ...templates(campaign.id),
-      failure_reason: reasons.get(campaign.id) ?? null,
+      failure_reason: reasons.get(campaign.id) ?? counted.failure_reason,
       launches: launches.map((run) => ({
         ...run,
         cost: sendCost(run, dispatched.get(run.id)),
-        failure_reason: reasons.get(run.id) ?? null,
+        failure_reason: reasons.get(run.id) ?? run.failure_reason,
       })),
       metrics,
     };

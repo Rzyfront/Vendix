@@ -66,7 +66,8 @@ export async function dispatchedCosts(
 export function sendCost(row: SendCostRow, dispatched?: DispatchedCost): number | null {
   const ended = ['sent', 'failed', 'cancelled'].includes(row.status);
   if (!ended || row.recipients_pending > 0) return row.estimated_cost;
-  if (row.recipients_total === 0) return row.status === 'sent' ? row.estimated_cost : 0;
+  // Also the ones closed as «sent» before QUI-1482 with nobody left to send to.
+  if (row.recipients_total === 0) return 0;
   if (row.estimated_cost === null) return row.charged_cost;
   const share = dispatched
     ? dispatched.cost / dispatched.recipients

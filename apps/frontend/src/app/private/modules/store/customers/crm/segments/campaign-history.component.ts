@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, input, model, output, signal, untracked, viewChild } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   BadgeComponent,
@@ -190,6 +190,7 @@ const LIVE_MS = 15_000;
 })
 export class CampaignHistoryComponent {
   private readonly api = inject(CrmSegmentsService);
+  private readonly searchBox = viewChild(InputsearchComponent);
 
   readonly segments = input<CrmSegment[]>([]);
   /** Segment filter; a segment row opens the history with it set. */
@@ -264,7 +265,9 @@ export class CampaignHistoryComponent {
   }
 
   protected setSearch(value: string): void {
-    this.search.set((value ?? '').trim());
+    const search = (value ?? '').trim();
+    if (search === this.search()) return;
+    this.search.set(search);
     this.page.set(1);
   }
 
@@ -288,6 +291,8 @@ export class CampaignHistoryComponent {
   }
 
   protected clearFilters(): void {
+    // Also drops a search still waiting its debounce.
+    this.searchBox()?.setValue('');
     this.search.set('');
     this.channel.set('');
     this.status.set('');

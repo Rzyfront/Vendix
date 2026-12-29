@@ -1528,6 +1528,21 @@ describe('CrmCampaignsService', () => {
       }
     });
 
+    it('un envío viejo cerrado sin nadie a quien enviarle se lee «Fallida», con su motivo', async () => {
+      const old = { status: 'sent', recipients_total: 0, estimated_cost: 5 };
+      const { service, prisma } = setup({ campaign: draft(old) });
+      prisma.crm_campaigns.findMany.mockResolvedValue([
+        draft({ ...old, id: 1 }),
+        // Its messages are gone, but it did go out.
+        draft({ id: 2, status: 'sent', recipients_total: 3, recipients_sent: 3 }),
+      ]);
+      const { data } = await asStore(() => service.list({}));
+      expect(data[0]).toMatchObject({ status: 'failed', failure_reason: expect.stringContaining('ya no quedaba nadie') });
+      expect(data[1]).toMatchObject({ status: 'sent', failure_reason: null });
+      const detail = await asStore(() => service.get(30));
+      expect(detail).toMatchObject({ status: 'failed', failure_reason: expect.stringContaining('ya no quedaba nadie') });
+    });
+
     it('un envío que no llegó a salir dice su motivo', async () => {
       const { service, prisma } = setup({ campaign: draft({ status: 'failed' }) });
       prisma.audit_logs.findMany.mockResolvedValue([
