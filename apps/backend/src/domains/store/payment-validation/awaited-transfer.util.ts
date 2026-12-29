@@ -35,6 +35,11 @@ export function isAwaitedTablePayment(payment: AwaitedPayment): boolean {
   return sessionId != null && isAwaitingBank(payment);
 }
 
+/** QUI-1488 — suma de lo que ya espera al banco. */
+export function awaitingBankAmount(payments: ReadonlyArray<AwaitedPayment & { amount?: unknown }>): number {
+  return payments.filter(isAwaitingBank).reduce((sum, payment) => sum + Number(payment.amount ?? 0), 0);
+}
+
 /** `gateway_response` de un pago del comensal que el mesero confirmó y ahora espera al banco. */
 export function withAwaitedTablePayment(gatewayResponse: unknown, tableSessionId: number): Prisma.InputJsonObject {
   const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;

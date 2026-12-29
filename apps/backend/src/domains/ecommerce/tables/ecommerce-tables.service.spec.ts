@@ -208,7 +208,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
       const bill = await service.getBill(TOKEN);
       expect(bill.pending_payments).toEqual([
-        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true },
+        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true, awaiting_bank: false },
       ]);
     });
 
@@ -750,6 +750,53 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       arrange({ payments: [{ state: 'succeeded', amount: 50000 }] });
       await pay();
       expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(10000);
+    });
+
+    describe('QUI-1488: el mesero confirmó una transferencia y falta el banco', () => {
+      const awaited = (amount: number, metadata: Record<string, unknown> = {}) => ({
+        id: 5, state: 'pending', amount,
+        gateway_response: { table_session_id: SESSION_ID, metadata: { awaiting_bank: true, ...metadata } },
+      });
+
+      it.each(['wompi', 'cash', 'bank_transfer'])('por el total: no puede pagar otra vez con %s', async (type) => {
+        arrange({ payments: [awaited(TOTAL)] });
+        (service as any).storePaymentMethodsService.findOne.mockResolvedValue({
+          id: 1, state: 'enabled', system_payment_method: { type },
+        });
+        for (const amount of [undefined, TOTAL]) {
+          await expect(
+            service.payTable(TOKEN, { store_payment_method_id: 1, amount } as any),
+          ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+        }
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('por una parte: solo puede pagar el resto', async () => {
+        arrange({ payments: [awaited(40000)] });
+        await expect(
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+        await pay();
+        expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(20000);
+      });
+
+      it('si Pagos la rechazó, puede volver a pagar', async () => {
+        arrange({ payments: [awaited(TOTAL, { bank_rejected_at: '2026-12-29T10:00:00.000Z' })] });
+        await pay();
+        expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
+      });
+
+      it('la cuenta le dice al celular cuál espera al banco', async () => {
+        arrange({ payments: [awaited(TOTAL)] });
+        const method = { store_payment_method: { system_payment_method: { type: 'bank_transfer' } } };
+        prismaMock.payments.findMany.mockResolvedValue([
+          { ...awaited(40000), ...method },
+          { id: 6, state: 'pending', amount: 20000, gateway_response: { table_session_id: SESSION_ID }, ...method },
+        ]);
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({
+          pending_payments: [{ payment_id: 5, awaiting_bank: true }, { payment_id: 6, awaiting_bank: false }],
+        });
+      });
     });
 
     it('orden a crédito: conserva los abonos que no están en los pagos', async () => {

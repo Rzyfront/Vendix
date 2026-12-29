@@ -465,3 +465,31 @@ describe('Venta a crédito: cancelar un producto baja la deuda en todas partes',
     expect(h.events[0].payload.debt_lowered).toBeUndefined();
   });
 });
+
+/** QUI-1488 — como cajero, la transferencia que ya confirmé en la mesa se debe poder verificar cuando llegue. */
+describe('Mesa que espera una transferencia: quitar un producto', () => {
+  const waiting = (amount: number, metadata: Record<string, unknown> = {}) =>
+    build({
+      installments: [],
+      receivable: false,
+      order: {
+        payment_form: null,
+        refunds: [],
+        payments: [{
+          id: 40, state: 'pending', amount, withheld_amount: 0, receipt_uploaded_at: null,
+          gateway_response: { table_session_id: 7, metadata: { awaiting_bank: true, ...metadata } },
+        }],
+      },
+    });
+
+  it('no deja la cuenta por debajo de lo que espera', async () => {
+    await expect(waiting(60000).cancel(A)).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
+  });
+
+  it('si la transferencia todavía cabe, o Pagos la rechazó, se quita como siempre', async () => {
+    for (const h of [waiting(54000), waiting(60000, { bank_rejected_at: '2026-12-29T10:00:00.000Z' })]) {
+      await h.cancel(A);
+      expect(h.db.orders[0].grand_total).toBe(54000);
+    }
+  });
+});

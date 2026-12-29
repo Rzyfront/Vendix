@@ -1524,6 +1524,33 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
       expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
     });
 
+    it('if Wompi does not answer about a window left a moment ago, nothing else is charged', async () => {
+      const { service, client, rows, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue(approved());
+      const { id } = await service.purchase(1, window(), T0);
+      await service.abandon(1, id, later);
+
+      client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+      await expect(service.purchase(1, buy('key-00000002'), later)).rejects.toMatchObject({
+        errorCode: 'AI_TOPUP_008',
+      });
+      expect(rows).toHaveLength(1);
+      expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+
+      // It answers that nobody paid it: the sale goes on.
+      client.getTransactionsByReference.mockResolvedValue({ data: [] } as any);
+      expect((await service.purchase(1, buy('key-00000003'), later)).state).toBe('paid');
+    });
+
+    it('an old window Wompi does not answer about never blocks the store', async () => {
+      const { service, client, wompiProcessor } = setup();
+      wompiProcessor.processPayment.mockResolvedValue(approved());
+      const { id } = await service.purchase(1, window(), T0);
+      await service.abandon(1, id, later);
+      client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+      expect((await service.purchase(1, buy('key-00000002'), days(1))).state).toBe('paid');
+    });
+
     it('that payment takes the place of a newer window nobody paid', async () => {
       const { service, client, rows } = setup();
       const { id } = await service.purchase(1, window(), T0);

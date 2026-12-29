@@ -224,6 +224,7 @@ import {
 } from '../../utils/cancel-credit-note.util';
 import {
   SETTLED_PAYMENT_STATES_FE,
+  confirmedAtTable,
   type WithholdingDisplayLine,
   buildWithholdingDisplayLines,
   summarizeOrderSettlement,
@@ -6838,7 +6839,8 @@ export class OrderDetailsPageComponent {
       payment.state === 'pending' &&
       payment.financial_account_id == null &&
       !this.splitLocked() &&
-      isManualPaymentMethod(method)
+      isManualPaymentMethod(method) &&
+      !confirmedAtTable(payment)
     );
   }
 
@@ -6882,10 +6884,16 @@ export class OrderDetailsPageComponent {
       .confirmPayment(session.id, paymentId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (result) => {
           this.isConfirmingTablePayment.set(false);
           this.closeTablePaymentConfirm();
-          this.toastService.success('Pago confirmado');
+          if (result?.awaiting_transfer) {
+            this.toastService.info(
+              'Transferencia por verificar en Pagos. La cuenta sigue pendiente y la mesa queda abierta.',
+            );
+          } else {
+            this.toastService.success('Pago confirmado');
+          }
           this.refreshOrder();
         },
         error: (err: unknown) => {

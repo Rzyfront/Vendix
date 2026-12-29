@@ -382,6 +382,7 @@ import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
 import {
+  awaitingBankAmount,
   cancelRejectedAwaitedTransfers,
   isAwaitedTablePayment,
   isAwaitingBank,
@@ -3321,6 +3322,12 @@ export class OrderFlowService {
         });
       }
       throw new VendixHttpException(ErrorCodes.ORD_PAY_ALREADY_PAID_001);
+    }
+
+    // QUI-1488 — los pagos de la mesa que esperan al banco, leídos con la orden ya
+    // tomada: otro cobro, con cualquier medio, se los cobraría dos veces al cliente.
+    if ((order.payments ?? []).some(isAwaitedTablePayment)) {
+      throw new VendixHttpException(ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001);
     }
 
     // A reserved wallet/Wompi payment must be resumed through its payment id,
@@ -8627,6 +8634,7 @@ export class OrderFlowService {
       if (allowPartialPayment && !result.alreadyCancelled) {
         await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId, result.partial != null);
       }
+      if (!result.alreadyCancelled) await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
       return result;
     }), { timeout: 20_000, maxWait: 5_000 });
 
@@ -8797,6 +8805,31 @@ export class OrderFlowService {
         { reason: 'overpaid_after_cancel' },
       );
     }
+  }
+
+  /**
+   * QUI-1488 — lo que la mesa ya espera del banco debe seguir cabiendo en la cuenta:
+   * si baja de ahí, una transferencia que sí llegó no se podría verificar.
+   */
+  private async assertAwaitedTransfersStillFitInTx(tx: Prisma.TransactionClient, orderId: number): Promise<void> {
+    const fresh = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        payments: {
+          select: {
+            state: true, amount: true, withheld_amount: true, gateway_response: true, receipt_uploaded_at: true,
+          },
+        },
+        refunds: { select: { state: true, amount: true } },
+      },
+    });
+    const awaited = awaitingBankAmount((fresh?.payments ?? []).filter(isAwaitedTablePayment));
+    if (!fresh || !(awaited > 0) || !orderOverpaidAfterRemoving(fresh as any, awaited)) return;
+    throw new VendixHttpException(
+      ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+      'Esta cuenta espera una transferencia que no cabría en el nuevo total. Verifícala o recházala en Pagos antes de quitar el producto.',
+    );
   }
 
   /**

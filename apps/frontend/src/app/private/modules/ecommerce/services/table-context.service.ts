@@ -305,6 +305,8 @@ export interface TableBill {
     amount: number;
     method_type: string;
     has_receipt: boolean;
+    /** QUI-1488 — caja ya lo confirmó; falta que llegue al banco. */
+    awaiting_bank?: boolean;
   }>;
   /** Propina sugerida informativa (no se paga por QR). null si no aplica. */
   suggested_tip?: {
@@ -447,6 +449,11 @@ export class TableContextService {
     if (!method) return false;
     const chosen = this._paymentMethods().find((option) => String(option.id) === method);
     return ['cash', 'bank_transfer', 'card'].includes(chosen?.type ?? method);
+  });
+  /** QUI-1488 — caja ya confirmó el pago en espera; solo falta que llegue al banco. */
+  readonly pendingAwaitsBank = computed(() => {
+    const id = this.paymentPending()?.payment_id;
+    return (this.bill()?.pending_payments ?? []).some((p) => p.payment_id === id && p.awaiting_bank === true);
   });
   /** QUI-1351 — pagos a los que este comensal (o su mesa) ya envió comprobante. */
   readonly receiptSentFor = signal<ReadonlySet<number>>(new Set());

@@ -438,6 +438,29 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
         expect((await db.table_sessions.findUniqueOrThrow({ where: { id: check.sessionId } })).paid_at).not.toBeNull();
       });
 
+      it('«Registrar Pago» en el detalle de la orden no cobra lo que ya espera al banco', async () => {
+        const check = await openCheck();
+        await db.orders.update({ where: { id: check.orderId }, data: { delivery_type: 'dine_in' } });
+        const parts = [await dinerTransfer(check, 60_000), await dinerTransfer(check, 40_000)];
+        for (const part of parts) await confirm(check, part.id);
+
+        (orderFlow as any).sessionsService = { assertSessionForSales: async () => undefined };
+        const payFromDetail = (store_payment_method_id: number) =>
+          asStaff(() => orderFlow.payOrder(check.orderId, {
+            store_payment_method_id, payment_type: 'direct', amount_received: TOTAL,
+          } as any));
+        await expect(payFromDetail(methodId)).rejects.toMatchObject(awaitingError);
+        await expect(payFromDetail(transferMethodId)).rejects.toMatchObject(awaitingError);
+
+        expect((await orderOf(check.orderId)).state).toBe('draft');
+        const rows = await db.payments.findMany({ where: { order_id: check.orderId }, orderBy: { id: 'asc' } });
+        expect(rows.map((row) => [row.id, row.state, Number(row.amount)])).toEqual([
+          [parts[0].id, 'pending', 60_000], [parts[1].id, 'pending', 40_000],
+        ]);
+        for (const part of parts) await verify(check, part.id);
+        expect(await received(check.orderId)).toBe(TOTAL);
+      });
+
       it('si Pagos la rechaza, no se confirma otra vez y la mesa se cobra con «Cobrar»', async () => {
         const check = await openCheck();
         const lost = await dinerTransfer(check);

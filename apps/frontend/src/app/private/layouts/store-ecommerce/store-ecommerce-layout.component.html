@@ -946,8 +946,13 @@
   <div class="pay-status pay-status--pending">
     <app-icon name="hourglass" size="22"></app-icon>
     <div>
+      @if (table_context.pendingAwaitsBank()) {
+      <strong>Estamos verificando tu transferencia en el banco</strong>
+      <p>No tienes que pagar otra vez. Te avisaremos cuando llegue.</p>
+      } @else {
       <strong>Esperando que caja confirme tu pago</strong>
       <p>Le avisamos al equipo. Te avisaremos cuando validen el pago.</p>
+      }
     </div>
   </div>
   @if (table_context.manualPaymentPending()) {

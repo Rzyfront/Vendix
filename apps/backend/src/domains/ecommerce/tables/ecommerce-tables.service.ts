@@ -44,6 +44,7 @@ import { refusedByGateway } from '../../store/payments/connectors/payment-gatewa
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
+import { awaitingBankAmount, isAwaitingBank } from '../../store/payment-validation/awaited-transfer.util';
 import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
@@ -266,6 +267,8 @@ export interface DinerPendingPayment {
   amount: number;
   method_type: string;
   has_receipt: boolean;
+  /** QUI-1488 — el personal ya lo confirmó; falta que llegue al banco. */
+  awaiting_bank: boolean;
 }
 
 /** QUI-1351 — métodos que confirma el personal y admiten comprobante. */
@@ -294,6 +297,7 @@ const DINER_PAID_SELECT = {
       withheld_amount: true,
       paid_at: true,
       gateway_response: true,
+      receipt_uploaded_at: true,
     },
   },
 } satisfies Prisma.ordersSelect;
@@ -1600,10 +1604,15 @@ export class EcommerceTablesService {
       Number(order.grand_total),
     );
 
+    // QUI-1488 — lo que ya espera al banco está comprometido: pagarlo otra vez
+    // le cobraría dos veces al comensal.
+    const awaited = awaitingBankAmount(order.payments ?? []);
+    const payable = Math.max(Math.round((balanceDue - awaited) * 100) / 100, 0);
+
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is
     // accepted only up to the outstanding balance (guarded below).
-    const amount = dto.amount ?? balanceDue;
+    const amount = dto.amount ?? payable;
 
     // Anti-overpayment guard — reject with 4xx BEFORE creating any `payments`
     // row so the diner can never register more than what is owed. A one-cent
@@ -1613,6 +1622,16 @@ export class EcommerceTablesService {
         ErrorCodes.PAY_INVALID_AMOUNT_001,
         'La cuenta de la mesa ya está saldada; no hay saldo pendiente por pagar.',
         { balance_due: balanceDue, currency: currencyCode },
+      );
+    }
+    if (awaited > 0 && (payable <= 0 || amount > payable + 0.001)) {
+      const verifying = `Ya estamos verificando en el banco ${this.formatMoney(awaited, currencyCode)} de esta cuenta.`;
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001,
+        payable > 0
+          ? `${verifying} Solo falta pagar ${this.formatMoney(payable, currencyCode)}.`
+          : `${verifying} No tienes que pagar otra vez.`,
+        { balance_due: payable, currency: currencyCode },
       );
     }
     if (amount <= 0) {
@@ -1771,7 +1790,7 @@ export class EcommerceTablesService {
           wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts, startedAt),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
-        balanceDue,
+        payable,
         currencyCode,
       );
       let reference: string;
@@ -1901,6 +1920,9 @@ export class EcommerceTablesService {
       select: {
         id: true,
         amount: true,
+        state: true,
+        gateway_response: true,
+        receipt_uploaded_at: true,
         receipt_s3_key: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
@@ -1912,6 +1934,7 @@ export class EcommerceTablesService {
       amount: Number(row.amount),
       method_type: row.store_payment_method?.system_payment_method?.type ?? '',
       has_receipt: !!row.receipt_s3_key,
+      awaiting_bank: isAwaitingBank(row),
     }));
   }
 

@@ -1206,6 +1206,7 @@ export class StoreEcommerceLayoutComponent {
     return (
       !!pending &&
       this.table_context_service.manualPaymentPending() &&
+      !this.table_context_service.pendingAwaitsBank() &&
       !this.table_context_service.receiptSentFor().has(pending.payment_id)
     );
   });

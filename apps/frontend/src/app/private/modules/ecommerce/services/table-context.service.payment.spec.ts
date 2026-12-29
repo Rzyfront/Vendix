@@ -53,6 +53,13 @@ describe('TableContextService — espera del pago del comensal (QUI-1351)', () =
     expect(service.paymentPending()).toEqual(WAITING);
   });
 
+  it('QUI-1488: sabe cuándo caja ya confirmó y solo falta el banco', () => {
+    service.applyBill(bill(20000, [PENDING]));
+    expect(service.pendingAwaitsBank()).toBeFalse();
+    service.applyBill(bill(20000, [{ ...PENDING, awaiting_bank: true }]));
+    expect(service.pendingAwaitsBank()).toBeTrue();
+  });
+
   it('se perdió el aviso: al releer la cuenta, el pago que ya no está pendiente se suelta', () => {
     service.paymentPending.set(WAITING);
     service.getMyBill().subscribe();

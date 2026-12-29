@@ -1088,7 +1088,8 @@ export class AiTopupService {
    * One top-up at a time (QUI-1475): a window that was closed can still be paid
    * from the tab where it stayed open. Returns that payment when the bank is
    * working on it or just approved it. A window opened later and not paid yet
-   * (`unpaidWindow`) gives it its place.
+   * (`unpaidWindow`) gives it its place. If the gateway does not answer about a
+   * window of the last hour, nothing else is sold until it does.
    */
   private async findLatePayment(
     storeId: number,
@@ -1111,8 +1112,11 @@ export class AiTopupService {
     const answers = await Promise.all(rows.map((r) => this.lookupByReference(r.reference)));
 
     let blocking = unpaidWindow;
+    let unanswered = false;
     for (const [index, row] of rows.entries()) {
       const txns = answers[index];
+      // Not answered is not «nobody paid it».
+      unanswered ||= txns === null && now.getTime() - row.created_at.getTime() < AI_TOPUP_PENDING_ORPHAN_MS;
       if (!txns?.length) continue;
       let after = await this.applyTransactions(row, txns, now);
       const inBank = this.paymentInBank(row, txns, now);
@@ -1123,6 +1127,12 @@ export class AiTopupService {
         after = await this.applyTransactions(after, txns, now);
       }
       if (after.state === 'pending' || after.state === 'paid') return after;
+    }
+    if (unanswered) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_TOPUP_008,
+        'No pudimos confirmar con el banco si tu pago anterior se hizo. No se cobró nada nuevo: intenta de nuevo en un momento.',
+      );
     }
     return null;
   }
