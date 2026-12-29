@@ -36,7 +36,7 @@ const TRAILING_UNIT = /\s(\d+(?:[.,]\d+)?)\s?([a-zA-Z.]{1,12})$/;
 
 /** The words a column that names the product is written with. */
 const PRODUCT_NAME_WORDS =
-  /^((nombres?|productos?|articulos?|descripcion(es)?|detalles?|items?|servicios?|platos?|bebidas?|insumos?|mercancias?|materiales|material|repuestos?|medicamentos?|name|product|item|description)\b ?|(de|del|la|el|los|las|y|o|comercial|completo|completa|corta|corto|larga|largo|generico|\d+)\b ?)+$/;
+  /^((nombres?|nom|titulos?|productos?|articulos?|descripcion(es)?|detalles?|items?|servicios?|platos?|bebidas?|insumos?|mercancias?|materiales|material|repuestos?|medicamentos?|name|product|item|description)\b ?|(de|del|la|el|los|las|y|o|base|obligatorio|requerido|comercial|completo|completa|corta|corto|larga|largo|generico|\d+)\b ?)+$/;
 
 /**
  * The column names the product and nothing else, so its unit is the

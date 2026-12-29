@@ -24,7 +24,7 @@ import { ImportCascadePort, ImportDecisionCardsPort, ImportStagingWriterPort } f
 
 /** What says where a table goes, copied from the page that was classified. */
 type AiTable = StagingTableRecord & { atomicity: string; is_payroll: boolean; confidence: unknown };
-type AiSource = { id: number; format_class: string | null; pages_pending: number[] | null; pages_failed_ai: unknown };
+type AiSource = { id: number; file_name: string; format_class: string | null; pages_pending: number[] | null; pages_failed_ai: unknown };
 
 /** Stops of the classifier that another call of this same pass would only repeat. */
 const STOPS_THE_PASS: readonly CascadeUserReason[] = ['platform_unavailable', 'unusable_answer'];
@@ -211,8 +211,9 @@ export class ImportAiTablesService {
           locator: table.locator ?? '',
           format: (source?.format_class ?? 'pdf') as CascadeTableInput['format'],
           table: sample,
+          ...(source?.file_name ? { file_names: [source.file_name] } : {}),
           // Nobody read the rest of the rows: what is in them may not be over.
-          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const, company_beyond_sample: true as const } : {}),
+          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const, others_beyond_sample: true as const } : {}),
         },
       ],
     });
@@ -360,7 +361,7 @@ export class ImportAiTablesService {
   private async sourcesOf(runId: number): Promise<AiSource[]> {
     return (await this.prisma.import_sources.findMany({
       where: { run_id: runId },
-      select: { id: true, format_class: true, pages_pending: true, pages_failed_ai: true },
+      select: { id: true, file_name: true, format_class: true, pages_pending: true, pages_failed_ai: true },
     })) as unknown as AiSource[];
   }
 }

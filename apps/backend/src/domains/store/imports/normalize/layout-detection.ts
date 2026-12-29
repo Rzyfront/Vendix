@@ -49,18 +49,23 @@ export function isValueText(text: string): boolean {
   );
 }
 
-/** A label: short, not a value, and not a «Key: value» pair of a title block. */
+/** Not a value, and not a «Key: value» pair of a title block. */
+function readsAsName(text: string): boolean {
+  return text !== '' && !/:\s*\S/.test(text) && !isValueText(text);
+}
+
+/** A label: a name, and short. */
 function isLabelText(text: string): boolean {
-  return (
-    text !== '' &&
-    text.length <= HEADER_MAX_CHARS &&
-    !/:\s*\S/.test(text) &&
-    !isValueText(text)
-  );
+  return text.length <= HEADER_MAX_CHARS && readsAsName(text);
 }
 
 /** Titles kept of one table, the nearest to its header. */
 const MAX_TITLES = 10;
+/** A title longer than {@link HEADER_MAX_CHARS} is read too: it may say whose list it is. */
+const TITLE_MAX_CHARS = 400;
+const isTitleText = (text: string): boolean => text.length <= TITLE_MAX_CHARS && readsAsName(text);
+/** So long that it is a sentence: it only leaves in doubt, never decides. */
+export const isLongTitle = (title: string): boolean => title.length > HEADER_MAX_CHARS;
 /** «NIT: 900…», «Empresa: Ferretería Prueba»: whose the report is or how it was made, not what it lists. */
 const REPORT_DATA =
   /^(nit|rut|empresa|razon social|negocio|compania|direccion|telefonos?|celular|correo|e ?mail|ciudad|sede|sucursal|bodega|fecha.*|hora|periodo|desde|hasta|ano|mes|usuario|vendedora?|asesora?|responsable|elaboro|elaborado.*|generado.*|impreso.*|pagina|version|moneda)$/;
@@ -70,11 +75,11 @@ const NAMES_WHAT_FOLLOWS = /^(lista|listado|relacion|reporte|informe|tabla|hoja|
 /** What one text above a table names, or `null`: a figure, a date, «NIT: 900…». */
 function namedBy(text: string): string | null {
   const [, key, value] = /^([^:]*):\s*(\S.*)$/.exec(text) ?? [];
-  if (key === undefined) return isLabelText(text) ? text.replace(/:\s*$/, '') : null;
+  if (key === undefined) return isTitleText(text) ? text.replace(/:\s*$/, '') : null;
   const label = normalizeLabel(key);
   if (REPORT_DATA.test(label)) return null;
-  const said = NAMES_WHAT_FOLLOWS.test(label) || !isLabelText(key) ? value : isLabelText(value) ? `${key} ${value}` : key;
-  return isLabelText(said) ? said : null;
+  const said = NAMES_WHAT_FOLLOWS.test(label) || !isTitleText(key) ? value : isTitleText(value) ? `${key} ${value}` : key;
+  return isTitleText(said) ? said : null;
 }
 
 /**

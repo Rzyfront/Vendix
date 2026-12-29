@@ -81,6 +81,11 @@ const SUPPLIERS = { key: 'suppliers', asks: false };
 const ASKED = { key: null, asks: true };
 
 const VALUES: [RegExp, [string, string]][] = [
+  [/^tipo de doc/i, ['CC', 'CE']],
+  [/^estado$/i, ['Activo', 'Inactivo']],
+  [/g[eé]nero/i, ['F', 'Masculino']],
+  [/^autoriza/i, ['Sí', 'No']],
+  [/postal/i, ['110111', '050021']],
   [/raz[oó]n/i, ['Granos Andinos SAS', 'Lácteos del Sur LTDA']],
   [/^(nombre|cliente|titular)/i, ['Ana Prueba', 'Luis Prueba']],
   [/apellido/i, ['Prueba', 'Ensayo']],
@@ -92,9 +97,9 @@ const VALUES: [RegExp, [string, string]][] = [
   [/fecha/i, ['2026-01-10', '2026-02-11']],
   [/salario|precio|cuota/i, ['1500000', '1600000']],
 ];
-const list = (headers: string): string[][] => {
+const list = (headers: string, own: Record<string, [string, string]> = {}): string[][] => {
   const names = headers.split(', ');
-  return [names, ...[0, 1].map((i) => names.map((h) => VALUES.find(([re]) => re.test(h))?.[1][i] ?? `${h} ${i + 1}`))];
+  return [names, ...[0, 1].map((i) => names.map((h) => own[h]?.[i] ?? VALUES.find(([re]) => re.test(h))?.[1][i] ?? `${h} ${i + 1}`))];
 };
 
 describe('negocio-completo.xlsx, el archivo de Rafael (u5-54)', () => {
@@ -261,15 +266,107 @@ describe('en la duda se pregunta: un nombre o una columna que nadie conoce (u5-5
     const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: 'Hoja1', rows: PEOPLE });
     const read = async (extra: Partial<CascadeTableInput>) => (await today.classify({ ...RUN, tables: [{ ...inputOf('Hoja1', table), ...extra }] })).tables[0];
     expect(kindOf(await read({}))).toBe('customers');
-    expect(asks(await read({ company_beyond_sample: true }))).toBe(true);
+    expect(asks(await read({ others_beyond_sample: true }))).toBe(true);
     const seen = (...rows: string[][]) => {
       const beyond = new RowsBeyondSample('Hoja1', '2026-12-29');
       for (const row of rows) beyond.add(table.columns, row.map((raw) => ({ raw })));
-      return beyond.company;
+      return beyond.others;
     };
     expect(seen(['Ana', '1090000901', '3005550092'], ['Luis', '52123457', '3005550093'])).toBe(false);
     expect(seen(['Ana', '1090000901', '3005550092'], ['Granos', '900.123.456-7', '3005550093'])).toBe(true);
     expect(seen(['Ana', '1090000901', '3005550092'], ['Granos Andinos SAS', '52123457', '3005550093'])).toBe(true);
+  });
+});
+
+/** Revisión 2: el encabezado calla, pero la celda, el archivo o la pantalla lo dicen. */
+describe('lo que dicen las celdas, el archivo y la pantalla (u5-54)', () => {
+  const BASE = 'Nombre, Cédula, Celular';
+  const everywhere = async (rows: string[][], extra: Partial<CascadeRunInput> = {}) => {
+    for (const using of [today, everything]) for (const sheet of ['Hoja1', 'Listado general']) expect((await first(sheet, rows, extra, using)).key).not.toBe('customers');
+  };
+
+  it.each<[string, [string, string]]>([
+    ['Tipo', ['Proveedor', 'Proveedor']],
+    ['Tipo', ['Cliente', 'Proveedor']],
+    ['Tipo', ['Empleado', 'Empleado']],
+    ['Tipo', ['Operario', 'Cajero']],
+    ['Tipo', ['Aliado', 'Cliente']],
+    ['Tipo persona', ['Proveedor', 'Proveedor']],
+    ['Tipo de persona', ['Empleado', 'Contratista']],
+    ['Tipo de persona', ['Natural', 'Jurídica']],
+    ['Tipo de documento', ['NIT', 'CC']],
+    ['Estado', ['Contratado', 'Retirado']],
+    ['Registro', ['Proveedor', 'Proveedor']],
+    ['Dato', ['Mesero', 'Cajera']],
+    ['Otro', ['Empleado', 'Cliente']],
+    ['Observaciones', ['Cajera', 'Mesero']],
+    ['Notas', ['Proveedor de quesos', 'Paga a tiempo']],
+  ])('columna «%s» con %j → no va sola a Clientes', async (column, values) => {
+    await everywhere(list(`${BASE}, ${column}`, { [column]: values }));
+    await everywhere(list(`Nombre, Identificación, Teléfono, Dirección, Correo, ${column}`, { [column]: values }));
+  });
+
+  it.each<[string, [string, string]]>([
+    ['Tipo', ['Cliente', 'Cliente frecuente']],
+    ['Tipo de persona', ['Natural', 'Persona natural']],
+    ['Tipo de documento', ['Cédula de ciudadanía', 'C.E.']],
+    ['Tipo de documento', ['TI', 'Pasaporte']],
+    ['Estado', ['Activo', 'INACTIVO']],
+    ['Estado', ['', 'Activo']],
+    ['Estado civil', ['Soltera', 'Unión libre']],
+    ['Edad', ['35', '41 años']],
+    ['Registro', ['2026-01-10', '2026-02-11']],
+    ['Notas', ['Llamar por la tarde', 'Prefiere WhatsApp']],
+    ['Lugar de expedición', ['Bogotá', 'Cali']],
+    ['Acepta comunicaciones', ['Sí', 'No']],
+    ['Teléfono 2', ['6015550090', '']],
+  ])('columna «%s» con %j → Clientes, sin preguntar', async (column, values) => {
+    expect(await first('Hoja1', list(`${BASE}, ${column}`, { [column]: values }))).toEqual(CUSTOMERS);
+  });
+
+  it('un proveedor o un empleado después de la muestra también es una duda', () => {
+    const others = (header: string, ...cells: string[]) => {
+      const beyond = new RowsBeyondSample('Hoja1', '2026-12-29');
+      for (const cell of cells) beyond.add([{ header: 'Nombre' }, { header: 'Cédula' }, { header }], [{ raw: 'Ana' }, { raw: '1090000901' }, { raw: cell }]);
+      return beyond.others;
+    };
+    expect(others('Tipo', 'Cliente', 'Proveedor')).toBe(true);
+    expect(others('Tipo de documento', 'CC', 'NIT')).toBe(true);
+    expect(others('Notas', 'Paga a tiempo', 'Cajera')).toBe(true);
+    expect(others('Tipo', 'Cliente', 'Cliente')).toBe(false);
+  });
+
+  const inFile = async (files: string[], sheet: string, rows: string[][]) => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: sheet, rows });
+    const [read] = (await today.classify({ ...RUN, tables: [{ ...inputOf(sheet, table), file_names: files }] })).tables;
+    return { key: kindOf(read), asks: asks(read) };
+  };
+
+  it.each([['proveedores.xlsx'], ['empleados.xlsx'], ['Lista_Empleados 2026.xlsx'], ['listaProveedores2026.xls'], ['socios.xlsx'], ['terceros.xlsx'], ['clientes y proveedores.xlsx'], ['todo.zip', 'nomina/empleados.xlsx'], ['empleados.zip', 'enero.csv']])(
+    'el archivo «%s» habla de otras personas: «Hoja1» pregunta',
+    async (...files) => {
+      expect(await inFile(files, 'Hoja1', list('Nombre, Cédula, Celular, Dirección'))).toEqual(ASKED);
+      expect(await inFile(files, 'Hoja1', list('Nombre, Celular, Correo'))).toEqual(ASKED);
+      // It only makes it doubt: what the sheet, a title or the columns say stays.
+      expect(await inFile(files, 'Clientes', list('Nombre, Cédula, Celular'))).toEqual(CUSTOMERS);
+      expect(await inFile(files, 'Hoja1', [['CLIENTES'], ...list('Nombre, Cédula, Celular')])).toEqual(CUSTOMERS);
+      expect(await inFile(files, 'Proveedores', list('Nombre, Cédula, Celular'))).toEqual(SUPPLIERS);
+      expect(await inFile(files, 'Hoja1', [['SKU', 'Producto', 'Precio'], ['A-1', 'Mesa', '90000']])).toEqual({ key: 'products', asks: false });
+    },
+  );
+
+  it.each(['negocio-completo.xlsx', 'Ferretería El Paisa.xlsx', 'clientes.xlsx', 'datos personales.xlsx', 'Libro1.xlsx'])('el archivo «%s» no hace dudar', async (file) => {
+    expect(await inFile([file], 'Hoja1', list('Nombre, Cédula, Celular'))).toEqual(CUSTOMERS);
+  });
+
+  it('abierta desde Empleados, Membresías o Proveedores no va sola a Clientes; desde Productos, sí', async () => {
+    for (const context_hint of ['employees', 'memberships', 'suppliers'] as const) await everywhere(list(BASE), { context_hint });
+    for (const context_hint of ['products', 'customers'] as const) expect(await first('Hoja1', list(BASE), { context_hint })).toEqual(CUSTOMERS);
+  });
+
+  it('«Datos personales» no es el personal; «Referencias» pueden ser las de una persona', async () => {
+    expect(await first('Datos personales', list('Nombre, Celular, Correo'))).toEqual(CUSTOMERS);
+    expect(await first('Referencias', list(BASE))).toEqual(ASKED);
   });
 });
 
@@ -300,6 +397,7 @@ describe('el título escrito encima de la tabla (u5-54)', () => {
   it('dos títulos que dicen cosas distintas → pregunta', async () => {
     expect(await first('Hoja1', [['CLIENTES'], ['PROVEEDORES'], ...NIT])).toEqual(ASKED);
     expect(await first('Hoja1', [['CLIENTES'], ['EMPLEADOS'], ...list('Nombre, Cédula, Celular')])).toEqual(ASKED);
+    expect(await first('Hoja1', [['Relación de personal'], ['CLIENTES'], ...NIT])).toEqual(ASKED);
   });
 
   const GOODS: [string, string][] = [
@@ -311,12 +409,56 @@ describe('el título escrito encima de la tabla (u5-54)', () => {
   ];
   const goods = (headers: string) => {
     const names = headers.split(', ');
-    const cell: Record<string, string[]> = { Código: ['A-1', 'A-2'], SKU: ['A-1', 'A-2'], Nombre: ['Mesa', 'Silla'], Producto: ['Mesa', 'Silla'], Precio: ['90000', '45000'], Costo: ['50000', '20000'], Stock: ['3', '8'], Categoría: ['Hogar', 'Hogar'], Descripción: ['De madera', 'De pino'] };
+    const cell: Record<string, string[]> = { Código: ['A-1', 'A-2'], SKU: ['A-1', 'A-2'], Nombre: ['Mesa', 'Silla'], Producto: ['Mesa', 'Silla'], Precio: ['90000', '45000'], Cantidad: ['3', '8'], Costo: ['50000', '20000'], Stock: ['3', '8'], Categoría: ['Hogar', 'Hogar'], Descripción: ['De madera', 'De pino'] };
     return [names, ...[0, 1].map((i) => names.map((h) => cell[h][i]))];
   };
   it.each(GOODS)('«%s» no saca una lista de productos de Productos ni abre una pregunta', async (title, headers) => {
     for (const sheet of ['Hoja1', 'Productos', 'Inventario', 'Lista de precios'])
       expect(await first(sheet, [[title], ['NIT: 900123456-7'], ...goods(headers)])).toEqual({ key: 'products', asks: false });
+  });
+
+  /** Revisión 2: la base las cargaba sin preguntar. */
+  it.each([
+    ...['Ventas y Servicios del Caribe SAS', 'Ventas y Servicios Ltda', 'Comercializadora y Ventas El Paisa SAS', 'Distribuciones y Ventas ABC', 'Distribuciones y Ventas'],
+    ...['Traslados y Mudanzas', 'VENTAS', 'VENTAS POR MAYOR', 'VENTAS DE ENERO', 'Kardex SAS', 'KARDEX', 'Facturas y Papeles SAS', 'Movimientos de inventario', 'Traslados', 'Compras y Ventas SAS'],
+    ...['Punto de venta Centro', 'Hotel Reservas del Mar', 'Pagos'],
+  ])('«%s» encima de una lista de productos clara no pregunta: lo dicen sus columnas o su hoja', async (title) => {
+    for (const headers of ['SKU, Producto, Precio, Stock', 'SKU, Producto, Precio, Costo, Stock', 'Producto, Costo, Precio'])
+      for (const sheet of ['Hoja1', 'Productos', 'Inventario', 'Lista de precios'])
+        expect([headers, sheet, await first(sheet, [[title], ...goods(headers)])]).toEqual([headers, sheet, { key: 'products', asks: false }]);
+    for (const sheet of ['Productos', 'Inventario', 'Lista de precios'])
+      for (const headers of ['Producto, Cantidad, Precio', 'Código, Producto, Cantidad, Precio'])
+        expect([headers, sheet, await first(sheet, [[title], ...goods(headers)])]).toEqual([headers, sheet, { key: 'products', asks: false }]);
+  });
+
+  it('en una hoja sin nombre y sin columnas propias, solo duda si el título empieza por lo que ya pasó', async () => {
+    const plain = goods('Producto, Cantidad, Precio');
+    for (const title of ['Ventas y Suministros del Norte SAS', 'Comercializadora y Ventas El Paisa', 'Distribuciones y Ventas ABC'])
+      expect(await first('Hoja1', [[title], ...plain])).toEqual({ key: 'products', asks: false });
+  });
+
+  it('el nombre del negocio no hace dudar de una hoja o una columna que ya dice quiénes son', async () => {
+    for (const title of ['Taller y Repuestos Los Socios', 'Precios para distribuidores', 'Proveedores Unidos SAS', 'Ventas y Servicios SAS', 'LISTA DE PRECIOS CLIENTES MAYORISTAS'])
+      for (const headers of ['Nombre, Cédula, Celular', 'Nombre, Celular, Correo', 'Nombre, NIT, Teléfono'])
+        expect([title, headers, await first('Clientes', [[title], ...list(headers)])]).toEqual([title, headers, CUSTOMERS]);
+    for (const title of ['Clientes Felices SAS', 'Clientes Felices', 'LISTA DE PRECIOS CLIENTES MAYORISTAS']) {
+      expect(await first('Hoja1', [[title], ...list('Proveedor, NIT, Teléfono', { Proveedor: ['Granos', 'Lácteos'] })])).toEqual(SUPPLIERS);
+      expect(await first('Proveedores', [[title], ...NIT])).toEqual(SUPPLIERS);
+    }
+    for (const title of ['EMPLEADOS', 'LISTADO DE EMPLEADOS 2026']) expect(await first('Clientes', [[title], ...list('Nombre, Cédula, Celular')])).toEqual(ASKED);
+  });
+
+  it('una razón social o una lista de precios no decide de quién es la lista', async () => {
+    expect(await first('Hoja1', [['Proveedores Unidos SAS'], ...list('Nombre, Cédula, Celular')])).toEqual(ASKED);
+    expect(await first('Hoja1', [['LISTA DE PRECIOS CLIENTES MAYORISTAS'], ...NIT])).toEqual(ASKED);
+    expect(await first('Hoja1', [['CLIENTES'], ...list('Nombre, Cédula, Celular, Cargo, EPS')])).toEqual(ASKED);
+  });
+
+  it('un título larguísimo también cuenta: deja en duda, no decide', async () => {
+    const long = (who: string) => `LISTADO DE LOS ${who} DE LA EMPRESA COMERCIALIZADORA DE GRANOS Y ABARROTES DEL SUR SAS`;
+    for (const who of ['EMPLEADOS', 'PROVEEDORES', 'CLIENTES']) expect(await first('Hoja1', [[long(who)], ...list('Nombre, Cédula, Celular, Ciudad')])).toEqual(ASKED);
+    expect(await first('Hoja1', [[long('EMPLEADOS')], ...list('Nombre, Celular, Correo')])).toEqual(ASKED);
+    expect(await first('Hoja1', [[long('PRODUCTOS')], ...goods('SKU, Producto, Precio, Stock')])).toEqual({ key: 'products', asks: false });
   });
 
   it('«MENÚ» o «SERVICIOS» solos tampoco: las columnas ya dicen que son productos', async () => {
@@ -371,7 +513,7 @@ describe('el título escrito encima de la tabla (u5-54)', () => {
       expect(stockHistoryKind(inputOf('Hoja1', table), { catalog: new RegistryCascadeTargetCatalog().list(), deferredKinds: IMPORT_DEFERRED_KINDS } as never)).toBe('inventory_movements');
     }
     const products = [['Producto', 'Cantidad', 'Precio'], ['Mesa', '3', '90000'], ['Silla', '2', '45000']];
-    expect((await classify('Hoja1', [['VENTAS DE ENERO'], ...products]))[0].status).toBe('classified');
+    for (const title of ['VENTAS DE ENERO', 'REPORTE DE VENTAS', 'KARDEX']) expect(await first('Hoja1', [[title], ...products])).toEqual(ASKED);
   });
 
   it('un título de anticipos a empleados pide el permiso de nómina, aunque no cambie el módulo', async () => {
@@ -388,7 +530,7 @@ describe('la unidad del nombre es la presentación (u5-54)', () => {
   const row = (name: string, i: number) => [`SKU-${i}`, name, '12000'];
   const NAMES = ['Café molido 500 g', 'Gaseosa 1,5 L', 'Arroz 1 kg'];
 
-  it.each(['Nombre', 'Producto', 'Descripción', 'Artículo', 'Nombre comercial', 'Nombre del producto', 'Descripción larga'])('«%s» queda como viene y no pregunta', async (header) => {
+  it.each(['Nombre', 'Producto', 'Descripción', 'Artículo', 'Nombre comercial', 'Nombre del producto', 'Descripción larga', 'Nombre (obligatorio)', 'Título del producto', 'Nom. producto', 'Nombre producto base'])('«%s» queda como viene y no pregunta', async (header) => {
     expect(await formats([['SKU', header, 'Precio'], ...NAMES.map(row)])).toEqual([]);
   });
 

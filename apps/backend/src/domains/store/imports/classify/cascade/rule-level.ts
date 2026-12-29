@@ -18,16 +18,20 @@ import type {
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
 import { importDefaultMovement } from '../../match/import-existing-choice';
+import { isLongTitle } from '../../normalize/layout-detection';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   currentPlanOrBooking,
+  hasOwnGoods,
+  hasStaffColumn,
   formatSignature,
   headerSignature,
   historyEvidence,
   invoiceColumn,
   isHistoryRecord,
   isInvoiceList,
+  isBusinessName,
   isCustomerList,
   isListOfOthers,
   isListSheet,
@@ -35,7 +39,10 @@ import {
   isSupplierDataHeader,
   mayBeList,
   mentionsSupplier,
+  namesGoods,
   namesRecord,
+  onlyNamesPeople,
+  openingOf,
   SETTLED_PAYROLL,
   offModuleSignature,
   tableNameOf,
@@ -365,11 +372,11 @@ const PARTY_OWN_FIELDS: Partial<Record<ImportTargetKey, string>> = { suppliers: 
  * a field only one of the two has. `undefined`: it is not that doubt, the
  * score decides. `null`: nothing tells them apart, or the name says one and
  * the columns are not of it: the person is asked. `names[0]` is the one of the
- * table; the rest, its headers.
+ * table; the rest, its headers. `files`: only make it doubt.
  */
-function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[]): RuleCandidate | null | undefined {
+function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[], files: readonly string[]): RuleCandidate | null | undefined {
   if (!PARTY_SHEET_NAMES[best.key]) return undefined;
-  if (best.key === 'customers' && isListOfOthers(names[0]) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
+  if (best.key === 'customers' && (isListOfOthers(names[0]) || files.some(isFileOfOthers)) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
   const rival = live.find((c) => c.key !== best.key && PARTY_SHEET_NAMES[c.key]);
   if (!rival) return undefined;
   // Another module explains it as well: that tie is not about the party.
@@ -382,11 +389,20 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   return identified ? best : null;
 }
 
+/** «empleados.xlsx», «lista_proveedores.zip»: whoever is in its tables, the file does not say they are customers. */
+const isFileOfOthers = (name: string): boolean => {
+  const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(?=\d)/g, '$1 ').replace(/[^\p{L}\d]+/gu, ' ');
+  return isListOfOthers(words) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
+};
+
+/** Screens of people who are not customers: opened from one of them, the list may be of them. */
+const PEOPLE_CONTEXTS: ReadonlySet<string> = new Set(['suppliers', 'employees', 'memberships']);
+
 /**
  * The customers of a table that only says it is of persons, with their
  * document and how to reach them (u5-54). `null`: it is not that table, or
- * something else speaks: a name that says one of the two parties, the screen
- * it was opened from, or another module that explains a column customers do not.
+ * something else speaks: a name that says one of the two parties, its file,
+ * the screen it was opened from, or another module that explains a column customers do not.
  */
 function listedCustomers(live: readonly RuleCandidate[], input: CascadeTableInput, options: RuleLevelOptions): RuleCandidate | null {
   const customers = live.find((c) => c.key === 'customers');
@@ -395,10 +411,11 @@ function listedCustomers(live: readonly RuleCandidate[], input: CascadeTableInpu
   const said = [tableName(input), ...headers].map(headerKey);
   if (Object.values(PARTY_SHEET_NAMES).some((party) => said.some((name) => party!.test(name)))) return null;
   const others = live.filter((c) => c !== customers && isStrongCandidate(c));
-  if (others.some((c) => c.key === options.contextHint)) return null;
+  if (PEOPLE_CONTEXTS.has(options.contextHint ?? '') || others.some((c) => c.key === options.contextHint)) return null;
+  if (input.file_names?.some(isFileOfOthers)) return null;
   if (others.some((c) => !PARTY_SHEET_NAMES[c.key] && [...c.columns.keys()].some((index) => !customers.columns.has(index)))) return null;
   const names = [tableName(input), ...(input.titles ?? [])];
-  return isCustomerList(headers, names, cellsOf(input), input.company_beyond_sample) ? customers : null;
+  return isCustomerList(headers, names, cellsOf(input), input.others_beyond_sample) ? customers : null;
 }
 
 /** Fields that do not name a record. */
@@ -519,28 +536,48 @@ const verdictOf = (rule: RuleOutcome): string =>
  * title speaks when it changes what the columns alone say, or names the party
  * they are of; when two of them, or the name of the sheet, say different
  * things, the person is asked. It never touches what is already settled (the
- * export of another system, a template, a module that is off, the archive),
- * it never takes a table out of a module that is on, and it never makes one
- * history by itself: Revisar does not see the titles, and the lock of a
- * history is read again there.
+ * export of another system, a template, a module that is off, the archive, the
+ * module its sheet or its own columns say, {@link isSettled}), it never takes a
+ * table out of a module that is on, and it never makes one history by itself:
+ * Revisar does not see the titles, and the lock of a history is read again there.
  */
 export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
   const named = ruleByName(input, options);
   const titles = input.titles ?? [];
   if (titles.length === 0 || !input.table || named.kind !== 'target' || named.source_system) return named;
+  const undecided: RuleOutcome = { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates: named.candidates, undecided: true };
   const readAs = (sheet_name: string) => ruleByName({ ...input, titles: undefined, sheet_name }, { ...options, profiles: null });
   const plain = readAs('');
   const plainly = verdictOf(plain);
+  const headers = input.table.columns.map((c) => c.header);
   /** A name nobody knows («El Rincón de Ana») decides nothing: it only leaves a list of persons in doubt ({@link listedCustomers}). */
   const speaks = (name: string, rule: RuleOutcome): boolean => {
+    // «Proveedores Unidos SAS», «Precios clientes mayoristas», «CLIENTES» over a
+    // «Cargo»: it does not say which of the two they are.
+    if (rule.kind === 'target' && rule.target && PARTY_SHEET_NAMES[rule.target] && (isBusinessName(name) || namesGoods(name) || hasStaffColumn(headers))) return false;
     if (verdictOf(rule) !== plainly) return rule.kind !== 'target' || !!rule.target || isListOfOthers(name) || Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name)));
-    return rule.kind === 'target' && !!rule.target && !!PARTY_SHEET_NAMES[rule.target]?.test(headerKey(name));
+    if (rule.kind !== 'target') return false;
+    return rule.target ? !!PARTY_SHEET_NAMES[rule.target]?.test(headerKey(name)) : isListOfOthers(name) && onlyNamesPeople(name);
   };
   /** «Ferretería y Servicios», «MENÚ»: it would take the table to a module that is off, out of one that is on. */
   const leaves = (rule: RuleOutcome): boolean => rule.kind === 'deferred' && plain.kind === 'target' && !!plain.target;
+  const settled = isSettled(named.target, tableName(input), headers);
+  /** «VENTAS DE ENERO» may be of what is under it; «Distribuciones y Ventas ABC» is a name. */
+  const opens = (title: string, rule: RuleOutcome): boolean => {
+    const opening = openingOf(title);
+    return !!opening && (opening === headerKey(title) || verdictOf(readAs(opening)) === verdictOf(rule));
+  };
   const said = titles
-    .map((title) => ({ title, rule: readAs(title) }))
-    .filter(({ title, rule }) => speaks(title, rule) && !leaves(rule));
+    .map((title) => {
+      const rule = readAs(title);
+      return { title, rule: isLongTitle(title) && rule.kind === 'target' && rule.target && verdictOf(rule) !== plainly ? undecided : rule };
+    })
+    .filter(({ title, rule }) => {
+      if (!speaks(title, rule) || leaves(rule)) return false;
+      if (settled === 'people') return onlyNamesPeople(title);
+      if (isLongTitle(title) && rule.kind !== 'target') return false;
+      return !named.target || rule.kind !== 'unsupported' || (!settled && opens(title, rule));
+    });
   const verdicts = new Set(said.map(({ rule }) => verdictOf(rule)));
   if (verdicts.size === 0 || (verdicts.size === 1 && verdicts.has(verdictOf(named)))) return named;
   const [{ rule: titled }] = said;
@@ -548,7 +585,18 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   const sheetSpeaks = isListSheet(sheet) || speaks(sheet, ruleByName({ ...input, titles: undefined }, options));
   const archives = titled.kind === 'unsupported' && (!!named.target || !!titled.locked || isPastStock(titled.unsupported_kind));
   if (verdicts.size === 1 && !sheetSpeaks && !archives) return titled;
-  return { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates: named.candidates, undecided: true };
+  return undecided;
+}
+
+/**
+ * The module of a table is already said by the name of its sheet, or by columns
+ * only it has: the name of a business above it changes nothing (u5-54).
+ */
+function isSettled(target: ImportTargetKey | null, sheet: string, headers: readonly string[]): 'goods' | 'people' | null {
+  if (!target) return null;
+  const party = PARTY_SHEET_NAMES[target];
+  if (party) return [sheet, ...headers].some((name) => party.test(headerKey(name))) ? 'people' : null;
+  return namesGoods(sheet) || hasOwnGoods(headers) ? 'goods' : null;
 }
 
 /** {@link ruleLevel} by the columns and the name of the sheet. */
@@ -762,7 +810,7 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
   const [best, second] = live;
   if (!best) return { ...empty, candidates, ...unknown } as RuleOutcome;
   const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
-  const party = listedCustomers(live, input, options) ?? partyOf(best, live, [tableName(input), ...headers]);
+  const party = listedCustomers(live, input, options) ?? partyOf(best, live, [tableName(input), ...headers], input.file_names ?? []);
   const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
   let decidedBy: 'rule' | 'context' | null = null;

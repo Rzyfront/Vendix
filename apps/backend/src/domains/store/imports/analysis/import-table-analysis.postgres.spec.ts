@@ -1335,6 +1335,16 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(asked).toEqual([]);
   });
 
+  it('u5-54 · el nombre del archivo, también dentro de un ZIP, frena la regla de Clientes', async () => {
+    const people = csv([['Nombre', 'Cédula', 'Celular'], ['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']]);
+    const targetOf = async (files: Record<string, Buffer>) => (await tablesOf(await analyzed(a, files))).map((t) => t.target_key);
+    expect(await targetOf({ 'contactos-enero.csv': people })).toEqual(['customers']);
+    expect(await targetOf({ 'proveedores.csv': people })).not.toContain('customers');
+    const zip = new AdmZip();
+    zip.addFile('proveedores.csv', people);
+    expect(await targetOf({ 'datos.zip': zip.toBuffer() })).not.toContain('customers');
+  });
+
   /**
    * u6-03 · como dueño que sube el libro de su otro sistema, quiero que lo que
    * no tiene módulo se guarde para consulta, para confirmarlo sin responder
