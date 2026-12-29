@@ -370,6 +370,75 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     }
   });
 
+  describe('balance y lo ya registrado, por grupo de cuenta (u5-39)', () => {
+    const YES = 'Sí: cargar sin asiento';
+    const d17 = (column: string, value: string | null, message: string, suggested: string | null) =>
+      show({
+        kind: 'opening_includes_subledgers', column, impact: 'high', requires_typed_confirmation: true, suggested, suggested_by: 'rule', details: { message },
+        options: [...(value ? [{ value, label: YES }] : []), { value: 'no', label: 'No: crear su asiento' }],
+      });
+    const choose = (el: HTMLElement, label: string): void => {
+      Array.from(el.querySelectorAll('label')).find((entry) => entry.textContent!.includes(label))!.querySelector('input')!.click();
+      fixture.detectChanges();
+      button(el, 'Guardar decisión').click();
+      fixture.detectChanges();
+    };
+
+    it('inventario, clientes y proveedores: cada una con su título y su nombre', () => {
+      const texts = ['stock', 'receivables', 'payables'].map((column) =>
+        importDecisionText(importDecisionFixture({ kind: 'opening_includes_subledgers', column, options: [] }), { sheet: '', column: '' }),
+      );
+      expect(texts.map(({ name }) => name)).toEqual(['Inventario del balance', 'Cartera de clientes del balance', 'Cartera de proveedores del balance']);
+      expect(new Set(texts.map(({ title }) => title)).size).toBe(3);
+    });
+
+    it('el balance no la trae: no se ofrece «Sí» y se recomienda crear el asiento', () => {
+      const el = d17('receivables', null, 'Tu balance no trae saldo en Clientes (1305)', 'no');
+      expect(el.querySelector('h3')!.textContent).toContain('no trae saldo');
+      expect(el.querySelectorAll('input[type="radio"]').length).toBe(1);
+      expect(el.textContent).not.toContain(YES);
+      choose(el, 'crear su asiento');
+      expect(answers).toEqual([{ value: 'no' }]);
+    });
+
+    it('80 en el balance y 100 por cargar: muestra la diferencia y pide CARGAR', () => {
+      const el = d17('receivables', 'yes:80.00:100.00', 'El balance trae $80 y vas a cargar $100. Al balance le faltan $20', null);
+      expect(el.querySelector('h3')!.textContent).toContain('le faltan $20');
+      expect(el.textContent).not.toContain('Recomendad');
+      choose(el, YES);
+      expect(answers).toEqual([]);
+      expect(el.querySelector('[data-testid="consequence"]')!.textContent).toContain('quedará con esa diferencia');
+      const input = el.querySelector<HTMLInputElement>('app-input input')!;
+      input.value = 'CARGAR';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'yes:80.00:100.00', typed: 'CARGAR' }]);
+    });
+
+    it('coinciden: se guarda sin escribir; dos contabilidades que se compensan, no', () => {
+      choose(d17('payables', 'yes:100.00:100.00', 'Coinciden', 'yes:100.00:100.00'), YES);
+      expect(answers).toEqual([{ value: 'yes:100.00:100.00' }]);
+      TestBed.resetTestingModule();
+      choose(d17('stock', 'yes:80.00:100.00+100.00:80.00', 'Norte y Sur', null), YES);
+      expect(answers).toEqual([]);
+    });
+
+    it('la misma cuenta de 4 dígitos con una sola subcuenta: se ofrece y nada queda marcado', () => {
+      const el = show({
+        kind: 'opening_double_count', impact: 'high', suggested: null,
+        details: { account_code: '143505', message: 'Tu archivo no trae 143505, pero sí otra de la 1435', subtree_options: ['143501'] },
+        options: [{ value: '143501', label: '143501 Mercancías' }, { value: 'not_in_file', label: 'No está en el archivo' }],
+      });
+      expect(el.querySelector('h3')!.textContent).toContain('otra de la 1435');
+      expect(el.querySelector('[data-testid="origin"]')!.textContent).toContain('Elige tú');
+      button(el, 'Guardar decisión').click();
+      fixture.detectChanges();
+      expect(answers).toEqual([]);
+      expect(el.textContent).toContain('Elige una opción');
+    });
+  });
+
   it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {
     const card = (details: Record<string, unknown>) => importDecisionFixture({ kind: 'opening_double_count', details });
     const where = { sheet: '', column: '' };

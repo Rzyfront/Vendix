@@ -855,6 +855,13 @@ const detail = (decision: Pick<ImportDecisionView, 'details'>, key: string): str
   return typeof value === 'string' ? value.trim() : '';
 };
 
+/** D17 asks apart for each part of the balance; `column` says which. */
+const SUBLEDGER_CARDS: Readonly<Record<string, ImportDecisionText>> = {
+  stock: { title: '¿Tus saldos contables ya incluyen el inventario?', name: 'Inventario del balance' },
+  receivables: { title: '¿Tus saldos contables ya incluyen la cartera de clientes?', name: 'Cartera de clientes del balance' },
+  payables: { title: '¿Tus saldos contables ya incluyen la cartera de proveedores?', name: 'Cartera de proveedores del balance' },
+};
+
 /** The card of opening portfolio about documents already in Cartera or in the file, not about balances. */
 const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
   decision.kind === 'opening_double_count' && Number(decision.details?.['documents'] ?? 0) > 0;
@@ -875,6 +882,10 @@ export function importDecisionText(
     }
     // The same kind asks, apart, whether the accounts that end on the other side are right.
     if (decision.column === 'sides') return { title: detail(decision, 'message') || card.title, name: 'Cuentas con el saldo al otro lado' };
+  }
+  if (decision.kind === 'opening_includes_subledgers') {
+    const own = SUBLEDGER_CARDS[decision.column ?? ''];
+    if (own) return { title: detail(decision, 'message') || own.title, name: own.name };
   }
   if (card) return { title: detail(decision, 'message') || card.title, name: repeatsDocuments(decision) ? 'Documentos repetidos' : card.name };
   switch (decision.kind) {
@@ -950,10 +961,21 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
   journal_repeated: 'Esos asientos quedarán contados dos veces',
   stock_difference: 'El inventario quedará con esa diferencia, que ajusta tu contador, y podrás cerrar el mes',
+  opening_includes_subledgers: 'Se carga sin asiento y tu contabilidad quedará con esa diferencia, que ajusta tu contador',
   portfolio_overlap: 'Esa cuenta de cartera quedará con los dos valores sumados',
   puc_leaf_with_entries: 'La cuenta tiene movimientos y pasará a agrupar subcuentas',
   puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
 };
+
+/** «Sí» of D17, `yes:<balance>:<load>` per set of books, read like the server does (`adapters/import-subledgers-answer.ts`). */
+const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:-?\d+\.\d{2}(?:\+-?\d+\.\d{2}:-?\d+\.\d{2})*)$/;
+function needsTypedSubledgers(value: string): boolean {
+  const pairs = SUBLEDGERS_YES.exec(value)?.[1].split('+') ?? [];
+  return pairs.some((pair) => {
+    const [balance, load] = pair.split(':');
+    return balance !== load;
+  });
+}
 
 /** Answers of `portfolio_overlap` that carry amounts, read like the server does (`accounting/portfolio-overlap.ts`). */
 const PORTFOLIO_INCLUDED = /^included:(-?\d+\.\d{2}):(\d+\.\d{2})$/;
@@ -1034,6 +1056,8 @@ export function importNeedsTyped(
       return value.startsWith('load_anyway:');
     case 'stock_difference':
       return true;
+    case 'opening_includes_subledgers':
+      return needsTypedSubledgers(value);
     case 'portfolio_overlap':
       return needsTypedPortfolio(value);
     case 'result_accounts':
