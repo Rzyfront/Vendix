@@ -37,16 +37,17 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
         r.settled_cents <= 1 &&
         quota.minus(r.base.times(rate).dividedBy(100).toDecimalPlaces(2)).abs().lessThanOrEqualTo(0.01) &&
         // El XML reconstruye la misma base desde el precio despejado.
-        dianLineExtension(
-          clearInclusiveLine({ quantity: 4, unit_price: gross / 4, discount_amount: 0, taxable_base: r.base })!,
-        ) === dianAmount(r.base);
+        dianLineExtension({
+          quantity: 4,
+          ...clearInclusiveLine({ quantity: 4, unit_price: gross / 4, discount_amount: 0, taxable_base: r.base })!,
+        }) === dianAmount(r.base);
       if (!ok) failures.push(String(gross));
     }
     expect(failures).toEqual([]);
   });
 
   it('da lo mismo que la factura de una venta', () => {
-    const rows = [{ tax_rate: 0.19, tax_type: 'iva', is_inclusive: true }];
+    const rows = [{ tax_name: 'IVA', tax_rate: 0.19, tax_type: 'iva', is_inclusive: true }];
     for (let gross = 10_000; gross <= 1_000_000; gross += 1_000) {
       const manual = solve(gross, 19, 'iva');
       const sale = settleLineGross(D(gross), rows, D(gross))!;
@@ -64,7 +65,7 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
           quantity: 1,
           total_price: 142857.14,
           tax_amount_item: 27142.85,
-          order_item_taxes: [{ tax_rate: 0.19, tax_amount: 27142.85, tax_type: 'iva', is_inclusive: true }],
+          order_item_taxes: [{ tax_name: 'IVA', tax_rate: 0.19, tax_amount: 27142.85, tax_type: 'iva', is_inclusive: true }],
         },
       ],
       9999.99,

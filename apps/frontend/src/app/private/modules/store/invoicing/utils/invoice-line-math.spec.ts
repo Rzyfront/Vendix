@@ -66,8 +66,9 @@ describe('invoice-line-math — price_unit_quantity (D.10)', () => {
       });
 
       expect(math.gross).toBe(1500);
-      expect(math.base).toBeCloseTo(1500 / 1.19, 10);
-      expect(math.taxInclusive).toBeCloseTo(1500 - 1500 / 1.19, 10);
+      // En centavos, como el servidor: 1260.51 + trunc(239.4969) = 1500.00.
+      expect(math.base).toBe(1260.51);
+      expect(math.taxInclusive).toBe(239.49);
       // El total no cambia por despejar: 1500 sigue siendo lo que paga el cliente.
       expect(math.total).toBeCloseTo(1500, 10);
     });
