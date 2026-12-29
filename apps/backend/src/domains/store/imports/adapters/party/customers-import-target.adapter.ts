@@ -181,6 +181,7 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
       where: `(d."balance" <> 0 OR d."held_balance" <> 0 OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id"))`,
     },
     { table: 'withholding_calculations', column: 'customer_id', tenant: 'organization_id' },
+    { table: 'loyalty_accounts', column: 'customer_id', tenant: 'organization_id' },
     // The segments this same import put the customer in are undone before the
     // customer (the item of a membership is the customer itself); one a person
     // added by hand is a use, also of a customer the import put in another.
@@ -266,7 +267,10 @@ export function customerLinkDependents(storeId: number): CreatedDependentsSpec {
       .map((dependent) => {
         const inStore = STORE_THROUGH_ORDER.has(dependent.table)
           ? `EXISTS (SELECT 1 FROM "orders" o WHERE o."id" = d."order_id" AND o."store_id" = ${storeId})`
-          : `d."store_id" = ${storeId}`;
+          : dependent.table === 'loyalty_accounts'
+            ? // The card is shared by the stores of its program.
+              `(d."enrolled_store_id" = ${storeId} OR EXISTS (SELECT 1 FROM "loyalty_ledger" l WHERE l."account_id" = d."id" AND l."store_id" = ${storeId}))`
+            : `d."store_id" = ${storeId}`;
         return {
           ...dependent,
           where: dependent.where ? `${inStore} AND (${dependent.where})` : inStore,

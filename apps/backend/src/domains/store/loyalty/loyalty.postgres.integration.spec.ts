@@ -65,7 +65,8 @@ describeDestructiveE2E('Tarjeta de fidelidad contra Postgres real (QUI-1492)', (
   const as = <T>(who: { organization_id: number; store_id?: number }, fn: () => Promise<T>) =>
     RequestContextService.runIsolated(
       { ...who, is_super_admin: false, is_owner: true, permissions: [] } as never,
-      fn,
+      // Prisma consulta al esperar la promesa: hay que hacerlo dentro del contexto.
+      async () => await fn(),
     );
 
   beforeAll(async () => {
@@ -298,7 +299,7 @@ describeDestructiveE2E('Tarjeta de fidelidad contra Postgres real (QUI-1492)', (
       },
     });
     await global.crm_campaigns.create({ data: { store_id, name: 'Campaña', channel: 'email', coupon_id: id } });
-    const coupon = await as(tenant.a, () => store.coupons.findFirst({ where: { id }, include: { crm_campaigns: true } }));
+    const coupon: any = await as(tenant.a, () => store.coupons.findFirst({ where: { id }, include: { crm_campaigns: true } }));
     expect(coupon.code).toBe(`C${run}`);
     expect(JSON.stringify(coupon)).not.toMatch(/loyalty|max_units/);
     expect(
