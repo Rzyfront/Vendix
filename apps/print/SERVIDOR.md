@@ -33,6 +33,11 @@ Todo pasa por `DocumentPrintService` (web), que pregunta a `DirectPrintService` 
 ## Reglas de destino
 
 - Comanda: la impresora de su estación; si no tiene, la regla general de comandas.
+- Comanda que sale sola («Enviar a cocina al pedir», QUI-1484): igual, y un área sin impresora usa la de tickets de la caja.
+  La manda el servidor (`kitchen_print_tasks`, `trigger: 'auto'`); la hoja «Cancelado» (`<comanda>:cancelled:<línea>`) va a
+  la impresora de la original. El contrato con la app no cambia.
+  Lleva solo los platos de su envío (`<comanda>:round`, `<comanda>:station:<estación>:round`): imprimirla tarde o
+  reintentarla no repite los de otra ronda. La manual de cocina física sigue juntando todo el pedido.
 - Ticket y factura POS: la impresora de la caja que cobra; si no tiene, la regla general.
 - Cocina física: solo con al menos una regla por estación, una hoja por área (`<comanda>:station:<estación>`). El área
   sale del producto. La automática va a las áreas con platos en esa ronda; la manual, a todas las de la orden.

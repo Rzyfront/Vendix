@@ -1800,7 +1800,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 'Ajusta las cantidades al disponible real (get_stock_levels) o pide al dueño activar la sobreventa.',
             });
           }
-          await ordersService.updateOrderItems(orderId, validated.dto);
+          await ordersService.updateOrderItems(orderId, validated.dto, { by_agent: true });
           return JSON.stringify({
             orden_actualizada: { order_id: orderId },
             nota: 'La lista de renglones se reemplazó completa y las reservas de stock se ajustaron.',

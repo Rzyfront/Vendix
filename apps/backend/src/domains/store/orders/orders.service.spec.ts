@@ -7490,6 +7490,40 @@ describe('OrdersService', () => {
       });
     });
 
+    describe('QUI-1484: lo agregado a una orden guardada va a cocina', () => {
+      const edit = async (order: Record<string, unknown>, options?: { by_agent?: boolean }) => {
+        arrange();
+        mockEventEmitter.emit.mockClear();
+        const read = mockPrismaService.orders.findFirst.getMockImplementation();
+        mockPrismaService.orders.findFirst.mockImplementation(async (args: any) =>
+          args?.select?.delivery_type
+            ? { channel: 'pos', delivery_type: 'direct_delivery', service_session_id: null, ...order }
+            : read?.(args),
+        );
+        await service.updateOrderItems(
+          700,
+          { items: [{ product_id: 1, product_name: 'Hamburguesa', quantity: 1, unit_price: 10000, total_price: 10000 }] } as any,
+          options,
+        );
+        return mockEventEmitter.emit.mock.calls
+          .filter(([event]: any[]) => event === 'kitchen.auto_fire_requested')
+          .map(([, request]: any[]) => request);
+      };
+
+      it('la de mostrador se pide una vez: como «Caja», o como Vex si la cambió Vex', async () => {
+        expect(await edit({})).toEqual([expect.objectContaining({ order_id: 700, source: 'counter' })]);
+        expect(await edit({}, { by_agent: true })).toEqual([expect.objectContaining({ order_id: 700, source: 'vex' })]);
+      });
+
+      it.each([
+        ['un domicilio sin cobrar', { delivery_type: 'home_delivery' }],
+        ['una atención de estación', { service_session_id: 4 }],
+        ['una orden de la tienda en línea', { channel: 'ecommerce' }],
+      ])('%s no se pide', async (_name, order) => {
+        expect(await edit(order)).toEqual([]);
+      });
+    });
+
     describe('hotfix G: nota por ítem en PUT /items', () => {
       const MARKER = '[BOOKING:{"booking_id":7}]';
       const arrangeWithNote = (notes: string) => {

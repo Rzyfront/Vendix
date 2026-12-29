@@ -2135,6 +2135,40 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     }
   });
 
+  // QUI-1484 — el chat, Vex y los flujos guardan la orden con canal `pos`: con «Caja»
+  // apagada su comanda igual tiene que quedar en la cola, porque nadie la imprime.
+  it.each([
+    ['la caja: la imprime el equipo que cobra', undefined, 0],
+    ['el servidor: entra a la cola', { fromServer: true }, 1],
+  ])('con «Caja» apagada, un pedido `pos` que envía %s', async (_who, opts, queued) => {
+    setupFireableContext([makeVariantOrderItem(10, 50, { variantId: null, variantCount: 0 })]);
+    const createMany = jest.fn().mockResolvedValue({ count: 1 });
+    const restaurant = {
+      kitchen_mode: 'physical',
+      kitchen_auto_fire: { enabled: true, sources: { counter: false } },
+    };
+    prismaMock.$transaction.mockImplementation(async (cb: any) =>
+      cb({
+        ...buildFireTxMock({ orderItemId: 10 }),
+        store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: { restaurant } }) },
+        orders: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 100, state: 'processing', channel: 'pos', service_session_id: null,
+            fulfillment_schedule: null, table_sessions: [],
+          }),
+        },
+        kitchen_tickets: {
+          create: jest.fn().mockResolvedValue(makeTxTicket(555, 10, 50)),
+          count: jest.fn().mockResolvedValue(0),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        kitchen_print_tasks: { createMany },
+      }),
+    );
+    await service.fireOrderItems({ order_id: 100, order_item_ids: [10] }, opts);
+    expect(createMany).toHaveBeenCalledTimes(queued);
+  });
+
   it('keeps product_variant_id and variant_label NULL for a product without variants', async () => {
     setupFireableContext([
       makeVariantOrderItem(10, 50, { variantId: null, variantCount: 0 }),

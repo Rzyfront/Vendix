@@ -829,7 +829,11 @@ export abstract class TableAccountActions {
           this.seedKitchenStateFromOrder(s);
           this.announceAdded(items.length, beforeIds);
           // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
-          if (this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true) {
+          // QUI-1484: manda el servidor; los ajustes de este equipo pueden ser viejos.
+          if (
+            s.auto_fire_on_add ??
+            this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true
+          ) {
             const newIds = (this.items() ?? [])
               .filter((it) => !beforeIds.has(it.id) && this.isPrepared(it) && !this.isItemFired(it))
               .map((it) => it.id);

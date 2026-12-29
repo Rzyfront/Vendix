@@ -215,7 +215,6 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
     });
 
     it.each([
-      ['físico (sigue imprimiendo por su camino de siempre)', { kitchen_mode: 'physical' }],
       ['virtual', { kitchen_mode: 'virtual' }],
       ['híbrido manual', hybrid('manual')],
       ['híbrido al pasar a preparación', hybrid('on_preparation')],
@@ -223,6 +222,27 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
       const t = build(restaurant as Restaurant);
       await expect(t.service.claimFirePrint([40, 41])).resolves.toEqual([]);
       expect(t.printClaims()).toBe(0);
+    });
+  });
+
+  describe('QUI-1484 — cocina física: decide el servidor, no los ajustes de la pantalla', () => {
+    it('sin la opción, imprime la pantalla que envió y no se escribe nada', async () => {
+      const t = build({ kitchen_mode: 'physical' });
+      await expect(t.service.claimFirePrint([40, 41, 42])).resolves.toEqual([40, 41]);
+      expect(t.printClaims()).toBe(0);
+    });
+
+    it('si no se pueden leer los ajustes la petición falla: la pantalla no se queda callada', async () => {
+      const t = build({ kitchen_mode: 'physical' });
+      t.prisma.store_settings.findFirst.mockRejectedValueOnce(new Error('db'));
+      await expect(t.service.claimFirePrint([40])).rejects.toThrow('db');
+      expect(t.printClaims()).toBe(0);
+    });
+
+    it('con la opción, lo que ya está en la cola no lo imprime ninguna pantalla', async () => {
+      const t = build({ kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true } } as Restaurant);
+      t.ticket.auto_printed_at = new Date() as any;
+      await expect(t.service.claimFirePrint([40])).resolves.toEqual([]);
     });
   });
 

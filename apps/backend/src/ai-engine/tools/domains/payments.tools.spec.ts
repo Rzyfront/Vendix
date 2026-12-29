@@ -366,6 +366,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
           storeId: 7,
         }),
         expect.objectContaining({ id: 11 }),
+        { createdByAgent: true },
       );
     });
 

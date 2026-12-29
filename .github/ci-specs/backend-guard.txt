@@ -112,6 +112,8 @@ src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
 src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
 src/domains/store/invoicing/support-documents/support-document-adjustment.util.spec.ts
 src/domains/store/invoicing/support-documents/support-documents.service.spec.ts
+src/domains/store/kitchen-print/kitchen-auto-fire.service.spec.ts
+src/domains/store/kitchen-print/kitchen-print.service.spec.ts
 src/domains/store/mcp/catalog/mcp-catalog.spec.ts
 src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts

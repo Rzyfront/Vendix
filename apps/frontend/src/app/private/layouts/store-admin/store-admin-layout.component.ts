@@ -47,6 +47,7 @@ import { WeeklyReportService } from '../../modules/store/weekly-report/services/
 import { PqrAdminService } from '../../modules/store/pqr/services/pqr-admin.service';
 import { PrintIssuesNoticeComponent } from '../../../shared/components/print-issues/print-issues-notice.component';
 import { VendixPrintLiveService } from '../../../shared/services/vendix-print/vendix-print-live.service';
+import { KitchenPrintLiveService } from '../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { VENDIX_PRINT_PERMISSIONS } from '../../../shared/services/vendix-print/vendix-print.models';
 import { ArrivalBannerComponent } from '../components/arrival-banner/arrival-banner.component';
 import { applyAppsMenu } from './apps-menu.util';
@@ -685,7 +686,24 @@ export class StoreAdminLayoutComponent {
       const storeId = printStoreId();
       untracked(() => (storeId ? vendixPrint.start() : vendixPrint.stop()));
     });
-    this.destroyRef.onDestroy(() => vendixPrint.stop());
+    // QUI-1484: comandas que salen solas, solo con la opción encendida.
+    const kitchenPrint = inject(KitchenPrintLiveService);
+    const kitchenPrintStoreId = computed(() =>
+      this.storeSettingsFacade.settings()?.restaurant?.kitchen_auto_fire?.enabled === true
+        ? printStoreId()
+        : null,
+    );
+    effect(() => {
+      const storeId = kitchenPrintStoreId();
+      untracked(() => {
+        kitchenPrint.stop();
+        if (storeId) kitchenPrint.start();
+      });
+    });
+    this.destroyRef.onDestroy(() => {
+      vendixPrint.stop();
+      kitchenPrint.stop();
+    });
 
     // ─── Weekly Report: fetch inicial cuando el store está disponible ───
     // Se ejecuta desde el layout (no desde el banner) para garantizar que

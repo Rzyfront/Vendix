@@ -40,6 +40,7 @@ import {
   payment_processing_mode_enum,
   shipping_rate_type_enum,
 } from '@prisma/client';
+import { requestKitchenAutoFire } from '../../store/kitchen-fire/kitchen-auto-fire.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SettingsService } from '../../store/settings/settings.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -3760,6 +3761,20 @@ export class CheckoutService {
       }
     }
 
+
+    // QUI-1484 — contra entrega queda confirmado al pedir: el pago llega con la
+    // entrega, así que la cocina lo recibe ya (si la tienda lo pidió así).
+    if (
+      created_payment &&
+      payment_method?.system_payment_method?.processing_mode ===
+        payment_processing_mode_enum.ON_DELIVERY
+    ) {
+      requestKitchenAutoFire(this.eventEmitter, {
+        store_id: order.store_id,
+        order_id: order.id,
+        source: order.channel === 'whatsapp' ? 'delivery_chat' : 'online',
+      });
+    }
 
     // pending_shipping_assignment: nunca facturar DIAN automáticamente — el
     // envío ($0 en este punto) todavía no está acordado con el comprador, y

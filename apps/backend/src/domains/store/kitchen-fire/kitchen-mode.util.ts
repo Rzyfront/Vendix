@@ -1,6 +1,7 @@
 import type {
   HybridPrintTrigger,
   KitchenMode,
+  RestaurantSettings,
 } from '../settings/interfaces/store-settings.interface';
 
 export type { KitchenMode, HybridPrintTrigger };
@@ -34,6 +35,27 @@ export function confirmsKdsStatusChange(settings: unknown): boolean {
   return restaurant?.kds_confirm_status_change !== false;
 }
 
+/** Ajustes de cocina que cada panel abierto necesita al día para enviar e imprimir. */
+export type KitchenPanelSettings = Pick<
+  RestaurantSettings,
+  'kitchen_mode' | 'tables_auto_fire_on_add' | 'kitchen_auto_fire' | 'hybrid_printing'
+>;
+
+/**
+ * QUI-1484 — lo que un panel abierto actualiza sin volver a entrar. `null` = la
+ * tienda no tiene ajustes de restaurante: no hay nada que decirle.
+ */
+export function kitchenPanelSettings(settings: unknown): KitchenPanelSettings | null {
+  const restaurant = (settings as { restaurant?: Partial<RestaurantSettings> } | null)?.restaurant;
+  if (!restaurant) return null;
+  return {
+    kitchen_mode: normalizeKitchenMode(restaurant.kitchen_mode),
+    tables_auto_fire_on_add: restaurant.tables_auto_fire_on_add === true,
+    kitchen_auto_fire: restaurant.kitchen_auto_fire ?? { enabled: false },
+    ...(restaurant.hybrid_printing && { hybrid_printing: restaurant.hybrid_printing }),
+  };
+}
+
 /**
  * Lee `store_settings.settings.restaurant.kitchen_mode` de la tienda.
  * `client` puede ser un `tx` o un servicio prisma con scope. Usa `findFirst`
@@ -58,6 +80,13 @@ export interface HybridPrintPolicy {
   trigger: HybridPrintTrigger;
   /** Estaciones que solo muestran en pantalla. */
   screenOnlyKdsIds: ReadonlySet<number>;
+  /**
+   * QUI-1484 — cocina física con «Enviar a cocina al pedir»: las pantallas
+   * también reclaman la comanda, así comparten el candado con el servidor.
+   */
+  physicalClaims?: boolean;
+  /** Cocina física sin esa opción: imprime la pantalla que envió, sin candado. */
+  physicalOnScreen?: boolean;
 }
 
 export function normalizeHybridPrintTrigger(raw: unknown): HybridPrintTrigger {
@@ -73,10 +102,14 @@ export function resolveHybridPrintPolicyFrom(restaurant: unknown): HybridPrintPo
         (id): id is number => Number.isInteger(id),
       )
     : [];
+  const physical = normalizeKitchenMode(r.kitchen_mode) === 'physical';
+  const autoFire = r.kitchen_auto_fire?.enabled === true;
   return {
     enabled: normalizeKitchenMode(r.kitchen_mode) === 'hybrid',
     trigger: normalizeHybridPrintTrigger(printing.print_trigger),
     screenOnlyKdsIds: new Set(ids),
+    physicalClaims: physical && autoFire,
+    physicalOnScreen: physical && !autoFire,
   };
 }
 
@@ -101,6 +134,7 @@ export function shouldAutoPrintTicket(
   event: 'on_fire' | 'on_preparation',
   kdsId: number,
 ): boolean {
+  if (policy.physicalClaims) return event === 'on_fire';
   return (
     policy.enabled &&
     policy.trigger === event &&

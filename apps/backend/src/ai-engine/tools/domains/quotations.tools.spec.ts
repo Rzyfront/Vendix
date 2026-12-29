@@ -279,12 +279,27 @@ describe('quotations.tools · cotizaciones', () => {
     expect(deps.quotationsService.convertToOrder).toHaveBeenCalledWith(21);
   });
 
+  it('QUI-1484: la orden que crea al convertir va a cocina', async () => {
+    const sendToKitchen = jest.fn();
+    const { byName } = buildTools({
+      sendToKitchen,
+      quotationsService: {
+        findOne: jest.fn().mockResolvedValue(ACCEPTED),
+        convertToOrder: jest.fn().mockResolvedValue({ id: 21, converted_order_id: 501 }),
+      },
+    });
+    await run(byName.convert_quotation_to_order, { quotation_id: 21 });
+    expect(sendToKitchen.mock.calls).toEqual([[501]]);
+  });
+
   it('convert_quotation_to_order rechaza fuera de accepted', async () => {
-    const { deps, byName } = buildTools();
+    const sendToKitchen = jest.fn();
+    const { deps, byName } = buildTools({ sendToKitchen });
     const out = await run(byName.convert_quotation_to_order, {
       quotation_id: 21,
     });
     expect(out.error).toContain('accepted');
+    expect(sendToKitchen).not.toHaveBeenCalled();
     expect(deps.quotationsService.convertToOrder).not.toHaveBeenCalled();
   });
 });
