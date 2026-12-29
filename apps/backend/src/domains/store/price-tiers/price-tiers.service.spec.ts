@@ -247,7 +247,13 @@ describe('PriceTiersService — overrides con y sin tx (u3-08)', () => {
       expect(prisma.price_tiers.findFirst).toHaveBeenCalledWith({ where: { id: 4 } });
       expect(prisma.products.findFirst).toHaveBeenCalledWith({
         where: { id: 7 },
-        select: { id: true, store_id: true, cost_price: true, price_unit_quantity: true },
+        select: {
+          id: true,
+          store_id: true,
+          cost_price: true,
+          price_unit_quantity: true,
+          requires_station: true,
+        },
       });
       expect(prisma.product_price_tier_overrides.findFirst).toHaveBeenCalledWith({
         where: { product_id: 7, variant_id: null, price_tier_id: 4 },

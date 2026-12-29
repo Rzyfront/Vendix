@@ -8868,10 +8868,10 @@ export class OrderFlowService {
       reason: string;
       afterCommit: Array<() => void>;
     },
-  ): Promise<{ pendingCost: number; exits: CostExit[] }> {
+  ): Promise<{ pendingCost: number; exits: CostExit[]; restocked: boolean }> {
     const { orderId, line, units, stockUnits, reason, afterCommit } = p;
     const exits: CostExit[] = [];
-    const nothing = { pendingCost: 0, exits };
+    const nothing = { pendingCost: 0, exits, restocked: false };
     if (line.inventory_consumed_at_fire) return nothing;
     const productLeft = line.inventory_committed === true && line.product_id != null && stockUnits > 0;
     const addonsLeft = line.fulfillment_destination === 'stock' && line.addons_consumed_at != null;
@@ -8925,7 +8925,7 @@ export class OrderFlowService {
       exits.length === 0 && units > 0 && line.quantity > 0
         ? roundMoney2((deliveredStockCostOf(deliveries) * units) / line.quantity)
         : 0;
-    return { pendingCost, exits };
+    return { pendingCost, exits, restocked: true };
   }
 
   /** QUI-1333 — efectos vacíos: nada se escribió (idempotencia). */
@@ -9205,6 +9205,8 @@ export class OrderFlowService {
         ...(returned && returned.pendingCost > 0
           ? { [DELIVERED_STOCK_COST_KEY]: -returned.pendingCost }
           : {}),
+        // Volvieron al inventario: la siguiente cancelación por partes las descuenta.
+        ...(returned?.restocked ? { restocked_after_undo: true } : {}),
         ...creditDebtMark(order),
         ...kitchenReadyMark(kti?.status),
       },

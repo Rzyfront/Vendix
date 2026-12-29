@@ -92,6 +92,24 @@ describe('AutoEntryService · pérdida de un traslado que falla antes del asient
     expect(failures.recordFailure).toHaveBeenCalledTimes(pending);
   });
 
+  it.each([
+    ['en una sola tienda', false, 'sender', 1],
+    ['entre tiendas con contabilidad propia', true, 'receiver', 2],
+  ])('el reintento de otro mes conserva el día en que se declaró, %s', async (_name, crosses, loss_bearer, entries) => {
+    const { service, scope, post } = build();
+    scope.isIntercompanyTransfer.mockResolvedValue(crosses);
+    post.mockImplementation(async () => {
+      throw new Error('fin');
+    });
+    // 31 de enero a las 11 p. m. en Colombia: en hora universal ya es febrero.
+    await expect(
+      book(service, { loss_bearer, occurred_at: new Date('2026-02-01T04:00:00Z') }),
+    ).rejects.toThrow('fin');
+    expect(post.mock.calls.map(([event]) => (event as any).entry_date)).toEqual(
+      Array(entries).fill(new Date('2026-01-31T00:00:00Z')),
+    );
+  });
+
   it('con la contabilidad apagada no deja un pendiente que nunca se podría cerrar', async () => {
     const { service, failures, gate, scope } = build();
     scope.isIntercompanyTransfer.mockRejectedValue(new Error('base caída'));

@@ -1070,6 +1070,8 @@ export interface TransferLossBooking {
   from_store_id?: number;
   to_store_id?: number;
   user_id?: number;
+  /** Cuándo se registró; el reintento lo manda para no cambiar el asiento de mes. */
+  occurred_at?: Date;
 }
 
 /**
@@ -19531,6 +19533,7 @@ export class AutoEntryService {
         shipped_source: lost
           ? TRANSFER_LOSS_CHARGED_SOURCE
           : TRANSFER_RECOVERY_CHARGED_SOURCE,
+        occurred_at: data.occurred_at,
       });
     }
 
@@ -19566,6 +19569,8 @@ export class AutoEntryService {
       holder == null && shared_books ? undefined : bearer;
 
     const event_data = this.transferLossEvent(data, header_store_id);
+    const entry_date = await this.instantEntryDate(data.occurred_at, bearer);
+    if (entry_date) event_data.entry_date = entry_date;
 
     const post = async () => {
       if (amount <= 0) {
@@ -19656,6 +19661,7 @@ export class AutoEntryService {
         from_store_id: transfer.from_location?.store_id ?? undefined,
         to_store_id: transfer.to_location?.store_id ?? undefined,
         user_id: payload.user_id,
+        occurred_at: event.created_at,
       },
       (event_data) => this.postAutoEntry(event_data),
     );
@@ -19768,6 +19774,7 @@ export class AutoEntryService {
     from_store_id: number;
     to_store_id: number;
     shipped_source: IntercompanySource;
+    occurred_at?: Date;
   }) {
     const { from_store_id, to_store_id, organization_id, source_id } = data;
 
@@ -19796,6 +19803,7 @@ export class AutoEntryService {
       document_number: data.document_number,
       user_id: data.user_id,
       amount: data.amount,
+      occurred_at: data.occurred_at,
     };
     const shipped = await this.postIntercompanyLeg({
       ...base,
@@ -19846,6 +19854,7 @@ export class AutoEntryService {
     enabled: boolean;
     store_id: number;
     source_type: IntercompanySource;
+    occurred_at?: Date;
   }): Promise<{
     event_data: AutoEntryEventData;
     entry?: { id: number } | null;
@@ -19877,7 +19886,7 @@ export class AutoEntryService {
       try {
         // Kept in the pending row: a late retry must not move the entry to
         // another month than the other store's.
-        event_data.entry_date = await this.resolveEntryDate(store_id);
+        event_data.entry_date = await this.resolveEntryDate(store_id, leg.occurred_at);
         if (amount <= 0) {
           await this.skipTransferWithoutCost(event_data, leg.document_number);
           return { event_data, entry: null };
