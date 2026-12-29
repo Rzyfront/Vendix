@@ -48,7 +48,7 @@ export class QueryImportArchivesDto {
   limit?: number = 20;
 }
 
-/** What narrows the rows of one set: the same for the screen and for its Excel. */
+/** What narrows the rows of a set or of a type: the same for the screen and for the Excel. */
 export class ImportArchiveFilterDto {
   @ApiPropertyOptional({ example: '2025-01-01' })
   @IsOptional()
@@ -75,6 +75,13 @@ export class ImportArchiveFilterDto {
   @IsString()
   @MaxLength(64)
   document?: string;
+
+  @ApiPropertyOptional({ description: 'Palabras completas del nombre del cliente, proveedor o tercero, en cualquier orden' })
+  @IsOptional()
+  @Transform(trimmed)
+  @IsString()
+  @MaxLength(120)
+  name?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

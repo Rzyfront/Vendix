@@ -93,7 +93,8 @@ export const importArchiveChunkKey = (
  *   sheet as it came and in `head` what it had above the table (titles and
  *   its header row).
  * - Postgres has one `import_archives` per table and one entry per row, with
- *   its date, number, total, state and the HMAC of its third party.
+ *   its date, number, total, state and the HMAC of the document and of each
+ *   word of the name of its third party.
  * - Object first, index after, chunk by chunk: a dead worker goes on from the
  *   last indexed chunk, and writing one twice changes nothing.
  * - A failure never touches the load: the run stays `completed`, its
@@ -650,6 +651,7 @@ class SourceArchive {
         entry_date: null,
         document_number: null,
         document_hmac: null,
+        name_hmacs: null,
         total: null,
       },
     ]);

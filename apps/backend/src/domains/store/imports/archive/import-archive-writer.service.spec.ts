@@ -35,7 +35,7 @@ import {
   type HandlerOptions,
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportStagingService } from '../staging/import-staging.service';
-import { importDocumentHmac, importArchiveSecret } from './import-archive-index';
+import { importArchiveSecret, importDocumentHmac, importNameHmacs } from './import-archive-index';
 import { ImportArchiveWriterService, importArchiveChunkKey } from './import-archive-writer.service';
 import { IMPORT_ARCHIVE_MAX_UNREADABLE, ImportArchiveRepository } from './import-archive.repository';
 import { sha, versionedS3 } from './import-archive.world-spec';
@@ -967,6 +967,19 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         await w.keep(run, source, 'productos.csv', body, 'text/csv');
         expect(await w.write(run)).toBe('complete');
         expect((await w.archives(run)).filter((a) => a.source_id === source).map((a) => [a.table_key, a.status, a.row_count])).toEqual([['s1', 'complete', 3]]);
+      });
+    });
+
+    it('el nombre del tercero queda como una huella por palabra, y el vendedor no (u6-37)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run } = await w.loaded(h.a, 'ventas.csv', Buffer.from('Factura;Cliente;Vendedor\nFV-1;Laura Gómez;Ana Ruiz\nFV-2;;Ana Ruiz\n'), undefined, 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        const [archive] = await w.archives(run);
+        const entries = await w.entries(archive.id);
+        expect(entries[0].name_hmacs).toEqual(importNameHmacs(importArchiveSecret()!, h.a.store_id, ['laura', 'gomez']));
+        expect(entries[1].name_hmacs).toEqual([]);
+        expect(JSON.stringify(entries, (_, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/laura|g[oó]mez|ruiz/i);
       });
     });
 

@@ -144,6 +144,24 @@ describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
     });
   });
 
+  it('filtrado por nombre: solo sus filas, y el nombre buscado no queda en la cola ni en la auditoría (u6-37)', async () => {
+    await within(async (w, h) => {
+      const row = (n: number, name: string) => [`FV-${n}`, '2025-01-01', '900123456', name, '100', 'Ana'];
+      const lines = [SALES, row(1, 'Laura Gómez'), row(2, 'Laura Muñoz'), row(3, 'GÓMEZ LAURA'), row(4, 'Pedro Gómez')];
+      const { sets } = await w.keep(h.a, [{ lines, table: SALES_TABLE, result: out }]);
+      const { data } = (await ask(w, sets[0], { name: 'gomez laura' }).expect(202)).body;
+      expect(data.rows).toBe(2);
+      // The same words are the same download.
+      expect((await ask(w, sets[0], { name: 'Laura GÓMEZ' }).expect(202)).body.data.export_id).toBe(data.export_id);
+      const job = jobOf(w, data.export_id);
+      await w.work(job);
+      const { rows } = await sheetOf((await file(w, data.export_id).expect(200)).body);
+      expect(rows.slice(1).map((r) => [r[0], r[6]])).toEqual([[2, 'Laura Gómez'], [4, 'GÓMEZ LAURA']]);
+      expect(JSON.stringify([job.id, job.data, await w.audits('import.archive_export_requested'), await w.audits('import.archive_export_downloaded')])).not.toMatch(/laura|g[oó]mez/i);
+      await ask(w, sets[0], { name: 'lau' }).expect(409);
+    });
+  });
+
   it('el trabajo corre con la tienda, la organización y la persona que lo pidió, y no toca el contexto de nadie más', async () => {
     await within(async (w, h) => {
       const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);

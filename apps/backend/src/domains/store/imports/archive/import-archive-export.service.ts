@@ -58,7 +58,7 @@ const NO_READ_TEXT = 'Para descargar estos datos también necesitas permiso para
 export interface ImportArchiveExportJobData extends ImportJobSnapshot {
   archive_id: number;
   export_id: string;
-  /** Never the document somebody searched: only its HMAC. */
+  /** Never the document nor the name somebody searched: only their HMAC. */
   filter: ImportArchiveFilter;
   rows: number;
   file_name: string;

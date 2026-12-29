@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
@@ -12,7 +12,7 @@ import { IMPORT_ROW_OUTCOMES, type ImportRowOutcome } from '../contracts/imports
 import { importOutcomeReasonText, importRowIssueText } from '../outcomes/import-row-outcomes.labels';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { ImportArchiveFilterDto, ImportArchiveState, QueryImportArchivesDto, SearchImportArchiveEntriesDto } from './dto/import-archive.dto';
-import { importArchiveSecret, importDocumentHmac } from './import-archive-index';
+import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importNameHmacs, importNameWords } from './import-archive-index';
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 import { importArchiveChunkKey } from './import-archive-writer.service';
 import { IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './import-archive.repository';
@@ -31,7 +31,12 @@ const ROW_NOT_FOUND_TEXT = 'No encontramos esa fila.';
 const ROWS_LOST_TEXT = 'No encontramos el contenido de estas filas. Ya avisamos a soporte.';
 const ROWS_UNREADABLE_TEXT = 'No pudimos leer estas filas. Intenta de nuevo en un momento.';
 const PAYROLL_TEXT = 'Estos datos son de empleados o de nómina. Para verlos necesitas permiso para ver Nómina.';
-const SEARCH_OFF_TEXT = 'La búsqueda por documento no está disponible en este momento. Ya avisamos a soporte.';
+const SEARCH_OFF_TEXT = 'La búsqueda por documento o por nombre no está disponible en este momento. Ya avisamos a soporte.';
+const NAME_NOT_FOUND_TEXT = 'No encontramos ese nombre. Se busca por palabras completas: revisa cómo está escrito, o busca por número, documento, fecha o total.';
+const NAME_INVALID_TEXT = 'Escribe al menos una palabra completa del nombre. Un documento se busca en su propio filtro.';
+const PARTY_UNREAD_TEXT = 'No pudimos leer el cliente ni el estado de esta fila. Intenta de nuevo en un momento.';
+const PARTY_LOST_TEXT = 'No encontramos el cliente ni el estado de esta fila. Ya avisamos a soporte.';
+const CURSOR_TEXT = 'La página que pides no es de estos datos. Vuelve a buscar.';
 
 /** Clear text of what a row did; the state says where it is now. */
 const OUTCOME_TEXTS: Readonly<Record<ImportRowOutcome, string>> = {
@@ -79,6 +84,14 @@ const STATE_TEXTS: Readonly<Record<ImportArchiveState, string>> = {
 /** Results of a row that has a record in the store because of its import: `loaded`, or `reverted` once undone. */
 const KEPT_OUTCOMES: readonly ImportRowOutcome[] = ['created', 'updated', 'unchanged'];
 
+/** Objects of S3 read at once for one page: its rows may be in as many as it has. */
+const PAGE_CHUNK_READS = 8;
+/** Objects that fail before the rest of the page is not even tried: S3 is down. */
+const PAGE_FAILED_READS = 3;
+/** What a list shows of a cell; the row whole has the rest. */
+const PARTY_CHARS = 255;
+const SOURCE_STATE_CHARS = 120;
+
 const MAX_INT = 2_147_483_647;
 const idOf = (text: string): number => (/^\d{1,10}$/.test(text) && Number(text) <= MAX_INT ? Number(text) : 0);
 
@@ -111,12 +124,13 @@ const SET_SELECT = {
 /** One table kept from an import, with the import and the file it came from. */
 export type ImportArchiveSet = Prisma.import_archivesGetPayload<{ select: typeof SET_SELECT }>;
 
-/** What narrows the rows, ready for the database: the document is already its HMAC. */
+/** What narrows the rows, ready for the database: the document and each word of the name are already their HMAC. */
 export interface ImportArchiveFilter {
   date_from?: string;
   date_to?: string;
   numbers?: string[];
   document_hmac?: string;
+  name_hmacs?: string[];
   total_min?: number;
   total_max?: number;
   state?: ImportArchiveState;
@@ -136,6 +150,18 @@ const ENTRY_SELECT = {
 } as const satisfies Prisma.import_archive_entriesSelect;
 
 export type ImportArchiveEntryRow = Prisma.import_archive_entriesGetPayload<{ select: typeof ENTRY_SELECT }>;
+
+/** A row with the set it is of. */
+interface ListedRow extends ImportArchiveEntryRow {
+  archive_id: number;
+}
+
+/** Where a page of the list by type ended. */
+interface ListedCursor {
+  archive_id: number;
+  row_number: number;
+  entry_date: string | null;
+}
 
 interface RowResult {
   row_number: number;
@@ -194,6 +220,39 @@ export interface ImportArchiveEntryView {
   /** Its record in Vendix. */
   entity: string | null;
   entity_id: number | null;
+}
+
+/** A row as a list shows it: with the two facts that are only in S3. */
+export interface ImportArchiveListedView extends ImportArchiveEntryView {
+  /** Name of the customer, supplier or third party, as it came; `null` when the row has none. */
+  third_party: string | null;
+  /** What the previous system said of it («Pagada», «Devuelta»). */
+  source_state: string | null;
+  /** Why the two above are missing, when they could not be read. */
+  content_note: string | null;
+}
+
+/** The sets of one type, for its card. */
+export interface ImportArchiveKindView {
+  kind: string;
+  label: string;
+  /** Rows the person may see: those of `sets`. */
+  total: number;
+  sets: number;
+  /** Sets that ask for a permission the person does not have: they count nowhere else. */
+  locked_sets: number;
+  missing_permissions: string[];
+}
+
+export interface ImportArchiveKindEntries {
+  kind: string;
+  label: string;
+  data: (ImportArchiveListedView & { archive_id: number })[];
+  next_cursor: string | null;
+  total?: number;
+  notice?: string;
+  locked_sets: number;
+  missing_permissions: string[];
 }
 
 export interface ImportArchiveRowView extends ImportArchiveEntryView {
@@ -255,16 +314,12 @@ export class ImportArchiveQueryService {
   // ─── Sets ───────────────────────────────────────────────────────────────
 
   async sets(query: QueryImportArchivesDto): Promise<{ data: ImportArchiveSetView[]; total: number; page: number; limit: number }> {
-    const ctx = this.access.context();
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const where: Prisma.import_archivesWhereInput = {
-      store_id: ctx.store_id,
-      organization_id: ctx.organization_id,
+      ...this.visible(),
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.source_system ? { source_system: query.source_system } : {}),
-      // The rule of `ImportRunAccessService.visible`: without `store:imports:read`, only their own.
-      ...(this.access.canOpen({ user_id: 0 }) ? {} : { run: { user_id: ctx.user_id } }),
     };
     const [sets, total] = await Promise.all([
       this.prisma.import_archives.findMany({ where, select: SET_SELECT, orderBy: { id: 'desc' }, skip: (page - 1) * limit, take: limit }) as Promise<ImportArchiveSet[]>,
@@ -293,6 +348,12 @@ export class ImportArchiveQueryService {
       page,
       limit,
     };
+  }
+
+  /** The rule of `ImportRunAccessService.visible`: without `store:imports:read`, only the imports of the person. */
+  private visible(): Prisma.import_archivesWhereInput {
+    const { store_id, organization_id, user_id } = this.access.context();
+    return { store_id, organization_id, ...(this.access.canOpen({ user_id: 0 }) ? {} : { run: { user_id } }) };
   }
 
   /** A set of this store the person may open: 404 when they may not know of it, 403 when it asks for payroll. */
@@ -325,7 +386,7 @@ export class ImportArchiveQueryService {
   async entries(
     archiveId: string,
     query: SearchImportArchiveEntriesDto,
-  ): Promise<{ data: ImportArchiveEntryView[]; next_cursor: string | null; total?: number; notice?: string }> {
+  ): Promise<{ data: ImportArchiveListedView[]; next_cursor: string | null; total?: number; notice?: string }> {
     const set = await this.open(archiveId);
     const limit = query.limit ?? 50;
     const filter = this.filterOf(set, query);
@@ -337,17 +398,229 @@ export class ImportArchiveQueryService {
       after === null ? this.count(set, filter) : undefined,
     ]);
     const shown = rows.slice(0, limit);
-    const data = await this.views(set, shown, standing);
-    const filters = Object.keys(filter);
+    const views = await this.views(set, shown, standing);
+    const parties = await this.parties(shown.map((entry) => ({ set, entry })));
     // Once per search: which filters, never what was typed in them.
-    if (after === null && filters.length) await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.searched, { filters });
+    if (after === null && Object.keys(filter).length) await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.searched, { filters: Object.keys(filter) });
     return {
-      data,
+      data: views.map((view, i) => ({ ...view, ...parties[i] })),
       // By row of the file, which never changes: a page never repeats nor skips one, whatever is archived meanwhile.
       next_cursor: rows.length > limit ? Buffer.from(`${set.id}:${shown[shown.length - 1].row_number}`).toString('base64url') : null,
       ...(total === undefined ? {} : { total }),
-      ...(standing !== 'settled' && (filter.state || filter.reason) ? { notice: UNSETTLED_FILTER_TEXTS[standing] } : {}),
+      ...noticeOf(filter, total, standing),
     };
+  }
+
+  // ─── By type ────────────────────────────────────────────────────────────
+
+  /** Every type the store keeps, with its rows. */
+  async kinds(): Promise<ImportArchiveKindView[]> {
+    const sets = await this.setsOf();
+    const missing = await this.missingPermissions(sets);
+    const rows = await this.rowCounts(sets);
+    const kinds = new Map<string, ImportArchiveSet[]>();
+    for (const set of sets) kinds.set(set.kind, [...(kinds.get(set.kind) ?? []), set]);
+    return [...kinds]
+      .map(([kind, all]) => {
+        const { open, ...locked } = unlocked(all, missing);
+        return { kind, label: importArchiveLabel(kind), total: open.reduce((sum, set) => sum + (rows.get(set.id) ?? 0), 0), sets: open.length, ...locked };
+      })
+      .sort((a, b) => b.total - a.total || a.label.localeCompare(b.label, 'es'));
+  }
+
+  /**
+   * The rows of every set of a type in one list, the newest first and the ones
+   * without a date at the end. Permissions stay per set: one the person may
+   * not open brings no rows nor counts, and the answer says what is missing.
+   */
+  async kindEntries(kind: string, query: SearchImportArchiveEntriesDto): Promise<ImportArchiveKindEntries> {
+    if (!/^[a-z_]{1,40}$/.test(kind)) throw invalid('El tipo de dato no es válido.');
+    const all = await this.setsOf(kind);
+    const { open, ...locked } = unlocked(all, await this.missingPermissions(all));
+    const limit = query.limit ?? 50;
+    const filter = this.filterOf(open[0] ?? null, query);
+    const after = query.cursor == null ? null : await this.listedCursor(open, query.cursor);
+    // Before the rows: what changes after this look only makes them newer.
+    const standings = await this.standings(open);
+    const [rows, total] = await Promise.all([this.listed(open, filter, after, limit + 1), after === null ? this.countListed(open, filter) : undefined]);
+    const shown = rows.slice(0, limit);
+
+    const setOf = new Map(open.map((set) => [set.id, set]));
+    const views = new Map<ListedRow, ImportArchiveEntryView>();
+    for (const id of new Set(shown.map((row) => row.archive_id))) {
+      const mine = shown.filter((row) => row.archive_id === id);
+      (await this.views(setOf.get(id)!, mine, standings.get(id)!)).forEach((view, i) => views.set(mine[i], view));
+    }
+    const parties = await this.parties(shown.map((entry) => ({ set: setOf.get(entry.archive_id)!, entry })));
+    if (after === null) await this.recordKind(kind, open, Object.keys(filter));
+    const last = shown[shown.length - 1];
+    const worst = [...standings.values()].reduce<ImportArchiveStanding>((a, b) => (a === 'late' || b === 'settled' ? a : b), 'settled');
+    return {
+      kind,
+      label: importArchiveLabel(kind),
+      data: shown.map((row, i) => ({ archive_id: row.archive_id, ...views.get(row)!, ...parties[i] })),
+      // By a row of the file, whose set, number and date never change: a page never repeats nor skips one.
+      next_cursor: rows.length > limit ? Buffer.from(`t:${last.archive_id}:${last.row_number}`).toString('base64url') : null,
+      ...(total === undefined ? {} : { total }),
+      ...noticeOf(filter, total, worst),
+      ...locked,
+    };
+  }
+
+  /** The sets the person may know of, of one type or of all. */
+  private async setsOf(kind?: string): Promise<ImportArchiveSet[]> {
+    return (await this.prisma.import_archives.findMany({
+      where: { ...this.visible(), ...(kind ? { kind } : {}) },
+      select: SET_SELECT,
+      orderBy: { id: 'asc' },
+    })) as ImportArchiveSet[];
+  }
+
+  /** Rows of each set: a whole one says how many it has; of the rest, the ones already indexed. */
+  private async rowCounts(sets: readonly ImportArchiveSet[]): Promise<Map<number, number>> {
+    const counts = new Map(sets.map((set) => [set.id, set.status === 'complete' ? set.row_count : 0]));
+    const partial = sets.filter((set) => set.status !== 'complete').map((set) => set.id);
+    if (partial.length) {
+      const found = await this.prisma.import_archive_entries.groupBy({
+        by: ['archive_id'],
+        where: { store_id: this.access.context().store_id, archive_id: { in: partial } },
+        _count: { _all: true },
+      });
+      for (const { archive_id, _count } of found) counts.set(archive_id, _count._all);
+    }
+    return counts;
+  }
+
+  /** The cursor only names a row: its date is in the index, also for whoever cannot see it any more. */
+  private async listedCursor(sets: readonly ImportArchiveSet[], cursor: string): Promise<ListedCursor> {
+    const [, archive, row] = /^t:(\d{1,10}):(\d{1,10})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
+    const set = sets.find((s) => s.id === idOf(archive ?? ''));
+    const found = set
+      ? ((await this.prisma.import_archive_entries.findFirst({
+          where: { archive_id: set.id, store_id: set.run.store_id, row_number: idOf(row) },
+          select: { archive_id: true, row_number: true, entry_date: true },
+        })) as Pick<ListedRow, 'archive_id' | 'row_number' | 'entry_date'> | null)
+      : null;
+    if (!found) throw invalid(CURSOR_TEXT);
+    // As text: a `Date` would be another day in a session that is not in UTC.
+    return { ...found, entry_date: dayOf(found.entry_date) };
+  }
+
+  /**
+   * Rows of `sets` past `after`, by date descending. With a filter of its own
+   * index it goes from there; the others go set by set through the index of
+   * dates, which has the dated rows first and then the rest, so neither
+   * depends on what Postgres believes there is (see {@link results}).
+   */
+  private async listed(sets: readonly ImportArchiveSet[], filter: ImportArchiveFilter, after: ListedCursor | null, take: number): Promise<ListedRow[]> {
+    if (sets.length === 0) return [];
+    const store = { store_id: this.access.context().store_id };
+    const ids = sets.map((set) => set.id);
+    const conditions = conditionsOf(filter);
+    const columns = Prisma.sql`e."archive_id", e."row_number", e."chunk", e."entry_date", e."document_number", e."total", e."state", e."reason", e."entity", e."entity_id"`;
+    const past = after && Prisma.sql`(e."archive_id", e."row_number") > (${after.archive_id}::int, ${after.row_number}::int)`;
+    const found = indexedBy(filter, store);
+    if (found) {
+      const beyond = !after
+        ? Prisma.empty
+        : after.entry_date === null
+          ? Prisma.sql`AND e."entry_date" IS NULL AND ${past}`
+          : Prisma.sql`AND (e."entry_date" < ${after.entry_date}::date OR e."entry_date" IS NULL OR (e."entry_date" = ${after.entry_date}::date AND ${past}))`;
+      return importScopedQueryRaw<ListedRow[]>(
+        this.prisma.withoutScope(),
+        importScopedSql`SELECT ${columns} FROM ${found} e
+          WHERE ${tenantSql(store, 'e')} AND e."archive_id" = ANY(${ids}::int[]) ${conditions} ${beyond}
+          ORDER BY e."entry_date" DESC NULLS LAST, e."archive_id", e."row_number" LIMIT ${take}`,
+      );
+    }
+    const walk = (dated: Prisma.Sql, order: Prisma.Sql, count: number) =>
+      importScopedQueryRaw<ListedRow[]>(
+        this.prisma.withoutScope(),
+        importScopedSql`SELECT e.* FROM unnest(${ids}::int[]) AS s(id)
+          CROSS JOIN LATERAL (
+            SELECT ${columns} FROM "import_archive_entries" e
+            WHERE ${tenantSql(store, 'e')} AND e."archive_id" = s.id AND ${dated} ${conditions}
+            ORDER BY ${order} e."row_number" LIMIT ${count}
+          ) e
+          ORDER BY ${order} e."archive_id", e."row_number" LIMIT ${count}`,
+      );
+    const rows =
+      after?.entry_date === null
+        ? []
+        : await walk(
+            after
+              ? Prisma.sql`e."entry_date" <= ${after.entry_date}::date AND (e."entry_date" < ${after.entry_date}::date OR ${past})`
+              : Prisma.sql`e."entry_date" IS NOT NULL`,
+            Prisma.sql`e."entry_date" DESC,`,
+            take,
+          );
+    if (rows.length === take) return rows;
+    const undated = after?.entry_date === null ? Prisma.sql`e."entry_date" IS NULL AND ${past}` : Prisma.sql`e."entry_date" IS NULL`;
+    return [...rows, ...(await walk(undated, Prisma.empty, take - rows.length))];
+  }
+
+  private async countListed(sets: readonly ImportArchiveSet[], filter: ImportArchiveFilter): Promise<number> {
+    if (sets.length === 0) return 0;
+    const store = { store_id: this.access.context().store_id };
+    const [{ count }] = await importScopedQueryRaw<{ count: number }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT COUNT(*)::int AS count FROM ${indexedBy(filter, store) ?? Prisma.sql`"import_archive_entries"`} e
+        WHERE ${tenantSql(store, 'e')} AND e."archive_id" = ANY(${sets.map((set) => set.id)}::int[]) ${conditionsOf(filter)}`,
+    );
+    return count;
+  }
+
+  /**
+   * The name of the third party and the state of the previous system of a page
+   * of rows, from their objects in S3: each one is read once, a few at a time,
+   * and only those two cells stay in memory. A row whose object cannot be read
+   * says so and the list goes on; if S3 is down, the rest are not even tried.
+   */
+  private async parties(
+    rows: readonly { set: ImportArchiveSet; entry: ImportArchiveEntryRow }[],
+  ): Promise<Pick<ImportArchiveListedView, 'third_party' | 'source_state' | 'content_note'>[]> {
+    const found = rows.map(() => ({ third_party: null as string | null, source_state: null as string | null, content_note: null as string | null }));
+    const chunks = new Map<string, { set: ImportArchiveSet; chunk: number; at: number[] }>();
+    rows.forEach(({ set, entry }, at) => {
+      if (entry.chunk === null || entry.state === 'erased') return;
+      const key = `${set.id}:${entry.chunk}`;
+      const chunk = chunks.get(key) ?? { set, chunk: entry.chunk, at: [] };
+      chunk.at.push(at);
+      chunks.set(key, chunk);
+    });
+    const left = [...chunks.values()];
+    let down = 0;
+    const reader = async (): Promise<void> => {
+      for (let next = left.shift(); next; next = left.shift()) {
+        const { set, chunk, at } = next;
+        let note = PARTY_UNREAD_TEXT;
+        try {
+          if (down < PAGE_FAILED_READS) {
+            const { columns, rows: cells } = await this.readChunk(set, chunk);
+            const party = new ImportArchiveParty(columns);
+            const lost = at.filter((i) => !cells.has(rows[i].entry.row_number));
+            if (lost.length) this.unreadable(set, new Error(`${lost.length} rows are not in chunk ${chunk} of archive ${set.id}`), true);
+            for (const i of at) {
+              const row = cells.get(rows[i].entry.row_number);
+              if (!row) {
+                found[i].content_note = PARTY_LOST_TEXT;
+                continue;
+              }
+              found[i].third_party = party.nameOf(row.cells)?.slice(0, PARTY_CHARS) ?? null;
+              found[i].source_state = party.stateOf(row.cells)?.slice(0, SOURCE_STATE_CHARS) ?? null;
+            }
+            continue;
+          }
+        } catch (error) {
+          // Already told by `readChunk`.
+          if ((error as VendixHttpException)?.errorCode === ErrorCodes.IMPORT_SOURCE_NOT_FOUND.code) note = PARTY_LOST_TEXT;
+          else down += 1;
+        }
+        for (const i of at) found[i].content_note = note;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PAGE_CHUNK_READS, left.length) }, reader));
+    return found;
   }
 
   /** One row whole, as it came. Every look is audited. */
@@ -435,18 +708,21 @@ export class ImportArchiveQueryService {
 
   // ─── Filters ────────────────────────────────────────────────────────────
 
-  filterOf(set: ImportArchiveSet, dto: ImportArchiveFilterDto): ImportArchiveFilter {
+  /** `set`: the one to blame if the search is off. */
+  filterOf(set: ImportArchiveSet | null, dto: ImportArchiveFilterDto): ImportArchiveFilter {
     const { date_from, date_to, total_min, total_max, state, reason } = dto;
     if (date_from && date_to && date_from > date_to) throw invalid('La fecha inicial es posterior a la final.');
     if (total_min !== undefined && total_max !== undefined && total_min > total_max) throw invalid('El total mínimo es mayor que el máximo.');
     const number = dto.number || undefined;
     const document = dto.document || undefined;
+    const name = dto.name || undefined;
     return {
       ...(date_from ? { date_from } : {}),
       ...(date_to ? { date_to } : {}),
       // Exact, so it goes by the index: as it was typed, FV-1, fv-1 and Fv-1.
       ...(number ? { numbers: [...new Set([number, number.toUpperCase(), number.toLowerCase(), capitalized(number)])] } : {}),
       ...(document ? { document_hmac: this.hmacOf(set, document) } : {}),
+      ...(name ? { name_hmacs: this.nameHmacsOf(set, name) } : {}),
       ...(total_min !== undefined ? { total_min } : {}),
       ...(total_max !== undefined ? { total_max } : {}),
       ...(state ? { state } : {}),
@@ -454,15 +730,26 @@ export class ImportArchiveQueryService {
     };
   }
 
-  private hmacOf(set: ImportArchiveSet, document: string): string {
-    const secret = importArchiveSecret();
-    if (!secret) {
-      this.tell(set, 'IMPORT_ARCHIVE_SECRET_MISSING', 'Falta IMPORT_ARCHIVE_SECRET: no se puede buscar por documento en el archivo histórico', 'IMPORT_ARCHIVE_SECRET is not set');
-      throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, SEARCH_OFF_TEXT);
-    }
-    const hmac = importDocumentHmac(secret, set.run.store_id, document);
+  private hmacOf(set: ImportArchiveSet | null, document: string): string {
+    const hmac = importDocumentHmac(this.secretOf(set), this.access.context().store_id, document);
     if (!hmac) throw invalid('Escribe el documento completo, con sus números.');
     return hmac;
+  }
+
+  /** Every word of the name, in any order: the same ones are the same search. */
+  private nameHmacsOf(set: ImportArchiveSet | null, name: string): string[] {
+    const words = importNameWords(name);
+    if (words.length === 0) throw invalid(NAME_INVALID_TEXT);
+    return importNameHmacs(this.secretOf(set), this.access.context().store_id, words).sort();
+  }
+
+  private secretOf(set: ImportArchiveSet | null): string {
+    const secret = importArchiveSecret();
+    if (secret) return secret;
+    if (set) {
+      this.tell(set, 'IMPORT_ARCHIVE_SECRET_MISSING', 'Falta IMPORT_ARCHIVE_SECRET: no se puede buscar por documento ni por nombre en el archivo histórico', 'IMPORT_ARCHIVE_SECRET is not set');
+    }
+    throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, SEARCH_OFF_TEXT);
   }
 
   /**
@@ -487,7 +774,7 @@ export class ImportArchiveQueryService {
   }
 
   private async whereOf(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<Prisma.import_archive_entriesWhereInput> {
-    const { date_from, date_to, numbers, document_hmac, total_min, total_max, state, reason } = filter;
+    const { date_from, date_to, numbers, document_hmac, name_hmacs, total_min, total_max, state, reason } = filter;
     const day = (text: string) => new Date(`${text}T00:00:00.000Z`);
     return {
       archive_id: set.id,
@@ -497,6 +784,7 @@ export class ImportArchiveQueryService {
         : {}),
       ...(numbers ? { document_number: { in: numbers }, row_number: await this.rowsWithNumber(set, numbers) } : {}),
       ...(document_hmac ? { document_hmac } : {}),
+      ...(name_hmacs ? { name_hmacs: { hasEvery: name_hmacs } } : {}),
       ...(total_min !== undefined || total_max !== undefined
         ? { total: { ...(total_min !== undefined ? { gte: total_min } : {}), ...(total_max !== undefined ? { lte: total_max } : {}) } }
         : {}),
@@ -507,29 +795,44 @@ export class ImportArchiveQueryService {
 
   private cursorOf(set: ImportArchiveSet, cursor: string): number {
     const [, archive, row] = /^(\d{1,10}):(\d{1,10})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-    if (idOf(archive ?? '') !== set.id) throw invalid('La página que pides no es de estos datos. Vuelve a buscar.');
+    if (idOf(archive ?? '') !== set.id) throw invalid(CURSOR_TEXT);
     return idOf(row);
   }
 
   // ─── What happened to each row ──────────────────────────────────────────
+
+  async standing(set: ImportArchiveSet): Promise<ImportArchiveStanding> {
+    return (await this.standings([set])).get(set.id)!;
+  }
 
   /**
    * The retries of an import write in the rows of its archive, so they count
    * too. An import that asked for no archive (`archive_status` NULL) has
    * nothing to bring.
    */
-  async standing(set: ImportArchiveSet): Promise<ImportArchiveStanding> {
-    const store = { store_id: set.run.store_id };
-    const [{ failed, open }] = await importScopedQueryRaw<{ failed: boolean; open: boolean }[]>(
+  private async standings(sets: readonly ImportArchiveSet[]): Promise<Map<number, ImportArchiveStanding>> {
+    if (sets.length === 0) return new Map();
+    const store = { store_id: this.access.context().store_id };
+    const found = await importScopedQueryRaw<{ id: number; cut: boolean; open: boolean }[]>(
       this.prisma.withoutScope(),
       importScopedSql`WITH RECURSIVE runs AS (
-          SELECT r."id", r."archive_status" FROM "import_runs" r WHERE r."id" = ${set.run.id} AND ${tenantSql(store, 'r')}
+          SELECT r."id" AS root, r."id", r."archive_status" FROM "import_runs" r
+          WHERE r."id" = ANY(${[...new Set(sets.map((set) => set.run.id))]}::int[]) AND ${tenantSql(store, 'r')}
           UNION
-          SELECT c."id", c."archive_status" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs."id" WHERE ${tenantSql(store, 'c')}
+          SELECT runs.root, c."id", c."archive_status" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs."id" WHERE ${tenantSql(store, 'c')}
         )
-        SELECT COALESCE(BOOL_OR("archive_status" = 'failed'), false) AS failed, COALESCE(BOOL_OR("archive_status" <> 'complete'), false) AS open FROM runs`,
+        SELECT root AS id,
+          COALESCE(BOOL_OR("archive_status" = 'failed'), false) AS cut,
+          COALESCE(BOOL_OR("archive_status" NOT IN ('complete', 'failed')), false) AS open
+        FROM runs GROUP BY root`,
     );
-    return failed ? 'late' : open ? 'updating' : 'settled';
+    const byRun = new Map(found.map((run) => [run.id, run]));
+    return new Map(
+      sets.map((set) => {
+        const run = byRun.get(set.run.id);
+        return [set.id, !run || run.cut ? 'late' : run.open ? 'updating' : 'settled'] as const;
+      }),
+    );
   }
 
   async views(set: ImportArchiveSet, entries: readonly ImportArchiveEntryRow[], standing: ImportArchiveStanding): Promise<ImportArchiveEntryView[]> {
@@ -731,6 +1034,19 @@ export class ImportArchiveQueryService {
     });
   }
 
+  /** A search over every set of a type: it is of no import in particular. */
+  private async recordKind(kind: string, sets: readonly ImportArchiveSet[], filters: string[]): Promise<void> {
+    const { user_id, store_id, organization_id } = this.access.context();
+    await this.audit.log({
+      userId: user_id,
+      storeId: store_id,
+      organizationId: organization_id,
+      action: IMPORT_ARCHIVE_AUDIT_ACTIONS.searched,
+      resource: AUDIT_RESOURCE,
+      metadata: { kind, archive_ids: sets.map((set) => set.id), filters },
+    });
+  }
+
   private tell(set: ImportArchiveSet, errorType: string, title: string, message: string): void {
     this.alerts?.capture({
       source: 'http',
@@ -752,3 +1068,56 @@ export class ImportArchiveQueryService {
 const capitalized = (number: string): string => number.toLowerCase().replace(/\p{L}+/gu, (word) => word[0].toUpperCase() + word.slice(1));
 
 const invalid = (message: string): VendixHttpException => new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, message);
+
+/** The sets the person may open, and what the others ask for. */
+function unlocked(
+  sets: readonly ImportArchiveSet[],
+  missing: ReadonlyMap<number, string[]>,
+): { open: ImportArchiveSet[]; locked_sets: number; missing_permissions: string[] } {
+  const asks = (set: ImportArchiveSet): string[] => missing.get(set.id) ?? [];
+  const open = sets.filter((set) => asks(set).length === 0);
+  return { open, locked_sets: sets.length - open.length, missing_permissions: [...new Set(sets.flatMap(asks))] };
+}
+
+/** What the person has to know of the whole list. */
+function noticeOf(filter: ImportArchiveFilter, total: number | undefined, standing: ImportArchiveStanding): { notice?: string } {
+  const notices = [
+    ...(standing !== 'settled' && (filter.state || filter.reason) ? [UNSETTLED_FILTER_TEXTS[standing]] : []),
+    ...(filter.name_hmacs && total === 0 ? [NAME_NOT_FOUND_TEXT] : []),
+  ];
+  return notices.length ? { notice: notices.join(' ') } : {};
+}
+
+/**
+ * The rows of the filter that has an index of its own, as `FROM`; `null` when
+ * there is none. `OFFSET 0` with only the columns of that index inside, so
+ * nothing else is tried. A HMAC is already of one store.
+ */
+function indexedBy(filter: ImportArchiveFilter, store: { store_id: number }): Prisma.Sql | null {
+  const { document_hmac, numbers, name_hmacs } = filter;
+  if (document_hmac) return Prisma.sql`(SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = ${document_hmac} OFFSET 0)`;
+  if (numbers) {
+    return Prisma.sql`(SELECT f.* FROM unnest(${numbers}::text[]) AS n(number) CROSS JOIN LATERAL (
+      SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_number" = n.number OFFSET 0
+    ) f)`;
+  }
+  if (name_hmacs) return Prisma.sql`(SELECT * FROM "import_archive_entries" x WHERE x."name_hmacs" @> ${name_hmacs}::varchar[] OFFSET 0)`;
+  return null;
+}
+
+/** Every filter over the row `e`: ` AND …`. */
+function conditionsOf(filter: ImportArchiveFilter): Prisma.Sql {
+  const { date_from, date_to, numbers, document_hmac, name_hmacs, total_min, total_max, state, reason } = filter;
+  const all = [
+    ...(date_from ? [Prisma.sql`e."entry_date" >= ${date_from}::date`] : []),
+    ...(date_to ? [Prisma.sql`e."entry_date" <= ${date_to}::date`] : []),
+    ...(numbers ? [Prisma.sql`e."document_number" = ANY(${numbers}::text[])`] : []),
+    ...(document_hmac ? [Prisma.sql`e."document_hmac" = ${document_hmac}`] : []),
+    ...(name_hmacs ? [Prisma.sql`e."name_hmacs" @> ${name_hmacs}::varchar[]`] : []),
+    ...(total_min !== undefined ? [Prisma.sql`e."total" >= ${total_min}::numeric`] : []),
+    ...(total_max !== undefined ? [Prisma.sql`e."total" <= ${total_max}::numeric`] : []),
+    ...(state ? [Prisma.sql`e."state" = ${state}`] : []),
+    ...(reason ? [Prisma.sql`e."reason" = ${reason}`] : []),
+  ];
+  return all.length ? Prisma.sql`AND ${Prisma.join(all, ' AND ')}` : Prisma.empty;
+}

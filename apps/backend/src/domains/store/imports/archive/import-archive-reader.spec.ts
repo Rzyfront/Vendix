@@ -6,7 +6,10 @@ import {
   ImportArchiveIndexer,
   canonicalImportDocument,
   importArchiveSecret,
+  ImportArchiveParty,
   importDocumentHmac,
+  importNameHmacs,
+  importNameWords,
   maskArchiveLabel,
 } from './import-archive-index';
 import { ImportArchiveReader, type ArchiveFilePart } from './import-archive-reader';
@@ -135,9 +138,10 @@ describe('Índice de una fila archivada (u6-02)', () => {
       entry_date: '2024-01-31',
       document_number: 'FV-120',
       document_hmac: importDocumentHmac(owner.secret, 4, '900123456'),
+      name_hmacs: importNameHmacs(owner.secret, 4, ['acme']),
       total: '1190.5000',
     });
-    expect(JSON.stringify(read)).not.toContain('900123456');
+    expect(JSON.stringify(read)).not.toMatch(/900123456|acme/i);
   });
 
   const hmac = (value: string) => importDocumentHmac(owner.secret, 4, value);
@@ -327,6 +331,70 @@ describe('Índice de una fila archivada (u6-02)', () => {
     });
   });
 
+  describe('nombre del tercero (u6-37)', () => {
+    it.each<[string, string[]]>([
+      ['Laura Gómez', ['laura', 'gomez']],
+      ['GÓMEZ, Laura', ['gomez', 'laura']],
+      ['Muñoz  Peña-Ríos', ['munoz', 'pena', 'rios']],
+      ['Acme S.A.S.', ['acme', 'sas']],
+      ['Acme SAS', ['acme', 'sas']],
+      ['Juan D. Pérez', ['juan', 'perez']],
+      ['52123456 Ana Pérez', ['ana', 'perez']],
+      ['Tienda 21', ['tienda', '21']],
+      ['ana ANA Ána', ['ana']],
+      ['  - ', []],
+    ])('las palabras de «%s»', (name, wanted) => {
+      expect(importNameWords(name)).toEqual(wanted);
+    });
+
+    it('cada palabra da su HMAC, distinto en cada tienda y nunca igual al de un documento', () => {
+      const [laura, gomez] = importNameHmacs('s', 4, ['laura', 'gomez']);
+      expect(laura).toMatch(/^[a-f0-9]{32}$/);
+      expect(gomez).not.toBe(laura);
+      expect(importNameHmacs('s', 4, ['gomez', 'laura'])).toEqual([gomez, laura]);
+      expect(importNameHmacs('s', 5, ['laura'])).not.toEqual([laura]);
+      expect(importNameHmacs('otro', 4, ['laura'])).not.toEqual([laura]);
+      expect(importDocumentHmac('s', 4, 'AB12')!.slice(0, 32)).not.toBe(importNameHmacs('s', 4, ['AB12'])[0]);
+    });
+
+    it.each<[string[], string[], string | null]>([
+      [['Factura', 'Cliente'], ['FV-1', 'Laura Gómez'], 'Laura Gómez'],
+      [['Factura', 'Vendedor', 'Nombre del cliente'], ['FV-1', 'Ana', 'Laura Gómez'], 'Laura Gómez'],
+      [['Factura', 'Cliente', 'Nombre cliente'], ['FV-1', 'C-1045', 'Laura Gómez'], 'Laura Gómez'],
+      [['Factura', 'Código cliente', 'Razón social'], ['FV-1', '1045', 'Acme SAS'], 'Acme SAS'],
+      [['Cédula', 'Nombres', 'Apellidos'], ['52123456', 'Laura', 'Gómez'], 'Laura Gómez'],
+      [['Cédula', 'Primer apellido', 'Primer nombre'], ['52123456', 'Gómez', 'Laura'], 'Gómez Laura'],
+      [['Apellidos y nombres'], ['Gómez Laura'], 'Gómez Laura'],
+      [['DocNum', 'CardCode', 'CardName'], ['1', 'C900123456', 'Acme'], 'Acme'],
+      [['Invoice', 'Customer Name'], ['1', 'Laura Gomez'], 'Laura Gomez'],
+      [['NIT', 'Nombre'], ['900123456', 'Acme'], 'Acme'],
+      [['Señor(es)'], ['Laura Gómez'], 'Laura Gómez'],
+      // In doubt, nobody.
+      [['Nombre', 'Precio'], ['Laura Gómez', '100'], null],
+      [['NIT proveedor', 'Nombre', 'SKU'], ['900123456', 'Camisa', 'A'], null],
+      [['Factura', 'Vendedor'], ['FV-1', 'Laura Gómez'], null],
+      [['Factura', 'Ciudad cliente', 'Dirección cliente', 'Correo cliente', 'Cliente desde'], ['FV-1', 'Santa Marta', 'Calle Laura', 'laura@x.co', 'enero'], null],
+      [['Factura', 'Cliente'], ['FV-1', '52123456'], null],
+      [['Factura', 'Cliente'], ['FV-1', ''], null],
+    ])('%j · %j: su tercero es %j, el mismo que se busca y que se muestra', (headers, row, name) => {
+      expect(new ImportArchiveParty(headers).nameOf(row)).toBe(name);
+      const read = indexer(headers, [row]).read(row);
+      expect(read.name_hmacs).toEqual(name === null ? null : importNameHmacs(owner.secret, 4, importNameWords(name)));
+      expect(JSON.stringify(read)).not.toMatch(/laura|g[oó]mez|acme/i);
+    });
+
+    it.each<[string[], string[], string | null]>([
+      [['Factura', 'Estado'], ['FV-1', 'Pagada'], 'Pagada'],
+      [['Factura', 'Estado de la factura'], ['FV-1', 'Devuelta'], 'Devuelta'],
+      [['DocNum', 'DocStatus'], ['1', 'C'], 'C'],
+      [['Invoice', 'Status'], ['1', 'Paid'], 'Paid'],
+      [['Factura', 'Estado civil', 'Estado cliente'], ['FV-1', 'Soltera', 'Activo'], null],
+      [['Factura', 'Estado'], ['FV-1', ' '], null],
+    ])('%j · %j: el estado del sistema anterior es %j', (headers, row, state) => {
+      expect(new ImportArchiveParty(headers).stateOf(row)).toBe(state);
+    });
+  });
+
   it('«Id Cliente» deja el HMAC de su documento, y si también hay NIT se busca por el NIT', () => {
     for (const header of ['Id Cliente', 'ID del cliente', 'Cliente ID', 'Id proveedor']) {
       expect(indexer([header, 'Total'], [['52.123.456', '100']]).read(['52.123.456', '100']).document_hmac).toBe(hmac('52123456'));
@@ -342,7 +410,7 @@ describe('Índice de una fila archivada (u6-02)', () => {
   it('las columnas de SAP Business One dan fecha, número, total y tercero', () => {
     const row = ['31/01/2024', '1045', '900123456-7', '1190'];
     expect(indexer(['DocDate', 'DocNum', 'LicTradNum', 'DocTotal'], [row]).read(row)).toEqual({
-      entry_date: '2024-01-31', document_number: '1045', document_hmac: hmac('900123456'), total: '1190.0000',
+      entry_date: '2024-01-31', document_number: '1045', document_hmac: hmac('900123456'), name_hmacs: null, total: '1190.0000',
     });
   });
 

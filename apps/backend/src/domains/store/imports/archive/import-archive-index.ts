@@ -56,6 +56,43 @@ export function importDocumentHmac(secret: string, storeId: number, value: strin
   return document === null ? null : createHmac('sha256', storeKey(secret, storeId)).update(document).digest('hex');
 }
 
+// ─── Name of the third party ────────────────────────────────────────────────
+
+/** Words of a name that are looked at: past them there is no name, but a text. */
+const NAME_WORDS = 32;
+/** Half of the HMAC (128 bits): in 300.000 rows it saves 40 MB and two words never meet. */
+const NAME_HMAC_CHARS = 32;
+
+/**
+ * The words of a name, without accents nor capitals: «GÓMEZ, Laura» is `gomez`
+ * and `laura`, «S.A.S.» is `sas`. A letter alone says nobody's name, and a
+ * figure as long as a document is not part of it.
+ */
+export function importNameWords(name: string): string[] {
+  const words = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\d]+/u);
+  const together: string[] = [];
+  let initials = '';
+  for (const word of [...words, '']) {
+    if (/^\p{L}$/u.test(word)) {
+      initials += word;
+      continue;
+    }
+    if (initials.length > 1) together.push(initials);
+    initials = '';
+    if (word.length > 1 && !/^\d{5,}$/.test(word)) together.push(word);
+  }
+  return [...new Set(together)].slice(0, NAME_WORDS);
+}
+
+/**
+ * `import_archive_entries.name_hmacs`: one per word, with the key of the store
+ * and a prefix no canonical document has, so a word never reads as a document.
+ */
+export function importNameHmacs(secret: string, storeId: number, words: readonly string[]): string[] {
+  const key = storeKey(secret, storeId);
+  return words.map((word) => createHmac('sha256', key).update(`name:${word}`).digest('hex').slice(0, NAME_HMAC_CHARS));
+}
+
 /**
  * A text as Postgres takes it: it refuses the null character in any column and
  * half an emoji in a `jsonb`. In S3 the cell stays as it came.
@@ -206,6 +243,8 @@ export interface ArchiveRowIndex {
   entry_date: string | null;
   document_number: string | null;
   document_hmac: string | null;
+  /** One HMAC per word of the name of the third party; `null` = no column that names them for sure. */
+  name_hmacs: string[] | null;
   total: string | null;
 }
 
@@ -223,6 +262,7 @@ export class ImportArchiveIndexer {
   private readonly people: number[];
   /** «Documento» with nobody's name: of an invoice only when its value says so. */
   private readonly ambiguous: number[];
+  private readonly party: ImportArchiveParty;
 
   constructor(
     columns: readonly string[],
@@ -232,6 +272,7 @@ export class ImportArchiveIndexer {
     private readonly owner: { secret: string; store_id: number },
   ) {
     const headers = columns.map(archiveText);
+    this.party = new ImportArchiveParty(headers);
     const valuesOf = (at: number): string[] =>
       sample.map((cells) => (cells[at] ?? '').trim()).filter((v) => v !== '').slice(0, SAMPLE_ROWS);
     const semantics = (at: number) =>
@@ -290,14 +331,88 @@ export class ImportArchiveIndexer {
     const number = [own, ...this.ambiguous.map(cell).filter((value) => VOUCHER.test(value))].find(
       (value) => value !== '',
     );
+    const names = importNameWords(this.party.nameOf(cells) ?? '');
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.order) : null,
       document_number:
         number !== undefined && isCommercialNumber(number, documents, this.people.map(cell), this.doubtful && number === own) ? number : null,
       document_hmac: document ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value) : null,
+      name_hmacs: names.length ? importNameHmacs(this.owner.secret, this.owner.store_id, names) : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,
     };
   }
+}
+
+/** Words of a header that say it is a name, or join the others. */
+const NAME_WORD = /^(nombres?|apellidos?|completos?|completo|razon|social|primer|segundo|name|full|del?|la|el|los|las|y|e|o|u|s|as|es)$/;
+/** «Nombre» alone is the one of a product next to any of these. */
+const THINGS = / (productos?|articulos?|servicios?|sku|referencia|barras|stock|existencias?|inventario|precio|marca|categoria) /;
+const ONE_WORD_NAME = / ((nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)name|cardname) /;
+/** «Estado», «Estado de la factura», «DocStatus»: what the other system said of the document, not of its third party. */
+const SOURCE_STATE = /^ (estado|estatus|status|situacion|docstatus)( (de )?(la |el |del )?(factura|venta|compra|pago|cartera|documento|comprobante|cotizacion|pedido|orden|recibo))? $/;
+/** «Apellido» of «Nombre»: they are read together. */
+const NAME_PART = / (nombres?|apellidos?) /;
+
+/**
+ * Which columns of a table name its third party and say the state the other
+ * system gave the document (u6-37). The index and the list read the same ones:
+ * what is found by its name is the name that is shown.
+ *
+ * Only a header that says nothing else counts («Cliente», «Nombre del
+ * tercero», «Razón social»): «Ciudad cliente», «Vendedor» or the «Nombre» of
+ * a product do not, and those rows are found by number, document, date and total.
+ */
+export class ImportArchiveParty {
+  /** Columns of each name, the surest first: the row has the first one that says something. */
+  private readonly names: number[][];
+  private readonly state: number | null;
+
+  constructor(columns: readonly string[]) {
+    const all = columns.map((_, at) => at);
+    const isName = (at: number): boolean =>
+      !has(columns[at], SOMEBODY_ELSE) &&
+      (has(columns[at], ONE_WORD_NAME) ||
+        ([PERSON, PERSON_ABBREVIATED].some((person) => has(columns[at], person))
+          ? headerKey(columns[at]).split(' ').every((word) => NAME_WORD.test(word) || PERSON.test(` ${word} `) || PERSON_ABBREVIATED.test(` ${word} `))
+          : NAME.test(words(columns[at])) || (has(columns[at], NAME_PART) && headerKey(columns[at]).split(' ').every((word) => NAME_WORD.test(word)))));
+    const found = all.filter(isName);
+    const ofSomebody = found.filter((at) => [PERSON, PERSON_ABBREVIATED, ONE_WORD_NAME].some((person) => has(columns[at], person)));
+    const loose = found.filter((at) => !ofSomebody.includes(at));
+    const surname = loose.some((at) => has(columns[at], / apellidos? /));
+    const things = columns.some((header) => has(header, THINGS));
+    const identified = columns.some((header) => (has(header, IDENTITY) || has(header, OTHER_IDENTITY) || headerSemantic(header) === 'document') && !has(header, SOMEBODY_ELSE));
+    // In doubt whose name it is, it is not looked at.
+    const own = loose.filter((at) => !/^ nombres? $/.test(words(columns[at])) || surname || (identified && !things));
+    this.names = [...inParts(ofSomebody, columns), ...inParts(own, columns)];
+    const states = all.filter((at) => SOURCE_STATE.test(words(columns[at])));
+    this.state = states[0] ?? null;
+  }
+
+  /** The name as it came; `null` when the row has none. */
+  nameOf(cells: readonly string[]): string | null {
+    for (const columns of this.names) {
+      const name = columns
+        .map((at) => archiveText(cells[at] ?? '').trim())
+        // «C-1045» is the code of somebody, not their name.
+        .filter((value) => importNameWords(value).some((word) => /^\p{L}+$/u.test(word)))
+        .join(' ');
+      if (name) return name;
+    }
+    return null;
+  }
+
+  stateOf(cells: readonly string[]): string | null {
+    return this.state === null ? null : archiveText(cells[this.state] ?? '').trim() || null;
+  }
+}
+
+/** «Nombres» and «Apellidos» are one name; any other column is one by itself. */
+function inParts(columns: readonly number[], headers: readonly string[]): number[][] {
+  const surnames = columns.filter((at) => has(headers[at], / apellidos? /) && !has(headers[at], / nombres? /));
+  if (surnames.length === 0) return columns.map((at) => [at]);
+  const names = columns.filter((at) => has(headers[at], / nombres? /) && !has(headers[at], / (apellidos?|completo) /));
+  const parts = [...names, ...surnames];
+  return [...columns.filter((at) => !parts.includes(at)).map((at) => [at]), parts.sort((a, b) => a - b)];
 }
 
 /** Goes in clear to Postgres: in doubt it does not (the row is whole in S3). */
