@@ -352,7 +352,7 @@ export class ImportCascadeService {
     for (const [at, w] of work.entries()) {
       if (!sold.asked.has(w.input.table_id) || w.rule.profile || w.targetBy === 'user') continue;
       const { candidates } = w.rule;
-      const open = { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates, undecided: true } as const;
+      const open: Extract<RuleOutcome, { kind: 'target' }> = { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates, undecided: true };
       work[at] = this.startWork(w.input, open, specs);
     }
 
