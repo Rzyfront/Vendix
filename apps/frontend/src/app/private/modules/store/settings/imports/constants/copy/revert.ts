@@ -28,6 +28,7 @@ const RECORD_NOUNS: Readonly<Partial<Record<ImportRevertNode, readonly [string, 
   journal_entries: ['asiento', 'asientos'],
   receivables_opening: ['cuenta por cobrar', 'cuentas por cobrar'],
   payables_opening: ['cuenta por pagar', 'cuentas por pagar'],
+  wallets_opening: ['saldo a favor', 'saldos a favor'],
   purchase_orders: ['orden de compra', 'órdenes de compra'],
   expenses: ['gasto', 'gastos'],
 };
@@ -102,6 +103,19 @@ export const IMPORT_REVERT_COPY = {
       ? 'Tus saldos iniciales incluyen este inventario: si lo deshaces solo, la contabilidad seguirá mostrándolo'
       : 'Tus saldos iniciales incluyen esta cartera: si la deshaces sola, la contabilidad seguirá mostrándola';
   },
+  /** Balances in favour of customers, on their own or with the rest (§18.6.1). */
+  softOpeningBalances: (n: number, others: boolean): string => {
+    const one = n === 1 && !others;
+    const what = `${others ? 'Lo que se cargó sin asiento, con ' : ''}${n === 1 ? '1 saldo a favor de un cliente' : `${importThousands(n)} saldos a favor de clientes`}`;
+    return others
+      ? `${what}, ya estaba en tu balance: si deshaces solo los saldos iniciales, quedará sin su contrapartida contable`
+      : `${what} de esta importación se ${one ? 'cargó' : 'cargaron'} sin asiento porque tu balance ya ${one ? 'lo' : 'los'} incluía: si deshaces solo los saldos iniciales, ${one ? 'quedará' : 'quedarán'} sin su contrapartida contable`;
+  },
+  softSubledgerBalances: (others: boolean): string =>
+    others
+      ? 'Tus saldos iniciales incluyen lo que vas a deshacer: si lo deshaces solo, la contabilidad seguirá mostrándolo'
+      : 'Tus saldos iniciales incluyen estos saldos a favor de clientes: si los deshaces solos, la contabilidad seguirá mostrándolos',
+  softBalances: (n: number): string => `Saldos a favor (${importThousands(n)})`,
   softStock: (n: number): string => `Stock inicial (${importThousands(n)})`,
   softPortfolio: (n: number): string => `Cartera (${importThousands(n)})`,
   softBalance: (n: number): string => `Saldos iniciales (${plural(n, 'asiento', 'asientos')})`,

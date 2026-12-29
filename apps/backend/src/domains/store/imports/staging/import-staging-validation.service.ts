@@ -44,6 +44,7 @@ import { IMPORT_MATCHED_OTHER_STORE } from '../match/import-existing.types';
 import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file-repeats';
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
+import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
@@ -94,6 +95,7 @@ import {
   type FieldReading,
 } from './staging-layout';
 import {
+  ADVANCES_KIND,
   importDecisionKey,
   isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,
@@ -219,15 +221,20 @@ const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 /** What the historical entries look at in the other tables of the run (§6.5). */
 const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
 
-/** Opening receivables and payables (u3-12), and what each one looks at in the other tables of the run. */
+/** Opening receivables, payables (u3-12) and customer balances (u6-09), and what each one looks at in the other tables of the run. */
 const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
   receivables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
   payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers'],
+  wallets_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
 };
 const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 
 /** The opening balance target says whether the run has to ask D17 (§6.4). */
 type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
+
+const WALLETS_TARGET = 'wallets_opening';
+/** The target of the customer balances says what to ask about the advances (§18.6.1). */
+type AsksAdvances = Pick<WalletsOpeningImportTarget, 'advancesCards'>;
 
 /** The organization stock target says to which stores its initial stock goes (u5-25). */
 type PlacesStock = Pick<OrgInventoryAdjustmentsImportTarget, 'initialStockStores'>;
@@ -677,6 +684,10 @@ export class ImportStagingValidationService {
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
     }, PORTFOLIO_TARGETS);
+    // After them: it compares what every sheet of customer balances loads with the books.
+    if (await this.syncAdvancesCards(run)) await this.revalidateAdvances(run, checkpoint);
+    // «Antes y después» of a customer adds what the sheets before it bring.
+    else if (from?.target_key === WALLETS_TARGET) await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id, [WALLETS_TARGET]);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
   }
 
@@ -718,6 +729,35 @@ export class ImportStagingValidationService {
     }
     const saved = await this.decisions.ensure(run, { kind: IMPORT_SUBLEDGERS_KIND, table_id: null, impact: 'high', suggested_by: 'rule', ...card });
     return (this.decisions.toView(saved).chosen ?? null) !== (answer ?? null);
+  }
+
+  /**
+   * Cards `opening_includes_advances` (§18.6.1): one per account for the whole
+   * run, opened, refreshed or withdrawn when a table changes. Returns whether
+   * some answer in force is another one.
+   */
+  private async syncAdvancesCards(run: StagingRunRecord): Promise<boolean> {
+    const target = this.registry.get(WALLETS_TARGET) as unknown as Partial<AsksAdvances> | undefined;
+    if (!target?.advancesCards) return false;
+    const before = await this.decisions.ofRun(run.id, [ADVANCES_KIND]);
+    const answers = new Map(before.map((d) => [decisionColumn(d.suggested), this.decisions.toView(d).chosen]));
+    const cards = await target.advancesCards({ store_id: run.store_id, organization_id: run.organization_id }, run.id);
+    let changed = false;
+    for (const card of cards) {
+      const saved = await this.decisions.ensure(run, { ...card, kind: ADVANCES_KIND, table_id: null, impact: 'high', suggested_by: 'rule', details: { ...card.details } });
+      if ((this.decisions.toView(saved).chosen ?? null) !== (answers.get(card.column) ?? null)) changed = true;
+    }
+    for (const [column, answer] of answers) {
+      if (cards.some((card) => card.column === column)) continue;
+      await this.decisions.obsolete(run.id, null, ADVANCES_KIND, column);
+      if (answer) changed = true;
+    }
+    return changed;
+  }
+
+  /** The sheets whose entries depend on what the person said of the advances. */
+  revalidateAdvances(run: StagingRunRecord, checkpoint?: () => Promise<void>): Promise<void> {
+    return this.revalidateSheets(run, checkpoint, () => true, [WALLETS_TARGET]);
   }
 
   /**
@@ -1016,6 +1056,12 @@ export class ImportStagingValidationService {
   /** A row of the table may change the verdict of any other (the hierarchy of the PUC). */
   decidesWholeTable(table: StagingTableRecord): boolean {
     return !!this.handlerOf(table)?.decisionCards;
+  }
+
+  /** Its target writes the table in one transaction: when it fails, every row has the reason of the sheet. */
+  loadsWhole(table: StagingTableRecord): boolean {
+    const handler = this.handlerOf(table) as { atomicity?: unknown } | undefined;
+    return handler?.atomicity === 'table';
   }
 
   /** The card is one the module of the table opens: its answer changes the rows. */

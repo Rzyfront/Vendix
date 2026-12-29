@@ -65,7 +65,7 @@ const STOCK_MOVEMENTS: readonly MovementKind[] = ['initial_stock', 'stock_count'
 const STOCK_CARDS: readonly ImportDecisionKind[] = ['column_movement', 'location', 'approval'];
 /** Any other card, also one added later, is neither stock nor accounting. */
 export const ACCOUNTING_CARDS: readonly ImportDecisionKind[] = [
-  'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_double_count',
+  'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_double_count',
   'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'puc_seed', 'puc_intermediate', 'puc_existing_conflict', 'puc_nature_conflict',
   'puc_leaf_with_entries', 'puc_leaf_mapped', 'fiscal_not_ready', 'journal_grouping',
   'journal_repeated', 'stock_difference', 'portfolio_overlap',
@@ -185,7 +185,7 @@ export function importTableNote(table: StagingTableView): string | null {
   }
   if (table.unsupported_kind) {
     const label = table.unsupported_kind === 'other' ? 'Este tipo de dato' : IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind];
-    return `${label}: Se podrá cargar en la próxima versión. Tu archivo queda guardado`;
+    return `${label}: Se guarda para consulta`;
   }
   if (table.deferred_kind) return `${IMPORT_TARGET_LABELS[table.deferred_kind]}: aún no se importa aquí`;
   return table.left_out || table.ignored_reason ? 'No se carga' : null;

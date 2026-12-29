@@ -12,7 +12,7 @@
 
 /**
  * Importador universal (u6-00b, 23-dic-2026): ningún rol operativo entra. Los
- * decididos son owner (los cinco), admin (sin `archive:delete`) y manager (use,
+ * decididos son owner (los seis), admin (sin `archive:delete`) y manager (use,
  * read y revert); el gerente sin `archive:*` es una exclusión decidida (D21), no
  * algo pendiente. `customer` no es personal de la tienda: no se le ofrece.
  */
@@ -28,6 +28,8 @@ const IMPORTS_PENDING_DECISION: readonly string[] = [
   'store:imports:archive:read',
   // Irreversible: elimina la única copia del archivo original.
   'store:imports:archive:delete',
+  // Datos personales en masa: descarga en Excel las filas del sistema anterior (u6-04).
+  'store:imports:archive:export',
 ];
 
 /**

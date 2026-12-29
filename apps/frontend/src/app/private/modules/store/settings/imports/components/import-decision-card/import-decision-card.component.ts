@@ -33,6 +33,7 @@ import {
   importOptionLabel,
   importTypedConsequence,
 } from '../../constants/copy/review';
+import { type ImportAdvances, ImportAdvancesTableComponent } from './advances-table.component';
 import { type ImportDoubleCountLeaf, ImportDoubleCountTableComponent } from './double-count-table.component';
 import { type ImportStockLoad, ImportStockLoadsPickerComponent } from './stock-loads-picker.component';
 
@@ -71,6 +72,7 @@ let nextId = 0;
     ButtonComponent,
     FormsModule,
     IconComponent,
+    ImportAdvancesTableComponent,
     ImportDoubleCountTableComponent,
     ImportStockLoadsPickerComponent,
     InputComponent,
@@ -81,7 +83,7 @@ let nextId = 0;
   host: { class: 'block' },
   template: `
     <section
-      class="flex flex-col gap-3 rounded-2xl border bg-surface p-3 md:p-4"
+      class="flex flex-col gap-3 rounded-2xl border bg-surface p-4"
       [class]="high() ? 'border-warning/25' : 'border-border'"
       [attr.aria-labelledby]="titleId"
       [attr.data-kind]="decision().kind"
@@ -111,6 +113,9 @@ let nextId = 0;
       @if (leaves().length > 0) {
         <app-import-double-count-table [leaves]="leaves()" />
       }
+      @if (advances(); as amounts) {
+        <app-import-advances-table [advances]="amounts" />
+      }
 
       @if (asSelector()) {
         <app-selector
@@ -133,10 +138,17 @@ let nextId = 0;
           [attr.aria-invalid]="missing() ? 'true' : null"
         >
           @for (option of radios(); track option.value) {
-            <label class="flex min-h-8 cursor-pointer items-start gap-2 text-sm text-text-primary">
+            <label
+              class="flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 text-sm text-text-primary transition-colors focus-within:ring-2 focus-within:ring-primary/20"
+              [class]="
+                selected() === option.value
+                  ? 'border-primary/25 bg-primary/10'
+                  : 'border-border hover:bg-primary/5'
+              "
+            >
               <input
                 type="radio"
-                class="mt-1 accent-primary"
+                class="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                 [name]="groupName"
                 [value]="option.value"
                 [checked]="selected() === option.value"
@@ -384,6 +396,19 @@ export class ImportDecisionCardComponent {
   readonly leaves = computed(() =>
     this.decision().kind === 'opening_double_count' ? (this.listOf('leaves') as ImportDoubleCountLeaf[]) : [],
   );
+  /** What the balance brings of customer advances against this import (§18.6.1). */
+  readonly advances = computed<ImportAdvances | null>(() => {
+    const { kind, details } = this.decision();
+    if (kind !== 'opening_includes_advances' || !details) return null;
+    const amount = (key: keyof ImportAdvances): number => Number(details[key] ?? 0);
+    return {
+      balance: amount('balance'),
+      wallets: amount('wallets'),
+      layaway: amount('layaway'),
+      total: amount('total'),
+      difference: amount('difference'),
+    };
+  });
   /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick, nor does not being allowed to revert. */
   readonly stockLoads = computed(() => {
     // Whether this person may void entries (`journal-entries.plan.ts`); a card saved before it was sent does not say.

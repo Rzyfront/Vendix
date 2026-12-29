@@ -19,6 +19,7 @@ import { ToastService } from '../../../../../../../../shared/components/toast/to
 import type { ImportLoadModule, ImportTargetKey } from '../../../../../../../../shared/constants/imports-contract';
 import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
 import { ImportProgressBarComponent } from '../../../components/import-progress-bar/import-progress-bar.component';
+import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
 import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
@@ -61,21 +62,32 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
 @Component({
   selector: 'app-import-apply-loading',
   standalone: true,
-  imports: [ButtonComponent, ConfirmationModalComponent, IconComponent, ImportProgressBarComponent],
+  imports: [ButtonComponent, ConfirmationModalComponent, IconComponent, ImportProgressBarComponent, ImportVexComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
-    <div class="flex flex-col gap-3 md:gap-4">
-      <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}</h1>
+    <section
+      class="mx-auto overflow-hidden rounded-2xl border border-border bg-surface"
+      [class]="many() ? 'max-w-5xl md:flex' : 'max-w-2xl'"
+      [attr.data-layout]="many() ? 'modules' : 'one'"
+    >
+      <!-- Vex and how far the whole load is -->
+      <div
+        class="flex flex-col items-center gap-4 p-5 text-center md:p-8"
+        [class]="many() ? 'bg-primary/10 md:w-2/5 md:shrink-0 md:justify-center' : ''"
+      >
+        <app-import-vex [pose]="phase() === 'loading' ? 'working' : 'hello'" class="h-36 md:h-52" />
+        <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">
+          {{ title() }}
+        </h1>
 
-      @for (notice of notices(); track notice.code) {
-        <p class="flex items-start gap-1.5 text-sm text-text-primary" data-testid="notice">
-          <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-          <span class="min-w-0">{{ notice.message }}</span>
-        </p>
-      }
+        @for (notice of notices(); track notice.code) {
+          <p class="flex items-start gap-1.5 text-left text-sm text-text-primary" data-testid="notice">
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <span class="min-w-0">{{ notice.message }}</span>
+          </p>
+        }
 
-      <section class="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4">
         @switch (phase()) {
           @case ('queued') {
             <p class="flex items-center gap-2 text-sm text-text-primary" role="status">
@@ -84,7 +96,7 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
             </p>
           }
           @case ('approval') {
-            <p class="flex items-start gap-2 text-sm text-text-primary" role="status">
+            <p class="flex items-start gap-2 text-left text-sm text-text-primary" role="status">
               <app-icon name="shield-alert" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
               <span class="flex min-w-0 flex-col gap-1">
                 <span data-testid="approval">{{ copy.approvalText(view()?.approval?.required ?? 0) }}</span>
@@ -97,14 +109,13 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
               </span>
             </p>
             @if (!foreign()) {
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center justify-center gap-2">
                 <app-button variant="primary" data-testid="check-approvals" [loading]="checking()" (clicked)="checkApprovals()">{{
                   approvalAction
                 }}</app-button>
                 @if (adjustments() > 0) {
                   <app-button
                     variant="outline"
-                    size="sm"
                     data-testid="exclude"
                     [loading]="excluding()"
                     (clicked)="excludeOpen.set(true)"
@@ -123,49 +134,33 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
             }
             <!-- The stream is only of who loaded the file: another person has no percentage to follow. -->
             @if (!(reverting() && foreign())) {
-              <div class="flex flex-col gap-2">
+              <div class="flex w-full flex-col gap-3">
+                @if (!many() && tables()[0]?.rows; as rows) {
+                  <p class="text-sm text-text-secondary" [attr.data-state]="tables()[0].state">
+                    <span class="sr-only">{{ tables()[0].label }}: </span>
+                    <span data-testid="table-rows">{{ rows }}</span>
+                  </p>
+                }
+                <app-import-progress-bar
+                  [large]="true"
+                  [percent]="percent()"
+                  [valueText]="valueText()"
+                  [label]="progressLabel()"
+                />
                 <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-                  <span class="text-sm font-bold text-text-primary" aria-hidden="true">{{ time.percent(percent()) }}</span>
-                  <span class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-testid="time">
-                    <app-icon name="timer" [size]="14" aria-hidden="true" />
+                  <span class="text-2xl font-bold tabular-nums text-text-primary" aria-hidden="true">{{
+                    time.percent(percent())
+                  }}</span>
+                  <span class="flex min-w-0 items-center gap-1.5 text-left text-sm text-text-secondary" data-testid="time">
+                    <app-icon name="timer" [size]="14" class="shrink-0" aria-hidden="true" />
                     {{ timeText() }}
                   </span>
                 </div>
-                <app-import-progress-bar [percent]="percent()" [valueText]="valueText()" [label]="progressLabel()" />
               </div>
             }
 
-            @if (tables().length > 0) {
-              <ul class="flex flex-col gap-2" [attr.aria-label]="copy.tablesLabel">
-                @for (table of tables(); track table.target) {
-                  <li
-                    class="flex items-center gap-2 text-sm"
-                    [class]="table.state === 'current' ? 'font-medium text-text-primary' : 'text-text-secondary'"
-                    [attr.data-state]="table.state"
-                  >
-                    <app-icon
-                      [name]="table.icon.name"
-                      [size]="16"
-                      [class]="table.icon.css"
-                      [spin]="table.state === 'current'"
-                      aria-hidden="true"
-                    />
-                    <span class="min-w-0 flex-1"
-                      >{{ table.label }}@if (table.state !== 'waiting') {
-                        <span class="sr-only">, {{ copy.tableState[table.state] }}</span>
-                      }</span
-                    >
-                    @if (table.rows) {
-                      <span class="shrink-0 text-xs text-text-secondary" data-testid="table-rows">{{ table.rows }}</span>
-                    }
-                  </li>
-                }
-              </ul>
-              <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
-            }
-
             @if (counters().length > 0) {
-              <ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary" data-testid="counters">
+              <ul class="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm text-text-secondary" data-testid="counters">
                 @for (counter of counters(); track counter.icon) {
                   <li class="flex items-center gap-1.5">
                     <app-icon [name]="counter.icon" [size]="14" aria-hidden="true" />
@@ -177,25 +172,76 @@ export const IMPORT_APPLY_RECHECK_MS = 4_000;
           }
         }
 
-        @if (stopping()) {
-          <p class="text-xs text-text-secondary" role="status">{{ copy.stopping }}</p>
-        } @else if (canStop()) {
-          <div class="flex justify-end">
-            <app-button variant="outline" size="sm" data-testid="stop" (clicked)="stopOpen.set(true)">
-              <app-icon slot="icon" name="square" [size]="14" />
-              {{ copy.stop }}
-            </app-button>
-          </div>
+        <!-- «Está tardando…» already says the person can leave. -->
+        @if (reverting()) {
+          <p class="flex items-start gap-2 text-left text-sm text-text-secondary">
+            <app-icon name="bell" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
+            {{ revertCopy.canLeave }}
+          </p>
+        } @else if (!foreign() && !slow()) {
+          <p class="flex items-start gap-2 text-left text-sm text-text-secondary">
+            <app-icon name="bell" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
+            {{ copy.canLeave }}
+          </p>
         }
-      </section>
 
-      <!-- «Está tardando…» already says the person can leave. -->
-      @if (reverting()) {
-        <p class="text-xs text-text-secondary">{{ revertCopy.canLeave }}</p>
-      } @else if (!foreign() && !slow()) {
-        <p class="text-xs text-text-secondary">{{ copy.canLeave }}</p>
+        @if (stopping()) {
+          <p class="text-sm text-text-secondary" role="status">{{ copy.stopping }}</p>
+        } @else if (canStop()) {
+          <app-button
+            variant="outline"
+            size="sm"
+            customClasses="bg-surface"
+            data-testid="stop"
+            (clicked)="stopOpen.set(true)"
+          >
+            <app-icon slot="icon" name="square" [size]="14" />
+            {{ copy.stop }}
+          </app-button>
+        }
+      </div>
+
+      <!-- Module by module, in the order they load -->
+      @if (many()) {
+        <ul class="flex min-w-0 flex-1 flex-col p-3 md:justify-center md:p-6" [attr.aria-label]="copy.tablesLabel">
+          @for (table of tables(); track table.target) {
+            <li
+              class="flex flex-col gap-2 rounded-xl px-3 py-2.5 text-sm"
+              [class]="table.state === 'current' ? 'bg-primary/10 font-semibold text-text-primary' : 'text-text-secondary'"
+              [attr.data-state]="table.state"
+            >
+              <span class="flex items-center gap-3">
+                <app-icon
+                  class="shrink-0"
+                  [name]="table.icon.name"
+                  [size]="18"
+                  [class]="table.icon.css"
+                  [spin]="table.state === 'current'"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1" [class.text-text-primary]="table.state === 'done'"
+                  >{{ table.label }}@if (table.state !== 'waiting') {
+                    <span class="sr-only">, {{ copy.tableState[table.state] }}</span>
+                  }</span
+                >
+                @if (table.rows) {
+                  <span class="shrink-0 text-xs tabular-nums" data-testid="table-rows">{{ table.rows }}</span>
+                }
+              </span>
+              @if (table.state === 'current' && table.percent !== null) {
+                <span class="block h-1 w-full overflow-hidden rounded-full bg-primary/15" aria-hidden="true">
+                  <span
+                    class="block h-full w-full origin-left rounded-full bg-primary motion-safe:transition-transform motion-safe:duration-500"
+                    [style.transform]="'scaleX(' + table.percent / 100 + ')'"
+                  ></span>
+                </span>
+              }
+            </li>
+          }
+        </ul>
       }
-    </div>
+      <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
+    </section>
 
     @if (stopOpen()) {
       <app-confirmation-modal
@@ -238,7 +284,7 @@ export class ApplyLoadingComponent {
   readonly checking = signal(false);
   readonly excluding = signal(false);
 
-  private readonly view = this.store.view;
+  protected readonly view = this.store.view;
   private readonly loadKey = computed(() => {
     const view = this.view();
     return view ? `${view.public_id}:${view.revision}:${view.status === 'reverting'}` : '';
@@ -290,7 +336,13 @@ export class ApplyLoadingComponent {
       return recallApplyProgress(view ?? { public_id: '', revision: -1 });
     },
   });
-  readonly percent = computed(() => this.progress().percent);
+  /** The stream says it; opened before its first event, what the server already counted, never «0 %» beside «5 de 7». */
+  readonly percent = computed(() => this.progress().percent || this.counted());
+  private readonly counted = computed(() => {
+    const [done, total] = this.tables().reduce((sum, table) => [sum[0] + table.done, sum[1] + table.total], [0, 0]);
+    // Only the server says when it ended.
+    return total === 0 ? 0 : Math.min(99, Math.floor((done / total) * 100));
+  });
 
   readonly timeText = computed(() => {
     if (this.slow()) return this.foreign() ? this.time.slowForeign : this.time.slow;
@@ -330,9 +382,13 @@ export class ApplyLoadingComponent {
             : total > 0
               ? this.copy.tableRows(Math.min(written, total), total, errors)
               : '';
-      return { target, state, rows, label: IMPORT_TARGET_LABELS[target], icon: STATE_ICONS[state] };
+      const percent = written === undefined || errors === undefined || total === 0 ? null : Math.min(100, ((written + errors) / total) * 100);
+      const done = Math.min(total, (written ?? 0) + (errors ?? 0));
+      return { target, state, rows, percent, done, total, label: IMPORT_TARGET_LABELS[target], icon: STATE_ICONS[state] };
     });
   });
+  /** Several modules: each one has its line; a single one is told by the bar. */
+  readonly many = computed(() => this.tables().length > 1);
   /** Changes only with the module: never read out per percentage (P7). */
   readonly announcement = computed(() => {
     const tables = this.tables();

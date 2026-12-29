@@ -186,3 +186,31 @@ export const importDecisionFixture = (patch: Partial<ImportDecisionView> = {}): 
   requires_typed_confirmation: false,
   ...patch,
 });
+
+/**
+ * The page of the test with the size of a screen: it lives in an iframe, so its
+ * media queries and positions are the ones a person has. The page of Karma also
+ * links the raw styles of other screens (one of them makes `.block` scroll),
+ * which the app never does: they stay off meanwhile.
+ */
+export async function onImportScreen(width: number, height: number, run: () => void | Promise<void>): Promise<void> {
+  const frame = window.frameElement as HTMLElement | null;
+  if (!frame) throw new Error('This case measures the screen: it needs the iframe of Karma');
+  const before = frame.getAttribute('style');
+  const painted = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60));
+  const foreign = Array.from(document.styleSheets).filter((sheet) => sheet.href && !/\/styles[^/]*\.css/.test(sheet.href) && !sheet.disabled);
+  foreign.forEach((sheet) => (sheet.disabled = true));
+  frame.style.width = `${width}px`;
+  frame.style.height = `${height}px`;
+  frame.style.border = '0';
+  frame.style.maxWidth = 'none';
+  await painted();
+  expect(window.innerWidth).withContext('width of the screen').toBe(width);
+  try {
+    await run();
+  } finally {
+    foreign.forEach((sheet) => (sheet.disabled = false));
+    frame.setAttribute('style', before ?? '');
+    await painted();
+  }
+}

@@ -7,6 +7,7 @@ import {
   computed,
   effect,
   inject,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -19,7 +20,6 @@ import { AlertBannerComponent } from '../../../../../../../../shared/components/
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
 import { ConfirmationModalComponent } from '../../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { EmptyStateComponent } from '../../../../../../../../shared/components/empty-state/empty-state.component';
-import { ExpandableCardComponent } from '../../../../../../../../shared/components/expandable-card/expandable-card.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
 import {
   type ScrollableTab,
@@ -46,6 +46,7 @@ import {
 } from '../../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate, formatStoreDateTime } from '../../../../../../../../shared/utils/date.util';
+import { ImportActionBarComponent } from '../../../components/import-action-bar/import-action-bar.component';
 import { ImportAiUsageChipComponent } from '../../../components/import-ai-usage-chip/import-ai-usage-chip.component';
 import { ImportColumnMapperComponent, type ImportColumnChoice } from '../../../components/import-column-mapper/import-column-mapper.component';
 import {
@@ -76,6 +77,7 @@ import {
   type ImportPageReader,
   ImportPageViewerComponent,
 } from '../../../components/import-page-viewer/import-page-viewer.component';
+import { ImportPanoramaComponent } from '../../../components/import-panorama/import-panorama.component';
 import {
   ImportRelationModalComponent,
   type ImportRelationChange,
@@ -87,7 +89,14 @@ import {
   type ImportRereadKind,
 } from '../../../components/import-reread-confirm/import-reread-confirm.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
-import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN, type ImportAddedLine, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
+import {
+  IMPORT_CREATES_REFERENCE,
+  IMPORT_PANEL_SCREEN,
+  IMPORT_WIDE_SCREEN,
+  type ImportAddedLine,
+  type ImportCellsEdit,
+} from '../../../components/import-table-editor/table-editor-model';
+import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_ACTION_LABELS, IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
 import {
@@ -95,6 +104,7 @@ import {
   IMPORT_MOVEMENT_LABELS,
   IMPORT_REVIEW_COPY,
   importChoicesOn,
+  importGroupError,
   importOptionLabel,
   importPageList,
   importPicksLoads,
@@ -111,6 +121,7 @@ import type {
   ImportReviewRow,
   ImportReviewTable,
 } from '../../../services/review.api';
+import { canDiscardImport, importInLoadOrder } from '../../../state/import-run-screen';
 import { ImportRunStore, importRowLimited } from '../../../state/import-run.store';
 import { importAiOn } from '../analyze/analyze-ai-model';
 import { ImportBulkValueModalComponent } from './bulk-value-modal.component';
@@ -123,6 +134,7 @@ import {
   importIsActionDecision,
   importIsColumnDecision,
   importModulesAcrossFiles,
+  importOnlyTarget,
   importOffersLoads,
   importPendingAnalysis,
   importReplacedRows,
@@ -148,6 +160,9 @@ const TWO_HOURS_MS = 2 * 3_600_000;
 /** Something to solve before loading; with `table_id`, in that table. */
 interface Pending {
   key: string;
+  /** Module it is about, for its card in the panorama. */
+  module?: string;
+  /** Table to open before going to it. */
   table_id?: string;
 }
 
@@ -176,6 +191,19 @@ interface ActionCard {
   runs: { public_id: string; number: number; rows: number }[];
 }
 
+/** Something to answer; the screen shows one at a time. */
+interface Question {
+  key: string;
+  /** Module it is about, when the file brings several. */
+  module: string;
+  action?: ActionCard;
+  card?: { decision: ImportDecisionView; text: { title: string; name: string } };
+  columns?: PendingColumns;
+}
+
+/** Answers in sight before «Ver las N». */
+const DECIDED_SHOWN = 5;
+
 /** One group of pages of a file with the same problem. */
 interface PageProblem {
   key: string;
@@ -194,7 +222,9 @@ interface RereadAsk {
 /**
  * Screen «Revisar» (ODD §14.4, §14.5, §18.4): what each file brings, how it is
  * related, what is pending, and the rows with their original document beside.
- * Zones follow the fixed order of §14.4 and an empty one is not painted.
+ * With several modules it starts by the panorama and each one opens its rows;
+ * with one, it goes straight to them. Beside, one question at a time and what
+ * is already answered. A zone with nothing to say is not painted.
  *
  * The choices for the repeated rows, one by one and for all, are projected
  * into `app-import-table-editor` (§18.4.3); the shell listens to
@@ -208,8 +238,8 @@ interface RereadAsk {
     ButtonComponent,
     ConfirmationModalComponent,
     EmptyStateComponent,
-    ExpandableCardComponent,
     IconComponent,
+    ImportActionBarComponent,
     ImportAiUsageChipComponent,
     ImportBulkValueModalComponent,
     ImportChoiceForAllComponent,
@@ -221,11 +251,13 @@ interface RereadAsk {
     ImportManualEntryComponent,
     ImportPagePhotoComponent,
     ImportPageViewerComponent,
+    ImportPanoramaComponent,
     ImportRelationModalComponent,
     ImportRelationsMapComponent,
     ImportRereadConfirmComponent,
     ImportRowChoiceComponent,
     ImportTableEditorComponent,
+    ImportVexComponent,
     RouterLink,
     ScrollableTabsComponent,
     SelectorComponent,
@@ -235,15 +267,31 @@ interface RereadAsk {
   host: { class: 'block', '(document:visibilitychange)': 'onVisible()' },
   template: `
     <div class="flex flex-col gap-3 md:gap-4">
-      <!-- 1 · Heading and draft -->
-      <header class="flex flex-wrap items-center justify-between gap-2">
-        <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">
-          {{ copy.title }}
-          @if (part(); as split) {
-            <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+      <!-- What it is and how far the draft lives -->
+      <header class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div class="flex min-w-0 flex-col gap-1">
+          @if (many() && !panorama()) {
+            <button
+              type="button"
+              class="inline-flex min-h-8 w-fit items-center gap-1 rounded-md text-xs font-semibold text-primary-on-tint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              data-testid="to-panorama"
+              (click)="toPanorama()"
+            >
+              <app-icon name="chevron-left" [size]="14" aria-hidden="true" />
+              {{ copy.panorama.back }}
+            </button>
           }
-        </h1>
-        <div class="flex flex-wrap items-center gap-2">
+          <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">
+            {{ title() }}
+            @if (part(); as split) {
+              <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+            }
+          </h1>
+          @if (panorama()) {
+            <p class="text-sm text-text-secondary" data-testid="panorama-hint">{{ panoramaHint() }}</p>
+          }
+        </div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           @if (part()?.sibling; as sibling) {
             <a
               class="text-xs font-semibold text-primary-on-tint underline underline-offset-2"
@@ -268,53 +316,6 @@ interface RereadAsk {
         <app-alert-banner tone="token" variant="warning" icon="clock">
           {{ copy.expiresSoon(expiresText()) }}
         </app-alert-banner>
-      }
-
-      <!-- What the file leaves -->
-      @if (summaryItems().length > 0) {
-        <dl class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5" [attr.aria-label]="copy.summaryLabel">
-          @for (item of summaryItems(); track item.key) {
-            <div class="rounded-2xl border border-border bg-surface p-3" [attr.data-summary]="item.key">
-              <dt class="text-xs font-semibold text-text-secondary">{{ item.label }}</dt>
-              <dd class="text-lg font-bold text-text-primary">
-                {{ thousands(item.count) }}
-                @if (item.hint) {
-                  <span class="block text-xs font-normal text-text-secondary">{{ item.hint }}</span>
-                }
-              </dd>
-            </div>
-          }
-        </dl>
-      }
-      @if (nothingToLoad() && !allOut()) {
-        <p class="flex items-start gap-1.5 text-sm text-text-primary" role="status" data-testid="nothing-to-load">
-          <app-icon name="info" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
-          {{ nothingText() }}
-        </p>
-      }
-      @for (module of sameNameModules(); track module) {
-        <p class="text-xs text-text-secondary" data-testid="same-name">
-          {{ copy.sameNameAcrossFiles(targetLabels[module]) }}
-        </p>
-      }
-      @if (stock(); as entry) {
-        <div class="flex flex-col gap-1 text-xs text-text-secondary" data-testid="stock-entry">
-          @if (entry.entries) {
-            <p class="text-text-primary">{{ entry.entries }}</p>
-          }
-          @for (line of entry.counts; track $index) {
-            <p class="text-text-primary" data-testid="stock-count">{{ line }}</p>
-          }
-          @if (entry.withoutCost) {
-            <p>{{ entry.withoutCost }}</p>
-          }
-          @if (entry.withoutLocation) {
-            <p class="flex items-center gap-1.5 text-warning" data-testid="without-location">
-              <app-icon name="alert-triangle" [size]="12" aria-hidden="true" />
-              {{ entry.withoutLocation }}
-            </p>
-          }
-        </div>
       }
 
       <!-- 2 · One strip per reason -->
@@ -501,39 +502,23 @@ interface RereadAsk {
         </div>
       }
 
-      <!-- 3 · Files -->
-      <app-import-files-panel
-        [sources]="review.view()?.sources ?? []"
-        [tables]="review.view()?.tables ?? []"
-        [localFiles]="localFiles()"
-        [modules]="moduleOptions"
-        [busy]="review.saving()"
-        [readOnly]="review.readOnly()"
-        (filesAdded)="run.addFiles($event)"
-        (removeSource)="run.removeSource($event)"
-        (removeLocal)="run.removeFile($event)"
-        [divided]="!!review.view()?.split || rowLimitCard()"
-        [splitting]="run.busy() === 'split'"
-        [registering]="review.registering()"
-        (importSheet)="review.setTarget($event.table_id, $event.target)"
-        (split)="run.split()"
-        (fileCorrected)="run.addFiles([$event.file], $event.source_id)"
-        (writeByHand)="writeByHand(pagesOf($event))"
-        (registerDocument)="review.registerDocument($event)"
-      />
-
-      <!-- 4 · What was found and how it is related -->
-      <app-import-relations-map
-        [tables]="review.tables()"
-        [relations]="review.view()?.relations ?? []"
-        [readOnly]="review.readOnly()"
-        (openTable)="showTable($event)"
-        (relate)="openRelations()"
-      />
+      @if (nothingToLoad() && !allOut()) {
+        <p class="flex items-start gap-1.5 text-sm text-text-primary" role="status" data-testid="nothing-to-load">
+          <app-icon name="info" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
+          {{ nothingText() }}
+        </p>
+      }
+      @for (module of sameNameModules(); track module) {
+        <p class="text-xs text-text-secondary" data-testid="same-name">
+          {{ copy.sameNameAcrossFiles(targetLabels[module]) }}
+        </p>
+      }
 
       @if (allOut()) {
+        <app-import-vex pose="hello" class="mx-auto flex h-40 justify-center" />
         <app-empty-state
-          icon="ban"
+          class="with-vex"
+          icon="archive"
           [title]="copy.allOutTitle"
           [description]="nothingText()"
           [actionButtonText]="copy.saveFile"
@@ -545,493 +530,641 @@ interface RereadAsk {
         />
       }
 
-      <!-- 5 · Open decisions -->
-      @if (decisionCount() > 0) {
-        <section class="flex flex-col gap-2" aria-labelledby="import-decisions-title">
-          <h2 id="import-decisions-title" class="text-sm font-semibold text-text-primary">
-            {{ copy.decisionsTitle(decisionCount()) }}
-          </h2>
-          @for (card of actionCards(); track card.id) {
-            <div
-              tabindex="-1"
-              class="flex flex-col gap-2 rounded-2xl border border-warning/25 bg-surface p-3 focus:outline-none md:p-4"
-              [attr.data-pending]="'decision:' + card.id"
-            >
-              <h3 class="flex items-start gap-2 text-sm font-semibold text-text-primary">
-                <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-                <span>{{ card.title }}</span>
-              </h3>
-              @for (other of card.runs; track other.public_id) {
-                <div class="flex flex-wrap items-center gap-2">
-                  <a
-                    class="w-fit text-xs font-semibold text-primary-on-tint underline underline-offset-2"
-                    [routerLink]="[importsRoute, other.public_id]"
-                    [queryParams]="returnParams()"
-                    >{{ copy.openImport(other.number) }} · {{ copy.rowsRead(other.rows) }}</a
-                  >
-                  @if (!review.readOnly()) {
-                    <app-button
-                      variant="outline-danger"
-                      size="sm"
-                      [ariaLabel]="copy.discardOtherOf(other.number)"
-                      (clicked)="discarding.set(other)"
-                      >{{ copy.discardOther }}</app-button
-                    >
-                  }
-                </div>
-              }
-              @if (card.kind === 'fiscal_not_ready') {
-                <a
-                  class="inline-flex w-fit items-center gap-1 rounded-md text-xs font-semibold text-primary-on-tint underline underline-offset-2"
-                  target="_blank"
-                  rel="noopener"
-                  routerLink="/admin/accounting"
-                  (click)="leaveForAccounting()"
-                >
-                  {{ copy.goToAccounting }}
-                  <span class="sr-only">, {{ copy.match.openHint }}</span>
-                  <app-icon name="external-link" [size]="12" aria-hidden="true" />
-                </a>
-              }
-              @if (card.kind === 'row_limit' && !review.readOnly()) {
-                <div class="flex flex-wrap gap-2">
-                  @if (card.source_id !== null) {
-                    <app-button variant="outline" size="sm" (clicked)="files()?.pickCorrected(card.source_id)">
-                      <app-icon slot="icon" name="refresh-cw" [size]="14" />
-                      {{ copy.uploadReduced }}
-                    </app-button>
-                  }
-                  <app-button variant="ghost" size="sm" (clicked)="run.discardOpen.set(true)">
-                    <app-icon slot="icon" name="trash-2" [size]="14" />
-                    {{ discardLabel }}
-                  </app-button>
-                </div>
-              }
-              @if (card.kind === 'fiscal_not_ready' && review.waitingAccounting().length > 0 && !review.readOnly()) {
-                <div>
-                  <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="checkAccounting()">{{
-                    copy.checkAgain
-                  }}</app-button>
-                </div>
-              }
-              @if (card.kind === 'staging_capacity' && !review.readOnly()) {
-                <div>
-                  <app-button
-                    variant="outline"
-                    size="sm"
-                    [loading]="run.busy() === 'analyze'"
-                    (clicked)="run.analyze()"
-                    >{{ copy.retryAnalysis }}</app-button
-                  >
-                </div>
-              }
-            </div>
-          }
-          @for (card of openCards(); track card.decision.id) {
-            <app-import-decision-card
-              [attr.data-pending]="'decision:' + card.decision.id"
-              [decision]="card.decision"
-              [title]="card.text.title"
-              [busy]="review.saving()"
-              [readOnly]="review.readOnly()"
-              (answer)="onDecide(card.decision, $event)"
-              (correctFile)="correctFileOf(card.decision)"
-            />
-          }
-          @for (group of pendingColumns(); track group.table_id) {
-            <div
-              tabindex="-1"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface p-3 focus:outline-none md:p-4"
-              [attr.data-pending]="'columns:' + group.table_id"
-            >
-              <h3 class="flex min-w-0 items-start gap-2 text-sm font-semibold text-text-primary">
-                <app-icon name="help-circle" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
-                <span>{{ group.text }}</span>
-              </h3>
-              @if (!review.readOnly()) {
-                <div class="flex flex-wrap gap-2">
-                  @if (group.ignorable.length > 0) {
-                    <app-button
-                      variant="ghost"
-                      size="sm"
-                      [loading]="review.saving()"
-                      (clicked)="review.ignoreColumns(group.table_id, group.ignorable)"
-                      >{{ group.ignorable.length === 1 ? copy.ignoreColumn : copy.ignoreColumns }}</app-button
-                    >
-                  }
-                  <app-button variant="outline" size="sm" (clicked)="openColumns(group.table_id, group.first)">{{
-                    copy.chooseColumns
-                  }}</app-button>
-                </div>
-              }
-            </div>
-          }
-        </section>
-      }
-
-      <!-- 6 · Decisions already taken -->
-      @if (decided().length > 0) {
-        <app-expandable-card [(expanded)]="decidedOpen">
-          <span slot="header" class="flex items-center gap-2 text-sm text-text-primary">
-            <app-icon name="check-circle" [size]="16" class="text-success" aria-hidden="true" />
-            {{ copy.decidedTitle(decided().length, decidedByVendix()) }}
-          </span>
-          <ul class="flex flex-col gap-2">
-            @for (line of decided(); track line.decision.id) {
-              <li>
-                @if (reopened() === line.decision.id) {
-                  <app-import-decision-card
-                    [attr.data-pending]="'decision:' + line.decision.id"
-                    [decision]="line.decision"
-                    [title]="line.text.title"
-                    [busy]="review.saving()"
-                    (answer)="onDecide(line.decision, $event)"
-                    (correctFile)="correctFileOf(line.decision)"
-                  />
+      <div class="layout" [class.layout--rows]="!!review.table()">
+        <!-- One question at a time -->
+        <div class="ask flex min-w-0 flex-col gap-3">
+          @if (question() || (!review.readOnly() && !allOut() && review.table())) {
+            <div class="flex items-center gap-3 rounded-2xl border border-primary/25 bg-primary/10 p-3" data-testid="mood">
+              <app-import-vex pose="checklist" class="h-16" />
+              <div class="flex min-w-0 flex-col gap-0.5">
+                @if (question()) {
+                  <h2 id="import-decisions-title" class="text-base font-bold text-text-primary">
+                    {{ copy.decisionsTitle(decisionCount()) }}
+                  </h2>
                 } @else {
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-text-primary">
-                    <span>{{ line.text.name }}: {{ line.option }}</span>
-                    @if (!review.readOnly()) {
-                      <app-button
-                        variant="ghost"
-                        size="sm"
-                        [attr.data-change]="line.decision.id"
-                        [ariaLabel]="copy.changeOf(line.text.name)"
-                        (clicked)="reopen(line.decision)"
-                        >{{ copy.change }}</app-button
-                      >
-                    }
-                  </div>
+                  <h2 class="text-base font-bold text-text-primary">{{ mood().title }}</h2>
                 }
-              </li>
-            }
-          </ul>
-        </app-expandable-card>
-      }
-
-      <!-- 7 · One tab per table -->
-      @if (tabs().length > 1) {
-        <app-scrollable-tabs
-          size="sm"
-          [tabs]="tabs()"
-          [activeTab]="review.table()?.table_id ?? ''"
-          [ariaLabel]="copy.tablesLabel"
-          [panelId]="panelId"
-          (tabChange)="review.openTable($event)"
-        />
-      }
-
-      @if (review.table(); as table) {
-        <section
-          class="flex flex-col gap-3"
-          [id]="panelId"
-          [attr.role]="tabs().length > 1 ? 'tabpanel' : null"
-          [attr.aria-label]="tableName()"
-        >
-          @for (notice of notices(); track notice.text) {
-            <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="notice">
-              <app-icon [name]="notice.icon" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
-              <span>{{ notice.text }}</span>
-            </p>
-          }
-
-          <!-- 8 · Data of the document -->
-          @if (hasDocument()) {
-            <app-import-document-header
-              tabindex="-1"
-              class="focus:outline-none"
-              [attr.data-pending]="'header:' + table.table_id"
-              [table]="table"
-              [busy]="review.saving()"
-              [readOnly]="review.readOnly()"
-              [createsSupplier]="createsSupplier()"
-              (saved)="saveHeader(table.table_id, $event)"
-            />
-          }
-
-          <!-- 9 · Bar of the table -->
-          <div class="flex flex-wrap items-end gap-2">
-            @for (key of [table.table_id + ':' + review.refused()]; track key) {
-              <app-selector
-                class="w-full sm:w-56"
-                size="sm"
-                [label]="copy.module"
-                [placeholder]="copy.modulePlaceholder"
-                [options]="moduleChoices"
-                [value]="table.target"
-                [disabled]="review.readOnly() || review.saving()"
-                (valueChange)="onModule($event)"
-              />
-              @if (movements().length > 1) {
-                <app-selector
-                  class="w-full sm:w-72"
-                  size="sm"
-                  [label]="copy.movement"
-                  [placeholder]="copy.movementPlaceholder"
-                  [options]="movements()"
-                  [value]="movement()"
-                  [disabled]="review.readOnly() || review.saving()"
-                  (valueChange)="onMovement($event)"
-                />
-              }
-            }
-            @if (table.target) {
-              <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">
-                <app-icon slot="icon" name="columns-2" [size]="14" />
-                {{ copy.columns }}
-              </app-button>
-            }
-            @if (tableRelated()) {
-              <app-button variant="outline" size="sm" (clicked)="openRelations()">
-                <app-icon slot="icon" name="link" [size]="14" />
-                {{ copy.relations.list }}
-              </app-button>
-            }
-            @if (viewSource() && !viewerOpen()) {
-              <app-button variant="outline" size="sm" data-viewer (clicked)="openViewer()">
-                <app-icon slot="icon" name="eye" [size]="14" />
-                {{ copy.viewer.open }}
-              </app-button>
-            }
-            @if (table.handoff_url && primary().kind !== 'assistant' && !review.readOnly()) {
-              <app-button variant="outline" size="sm" (clicked)="handOff(table.handoff_url)">
-                <app-icon slot="icon" name="arrow-right" [size]="14" />
-                {{ handOffLabel(table.handoff_url) }}
-              </app-button>
-            }
-          </div>
-          @for (missing of missingColumns(); track missing.key) {
-            <div
-              tabindex="-1"
-              class="flex flex-wrap items-center gap-2 text-sm focus:outline-none"
-              [class]="columnsOptional() ? 'text-text-secondary' : 'text-error'"
-              [attr.data-pending]="columnsOptional() ? null : 'required:' + table.table_id"
-              data-testid="missing-column"
-            >
-              <app-icon [name]="columnsOptional() ? 'info' : 'alert-circle'" [size]="14" aria-hidden="true" />
-              {{ columnsOptional() ? copy.optionalColumn(missing.label) : copy.missingColumn(missing.label) }}
-              @if (!review.readOnly()) {
-                <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">{{
-                  copy.choose
-                }}</app-button>
-              }
+                <p class="text-xs text-text-secondary">{{ mood().hint }}</p>
+              </div>
             </div>
           }
-
-          <!-- 10 · Filters -->
-          <app-import-filter-pills
-            [pills]="review.filters()"
-            [active]="review.filter()"
-            (activeChange)="review.setFilter($event)"
-          />
-          @if (review.errorGroups().length > 0 && !review.readOnly()) {
-            <ul class="flex flex-col gap-2" [attr.aria-label]="copy.errorsLabel">
-              @for (group of review.errorGroups(); track group.key) {
-                <li
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error/5 p-2 text-xs text-text-primary"
-                >
-                  <span class="min-w-0">{{ copy.errorGroup(group.count, group.message) }}</span>
-                  @if (group.account) {
-                    <span class="flex flex-wrap gap-2">
-                      @if (group.column !== null) {
-                        <app-button variant="outline" size="sm" (clicked)="askValue(group)">
-                          <app-icon slot="icon" name="pencil" [size]="14" />
-                          {{ copy.accountMissing }}
+          @if (question(); as asked) {
+            <section class="flex flex-col gap-2" aria-labelledby="import-decisions-title">
+              @if (questions().length > 1) {
+                <div class="flex items-center justify-between gap-2">
+                  <p class="min-w-0 truncate text-xs font-semibold text-text-secondary" data-testid="question-of">
+                    {{ copy.questionOf(questionIndex() + 1, questions().length, asked.module) }}
+                  </p>
+                  <div class="flex shrink-0 gap-1">
+                    <app-button variant="ghost" size="sm" customClasses="!px-2" [ariaLabel]="copy.questionPrevious" (clicked)="ask(-1)">
+                      <app-icon slot="icon" name="chevron-left" [size]="16" />
+                    </app-button>
+                    <app-button variant="ghost" size="sm" customClasses="!px-2" [ariaLabel]="copy.questionNext" (clicked)="ask(1)">
+                      <app-icon slot="icon" name="chevron-right" [size]="16" />
+                    </app-button>
+                  </div>
+                </div>
+              }
+              @for (item of [asked]; track item.key) {
+                @if (item.action; as card) {
+                  <div
+                    tabindex="-1"
+                    class="flex flex-col gap-2 rounded-2xl border border-warning/25 bg-surface p-4 focus:outline-none"
+                    [attr.data-pending]="'decision:' + card.id"
+                  >
+                    <h3 class="flex items-start gap-2 text-sm font-semibold text-text-primary">
+                      <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+                      <span>{{ card.title }}</span>
+                    </h3>
+                    @for (other of card.runs; track other.public_id) {
+                      <div class="flex flex-wrap items-center gap-2">
+                        <a
+                          class="w-fit text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                          [routerLink]="[importsRoute, other.public_id]"
+                          [queryParams]="returnParams()"
+                          >{{ copy.openImport(other.number) }} · {{ copy.rowsRead(other.rows) }}</a
+                        >
+                        @if (!review.readOnly()) {
+                          <app-button
+                            variant="outline-danger"
+                            size="sm"
+                            [ariaLabel]="copy.discardOtherOf(other.number)"
+                            (clicked)="discarding.set(other)"
+                            >{{ copy.discardOther }}</app-button
+                          >
+                        }
+                      </div>
+                    }
+                    @if (card.kind === 'fiscal_not_ready') {
+                      <a
+                        class="inline-flex w-fit items-center gap-1 rounded-md text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                        target="_blank"
+                        rel="noopener"
+                        routerLink="/admin/accounting"
+                        (click)="leaveForAccounting()"
+                      >
+                        {{ copy.goToAccounting }}
+                        <span class="sr-only">, {{ copy.match.openHint }}</span>
+                        <app-icon name="external-link" [size]="12" aria-hidden="true" />
+                      </a>
+                    }
+                    @if (card.kind === 'row_limit' && !review.readOnly()) {
+                      <div class="flex flex-wrap gap-2">
+                        @if (card.source_id !== null) {
+                          <app-button variant="outline" size="sm" (clicked)="files()?.pickCorrected(card.source_id)">
+                            <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                            {{ copy.uploadReduced }}
+                          </app-button>
+                        }
+                        <app-button variant="ghost" size="sm" (clicked)="run.discardOpen.set(true)">
+                          <app-icon slot="icon" name="trash-2" [size]="14" />
+                          {{ discardLabel }}
                         </app-button>
-                      }
-                      @if (canCreateAccount) {
+                      </div>
+                    }
+                    @if (card.kind === 'fiscal_not_ready' && review.waitingAccounting().length > 0 && !review.readOnly()) {
+                      <div>
+                        <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="checkAccounting()">{{
+                          copy.checkAgain
+                        }}</app-button>
+                      </div>
+                    }
+                    @if (card.kind === 'staging_capacity' && !review.readOnly()) {
+                      <div>
                         <app-button
                           variant="outline"
                           size="sm"
-                          [loading]="review.saving()"
-                          (clicked)="createAccount(group)"
+                          [loading]="run.busy() === 'analyze'"
+                          (clicked)="run.analyze()"
+                          >{{ copy.retryAnalysis }}</app-button
                         >
-                          <app-icon slot="icon" name="plus" [size]="14" />
-                          {{ copy.createInChart }}
-                        </app-button>
-                      } @else {
-                        <a
-                          class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-primary-on-tint underline underline-offset-2"
-                          target="_blank"
-                          rel="noopener"
-                          routerLink="/admin/accounting/chart-of-accounts"
-                        >
-                          {{ copy.createInChart }}
-                          <span class="sr-only">, {{ copy.match.openHint }}</span>
-                          <app-icon name="external-link" [size]="12" aria-hidden="true" />
-                        </a>
-                      }
-                      <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="excludeGroup(group)">
-                        <app-icon slot="icon" name="eye-off" [size]="14" />
-                        {{ copy.excludeRows(group.count) }}
-                      </app-button>
-                    </span>
-                  } @else {
-                    <span class="flex flex-wrap gap-2">
-                      @if (group.column !== null) {
-                        <app-button variant="outline" size="sm" (clicked)="askValue(group)">
-                          <app-icon slot="icon" name="pencil" [size]="14" />
-                          {{ copy.sameValue(group.count) }}
-                        </app-button>
-                      }
-                      <app-button
-                        variant="outline"
-                        size="sm"
-                        [loading]="review.saving()"
-                        (clicked)="excludeGroup(group)"
-                      >
-                        <app-icon slot="icon" name="eye-off" [size]="14" />
-                        {{ copy.excludeRows(group.count) }}
-                      </app-button>
-                    </span>
-                  }
-                </li>
-              }
-              @if (review.errorGroupsLeft(); as left) {
-                <li class="px-2 text-xs text-text-secondary" data-testid="errors-left">{{ copy.errorsLeft(left) }}</li>
-              }
-            </ul>
-          }
-
-          <!-- 11 · Rows -->
-          @if (review.rowsFailed()) {
-            <app-alert-banner tone="token" variant="danger" icon="alert-circle">
-              {{ copy.loadError }}
-              <div bannerActions class="mt-2">
-                <app-button variant="outline" size="sm" (clicked)="review.retryRows()">{{ copy.retry }}</app-button>
-              </div>
-            </app-alert-banner>
-          }
-          <div [class]="viewerOpen() && panel() ? 'grid grid-cols-3 items-start gap-3' : ''">
-            <div [class]="viewerOpen() && panel() ? 'col-span-2 min-w-0' : ''">
-              @if (review.rows(); as page) {
-                @if ((page.rows.length > 0 || table.extracted_by === 'manual') && review.columns()) {
-                  <app-import-table-editor
-                    [page]="page"
-                    [tableColumns]="review.columns()"
-                    [target]="table.target"
-                    [label]="tableName()"
-                    [undecided]="undecided()"
-                    [busy]="review.saving() || review.rowsLoading()"
-                    [readOnly]="review.readOnly()"
-                    (cellsEdited)="onCells($event)"
-                    (excludedChange)="onExcluded($event)"
-                    (pageChange)="review.setPage($event)"
-                    (openColumns)="openColumns(table.table_id, $event)"
-                    [manual]="table.extracted_by === 'manual'"
-                    [addable]="!!table.target && !!viewSource()"
-                    [added]="addedLine()"
-                    (changeAdded)="changePlug()"
-                    (addRow)="addRow(table.table_id)"
-                    (removeRow)="review.removeRow(table.table_id, $event)"
-                    (rowFocused)="lookAt($event)"
-                    (nextPending)="nextPending()"
-                  >
-                    @if (table.extracted_by === 'manual' && viewSource(); as source) {
-                      <ng-template #rowPhoto>
-                        <app-import-page-photo [source]="source" [page]="tablePage()" [reader]="reader" />
-                      </ng-template>
+                      </div>
                     }
-                    @if (choosable() && !review.readOnly()) {
-                      <app-import-choice-for-all
-                        choiceForAll
-                        [table]="table"
-                        [busy]="review.saving()"
-                        (chosen)="onChoiceForAll($event)"
-                      />
-                    }
-                    <ng-template #rowChoice let-row>
-                      <app-import-row-choice
-                        [row]="row"
-                        [target]="table.target"
-                        [columns]="review.columns()"
-                        [readOnly]="review.readOnly()"
-                        [inGrid]="wide()"
-                        (chosen)="onRowChoice(row, $event)"
-                        (writeKey)="editor()?.editField(row.row_ref, $event)"
-                      />
-                    </ng-template>
-                  </app-import-table-editor>
-                  @if (ignoredColumns() > 0) {
-                    <p class="text-xs text-text-secondary" data-testid="ignored-columns">
-                      {{ copy.ignoredColumns(ignoredColumns()) }}
-                    </p>
-                  }
-                } @else if (page.rows.length === 0) {
-                  <p class="py-6 text-center text-sm text-text-secondary">
-                    {{ review.filter() === 'all' ? copy.noRowsAtAll : copy.noRows }}
-                  </p>
+                  </div>
                 }
-              } @else if (table.target && !review.rowsFailed()) {
-                <div class="h-40 w-full rounded-2xl bg-text-secondary/10 motion-safe:animate-pulse" aria-hidden="true"></div>
+                @if (item.card; as card) {
+                  <app-import-decision-card
+                    [attr.data-pending]="'decision:' + card.decision.id"
+                    [decision]="card.decision"
+                    [title]="card.text.title"
+                    [busy]="review.saving()"
+                    [readOnly]="review.readOnly()"
+                    (answer)="onDecide(card.decision, $event)"
+                    (correctFile)="correctFileOf(card.decision)"
+                  />
+                }
+                @if (item.columns; as group) {
+                  <div
+                    tabindex="-1"
+                    class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4 focus:outline-none"
+                    [attr.data-pending]="'columns:' + group.table_id"
+                  >
+                    <h3 class="flex min-w-0 items-start gap-2 text-sm font-semibold text-text-primary">
+                      <app-icon name="help-circle" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
+                      <span>{{ group.text }}</span>
+                    </h3>
+                    @if (!review.readOnly()) {
+                      <div class="flex flex-wrap gap-2">
+                        @if (group.ignorable.length > 0) {
+                          <app-button
+                            variant="ghost"
+                            size="sm"
+                            [loading]="review.saving()"
+                            (clicked)="review.ignoreColumns(group.table_id, group.ignorable)"
+                            >{{ group.ignorable.length === 1 ? copy.ignoreColumn : copy.ignoreColumns }}</app-button
+                          >
+                        }
+                        <app-button variant="outline" size="sm" (clicked)="openColumns(group.table_id, group.first)">{{
+                          copy.chooseColumns
+                        }}</app-button>
+                      </div>
+                    }
+                  </div>
+                }
               }
-            </div>
-            @if (viewSource(); as source) {
-              <app-import-page-viewer
-                [isOpen]="viewerOpen()"
-                [page]="viewerPage()"
-                [source]="source"
-                [reader]="reader"
-                [extractedBy]="table.extracted_by"
-                [row]="lookedValues()"
-                [canImprove]="canImprove()"
-                [busy]="review.saving() || asking() === 'improve'"
-                [readOnly]="review.readOnly()"
-                (isOpenChange)="onViewer($event)"
-                (pageChange)="viewerPage.set($event)"
-                (exclude)="excludePage(source.source_id, $event)"
-                (writeByHand)="writeByHand([{ source, page: $event }])"
-                (improve)="askReread('improve', { pages: [{ source_id: source.source_id, n: $event }] })"
+            </section>
+          }
+        </div>
+
+        <!-- The modules of the file, or the rows of one -->
+        @if (panorama()) {
+          <app-import-panorama
+            class="rows-area"
+            [tables]="modulesInOrder()"
+            [left]="leftTables()"
+            [sources]="review.view()?.sources ?? []"
+            [waiting]="waitingTables()"
+            (openTable)="showTable($event)"
+          />
+        } @else if (review.table(); as table) {
+          <div class="rows-area flex min-w-0 flex-col gap-3">
+            @if (tabs().length > 1) {
+              <app-scrollable-tabs
+                size="sm"
+                [tabs]="tabs()"
+                [activeTab]="review.table()?.table_id ?? ''"
+                [ariaLabel]="copy.tablesLabel"
+                [panelId]="panelId"
+                (tabChange)="onTab($event)"
               />
             }
+            <section
+              class="flex min-w-0 flex-col gap-3 overflow-hidden rounded-2xl border border-border bg-surface pt-3"
+              [id]="panelId"
+              [attr.role]="tabs().length > 1 ? 'tabpanel' : null"
+              [attr.aria-label]="tableName()"
+            >
+              <div class="flex flex-col gap-3 px-3 md:px-4">
+                <app-import-filter-pills
+                  [pills]="review.filters()"
+                  [active]="review.filter()"
+                  (activeChange)="review.setFilter($event)"
+                />
+                <div class="flex flex-wrap items-center gap-2" data-testid="table-bar">
+                  @for (key of [table.table_id + ':' + review.refused()]; track key) {
+                    <app-selector
+                      class="w-full sm:w-44"
+                      size="sm"
+                      [ariaLabel]="copy.module"
+                      [placeholder]="copy.modulePlaceholder"
+                      [options]="moduleChoices"
+                      [value]="table.target"
+                      [disabled]="review.readOnly() || review.saving()"
+                      (valueChange)="onModule($event)"
+                    />
+                    @if (movements().length > 1) {
+                      <app-selector
+                        class="w-full sm:w-52"
+                        size="sm"
+                        [ariaLabel]="copy.movement"
+                        [placeholder]="copy.movementPlaceholder"
+                        [options]="movements()"
+                        [value]="movement()"
+                        [disabled]="review.readOnly() || review.saving()"
+                        (valueChange)="onMovement($event)"
+                      />
+                    }
+                  }
+                  @if (table.target) {
+                    <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">
+                      <app-icon slot="icon" name="columns-2" [size]="14" />
+                      {{ copy.columns }}
+                    </app-button>
+                  }
+                  @if (tableRelated()) {
+                    <app-button variant="outline" size="sm" (clicked)="openRelations()">
+                      <app-icon slot="icon" name="link" [size]="14" />
+                      {{ copy.relations.list }}
+                    </app-button>
+                  }
+                  @if (viewSource() && !viewerOpen()) {
+                    <app-button variant="outline" size="sm" data-viewer (clicked)="openViewer()">
+                      <app-icon slot="icon" name="eye" [size]="14" />
+                      {{ copy.viewer.open }}
+                    </app-button>
+                  }
+                  @if (table.handoff_url && primary().kind !== 'assistant' && !review.readOnly()) {
+                    <app-button variant="outline" size="sm" (clicked)="handOff(table.handoff_url)">
+                      <app-icon slot="icon" name="arrow-right" [size]="14" />
+                      {{ handOffLabel(table.handoff_url) }}
+                    </app-button>
+                  }
+                </div>
+                @for (notice of notices(); track notice.text) {
+                  <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="notice">
+                    <app-icon [name]="notice.icon" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
+                    <span>{{ notice.text }}</span>
+                  </p>
+                }
+                @if (hasDocument()) {
+                  <app-import-document-header
+                    tabindex="-1"
+                    class="focus:outline-none"
+                    [attr.data-pending]="'header:' + table.table_id"
+                    [table]="table"
+                    [busy]="review.saving()"
+                    [readOnly]="review.readOnly()"
+                    [createsSupplier]="createsSupplier()"
+                    (saved)="saveHeader(table.table_id, $event)"
+                  />
+                }
+                @for (missing of missingColumns(); track missing.key) {
+                  <div
+                    tabindex="-1"
+                    class="flex flex-wrap items-center gap-2 text-sm focus:outline-none"
+                    [class]="columnsOptional() ? 'text-text-secondary' : 'text-error'"
+                    [attr.data-pending]="columnsOptional() ? null : 'required:' + table.table_id"
+                    data-testid="missing-column"
+                  >
+                    <app-icon [name]="columnsOptional() ? 'info' : 'alert-circle'" [size]="14" aria-hidden="true" />
+                    {{ columnsOptional() ? copy.optionalColumn(missing.label) : copy.missingColumn(missing.label) }}
+                    @if (!review.readOnly()) {
+                      <app-button variant="outline" size="sm" (clicked)="openColumns(table.table_id, null)">{{
+                        copy.choose
+                      }}</app-button>
+                    }
+                  </div>
+                }
+                @if (review.errorGroups().length > 0 && !review.readOnly()) {
+                  <ul class="flex flex-col gap-2" [attr.aria-label]="copy.errorsLabel">
+                    @for (group of review.errorGroups(); track group.key) {
+                      <li
+                        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error/5 p-2 text-xs text-text-primary"
+                      >
+                        <span class="min-w-0">{{ copy.errorGroup(group.count, groupError(group.message)) }}</span>
+                        @if (group.account) {
+                          <span class="flex flex-wrap gap-2">
+                            @if (group.column !== null) {
+                              <app-button variant="outline" size="sm" (clicked)="askValue(group)">
+                                <app-icon slot="icon" name="pencil" [size]="14" />
+                                {{ copy.accountMissing }}
+                              </app-button>
+                            }
+                            @if (canCreateAccount) {
+                              <app-button
+                                variant="outline"
+                                size="sm"
+                                [loading]="review.saving()"
+                                (clicked)="createAccount(group)"
+                              >
+                                <app-icon slot="icon" name="plus" [size]="14" />
+                                {{ copy.createInChart }}
+                              </app-button>
+                            } @else {
+                              <a
+                                class="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                                target="_blank"
+                                rel="noopener"
+                                routerLink="/admin/accounting/chart-of-accounts"
+                              >
+                                {{ copy.createInChart }}
+                                <span class="sr-only">, {{ copy.match.openHint }}</span>
+                                <app-icon name="external-link" [size]="12" aria-hidden="true" />
+                              </a>
+                            }
+                            <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="excludeGroup(group)">
+                              <app-icon slot="icon" name="eye-off" [size]="14" />
+                              {{ copy.excludeRows(group.count) }}
+                            </app-button>
+                          </span>
+                        } @else {
+                          <span class="flex flex-wrap gap-2">
+                            @if (group.column !== null) {
+                              <app-button variant="outline" size="sm" (clicked)="askValue(group)">
+                                <app-icon slot="icon" name="pencil" [size]="14" />
+                                {{ copy.sameValue(group.count) }}
+                              </app-button>
+                            }
+                            <app-button
+                              variant="outline"
+                              size="sm"
+                              [loading]="review.saving()"
+                              (clicked)="excludeGroup(group)"
+                            >
+                              <app-icon slot="icon" name="eye-off" [size]="14" />
+                              {{ copy.excludeRows(group.count) }}
+                            </app-button>
+                          </span>
+                        }
+                      </li>
+                    }
+                    @if (review.errorGroupsLeft(); as left) {
+                      <li class="px-2 text-xs text-text-secondary" data-testid="errors-left">{{ copy.errorsLeft(left) }}</li>
+                    }
+                  </ul>
+                }
+              </div>
+
+              @if (review.rowsFailed()) {
+                <app-alert-banner class="mx-3 md:mx-4" tone="token" variant="danger" icon="alert-circle">
+                  {{ copy.loadError }}
+                  <div bannerActions class="mt-2">
+                    <app-button variant="outline" size="sm" (clicked)="review.retryRows()">{{ copy.retry }}</app-button>
+                  </div>
+                </app-alert-banner>
+              }
+              <div [class]="viewerOpen() && panel() ? 'viewer-grid grid items-start gap-3 pr-3' : ''">
+                <div [class]="viewerOpen() && panel() ? 'min-w-0' : ''">
+                  @if (review.rows(); as page) {
+                    @if ((page.rows.length > 0 || table.extracted_by === 'manual') && review.columns()) {
+                      <app-import-table-editor
+                        [page]="page"
+                        [tableColumns]="review.columns()"
+                        [target]="table.target"
+                        [label]="tableName()"
+                        [undecided]="undecided()"
+                        [busy]="review.saving() || review.rowsLoading()"
+                        [readOnly]="review.readOnly()"
+                        (cellsEdited)="onCells($event)"
+                        (excludedChange)="onExcluded($event)"
+                        (pageChange)="review.setPage($event)"
+                        (openColumns)="openColumns(table.table_id, $event)"
+                        [manual]="table.extracted_by === 'manual'"
+                        [addable]="!!table.target && !!viewSource()"
+                        [added]="addedLine()"
+                        (changeAdded)="changePlug()"
+                        (addRow)="addRow(table.table_id)"
+                        (removeRow)="review.removeRow(table.table_id, $event)"
+                        (rowFocused)="lookAt($event)"
+                        (nextPending)="nextPending()"
+                      >
+                        @if (table.extracted_by === 'manual' && viewSource(); as source) {
+                          <ng-template #rowPhoto>
+                            <app-import-page-photo [source]="source" [page]="tablePage()" [reader]="reader" />
+                          </ng-template>
+                        }
+                        @if (choosable() && !review.readOnly()) {
+                          <app-import-choice-for-all
+                            choiceForAll
+                            [table]="table"
+                            [busy]="review.saving()"
+                            (chosen)="onChoiceForAll($event)"
+                          />
+                        }
+                        <ng-template #rowChoice let-row>
+                          <app-import-row-choice
+                            [row]="row"
+                            [target]="table.target"
+                            [columns]="review.columns()"
+                            [readOnly]="review.readOnly()"
+                            [inGrid]="wide()"
+                            (chosen)="onRowChoice(row, $event)"
+                            (writeKey)="editor()?.editField(row.row_ref, $event)"
+                          />
+                        </ng-template>
+                      </app-import-table-editor>
+                      @if (creates() || ignoredColumns() > 0) {
+                        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-xs text-text-secondary md:px-4">
+                          @if (creates(); as text) {
+                            <p data-testid="creates">{{ text }}</p>
+                          }
+                          @if (ignoredColumns() > 0) {
+                            <p data-testid="ignored-columns">{{ copy.ignoredColumns(ignoredColumns()) }}</p>
+                          }
+                          @if (table.target && !review.readOnly()) {
+                            <button
+                              type="button"
+                              class="inline-flex min-h-8 items-center rounded-md font-semibold text-primary-on-tint underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                              data-testid="change-columns"
+                              (click)="openColumns(table.table_id, null)"
+                            >
+                              {{ copy.changeColumns }}
+                            </button>
+                          }
+                        </div>
+                      }
+                    } @else if (page.rows.length === 0) {
+                      <p class="px-4 py-10 text-center text-sm text-text-secondary">
+                        {{ review.filter() === 'all' ? copy.noRowsAtAll : copy.noRows }}
+                      </p>
+                    }
+                  } @else if (table.target && !review.rowsFailed()) {
+                    <div class="mx-3 mb-3 h-64 rounded-xl bg-text-secondary/10 motion-safe:animate-pulse md:mx-4" aria-hidden="true"></div>
+                  }
+                </div>
+                @if (viewSource(); as source) {
+                  <app-import-page-viewer
+                    [isOpen]="viewerOpen()"
+                    [page]="viewerPage()"
+                    [source]="source"
+                    [reader]="reader"
+                    [extractedBy]="table.extracted_by"
+                    [row]="lookedValues()"
+                    [canImprove]="canImprove()"
+                    [busy]="review.saving() || asking() === 'improve'"
+                    [readOnly]="review.readOnly()"
+                    (isOpenChange)="onViewer($event)"
+                    (pageChange)="viewerPage.set($event)"
+                    (exclude)="excludePage(source.source_id, $event)"
+                    (writeByHand)="writeByHand([{ source, page: $event }])"
+                    (improve)="askReread('improve', { pages: [{ source_id: source.source_id, n: $event }] })"
+                  />
+                }
+              </div>
+            </section>
           </div>
-        </section>
-      }
+        }
+
+        <!-- What is already answered, what results and where it came from -->
+        <div class="more flex min-w-0 flex-col gap-3">
+          @if (decided().length > 0) {
+            <section class="rounded-2xl border border-border bg-surface p-4" aria-labelledby="import-answered-title" data-testid="answered">
+              <h2 id="import-answered-title" class="flex items-center gap-2 text-sm font-bold text-text-primary">
+                <app-icon name="check-circle" [size]="16" class="text-success" aria-hidden="true" />
+                {{ decidedByVendix() ? copy.recognizedTitle : copy.answeredTitle }}
+              </h2>
+              <ul class="mt-2 flex flex-col divide-y divide-border">
+                @for (line of decidedShown(); track line.decision.id) {
+                  <li class="py-2 last:pb-0">
+                    @if (reopened() === line.decision.id) {
+                      <app-import-decision-card
+                        [attr.data-pending]="'decision:' + line.decision.id"
+                        [decision]="line.decision"
+                        [title]="line.text.title"
+                        [busy]="review.saving()"
+                        (answer)="onDecide(line.decision, $event)"
+                        (correctFile)="correctFileOf(line.decision)"
+                      />
+                    } @else {
+                      <div class="flex items-center justify-between gap-2">
+                        <p class="flex min-w-0 flex-col">
+                          <span class="text-xs text-text-secondary">{{ line.text.name }}</span>
+                          <span class="break-words text-sm font-medium text-text-primary">{{ line.option }}</span>
+                        </p>
+                        @if (!review.readOnly()) {
+                          <app-button
+                            class="shrink-0"
+                            variant="ghost"
+                            size="sm"
+                            [attr.data-change]="line.decision.id"
+                            [ariaLabel]="copy.changeOf(line.text.name)"
+                            (clicked)="reopen(line.decision)"
+                            >{{ copy.change }}</app-button
+                          >
+                        }
+                      </div>
+                    }
+                  </li>
+                }
+              </ul>
+              @if (decidedShown().length < decided().length) {
+                <app-button class="mt-1" variant="ghost" size="sm" data-testid="answered-all" (clicked)="decidedOpen.set(true)">{{
+                  copy.answeredAll(decided().length)
+                }}</app-button>
+              }
+            </section>
+          }
+
+          @if (summaryItems().length > 0) {
+            <dl class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-4" [attr.aria-label]="copy.summaryLabel">
+              @for (item of summaryItems(); track item.key) {
+                <div class="flex items-start justify-between gap-3" [attr.data-summary]="item.key">
+                  <dt class="text-sm text-text-secondary">{{ item.label }}</dt>
+                  <dd class="text-right text-sm font-bold tabular-nums text-text-primary">
+                    {{ thousands(item.count) }}
+                    @if (item.hint) {
+                      <span class="block text-xs font-normal text-text-secondary">{{ item.hint }}</span>
+                    }
+                  </dd>
+                </div>
+              }
+            </dl>
+          }
+          @if (stock(); as entry) {
+            <div class="flex flex-col gap-1 rounded-2xl border border-border bg-surface p-4 text-xs text-text-secondary" data-testid="stock-entry">
+              @if (entry.entries) {
+                <p class="text-text-primary">{{ entry.entries }}</p>
+              }
+              @for (line of entry.counts; track $index) {
+                <p class="text-text-primary" data-testid="stock-count">{{ line }}</p>
+              }
+              @if (entry.withoutCost) {
+                <p>{{ entry.withoutCost }}</p>
+              }
+              @if (entry.withoutLocation) {
+                <p class="flex items-center gap-1.5 text-warning" data-testid="without-location">
+                  <app-icon name="alert-triangle" [size]="12" aria-hidden="true" />
+                  {{ entry.withoutLocation }}
+                </p>
+              }
+            </div>
+          }
+
+          <app-import-files-panel
+            [sources]="review.view()?.sources ?? []"
+            [tables]="review.view()?.tables ?? []"
+            [localFiles]="localFiles()"
+            [modules]="moduleOptions"
+            [busy]="review.saving()"
+            [readOnly]="review.readOnly()"
+            (filesAdded)="run.addFiles($event)"
+            (removeSource)="run.removeSource($event)"
+            (removeLocal)="run.removeFile($event)"
+            [divided]="!!review.view()?.split || rowLimitCard()"
+            [splitting]="run.busy() === 'split'"
+            [registering]="review.registering()"
+            (importSheet)="review.setTarget($event.table_id, $event.target)"
+            (split)="run.split()"
+            (fileCorrected)="run.addFiles([$event.file], $event.source_id)"
+            (writeByHand)="writeByHand(pagesOf($event))"
+            (registerDocument)="review.registerDocument($event)"
+          />
+
+          <app-import-relations-map
+            [tables]="review.tables()"
+            [relations]="review.view()?.relations ?? []"
+            [linksOnly]="many()"
+            [readOnly]="review.readOnly()"
+            (openTable)="showTable($event)"
+            (relate)="openRelations()"
+          />
+        </div>
+      </div>
 
       <p class="sr-only" role="status" data-testid="saved">{{ review.announcement() }}</p>
 
-      <!-- Fixed bar -->
+      <!-- What comes next, outside of the rows -->
       @if (!review.readOnly() && !allOut()) {
-        <div
-          class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface py-3"
-          role="group"
-          [attr.aria-label]="copy.barLabel"
-        >
-          <div class="flex flex-wrap items-center gap-2">
-            <p class="flex flex-wrap items-center gap-1 text-xs text-text-secondary" aria-live="polite" data-testid="counters">
-              @if (summary().errors > 0) {
-                <app-icon name="alert-circle" [size]="12" class="text-error" aria-hidden="true" />
-              }
-              <span>{{ copy.errorsCount(summary().errors) }}</span>
-              <span aria-hidden="true"> · </span>
-              @if (decisionCount() > 0) {
-                <app-icon name="help-circle" [size]="12" aria-hidden="true" />
-              }
-              <span>{{ copy.decisionsCount(decisionCount()) }}</span>
+        <app-import-action-bar role="group" [attr.aria-label]="copy.barLabel">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+            <p
+              class="flex items-center gap-1.5 text-sm font-semibold"
+              [class]="summary().errors > 0 ? 'text-error' : 'text-text-secondary'"
+              aria-live="polite"
+              data-testid="counters"
+            >
+              <app-icon
+                [name]="summary().errors > 0 ? 'alert-circle' : decisionCount() > 0 ? 'help-circle' : 'check-circle'"
+                [size]="16"
+                class="shrink-0"
+                aria-hidden="true"
+              />
+              <span>{{ copy.counters(summary().errors, decisionCount()) }}</span>
             </p>
             @if (aiRun(); as view) {
               <app-import-ai-usage-chip [run]="view" (topupPurchased)="run.refresh()" />
             }
           </div>
-          <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            @if (blockers().length > 0 || summary().errors > 0) {
-              <app-button variant="ghost" size="sm" (clicked)="nextPending()">
-                <app-icon slot="icon" name="arrow-right" [size]="14" />
-                {{ copy.nextPending }}
-              </app-button>
-            }
+          @if (canDiscard()) {
             <app-button
-              class="flex-1 sm:flex-none"
-              variant="primary"
-              [fullWidth]="true"
-              [loading]="run.busy() === 'analyze'"
-              data-testid="primary"
-              (clicked)="onPrimary()"
+              class="shrink-0"
+              variant="ghost"
+              size="sm"
+              [iconOnlyMobile]="true"
+              [ariaLabel]="discardLabel"
+              (clicked)="run.discardOpen.set(true)"
             >
-              <app-icon slot="icon" [name]="primaryIcons[primary().kind]" [size]="16" />
-              {{ primary().label }}
+              <app-icon slot="icon" name="trash-2" [size]="14" />
+              {{ copy.discardOther }}
             </app-button>
-          </div>
+          }
+          <!-- On a phone the two ways on go in their own row, so the bar takes little of the screen. -->
+          <span class="w-full sm:hidden" aria-hidden="true"></span>
+          @if (blockers().length > 0 || summary().errors > 0) {
+            <app-button class="shrink-0" variant="outline" size="sm" [ariaLabel]="copy.nextPending" (clicked)="nextPending()">
+              <app-icon slot="icon" name="arrow-right" [size]="14" />
+              {{ copy.nextWord }}<span class="hidden sm:inline">&ngsp;{{ copy.pendingWord }}</span>
+            </app-button>
+          }
+          <app-button
+            class="min-w-0 flex-1 sm:w-auto sm:flex-none"
+            variant="primary"
+            [fullWidth]="true"
+            customClasses="!h-11"
+            [loading]="run.busy() === 'analyze'"
+            data-testid="primary"
+            (clicked)="onPrimary()"
+          >
+            <app-icon slot="icon" [name]="primaryIcons[primary().kind]" [size]="16" />
+            {{ primary().label }}
+          </app-button>
+        </app-import-action-bar>
+      } @else if (canDiscard()) {
+        <div class="flex justify-end">
+          <app-button variant="ghost" size="sm" (clicked)="run.discardOpen.set(true)">
+            <app-icon slot="icon" name="trash-2" [size]="14" />
+            {{ discardLabel }}
+          </app-button>
         </div>
       }
     </div>
@@ -1101,6 +1234,50 @@ interface RereadAsk {
       />
     }
   `,
+  styles: `
+    /* Questions first on a phone and for the keyboard; from a wide screen on, beside a large table. */
+    .layout {
+      display: grid;
+      gap: 1rem;
+      align-items: start;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: 'ask' 'rows' 'more';
+    }
+
+    .ask {
+      grid-area: ask;
+    }
+
+    .ask:empty {
+      display: none;
+    }
+
+    .rows-area {
+      grid-area: rows;
+    }
+
+    .more {
+      grid-area: more;
+    }
+
+    /* Vex takes the place of the icon. */
+    .with-vex ::ng-deep .empty-state-icon {
+      display: none;
+    }
+
+    /* The original document takes the place of a third of the rows. */
+    .viewer-grid {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    }
+
+    @media (min-width: 1280px) {
+      .layout--rows {
+        grid-template-columns: minmax(0, 1fr) 20rem;
+        grid-template-rows: auto 1fr;
+        grid-template-areas: 'rows ask' 'rows more';
+      }
+    }
+  `,
 })
 export class ReviewStepComponent {
   readonly run = inject(ImportRunStore);
@@ -1128,6 +1305,7 @@ export class ReviewStepComponent {
   readonly canCreateAccount = importTargetEnabled('chart_of_accounts');
   readonly primaryIcons = { analyze: 'arrow-right', save: 'save', load: 'upload', assistant: 'arrow-right' } as const;
   readonly thousands = importThousands;
+  readonly groupError = importGroupError;
   readonly panelId = 'import-review-table';
 
   readonly moduleOptions: SelectorOption[] = IMPORT_TARGET_KEYS.filter(importTargetEnabled).map((target) => ({
@@ -1157,6 +1335,50 @@ export class ReviewStepComponent {
   readonly summary = computed(() => {
     const view = this.review.view();
     return importReviewSummary({ tables: view?.tables ?? [], missing_permissions: view?.missing_permissions });
+  });
+
+  /** Several modules: first all of them, then the rows of the one the person opens. */
+  readonly many = computed(() => this.review.tables().length > 1);
+  private readonly inTable = signal(false);
+  readonly panorama = computed(() => this.many() && !this.inTable());
+  readonly modulesInOrder = computed(() => {
+    const view = this.review.view();
+    const known = this.review.tables().filter((table) => !!table.target);
+    const unknown = this.review.tables().filter((table) => !table.target);
+    return view ? [...importInLoadOrder(view, known, (table) => table.target as ImportTargetKey), ...unknown] : [];
+  });
+  /** What the file brings and has no rows to review here. */
+  readonly leftTables = computed(() => {
+    const loads = new Set(this.review.tables().map((table) => table.table_id));
+    return (this.review.view()?.tables ?? []).filter((table) => !loads.has(table.table_id));
+  });
+  /** Modules with something that keeps them from loading: the same list that stops «Cargar». */
+  readonly waitingTables = computed<ReadonlySet<string>>(
+    () =>
+      new Set([
+        ...this.open().flatMap((decision) => (decision.table_id ? [decision.table_id] : [])),
+        ...this.blockers().flatMap(({ module }) => (module ? [module] : [])),
+      ]),
+  );
+  readonly panoramaHint = computed(() =>
+    this.copy.foundInHint(
+      this.review.view()?.sources.length ?? 0,
+      this.review.tables().reduce((sum, table) => sum + table.counts.total, 0),
+    ),
+  );
+
+  /** «Encontré 8 productos». */
+  readonly title = computed(() => {
+    const table = this.review.table();
+    if (this.panorama()) return this.copy.foundIn(this.review.tables().length);
+    if (!table?.target || table.counts.total === 0) return this.copy.title;
+    if (this.many()) return IMPORT_TARGET_LABELS[table.target];
+    return this.copy.found(table.counts.total, table.target);
+  });
+
+  readonly canDiscard = computed(() => {
+    const view = this.review.view();
+    return !!view && canDiscardImport(view);
   });
 
   readonly summaryItems = computed<SummaryItem[]>(() => {
@@ -1391,9 +1613,45 @@ export class ReviewStepComponent {
     });
   });
 
-  readonly decisionCount = computed(
-    () => this.openCards().length + this.actionCards().length + this.pendingColumns().length,
+  /** Everything to answer, in the order it is solved. */
+  readonly questions = computed<Question[]>(() => [
+    ...this.actionCards().map((action) => ({ key: `decision:${action.id}`, module: '', action })),
+    ...this.openCards().map((card) => ({
+      key: `decision:${card.decision.id}`,
+      module: this.moduleOf(card.decision.table_id),
+      card,
+    })),
+    ...this.pendingColumns().map((columns) => ({
+      key: `columns:${columns.table_id}`,
+      module: this.moduleOf(columns.table_id),
+      columns,
+    })),
+  ]);
+  /** The question asked for, or the first one while nobody asks for another. Once answered, the one that followed it. */
+  private readonly asked = linkedSignal<readonly Question[], string | null>({
+    source: this.questions,
+    computation: (questions, previous) => {
+      const key = previous?.value ?? null;
+      if (!key || questions.some((question) => question.key === key)) return key;
+      const at = previous!.source.findIndex((question) => question.key === key);
+      const left = new Set(questions.map((question) => question.key));
+      return previous!.source.slice(at + 1).find((question) => left.has(question.key))?.key ?? null;
+    },
+  });
+  readonly questionIndex = computed(() =>
+    Math.max(
+      0,
+      this.questions().findIndex((question) => question.key === this.asked()),
+    ),
   );
+  readonly question = computed<Question | null>(() => this.questions()[this.questionIndex()] ?? null);
+  readonly decisionCount = computed(() => this.questions().length);
+  readonly mood = computed(() => {
+    const fix = this.blockers().length > 0 || this.summary().errors > 0;
+    if (this.question()) return { title: '', hint: this.summary().errors > 0 ? this.copy.thenErrorsHint : this.copy.questionsHint };
+    if (fix) return { title: this.copy.fixTitle, hint: this.summary().errors > 0 ? this.copy.errorsHint : this.copy.blockedHint };
+    return { title: this.copy.readyTitle, hint: this.saveOnly() ? this.copy.saveHint : this.copy.readyHint };
+  });
 
   readonly decided = computed(() =>
     this.decisions()
@@ -1406,6 +1664,7 @@ export class ReviewStepComponent {
   );
   readonly decidedByVendix = computed(() => this.decided().every((line) => line.decision.chosen_by === 'suggested'));
   readonly decidedOpen = signal(false);
+  readonly decidedShown = computed(() => (this.decidedOpen() ? this.decided() : this.decided().slice(0, DECIDED_SHOWN)));
   /** Decision whose card «Cambiar» opened in its place. */
   readonly reopened = signal<string | null>(null);
 
@@ -1483,6 +1742,7 @@ export class ReviewStepComponent {
         // The server writes them: how many entries load, who shares the books, what waits to be counted.
         case 'imports.notice.journal_entries':
         case 'imports.notice.organization_accounting':
+        case 'imports.notice.wallet_flow_off':
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
           break;
         case 'imports.notice.initial_stock_waiting':
@@ -1545,6 +1805,23 @@ export class ReviewStepComponent {
   readonly missingColumns = computed(() => {
     const columns = this.review.columns();
     return (columns?.fields ?? []).filter((field) => columns?.required_missing.includes(field.key));
+  });
+  /** «También se crean la categoría «Lácteos» y la marca «Prueba»», from the rows on screen. */
+  readonly creates = computed(() => {
+    const page = this.review.rows();
+    const byNoun = new Map<string, Set<string>>();
+    for (const row of page?.rows ?? []) {
+      if (row.excluded) continue;
+      for (const issue of row.issues) {
+        const [, noun, name] = (issue.code === IMPORT_CREATES_REFERENCE && /^Se creará la (\S+) «(.+)»/.exec(issue.message)) || [];
+        if (noun) byNoun.set(noun, (byNoun.get(noun) ?? new Set()).add(name));
+      }
+    }
+    if (!page || byNoun.size === 0) return '';
+    return this.copy.creates(
+      [...byNoun].map(([noun, names]) => ({ noun, names: [...names] })),
+      this.review.filter() === 'all' && page.total <= page.rows.length,
+    );
   });
   readonly ignoredColumns = computed(
     () =>
@@ -1622,7 +1899,7 @@ export class ReviewStepComponent {
       if (!manual || !this.review.tables().some((table) => table.table_id === manual.table_id)) return;
       untracked(() => {
         this.run.manualTable.set(null);
-        this.review.openTable(manual.table_id);
+        this.openRows(manual.table_id);
         this.wantedRow.set(manual.row_ref);
       });
     });
@@ -1673,7 +1950,7 @@ export class ReviewStepComponent {
       ...(this.failedPages().length > 0 ? [{ key: 'failed_ai' }] : []),
       ...(this.rowLimitCard() ? [] : this.rowLimits().map((source) => ({ key: `row_limit:${source.source_id}` }))),
       ...(this.pendingAnalysis().length > 0 ? [{ key: 'analysis' }] : []),
-      ...this.permissions().map((entry) => ({ key: entry.key })),
+      ...this.permissions().map((entry) => ({ key: entry.key, module: entry.missing.table_id })),
       ...(this.stockBlock() ? [{ key: 'stock' }] : []),
       ...this.actionCards().map((card) => ({ key: `decision:${card.id}` })),
       ...this.openCards().map((card) => ({ key: `decision:${card.decision.id}` })),
@@ -1682,14 +1959,14 @@ export class ReviewStepComponent {
         .tables()
         .filter((table) => !this.saveOnly() || (toAssistant && table.delivery === 'assistant'))
         .filter((table) => (columns[table.table_id]?.required_missing.length ?? 0) > 0)
-        .map((table) => ({ key: `required:${table.table_id}`, table_id: table.table_id })),
+        .map((table) => ({ key: `required:${table.table_id}`, module: table.table_id, table_id: table.table_id })),
       ...this.review
         .tables()
         .filter((table) => importTableLoads(table) && importMissingHeader(table).length > 0)
-        .map((table) => ({ key: `header:${table.table_id}`, table_id: table.table_id })),
+        .map((table) => ({ key: `header:${table.table_id}`, module: table.table_id, table_id: table.table_id })),
       ...this.emptyManual()
         .filter((empty) => !this.warned().has(empty.table_id))
-        .map((empty) => ({ key: `manual:${empty.table_id}` })),
+        .map((empty) => ({ key: `manual:${empty.table_id}`, module: empty.table_id })),
     ];
   }
 
@@ -1711,7 +1988,8 @@ export class ReviewStepComponent {
     const handOff = this.handOffUrl();
     if (handOff) return { kind: 'assistant', label: this.handOffLabel(handOff) };
     if (this.saveOnly()) return { kind: 'save', label: this.copy.saveFile };
-    return { kind: 'load', label: this.copy.load(this.summary().create + this.summary().update + this.summary().replace) };
+    const { create, update, replace } = this.summary();
+    return { kind: 'load', label: this.copy.load(create + update + replace, importOnlyTarget(this.review.tables())) };
   });
 
   private lastPending = { key: '', index: -1 };
@@ -1758,14 +2036,27 @@ export class ReviewStepComponent {
     this.goTo(all[index]);
   }
 
+  /** Another question, without answering this one. */
+  ask(step: 1 | -1): void {
+    const all = this.questions();
+    if (all.length === 0) return;
+    this.showPending(all[(this.questionIndex() + step + all.length) % all.length].key);
+  }
+
   private goTo(pending: Pending): void {
-    if (pending.table_id) this.review.openTable(pending.table_id);
+    if (pending.table_id) this.openRows(pending.table_id);
     if (pending.key.startsWith('rows:')) {
       this.review.setFilter('error');
       this.wantsError.set(true);
       return;
     }
-    this.afterRender(() => this.focusPending(pending.key));
+    this.showPending(pending.key);
+  }
+
+  /** The question has to be on screen before it takes the focus. */
+  private showPending(key: string): void {
+    if (this.questions().some((question) => question.key === key)) this.asked.set(key);
+    this.afterRender(() => this.focusPending(key));
   }
 
   private focusPending(key: string): void {
@@ -1792,20 +2083,23 @@ export class ReviewStepComponent {
       // Nothing was decided: the same card comes back with how the stock would end, or with why those cannot be reverted.
       const back = this.decisions().find(({ id }) => id === decision.id) ?? decision;
       this.review.announcement.set(importOffersLoads(back, answer.value) ? this.copy.stockLoads.picked : this.textOf(back).title);
-      this.afterRender(() => this.focusPending(`decision:${decision.id}`));
+      this.showPending(`decision:${decision.id}`);
       return;
     }
     this.review.announcement.set(this.copy.saved(this.textOf(decision).name, importOptionLabel(decision, answer.value)));
     if (decision.kind === 'duplicate' && answer.value === 'review' && decision.table_id) {
-      this.review.openTable(decision.table_id);
+      this.openRows(decision.table_id);
       this.review.setFilter('repeated');
     }
-    const [next] = this.openCards();
-    if (!next) this.decidedOpen.set(true);
-    this.afterRender(() => {
-      if (next) this.focusPending(`decision:${next.decision.id}`);
-      else (this.find('data-change', decision.id)?.querySelector<HTMLElement>('button') ?? this.heading())?.focus();
-    });
+    const next = this.question();
+    if (next) {
+      this.showPending(next.key);
+      return;
+    }
+    this.showDecided(decision.id);
+    this.afterRender(() =>
+      (this.find('data-change', decision.id)?.querySelector<HTMLElement>('button') ?? this.heading())?.focus(),
+    );
   }
 
   /** They went to configure Accounting: on coming back it is checked by itself. */
@@ -1833,15 +2127,19 @@ export class ReviewStepComponent {
       this.openColumns(decision.table_id, decision.column ?? null);
       return;
     }
+    this.showDecided(decision.id);
     this.reopened.set(decision.id);
     this.afterRender(() => this.focusPending(`decision:${decision.id}`));
+  }
+
+  private showDecided(id: string): void {
+    if (this.decided().findIndex((line) => line.decision.id === id) >= DECIDED_SHOWN) this.decidedOpen.set(true);
   }
 
   /** «Cambiar cuenta» of the line that squares the balance: its card has the accounts it may take. */
   changePlug(): void {
     const decision = this.tableDecisions().find((entry) => entry.kind === 'opening_plug');
     if (!decision) return;
-    this.decidedOpen.set(true);
     this.reopen(decision);
   }
 
@@ -1863,7 +2161,7 @@ export class ReviewStepComponent {
   }
 
   openColumns(tableId: string, column: string | null): void {
-    this.review.openTable(tableId);
+    this.openRows(tableId);
     this.focusColumn.set(column);
     this.columnsOpen.set(true);
   }
@@ -1935,11 +2233,32 @@ export class ReviewStepComponent {
 
   // ─── Relations, document and pages ────────────────────────────────────────
 
-  showTable(tableId: string): void {
+  /** From here on the screen is that table, also when it was in the panorama. */
+  private openRows(tableId: string): void {
+    this.inTable.set(true);
     this.review.openTable(tableId);
+  }
+
+  showTable(tableId: string): void {
+    this.openRows(tableId);
+    this.toHeading();
+  }
+
+  onTab(tableId: string): void {
+    this.openRows(tableId);
+  }
+
+  toPanorama(): void {
+    const from = this.tableId();
+    this.inTable.set(false);
+    this.afterRender(() => (from && this.find('data-module', from) ? this.find('data-module', from) : this.heading())?.focus());
+  }
+
+  private toHeading(): void {
     this.afterRender(() => {
-      const panel = this.host.nativeElement.querySelector<HTMLElement>(`#${this.panelId}`);
-      panel?.scrollIntoView({ block: 'start' });
+      const heading = this.heading();
+      heading?.scrollIntoView({ block: 'center' });
+      heading?.focus({ preventScroll: true });
     });
   }
 
@@ -2035,6 +2354,7 @@ export class ReviewStepComponent {
   async startManual(page: ImportManualStart): Promise<void> {
     const created = await this.review.createTable(page);
     if (!created) return;
+    this.inTable.set(true);
     this.manualOpen.set(false);
     if (!this.panel()) this.viewerOpen.set(false);
     else this.viewerOpen.set(!!this.viewSource());
@@ -2044,7 +2364,7 @@ export class ReviewStepComponent {
   /** `blank`: it already has a row nobody wrote; that one is used. */
   async writeEmpty(tableId: string, blank = false): Promise<void> {
     if (!this.panel()) this.viewerOpen.set(false);
-    this.review.openTable(tableId);
+    this.openRows(tableId);
     if (blank) {
       this.review.setFilter('all');
       this.wantedRow.set(FIRST_ROW);
@@ -2132,7 +2452,7 @@ export class ReviewStepComponent {
     const known = this.review.tables().find((entry) => entry.target === 'chart_of_accounts' && entry.extracted_by === 'manual');
     this.prefill = { code, ...(name ? { name } : {}) };
     if (known) {
-      this.review.openTable(known.table_id);
+      this.openRows(known.table_id);
       await this.addRow(known.table_id);
       // Without its row, the data must not end in the next one.
       if (!this.wantedRow()) this.prefill = null;
@@ -2143,6 +2463,7 @@ export class ReviewStepComponent {
       movement: 'chart_upsert',
       source_id: table?.source_id,
     });
+    this.inTable.set(true);
     if (created?.row_ref) this.wantedRow.set(created.row_ref);
     else this.prefill = null;
   }
@@ -2176,6 +2497,12 @@ export class ReviewStepComponent {
   private pageOfLooked(): number | null {
     const row = this.looked();
     return row ? importRowPage(row.row_ref) : null;
+  }
+
+  /** Name of the module a question is about; with a single one, there is nothing to tell apart. */
+  private moduleOf(tableId: string | null | undefined): string {
+    const table = this.many() ? this.review.tables().find((entry) => entry.table_id === tableId) : undefined;
+    return table?.target ? IMPORT_TARGET_LABELS[table.target] : table ? importTableName(table, this.review.view()?.sources ?? []) : '';
   }
 
   private sourceOf(sourceId: number | undefined): ImportSourceView | undefined {

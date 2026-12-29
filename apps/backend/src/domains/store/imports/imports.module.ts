@@ -9,6 +9,10 @@ import {
   IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
 import { ImportArchiveModule } from './archive/import-archive.module';
+import { ImportArchiveController } from './archive/import-archive.controller';
+import { ImportArchiveExportProcessor } from './archive/import-archive-export.processor';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE, ImportArchiveExportService } from './archive/import-archive-export.service';
+import { ImportArchiveQueryService } from './archive/import-archive-query.service';
 import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -145,6 +149,8 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  *   downloaded or deleted by `ImportSourceArchiveController`.
  * - u6-02: the historical archive (`archive/import-archive-writer.service.ts`):
  *   every row of the file, written after the load by a job of `import-apply`.
+ * - u6-04: what it keeps, only to consult it (`ImportArchiveController`): sets,
+ *   rows and their Excel, made in its own queue `import-archive-export`.
  * - u5-05: the one history of the store (`history/`): imports plus the
  *   legacy loads, read-only.
  * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
@@ -186,12 +192,15 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
       { name: IMPORT_APPLY_QUEUE },
+      { name: IMPORT_ARCHIVE_EXPORT_QUEUE },
     ),
   ],
-  // `ImportHistoryController` goes first: `GET store/imports/history` must win
-  // over `GET store/imports/:public_id` (Express resolves in order).
+  // `ImportHistoryController` and `ImportArchiveController` go first: `GET
+  // store/imports/history` and `…/archive` must win over `GET
+  // store/imports/:public_id` (Express resolves in order).
   controllers: [
     ImportHistoryController,
+    ImportArchiveController,
     ImportsController,
     ImportReportsController,
     ImportAiController,
@@ -249,6 +258,9 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportStockEntryCheck,
     ImportHistoryService,
     ImportDuplicateFileCheck,
+    ImportArchiveQueryService,
+    ImportArchiveExportService,
+    ImportArchiveExportProcessor,
     InventoryAdjustmentsImportTargetsRegistrar,
     OpeningBalancesImportTargetsRegistrar,
     AgentImportCounterService,

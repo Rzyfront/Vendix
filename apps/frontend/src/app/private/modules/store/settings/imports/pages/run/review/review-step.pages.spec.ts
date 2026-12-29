@@ -13,6 +13,7 @@ import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/i
 import { IMPORT_DEFERRED_KINDS, type ImportDecisionView, type ImportSplitView } from '../../../../../../../../shared/constants/imports-contract';
 import { ChartAccountLookupService } from '../../../../../../../../shared/services/chart-account-lookup.service';
 import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
+import { ImportsHeaderComponent } from '../../../components/imports-header/imports-header.component';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import { ImportReviewApi, type ImportReviewColumns, type ImportReviewRow, type ImportReviewTable, type ImportReviewView, type ImportRowErrorGroup } from '../../../services/review.api';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -23,11 +24,14 @@ import {
   importCountsFixture,
   importDecisionFixture,
   importErrorGroupsFixture,
+  importRepeatedFixture,
   importReviewFixture,
   importReviewProviders,
   importRowFixture,
   importRowsFixture,
   importTableFixture,
+  onImportScreen,
+  useImportChoices,
 } from './review.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -100,6 +104,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
   const buttons = (scope: ParentNode = el()): HTMLButtonElement[] => Array.from(scope.querySelectorAll('button'));
   const byText = (label: string, scope: ParentNode = el()): HTMLButtonElement | undefined =>
     buttons(scope).find((button) => flat(button).includes(label));
+  const answered = (): HTMLElement => el().querySelector('[data-testid="answered"]')!;
   const primary = (): HTMLButtonElement => el().querySelector('[data-testid="primary"] button')!;
   const dialog = (selector: string): HTMLElement => el().querySelector(`${selector} [role="dialog"]`)!;
 
@@ -147,13 +152,13 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     await settle();
     fixture.detectChanges();
   };
-  const open = async (patch: Partial<ImportReviewView> = {}): Promise<void> => {
+  const open = async (patch: Partial<ImportReviewView> = {}, place: HTMLElement = document.body): Promise<void> => {
     server.view = importReviewFixture(patch);
     const loading = store.load(server.view.public_id);
     http.expectOne(RUN).flush(ok(server.view));
     await loading;
     fixture = TestBed.createComponent(ReviewStepComponent);
-    document.body.appendChild(fixture.nativeElement);
+    place.appendChild(fixture.nativeElement);
     fixture.detectChanges();
     await answerReads();
   };
@@ -185,7 +190,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
   it('caso mínimo: solo título, archivos plegado, barra de la tabla y filas', async () => {
     await open();
-    expect(text('h1')).toBe('Revisa lo que encontramos');
+    expect(text('h1')).toBe('Encontré 3 productos');
     expect(el().querySelector('app-import-files-panel [data-source]')).toBeNull();
     expect(el().querySelector('table[role="grid"]')).not.toBeNull();
     for (const absent of [
@@ -206,9 +211,9 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     it('duplicados con sugerencia no cuentan; «Cambiar» y flechas no guardan, elegir guarda, pliega y deja el foco en «Cambiar»', async () => {
       await open({ decisions: [resolved()] });
       expect(el().querySelector('#import-decisions-title')).toBeNull();
-      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
-      await press(byText('1 decisión tomada por Vendix'));
-      await press(byText('Cambiar'));
+      expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
+      expect(text('#import-answered-title')).toBe('Lo que ya reconocí');
+      await press(byText('Cambiar', answered()));
       await settle();
       const card = el().querySelector<HTMLElement>('app-import-decision-card')!;
       expect(document.activeElement).toBe(card.querySelector('h3'));
@@ -236,7 +241,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect((await accept('PATCH', '/decisions/91', { decisions: [] })).request.body).toEqual({ revision: 6, value: '8' });
     });
 
-    it('una hoja sin reconocer cuenta como decisión, y «Clientes» crea su pestaña', async () => {
+    it('una hoja sin reconocer se pregunta desde el panorama, y «Clientes» le pone su módulo', async () => {
       const unknown = importTableFixture({ table_id: '11', locator: 'Hoja2', target: null });
       await open({
         status: 'needs_input',
@@ -250,11 +255,11 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           }),
         ],
       });
-      expect(text('#import-decisions-title')).toBe('Necesitamos 1 decisión');
+      expect(text('#import-decisions-title')).toBe('Te hago una pregunta');
       expect(flat(el().querySelector('app-import-decision-card'))).toContain('¿Qué datos tiene «Hoja2»?');
       byText('Clientes', el().querySelector('app-import-decision-card')!)!.click();
       await accept('PATCH', '/decisions/90', { decisions: [], tables: [importTableFixture(), { ...unknown, target: 'customers' }] });
-      expect(flat(el().querySelector('app-scrollable-tabs'))).toContain('Clientes');
+      expect(flat(el().querySelector('[data-module="11"]'))).toContain('Clientes');
     });
 
     it('un formato sugerido se ve en «Columnas» y entre las decisiones tomadas, sin contar', async () => {
@@ -263,9 +268,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         options: [{ value: 'dmy', label: 'Día/mes/año' }, { value: 'mdy', label: 'Mes/día/año' }],
       });
       await open({ decisions: [format] });
-      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
-      await press(byText('1 decisión tomada por Vendix'));
-      expect(byText('Cambiar')).toBeDefined();
+      expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
+      expect(byText('Cambiar', answered())).toBeDefined();
       await press(byText('Columnas'));
       await answerReads();
       expect(dialog('app-import-column-mapper').textContent).toContain('Día/mes/año');
@@ -283,7 +287,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       });
       const stock = importTableFixture({ target: 'inventory_adjustments', movement: 'initial_stock' });
       const whatToDo = (): HTMLSelectElement =>
-        Array.from(el().querySelectorAll('app-selector')).find((node) => flat(node).includes('Qué hacer'))!.querySelector('select')!;
+        el().querySelector<HTMLSelectElement>('[data-testid="table-bar"] select[aria-label="Qué hacer"]')!;
       await open({ status: 'needs_input', can_confirm: false, tables: [stock], decisions: [movement] });
       expect(whatToDo().selectedOptions[0]?.text.trim() ?? '').not.toContain('Stock inicial');
 
@@ -299,7 +303,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(whatToDo().selectedOptions[0].text).toContain('Conteo');
     });
 
-    it('PUC y desactivados llegan abiertas y sin marcar', async () => {
+    it('PUC y desactivados llegan de a una y sin marcar, y se pasa de una a otra sin responder', async () => {
       const options = [{ value: 'seed', label: 'Sembrar' }, { value: 'exclude', label: 'exclude' }];
       await open({
         status: 'needs_input',
@@ -309,8 +313,13 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           importDecisionFixture({ id: '91', kind: 'reactivate_inactive', impact: 'high', options: [{ value: 'reactivate', label: 'Reactivarlos' }, { value: 'keep', label: 'Dejarlos' }] }),
         ],
       });
-      expect(el().querySelectorAll('app-import-decision-card').length).toBe(2);
-      expect(el().querySelectorAll('app-import-decision-card input:checked').length).toBe(0);
+      for (const [id, place] of [['90', 'Pregunta 1 de 2'], ['91', 'Pregunta 2 de 2'], ['90', 'Pregunta 1 de 2']]) {
+        expect(el().querySelectorAll('app-import-decision-card').length).toBe(1);
+        expect(strip(`decision:${id}`)).withContext(place).not.toBeNull();
+        expect(text('[data-testid="question-of"]')).toContain(place);
+        expect(el().querySelectorAll('app-import-decision-card input:checked').length).toBe(0);
+        await press(el().querySelector<HTMLButtonElement>('button[aria-label="Pregunta siguiente"]')!);
+      }
       expect(primary().disabled).toBeFalse();
     });
 
@@ -453,7 +462,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         filter: { error_code: 'required', column: '2' },
         set: { column: '2', value: '15000' },
       });
-      expect(text('[data-testid="counters"]')).toContain('0 errores');
+      expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
     });
 
     it('«Excluir estas 212 filas» también es un solo envío', async () => {
@@ -523,7 +532,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       const layout = await accept('PATCH', '/tables/10/layout', {}, { edits_lost: 2 });
       expect(layout.request.body).toEqual({ revision: 6, ops: [{ op: 'merge', cols: [1, 2] }] });
       expect(toast.info).toHaveBeenCalledOnceWith('Cambiaste la forma de la tabla: se perdieron 2 ediciones');
-      expect(primary().textContent).toContain('Cargar 2 registros');
+      expect(primary().textContent).toContain('Cargar 2 productos');
       const asked = jasmine.createSpy('confirmRequested');
       fixture.componentInstance.confirmRequested.subscribe(asked);
       await press(primary());
@@ -616,6 +625,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       it('el botón de la barra de la tabla sigue el mismo camino', async () => {
         const go = await openLines({ confirm_mode: 'load', tables: [lines(), importTableFixture({ table_id: '11' })], sources: [unreadPage] });
         expect(flat(primary())).toContain('Cargar');
+        await press(el().querySelector<HTMLButtonElement>('[data-module="10"]')!);
+        await answerReads();
         await press(byText('Llevar a la orden de compra'));
         expect(go).not.toHaveBeenCalled();
         expect(document.activeElement).toBe(strip('failed_ai'));
@@ -657,7 +668,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         ],
         sources: [invoicePdf],
       });
-      expect(primary().textContent).toContain('Cargar 3 registros');
+      expect(primary().textContent).toContain('Cargar 3 productos');
     });
 
     it('factura electrónica: se registra desde Archivos y no tiene pestaña', async () => {
@@ -914,7 +925,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(text('[data-testid="without-ai"]')).toContain('Sin IA: las páginas sin leer se pueden escribir a mano');
     });
 
-    it('una foto sin IA, en el teléfono: Escribir a mano → Productos → 2 filas con la foto arriba → «Cargar 2 registros»', async () => {
+    it('una foto sin IA, en el teléfono: Escribir a mano → Productos → 2 filas con la foto arriba → «Cargar 2 productos»', async () => {
       wide.set(false);
       panel.set(false);
       await open({
@@ -961,7 +972,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         const written = await accept('PATCH', `/tables/20/rows/m%3A${n}`);
         expect((written.request.body as { cells: object }).cells).toEqual({ '0': `Camisa ${n}` });
       }
-      expect(primary().textContent).toContain('Cargar 2 registros');
+      expect(primary().textContent).toContain('Cargar 2 productos');
     });
 
     it('una página escrita a mano y sin filas no desaparece en silencio: avisa antes de cargar', async () => {
@@ -1028,12 +1039,12 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
     it('el consumo de IA está en la barra fija', async () => {
       await open({ ai_consent: importConsentFixture({ 1: [1] }), counters: { ...importReviewFixture().counters, ai_tokens: 9_000 } });
-      expect(el().querySelector('.sticky app-import-ai-usage-chip')).not.toBeNull();
+      expect(el().querySelector('app-import-action-bar app-import-ai-usage-chip')).not.toBeNull();
       expect(solids().length).toBeLessThanOrEqual(1);
     });
   });
 
-  /** Saldos con dos cuentas que no están en el PUC, ya en «Con errores». */
+  /** Saldos con dos cuentas que no están en el PUC, ya en «Por corregir». */
   const openMissingAccounts = async (): Promise<void> => {
     server.columns['10'] = importColumnsFixture({
       columns: [
@@ -1280,7 +1291,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       ];
       server.left = 4;
       await open({ tables: [importTableFixture({ counts: importCountsFixture({ total: 70, create: 10, error: 60 }) })] });
-      expect(text('[data-filter="error"]')).toMatch(/Con errores\s*60/);
+      expect(text('[data-filter="error"]')).toMatch(/Por corregir\s*60/);
       await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
       await answerReads();
       const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
@@ -1307,8 +1318,6 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       };
       await after(2);
       expect(pill()!.getAttribute('aria-pressed')).toBe('true');
-      fixture.componentInstance.decidedOpen.set(true);
-      fixture.detectChanges();
       const card = (): string => {
         byText('Cambiar', el().querySelector('[data-change="90"]')!)!.click();
         fixture.detectChanges();
@@ -1381,6 +1390,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
       it('escribir un celular lo quita; editar otra columna no vuelve a pedir las columnas', async () => {
         await start(empty, [customers(), customers({ table_id: '11', locator: 'Otra' })]);
+        fixture.componentInstance.showTable('10');
+        await answerReads();
         expect(notice()).toBeTrue();
         void review().editRow('10', row(2, ''), { '0': 'Otro nombre' });
         await accept('PATCH', '/tables/10/rows/Productos!2');
@@ -1418,6 +1429,255 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           expect(notice()).toBeTrue();
         });
       }
+    });
+  });
+
+  /**
+   * Como dueño que revisa un archivo grande, quiero que la barra de cargar no
+   * me tape las filas ni la celda en la que estoy, en el computador y en el celular.
+   */
+  describe('la barra de cargar no tapa la tabla (u5-53)', () => {
+    useImportChoices();
+    let screen: HTMLElement;
+    let header: ComponentFixture<ImportsHeaderComponent>;
+
+    /** As in the panel: what scrolls is a box inside of the page, with the header of the importer stuck above. */
+    beforeEach(() => {
+      screen = document.createElement('main');
+      screen.style.cssText = 'position:fixed;inset:0;overflow-x:hidden;overflow-y:auto;padding:0 1rem;display:flex;flex-direction:column';
+      header = TestBed.createComponent(ImportsHeaderComponent);
+      header.componentRef.setInput('tabs', [{ id: 'new', label: 'Nueva importación', icon: 'plus', route: '/new' }]);
+      header.componentRef.setInput('activeTab', 'new');
+      header.componentRef.setInput('screen', { step: 1, pending: true });
+      document.body.appendChild(screen);
+      screen.appendChild(header.nativeElement);
+      header.detectChanges();
+    });
+    afterEach(() => screen.remove());
+
+    const paint = async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        fixture.detectChanges();
+      }
+    };
+    /** Three modules; the one opened is an invoice with its data, a missing answer, repeated rows and rows to fix. */
+    const openBusy = async (rows = 50): Promise<void> => {
+      server.rows['10'] = Array.from({ length: rows }, (_, i) => {
+        if (i % 5 === 1) return importRepeatedFixture(i + 2);
+        if (i % 7 !== 3) return importRowFixture(i + 2);
+        const code = `error_${i}`;
+        return importRowFixture(i + 2, {
+          action: 'error', status: 'error',
+          cells: [{ column: '0', value: `Producto ${i}` }, { column: '1', value: '', error: { code, message: 'Falta el SKU' } }, { column: '2', value: '1000' }],
+          issues: [{ field: 'sku', code, message: 'Falta el SKU', severity: 'error' }],
+        });
+      });
+      server.counts = { '*': 3420 };
+      server.columns['10'] = importColumnsFixture({
+        columns: [
+          ...importColumnsFixture().columns,
+          ...Array.from({ length: 12 }, (_, i) => ({ column: String(i + 3), header: `Dato ${i + 1} del archivo`, samples: [], field: 'barcode', decided_by: 'rule' as const })),
+        ],
+      });
+      const other = (table_id: string, target: 'customers' | 'suppliers') =>
+        importTableFixture({ table_id, target, locator: target, counts: importCountsFixture({ total: 4, create: 3, error: 1 }) });
+      await open({
+        status: 'needs_input', can_confirm: false, sources: [invoicePdf],
+        tables: [
+          importTableFixture({
+            extracted_by: 'pdf_text', layout: 'raw', counts: importCountsFixture({ total: 3420, create: 2400, skip: 700, error: 320, warning: 700 }),
+            existing: { existing: 700, possible: 0, other_store: 0 },
+            document_header: {
+              fields: [
+                { key: 'nit', label: 'NIT', value: '900123456', extracted_by: 'pdf_text', required: true },
+                { key: 'invoice_number', label: 'Número de factura', value: 'FV-1', extracted_by: 'pdf_text', required: false },
+                { key: 'total', label: 'Total', value: '90000', extracted_by: 'pdf_text', required: false },
+              ],
+            },
+          }),
+          other('11', 'customers'),
+          other('12', 'suppliers'),
+        ],
+        decisions: [importDecisionFixture()],
+      }, screen);
+      await press(el().querySelector<HTMLButtonElement>('[data-module="10"]')!);
+      await answerReads();
+      await paint();
+    };
+    const box = (selector: string): DOMRect => el().querySelector(selector)!.getBoundingClientRect();
+    const top = (): number => header.nativeElement.getBoundingClientRect().bottom;
+    const bar = (): number => box('app-import-action-bar').top;
+    const key = async (name: string, init: KeyboardEventInit = {}): Promise<void> => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init }));
+      await paint();
+    };
+    /** The cell in focus, the end of the rows and their horizontal scroll, all between the header and the bar. */
+    const clear = (where: string): void => {
+      const cell = (document.activeElement!.closest('td, th') ?? document.activeElement!).getBoundingClientRect();
+      const rows = box('.rows');
+      expect(document.activeElement!.closest('.rows')).withContext(where).not.toBeNull();
+      expect(rows.height).withContext(`${where}: height`).toBeGreaterThan(200);
+      expect(rows.bottom).withContext(`${where}: end of the rows`).toBeLessThanOrEqual(bar() + 0.5);
+      expect(rows.top).withContext(`${where}: start of the rows`).toBeGreaterThanOrEqual(top() - 0.5);
+      // A repeated row with its choices may be taller than the rows on a low screen: then it starts in sight.
+      const names = box('.rows thead').height;
+      if (cell.height < rows.height - names - 20) {
+        expect(cell.bottom).withContext(`${where}: cell`).toBeLessThanOrEqual(rows.bottom + 0.5);
+      } else expect(cell.top).withContext(`${where}: tall cell`).toBeLessThan(rows.top + names + 40);
+      expect(cell.top).withContext(`${where}: cell`).toBeGreaterThanOrEqual(rows.top - 0.5);
+    };
+    const walk = async (where: string): Promise<void> => {
+      screen.scrollTop = 0;
+      el().querySelector<HTMLElement>('.rows [tabindex="0"]')!.focus();
+      await key('ArrowDown');
+      clear(`${where}, first row`);
+      await key('End', { ctrlKey: true });
+      clear(`${where}, last cell`);
+      await key('Home');
+      clear(`${where}, last row`);
+      await key('ArrowUp');
+      clear(`${where}, up`);
+      await key('Home', { ctrlKey: true });
+      clear(`${where}, names of the columns`);
+    };
+
+    it('una tabla en 1440 px: sin mover la página, las filas terminan donde empieza la barra', async () => {
+      await onImportScreen(1440, 900, async () => {
+        server.rows['10'] = Array.from({ length: 50 }, (_, i) => importRowFixture(i + 2));
+        await open({}, screen);
+        await paint();
+        expect(screen.scrollTop).toBe(0);
+        const rows = el().querySelector<HTMLElement>('.rows')!;
+        expect(rows.scrollHeight).toBeGreaterThan(rows.clientHeight);
+        expect(box('.rows').bottom).toBeLessThanOrEqual(bar());
+        // And it takes the room there is: it is not a small table with an empty place below.
+        expect(bar() - box('.rows').bottom).toBeLessThan(48);
+        await walk('one table');
+      });
+    });
+
+    it('varias tablas, factura, repetidos y errores en 1440 px: nada queda debajo de la barra, tampoco si crece', async () => {
+      await onImportScreen(1440, 900, async () => {
+        await openBusy();
+        await walk('all the rows');
+
+        el().querySelector<HTMLButtonElement>('[data-filter="error"]')!.click();
+        await answerReads();
+        await paint();
+        expect(el().querySelectorAll('[aria-label="Motivos de los errores"] li').length).toBeGreaterThan(2);
+        await walk('with the groups of errors');
+
+        const before = box('app-import-action-bar').height;
+        el().querySelector<HTMLElement>('app-import-action-bar')!.style.width = '20rem';
+        await paint();
+        expect(box('app-import-action-bar').height).toBeGreaterThan(before + 20);
+        await walk('bar in two lines');
+      });
+    });
+
+    it('pantalla baja (1440 × 560): la tabla conserva un alto útil y se mueve la página', async () => {
+      await onImportScreen(1440, 560, async () => {
+        await openBusy();
+        await walk('low screen');
+      });
+    });
+
+    it('celular (390 px): al pasar por las filas, la que tiene el foco nunca queda debajo de la barra', async () => {
+      wide.set(false);
+      panel.set(false);
+      await onImportScreen(390, 844, async () => {
+        await openBusy(8);
+        const cards = Array.from(el().querySelectorAll<HTMLElement>('[role="listitem"]'));
+        expect(cards.length).toBe(8);
+        screen.scrollTop = 0;
+        for (const button of cards.flatMap((card) => Array.from(card.querySelectorAll<HTMLElement>('button')))) {
+          button.focus();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const at = button.getBoundingClientRect();
+          expect(at.bottom).withContext(flat(button)).toBeLessThanOrEqual(bar() + 0.5);
+          expect(at.top).withContext(flat(button)).toBeGreaterThanOrEqual(top() - 0.5);
+        }
+        screen.scrollTop = screen.scrollHeight;
+        expect(cards.at(-1)!.getBoundingClientRect().bottom).toBeLessThanOrEqual(bar());
+      });
+    });
+  });
+
+  describe('panorama y preguntas (u5-53, corrección 1)', () => {
+    const location = (id: string, table_id: string): ImportDecisionView =>
+      importDecisionFixture({ id, table_id, kind: 'location', impact: 'high', options: [{ value: '7', label: `Bodega ${id}` }, { value: '8', label: 'Otra' }] });
+    const module = (id: string): string => text(`[data-module="${id}"]`);
+
+    it('un módulo que bloquea no dice «Listo»: le falta un dato de la factura, o está vacío por escribir', async () => {
+      const field = { key: 'nit', label: 'NIT', value: '', extracted_by: 'pdf_text' as const, required: true };
+      server.rows['20'] = [];
+      await open({
+        can_confirm: false, sources: [invoicePdf],
+        tables: [
+          importTableFixture(),
+          importTableFixture({ table_id: '11', extracted_by: 'pdf_text', layout: 'raw', locator: 'pág. 1', document_header: { fields: [field] } }),
+          importTableFixture({ table_id: '20', extracted_by: 'manual', locator: 'pág. 2', counts: importCountsFixture({}) }),
+        ],
+      });
+      expect(module('10')).toContain('Listo');
+      for (const id of ['11', '20']) {
+        expect(module(id)).withContext(id).toContain('Por responder');
+        expect(module(id)).withContext(id).not.toContain('Listo');
+      }
+    });
+
+    it('con pregunta y errores, la tarjeta del módulo dice los dos', async () => {
+      await open({
+        status: 'needs_input', can_confirm: false, decisions: [location('90', '11')],
+        tables: [importTableFixture(), importTableFixture({ table_id: '11', target: 'customers', counts: importCountsFixture({ total: 9, create: 7, error: 2 }) })],
+      });
+      expect(module('11')).toContain('Por responder');
+      expect(module('11')).toContain('2 por corregir');
+      // Vex says what there is to do in the same order.
+      expect(text('[data-testid="mood"]')).toContain('Te hago una pregunta');
+      expect(text('[data-testid="mood"]')).toContain('Después corrige lo que está en rojo');
+    });
+
+    it('al responder la segunda de tres se pasa a la tercera, no a la primera', async () => {
+      const [first, second, third] = [location('90', '10'), location('91', '10'), location('92', '10')];
+      await open({ status: 'needs_input', can_confirm: false, decisions: [first, second, third] });
+      await press(el().querySelector<HTMLButtonElement>('button[aria-label="Pregunta siguiente"]')!);
+      const card = strip('decision:91')!;
+      card.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+      await press(byText('Guardar decisión', card));
+      await accept('PATCH', '/decisions/91', { decisions: [first, { ...second, status: 'resolved', chosen: '7', chosen_by: 'user' }, third] });
+      expect(strip('decision:92')).not.toBeNull();
+      expect(strip('decision:90')).toBeNull();
+      expect(text('[data-testid="question-of"]')).toContain('Pregunta 2 de 2');
+      expect(document.activeElement).toBe(strip('decision:92')!.querySelector('h3'));
+    });
+
+    it('cambiar una decisión contable ya respondida, con otra pregunta abierta: vuelve su tarjeta y toma el foco', async () => {
+      const load = (key: string, selected: boolean) => ({
+        key, label: `Carga ${key}`, store: 'Centro', from: '2026-01-05', to: '2026-01-05', count: 1, amount: '500.00', selected, blocked: [],
+      });
+      const other = location('80', '10');
+      const overlap = importDecisionFixture({
+        kind: 'auto_entries_overlap', impact: 'high', requires_typed_confirmation: true, status: 'resolved', chosen: 'keep', chosen_by: 'user',
+        options: [{ value: 'revert=r1s1~a1b2c3d4e5f6', label: 'Revertir la carga inicial' }, { value: 'keep', label: 'Cargar todo' }],
+        details: { groups: [load('r1s1', true), load('d2s1', false)] },
+      });
+      await open({
+        can_confirm: false, status: 'needs_input', decisions: [other, overlap],
+        tables: [importTableFixture({ target: 'journal_entries', movement: 'journal_entry' })],
+      });
+      await press(el().querySelector<HTMLButtonElement>('[data-change="90"] button')!);
+      await settle();
+      const card = strip('decision:90')!;
+      card.querySelectorAll<HTMLInputElement>('[data-load] input').forEach((input) => input.click());
+      await press(byText('Ver cómo quedaría', card));
+      // The server opens it again: what was picked is not an answer yet.
+      await accept('PATCH', '/decisions/90', {
+        decisions: [other, { ...overlap, status: 'open', chosen: null, chosen_by: null, details: { ...overlap.details, picked: ['d2s1'] } }],
+      });
+      expect(strip('decision:90')).not.toBeNull();
+      expect(document.activeElement).toBe(strip('decision:90')?.querySelector('h3') ?? null);
     });
   });
 

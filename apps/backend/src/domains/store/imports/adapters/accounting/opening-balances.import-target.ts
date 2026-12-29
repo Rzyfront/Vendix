@@ -75,6 +75,7 @@ import {
   type TableInfo,
   type Tenant,
 } from './accounting-table-reader';
+import { advancesWithoutEntry, advancesWithoutEntryText } from '../wallets/advances';
 import {
   CHART_DECISION_VALUES,
   ChartOfAccountsImportTarget,
@@ -381,7 +382,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
   /**
    * Other posted entries up to the cut-off date. The openings and the entries
-   * of the initial stock (`known`) have their own card and the receivables/payables ones never double this entry by
+   * of the initial stock (`known`) have their own card and the receivables/payables ones and the customer advances never double this entry by
    * themselves (§6.4). The load only counts what was there when it was
    * confirmed: what the same import posts meanwhile is not a surprise.
    */
@@ -392,7 +393,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       importScopedSql`SELECT COUNT(*)::int AS n FROM "accounting_entries" e
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')} AND e."accounting_entity_id" = ${entity_id}
           AND e."status" = 'posted' AND e."entry_date" < (${until}::date + 1)
-          AND COALESCE(e."source_type", '') NOT IN ('reversal', 'import_opening_receivable', 'import_opening_payable')
+          AND COALESCE(e."source_type", '') NOT IN ('reversal', 'import_opening_receivable', 'import_opening_payable', 'import_opening_wallet', 'import_opening_layaway')
           AND e."id" <> ALL(${known}::int[])
           AND (NOT ${loading}::boolean OR e."created_at" <= COALESCE(
             (SELECT r."confirmed_at" AT TIME ZONE 'UTC' FROM "import_runs" r WHERE r."id" = ${run_id} AND r."store_id" = ${tenant.store_id}),
@@ -402,8 +403,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /**
-   * What the entries of the initial stock and of the opening portfolio left in
-   * the books before this run (§6.4). Whether one still counts is told by its
+   * What the entries of the initial stock, of the opening portfolio and of the
+   * customer advances left in the books before this run (§6.4, §18.6.1). Whether one still counts is told by its
    * chain of reversals: a load taken out and brought back counts once. The
    * ones of this same run are D17, never this.
    */
@@ -415,7 +416,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       db,
       importScopedSql`SELECT e."id" FROM "accounting_entries" e
         WHERE ${org} AND e."accounting_entity_id" = ${entity_id} AND e."status"::text IN ('posted', 'voided')
-          AND (e."source_type" IN ('import_opening_receivable', 'import_opening_payable')
+          AND (e."source_type" IN ('import_opening_receivable', 'import_opening_payable', 'import_opening_wallet', 'import_opening_layaway')
             OR (e."source_type" = 'inventory.adjusted' AND EXISTS (SELECT 1 FROM "inventory_adjustments" a
               WHERE a."id" = e."source_id" AND a."organization_id" = e."organization_id" AND a."adjustment_type"::text = 'initial_load')))
           AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f
@@ -427,15 +428,16 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const chains = await readEntryChains(db, scope, found.map((e) => Number(e.id)));
     const entry_ids = [...chains.values()].filter((c) => c.kind === 'live').map((c) => c.original_id);
     if (entry_ids.length === 0) return { entry_ids, amounts: [] };
-    const lines = await query<{ account_code: string; account_name: string; stock: boolean; tax_id: string | null; name: string | null; net: unknown }>(
+    const lines = await query<{ account_code: string; account_name: string; source: RecordedAmount['source']; tax_id: string | null; name: string | null; net: unknown }>(
       db,
-      importScopedSql`SELECT c."code" AS account_code, c."name" AS account_name, e."source_type" = 'inventory.adjusted' AS stock,
+      importScopedSql`SELECT c."code" AS account_code, c."name" AS account_name,
+          CASE WHEN e."source_type" = 'inventory.adjusted' THEN 'stock' WHEN e."source_type" IN ('import_opening_wallet', 'import_opening_layaway') THEN 'advances' ELSE 'portfolio' END AS source,
           l."third_party_tax_id" AS tax_id, MAX(l."third_party_name") AS name, SUM(l."debit_amount" - l."credit_amount")::text AS net
         FROM "accounting_entries" e
         JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"
         JOIN "chart_of_accounts" c ON c."id" = l."account_id"
         WHERE ${org} AND e."id" = ANY(${entry_ids}::int[])
-        GROUP BY c."code", c."name", stock, l."third_party_tax_id"
+        GROUP BY c."code", c."name", 3, l."third_party_tax_id"
         ORDER BY c."code", l."third_party_tax_id"`,
     );
     return {
@@ -443,7 +445,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       amounts: lines.map((l) => ({
         account_code: l.account_code,
         account_name: l.account_name,
-        source: l.stock ? 'stock' : 'portfolio',
+        source: l.source,
         third_party_tax_id: l.tax_id,
         third_party_name: l.name,
         net: new Prisma.Decimal(l.net as string),
@@ -621,6 +623,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       rows,
       excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       recorded: recorded.amounts,
+      without_entry: await this.advancesText(db, tenant, shared, openings.filter((o) => o.replaceable).map((o) => o.entry_id), 'Verifica que el balance nuevo también traiga esos anticipos'),
       accounts,
       decisions,
       cutoff,
@@ -1036,8 +1039,31 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     return sharedRevertPermissions(db, this.key, run, undoing);
   }
 
-  revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
-    return sharedRevertNotices(db, run, undoing);
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+    const { organization_id } = await db.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: run.store_id }, select: { organization_id: true } });
+    const shared = await storesSharingBooks(db, this.fiscalScope, organization_id);
+    // The ones of this same import have their own warning, and may go with it (§9.5).
+    const going = await query<{ entry_id: number }>(
+      db,
+      importScopedSql`SELECT i."entity_id" AS entry_id FROM "import_run_items" i
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" = ${this.key} AND i."entity_id" IS NOT NULL
+          AND i."id" = ANY(${undoing.map(BigInt)}::bigint[])`,
+    );
+    const advances = await this.advancesText(db, { store_id: run.store_id, organization_id }, shared, going.map((g) => Number(g.entry_id)), 'Si era este balance, al deshacerlo contabilidad no tendrá esos anticipos', may_read, run.id);
+    return [...(await sharedRevertNotices(db, run, undoing)), ...(advances ? [advances] : [])];
+  }
+
+  /** The customer balances that count on the balance of `entry_ids`, by the accounts it brings (PERLA-O6 e.10); `null` = none. */
+  private async advancesText(db: Db, tenant: Tenant, shared: number | null, entry_ids: readonly number[], then: string, may_read = true, not_run_id?: number): Promise<string | null> {
+    if (entry_ids.length === 0) return null;
+    const brought = await query<{ code: string }>(
+      db,
+      importScopedSql`SELECT DISTINCT c."code" FROM "accounting_entries" e
+        JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')} AND e."id" = ANY(${[...entry_ids]}::int[])`,
+    );
+    const found = await advancesWithoutEntry(db, shared === null ? { store_id: tenant.store_id } : { organization_id: tenant.organization_id }, { account_codes: brought.map((c) => c.code), not_run_id });
+    return found.count === 0 ? null : `${advancesWithoutEntryText(found, may_read)} porque tu contabilidad ya ${found.count === 1 ? 'lo' : 'los'} traía. ${then}.`;
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<RevertOutcome[]> {

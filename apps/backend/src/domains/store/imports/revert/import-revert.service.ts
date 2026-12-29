@@ -385,8 +385,8 @@ export interface ImportRevertHandler {
   revertApprovalState?(items: ImportRunItem[], db: ImportApplyDb): Promise<ImportRevertApprovalCounts>;
   scopeActivity?(items: readonly ImportRevertItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<LaterActivity[]>;
   revertPermissions?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
-  /** What the preview says of undoing `undoing` (items that will go), read-only. */
-  revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb, may_read_entries?: boolean): Promise<string[]>;
+  /** What the preview says of undoing `undoing` (its items that will go), read-only. `going`: the ones of every module that go with them. */
+  revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb, may_read_entries?: boolean, going?: readonly number[]): Promise<string[]>;
   /** Items already undone whose record counts again, because somebody brought it back elsewhere: they can be undone once more. */
   countsAgain?(run: { id: number; store_id: number }, db: ImportApplyDb): Promise<number[]>;
   /** Last step of an undo, once its items are done and before the run leaves `reverting`. Idempotent. */
@@ -1199,29 +1199,44 @@ export function importRevertNotices(
   const directions = new Set(soft.map((s) => s.direction));
   const out: ReturnType<typeof importRevertNotices> = [];
   if (directions.has('opening_only')) {
+    const alone = soft.filter((s) => s.direction === 'opening_only');
+    const balances = alone.filter((s) => s.target === 'wallets_opening').reduce((sum, s) => sum + s.count, 0);
+    // The customer balances are counted (§18.6.1): they are not part of the stock nor of the portfolio.
+    const counted = balances === 1 ? '1 saldo a favor de un cliente' : `${balances.toLocaleString('es-CO')} saldos a favor de clientes`;
+    const others = alone.some((s) => s.target !== 'wallets_opening');
+    const what = balances === 0 ? 'Tu stock y tu cartera' : others ? `Tu stock, tu cartera y ${counted}` : counted;
+    const one = balances === 1 && !others;
     out.push({
       direction: 'opening_only',
-      text: 'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+      text: `${what} ${one ? 'se cargó' : 'se cargaron'} sin asiento porque el balance ${one ? 'lo' : 'los'} incluía; si deshaces solo el balance, contabilidad no ${one ? 'lo' : 'los'} tendrá.`,
     });
   }
   const named = (nodes: ReadonlySet<ImportRevertNode>) => {
     const portfolio = nodes.has('receivables_opening') || nodes.has('payables_opening');
     const stock = nodes.has('inventory_adjustments') || nodes.has('org_inventory_adjustments');
-    return { portfolio, labels: [...(stock ? ['este inventario'] : []), ...(portfolio ? ['esta cartera'] : [])] };
+    const wallets = nodes.has('wallets_opening');
+    const labels = [
+      ...(stock ? ['este inventario'] : []),
+      ...(portfolio ? ['esta cartera'] : []),
+      ...(wallets ? ['estos saldos a favor de clientes'] : []),
+    ];
+    return { portfolio, labels, plural: labels.length > 1 || wallets };
   };
-  const { portfolio, labels } = named(withoutEntry);
+  const listed = (labels: readonly string[], last: 'y' | 'ni') =>
+    labels.length < 2 ? labels.join('') : `${labels.slice(0, -1).join(', ')} ${last} ${labels[labels.length - 1]}`;
+  const { portfolio, labels, plural } = named(withoutEntry);
   if (labels.length > 0 && (openingHeld || directions.has('subledger_only'))) {
     out.push({
       direction: 'subledger_only',
-      text: `El balance seguirá mostrando ${labels.join(' y ')}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${labels.length > 1 ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
+      text: `El balance seguirá mostrando ${listed(labels, 'y')}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${plural ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
         (openingHeld ? 'ajústalo con un asiento.' : 'ajústalo con un asiento o deshaz también Saldos iniciales.'),
     });
   }
-  const staying = named(left.nodes).labels;
-  if (staying.length > 0) {
+  const staying = named(left.nodes);
+  if (staying.labels.length > 0) {
     out.push({
       direction: 'opening_only',
-      text: `Al deshacer el balance, contabilidad ya no tendrá ${staying.join(' ni ')}${left.value > 0 ? ` por ${formatMoney(left.value)}` : ''}, que se ${staying.length > 1 ? 'quedan' : 'queda'} porque no se ${staying.length > 1 ? 'pueden' : 'puede'} deshacer: ajústalo con un asiento.`,
+      text: `Al deshacer el balance, contabilidad ya no tendrá ${listed(staying.labels, 'ni')}${left.value > 0 ? ` por ${formatMoney(left.value)}` : ''}, que se ${staying.plural ? 'quedan' : 'queda'} porque no se ${staying.plural ? 'pueden' : 'puede'} deshacer: ajústalo con un asiento.`,
     });
   }
   return out;
@@ -1712,9 +1727,11 @@ export class ImportRevertEngine {
   /** `revertNotices` of the targets of the run. `may_read_entries`: with the values of the books. */
   async notices(db: ImportApplyDb, run: ImportRevertRunRow, scope: readonly ImportRevertItem[], held: ReadonlyMap<number, unknown>, live: readonly ImportRevertItem[], may_read_entries: boolean): Promise<string[]> {
     const out: string[] = [];
+    const all = scope.filter((i) => !held.has(i.id));
+    const together = all.map((i) => i.id);
     for (const target of new Set(live.map((i) => i.target))) {
-      const going = scope.filter((i) => i.target === target && !held.has(i.id)).map((i) => i.id);
-      if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db, may_read_entries)) ?? []));
+      const going = all.filter((i) => i.target === target).map((i) => i.id);
+      if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db, may_read_entries, together)) ?? []));
     }
     // Two targets may say the same of the books they share.
     return [...new Set(out)];
@@ -3814,7 +3831,7 @@ function toEffect(row: Record<string, unknown>): ImportRunEffect {
 }
 
 /** Nodes whose items are accounting entries (their lines point to accounts). */
-const ENTRY_NODES = ['opening_balances', 'journal_entries', 'receivables_opening', 'payables_opening'];
+const ENTRY_NODES = ['opening_balances', 'journal_entries', 'receivables_opening', 'payables_opening', 'wallets_opening'];
 
 /** `jsonb_to_recordset` input of `markItems`. */
 const marksJson = (marks: readonly ImportRevertItemMark[]): string =>

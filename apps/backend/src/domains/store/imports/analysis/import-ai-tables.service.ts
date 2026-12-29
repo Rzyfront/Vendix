@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { CascadeRunResult, CascadeTableInput, CascadeUserReason } from '../classify/cascade/cascade.types';
 import { IMPORT_SKIP_CHOICE } from '../classify/cascade/target-labels';
@@ -187,6 +188,7 @@ export class ImportAiTablesService {
     source: AiSource | undefined,
     previous: Pick<CascadeRunResult, 'k_bad_answers' | 'k_stopped'>,
   ): Promise<CascadeRunResult> {
+    const sample = await this.sampleOf(run, table, group);
     return this.cascade.run({
       run_id: run.id,
       run_public_id: run.public_id,
@@ -198,6 +200,7 @@ export class ImportAiTablesService {
       user_id: run.user_id,
       context_hint: toImportRunContext(run.context)?.module ?? null,
       ai_disabled: !IMPORT_ENABLED_SCOPE.classifier,
+      today: localDateString(new Date(), await resolveStoreTimezoneOrDefault(this.prisma, run.store_id)),
       k_previous: previous,
       only_these: true,
       tables: [
@@ -207,7 +210,9 @@ export class ImportAiTablesService {
           table_key: table.table_key,
           locator: table.locator ?? '',
           format: (source?.format_class ?? 'pdf') as CascadeTableInput['format'],
-          table: await this.sampleOf(run, table, group),
+          table: sample,
+          // Nobody read the rest of the rows: what is in them may not be over.
+          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const } : {}),
         },
       ],
     });

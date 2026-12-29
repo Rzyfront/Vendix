@@ -24,7 +24,6 @@ const references = (categories: number, brands: number): string =>
     .join(' y ');
 
 export const IMPORT_CONFIRM_COPY = {
-  title: (n: number): string => `Cargar ${plural(n, 'registro', 'registros')}`,
   back: 'Volver a revisar',
   linesLabel: 'Lo que va a pasar',
   /** «Crear 51 · Actualizar 28 · Dejar 1» */
@@ -206,6 +205,8 @@ export const IMPORT_APPLY_COPY = {
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
   newImport: 'Nueva importación',
+  /** The module the records went to; it only opens it. */
+  seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes', suppliers: 'Ver mis proveedores' },
   retryOf: (n: number): string => `Reintento de la importación #${n}`,
   summaryOnly:
     'Detalle resumido: pasados 7 días solo guardamos qué se cargó, cuándo y quién, sin los datos de las filas',

@@ -1223,6 +1223,10 @@ const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
     'Estado de la suscripción (u4-08): AiPauseService solo lee canUseModule para ofrecer y aceptar «Reanudar ahora» tras reactivarla; el cobro .consume sigue prohibido en el grafo.',
   'domains/store/bulk-uploads/bulk-file-fingerprint.util.ts':
     'Función pura de la huella C4 (paridad con la vía vieja); sin E/S.',
+  // u6-03: las señas de la cascada (classify/cascade/signatures.ts) usan los
+  // MISMOS sinónimos de encabezado que las cargas masivas de hoy.
+  'domains/store/bulk-import/services/bulk-column-mapper.service.ts':
+    'Diccionario de encabezados (BULK_ENTITY_PROFILES, u6-03): el importador solo lee sus sinónimos; el archivo no inyecta nada ni usa Prisma ni E/S.',
   // u3-14: el lector de extractos (extract/tabular/bank-statement.extractor.ts)
   // usa los MISMOS parsers que «Importar extracto» de Bancos (D4, C1).
   'domains/store/accounting/bank-reconciliation/parsers/statement-parser.factory.ts':

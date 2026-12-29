@@ -83,7 +83,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
 
   it('dice cuántos se crean, cuántos se quedan como están y cuántos no se cargan', () => {
     render(file412());
-    expect(el().querySelector('h3')!.textContent!.trim()).toBe('Cargar 369 registros');
+    expect(el().querySelector('h3')!.textContent!.trim()).toBe('Cargar 369 productos');
     expect(line('products')).toBe('Productos: 369 se crean');
     expect(line('existing')).toBe('40 ya existen y se dejan como están');
     expect(line('errors')).toBe('3 filas con error no se cargarán');
@@ -219,7 +219,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
 
   it('«Cargar» envía una sola vez la revisión que se ve', () => {
     render(file412());
-    button('Cargar 369 registros').click();
+    button('Cargar 369 productos').click();
     button('Cargar').click();
     const request = http.expectOne(CONFIRM);
     expect(request.request.method).toBe('POST');
@@ -363,7 +363,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     it('dice las categorías y marcas que se crean de paso, sin sumarlas a los registros; sin ellas, o sin Productos, no hay línea', () => {
       render(importReviewFixture({ tables: [table({})], new_references: { categories: 18, brands: 1 } }));
       expect(line('references')).toBe('Crear 18 categorías y 1 marca');
-      expect(el().querySelector('h3')!.textContent!.trim()).toBe('Cargar 12 registros');
+      expect(el().querySelector('h3')!.textContent!.trim()).toBe('Cargar 12 productos');
       const keys = fixture.componentInstance.lines().map(({ key }) => key);
       expect(keys.indexOf('references')).toBe(keys.indexOf('products') + 1);
       for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
@@ -406,7 +406,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
 
     it('lo que cambia el inventario o la contabilidad va en color de advertencia; lo demás, no', () => {
       const css = (key: string) => fixture.componentInstance.lines().find((entry) => entry.key === key)!.css;
-      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'inventory_adjustments'] as const;
+      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'wallets_opening', 'inventory_adjustments'] as const;
       const targets = [...accounting, 'products', 'customers'] as const;
       render(importReviewFixture({ tables: targets.map((target, i) => table({ table_id: `${i + 1}`, target })) }));
       for (const target of accounting) expect(css(target)).withContext(target).toBe('text-warning');
@@ -589,7 +589,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       expect(tally()).toBe('Crear 51 · Actualizar 28 · Dejar 1');
       expect(line('products')).toBe('Productos: 51 se crean · 28 se actualizan');
       expect(box()).toBeNull();
-      button('Cargar 79 registros').click();
+      button('Cargar 79 productos').click();
       http.expectOne(CONFIRM).flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
       expect(events).toEqual(['confirmed']);
     });

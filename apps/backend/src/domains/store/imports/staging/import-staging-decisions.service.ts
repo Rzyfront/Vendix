@@ -14,7 +14,7 @@ import {
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
-import { importDecisionKey, type StagingRunRecord } from './staging.types';
+import { ADVANCES_KIND, importDecisionKey, isTypedAdvancesChoice, type StagingRunRecord } from './staging.types';
 
 /** A decision card the staging writes (§14.5). Ids, keys and counts only. */
 export interface StagingDecisionDraft {
@@ -75,6 +75,9 @@ export function decisionColumn(suggested: unknown): string | null {
 /** D17: one card for the whole run (`table_id = null`), read by the stock, the portfolio and the entries. */
 export const IMPORT_SUBLEDGERS_KIND = 'opening_includes_subledgers' satisfies ImportDecisionKind;
 
+/** Cards of the whole run (`table_id = null`) that the validation of a table reads. */
+export const IMPORT_RUN_CARD_KINDS: readonly ImportDecisionKind[] = [IMPORT_SUBLEDGERS_KIND, ADVANCES_KIND];
+
 /** Kinds whose card asks to type CARGAR (§14.5 «Confirmación escrita»). */
 const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, readonly string[]>>> = {
   opening_double_count: ['load_anyway'],
@@ -89,18 +92,21 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   // Its value carries the amount: whichever it is, the inventory of the books stays different.
   stock_difference: [],
   portfolio_overlap: [],
+  // Its details say of which answers the books are short, and by how much.
+  opening_includes_advances: [],
 };
 
 /** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
 const REPLACE_BESIDE = /^replace:\d+\+/;
 
-const isTypedConfirmation = (kind: string, value: string): boolean =>
+const isTypedConfirmation = (kind: string, value: string, details?: unknown): boolean =>
   !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
   (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
   (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
   kind === 'stock_difference' ||
   (kind === 'journal_repeated' && isRepeatedAgain(value)) ||
-  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value));
+  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value)) ||
+  (kind === ADVANCES_KIND && isTypedAdvancesChoice(value, details));
 
 /** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */
 export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
@@ -144,17 +150,24 @@ export class ImportStagingDecisionsService {
 
   /**
    * `{ kind: chosen value }` of the resolved cards of a table (validation
-   * scope) and of the ones of the whole run (D17), like the load reads them
+   * scope) and of the ones of the whole run (D17, the advances), like the load reads them
    * (`ImportApplyRepository.tableDecisions`): the own one wins.
    */
   async resolvedOf(runId: number, tableId: bigint): Promise<Partial<Record<ImportDecisionKind, string>>> {
     const out: Partial<Record<ImportDecisionKind, string>> = {};
-    const whole = await this.find(runId, null, IMPORT_SUBLEDGERS_KIND);
-    for (const d of [...(whole ? [whole] : []), ...(await this.list(runId, tableId))]) {
+    for (const d of [...(await this.ofRun(runId)), ...(await this.list(runId, tableId))]) {
       const value = valueOf(d.chosen);
       if (d.status === 'resolved' && value) out[importDecisionKey(d.kind, decisionColumn(d.suggested)) as ImportDecisionKind] = value;
     }
     return out;
+  }
+
+  /** The live cards of the whole run ({@link IMPORT_RUN_CARD_KINDS}), or only the ones of `kinds`. */
+  async ofRun(runId: number, kinds: readonly ImportDecisionKind[] = IMPORT_RUN_CARD_KINDS): Promise<StagingDecisionRecord[]> {
+    return (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, table_id: null, kind: { in: [...kinds] }, status: { not: 'obsolete' } },
+      orderBy: { id: 'asc' },
+    })) as StagingDecisionRecord[];
   }
 
   /** The live card of a kind (and column) of a table, if any. */
@@ -282,8 +295,9 @@ export class ImportStagingDecisionsService {
     });
   }
 
-  requiresTypedConfirmation(kind: string, value: string | null): boolean {
-    if (value !== null) return isTypedConfirmation(kind, value);
+  /** `details`: of the card, for the kinds whose figures say it. */
+  requiresTypedConfirmation(kind: string, value: string | null, details?: unknown): boolean {
+    if (value !== null) return isTypedConfirmation(kind, value, details);
     return kind === 'auto_entries_overlap' || !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind];
   }
 
@@ -303,7 +317,7 @@ export class ImportStagingDecisionsService {
       suggested: valueOf(d.suggested),
       suggested_by: (d.suggested_by as ImportDecisionView['suggested_by']) ?? null,
       options,
-      requires_typed_confirmation: options.some((o) => isTypedConfirmation(d.kind, o.value)),
+      requires_typed_confirmation: options.some((o) => isTypedConfirmation(d.kind, o.value, details)),
       ...(details ? { details } : {}),
     };
   }
