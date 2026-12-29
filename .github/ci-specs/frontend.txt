@@ -440,6 +440,7 @@
 **/pop/utils/receipt-uom-block.util.spec.ts
 **/pos/cart/pos-cart.component.spec.ts
 **/pos/components/cash-session-reversals.component.spec.ts
+**/pos/components/layaway-config-modal/layaway-config-modal.component.spec.ts
 **/pos/components/pos-ai-summary-modal.component.spec.ts
 **/pos/components/pos-cart-modal.component.spec.ts
 **/pos/components/pos-cash-movement-modal.component.spec.ts

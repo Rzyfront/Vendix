@@ -113,6 +113,7 @@ const READERS = {
     `${WEB}/private/modules/store/orders/components/order-refund-modal/order-refund-modal.component.ts`,
   ],
   // Solo leen el backend.
+  'apps/backend/src/domains/store/layaway/layaway-accounting.postgres.integration.spec.ts': [],
   'apps/backend/src/domains/store/workflows/engine/workflow-trigger.emitters.spec.ts': [],
   'apps/backend/src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts': [],
 };
