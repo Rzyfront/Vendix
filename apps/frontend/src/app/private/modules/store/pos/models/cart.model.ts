@@ -397,8 +397,19 @@ export function deliveryTypeToEntregaChoice(
   }
 }
 
+/** QUI-1501 — producto cancelado de la orden cargada: se muestra, nunca se cobra ni se envía. */
+export interface CancelledCartLine {
+  id: number;
+  name: string;
+  quantity: string;
+  total: number;
+  reason: string | null;
+}
+
 export interface CartState {
   items: CartItem[];
+  /** QUI-1501 — cancelados de la orden cargada, solo como información. */
+  cancelledItems?: CancelledCartLine[];
   customer: PosCustomer | null;
   notes: string;
   /**

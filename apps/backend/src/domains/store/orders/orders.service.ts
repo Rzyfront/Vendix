@@ -3408,6 +3408,8 @@ export class OrdersService {
    * cascada). Las adiciones de ESTA orden se borran primero, en la misma tx;
    * las líneas que vuelven sin cambios las recrean anidadas
    * (`toKeptOrderItemOptionsCreate`).
+   *
+   * QUI-1501: las líneas canceladas no se tocan; conservan motivo y fecha.
    */
   private async deleteOrderItemsMappingLockInTx(
     tx: Prisma.TransactionClient,
@@ -3415,9 +3417,11 @@ export class OrdersService {
   ): Promise<void> {
     try {
       await tx.order_item_options.deleteMany({
-        where: { order_item: { order_id: orderId } },
+        where: { order_item: { order_id: orderId, cancelled_at: null } },
       });
-      await tx.order_items.deleteMany({ where: { order_id: orderId } });
+      await tx.order_items.deleteMany({
+        where: { order_id: orderId, cancelled_at: null },
+      });
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -5026,7 +5030,10 @@ export class OrdersService {
             where: { id: order_id },
             select: {
               shipping_cost: true,
-              order_items: { include: { order_item_taxes: true } },
+              order_items: {
+                where: { cancelled_at: null },
+                include: { order_item_taxes: true },
+              },
             },
           });
     if (order_id !== undefined && !order) return null;
@@ -5304,6 +5311,7 @@ export class OrdersService {
         where: { id },
         include: {
           order_items: {
+            where: { cancelled_at: null },
             include: {
               products: { select: { id: true, track_inventory: true } },
               order_item_taxes: true,
@@ -5510,6 +5518,7 @@ export class OrdersService {
         { fulfillment_destination?: string | null }
       >();
       for (const prev of order.order_items ?? []) {
+        if (prev.cancelled_at) continue;
         previousSaleByKey.set(
           `${prev.product_id ?? 'null'}:${prev.product_variant_id ?? 'null'}`,
           prev as { fulfillment_destination?: string | null },
@@ -5693,7 +5702,7 @@ export class OrdersService {
       // (`cart_item_id`, read by the POS) before the new ones are created.
       if (this.orderLineBookings && (newLineBookingItems.length > 0 || retainedBookingIds.length > 0)) {
         const recreatedItems = await tx.order_items.findMany({
-          where: { order_id: id },
+          where: { order_id: id, cancelled_at: null },
           select: { id: true, product_id: true, product_variant_id: true },
         });
         const orderItemIdByLine = pairLinesToOrderItems(dto.items, recreatedItems);
@@ -5734,6 +5743,7 @@ export class OrdersService {
         where: { id },
         include: {
           order_items: {
+            where: { cancelled_at: null },
             include: {
               products: { select: { id: true, track_inventory: true } },
               product_variants: { select: { track_inventory_override: true } },
@@ -7050,7 +7060,7 @@ export class OrdersService {
       //
       //      Round 1 BLOCKER #5.
       const previousItems = await tx.order_items.findMany({
-        where: { order_id: orderId },
+        where: { order_id: orderId, cancelled_at: null },
         include: { order_item_taxes: true, order_item_options: true },
       });
 
@@ -7350,7 +7360,7 @@ export class OrdersService {
       if (itemsWithBooking.length > 0) {
         // Re-read order_items to obtain the freshly minted IDs.
         const newItemsForBooking = await tx.order_items.findMany({
-          where: { order_id: orderId },
+          where: { order_id: orderId, cancelled_at: null },
           select: { id: true, product_id: true, product_variant_id: true },
         });
         const orderItemIdByKey = new Map<string, number>();
@@ -7543,7 +7553,7 @@ export class OrdersService {
       //      500 opaco).
       if (!isDraft) {
         const newItems = await tx.order_items.findMany({
-          where: { order_id: orderId },
+          where: { order_id: orderId, cancelled_at: null },
           include: {
             products: { select: { id: true, track_inventory: true } },
           },
@@ -9961,7 +9971,7 @@ export class OrdersService {
 
   private savedOrderLines(orderId: number) {
     return this.prisma.order_items.findMany({
-      where: { order_id: orderId },
+      where: { order_id: orderId, cancelled_at: null },
       select: {
         product_id: true,
         product_variant_id: true,
@@ -10300,7 +10310,7 @@ export class OrdersService {
     orderId: number,
   ): Promise<void> {
     await tx.order_item_taxes.deleteMany({
-      where: { order_items: { order_id: orderId } },
+      where: { order_items: { order_id: orderId, cancelled_at: null } },
     });
   }
 

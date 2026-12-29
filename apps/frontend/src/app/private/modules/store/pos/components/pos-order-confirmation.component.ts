@@ -2567,7 +2567,8 @@ private authFacade = inject(AuthFacade);
    * tiquete se imprime con campos vacíos — no bloqueamos la venta por eso.
    */
   private buildDispatchTicketData(order: any): DispatchTicketData {
-    const items = (order?.items || order?.order_items || []).map(
+    const lines = order?.items || order?.order_items || [];
+    const items = lines.filter((item: any) => !item.cancelled_at).map(
       (item: any) => ({
         sku:
           item.sku ||

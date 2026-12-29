@@ -6218,7 +6218,7 @@ export class PosComponent {
     // El cobro no devuelve las líneas: se toman de la venta recién cerrada.
     const lines =
       order.items || order.order_items || this.completedOrder()?.items || [];
-    const items = lines.map(
+    const items = lines.filter((item: any) => !item.cancelled_at).map(
       (item: any) => ({
         sku:
           item.sku ||

@@ -137,6 +137,38 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     service = TestBed.inject(PosCartService);
   });
 
+  describe('productos cancelados (QUI-1501)', () => {
+    const line = (id: number, price: number, extra: any = {}) => ({
+      ...buildItem(id, embeddedProduct(id)),
+      id,
+      quantity: 1,
+      unit_price: price,
+      final_unit_price: price,
+      total_price: price,
+      tax_amount_item: 0,
+      ...extra,
+    });
+    const cancelled = { cancelled_at: '2026-12-01T10:00:00Z', cancellation_reason: 'Se arrepintió' };
+
+    it('orden de $50.000 con $20.000 cancelados: abre en $30.000 y el cancelado queda aparte', async () => {
+      await firstValueFrom(service.loadFromOrder(buildOrder([line(1, 30000), line(2, 20000, cancelled)])));
+      const state = service.cartState();
+      expect(state.items.map((item) => item.product.id)).toEqual(['1']);
+      expect(state.summary.total).toBe(30000);
+      expect(state.cancelledItems).toEqual([
+        { id: 2, name: 'Producto 2', quantity: '1', total: 20000, reason: 'Se arrepintió' },
+      ]);
+    });
+
+    it('con todo cancelado abre vacía, sin pedir los productos cancelados', async () => {
+      await firstValueFrom(service.loadFromOrder(buildOrder([{ ...line(2, 20000, cancelled), products: undefined }])));
+      expect(service.cartState().items).toEqual([]);
+      expect(service.cartState().linkedOrderId).toBe(500);
+      expect(service.cartState().cancelledItems?.length).toBe(1);
+      expect(productService.getProductById).not.toHaveBeenCalled();
+    });
+  });
+
   describe('recarga por versión nueva (QUI-1332)', () => {
     const work = () => TestBed.inject(UnsavedWorkService);
     const edited = async () => {

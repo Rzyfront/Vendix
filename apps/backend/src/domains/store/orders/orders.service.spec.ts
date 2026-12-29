@@ -66,7 +66,7 @@ describe('OrdersService', () => {
    */
   const expectOptionsDeletedBeforeLines = (orderId: number) => {
     expect(mockPrismaService.order_item_options.deleteMany).toHaveBeenCalledWith({
-      where: { order_item: { order_id: orderId } },
+      where: { order_item: { order_id: orderId, cancelled_at: null } },
     });
     expect(
       mockPrismaService.order_item_options.deleteMany.mock.invocationCallOrder[0],
@@ -5092,6 +5092,39 @@ describe('OrdersService', () => {
       }
     });
 
+    it('QUI-1501 — el editor conserva las líneas canceladas y no vuelve a apartarles inventario', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      try {
+        arrangeEditableDraft();
+        mockPrismaService.orders.findFirst
+          .mockReset()
+          .mockResolvedValueOnce(editableOrder as any)
+          .mockResolvedValue(persistedOrder as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        const active = { id: 1, product_id: 1, product_variant_id: null, quantity: 1, products: { id: 1, track_inventory: true }, cancelled_at: null };
+        const cancelled = { ...active, id: 2, quantity: 5, cancelled_at: new Date('2026-12-01T10:00:00Z') };
+        mockPrismaService.order_items.findMany.mockImplementation(async ({ where }: any) =>
+          where.cancelled_at === null ? [active] : [active, cancelled],
+        );
+        mockStockLevelManager.reserveStock.mockClear();
+        mockPrismaService.order_items.deleteMany.mockClear();
+
+        await service.updateOrderFromEditor(500, fullDto);
+
+        expect(mockPrismaService.order_items.deleteMany).toHaveBeenCalledWith({
+          where: { order_id: 500, cancelled_at: null },
+        });
+        expect(mockStockLevelManager.reserveStock).toHaveBeenCalledTimes(1);
+        expect(mockStockLevelManager.reserveStock.mock.calls[0][3]).toBe(1);
+      } finally {
+        contextSpy.mockRestore();
+        mockPrismaService.order_items.findMany.mockReset();
+      }
+    });
+
     it('QUI-650 — línea con comanda/movimientos -> 409 ORD_EDIT_LINES_LOCKED_001 sin deleteMany', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -6720,7 +6753,7 @@ describe('OrdersService', () => {
 
         // Desglose borrado ANTES que las líneas, en la misma tx.
         expect(mockPrismaService.order_item_taxes.deleteMany).toHaveBeenCalledWith(
-          { where: { order_items: { order_id: 500 } } },
+          { where: { order_items: { order_id: 500, cancelled_at: null } } },
         );
         const deleteTaxesOrder =
           mockPrismaService.order_item_taxes.deleteMany.mock
@@ -8501,7 +8534,7 @@ describe('OrdersService', () => {
         );
 
         expect(mockPrismaService.order_item_taxes.deleteMany).toHaveBeenCalledWith(
-          { where: { order_items: { order_id: 700 } } },
+          { where: { order_items: { order_id: 700, cancelled_at: null } } },
         );
         expect(
           mockPrismaService.order_item_taxes.deleteMany.mock
@@ -8518,6 +8551,31 @@ describe('OrdersService', () => {
         expect(header.subtotal_amount).toBe(20000);
         expect(header.tax_amount).toBe(3800);
         expect(header.grand_total).toBe(23800);
+      } finally {
+        contextSpy.mockRestore();
+      }
+    });
+
+    it('QUI-1501: PUT items reemplaza solo las líneas activas y no lee las canceladas como previas', async () => {
+      const contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, user_id: 99,
+      } as any);
+      try {
+        arrange();
+        mockPrismaService.orders.findUnique.mockClear();
+        mockPrismaService.order_items.deleteMany.mockClear();
+        await service.updateOrderItems(700, {
+          items: [{ product_id: 1, product_name: 'Test product', quantity: 2, unit_price: 11900, total_price: 23800 }],
+        } as any);
+
+        expect(mockPrismaService.order_items.deleteMany).toHaveBeenCalledWith({
+          where: { order_id: 700, cancelled_at: null },
+        });
+        const reads = (mockPrismaService.orders.findUnique.mock.calls as any[][])
+          .map(([arg]) => arg?.include?.order_items)
+          .filter(Boolean);
+        expect(reads).toHaveLength(2);
+        for (const read of reads) expect(read.where).toEqual({ cancelled_at: null });
       } finally {
         contextSpy.mockRestore();
       }

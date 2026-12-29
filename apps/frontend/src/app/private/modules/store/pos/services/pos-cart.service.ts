@@ -24,6 +24,7 @@ import {
   CartItem,
   CartItemBooking,
   CartSummary,
+  CancelledCartLine,
   CartState,
   CartDiscount,
   AddToCartRequest,
@@ -83,6 +84,7 @@ import {
   ServerSaleTotals,
 } from './pos-api.service';
 import {
+  formatSaleQuantity,
   isLegacyWeightLine,
   isPresentationLine,
   scannedBarcodeOf,
@@ -1727,9 +1729,35 @@ export class PosCartService {
   }
 
   private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
-    return this.restorablePresentations(order).pipe(
-      switchMap((tiers) => this.hydrateOrderLines(order, commit, tiers)),
+    const sale = this.withoutCancelledLines(order);
+    return this.restorablePresentations(sale).pipe(
+      switchMap((tiers) => this.hydrateOrderLines(sale, commit, tiers)),
     );
+  }
+
+  /**
+   * QUI-1501 — una línea cancelada no vuelve a la venta: sale de `order_items`
+   * antes de armar el carrito, las promociones y las reservas, y queda aparte
+   * solo para mostrarla.
+   */
+  private withoutCancelledLines(order: any): any {
+    const rows: any[] = order?.order_items ?? [];
+    const cancelled = rows.filter((row) => row.cancelled_at);
+    if (cancelled.length === 0) return order;
+    return {
+      ...order,
+      order_items: rows.filter((row) => !row.cancelled_at),
+      cancelled_items: cancelled.map((row): CancelledCartLine => {
+        const line = this.mapOrderItemToCartItem(row, null, new Map());
+        return {
+          id: Number(row.id),
+          name: [line.product.name, line.variant_display_name].filter(Boolean).join(' · '),
+          quantity: formatSaleQuantity(line),
+          total: this.roundMoney(line.totalPrice),
+          reason: row.cancellation_reason || null,
+        };
+      }),
+    };
   }
 
   /**
@@ -1779,6 +1807,7 @@ export class PosCartService {
       const linkedState = this.getInitialState();
       const built = {
         ...linkedState,
+        cancelledItems: order?.cancelled_items,
         linkedOrderId: order?.id ?? null,
         linkedOrderNumber: order?.order_number ?? null,
         notes: order?.notes ?? '',
@@ -2052,6 +2081,7 @@ export class PosCartService {
 
     return {
       items: cartItems,
+      cancelledItems: order?.cancelled_items,
       customer: this.mapOrderUsersToCustomer(order),
       notes: order?.notes ?? '',
       internalNotes: order?.internal_notes ?? '',
