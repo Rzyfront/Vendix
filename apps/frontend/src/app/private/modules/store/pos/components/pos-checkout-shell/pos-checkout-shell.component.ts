@@ -3035,6 +3035,12 @@ export class PosCheckoutShellComponent {
     // the cashier is never stuck.
     const stateAny = state as any;
     const pendingBookings = (stateAny?.pendingBookings ?? []) as Array<any>;
+    const savedBookingId = (b: any): number => Number(b?.booking_id ?? b?.id) || 0;
+    // QUI-1501 — una cita guardada va en una sola línea: la que ya es de otra
+    // no se le presta a la línea del mismo servicio que no tiene cita.
+    const takenBookingIds = new Set<number>(
+      state.items.map((it: any) => savedBookingId(it.booking)).filter((id) => id > 0),
+    );
     const findBooking = (item: any) => {
       if (item.booking) return item.booking;
       const productId =
@@ -3042,11 +3048,14 @@ export class PosCheckoutShellComponent {
           ? item.product.id
           : Number(item.product?.id);
       const variantId = item.variant_id ?? null;
-      return pendingBookings.find(
+      const found = pendingBookings.find(
         (b: any) =>
           b.product_id === productId &&
-          (variantId == null || b.product_variant_id == null || b.product_variant_id === variantId),
+          (variantId == null || b.product_variant_id == null || b.product_variant_id === variantId) &&
+          !takenBookingIds.has(savedBookingId(b)),
       );
+      if (savedBookingId(found) > 0) takenBookingIds.add(savedBookingId(found));
+      return found;
     };
     /** CP-POS-SVC-BOOKING-001 — build the atomic booking
      *  block for a cart line. Returns undefined when the line has no

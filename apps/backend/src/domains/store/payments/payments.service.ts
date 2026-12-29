@@ -5890,7 +5890,7 @@ export class PaymentsService {
     storeId: number,
   ): Promise<void> {
     const withOptions = await tx.order_item_options.count({
-      where: { store_id: storeId, order_item: { order_id: orderId } },
+      where: { store_id: storeId, order_item: { order_id: orderId, cancelled_at: null } },
     });
     // QUI-999: restaurants consume add-ons where the line is consumed, so an
     // unscheduled draft with add-ons is a valid sale for them.
