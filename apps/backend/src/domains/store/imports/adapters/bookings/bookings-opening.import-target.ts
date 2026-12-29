@@ -92,6 +92,11 @@ interface TrackedBooking {
 }
 
 const day = (value: Date): string => value.toISOString().slice(0, 10);
+/** Days still to come that the rows ask for, in order. */
+const daysOf = (rows: readonly ImportStagingRow[], today: string): string[] =>
+  rows.map((r) => String(r.data?.date ?? '')).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today).sort();
+/** The writer refuses the hour of a professional: taken, or outside the schedule. It does not say which. */
+const REFUSED_HOUR = /^El horario (?:solicitado|ya) no está disponible/;
 
 /** Reason of a writer's refusal (its 4xx), `null` for a failure of the infrastructure. */
 function refusalOf(error: unknown): string | null {
@@ -149,7 +154,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly reservations: Pick<ReservationsService, 'create' | 'cancelImported'>,
-    private readonly businessHours: Pick<BusinessHoursService, 'loadStoreHours'>,
+    private readonly businessHours: Pick<BusinessHoursService, 'loadStoreHours' | 'loadProviderBlocks'>,
   ) {
     this.reader = new AccountingTableReader(prisma, KEY, () => null);
   }
@@ -209,6 +214,26 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
       now: localTimeString(now, timezone).slice(0, 5),
       // Only the preview warns of them.
       hours: run_id === null ? null : await this.businessHours.loadStoreHours(store_id),
+      ...(run_id === null ? {} : { off: await this.daysOff(db, store_id, providers, rows, today) }),
+    };
+  }
+
+  /** Who has the day off: an exception of that day, or a week that leaves it out (without any week, it is not known). */
+  private async daysOff(db: Db, store_id: number, providers: readonly BookingProvider[], rows: readonly ImportStagingRow[], today: string): Promise<BookingsCatalog['off']> {
+    const said = new Set(rows.flatMap((r) => nameKey(r.data?.provider) ?? []));
+    const ids = providers.filter((p) => p.names.some((n) => said.has(nameKey(n) ?? ''))).map((p) => p.id);
+    const days = daysOf(rows, today);
+    if (ids.length === 0 || days.length === 0) return undefined;
+    const week = new Map<number, Set<number>>();
+    for (const { provider_id, day_of_week } of await this.businessHours.loadProviderBlocks(ids)) week.set(provider_id, (week.get(provider_id) ?? new Set()).add(day_of_week));
+    const exceptions = await db.provider_exceptions.findMany({
+      where: { provider_id: { in: ids }, provider: { store_id }, date: { gte: new Date(days[0]), lte: new Date(days[days.length - 1]) } },
+      select: { provider_id: true, date: true, is_unavailable: true },
+    });
+    const away = new Set(exceptions.filter((e) => e.is_unavailable).map((e) => `${e.provider_id}:${day(e.date)}`));
+    return (provider_id, date) => {
+      const works = week.get(provider_id);
+      return away.has(`${provider_id}:${date}`) || (!!works && !works.has(new Date(`${date}T00:00:00.000Z`).getUTCDay()));
     };
   }
 
@@ -304,7 +329,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
 
   /** Bookings that take their hour on the days of the rows. */
   private async agendaOf(db: Db, store_id: number, rows: readonly ImportStagingRow[], today: string, services: readonly BookableService[]): Promise<AgendaEntry[]> {
-    const days = rows.map((r) => String(r.data?.date ?? '')).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today).sort();
+    const days = daysOf(rows, today);
     if (days.length === 0) return [];
     const reach = daysReachedBy(services.reduce((most, s) => Math.max(most, s.minutes ?? 0), 0));
     const found = await db.bookings.findMany({
@@ -470,16 +495,21 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     else {
       for (const { id } of free) {
         written = await this.write(row_id, { ...booking, provider_id: id }, product_id, before);
-        if (written.error?.code !== 'writer_rejected') break;
+        // Any other reason is of the booking, not of who attends it.
+        if (written.error?.code !== 'writer_rejected' || !REFUSED_HOUR.test(written.error.message)) break;
       }
     }
-    const nobody = !written || (written.error?.code === 'writer_rejected' && (free.length < offers.length || written.error.message === SLOT_UNAVAILABLE_MESSAGE));
-    if (!nobody) return written!;
+    if (written && (written.error?.code !== 'writer_rejected' || !REFUSED_HOUR.test(written.error.message))) return written;
     const { date, start_time, end_time } = booking;
+    const near = catalog.agenda.near(booking.entry).filter((other) => spansOverlap(span, bookingMinuteSpan(other, date)));
+    // Taken by the agenda or by a row ahead; whoever is not, does not attend at that hour.
+    const nobody = offers.every((p) => !free.includes(p) || (!p.concurrent && near.some((other) => other.provider_id === p.id)));
     return {
       row_id,
       status: 'error',
-      error: { code: 'provider_busy', field: 'time', message: `Ningún profesional de «${service.name}» está libre el ${shownDay(date)} de ${start_time} a ${end_time}: cambia la hora o escribe quién la atiende.` },
+      error: nobody
+        ? { code: 'provider_busy', field: 'time', message: `Ningún profesional de «${service.name}» está libre el ${shownDay(date)} de ${start_time} a ${end_time}: cambia la hora o escribe quién la atiende.` }
+        : { code: 'writer_rejected', field: 'time', message: `${SLOT_UNAVAILABLE_MESSAGE} Si ya la acordaste con el cliente, escribe quién la atiende.` },
     };
   }
 
@@ -514,6 +544,8 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
         },
         { source: 'import', notify: false, status: booking.status, ...(booking.contact ? { contact: booking.contact } : {}) },
       );
+      // Whoever the writer chose has that hour taken for the rows that follow.
+      booking.entry.provider_id ??= created.provider_id ?? null;
       const left_pending = booking.status === 'confirmed' && created.status === 'pending';
       return { row_id, status: 'created', entity_id: created.id, ...(left_pending ? { notices: [LEFT_PENDING] } : {}) };
     } catch (error) {

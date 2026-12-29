@@ -38,10 +38,11 @@ interface Setup {
   customers?: BookingCustomer[];
   agenda?: AgendaEntry[];
   hours?: BookingsCatalog['hours'];
+  off?: BookingsCatalog['off'];
 }
-const catalog = ({ services = [service(10, 'Corte'), service(11, 'Tinte completo')], coming_services = [], providers = [ana, luis], customers = [juan], agenda = [], hours = null }: Setup = {}): BookingsCatalog => ({
+const catalog = ({ services = [service(10, 'Corte'), service(11, 'Tinte completo')], coming_services = [], providers = [ana, luis], customers = [juan], agenda = [], hours = null, off }: Setup = {}): BookingsCatalog => ({
   services: new ServiceDirectory(services), coming_services: new Set(coming_services), providers, customers: new CustomerDirectory(customers), agenda: new Agenda(agenda),
-  today: '2026-12-29', now: '15:00', hours,
+  today: '2026-12-29', now: '15:00', hours, off,
 });
 const BASE = { date: '2027-01-15', time: '10:00', service: 'corte', provider: 'ana ruiz', customer_name: 'Juan Pérez' };
 const row = (data: Record<string, unknown>, n = 1): ImportStagingRow => ({
@@ -68,9 +69,11 @@ describe('u6-11 · reglas de las reservas futuras', () => {
     ['10:00 a. m. - 11:00 a. m.', '10:00', '11:00'], ['de 2:30 pm a 3:30 pm', '14:30', '15:30'], ['2:00 pm - 3:00 pm', '14:00', '15:00'], ['8 am / 9 am', '08:00', '09:00'],
     ['15/01/2027 10:00 - 11:00', '10:00', '11:00'], ['desde las 10:00 hasta las 11:00', '10:00', '11:00'], ['10h a 11h30', '10:00', '11:30'], ['10.30-11.30', '10:30', '11:30'],
     ['14:00 - 3:00 pm', '14:00', '15:00'], ['15/01/2027 10:00', '10:00', null], ['2027-01-15T10:00:00.000Z', '10:00', null],
+    // The zone is not the hour it ends.
+    ['2027-01-15T10:00:00-05:00', '10:00', null], ['2027-01-15T10:00-0500', '10:00', null], ['2027-01-15T10:00:00.000+02:00', '10:00', null],
   ])('lee «%s» desde las %s hasta %s', (written, start, end) => expect(parseHours(written)).toEqual({ start, end }));
 
-  it.each(['10:00 11:00 12:00', '10:00 - 11:00 - 12:00', '2:00 - 3:00 pm', '10:00 pm - 11:00', '10 - 11', '10 a 11:00', '10:00 - 1h', '10:00 1h', '10:00 - 25:00', '15/01/2027'])(
+  it.each(['10:00 11:00 12:00', '10:00 - 11:00 - 12:00', '2:00 - 3:00 pm', '10:00 pm - 11:00', '10 - 11', '10 a 11:00', '10:00 - 1h', '10:00 1h', '10:00 - 25:00', '15/01/2027', '2027-01-15T15:00:00+00:00', '2027-01-15T15:00:00-00:00', '2027-01-15 10:00:00-05:00', '2027-01-15 10:00:00-05'])(
     'no adivina «%s»', (written) => expect(parseHours(written)).toBeNull(),
   );
 
@@ -84,10 +87,38 @@ describe('u6-11 · reglas de las reservas futuras', () => {
     expect(plan([{ time: '23:00 - 00:30' }]).all[0].booking).toMatchObject({ end_time: '00:30', entry: { end_date: '2027-01-16' } });
   });
 
+  it.each([[{ time: '11:00', end_time: '1:00' }, 'end_time'], [{ time: '11:00 - 1:00' }, 'time']])(
+    'un fin antes del inicio que daría 14 horas es error, y no le quita la hora a las citas buenas: %j', (first, field) => {
+      const { all, codes } = plan([first, { time: '14:00', customer_name: 'Marta' }, { time: '16:00', customer_name: 'Rosa' }, { time: '23:30', end_time: '00:30', customer_name: 'Pedro' }]);
+      expect(codes).toEqual([['error', 'invalid_time'], ['create', 'booking_contact'], ['create', 'booking_contact'], ['create', 'booking_contact']]);
+      expect(all[0].issues[0]).toMatchObject({
+        field, severity: 'error', message: 'De 11:00 a 01:00 la cita duraría 14 h y terminaría al día siguiente; «Corte» dura 1 h. Escribe las horas como 14:30 o 2:30 p. m.',
+      });
+    },
+  );
+
+  it('cruzar la medianoche solo se acepta con una duración razonable para el servicio', () => {
+    const code = (data: Record<string, unknown>, setup?: Setup) => plan([data], setup).codes[0];
+    expect(code({ time: '23:30', end_time: '01:00' })).toEqual(['create']);
+    expect(code({ time: '22:00', end_time: '01:00' })).toEqual(['create']);
+    expect(code({ time: '22:00', end_time: '01:01' })).toEqual(['error', 'invalid_time']);
+    expect(code({ time: '22:00', end_time: '04:00' }, { services: [service(10, 'Corte', { minutes: 360 })] })).toEqual(['create']);
+    // Without a duration, or in another sheet of the import, it is taken as one hour.
+    expect(code({ time: '11:00', end_time: '1:00' }, { services: [service(10, 'Corte', { minutes: null })] })).toEqual(['error', 'invalid_time']);
+    expect(code({ time: '11:00', end_time: '1:00', service: 'Masaje' }, { coming_services: ['masaje'] })).toEqual(['error', 'invalid_time']);
+    expect(plan([{ time: '11:00', end_time: '1:00', advance: 50000 }]).all[0].issues[0].message).toContain('Traía un anticipo de $50.000');
+  });
+
+  it('avisa si el responsable no trabaja ese día', () => {
+    const { all, codes } = plan([{}, { provider: 'Luis Mora', customer_name: 'Marta' }], { off: (id) => id === ana.id });
+    expect(codes).toEqual([['create', 'provider_day_off'], ['create', 'booking_contact']]);
+    expect(all[0].issues[0]).toMatchObject({ field: 'provider', severity: 'warning', message: 'Ana Ruiz no trabaja el 15/01/2027 según su horario: revisa el día o el responsable.' });
+  });
+
   it('avisa cuando la cita dura mucho más o mucho menos que su servicio, o cae fuera del horario', () => {
-    const { all, codes } = plan([{ time: '11:00', end_time: '1:00' }]);
+    const { all, codes } = plan([{ time: '2:00', end_time: '3:00 pm' }]);
     expect(codes).toEqual([['create', 'booking_length']]);
-    expect(all[0].issues[0].message).toBe('La cita dura 14 h y «Corte» dura 1 h: revisa si la hora es de la mañana o de la tarde.');
+    expect(all[0].issues[0].message).toBe('La cita dura 13 h y «Corte» dura 1 h: revisa si la hora es de la mañana o de la tarde.');
     expect(plan([{ time: '11:00', end_time: '11:10' }, { time: '14:00', end_time: '15:30' }]).codes).toEqual([['create', 'booking_length'], ['create']]);
     // 15/01/2027 is a Friday.
     const hours = new Map([[5, [{ start_time: '08:00', end_time: '18:00' }]]]);
@@ -97,16 +128,16 @@ describe('u6-11 · reglas de las reservas futuras', () => {
 
   it.each([
     ['', 'confirmed'], ['Confirmada', 'confirmed'], ['Agendada', 'confirmed'], ['Pendiente', 'pending'], ['Sin confirmar', 'pending'], ['No confirmada', 'pending'],
-    ['Activa', 'confirmed'], ['Reservado', 'confirmed'],
+    ['Activa', 'confirmed'], ['Reservado', 'confirmed'], ['Programada (pago completo)', 'confirmed'], ['Confirmada - pago cancelado', 'confirmed'],
   ])('el estado «%s» entra como %s', (said, status) => expect(readStatus(said)).toEqual({ status }));
 
   it.each([
     ['Cancelada', 'cancelada'], ['Eliminada', 'cancelada'], ['Inactiva', 'cancelada'], ['Vencida', 'vencida'], ['Expirada', 'vencida'], ['No-show', 'sin asistencia'], ['Ausente', 'sin asistencia'],
-    ['No asistió', 'sin asistencia'], ['Asistió', 'ya atendida'], ['Atendida', 'ya atendida'],
+    ['Completada', 'ya atendida'], ['Pagada y finalizada', 'ya atendida'], ['Cancelada (pago realizado)', 'cancelada'], ['No asistió', 'sin asistencia'], ['Asistió', 'ya atendida'], ['Atendida', 'ya atendida'],
   ])('el estado «%s» no se carga: %s', (said, over) => expect(readStatus(said)).toEqual({ over }));
 
   it('un estado que no se conoce, o «No atendida», entra y lo dice', () => {
-    for (const said of ['No atendida', 'No realizada', 'Sin atender', 'Reprogramada']) expect(readStatus(said)).toEqual({ status: 'confirmed', unknown: true });
+    for (const said of ['No atendida', 'No realizada', 'Sin atender', 'Reprogramada', 'Reagendada', 'Desactivada', 'Desprogramada', 'Desagendada', 'Incompleta', 'Pago completo']) expect(readStatus(said)).toEqual({ status: 'confirmed', unknown: true });
     const [found] = plan([{ status: 'No atendida' }]).all;
     expect(found).toMatchObject({ action: 'create', issues: [{ code: 'status_unknown', severity: 'warning', message: 'No reconocemos el estado «No atendida»: la cita entra confirmada.' }] });
   });

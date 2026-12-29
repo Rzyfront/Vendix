@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import * as fs from 'fs';
 import * as path from 'path';
+import { BadRequestException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
@@ -417,6 +418,14 @@ describeDestructiveE2E('u6-11 · reservas futuras por el runner real (Postgres)'
     expect((await bookingsOf(store)).map((b) => [b.start_time, b.end_time])).toEqual([['10:00', '11:00']]);
   });
 
+  it('de 11:00 a «1:00» es error de su fila, y las otras citas de ese día sí entran', async () => {
+    const { store, cita } = await ready();
+    const { job, seen } = await load(store, [cita({ time: '11:00', end_time: '1:00' }), cita({ time: '14:00' }), cita({ time: '16:00' }), cita({ time: '23:30', end_time: '00:30' })]);
+    expect(seen.rows).toEqual([['error', 'invalid_time'], ['create'], ['create'], ['create']]);
+    expect((await bookingsOf(store)).map((b) => [b.start_time, b.end_time])).toEqual([['14:00', '15:00'], ['16:00', '17:00'], ['23:30', '00:30']]);
+    expect((await messagesOf(job))[0][0]).toContain('la cita duraría 14 h');
+  });
+
   // ── Responsable ──────────────────────────────────────────────────────────
 
   /** Open every day, and Ana and Luis work the hours of the store. */
@@ -456,6 +465,46 @@ describeDestructiveE2E('u6-11 · reservas futuras por el runner real (Postgres)'
     expect(await bookingsOf(store)).toHaveLength(2);
     const [left] = await messagesOf(job);
     expect(left[left.length - 1]).toMatch(/^Ningún profesional de «Corte» está libre el .* de 10:00 a 11:00.* Traía un anticipo de \$20\.000: cárgalo como «Saldos a favor»\.$/);
+  });
+
+  it('dos filas sin responsable toman a los dos libres, y la tercera dice que no queda nadie', async () => {
+    const { store, cita } = await salon();
+    const others = [await customerOf(store, 'Rosa'), await customerOf(store, 'Marta')].map((c) => c.document_number);
+    const { job } = await load(store, [cita({ provider: null }), ...others.map((customer_document) => cita({ provider: null, customer_document }))]);
+    expect(await bookingsOf(store)).toHaveLength(2);
+    expect((await messagesOf(job))[2][0]).toMatch(/^Ningún profesional de «Corte» está libre/);
+  });
+
+  it('si la hora está fuera del horario, no dice que los profesionales están ocupados', async () => {
+    const { store, cita } = await salon();
+    const { job } = await load(store, [cita({ provider: null, time: '20:00' })]);
+    expect(await bookingsOf(store)).toHaveLength(0);
+    const [left] = await messagesOf(job);
+    expect(left[left.length - 1]).toBe('El horario solicitado no está disponible. Elige otra hora. Si ya la acordaste con el cliente, escribe quién la atiende.');
+  });
+
+  it('si el escritor la rechaza por otra causa, la fila dice esa causa y no prueba con los demás', async () => {
+    const { store, luis, cita } = await salon();
+    const rosa = await customerOf(store, 'Rosa');
+    // The row that names Ana is on the next page, so Luis is offered by name.
+    const between = Array.from({ length: 24 }, (_, i) => cita({ date: day(6 + Math.floor(i / 8)), time: `${9 + (i % 8)}:00` }));
+    const real = reservations.create.bind(reservations);
+    const create = jest.spyOn(reservations, 'create').mockImplementation(((dto: any, options: any) =>
+      dto.provider_id === luis.id ? Promise.reject(new BadRequestException('Este servicio dura 2 horas.')) : real(dto, options)) as any);
+    const { job } = await load(store, [cita({ provider: null }), ...between, cita({ customer_document: rosa.document_number })]);
+    expect(create.mock.calls.filter(([dto]) => dto.provider_id === luis.id)).toHaveLength(1);
+    expect((await messagesOf(job))[0]).toEqual(['Este servicio dura 2 horas.']);
+  });
+
+  it('avisa si el responsable tiene ese día libre, por excepción o por su semana', async () => {
+    const { store, ana, luis, cita } = await salon();
+    await db().provider_exceptions.create({ data: { provider_id: ana.id, date: new Date(day(5)), is_unavailable: true } });
+    await db().service_providers.update({ where: { id: luis.id }, data: { uses_store_hours: false } });
+    const weekday = (n: number) => new Date(`${day(n)}T00:00:00.000Z`).getUTCDay();
+    await db().provider_schedules.create({ data: { provider_id: luis.id, day_of_week: weekday(5), start_time: '08:00', end_time: '18:00' } });
+    const { seen } = await load(store, [cita(), cita({ date: day(6) }), cita({ provider: 'Luis Mora', time: '12:00' }), cita({ provider: 'Luis Mora', date: day(6), time: '12:00' })]);
+    expect(seen.rows).toEqual([['create', 'provider_day_off'], ['create'], ['create'], ['create', 'provider_day_off']]);
+    expect(await bookingsOf(store)).toHaveLength(4);
   });
 
   it('una hora fuera del horario de la tienda entra con su responsable y un aviso', async () => {

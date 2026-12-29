@@ -266,6 +266,8 @@ export interface BookingsCatalog {
   now: string;
   /** Hours the store opens, by weekday (0 = Sunday); `null` or empty = not known. */
   hours: ReadonlyMap<number, ClockWindow[]> | null;
+  /** Whether that professional has the day off; absent = not known. */
+  off?: (provider_id: number, date: string) => boolean;
 }
 
 // ─── Rows ───────────────────────────────────────────────────────────────────
@@ -321,6 +323,14 @@ const HOURS = new RegExp(
   String.raw`^(?:(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})(?:t|,? ))?((?:de|desde)(?: las?)? )?${HOUR}(?: ?(?:[-\u2013\u2014/]|(?:a|hasta)(?: las?)?) ?${HOUR})?z?$`,
 );
 
+/**
+ * «2027-01-15T10:00:00-05:00»: what follows is the zone, not the hour it ends.
+ * The hour is the one written, except in UTC, which is not the one of the store.
+ */
+const ZONED = /^(\d{4}-\d{2}-\d{2}t\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?) ?[+-](\d{2}):?(\d{2})?$/;
+/** The same with a space: «10:00:00-05:00» could also be a range. */
+const MAYBE_ZONED = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? ?[+-]\d{2}(?::?\d{2})?$/;
+
 interface ReadHour {
   minutes: number;
   /** Neither «a. m.» nor «p. m.», and it could be either. */
@@ -356,7 +366,9 @@ export function parseHours(raw: unknown): { start: string; end: string | null } 
     return minutes < 1440 ? { start: clock(minutes), end: null } : null;
   }
   const said = written.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[\s\u00a0\u202f]+/g, ' ').trim();
-  const found = HOURS.exec(said);
+  const zoned = ZONED.exec(said);
+  if (MAYBE_ZONED.test(said) || (zoned && Number(zoned[2]) === 0 && Number(zoned[3] ?? 0) === 0)) return null;
+  const found = HOURS.exec(zoned ? zoned[1] : said);
   if (!found) return null;
   const start = hourOf(found.slice(2, 7));
   if (!start) return null;
@@ -374,22 +386,29 @@ export function parseClock(raw: unknown): string | null {
   return read && read.end === null ? read.start : null;
 }
 
+/** From the start of a word: «Desactivada» is not «Activa», nor «Incompleta» «Completa». */
+const starts = (words_: string): RegExp => new RegExp(`(?<![a-z0-9ñ])(?:${words_})`);
 /** «No atendida» is not «Atendida». */
-const unless = (words_: string): RegExp => new RegExp(`(?<!(?:^| )(?:no|sin) (?:fue |ha sido )?)(?:${words_})`);
+const unless = (words_: string): RegExp => new RegExp(`(?<!(?:^| )(?:no|sin) (?:fue |ha sido )?)(?<![a-z0-9ñ])(?:${words_})`);
 const CANCELLED = unless('cancel|anulad|rechazad|eliminad|borrad|inactiv');
 const EXPIRED = unless('vencid|expirad|caducad');
-const MISSED = /no asist|no[ -]?show|inasist|no se presento|incumplid|ausente/;
+const MISSED = starts('no asist|no[ -]?show|inasist|no se presento|incumplid|ausente');
 const ATTENDED = unless('atendid|asistio|asistid|complet|finaliz|realizad|cumplid|terminad|cerrad');
+const PENDING = starts('pendient|por confirmar|sin confirmar|no confirmad');
+const COMING = starts('confirmad|agendad|programad|reservad|activ|aprobad|aceptad|vigente');
+/** «Programada (pago completo)»: it was paid, not attended. */
+const PAID = /(?<![a-z0-9ñ])(?:pagad[oa] complet|(?:pago|abono|anticipo) (?:total )?(?:complet|realizad|cancelad))[a-z]*/g;
 
 /** What the status of the previous system means here; `unknown` = none of the known ones. */
 export function readStatus(raw: unknown): { status: 'pending' | 'confirmed'; unknown?: true } | { over: string } {
-  const said = nameKey(raw) ?? '';
+  const whole = nameKey(raw) ?? '';
+  const said = whole.replace(PAID, '');
   if (CANCELLED.test(said)) return { over: 'cancelada' };
   if (EXPIRED.test(said)) return { over: 'vencida' };
   if (MISSED.test(said)) return { over: 'sin asistencia' };
   if (ATTENDED.test(said)) return { over: 'ya atendida' };
-  if (/pendient|por confirmar|sin confirmar|no confirmad/.test(said)) return { status: 'pending' };
-  const known = said === '' || (/confirmad|agendad|programad|reservad|activ|aprobad|aceptad|vigente/.test(said) && !/reprogramad|(^| )(no|sin) /.test(said));
+  if (PENDING.test(said)) return { status: 'pending' };
+  const known = whole === '' || (COMING.test(said) && !/(^| )(no|sin) /.test(said));
   return { status: 'confirmed', ...(known ? {} : { unknown: true as const }) };
 }
 
@@ -510,17 +529,23 @@ export function clashOf(entry: AgendaEntry, agenda: Agenda, provider: BookingPro
 const length = (minutes: number): string =>
   [Math.floor(minutes / 60) > 0 ? `${Math.floor(minutes / 60)} h` : '', minutes % 60 > 0 ? `${minutes % 60} min` : ''].filter(Boolean).join(' ');
 
+/** A booking that lasts more than this many times its service is not one that crosses midnight: its hour was read wrong. */
+const TOO_LONG = 3;
+
 /** Hours that can be read well and still look wrong: they enter, and the row says it. */
-function oddHours(entry: AgendaEntry, service: BookableService | null, written_end: boolean, hours: BookingsCatalog['hours']): ImportRowIssue[] {
+function oddHours(entry: AgendaEntry, service: BookableService | null, provider: BookingProvider | null, written_end: boolean, { hours, off }: BookingsCatalog): ImportRowIssue[] {
   const { startMin, endMin } = bookingMinuteSpan(entry, entry.date);
   const lasts = endMin - startMin;
   const usual = service?.minutes ?? 0;
-  if (written_end && usual > 0 && (lasts > usual * 3 || lasts * 3 < usual)) {
+  if (written_end && usual > 0 && (lasts > usual * TOO_LONG || lasts * TOO_LONG < usual)) {
     return [issue('time', 'booking_length', `La cita dura ${length(lasts)} y «${service!.name}» dura ${length(usual)}: revisa si la hora es de la mañana o de la tarde.`, 'warning')];
   }
   const weekday = new Date(`${entry.date}T00:00:00.000Z`).getUTCDay();
   if (hours && hours.size > 0 && !isMultiDaySpan(lasts) && !coversSpan(hours as Map<number, ClockWindow[]>, weekday, startMin, endMin)) {
     return [issue('time', 'booking_out_of_hours', `De ${entry.start_time} a ${entry.end_time} tu tienda no está abierta ese día: revisa la hora de la cita.`, 'warning')];
+  }
+  if (provider && off?.(provider.id, entry.date)) {
+    return [issue('provider', 'provider_day_off', `${provider.names[0]} no trabaja el ${shownDay(entry.date)} según su horario: revisa el día o el responsable.`, 'warning')];
   }
   return [];
 }
@@ -582,7 +607,15 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
     if (!last) issues.push(issue('end_time', 'invalid_time', `«${until}» no es una hora clara: escríbela como 14:30 o 2:30 p. m.`));
     else if (read?.end && read.end !== last) issues.push(issue('end_time', 'invalid_time', `«Hora» dice que termina a las ${read.end} y «Hora de fin» dice ${last}: deja una sola.`));
     else if (last === start) issues.push(issue(until ? 'end_time' : 'time', 'invalid_time', 'La cita termina a la misma hora en que empieza.'));
-    else end = { end_time: last, end_date: bookingEndDateFor(date, start, last) };
+    else {
+      end = { end_time: last, end_date: bookingEndDateFor(date, start, last) };
+      const { startMin, endMin } = bookingMinuteSpan({ date, start_time: start, ...end }, date);
+      // «11:00» to «1:00» is not a night of 14 hours, and it would take the hour of the good ones.
+      if (end.end_date && endMin - startMin > minutes * TOO_LONG) {
+        issues.push(issue(until ? 'end_time' : 'time', 'invalid_time',
+          `De ${start} a ${last} la cita duraría ${length(endMin - startMin)} y terminaría al día siguiente; ${service ? `«${service.name}»` : 'su servicio'} dura ${length(minutes)}. Escribe las horas como 14:30 o 2:30 p. m.`));
+      }
+    }
   }
   if (start && written && date === catalog.today && toMinutes(start) < toMinutes(catalog.now)) return past(`${shownDay(date)} a las ${start}`);
 
@@ -645,7 +678,7 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
   const clash = clashOf(entry, catalog.agenda, provider);
   if (clash?.severity === 'error') return out('error', issue(clash.field, clash.code, clash.message));
   if (clash) issues.push(issue(clash.field, clash.code, clash.message, 'warning'));
-  issues.push(...oddHours(entry, service, written_end, catalog.hours));
+  issues.push(...oddHours(entry, service, provider, written_end, catalog));
   if (advance > 0) {
     const how = customer ? 'cárgalo como «Saldos a favor» para que el cliente lo pueda usar.' : 'es un saldo a favor, y quien reserva no es cliente. Primero créalo en Clientes y luego cárgalo como «Saldos a favor».';
     issues.push(issue('advance', 'advance_apart', `El anticipo de $${formatAmount(advance)} no entra con la cita: ${how}`, 'warning'));
