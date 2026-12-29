@@ -40,6 +40,7 @@ import {
   importTableFate,
   importTableName,
   importTableRows,
+  importTableArchived,
   importTableStaysOut,
   importReceivedText,
   importTruncatedText,
@@ -176,6 +177,9 @@ interface FileTableLine {
       <app-expandable-card [(expanded)]="expanded">
         <span slot="header" class="text-sm text-text-primary">
           {{ copy.filesSummary(sources().length, tables().length) }}
+          @if (keptCount() > 0) {
+            <span class="text-text-secondary"> · {{ copy.filesKept(keptCount()) }}</span>
+          }
           @if (outCount() > 0) {
             <span class="text-text-secondary"> · {{ copy.filesNotLoaded(outCount()) }}</span>
           }
@@ -384,10 +388,13 @@ export class ImportFilesPanelComponent {
   private readonly toSee = computed(
     () =>
       this.outCount() +
+      this.keptCount() +
       this.sources().filter((source) => source.pages_unread.length > 0).length +
       this.tables().filter((table) => !!table.received_document).length,
   );
-  readonly outCount = computed(() => this.tables().filter(importTableStaysOut).length);
+  /** Kept in the archive: named apart, as in the summary of «Revisar». */
+  readonly keptCount = computed(() => this.tables().filter(importTableArchived).length);
+  readonly outCount = computed(() => this.tables().filter((table) => importTableStaysOut(table) && !importTableArchived(table)).length);
 
   readonly files = computed(() =>
     this.sources().map((source) => ({

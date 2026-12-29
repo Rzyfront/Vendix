@@ -103,6 +103,18 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
       expect(sent).toEqual([{ table_id: '12', target: 'suppliers' }]);
     });
 
+    it('el encabezado las nombra aparte de las que no se importan, y la tarjeta se abre igual (u5-55)', () => {
+      const header = () => fixture.nativeElement.querySelector('[slot="header"]')!.textContent!.replace(/\s+/g, ' ').trim();
+      show([importTableFixture(), quotes(), out({ table_id: '14', unsupported_kind: 'other', destination: 'archive' })]);
+      expect(header()).toContain('2 hojas se guardan para consulta');
+      expect(header()).not.toContain('no se importa');
+      expect(line('12')).not.toBeNull();
+      const hidden = out({ table_id: '13', unsupported_kind: 'hidden_sheet', destination: 'archive', move_to: [] });
+      fixture.componentRef.setInput('tables', [importTableFixture(), quotes(), hidden]);
+      fixture.detectChanges();
+      expect(header()).toContain('1 hoja se guarda para consulta · 1 hoja no se importa');
+    });
+
     it('una hoja que nadie reconoce se nombra «Este tipo de dato»', () => {
       show([out({ table_id: '12', unsupported_kind: 'other', destination: 'archive', move_to: [] })]);
       expect(line('12').textContent).toContain('Este tipo de dato: Se guarda para consulta');

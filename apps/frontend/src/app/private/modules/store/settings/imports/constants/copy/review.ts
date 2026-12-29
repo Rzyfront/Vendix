@@ -173,6 +173,7 @@ export const IMPORT_REVIEW_COPY = {
   filesTitle: 'Archivos',
   filesSummary: (files: number, tables: number): string =>
     `${plural(files, 'archivo', 'archivos')} · ${plural(tables, 'tabla', 'tablas')}`,
+  filesKept: (n: number): string => plural(n, 'hoja se guarda para consulta', 'hojas se guardan para consulta'),
   filesNotLoaded: (n: number): string => plural(n, 'hoja no se importa', 'hojas no se importan'),
   addFile: 'Agregar archivo',
   removeFile: (name: string): string => `Quitar archivo ${name}`,
