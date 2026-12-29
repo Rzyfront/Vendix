@@ -4,10 +4,12 @@ Necesitas un celular o tablet con Android 8 o más y una impresora térmica de 5
 
 ## Instalar
 
-1. Pasa `vendix-print-android.apk` al equipo (cable, Drive o correo) y tócalo.
+1. Pasa `vendix-print-android-0.1.1.apk` al equipo (cable, Drive o correo) y tócalo.
 2. Android pregunta si permites instalar apps de ese origen: acepta. Si Play Protect avisa que no conoce la app, elige
    «Instalar de todas formas»: todavía no está en Play Store.
-3. ¿Ya tenías una versión anterior y no deja instalar? Desinstálala primero. Tendrás que vincular de nuevo.
+3. ¿Tenías la 0.1.0? **Desinstálala primero, solo esta vez:** la 0.1.1 estrena la firma propia de Vendix y Android no deja
+   ponerla encima. Quita también ese equipo en Vendix, vincula de nuevo y agrega tus impresoras. Las próximas versiones se instalan
+   encima y conservan el vínculo y las impresoras.
 
 ## Vincular
 

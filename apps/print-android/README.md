@@ -44,19 +44,33 @@ ella a los pocos segundos.
 - Las Bluetooth se emparejan en los ajustes de Android; así la app no pide la ubicación.
 - Bluetooth de bajo consumo (BLE) y las impresoras integradas en datáfonos no están incluidas.
 
+## El logo
+
+`logo.png` (encabezado), `icono_frente.png` (ícono de la app y arranque) y `aviso.png` (silueta blanca de las notificaciones)
+salen de `apps/frontend/public/vlogo.png`, el logo oficial, reducido a cada densidad. Si cambia, se rehacen desde ahí.
+
 ## Compilar y probar
 
 Todo corre en GitHub Actions (`.github/workflows/print-android.yml`); no hace falta Android Studio. `ci/prueba_android.py` instala el APK
 en un emulador y lo usa contra el Vendix y la impresora de mentira de `../print/ci`. El APK queda en el artefacto
-`vendix-print-android-apk` y las capturas en `evidencia-android-*`.
+`vendix-print-android-apk` y las capturas en `evidencia-android-*`. `solo-para-pruebas-*` no se instala en ningún equipo.
 
 Un cambio en `core` corre también esta prueba. Lo que se envía a Vendix además del contrato de Windows está en
 `contrato-v1-android.json`.
 
+## La firma
+
+Android solo instala una versión encima de otra si las dos llevan la misma firma. La de Vendix está en los secretos del
+repositorio (`ANDROID_PRINT_KEYSTORE_B64`, `ANDROID_PRINT_KEYSTORE_PASSWORD` y `ANDROID_PRINT_KEY_ALIAS`) y solo la usa el trabajo
+«Firmar», que no compila nada y comprueba la huella. **Si esa llave se pierde, nadie puede actualizar sin desinstalar.**
+
+Sin los secretos (un fork) sale con firma de depuración y el archivo lo dice: `…-firma-de-depuracion.apk`. Ese no se entrega.
+La 0.1.0 llevaba firma de depuración: de ella a una posterior hay que desinstalar y vincular de nuevo, una sola vez.
+
+En cada entrega sube `version` en `nucleo/Cargo.toml`: Android no instala una versión menor que la que ya tiene.
+
 ## Lo que falta para Play Store
 
-- Una llave de firma propia, guardada fuera del repositorio. Hoy se firma con una de depuración que cambia en cada compilación:
-  **para instalar otra versión hay que desinstalar la anterior y vincular de nuevo**.
 - Permiso de red local de Android 17 (`ACCESS_LOCAL_NETWORK`) cuando se apunte a esa versión.
 - Justificar ante Google el servicio en primer plano y la excepción de ahorro de batería.
 - Ficha, política de privacidad y pruebas con impresoras reales.

@@ -19,16 +19,18 @@ android {
         // Una sola versión para la app y su núcleo.
         val version = Regex("""(?m)^version = "(\d+)\.(\d+)\.(\d+)"""").find(nucleo.resolve("Cargo.toml").readText())!!
         val (major, minor, patch) = version.destructured
-        versionName = "$major.$minor.$patch"
-        versionCode = major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
+        // `-Psiguiente`: la misma app como si fuera la próxima versión, para probar que se instala encima.
+        val next = providers.gradleProperty("siguiente").isPresent
+        versionName = "$major.$minor.$patch" + if (next) "-siguiente" else ""
+        versionCode = major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt() + if (next) 1 else 0
         // Los del núcleo. JNA trae otros en los que la app no abriría.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildTypes {
         release {
-            // APK de prueba: la firma de depuración de quien compila. Para publicar hace
-            // falta una llave propia, que nunca va en el repositorio.
+            // La firma de depuración de quien compila. La de Vendix la pone Actions al final
+            // (print-android.yml): la llave nunca va en el repositorio ni pasa por Gradle.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
