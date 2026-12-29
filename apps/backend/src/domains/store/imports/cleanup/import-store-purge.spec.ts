@@ -297,22 +297,28 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
   });
 
   /** A finished import whose archive is due, and its writer. */
-  async function archiving(env: ReturnType<typeof services>) {
+  async function archiving(env: ReturnType<typeof services>, file: { body?: string; received?: number } = {}) {
     const s = await newStore();
-    const { id } = await newRun(s, env.bucket);
+    const { id, archive_key } = await newRun(s, env.bucket);
+    if (file.body) env.bucket.seed(archive_key, Buffer.from(file.body));
+    const received = file.received ?? 1;
     const mine = { run_id: id, store_id: s.store_id };
     await db.import_archive_entries.deleteMany({ where: { store_id: s.store_id } });
     await db.import_archives.deleteMany({ where: mine });
     await db.import_runs.updateMany({ where: { id, store_id: s.store_id }, data: { archive_status: 'pending' } });
-    await db.import_tables.updateMany({ where: mine, data: { row_ledger: { received: 1, first_row: 2, last_row: 2, discarded: [] } } });
-    const writer = new ImportArchiveWriterService(new ImportArchiveRepository(env.prisma), env.s3, env.alerts as any);
-    return { s, write: () => writer.execute({ id, store_id: s.store_id }) };
+    await db.import_tables.updateMany({ where: mine, data: { row_ledger: { received, first_row: received ? 2 : null, last_row: received ? 1 + received : null, discarded: [] } } });
+    const repo = new ImportArchiveRepository(env.prisma);
+    const writer = new ImportArchiveWriterService(repo, env.s3, env.alerts as any);
+    return { s, repo, write: () => writer.execute({ id, store_id: s.store_id }) };
   }
   const isChunk = (input: any) => String(input.Key).endsWith('.ndjson.gz');
 
-  it('si se elimina mientras se archiva, el trozo que llega después no queda suelto en S3 (u6-36)', async () => {
+  it.each([
+    ['con sus filas', {}],
+    ['de una hoja con una sola fila', { body: 'referencia,nombre\n', received: 0 }],
+  ])('si se elimina mientras se archiva, el trozo %s que llega después no queda suelto en S3 (u6-36)', async (_name, file) => {
     const env = services();
-    const { s, write } = await archiving(env);
+    const { s, write } = await archiving(env, file);
     let removed = false;
     env.hooks.before = async (name, input) => {
       if (name !== 'PutObjectCommand' || !isChunk(input) || removed) return;
@@ -339,6 +345,22 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     };
     expect(await write()).toBe('skipped');
     expect(env.alerts.capture.mock.calls.map(([x]) => [x.errorType, x.details.prefix.endsWith('/s1/0.ndjson.gz')])).toEqual([['IMPORT_STORE_FILES_DELETE_FAILED', true]]);
+  });
+
+  it.each([
+    ['al anotar que su original no se puede leer', 'syncStates', { received: 2 }, null],
+    ['al abrir una tabla', 'siblingTables', {}, []],
+  ] as const)('si se elimina justo %s, no se alerta de una tienda que ya no existe (u6-36)', async (_name, before, file, answer) => {
+    const env = services();
+    const { s, repo, write } = await archiving(env, file);
+    const step = jest.spyOn(repo as any, before).mockImplementationOnce(async () => {
+      await env.remove.tienda(s);
+      return answer as any;
+    });
+    expect(await write()).toBe('skipped');
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(await filesOf(env.s3, s)).toBe(0);
+    expect(env.alerts.capture).not.toHaveBeenCalled();
   });
 
   it('desactivar la tienda no borra nada: el barrido conserva los originales', async () => {

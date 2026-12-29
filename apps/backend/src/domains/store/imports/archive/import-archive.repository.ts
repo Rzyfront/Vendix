@@ -88,6 +88,9 @@ export interface ArchiveCursor {
 
 type RunRef = Pick<ArchiveRun, 'id' | 'store_id'>;
 
+/** The store or the import was deleted meanwhile: there is nothing to archive. */
+export class ImportArchiveGoneError extends Error {}
+
 /**
  * Times in a row an original is read without success before nobody tries
  * again by itself: a damaged file does not get better. S3 or the database
@@ -256,6 +259,7 @@ export class ImportArchiveRepository {
         ON CONFLICT ("run_id", "source_id", "table_key") DO UPDATE SET "status" = 'writing', "updated_at" = now()
         RETURNING a."id"`,
     );
+    if (!archive) throw new ImportArchiveGoneError();
     const chunks = await importScopedQueryRaw<{ chunk: number }[]>(
       this.db,
       importScopedSql`SELECT DISTINCT e."chunk" FROM "import_archive_entries" e
@@ -337,6 +341,7 @@ export class ImportArchiveRepository {
             SET "row_count" = a."row_count" + 1, "status" = EXCLUDED."status", "updated_at" = now()
           RETURNING a."id", a."row_count" AS times`,
       );
+      if (!archive) throw new ImportArchiveGoneError();
       await importScopedExecuteRaw(
         tx,
         importScopedSql`INSERT INTO "import_archive_entries" ("archive_id", "store_id", "organization_id", "row_number", "reason")
@@ -348,7 +353,7 @@ export class ImportArchiveRepository {
     }, SYNC_TX);
   }
 
-  /** The import changed, or its original was read after all: the count starts again. */
+  /** The import changed, its original was read after all or its owner deleted it: the count starts again. */
   async forgetUnreadable(run: RunRef, sourceId?: number): Promise<void> {
     const store = { store_id: run.store_id };
     const mine = { ...UNREADABLE, run_id: run.id, ...(sourceId === undefined ? {} : { source_id: sourceId }) };

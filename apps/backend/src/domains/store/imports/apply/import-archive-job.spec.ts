@@ -283,6 +283,13 @@ describeTwoStores('Pedir el archivo histórico · Postgres (u6-02)', () => {
       expect(await asks()).toBe(true);
       await h.tx.import_archives.updateMany({ where: { id, store_id: h.a.store_id }, data: { row_count: IMPORT_ARCHIVE_MAX_UNREADABLE } });
       expect(await asks()).toBe(false);
+      // Its owner deletes it: one more turn closes the archive, there is nothing left to read.
+      const deletes = (archive_deleted_at: Date | null) =>
+        h.tx.import_sources.updateMany({ where: { id: source_id, store_id: h.a.store_id }, data: { archive_deleted_at } });
+      await deletes(new Date());
+      expect(await asks()).toBe(true);
+      await deletes(null);
+      expect(await asks()).toBe(false);
       await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: h.a.store_id }, data: { archive_status: 'pending' } });
       expect(await asks()).toBe(true);
     });

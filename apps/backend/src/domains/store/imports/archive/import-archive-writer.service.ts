@@ -19,6 +19,7 @@ import {
   IMPORT_ARCHIVE_MAX_UNREADABLE,
   IMPORT_ARCHIVE_NOT_FULLY_READ,
   IMPORT_ARCHIVE_ORIGINAL_KEY,
+  ImportArchiveGoneError,
   ImportArchiveRepository,
   type ArchiveCursor,
   type ArchiveHead,
@@ -40,8 +41,6 @@ export type ImportArchiveOutcome = 'complete' | 'chained' | 'failed' | 'skipped'
 /** The worker is closing or the job is long: the next delivery goes on from the last chunk. */
 class ArchiveStop extends Error {}
 class ArchiveSecretMissingError extends Error {}
-/** The store or the import was deleted meanwhile: there is nothing to archive. */
-class ArchiveGone extends Error {}
 /** What was read is not what the analysis received. */
 class ArchiveRowCountError extends Error {}
 
@@ -52,6 +51,9 @@ interface Unreadable {
   message: string;
 }
 
+/** The file is not where it was kept. */
+const MISSING = 'original_missing';
+
 /**
  * Why an original cannot be read however many times it is tried; `null` for the
  * rest (S3 or the database down, a deploy), which ends by itself.
@@ -60,7 +62,7 @@ function unreadableReason(error: unknown): string | null {
   if (error instanceof ImportExtractError) return error.reason === 'cancelled' ? null : error.reason;
   if (error instanceof ArchiveRowCountError) return 'row_count';
   const name = (error as { name?: unknown } | null)?.name;
-  return name === 'NoSuchKey' || name === 'NotFound' ? 'original_missing' : null;
+  return name === 'NoSuchKey' || name === 'NotFound' ? MISSING : null;
 }
 
 /**
@@ -128,6 +130,7 @@ export class ImportArchiveWriterService {
    */
   async execute(ref: { id: number; store_id: number }, stop: () => boolean = () => false, deaths = 0): Promise<ImportArchiveOutcome> {
     const run = await this.repo.run(ref);
+    if (!run) this.halfway.delete(ref.id);
     if (!run || run.archive_status === null || run.archive_status === 'complete') return 'skipped';
     if (deaths >= IMPORT_ARCHIVE_ALERT_DEATHS) {
       this.tell(run, 'IMPORT_ARCHIVE_INTERRUPTED', 'El archivo histórico de una importación se corta siempre antes de terminar', `Se cortó ${deaths} veces seguidas. La carga sí terminó y se sigue intentando.`);
@@ -157,7 +160,7 @@ export class ImportArchiveWriterService {
       return 'chained';
     } catch (error) {
       if (error instanceof ArchiveStop) return 'chained';
-      if (error instanceof ArchiveGone) return 'skipped';
+      if (error instanceof ImportArchiveGoneError) return 'skipped';
       await this.failed(run, error);
       return 'failed';
     }
@@ -173,10 +176,13 @@ export class ImportArchiveWriterService {
     if (!(await this.repo.move(run, ['writing'], 'failed'))) return false;
     const least = Math.min(...times);
     if (least <= IMPORT_ARCHIVE_MAX_UNREADABLE) {
+      const kept = files.some((f) => f.reason === MISSING)
+        ? 'El archivo guardado no está en su lugar: hay que buscarlo en las versiones de S3.'
+        : 'El original sigue guardado.';
       const next =
         least < IMPORT_ARCHIVE_MAX_UNREADABLE
           ? ''
-          : ` Ya se intentó ${least} veces seguidas: no se intenta más hasta que la importación cambie. El original sigue guardado.`;
+          : ` Ya se intentó ${least} veces seguidas: no se intenta más hasta que la importación cambie. ${kept}`;
       this.tell(run, 'IMPORT_ARCHIVE_FAILED', FAILED_TITLE, `${files[0].message.slice(0, 300)}${next}`);
     }
     return true;
@@ -218,8 +224,9 @@ export class ImportArchiveWriterService {
     const unreadable: Unreadable[] = [];
     for (const source of await this.repo.sources(run)) {
       if (source.archive_deleted_at) {
-        // What an earlier attempt left half-written never says that it is still being written.
+        // What an earlier attempt left half-written never says that it is still being written, nor that it is tried again.
         await this.repo.failOpen(run, source.id);
+        await this.repo.forgetUnreadable(run, source.id);
         continue;
       }
       if (await this.repo.isSourceArchived(run, source.id)) continue;
@@ -230,13 +237,14 @@ export class ImportArchiveWriterService {
         if (run.parent_run_id === null) await this.writeSource(run, source, file);
         else await this.writeAddedByHand(run, source, file);
       } catch (error) {
-        if (error instanceof ArchiveStop || error instanceof ArchiveGone) throw error;
+        if (error instanceof ArchiveStop || error instanceof ImportArchiveGoneError) throw error;
         // Its owner deleted the original meanwhile: there is nothing left to read.
         const deleted = await this.repo.originalDeleted(run, source.id);
         const reason = deleted ? null : unreadableReason(error);
         if (!deleted && reason === null) throw error;
         await this.repo.failOpen(run, source.id);
         if (reason !== null) unreadable.push({ source, reason, message: String((error as Error)?.message ?? error) });
+        else await this.repo.forgetUnreadable(run, source.id);
         continue;
       }
       await file.close();
@@ -609,7 +617,8 @@ class SourceArchive {
   }
 
   /**
-   * After a chunk that left no row in the index: with the store or the import
+   * After a chunk that left no row in the index (S3 or the database failed, or
+   * its only row was taken as the header): with the store or the import
    * gone, whoever deleted its files may have passed before this one arrived.
    */
   async assertThere(key: string): Promise<void> {
@@ -619,7 +628,7 @@ class SourceArchive {
     } catch (error) {
       tellStoreFilesLeft({ id: this.run.store_id, organization_id: this.run.organization_id }, key, error, this.alerts);
     }
-    throw new ArchiveGone();
+    throw new ImportArchiveGoneError();
   }
 
   /** A document that was not read whole is also an entry that leads to its original. */
@@ -728,7 +737,7 @@ class TableSink {
       await s3.putObjectEncrypted(key, gzipSync(Buffer.from(body, 'utf8')), CHUNK_CONTENT_TYPE);
       indexed = await repo.insertEntries(run, this.opened.id, rows.map((row) => ({ row_number: row.n, chunk, reason: null, ...indexer.read(row.c) })));
     } finally {
-      if (indexed === 0 && rows.length) await this.file.assertThere(key);
+      if (indexed === 0) await this.file.assertThere(key);
     }
     // After the chunk, never before: a delivery that only finds written ones still moves on.
     if (this.file.stop()) throw new ArchiveStop();

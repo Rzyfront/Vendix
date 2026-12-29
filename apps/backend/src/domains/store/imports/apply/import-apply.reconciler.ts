@@ -718,9 +718,11 @@ export class ImportApplyReconciler {
           { store_id: run.store_id },
           { run_id: run.id, table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, status: 'failed', row_count: { gt: 0 } },
         ),
-        select: { row_count: true },
+        select: { row_count: true, source: { select: { archive_deleted_at: true } } },
       });
-      if (unreadable.length > 0 && unreadable.every((a) => a.row_count >= IMPORT_ARCHIVE_MAX_UNREADABLE)) {
+      // Once its owner deletes it there is nothing left to read, and the next attempt closes the archive.
+      const stopped = unreadable.every((a) => a.row_count >= IMPORT_ARCHIVE_MAX_UNREADABLE && a.source.archive_deleted_at === null);
+      if (unreadable.length > 0 && stopped) {
         await this.redis.set(wait, '1', 'EX', ARCHIVE_BACKOFF_MAX_SECONDS).catch(() => null);
         return false;
       }

@@ -951,7 +951,7 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
           expect(await w.status(run)).toBe('failed');
           expect(w.alerts.capture).toHaveBeenCalledTimes(Math.min(time, IMPORT_ARCHIVE_MAX_UNREADABLE));
         }
-        expect(w.alerts.capture.mock.calls.at(-1)![0].message).toContain('no se intenta más');
+        expect(w.alerts.capture.mock.calls.at(-1)![0].message).toMatch(/no se intenta más .* El original sigue guardado\.$/);
         const mark = (await w.archives(run)).find((a) => a.source_id === source && a.table_key === 'original')!;
         expect([mark.status, mark.row_count, mark.name]).toEqual(['failed', IMPORT_ARCHIVE_MAX_UNREADABLE + 2, 'dañado ••••.csv']);
         expect((await w.entries(mark.id)).map((e) => [e.row_number, e.chunk, e.reason])).toEqual([[1, null, 'row_count']]);
@@ -967,6 +967,44 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         await w.keep(run, source, 'productos.csv', body, 'text/csv');
         expect(await w.write(run)).toBe('complete');
         expect((await w.archives(run)).filter((a) => a.source_id === source).map((a) => [a.table_key, a.status, a.row_count])).toEqual([['s1', 'complete', 3]]);
+      });
+    });
+
+    it('si lo que falta es el original, la alerta del tope no dice que sigue guardado', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run, source } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA-1\n'), undefined, 'text/csv');
+        // Nobody left a copy there.
+        await h.tx.import_sources.updateMany({ where: { id: source, store_id: run.store_id }, data: { archive_key: `${importSourceArchiveKey(run, source)}-perdido` } });
+        for (let time = 0; time < IMPORT_ARCHIVE_MAX_UNREADABLE; time += 1) expect(await w.write(run)).toBe('failed');
+        const { message } = w.alerts.capture.mock.calls.at(-1)![0];
+        expect(message).toContain('no se intenta más');
+        expect(message).toContain('no está en su lugar');
+        expect(message).not.toContain('sigue guardado');
+      });
+    });
+
+    it('si el dueño elimina un original que no se podía leer, el archivo se cierra y nada dice que falló', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const remove = (source: number) =>
+          h.tx.import_sources.updateMany({ where: { id: source, store_id: h.a.store_id }, data: { archive_deleted_at: new Date() } });
+        // Before the cap, at the cap, and while it is being read.
+        for (const [times, meanwhile] of [[2, false], [IMPORT_ARCHIVE_MAX_UNREADABLE, false], [2, true]] as const) {
+          const { run, source } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA-1\nA-2\n'), undefined, 'text/csv');
+          await w.keep(run, source, 'productos.csv', Buffer.from('sku\nA-1\n'), 'text/csv');
+          for (let time = 0; time < times; time += 1) expect(await w.write(run)).toBe('failed');
+          expect((await w.archives(run)).map((a) => [a.table_key, a.status, a.row_count])).toContainEqual(['original', 'failed', times]);
+          if (meanwhile) {
+            w.hooks.before = async (name) => {
+              if (name === 'GetObjectCommand') await remove(source);
+            };
+          } else await remove(source);
+          expect(await w.write(run)).toBe('complete');
+          w.hooks.before = undefined;
+          expect((await w.archives(run)).filter((a) => a.table_key === 'original')).toEqual([]);
+          expect(await w.status(run)).toBe('complete');
+        }
       });
     });
 
@@ -1026,8 +1064,9 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
         const sheets: Record<string, string[][]> = {
-          'Ventas 52_123_456': [['Factura', 'Total'], ['FV-1 - 52123456', '1'], ['PPT 5212345', '1'], ['PEP 912345678901234', '1'], ['PA AB123456', '1'], ['FV-120', '1']],
-          'PPT 5212345': [['Documento externo', 'Total'], ['52123456', '1'], ['OC 45', '1']],
+          'Ventas 52_123_456': [['Factura', 'Total'], ['FV-1 - 52123456', '1'], ['PPT 5212345', '1'], ['PEP 912345678901234', '1'], ['PA AB123456', '1'], ['PPT N° 5212345', '1'], ['Cliente 52123456', '1'], ['FV-1 - 52-123-456', '1'], ['FV-120', '1']],
+          'PPT 5212345': [['Documento externo', 'Total'], ['52123456', '1'], ['52123456 Ana', '1'], ['OC 45', '1']],
+          'CC–52–123–456': [['Factura', 'CardCode'], ['52123456', '52123456']],
           Clientes: [['Factura', 'Código cliente'], ['52123456', '52123456'], ['SETP 990000001', '52123456']],
           Ids: [['Factura', 'Id Cliente'], ['FV-121', '52123456']],
         };
@@ -1035,7 +1074,7 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         expect(await w.write(run)).toBe('complete');
         const text = async (table: string) => (await h.tx.$queryRawUnsafe<{ row: string }[]>(`SELECT t::text AS row FROM ${table} t`)).map((r) => r.row).join('\n');
         const all = `${await text('import_archives')}\n${await text('import_archive_entries')}`;
-        for (const document of ['52123456', '52_123_456', '5212345', '912345678901234', 'AB123456']) expect(all).not.toContain(document);
+        for (const document of ['52123456', '52_123_456', '52-123-456', '52–123–456', '5212345', '912345678901234', 'AB123456']) expect(all).not.toContain(document);
         const entries = (await Promise.all((await w.archives(run)).map((a) => w.entries(a.id)))).flat();
         expect(entries.map((e) => e.document_number).filter(Boolean)).toEqual(['FV-120', 'OC 45', 'SETP 990000001', 'FV-121']);
         expect(entries.at(-1)!.document_hmac).toBe(importDocumentHmac(importArchiveSecret()!, h.a.store_id, '52123456'));
