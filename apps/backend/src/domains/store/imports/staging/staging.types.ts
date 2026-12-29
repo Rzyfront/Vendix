@@ -82,6 +82,8 @@ export const IMPORT_TARGET_NOTICES = {
   inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
   /** Using a wallet books nothing in this store: the opening advances would stay open (PERLA-O6 e.9). */
   walletFlowOff: 'imports.notice.wallet_flow_off',
+  /** The payments and the delivery of a layaway plan book nothing in this store (PERLA-O6 e.9). */
+  layawayFlowOff: 'imports.notice.layaway_flow_off',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);

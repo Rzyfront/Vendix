@@ -438,7 +438,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const lines = await query<{ account_code: string; account_name: string; source: RecordedAmount['source']; tax_id: string | null; name: string | null; net: unknown; until: string }>(
       db,
       importScopedSql`SELECT c."code" AS account_code, c."name" AS account_name,
-          CASE WHEN e."source_type" = 'inventory.adjusted' THEN 'stock' WHEN e."source_type" IN ('import_opening_wallet', 'import_opening_layaway') THEN 'advances' ELSE 'portfolio' END AS source,
+          CASE WHEN e."source_type" = 'inventory.adjusted' THEN 'stock' WHEN e."source_type" = 'import_opening_wallet' THEN 'advances' WHEN e."source_type" = 'import_opening_layaway' THEN 'layaway' ELSE 'portfolio' END AS source,
           l."third_party_tax_id" AS tax_id, MAX(l."third_party_name") AS name, SUM(l."debit_amount" - l."credit_amount")::text AS net,
           to_char(MAX(e."entry_date"), 'YYYY-MM-DD') AS until
         FROM "accounting_entries" e
@@ -726,7 +726,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       rows,
       excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       recorded: recorded.amounts,
-      without_entry: await this.advancesText(db, tenant, shared, openings.filter((o) => o.replaceable).map((o) => o.entry_id), 'Verifica que el balance nuevo también traiga esos anticipos'),
+      without_entry: await this.advancesText(db, tenant, shared, openings.filter((o) => o.replaceable).map((o) => o.entry_id), 'Si era ese balance, verifica que el nuevo también traiga esos anticipos'),
       accounts,
       decisions,
       cutoff,

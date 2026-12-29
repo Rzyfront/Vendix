@@ -9,7 +9,7 @@ import {
   writeAutoEntriesChoice,
   type AutoEntriesChoice,
 } from '../../accounting/auto-entries-choice';
-import { PORTFOLIO_OVERLAP_KIND, otherAccountsText, portfolioLoadValue, type LivePortfolio } from '../../accounting/portfolio-overlap';
+import { PORTFOLIO_OVERLAP_KIND, otherAccountsText, portfolioOwnName, portfolioLoadValue, type LivePortfolio } from '../../accounting/portfolio-overlap';
 import { sharedBooksNotice, sharedBooksText } from '../../accounting/shared-books';
 import type {
   FieldSpec,
@@ -1037,7 +1037,7 @@ function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfol
       const own = drafts.filter((d) => moves(d, p));
       const lines = own.flatMap((d) => d.lines).filter((l) => l.account_code.startsWith(p.prefix));
       const net = lines.reduce((total, l) => total.plus(l.debit).minus(l.credit), ZERO);
-      const others = otherAccountsText([...new Set(lines.map((l) => l.account_code))].sort(), p.accounts);
+      const others = otherAccountsText([...new Set(lines.map((l) => l.account_code))].sort(), p.accounts, p.advances);
       return { ...p, entries: own.length, others, net: p.side === 'debit' ? net : net.negated() };
     })
     .filter((p) => p.entries > 0);
@@ -1048,13 +1048,14 @@ function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfol
   const load = portfolioLoadValue(found);
   const what = both([
     ...(found.some((p) => !p.advances) ? ['cartera de apertura'] : []),
-    ...(found.some((p) => p.advances) ? ['saldos a favor de clientes'] : []),
+    ...(found.some((p) => p.advances === 'wallets') ? ['saldos a favor de clientes'] : []),
+    ...(found.some((p) => p.advances === 'layaway') ? ['planes separe'] : []),
   ]);
   const card: Omit<JournalCard, 'impact'> = {
     kind: PORTFOLIO_OVERLAP_KIND,
     message:
       `Ya cargaste ${what} con su asiento y ${plural(count, 'asiento de tu archivo mueve', 'asientos de tu archivo mueven')} la misma cuenta: contaría dos veces. ` +
-      found.map((p) => `${p.label} (${p.prefix}) al ${formatDay(p.until)}: $${formatAmount(p.amount)} de ${p.advances ? 'tus saldos a favor' : 'tu cartera'} y $${formatAmount(p.net)} de estos asientos${p.others && `. ${p.others}`}`).join('. '),
+      found.map((p) => `${p.label} (${p.prefix}) al ${formatDay(p.until)}: $${formatAmount(p.amount)} de ${portfolioOwnName(p.advances)} y $${formatAmount(p.net)} de estos asientos${p.others && `. ${p.others}`}`).join('. '),
     options: [
       { value: JOURNAL_VALUES.exclude, label: count === 1 ? 'No cargar ese asiento' : 'No cargar esos asientos', description: `Recomendada: ${accounts} se queda como está. Se dejan por fuera completos, también sus otras cuentas.` },
       { value: load, label: count === 1 ? 'Cargarlo' : 'Cargarlos', description: `Entiendo que ${accounts} suma los dos valores.` },

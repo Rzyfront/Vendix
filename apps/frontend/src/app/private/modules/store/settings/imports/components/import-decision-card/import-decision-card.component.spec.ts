@@ -331,7 +331,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
-      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances',
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'layaway_stock',
       'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];
@@ -486,11 +486,14 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     });
   });
 
-  it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {
+  it('documentos o planes separe repetidos: lo que se acepta con CARGAR habla de ellos, no de inventario', () => {
     const card = (details: Record<string, unknown>) => importDecisionFixture({ kind: 'opening_double_count', details });
     const where = { sheet: '', column: '' };
     expect(importDecisionText(card({ documents: 2 }), where).name).toBe('Documentos repetidos');
     expect(importTypedConsequence(card({ documents: 2 }))).toBe('Esos documentos quedarán dos veces en Cartera');
+    expect(importDecisionText(card({ plans: 1 }), where).name).toBe('Planes separe repetidos');
+    expect(importTypedConsequence(card({ plans: 1 }))).toContain('Esos planes separe quedarán dos veces');
+    expect(importTypedConsequence(card({ sources: ['layaway'] }))).toBe('Lo que ya registraste quedará dos veces en tu contabilidad');
     expect(importDecisionText(card({ count: 3 }), where).name).toBe('Saldos ya registrados');
     expect(importTypedConsequence(card({ count: 3 }))).toBe('Inventario y cartera quedarán dos veces');
   });

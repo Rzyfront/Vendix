@@ -824,6 +824,10 @@ const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportD
     title: '¿Tu balance ya incluye los anticipos de clientes?',
     name: 'Anticipos de clientes',
   },
+  layaway_stock: {
+    title: 'No hay unidades suficientes para reservar los productos de estos planes separe',
+    name: 'Unidades para planes separe',
+  },
   opening_exists: { title: 'Parece que ya cargaste saldos iniciales', name: 'Saldos iniciales anteriores' },
   opening_overlap: {
     title: 'Ya hay asientos hasta esa fecha; los saldos iniciales se sumarán a ellos',
@@ -886,6 +890,10 @@ const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>
 const repeatsBalances = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
   decision.kind === 'opening_double_count' && Number(decision.details?.['wallets'] ?? 0) > 0;
 
+/** The card of the layaway plans that look like one already there (u6-10). */
+const repeatsLayaways = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
+  decision.kind === 'opening_double_count' && Number(decision.details?.['plans'] ?? 0) > 0;
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'> & { column?: string | null },
@@ -914,7 +922,13 @@ export function importDecisionText(
     return { title: detail(decision, 'message') || card.title, name: code ? `${card.name} en ${code}` : card.name };
   }
   if (card) {
-    const name = repeatsDocuments(decision) ? 'Documentos repetidos' : repeatsBalances(decision) ? 'Saldos a favor repetidos' : card.name;
+    const name = repeatsDocuments(decision)
+      ? 'Documentos repetidos'
+      : repeatsBalances(decision)
+        ? 'Saldos a favor repetidos'
+        : repeatsLayaways(decision)
+          ? 'Planes separe repetidos'
+          : card.name;
     return { title: detail(decision, 'message') || card.title, name };
   }
   switch (decision.kind) {
@@ -985,7 +999,7 @@ export function importDecisionText(
 /** What the person accepts by typing CARGAR; it is shown next to the field. */
 const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], string>>> = {
   opening_double_count: 'Inventario y cartera quedarán dos veces',
-  opening_includes_advances: 'Tu contabilidad trae menos de lo que dices que incluye: al usar esos saldos, la cuenta quedará en contra por lo que falta',
+  opening_includes_advances: 'Tu contabilidad trae menos de lo que dices que incluye: al usar esos anticipos, la cuenta quedará en contra por lo que falta',
   opening_exists: 'Los saldos iniciales quedarán dos veces',
   opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
@@ -1021,8 +1035,9 @@ export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind'
   if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
   if (decision.kind === 'opening_double_count' && value?.startsWith('absent_ok:')) return 'Si es lo mismo, esas cuentas quedarán dos veces';
   if (repeatsBalances(decision)) return 'Esos clientes quedarán con los dos saldos a favor';
+  if (repeatsLayaways(decision)) return 'Esos planes separe quedarán dos veces: sus productos apartados y lo abonado se cuentan de nuevo';
   const sources = decision.details?.['sources'];
-  if (decision.kind === 'opening_double_count' && Array.isArray(sources) && sources.includes('advances')) {
+  if (decision.kind === 'opening_double_count' && Array.isArray(sources) && (sources.includes('advances') || sources.includes('layaway'))) {
     return 'Lo que ya registraste quedará dos veces en tu contabilidad';
   }
   if (decision.kind === 'portfolio_overlap' && PORTFOLIO_INCLUDED.test(value ?? '')) {

@@ -1,6 +1,13 @@
 import type { EffectKind, ImportRevertNode, RevertBlockReason } from '../contracts/imports-contract';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 
+/** The stock is set aside in a layaway plan that stays: its `ref` is the plan. */
+export const LAYAWAY_RESERVED_KEY = 'imports.revert.stock.layaway_reserved';
+/** `number` = «LAY-00012», for who may read the plans. */
+export function importRevertLayawayText(number: string | null): string {
+  return `Está apartado en ${number ? `el plan separe ${number}` : 'un plan separe'}: deshaz también ese plan o cancélalo desde Planes separe`;
+}
+
 /**
  * Words of the undo that leave the server (§14.9): the file of what stays and
  * the messages the adapters store as a key. Same texts as the screen
@@ -94,6 +101,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'imports.revert.expenses.payment_registered': 'Ya se pagó; gestiónalo desde Gastos',
   'imports.revert.stock.entry_without_entity': 'Su asiento no se puede anular desde aquí; revísalo en Contabilidad',
   'imports.revert.stock.effect_incomplete': 'Falta información de la carga para devolver este inventario; ajústalo desde Inventario',
+  [LAYAWAY_RESERVED_KEY]: importRevertLayawayText(null),
   'imports.revert.stock.cost_changed': 'El costo cambió después de la carga',
   [IMPORT_REVERT_ENTRY_KEYS.own_month]: 'Mueve inventario y su mes está cerrado: reábrelo en Contabilidad y vuelve a deshacer',
   [IMPORT_REVERT_ENTRY_KEYS.displaced]: 'Mueve inventario y se anuló en Contabilidad con fecha de otro mes: reabre su mes si está cerrado, anula esa anulación y vuelve a deshacer este mismo mes',
@@ -114,6 +122,10 @@ const BEFORE_UNDO: Readonly<Partial<Record<ImportRevertNode, Partial<Record<Reve
   wallets_opening: {
     used_downstream: 'El cliente ya usó parte de ese saldo o lo tiene apartado en una venta',
     changed_after_import: 'La billetera del cliente está desactivada; actívala para deshacer su saldo',
+  },
+  layaway_opening: {
+    payment_registered: 'Ya recibió abonos en Vendix; cancélalo desde Planes separe',
+    used_downstream: 'Ya se terminó o se canceló en Planes separe',
   },
 };
 

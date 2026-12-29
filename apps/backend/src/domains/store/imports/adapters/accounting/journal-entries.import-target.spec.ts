@@ -121,7 +121,7 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   });
 
   it('saldos a favor ya cargados (u6-09): la misma pregunta por su cuenta exacta, con su nombre', () => {
-    const portfolio = [{ prefix: '280505', accounts: ['280505'], label: 'Saldos a favor de clientes', until: '2026-10-15', amount: D(100), side: 'credit' as const, advances: true }];
+    const portfolio = [{ prefix: '280505', accounts: ['280505'], label: 'Saldos a favor de clientes', until: '2026-10-15', amount: D(100), side: 'credit' as const, advances: 'wallets' as const }];
     const p = plan(pair('RC', 100, '15/10/2026', ['110505', '280505']), { portfolio });
     expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '280505', portfolio: '100.00' }] } });
     expect(p.pending!.message).toContain('Ya cargaste saldos a favor de clientes con su asiento');
@@ -129,8 +129,15 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
     expect(plan(pair('RC', 100, '15/10/2026', ['110505', '280510']), { portfolio }).pending).toBeNull();
   });
 
+  it('saldos a favor en otra cuenta del mismo grupo: el aviso habla de tus saldos a favor, no de tu cartera', () => {
+    const portfolio = [{ prefix: '2805', accounts: ['280510'], label: 'Saldos a favor de clientes', until: '2026-10-15', amount: D(100), side: 'credit' as const, advances: 'wallets' as const }];
+    const { message } = plan(pair('RC', 100, '15/10/2026', ['110505', '280505']), { portfolio }).pending!;
+    expect(message).toContain('Tus asientos usan la cuenta 280505 y tus saldos a favor la 280510');
+    expect(message).not.toContain('tu cartera');
+  });
+
   it('cartera ya cargada: pregunta por los asientos hasta su corte que mueven esa cuenta; otro valor vuelve a preguntar', () => {
-    const portfolio = [{ prefix: '1305', accounts: ['130505'], label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const, advances: false }];
+    const portfolio = [{ prefix: '1305', accounts: ['130505'], label: 'Cuentas por cobrar', until: '2026-10-15', amount: D(100), side: 'debit' as const, advances: null }];
     const file = [...pair('SI', 100, '15/10/2026', ['130505', '310505']), ...pair('VTA', 40, '16/10/2026', ['130505', '110505']), ...pair('CE', 5)];
     const p = plan(file, { portfolio });
     expect(p.pending).toMatchObject({ kind: 'portfolio_overlap', details: { count: 1, accounts: [{ account: '1305', portfolio: '100.00', entries: '100.00' }] } });
