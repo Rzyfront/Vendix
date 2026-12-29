@@ -298,7 +298,7 @@ export class ImportRunLifecycleService {
     });
   }
 
-  /** «Reintentar filas con error» copies the parent's tables: same scope as any load (§16.1). */
+  /** «Corregir ahora» copies the parent's tables: same scope as any load (§16.1). */
   async assertRetryInScope(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
     assertImportTablesInScope(await this.view.scopedTablesOf(run));

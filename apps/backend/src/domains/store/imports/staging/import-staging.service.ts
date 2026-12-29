@@ -190,7 +190,7 @@ export class ImportStagingService {
   }
 
   /**
-   * «Reintentar filas con error»: the rows that were fine and only missed
+   * «Corregir ahora»: the rows that were fine and only missed
    * their turn (another operation had the record, the time ran out, or the
    * rest of a sheet that loads whole or not at all failed) are read
    * again, so they are ready to load, with the choice they had and what they

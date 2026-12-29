@@ -35,7 +35,7 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | Estado | `import_sources.archive_key` (se escribe antes de copiar), `archive_version_id` y `archived_at` (solo tras verificar); `archive_deleted_at`/`archive_deleted_by` si lo eliminó el dueño |
 | Quién la conserva | `completed`, `partial`, los revertidos y `failed` por `apply_nothing_applied`. Sin purga por antigüedad |
 | Quién no | `cancelled`, `expired` y `failed` del análisis: `ImportSourceArchiveReleaseService` borra todas las versiones al terminar el run y, como red, en el barrido horario. Si sigue fallando 5 h después, alerta `IMPORT_SOURCE_ARCHIVE_DELETE_FAILED` |
-| Hijo de «Reintentar filas con error» | No copia: hereda la clave del padre y nunca la borra. Confirmar comprueba que siga ahí |
+| Hijo de «Corregir ahora» (antes «Reintentar filas con error») | No copia: hereda la clave del padre y nunca la borra. Confirmar comprueba que siga ahí |
 | «Dividir» | Una copia por grupo; se borra cuando ninguna parte se cargó ni puede cargarse |
 | Descargar | `GET store/imports/:public_id/sources/:source_id/original` (`store:imports:archive:read`). El backend lee el objeto, comprueba el sha256 y lo envía como adjunto; sin URL firmada. Si el archivo tiene empleados o nómina exige además `store:payroll:employees:read` o `store:payroll:runs:read`. Auditoría: `import.original_downloaded` |
 | Eliminar | `DELETE` en la misma ruta (`store:imports:archive:delete`, cuerpo `{ "typed_confirmation": "ELIMINAR" }`). Borra todas las versiones y marca todas las fuentes de la tienda con esa clave. No se recupera. Auditoría: `import.original_deleted` |

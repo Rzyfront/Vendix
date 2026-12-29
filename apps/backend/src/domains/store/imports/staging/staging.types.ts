@@ -319,7 +319,7 @@ export interface StagingRunRecord {
   failure_code: string | null;
   split_group_id: string | null;
   split_part: number | null;
-  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  /** «Corregir ahora»: the run whose rows this one retries. */
   parent_run_id?: number | null;
   /** Count per table and total, written when the load ends (§18.1, u6-21). */
   tally?: unknown;
