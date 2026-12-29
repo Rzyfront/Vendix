@@ -69,11 +69,13 @@ export function addHistory(a: PortfolioHistory | null, b: PortfolioHistory | nul
  * Same portfolio, another exact account (130505 and 130510): the total of the
  * 4 digits is right, but what is collected or paid goes to the other one.
  * Empty when every account of the entries is one of the portfolio.
+ * `advances`: it speaks of balances in favour of customers.
  */
-export function otherAccountsText(entries: readonly string[], portfolio: readonly string[]): string {
+export function otherAccountsText(entries: readonly string[], portfolio: readonly string[], advances = false): string {
   const others = entries.filter((code) => !portfolio.includes(code));
   if (others.length === 0 || portfolio.length === 0) return '';
-  return `Tus asientos usan la cuenta ${others.join(', ')} y tu cartera la ${portfolio.join(', ')}: los cobros y pagos irán a la de tu cartera`;
+  const [whose, uses] = advances ? ['tus saldos a favor', 'lo que tus clientes usen de ellos irá'] : ['tu cartera', 'los cobros y pagos irán'];
+  return `Tus asientos usan la cuenta ${others.join(', ')} y ${whose} la ${portfolio.join(', ')}: ${uses} a la de ${whose}`;
 }
 
 /** What the live historical entries leave in the accounts of `prefix` up to `until`. `null` = none of them moves it. */

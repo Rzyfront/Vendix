@@ -628,11 +628,11 @@ export function compareRevertOrder(a: ImportRevertItem, b: ImportRevertItem): nu
   return importRevertRank(b.node) - importRevertRank(a.node) || b.id - a.id;
 }
 
-/** Items loaded WITHOUT accounting entry because the balance included them (D17). */
-export function importRevertWithoutEntry(effects: readonly ImportRevertPlanEffect[]): Set<number> {
+/** Items loaded WITHOUT accounting entry because the balance included them (D17). `outside`: the ones it does not bring. */
+export function importRevertWithoutEntry(effects: readonly ImportRevertPlanEffect[], outside: ReadonlySet<number> = new Set()): Set<number> {
   return new Set(
     effects
-      .filter((e) => e.kind === 'accounting_entry' && e.ref_status === 'skipped_by_decision')
+      .filter((e) => !outside.has(e.item_id) && e.kind === 'accounting_entry' && e.ref_status === 'skipped_by_decision')
       .map((e) => e.item_id),
   );
 }
@@ -662,6 +662,8 @@ export interface ImportRevertPlanInput {
   live: readonly ImportRevertItem[];
   effects: readonly ImportRevertPlanEffect[];
   references: readonly RevertItemReference[];
+  /** {@link ImportRevertStore.outsideBalance} */
+  outside_balance?: ReadonlySet<number>;
   request: ImportRevertRequest;
 }
 
@@ -792,7 +794,7 @@ export function planImportRevertScope(input: ImportRevertPlanInput): ImportRever
   enterCostChains();
 
   // D17 soft dependents (§9.5): only warned, «Deshacer también» adds them.
-  const withoutEntry = importRevertWithoutEntry(input.effects);
+  const withoutEntry = importRevertWithoutEntry(input.effects, input.outside_balance);
   const softNodes = IMPORT_REVERT_SOFT_DEPENDENCIES.opening_balances ?? [];
   const soft: ImportRevertPreview['soft_dependencies'] = [];
   if (present.has('opening_balances')) {
@@ -872,6 +874,9 @@ export function withRevertPermissions<T>(
     fn,
   );
 }
+
+/** Advances of customers, loaded without entry when the books already bring them (§18.6.1). */
+const ADVANCES_NODES: ReadonlySet<string> = new Set(['wallets_opening', 'layaway_opening'] satisfies ImportRevertNode[]);
 
 /** Another person's run also needs `store:imports:read` (§11.1). */
 export function importRevertCanSeeRun(
@@ -1447,6 +1452,14 @@ export abstract class ImportRevertStore {
   abstract reopenItems(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[], revertId: number | null): Promise<void>;
   /** {@link ImportRevertHandler.countsAgain}: back to pending, and the import to «Deshecha en parte». Returns the run as it is left. */
   abstract reviveItems(db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]): Promise<ImportRevertRunRow>;
+  /**
+   * Customer advances of the run whose account its own balance does not bring:
+   * the historical entries did, or another import. D17 (§9.5) is not about
+   * them, and undoing that balance changes nothing of theirs.
+   */
+  async outsideBalance(_db: ImportApplyDb, _run: ImportRevertRunRow): Promise<ReadonlySet<number>> {
+    return new Set();
+  }
   abstract effects(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[]): Promise<ImportRunEffect[]>;
   /**
    * Organization run (u3-19): the stores whose stock these items moved (`null`:
@@ -1593,6 +1606,8 @@ export interface ImportRevertPlanData {
   tables: Map<string, ImportRevertTableInfo>;
   /** Live items whose target has no undo handler registered (never written). */
   unavailable: ImportRunItem[];
+  /** {@link ImportRevertStore.outsideBalance} */
+  outside_balance?: ReadonlySet<number>;
 }
 
 /** Records of an undo with what it takes to name them. */
@@ -1713,7 +1728,9 @@ export class ImportRevertEngine {
     const effects = await this.store.effects(db, run, rows.map((i) => i.id));
     const references = await this.references(db, run, live);
     if (unavailable.length > 0) references.push(...(await this.store.references(db, run, unavailable)));
-    return { live, effects, references, tables, unavailable };
+    const asks = live.some((i) => i.target === 'opening_balances') && live.some((i) => ADVANCES_NODES.has(i.node));
+    const outside_balance = asks ? await this.store.outsideBalance(db, run) : undefined;
+    return { live, effects, references, tables, unavailable, outside_balance };
   }
 
   /**
@@ -1894,6 +1911,7 @@ export class ImportRevertEngine {
       live: data.live,
       effects: data.effects,
       references: data.references,
+      outside_balance: data.outside_balance,
       request,
     });
   }
@@ -2512,7 +2530,7 @@ export class ImportRevertService {
       run.status === 'partially_reverted' || run.status === 'reverted' || [...data.live, ...data.unavailable].some((i) => i.revert_status !== 'pending');
     const byId = new Map(plan.scope.map((i) => [i.id, i]));
     const unavailable = unavailableOf(data, request);
-    const withoutEntry = importRevertWithoutEntry(data.effects);
+    const withoutEntry = importRevertWithoutEntry(data.effects, data.outside_balance);
     const going = plan.scope.filter((i) => !held.has(i.id));
     const sources = canRead(DOCUMENT_TARGETS.entry, caller) ? importRevertEntrySources(going, data.effects) : null;
     const entries = sources && sources.ids.length + sources.adjustments.length > 0 ? await this.store.entries(db, run, sources) : null;
@@ -2522,7 +2540,7 @@ export class ImportRevertService {
     const d17 = importRevertNotices(
       plan.soft_dependencies,
       new Set(included),
-      importRevertValueWithoutEntry(data.effects, new Set(going.map((i) => i.id))),
+      importRevertValueWithoutEntry(data.effects, new Set(going.flatMap((i) => (withoutEntry.has(i.id) ? [i.id] : [])))),
       openingHeld,
     );
     const preview: ImportRevertPreview = {
@@ -3894,6 +3912,22 @@ export class PrismaImportRevertStore extends ImportRevertStore {
           AND "reverted_at" IS NULL AND "revert_status" IN ('blocked', 'failed')
           ${revertId === null ? Prisma.empty : Prisma.sql`AND "revert_id" IS DISTINCT FROM ${revertId}`}`,
     );
+  }
+
+  override async outsideBalance(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ReadonlySet<number>> {
+    const rows = await importScopedQueryRaw<{ id: unknown }[]>(
+      db,
+      importScopedSql`
+        SELECT i."id" FROM "import_run_items" i
+        WHERE i."run_id" = ${run.id} AND ${tenantSql(storeScope(run.store_id), 'i')} AND i."entity" = ANY(${[...ADVANCES_NODES]}::text[])
+          AND i."receipt" ->> 'account_code' IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM "import_run_items" o
+            JOIN "accounting_entry_lines" l ON l."entry_id" = o."entity_id"
+            JOIN "chart_of_accounts" c ON c."id" = l."account_id" AND c."organization_id" = o."organization_id"
+            WHERE o."run_id" = i."run_id" AND o."store_id" = i."store_id" AND o."entity" = 'opening_balances'
+              AND c."code" = i."receipt" ->> 'account_code')`,
+    );
+    return new Set(rows.map((r) => Number(r.id)));
   }
 
   async effects(db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[]): Promise<ImportRunEffect[]> {

@@ -64,7 +64,8 @@ import {
 import { discountedByOpening } from '../accounting/opening-discount';
 import { formatDay, isIsoDay, monthPeriodOf, type OpeningCutoff } from '../accounting/opening-balances.plan';
 import { OPENING_CUSTOMERS, answeredRepeats, groupedEvents, portfolioCutoff, portfolioParties, type ComingHistoryReader } from '../accounting/receivables-opening.import-target';
-import { advancesCards, advancesColumn, advancesWithoutEntry, advancesWithoutEntryText, includesWallets, type AdvancesBooks, type AdvancesCard } from './advances';
+import { advancesCards, advancesColumn, advancesWithoutEntry, includesWallets, type AdvancesBooks, type AdvancesCard } from './advances';
+import { advancesLeftNotice } from './advances-notices';
 import { WALLETS_DECISION_KINDS, WALLETS_OPENING_FIELDS, WALLET_ACCOUNT_LABEL, flowOffMessage, planWallets, type ExistingWallet, type WalletCredit, type WalletFlowsOff, type WalletsPlan, type WalletsPlanInput } from './wallets-opening.plan';
 
 /**
@@ -725,35 +726,12 @@ export class WalletsOpeningImportTarget implements ImportTargetHandler, ImportAp
   }
 
   async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true, going: readonly number[] = undoing): Promise<string[]> {
-    // With the balance in this same import, its own warning already names them (§9.5).
-    const [balance] = await query<{ id: string }>(
-      db,
-      importScopedSql`SELECT i."id"::text AS id FROM "import_run_items" i
-        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" = 'opening_balances' AND i."revert_status" <> 'reverted' LIMIT 1`,
-    );
-    // The entries that brought them go in this same undo: nothing stays in the books.
-    const gone = !balance && (await this.entriesGoToo(db, run, undoing, going));
-    const without = balance || gone ? { count: 0, amount: D(0) } : await advancesWithoutEntry(db, { store_id: run.store_id }, { run_id: run.id, items: undoing });
+    const left = await advancesLeftNotice(db, run, undoing, going, may_read);
     return [
       ...(await sharedRevertNotices(db, run, undoing)),
       ...((await discountedByOpening(db, run, undoing)) ? [DISCOUNTED_NOTICE] : []),
-      ...(without.count > 0
-        ? [`${advancesWithoutEntryText(without, may_read)} porque tu contabilidad ya ${without.count === 1 ? 'lo' : 'los'} traía: si ${without.count === 1 ? 'lo' : 'los'} deshaces, contabilidad seguirá mostrando ese anticipo. Ajústalo con un asiento o deshaz también el balance o los asientos que lo traen.`]
-        : []),
+      ...(left ? [left] : []),
     ];
-  }
-
-  /** Whether historical entries of this import that move the account of these balances are undone with them. */
-  private async entriesGoToo(db: Db, run: { id: number; store_id: number }, undoing: readonly number[], going: readonly number[]): Promise<boolean> {
-    if (going.length <= undoing.length) return false;
-    const [found] = await query<{ gone: boolean }>(
-      db,
-      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_items" i
-          JOIN "accounting_entry_lines" l ON l."entry_id" = i."entity_id" JOIN "chart_of_accounts" c ON c."id" = l."account_id" AND c."organization_id" = i."organization_id"
-          JOIN "import_run_items" w ON w."run_id" = i."run_id" AND w."id" = ANY(${undoing.map(BigInt)}::bigint[]) AND w."receipt" ->> 'account_code' = c."code"
-        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."id" = ANY(${going.map(BigInt)}::bigint[]) AND i."entity" = 'journal_entries') AS gone`,
-    );
-    return !!found?.gone;
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<RevertOutcome[]> {

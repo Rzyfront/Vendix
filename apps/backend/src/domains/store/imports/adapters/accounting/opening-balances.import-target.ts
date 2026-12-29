@@ -623,7 +623,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       rows,
       excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       recorded: recorded.amounts,
-      without_entry: await this.advancesText(db, tenant, shared, openings.filter((o) => o.replaceable).map((o) => o.entry_id), 'Verifica que el balance nuevo también traiga esos anticipos'),
+      without_entry: await this.advancesText(db, tenant, shared, openings.filter((o) => o.replaceable).map((o) => o.entry_id), 'Si era ese balance, verifica que el nuevo también traiga esos anticipos'),
       accounts,
       decisions,
       cutoff,

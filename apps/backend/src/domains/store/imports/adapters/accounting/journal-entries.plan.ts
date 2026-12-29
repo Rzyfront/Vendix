@@ -1037,7 +1037,7 @@ function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfol
       const own = drafts.filter((d) => moves(d, p));
       const lines = own.flatMap((d) => d.lines).filter((l) => l.account_code.startsWith(p.prefix));
       const net = lines.reduce((total, l) => total.plus(l.debit).minus(l.credit), ZERO);
-      const others = otherAccountsText([...new Set(lines.map((l) => l.account_code))].sort(), p.accounts);
+      const others = otherAccountsText([...new Set(lines.map((l) => l.account_code))].sort(), p.accounts, p.advances);
       return { ...p, entries: own.length, others, net: p.side === 'debit' ? net : net.negated() };
     })
     .filter((p) => p.entries > 0);
