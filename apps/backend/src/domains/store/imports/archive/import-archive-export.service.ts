@@ -17,6 +17,7 @@ import { IMPORT_PERMISSIONS, IMPORTS_S3_PREFIX, importRunRequestId } from '../co
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
 import { neutralizeReportText, type ImportReportCell } from '../reports/import-report-cells';
 import { writeImportReportWorkbook, type ImportReportSheet } from '../reports/import-report-workbook';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { ImportArchiveFilterDto } from './dto/import-archive.dto';
 import {
@@ -80,6 +81,8 @@ export interface ImportArchiveExportView {
   rows_done: number;
   rows: number;
   file_name: string;
+  /** When it was made, with the states its rows had then; `null` while there is no file. */
+  made_at: string | null;
   expires_at: string | null;
   /** Why there is no file, when `failed`. */
   message: string | null;
@@ -89,6 +92,8 @@ export interface ImportArchiveExportView {
 export interface ImportArchiveExportResult {
   rows: number;
   size: number | null;
+  /** {@link ImportArchiveExportService.statesOf} the set when it was made: with others, the file is old. */
+  states?: string;
 }
 
 const jobIdOf = (exportId: string): string => `import-archive-export-${exportId}`;
@@ -198,15 +203,14 @@ export class ImportArchiveExportService {
 
   async status(exportId: string): Promise<ImportArchiveExportView> {
     const job = await this.mine(exportId);
-    await this.open(job.data.archive_id);
-    return this.viewOf(job);
+    return this.viewNow(job, await this.open(job.data.archive_id));
   }
 
   async download(exportId: string): Promise<{ file_name: string; body: Readable; size: number | null }> {
     const job = await this.mine(exportId);
     // Again: the permission or the set itself may be gone since it was asked for.
     const set = await this.open(job.data.archive_id);
-    const view = await this.viewOf(job);
+    const view = await this.viewNow(job, set);
     if (view.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, view.message ?? NOT_READY_TEXT);
     let file: { body: Readable; size: number | null };
     try {
@@ -257,6 +261,31 @@ export class ImportArchiveExportService {
     return job;
   }
 
+  /**
+   * The same, looking again at the states of the set: after an undo, a retry or
+   * an erased row, the file that was made says what is not true any more, so it
+   * is as if there was none. Asked for again, it is made with the ones of today.
+   */
+  private async viewNow(job: Job<ImportArchiveExportJobData>, set: ImportArchiveSet): Promise<ImportArchiveExportView> {
+    const view = await this.viewOf(job);
+    if (view.status !== 'ready') return view;
+    const made = (job.returnvalue as ImportArchiveExportResult | null)?.states;
+    // The states first: an undo that starts in between is seen by the other one.
+    const same = made !== undefined && made === (await this.statesOf(set)) && (await this.archive.standing(set)) === 'settled';
+    return same ? view : { ...view, status: 'failed', rows_done: 0, made_at: null, expires_at: null, message: CHANGED_TEXT };
+  }
+
+  /** The state of every row of the set and why, in one figure: with one that changes, it is another. */
+  private async statesOf(set: ImportArchiveSet): Promise<string> {
+    const [{ states }] = await importScopedQueryRaw<{ states: string }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT COUNT(*)::text || ':' || COALESCE(SUM(hashtextextended(
+          jsonb_build_array(e."row_number", e."state", e."reason", e."entity", e."entity_id")::text, 0)), 0)::text AS states
+        FROM "import_archive_entries" e WHERE e."archive_id" = ${set.id} AND ${tenantSql({ store_id: set.run.store_id }, 'e')}`,
+    );
+    return states;
+  }
+
   private async viewOf(job: Job<ImportArchiveExportJobData>): Promise<ImportArchiveExportView> {
     const state = await job.getState();
     const unmade = state === 'completed' && (job.returnvalue as ImportArchiveExportResult | null)?.size === null;
@@ -269,6 +298,7 @@ export class ImportArchiveExportService {
       rows_done: status === 'ready' ? rows : typeof job.progress === 'number' ? job.progress : 0,
       rows,
       file_name,
+      made_at: status === 'ready' && job.finishedOn ? new Date(job.finishedOn).toISOString() : null,
       expires_at: status === 'ready' && job.finishedOn ? new Date(job.finishedOn + IMPORT_ARCHIVE_EXPORT_TTL_SECONDS * 1000).toISOString() : null,
       message: status === 'failed' ? (unmade ? CHANGED_TEXT : FAILED_TEXT) : null,
     };
@@ -282,12 +312,13 @@ export class ImportArchiveExportService {
    * the same key.
    *
    * An undo or a retry may have sent the import back to `pending` since it was
-   * asked for, or while it is made: then there is no file.
+   * asked for, or changed its states while it is made: then there is no file.
    */
   async build(data: ImportArchiveExportJobData, progress: (rows: number) => Promise<unknown> = async () => undefined): Promise<ImportArchiveExportResult> {
     const set = await this.archive.find(data.archive_id);
     if (!set || set.run.organization_id !== data.organization_id) throw new Error(`archive ${data.archive_id} is not of store ${data.store_id} any more`);
     if ((await this.archive.standing(set)) !== 'settled') return { rows: 0, size: null };
+    const states = await this.statesOf(set);
     const last = await this.archive.lastChunk(set);
     if (last === null) throw new Error(`archive ${set.id} has no rows`);
     const { columns } = await this.archive.readChunk(set, last);
@@ -305,9 +336,9 @@ export class ImportArchiveExportService {
     broken.catch(() => undefined);
     try {
       await Promise.race([writeImportReportWorkbook(file, sheets), broken]);
-      if ((await this.archive.standing(set)) !== 'settled') return { rows: 0, size: null };
+      if (states !== (await this.statesOf(set)) || (await this.archive.standing(set)) !== 'settled') return { rows: 0, size: null };
       const { size } = await this.s3.putFileEncrypted(importArchiveExportKey(data, data.export_id), path, XLSX_CONTENT_TYPE);
-      return { rows: total, size };
+      return { rows: total, size, states };
     } finally {
       file.destroy();
       await rm(path, { force: true });
