@@ -453,6 +453,18 @@ export class BreadcrumbService {
       parent: 'Biblioteca de Videos',
       icon: 'edit',
     },
+    {
+      path: '/super-admin/learning-routes',
+      title: 'Rutas de aprendizaje',
+      parent: 'Super Admin',
+      icon: 'book-open',
+    },
+    {
+      path: '/super-admin/learning-routes/:id',
+      title: 'Editar ruta',
+      parent: 'Rutas de aprendizaje',
+      icon: 'edit',
+    },
 
     // Sistema. The parent is looked up by title (first match in this list), so
     // every title here must not shadow a title another route uses as `parent`:

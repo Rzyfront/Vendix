@@ -192,6 +192,14 @@ export const superAdminRoutes: Routes = [
           ).then((c) => c.VideoFormComponent),
       },
       {
+        // Rutas de aprendizaje: lista y editor (`learning-routes/:id`).
+        path: 'learning-routes',
+        loadChildren: () =>
+          import(
+            '../../private/modules/super-admin/learning-routes/learning-routes.routes'
+          ).then((m) => m.LEARNING_ROUTES_ADMIN_ROUTES),
+      },
+      {
         path: 'monitoring',
         loadChildren: () =>
           import(

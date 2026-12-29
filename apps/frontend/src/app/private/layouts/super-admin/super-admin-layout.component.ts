@@ -244,6 +244,7 @@ export class SuperAdminLayoutComponent {
     '/super-admin/help-center': 'Centro de Ayuda',
     '/super-admin/video-library': 'Biblioteca de Videos',
     '/super-admin/video-library/new': 'Publicar Video',
+    '/super-admin/learning-routes': 'Rutas de aprendizaje',
     '/super-admin/currencies': 'Monedas',
     '/super-admin/settings/shipping': 'Envíos del Sistema',
     '/super-admin/audit': 'Auditoría',
@@ -428,6 +429,11 @@ export class SuperAdminLayoutComponent {
             label: 'Biblioteca de Videos',
             icon: 'video',
             route: '/super-admin/video-library',
+          },
+          {
+            label: 'Rutas de aprendizaje',
+            icon: 'book-open',
+            route: '/super-admin/learning-routes',
           },
         ],
       },
@@ -626,6 +632,9 @@ export class SuperAdminLayoutComponent {
     let title = this.routeTitles[path];
     if (!title && path.startsWith('/super-admin/video-library/') && path.endsWith('/edit')) {
       title = 'Editar Video';
+    }
+    if (!title && path.startsWith('/super-admin/learning-routes/')) {
+      title = 'Editar ruta';
     }
     if (!title && path.startsWith('/super-admin/mi-perfil')) {
       title = 'Mi perfil';
