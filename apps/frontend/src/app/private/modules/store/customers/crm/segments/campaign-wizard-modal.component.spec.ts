@@ -6,6 +6,7 @@ import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
@@ -96,6 +97,8 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
         // QUI-1132: the WhatsApp channel of the same wizard (not under test here).
         { provide: WhatsappTemplatesService, useValue: { list: () => of([]), sync: () => of({ created: 0, updated: 0 }) } },
         { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true } },
+        // The template picker asks it whether «Plantillas» is visible.
+        { provide: MenuFilterService, useValue: { isPanelPathVisible: () => true } },
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
         provideRouter([]),
         { provide: CrmSegmentsService, useValue: api },
