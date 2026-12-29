@@ -56,7 +56,7 @@ import { ImportRevertService, importRevertCanSeeRun } from '../../revert/import-
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../../runs/import-run-hooks';
 import { includedInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGER_COLUMNS, subledgersSubject, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
+import { SUBLEDGER_COLUMNS, countsOnBoth, countsOnRun, subledgersSubject, type SubledgerColumn, type SubledgersBook, type SubledgersNow } from '../import-subledgers-answer';
 import { subledgersCardOf, type SubledgersCard, type SubledgersFigures } from './subledgers-card';
 import { STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
 import {
@@ -500,24 +500,28 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         figures.push({
           ...(await this.figuresOf(db, tenant, run_id, book, column, net, amount)),
           names: (several ?? []).filter((s) => book.stores.includes(s.id)).map((s) => s.name),
+          ...(countsOnBoth(book.subject) ? { live: await this.leftIn(db, tenant, run_id, column, book) } : {}),
         });
       }
       // The balance has a question of its own first: it keeps the run from loading.
       if (figures.length < books.length) continue;
+      // Nothing of it loads with a value: there is nothing the balance could already have.
+      if (figures.every((f) => f.coming.isZero())) continue;
       out.push(subledgersCardOf(column, figures, several, stores.length > books.flatMap((b) => b.stores).length));
     }
     return out;
   }
 
   /**
-   * At the load: whether a balance exists that D17 has to be answered about,
-   * and which one for each store. `null` = there is none.
+   * At the load: whether a balance exists that D17 has to be answered about.
+   * `coming`: what is about to load of it; without any there is no card either
+   * ({@link subledgersCards}). `null` = nothing to ask.
    */
-  async subledgersQuestion(tenant: Tenant, run_id: number, column: SubledgerColumn, places?: readonly (number | null)[]): Promise<{ message: string; books: SubledgersBook[] } | null> {
-    if (!importTargetEnabled(this.key)) return null;
+  async subledgersQuestion(tenant: Tenant, run_id: number, column: SubledgerColumn, coming: Prisma.Decimal): Promise<{ message: string; books: SubledgersBook[] } | null> {
+    if (!importTargetEnabled(this.key) || coming.isZero()) return null;
     const db = this.base();
-    const { asked, excluded } = await this.askedOf(db, tenant, run_id, places);
-    const stores = column === 'stock' && places?.length ? places : asked[column];
+    const { asked, excluded } = await this.askedOf(db, tenant, run_id);
+    const stores = asked[column];
     const books = stores ? await this.booksWithBalance(db, tenant, run_id, stores, excluded) : [];
     if (books.length === 0) return null;
     return {
@@ -553,10 +557,16 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       book = await find();
     }
     if (!book) return null;
-    const { entity_id, subject, entry_ids, with_run } = book;
-    if (entity_id === null || with_run) return { subject, left: null };
+    const { subject } = book;
+    if (countsOnRun(subject)) return { subject, left: null, ...(countsOnBoth(subject) ? { live: await this.leftIn(tx, tenant, run_id, column, book) } : {}) };
+    return { subject, left: await this.leftIn(tx, tenant, run_id, column, book) };
+  }
+
+  /** What the entries of a balance already in the books leave there, whoever loads another one beside it. */
+  private leftIn(db: Db, tenant: Tenant, run_id: number, column: SubledgerColumn, { entity_id, stores, entry_ids }: BooksWithBalance): Promise<Prisma.Decimal> {
     const place = { organization_id: tenant.organization_id, store_id: stores.find((id) => id !== null) ?? tenant.store_id };
-    return { subject, left: await this.balanceLeft(tx, place, entity_id, run_id, column, entry_ids) };
+    // Entries in the books are of an accounting that exists.
+    return this.balanceLeft(db, place, entity_id as number, run_id, column, entry_ids);
   }
 
   /** What the run brings that a balance may include. The portfolio is of the store of the import. */
@@ -591,13 +601,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     return { asked, excluded };
   }
 
-  /**
-   * Books of `stores`, once each. The balance of the run is of the books of
-   * its store, beside the ones the person leaves there («Cargar igual»); the
-   * others only have the one they had recorded. The central warehouse keeps
-   * none when each store has its own.
-   */
-  private async booksWithBalance(db: Db, tenant: Tenant, run_id: number, stores: readonly (number | null)[], excluded: boolean): Promise<BooksWithBalance[]> {
+  /** The accounting each of `stores` posts in. */
+  private async entitiesOf(tenant: Tenant, stores: readonly (number | null)[]): Promise<{ own: number | null; byEntity: Map<number | null, (number | null)[]> }> {
     const { organization_id } = tenant;
     const shared = stores.includes(null) && (await this.fiscalScope.getFiscalScope(organization_id)) === 'ORGANIZATION';
     const byEntity = new Map<number | null, (number | null)[]>();
@@ -609,6 +614,30 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       if (entity_id === null && store_id !== tenant.store_id) continue;
       byEntity.set(entity_id, [...(byEntity.get(entity_id) ?? []), store_id]);
     }
+    return { own, byEntity };
+  }
+
+  /**
+   * The turn of every accounting a page puts stock in ({@link balanceNow}),
+   * always in the same order: two loads that go through their stores the other
+   * way round would wait for each other.
+   */
+  async takeTurns(tx: Db, tenant: Tenant, stores: readonly (number | null)[]): Promise<void> {
+    if (!importTargetEnabled(this.key)) return;
+    const { byEntity } = await this.entitiesOf(tenant, stores);
+    const entities = [...byEntity.keys()].filter((id): id is number => id !== null).sort((a, b) => a - b);
+    for (const entity_id of entities) await lockOpenings(tx, tenant.organization_id, entity_id);
+  }
+
+  /**
+   * Books of `stores`, once each. The balance of the run is of the books of
+   * its store, beside the ones the person leaves there («Cargar igual»); the
+   * others only have the one they had recorded. The central warehouse keeps
+   * none when each store has its own.
+   */
+  private async booksWithBalance(db: Db, tenant: Tenant, run_id: number, stores: readonly (number | null)[], excluded: boolean): Promise<BooksWithBalance[]> {
+    const { organization_id } = tenant;
+    const { own, byEntity } = await this.entitiesOf(tenant, stores);
     const out: BooksWithBalance[] = [];
     for (const [entity_id, of] of byEntity) {
       const balance = !excluded && entity_id === own ? await balanceOfRun(db, this.reader, tenant.store_id, run_id) : null;

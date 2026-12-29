@@ -12,7 +12,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   stock_not_tracked: 'El producto no controla inventario.',
   count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
   IMPORT_APPROVAL_REJECTED: 'El conteo no fue aprobado: su inventario no cambió.',
-  opening_unanswered: 'Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla.',
+  opening_unanswered: 'Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla: esa carga crea su asiento, y si tu balance ya trae este inventario quedaría dos veces en tu contabilidad.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
   stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
   stock_moved: 'Hubo movimientos de este producto durante la carga: su inventario no se cambió. Vuelve a contarlo, sube la cantidad y elige «Conteo» en Revisar.',

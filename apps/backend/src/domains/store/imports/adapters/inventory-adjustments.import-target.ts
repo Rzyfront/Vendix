@@ -201,7 +201,7 @@ const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este 
 const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
   `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}`;
 const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow'>;
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow' | 'takeTurns'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -740,12 +740,25 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * out: the same way as `opening_unanswered` in the result of the products.
    */
   protected get openingRetry(): string {
-    return 'Carga su cantidad en Inventario → Ajustes → Carga con plantilla';
+    return 'Carga su cantidad en Inventario → Ajustes → Carga con plantilla. Esa carga crea su asiento: si tu balance ya trae este inventario, quedaría dos veces en tu contabilidad y tendrías que ajustarlo con un asiento';
   }
 
   /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
   private async balanceNow(tx: Db, tenant: { store_id: number; organization_id: number }, runId: number, stores: readonly (number | null)[]): Promise<SubledgersNow | null> {
     return (await this.opening()?.balanceNow(tx, tenant, runId, STOCK_SUBLEDGER, stores)) ?? null;
+  }
+
+  /** The turn of the balances of several stores at once, before any row ({@link balanceNow}). */
+  protected async takeTurns(tx: Db, tenant: { store_id: number; organization_id: number }, stores: readonly (number | null)[]): Promise<void> {
+    await this.opening()?.takeTurns(tx, tenant, stores);
+  }
+
+  /** At the load: whether a product has a cost for its initial stock (`resolveInitialLoadEntryCost`: the row, else the variant, else the product). Without one there is no entry. */
+  protected async costsSomething(tx: Db, organizationId: number, runStoreId: number, product: ProductRef, locationId: number, own: number | null): Promise<boolean> {
+    if (own !== null) return own > 0;
+    const storeId = await this.productStoreId(tx, organizationId, product.product_id, runStoreId);
+    const costs = await this.costColumns(tx, { organizationId, storeId }, product.product_id, product.variant_id, locationId);
+    return costs.some((c) => c.ref_table !== 'stock_levels' && Number(c.value ?? 0) > 0);
   }
 
   /** Whether the entries of that store exist at all: without its own books, the stock loads and announces nothing. */
@@ -2282,7 +2295,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
       if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
         if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;
-        return now.subject === reviewed.subject ? null : OPENING_CHANGED_MESSAGE;
+        if (now.subject !== reviewed.subject) return OPENING_CHANGED_MESSAGE;
+        if (!countsOnBoth(reviewed.subject)) return null;
+        // The one that was already there is compared by itself: another import may have used part of it.
+        if (!now.live || !reviewed.live) return OPENING_CHANGED_MESSAGE;
+        return now.live.eq(reviewed.live) ? null : openingLeftMessage(reviewed.live, now.live);
       }
       if (!now) return OPENING_GONE_MESSAGE;
       if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
@@ -2377,7 +2394,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // Asked of what is written: an initial stock that loads as a count says
       // nothing about the balance, and «Revisar» does not ask about it.
       const question = plan.movement === 'initial_stock' ? await unanswered() : null;
-      if (question) {
+      // Without a value it changes no books, and «Revisar» did not ask about it either.
+      if (question && (included !== null || (await this.costsSomething(tx, organizationId, storeId, at, loc.id, parsed.unit_cost)))) {
         fail(INVENTORY_OPENING_UNANSWERED, `${question}. ${this.openingRetry}`);
         continue;
       }
@@ -2954,10 +2972,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /** The balance that loaded later already took this stock out of itself (§6.4). */
-  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true, going: readonly number[] = undoing): Promise<string[]> {
     return [
       ...((await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : []),
-      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER, may_read)),
+      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER, may_read, going)),
     ];
   }
 

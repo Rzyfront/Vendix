@@ -1095,9 +1095,10 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       ? D(0)
       : (await portfolioInsideHistory(db, { organization_id }, { books: { accounting_entity_id: entity_id, prefix }, other_than: run_id })).amount;
     let others = D(0);
-    for (const sheet of await this.sheetsOf(db, tenant, run_id)) {
+    for (const sheet of await this.sheetsOf(db, tenant, run_id, true)) {
       if (sheet.id === table_id) continue;
-      if (sheet.status === 'applied') {
+      // One that failed takes what it did load, and nothing of what it did not.
+      if (sheet.status === 'applied' || sheet.status === 'failed') {
         others = others.plus((await portfolioInsideHistory(db, { organization_id }, { run_id, table_id: sheet.id })).amount);
         continue;
       }
@@ -1108,13 +1109,13 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     return { used, others };
   }
 
-  /** Sheets of this portfolio in the import, but the ones left out or that failed. */
-  private sheetsOf(db: Db, tenant: Tenant, run_id: number): Promise<{ id: string; status: string }[]> {
+  /** Sheets of this portfolio in the import, but the ones left out and, unless `failed`, the ones that failed. */
+  private sheetsOf(db: Db, tenant: Tenant, run_id: number, failed = false): Promise<{ id: string; status: string }[]> {
     return query<{ id: string; status: string }>(
       db,
       importScopedSql`SELECT t."id"::text AS id, t."status" FROM "import_tables" t
         WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 't')} AND t."target_key" = ${this.key}
-          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, ...(failed ? [] : ['failed'])]}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
         ORDER BY t."id"`,
     );
   }
@@ -1129,6 +1130,9 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const parties = await portfolioParties(db, this.partySource(), tenant, info.run_id, rows, loading);
     const plan = planPortfolio({
       rows, parties, existing: await this.existingOf(db, tenant, rows, parties), decisions, cutoff,
+      // The same rows its own load takes: a twin that was left out does not count, nor does the one that waits for it.
+      kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
+      answered_repeats: loading ? await answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
       accounting_excluded: false, posts: true, not_ready: [], broken_accounts: [], texts: this.kind.texts,
     });
     return totalAtCutoff(plan, until ?? cutoff.date);
@@ -1280,7 +1284,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     // A balance that arrived after the review: the person has not said yet whether it includes these documents.
     const subledgers = this.subledgersOf(decisions);
     if (loads && subledgers === undefined) {
-      const question = await this.deps.opening?.()?.subledgersQuestion(tenant, info.run_id, this.column);
+      const question = await this.deps.opening?.()?.subledgersQuestion(tenant, info.run_id, this.column, totalAtCutoff(plan, cutoff.date));
       if (question) throw new ImportTableError('decision_required', question.message);
     }
     // «No» was the only answer because that balance brought nothing: with one that does, it would be twice.
@@ -1298,8 +1302,10 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       const openings = (await findExistingOpenings(tx, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
       const balance = await balanceOfRun(tx, this.reader, tenant.store_id, info.run_id);
       if (openings.length === 0) throw new ImportTableError('IMPORT_ROW_INVALID', balance?.status === 'applied' ? BALANCE_ALREADY_RECORDED : BALANCE_NOT_POSTED);
-      // The ones the person compared: the ones in the books, once the balance of this import is among them.
-      const compared = !balance || openings.some((o) => o.kind === 'import' && o.source_id === info.run_id) ? openings : [];
+      // The ones the person compared: the ones in the books, once the balance of this import is among them. When all of it
+      // was already recorded it loads without an entry, and the older ones are the only ones there are.
+      const settled = !balance || balance.status === 'applied' || openings.some((o) => o.kind === 'import' && o.source_id === info.run_id);
+      const compared = settled ? openings : [];
       const seen = subledgersBalances(subledgers)[0];
       const now = await this.deps.opening?.()?.balanceLeft(tx, tenant, entity_id, info.run_id, this.column, compared.map((o) => o.entry_id));
       if (now && (!now.gt(0) || !now.eq(seen))) throw new ImportTableError('decision_required', balanceChanged(seen, now));
@@ -1483,12 +1489,12 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     return sharedRevertPermissions(db, this.key, run, undoing);
   }
 
-  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true, going: readonly number[] = undoing): Promise<string[]> {
     const shared = await sharedRevertNotices(db, run, undoing);
     const inside = await portfolioInsideHistory(db, { store_id: run.store_id }, { run_id: run.id, items: undoing });
     return [
       ...shared,
-      ...(await keptInBalance(db, run, undoing, this.column, may_read)),
+      ...(await keptInBalance(db, run, undoing, this.column, may_read, going)),
       ...((await discountedByOpening(db, run, undoing)) ? [DISCOUNTED_NOTICE] : []),
       ...(inside.documents > 0
         ? [`Tus asientos históricos seguirán mostrando esta cartera${may_read ? ` por $${formatAmount(inside.amount)}` : ''} aunque la deshagas: se cargó sin asiento porque ellos ya la traían. Ajústala con un asiento.`]

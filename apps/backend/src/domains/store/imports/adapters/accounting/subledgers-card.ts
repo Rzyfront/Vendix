@@ -32,6 +32,8 @@ export interface SubledgersFigures extends SubledgersBook {
   used: Decimal;
   /** What this import loads. */
   coming: Decimal;
+  /** With the balance of the import beside others: what those leave, without what was used. The load compares it. */
+  live?: Decimal;
 }
 
 export interface SubledgersCard {
@@ -48,7 +50,7 @@ export interface SubledgersCard {
     message: string;
     stores?: { id: number | null; name: string }[];
     without?: { id: number | null; name: string }[];
-    books: (SubledgersBook & { account: string; accounts: string[]; balance: string; used: string; coming: string; difference: string })[];
+    books: (SubledgersBook & { account: string; accounts: string[]; balance: string; used: string; coming: string; difference: string; live?: string })[];
   };
 }
 
@@ -165,6 +167,7 @@ export function subledgersCardOf(
         used: b.used.toFixed(2),
         coming: b.coming.toFixed(2),
         difference: b.coming.minus(leftOf(b)).toFixed(2),
+        ...(b.live ? { live: b.live.toFixed(2) } : {}),
       })),
     },
   };
