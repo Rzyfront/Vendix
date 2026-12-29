@@ -1,0 +1,104 @@
+/** Un milisegundo de silencio: basta para que el celular deje sonar lo que siga. */
+const SILENCE =
+  'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA==';
+
+export interface VoiceEvents {
+  time: (seconds: number) => void;
+  ended: () => void;
+  /** El navegador no dejó sonar sin un toque. */
+  blocked: () => void;
+  /** El archivo no se pudo leer: la diapositiva sigue con su texto. */
+  failed: () => void;
+}
+
+/**
+ * La voz, con dos reproductores que se turnan: mientras uno suena, el otro carga la
+ * diapositiva siguiente. Los dos se desbloquean con el primer toque, porque los
+ * celulares exigen que cada uno haya sonado una vez por un gesto de la persona.
+ */
+export class VoicePlayer {
+  private players: HTMLAudioElement[] = [];
+  private active = 0;
+  private url: string | null = null;
+  private muted = false;
+  private unlocked = false;
+
+  constructor(private readonly events: VoiceEvents) {}
+
+  /** Dentro del toque en «Empezar». */
+  unlock(): void {
+    if (this.unlocked) return;
+    this.unlocked = true;
+    this.players = [0, 1].map((slot) => this.create(slot));
+    for (const player of this.players) {
+      player.src = SILENCE;
+      player.play()?.catch(() => undefined);
+    }
+  }
+
+  play(url: string, at: number): void {
+    this.unlock();
+    if (this.url !== url) {
+      const ready = this.players.findIndex((player) => player.getAttribute('src') === url);
+      this.players[this.active].pause();
+      this.active = ready >= 0 ? ready : this.active;
+      this.url = url;
+    }
+    const player = this.players[this.active];
+    if (player.getAttribute('src') !== url) player.src = url;
+    if (Math.abs(player.currentTime - at) > 0.5 || player.ended) player.currentTime = at;
+    player.muted = this.muted;
+    player.play()?.catch((error: DOMException) => {
+      if (error?.name === 'NotAllowedError' && this.isActive(player, url)) this.events.blocked();
+    });
+  }
+
+  /** Deja lista la voz siguiente en el reproductor libre. */
+  prepare(url: string | null): void {
+    if (!this.unlocked || !url || url === this.url) return;
+    const spare = this.players[1 - this.active];
+    if (spare.getAttribute('src') === url) return;
+    spare.src = url;
+    spare.load();
+  }
+
+  pause(): void {
+    this.players[this.active]?.pause();
+  }
+
+  /** Suelta la voz de la diapositiva que se dejó: sus avisos ya no cuentan. */
+  stop(): void {
+    this.pause();
+    this.url = null;
+  }
+
+  mute(muted: boolean): void {
+    this.muted = muted;
+    for (const player of this.players) player.muted = muted;
+  }
+
+  destroy(): void {
+    this.stop();
+    for (const player of this.players) player.removeAttribute('src');
+    this.players = [];
+    this.unlocked = false;
+  }
+
+  private isActive(player: HTMLAudioElement, url: string | null): boolean {
+    return !!url && this.url === url && this.players[this.active] === player;
+  }
+
+  private create(slot: number): HTMLAudioElement {
+    const player = new Audio();
+    player.preload = 'auto';
+    const listen = (name: string, handler: () => void) =>
+      player.addEventListener(name, () => {
+        const url = this.url;
+        if (this.active === slot && url && player.getAttribute('src') === url) handler();
+      });
+    listen('timeupdate', () => this.events.time(player.currentTime));
+    listen('ended', () => this.events.ended());
+    listen('error', () => this.events.failed());
+    return player;
+  }
+}

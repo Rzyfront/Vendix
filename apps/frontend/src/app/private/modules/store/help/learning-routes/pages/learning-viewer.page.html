@@ -1,0 +1,309 @@
+<div
+  class="lv"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Ruta de aprendizaje"
+  cdkTrapFocus
+  [class.lv-still]="still()"
+  [class.lv-with-panel]="hasPanel() && panelOpen()"
+>
+  <main class="lv-main">
+    <header class="lv-top">
+      <button type="button" class="lv-icon" aria-label="Volver" data-testid="viewer-close" (click)="close()">
+        <app-icon name="chevron-left" [size]="22" />
+      </button>
+      <h1 class="lv-title">{{ route()?.title }}</h1>
+      @if (state() === 'ready' && player.phase() === 'playing') {
+        <button
+          type="button"
+          class="lv-count"
+          data-testid="viewer-index-toggle"
+          [attr.aria-expanded]="indexOpen()"
+          [attr.aria-label]="'Ver el contenido. Vas en la ' + (player.index() + 1) + ' de ' + player.slides().length"
+          (click)="indexOpen.set(!indexOpen())"
+        >
+          {{ player.index() + 1 }} de {{ player.slides().length }}
+          <app-icon name="chevron-down" [size]="16" />
+        </button>
+      }
+      @if (state() === 'ready' && hasPanel()) {
+        <button
+          type="button"
+          class="lv-icon"
+          aria-label="Comentarios y preguntas"
+          data-testid="viewer-panel-toggle"
+          [attr.aria-expanded]="panelOpen()"
+          (click)="togglePanel()"
+        >
+          <app-icon name="message-circle" [size]="20" />
+        </button>
+      }
+    </header>
+
+    @if (state() === 'loading') {
+      <div class="lv-center" role="status">
+        <app-spinner size="lg" />
+        <p>Preparando la ruta…</p>
+      </div>
+    } @else if (state() === 'error') {
+      <div class="lv-center" role="alert">
+        <h2>No pudimos abrir esta ruta</h2>
+        <p>Puede que ya no esté disponible o que falle la conexión.</p>
+        <div class="lv-row">
+          <button type="button" class="lv-btn" (click)="load()">Intentar de nuevo</button>
+          <button #mainAction type="button" class="lv-btn lv-btn-main" (click)="close()">Ver las rutas</button>
+        </div>
+      </div>
+    } @else {
+      @if (player.phase() === 'playing') {
+        <div class="lv-segments" aria-hidden="true">
+          @for (slide of player.slides(); track slide.key; let index = $index) {
+            <i><b [style.transform]="fill(index)"></b></i>
+          }
+        </div>
+      }
+
+      @if (indexOpen() && player.phase() === 'playing') {
+        <ol class="lv-index" data-testid="viewer-index">
+          @for (slide of player.slides(); track slide.key; let index = $index) {
+            <li>
+              <button type="button" [attr.aria-current]="index === player.index() ? 'true' : null" (click)="jump(index)">
+                <span class="lv-index-number">
+                  @if (player.watched().has(slide.key)) {
+                    <app-icon name="check" [size]="16" /><span class="sr-only">Visto</span>
+                  } @else {
+                    {{ index + 1 }}
+                  }
+                </span>
+                <span class="lv-index-title">{{ slide.title }}</span>
+                <span class="lv-muted">{{ minutes(slide.duration_seconds) }}</span>
+              </button>
+            </li>
+          }
+        </ol>
+      }
+
+      <div
+        #stage
+        class="lv-stage"
+        data-testid="viewer-stage"
+        (pointerdown)="onDown($event)"
+        (pointermove)="onMove($event)"
+        (pointerup)="onUp($event)"
+        (pointercancel)="onCancel()"
+      >
+        @for (item of visible(); track item.slide.key) {
+          <div
+            class="lv-cell"
+            [class.lv-dragging]="drag() !== null"
+            [style.transform]="offset(item.index)"
+            [attr.inert]="item.index === player.index() && player.phase() === 'playing' ? null : ''"
+          >
+            <app-learning-slide
+              [slide]="item.slide"
+              [current]="item.index === player.index() && player.phase() === 'playing'"
+              [animate]="!still() && !swiped()"
+            />
+          </div>
+        }
+
+        @switch (player.phase()) {
+          @case ('intro') {
+            <div class="lv-cover" data-testid="viewer-intro">
+              @if (route()?.thumbnail_url; as cover) {
+                <img class="lv-cover-image" [src]="cover" alt="" />
+              }
+              <div class="lv-card">
+                <h2>{{ route()?.title }}</h2>
+                @if (route()?.summary; as summary) {
+                  <p>{{ summary }}</p>
+                }
+                <p class="lv-muted">
+                  {{ player.slides().length }}
+                  {{ route()?.source === 'videos' ? 'videos' : 'diapositivas' }} ·
+                  {{ minutes(route()?.duration_seconds ?? 0) }}
+                </p>
+                <button #mainAction type="button" class="lv-btn lv-btn-main lv-btn-big" data-testid="viewer-start" (click)="begin()">
+                  <app-icon name="play" [size]="18" /> Empezar
+                </button>
+              </div>
+            </div>
+          }
+          @case ('resume') {
+            <div class="lv-cover" data-testid="viewer-resume">
+              <div class="lv-card">
+                @if (player.slide()?.image_url || player.slide()?.video?.thumbnail_url || route()?.thumbnail_url; as cover) {
+                  <img class="lv-thumb" [src]="cover" alt="" />
+                }
+                <h2>¡Qué bueno verte de nuevo!</h2>
+                <p>
+                  Ibas en {{ route()?.source === 'videos' ? 'el video' : 'la diapositiva' }}
+                  {{ player.index() + 1 }} de {{ player.slides().length }}, «{{ player.slide()?.title }}».
+                </p>
+                <button #mainAction type="button" class="lv-btn lv-btn-main lv-btn-big" data-testid="viewer-continue" (click)="resume()">
+                  Continuar donde iba
+                </button>
+                <button type="button" class="lv-btn lv-btn-big" data-testid="viewer-restart" (click)="begin()">
+                  Empezar desde el principio
+                </button>
+              </div>
+            </div>
+          }
+          @case ('finished') {
+            <div class="lv-cover" data-testid="viewer-finished">
+              <div class="lv-card">
+                <span class="lv-medal" aria-hidden="true"><app-icon name="check" [size]="44" /></span>
+                <h2 role="status">{{ unwatched() ? 'Llegaste al final' : '¡Terminaste la ruta!' }}</h2>
+                <p>
+                  @if (unwatched()) {
+                    Te {{ unwatched() === 1 ? 'falta 1 video' : 'faltan ' + unwatched() + ' videos' }} por ver
+                    completo{{ unwatched() === 1 ? '' : 's' }}. Vuelve cuando quieras.
+                  } @else {
+                    Ya sabes más de Vendix que cuando empezaste.
+                  }
+                </p>
+
+                @if (route()?.exam; as exam) {
+                  @if (examOffered()) {
+                    <section class="lv-box" data-testid="viewer-exam-offer">
+                      <strong>¿Quieres repasar? Son {{ exam.questions.length }} preguntas</strong>
+                      @if (examResult(); as last) {
+                        <p class="lv-muted">La última vez acertaste {{ last.correct }} de {{ last.total }}.</p>
+                      }
+                      <div class="lv-pair">
+                        <button type="button" class="lv-btn" data-testid="viewer-exam-start" (click)="player.phase.set('exam')">
+                          Sí, repasar
+                        </button>
+                        <button type="button" class="lv-btn" data-testid="viewer-exam-skip" (click)="examOffered.set(false)">
+                          Ahora no
+                        </button>
+                      </div>
+                    </section>
+                  } @else if (examResult(); as last) {
+                    <p class="lv-muted">En el repaso acertaste {{ last.correct }} de {{ last.total }}.</p>
+                  }
+                }
+
+                @if (suggestion(); as next) {
+                  <button type="button" class="lv-box lv-next" data-testid="viewer-next-route" (click)="openSuggestion(next)">
+                    <small>Sigue con</small>
+                    <strong>{{ next.title }}</strong>
+                    <span class="lv-muted">{{ next.meta }}</span>
+                  </button>
+                }
+                <div class="lv-row">
+                  <button type="button" class="lv-btn" (click)="begin()">
+                    <app-icon name="rotate-ccw" [size]="16" /> Ver de nuevo
+                  </button>
+                  <button #mainAction type="button" class="lv-btn lv-btn-main" (click)="close()">Volver a las rutas</button>
+                </div>
+              </div>
+            </div>
+          }
+          @case ('exam') {
+            @if (route(); as open) {
+              @if (open.exam) {
+                <div class="lv-cover" data-testid="viewer-exam">
+                  <app-learning-exam
+                    class="lv-exam"
+                    [routeId]="open.id"
+                    [version]="open.version"
+                    [exam]="open.exam"
+                    (closed)="closeExam($event)"
+                  />
+                </div>
+              }
+            }
+          }
+        }
+      </div>
+
+      @if (player.phase() === 'playing') {
+        <p class="sr-only" aria-live="polite">
+          {{ player.index() + 1 }} de {{ player.slides().length }}: {{ player.slide()?.title }}
+        </p>
+        @if (player.hasScript() && player.captions()) {
+          <p class="lv-caption" data-testid="viewer-caption">{{ player.caption() }}</p>
+        }
+        <footer class="lv-controls">
+          <p class="lv-now">
+            @if (saver.failing()) {
+              <span role="status">Sin conexión. Guardaremos tu avance apenas vuelva.</span>
+            } @else {
+              <span class="lv-now-title">{{ player.slide()?.title }}</span>
+              <span> · quedan {{ remaining() }}</span>
+            }
+          </p>
+          <div class="lv-buttons">
+            <button type="button" class="lv-btn lv-previous" data-testid="viewer-previous" [disabled]="player.index() === 0" (click)="go(-1)">
+              <app-icon name="chevron-left" [size]="18" /> <span>Anterior</span>
+            </button>
+            <div class="lv-tools">
+              <button type="button" class="lv-icon" aria-label="Repetir" data-testid="viewer-repeat" (click)="player.repeat()">
+                <app-icon name="rotate-ccw" [size]="20" />
+              </button>
+              <button
+                type="button"
+                class="lv-icon"
+                data-testid="viewer-mute"
+                [attr.aria-label]="player.muted() ? 'Activar el sonido' : 'Quitar el sonido'"
+                (click)="player.toggleMuted()"
+              >
+                <app-icon [name]="player.muted() ? 'volume-x' : 'volume-2'" [size]="20" />
+              </button>
+              @if (!player.untracked()) {
+                <button
+                  #mainAction
+                  type="button"
+                  class="lv-play"
+                  data-testid="viewer-toggle"
+                  [attr.aria-label]="player.playing() ? 'Pausar' : 'Reproducir'"
+                  (click)="player.toggle()"
+                >
+                  <app-icon [name]="player.playing() ? 'pause' : 'play'" [size]="24" />
+                </button>
+              }
+              @if (player.hasScript()) {
+                <button
+                  type="button"
+                  class="lv-icon"
+                  data-testid="viewer-captions"
+                  aria-label="Subtítulos"
+                  [attr.aria-pressed]="player.captions()"
+                  (click)="player.toggleCaptions()"
+                >
+                  <app-icon [name]="player.captions() ? 'captions' : 'captions-off'" [size]="20" />
+                </button>
+              }
+              @if (canMarkWatched()) {
+                <button type="button" class="lv-icon" aria-label="Marcar como visto" title="Marcar como visto" data-testid="viewer-mark" (click)="player.markWatched()">
+                  <app-icon name="check" [size]="20" />
+                </button>
+              }
+            </div>
+            <button
+              type="button"
+              class="lv-btn lv-btn-main"
+              data-testid="viewer-next"
+              [class.lv-ready]="player.waiting() || player.untracked()"
+              (click)="go(1)"
+            >
+              {{ player.isLast() ? 'Terminar' : 'Siguiente' }}
+              <app-icon [name]="player.isLast() ? 'check' : 'chevron-right'" [size]="18" />
+            </button>
+          </div>
+        </footer>
+      }
+    }
+  </main>
+
+  @if (state() === 'ready' && hasPanel() && panelOpen() && panel) {
+    <button type="button" class="lv-backdrop" tabindex="-1" aria-label="Cerrar comentarios y preguntas" (click)="togglePanel()"></button>
+    <aside class="lv-panel" aria-label="Comentarios y preguntas" data-testid="viewer-panel">
+      <button type="button" class="lv-panel-close" aria-label="Cerrar comentarios y preguntas" (click)="togglePanel()">
+        <app-icon name="x" [size]="18" />
+      </button>
+      <ng-container *ngComponentOutlet="panel; inputs: panelInputs()" />
+    </aside>
+  }
+</div>

@@ -838,6 +838,10 @@
 **/store/dispatch-notes/dispatch-notes.component.spec.ts
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
+**/store/help/learning-routes/pages/learning-viewer.page.spec.ts
+**/store/help/learning-routes/state/learning-player.store.spec.ts
+**/store/help/learning-routes/state/player-route.spec.ts
+**/store/help/learning-routes/state/route-cards.spec.ts
 **/store/integrations/connectors/*.spec.ts
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts
