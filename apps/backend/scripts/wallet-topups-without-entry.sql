@@ -10,6 +10,10 @@
 -- Cómo leerla:
 --   en_bandeja = true            el asiento falló y está pendiente en la bandeja de
 --                                contabilidad: se reintenta allí, no se registra a mano.
+--                                Una falla de antes se guardó por billetera: marca todas
+--                                las recargas que le faltan a ese cliente, y reintentarla
+--                                registra una sola. Después de reintentar, repetir esta
+--                                consulta: las que sigan saliendo no estaban en la bandeja.
 --   tienda_con_contabilidad = f  la tienda no tiene ningún asiento: seguramente no
 --                                lleva la contabilidad aquí y no le falta nada.
 --

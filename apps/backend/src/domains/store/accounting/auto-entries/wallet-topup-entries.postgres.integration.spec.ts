@@ -9,17 +9,27 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
+import { PaymentsService } from '../../payments/payments.service';
+import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
+import { PaymentValidatorService } from '../../payments/services/payment-validator.service';
 import { AdjustmentType } from '../../wallet/dto/adjust-wallet.dto';
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
+import { WalletPaymentProcessor } from '../../wallet/services/wallet-payment.processor';
 import { WalletService } from '../../wallet/wallet.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { AccountingEventsListener } from './accounting-events.listener';
 import { AutoEntryService } from './auto-entry.service';
 
+jest.mock('../../../../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
+
 const CASH = '110505';
 const BANK = '111005';
 const ADVANCE = '280505';
+const SALES = '413505';
+const VAT = '240802';
 
 /** La revisión que se corre a mano, sin su transacción de solo lectura. */
 const REVIEW = readFileSync(
@@ -117,7 +127,67 @@ describeDestructiveE2E('Cada recarga de saldo a favor deja su asiento (QUI-1499)
     const wallet = () => db.wallets.findFirstOrThrow({ where: { store_id, customer_id } });
     const review = async () =>
       (await db.$queryRawUnsafe<any[]>(REVIEW)).filter((row) => row.tienda_id === store_id);
-    return { organization_id, store_id, customer_id, as, sent, deliver, topUp, adjust, balance, entries, wallet, review };
+    /** Cobra en la caja, solo con «Billetera», una orden ya guardada. Devuelve los avisos de cobro. */
+    const sell = async (sale: { subtotal: number; tax: number; discount?: number }) => {
+      const { subtotal, tax, discount = 0 } = sale;
+      const system = await db.system_payment_methods.upsert({
+        where: { name: 'wallet' },
+        update: {},
+        create: { name: 'wallet', display_name: 'Saldo Wallet (Prepago)', type: 'wallet', provider: 'internal', processing_mode: 'DIRECT' },
+      });
+      const method = await db.store_payment_methods.upsert({
+        where: { store_id_system_payment_method_id: { store_id, system_payment_method_id: system.id } },
+        update: {},
+        create: { store_id, system_payment_method_id: system.id, state: 'enabled' },
+      });
+      const order = await db.orders.create({
+        data: {
+          store_id, customer_id, order_number: `WT-${run}-${++sequence}`, channel: 'pos', state: 'pending_payment', currency: 'COP',
+          subtotal_amount: subtotal, tax_amount: tax, discount_amount: discount, grand_total: subtotal - discount + tax,
+          order_items: {
+            create: [{
+              product_name: 'Silla', quantity: 1, unit_price: subtotal, total_price: subtotal, discount_amount: discount, tax_amount_item: tax,
+              order_item_taxes: { create: [{ tax_name: 'IVA 19%', tax_rate: 0.19, tax_amount: tax, tax_type: 'iva' }] },
+            }],
+          },
+        },
+      });
+      const notices: any[] = [];
+      const eventEmitter = {
+        emit: (name: string, event: any) => name === 'payment.received' && notices.push(event),
+        emitAsync: async () => [],
+      };
+      const gateway = new PaymentGatewayService(prisma, new PaymentValidatorService(prisma), {} as any);
+      gateway.registerProcessor('wallet', new WalletPaymentProcessor(new WalletBalanceService(prisma)));
+      // Lo que guarda la orden ya pasó; desde ahí, el cobro y su aviso son los de verdad.
+      const saved = { success: true, order, _digitalPaymentPending: true };
+      const payments = Object.assign(Object.create(PaymentsService.prototype), {
+        prisma: new Proxy(prisma, {
+          get: (target, key) => {
+            if (key === '$transaction') return async () => saved;
+            const value = (target as any)[key];
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }),
+        paymentGateway: gateway,
+        paymentEncryption: { decryptConfig: (config: unknown) => config },
+        settingsService: { getSettings: async () => ({ checkout: { require_customer_data: false } }) },
+        sessionsService: { assertSessionForSales: async () => undefined },
+        eventEmitter,
+        logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      }) as PaymentsService;
+      const { id: wallet_id } = await wallet();
+      const response = await as(() =>
+        payments.processPosPayment(
+          { store_id, customer_id, currency: 'COP', items: [], requires_payment: true, store_payment_method_id: method.id, wallet_id } as any,
+          { id: customer_id, roles: ['super_admin'] },
+        ),
+      );
+      expect(response.payment).toMatchObject({ status: 'succeeded' });
+      for (const notice of notices) await as(() => listener.handlePaymentReceived(notice));
+      return notices;
+    };
+    return { organization_id, store_id, customer_id, as, sent, deliver, topUp, adjust, balance, entries, wallet, review, sell };
   }
 
   beforeAll(async () => {
@@ -144,24 +214,22 @@ describeDestructiveE2E('Cada recarga de saldo a favor deja su asiento (QUI-1499)
     await Promise.all(t.sent.map(t.deliver));
     expect(await t.entries()).toBe(3);
     expect(await t.review()).toEqual([]);
+    // Ni deja una falla pendiente que no es.
+    expect(await db.accounting_entry_failures.count({ where: { organization_id: t.organization_id } })).toBe(0);
   });
 
   it('gastar el saldo cuadra: lo que queda en la billetera es lo que dicen los libros', async () => {
     const t = await shop();
     await t.topUp(50_000, 'cash');
     await t.topUp(30_000, 'bank_transfer');
-    const order = await db.orders.create({ data: { store_id: t.store_id, order_number: `WT-${run}-${++sequence}` } });
-    const payment = await db.payments.create({ data: { order_id: order.id, amount: 60_000, state: 'succeeded' } });
-    const { id: wallet_id } = await t.wallet();
-    await t.as(() =>
-      new WalletBalanceService(prisma).debit(wallet_id, 60_000, { reference_type: 'sale', reference_id: payment.id }),
-    );
-    await t.as(() =>
-      service.onPaymentReceived({
-        payment_id: payment.id, order_id: order.id, organization_id: t.organization_id, store_id: t.store_id,
-        payment_method: 'wallet', amount: 60_000, subtotal_amount: 60_000, tax_amount: 0,
-      }),
-    );
+    // Un solo aviso: con dos saldrían dos comisiones.
+    expect(await t.sell({ subtotal: 30_000, tax: 5_700 })).toHaveLength(1);
+    expect(await Promise.all([ADVANCE, SALES, VAT].map(t.balance))).toEqual([-44_300, -30_000, -5_700]);
+    // Con descuento: el impuesto ya salió rebajado y no se rebaja otra vez.
+    expect(await t.sell({ subtotal: 22_000, tax: 3_800, discount: 2_000 })).toHaveLength(1);
+    expect(await Promise.all([ADVANCE, VAT].map(t.balance))).toEqual([-20_500, -9_500]);
+    expect(Number((await t.wallet()).balance)).toBe(20_500);
+    await t.adjust(AdjustmentType.DEBIT, 500);
     expect(await t.balance(ADVANCE)).toBe(-20_000);
     expect(Number((await t.wallet()).balance)).toBe(20_000);
 

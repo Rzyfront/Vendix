@@ -1164,6 +1164,12 @@ interface PaidAdvance {
   user_id?: number;
 }
 
+/** Parte de un saldo a favor que venía de un medio de pago. */
+export interface WalletCreditPart {
+  payment_method?: string;
+  amount: number;
+}
+
 /** Ajuste que bajó el saldo de una billetera. */
 interface DebitedWallet {
   wallet_id: number;
@@ -19240,17 +19246,23 @@ export class AutoEntryService {
     amount: number;
     reference_type: string;
     payment_method?: string;
+    /** Con varios medios, un débito por cada uno. Suma `amount`. */
+    payment_parts?: WalletCreditPart[];
     user_id?: number;
   }) {
-    const cash_bank_key = await this.walletTopUpCashKey(data);
+    const parts: WalletCreditPart[] = data.payment_parts?.length
+      ? data.payment_parts
+      : [{ payment_method: data.payment_method, amount: data.amount }];
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        'Caja/Banco (recarga wallet)',
-        data.amount,
-        0,
-        data.store_id,
+      ...parts.map(async ({ payment_method, amount }) =>
+        this.resolveAccountLine(
+          data.organization_id,
+          await this.walletTopUpCashKey({ ...data, payment_method }),
+          'Caja/Banco (recarga wallet)',
+          amount,
+          0,
+          data.store_id,
+        ),
       ),
       this.resolveAccountLine(
         data.organization_id,

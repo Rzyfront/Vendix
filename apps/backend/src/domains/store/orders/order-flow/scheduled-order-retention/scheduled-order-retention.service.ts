@@ -144,6 +144,8 @@ interface WalletCredit {
   /** El movimiento de la billetera: identifica su asiento (QUI-1499). */
   wallet_transaction_id: number;
   amount: number;
+  /** Lo que venía de cada medio: vuelve a la cuenta de la que salió al cancelar. */
+  payment_parts: Array<{ payment_method?: string; amount: number }>;
 }
 
 /**
@@ -674,10 +676,16 @@ export class ScheduledOrderRetentionService {
         });
       }
     }
+    const centsByMethod = new Map<string | undefined, number>();
+    for (const credit of input.credits) {
+      const method = input.legById.get(credit.payment_id)?.method_type ?? undefined;
+      centsByMethod.set(method, (centsByMethod.get(method) ?? 0) + credit.cents);
+    }
     return {
       wallet_id: credited.wallet_id,
       wallet_transaction_id: credited.transaction.id,
       amount: amount(totalCents),
+      payment_parts: [...centsByMethod].map(([payment_method, cents]) => ({ payment_method, amount: amount(cents) })),
     };
   }
 
@@ -774,6 +782,7 @@ export class ScheduledOrderRetentionService {
         store_id: order?.store_id,
         organization_id: RequestContextService.getContext()?.organization_id ?? null,
         amount: credit.amount,
+        payment_parts: credit.payment_parts,
         reference_type: 'scheduled_order_cancellation',
         user_id: userId ?? undefined,
       });

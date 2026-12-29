@@ -13,7 +13,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep, WalletCreditPart } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -1861,7 +1861,7 @@ export class AccountingEventsListener {
   }
 
   // Station consumable deposit received (customer advance, 2805). Never `wallet.credited`:
-  // its handler dedupes by wallet_id and would skip later credits.
+  // this money is tied to its booking or session, it is not a wallet movement.
   @OnEvent('service_deposit.received')
   async handleServiceDepositReceived(event: {
     store_id: number;
@@ -3323,6 +3323,8 @@ export class AccountingEventsListener {
     reference_type: string;
     /** Solo en una recarga: por dónde entró el dinero. */
     payment_method?: string;
+    /** Saldo que dejó una cancelación: lo que venía de cada medio. Suma `amount`. */
+    payment_parts?: WalletCreditPart[];
     user_id?: number;
   }) {
     try {
@@ -3342,6 +3344,7 @@ export class AccountingEventsListener {
         amount: Number(event.amount),
         reference_type: event.reference_type,
         payment_method: event.payment_method,
+        payment_parts: event.payment_parts,
         user_id: event.user_id,
       });
       this.logger.log(

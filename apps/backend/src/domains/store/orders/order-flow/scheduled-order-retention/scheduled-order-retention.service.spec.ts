@@ -401,6 +401,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
       }));
       expect(events.emit).toHaveBeenCalledWith('wallet.credited', expect.objectContaining({
         wallet_id: 44, wallet_transaction_id: 600, store_id: 1, amount: 70000, reference_type: 'scheduled_order_cancellation', user_id: 8,
+        payment_parts: [{ payment_method: 'cash', amount: 70000 }],
       }));
       const written = tx.orders.update.mock.calls.map((c: any) => c[0]).find((a: any) => a.where.id === 10);
       expect(JSON.parse(written.data.internal_notes)._flow_metadata.retention).toMatchObject({
@@ -418,6 +419,26 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
       await service.cancel(10, { reason: 'abc', retention_amount: 0 } as any, cashierUser);
       expect(tx.orders.create).not.toHaveBeenCalled();
       expect(wallet.creditInTransaction).toHaveBeenCalledWith(tx, 3, 100000, expect.anything());
+    });
+
+    it('QUI-1499: the credit says how much came from each method, in one notice', async () => {
+      policy = { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null, refund_destination: 'store_credit' };
+      const transfer = (id: number, amount: number) => ({
+        ...cashLeg(id, amount),
+        store_payment_method: { system_payment_method: { type: 'bank_transfer', display_name: 'Transferencia', processing_mode: 'DIRECT' } },
+      });
+      payments = [transfer(21, 50000), cashLeg(22, 30000), transfer(23, 20000)];
+      drawerPaymentIds = [22];
+      await service.cancel(10, { reason: 'abc', retention_amount: 0 } as any, cashierUser);
+      const notices = events.emit.mock.calls.filter(([name]: any[]) => name === 'wallet.credited');
+      expect(notices).toHaveLength(1);
+      expect(notices[0][1]).toMatchObject({
+        amount: 100000,
+        payment_parts: [
+          { payment_method: 'bank_transfer', amount: 70000 },
+          { payment_method: 'cash', amount: 30000 },
+        ],
+      });
     });
 
     it('a non-cash leg annotates its pending refund: part store credit, nothing to return', async () => {
