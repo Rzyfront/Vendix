@@ -42,6 +42,7 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
   confirmsKdsStatusChange,
+  kdsDeliverableTypes,
   kitchenPanelSettings,
   type KitchenPanelSettings,
   normalizeKitchenMode,
@@ -50,6 +51,8 @@ import {
   resolveKitchenMode,
   shouldAutoPrintTicket,
 } from './kitchen-mode.util';
+import { kdsDelivers, kdsDeliveryType, type KdsDeliverableTypes } from './kds-deliverable-types';
+import type { ItemDeliveryOrigin } from '../orders/order-history/order-history.types';
 import {
   loadPendingKdsDeliveryLines,
   normalizeKdsDeliveryMode,
@@ -108,7 +111,11 @@ export interface KitchenOrderSyncPort {
   /** QUI-1210 — throws when the order is a credit sale with an abono. */
   assertNoCreditAbono(client: any, orderId: number, storeId: number): Promise<void>;
   /** QUI-1278 — la entrega de un ítem desde la orden/mesa (inventario incluido). */
-  deliverOrderItem(orderId: number, orderItemId: number): Promise<unknown>;
+  deliverOrderItem(
+    orderId: number,
+    orderItemId: number,
+    opts?: { returnOrder?: boolean; from?: ItemDeliveryOrigin; stationName?: string | null },
+  ): Promise<unknown>;
   cancelItemsFromKitchenInTx(
     tx: any,
     params: {
@@ -203,6 +210,8 @@ const KITCHEN_TICKET_INCLUDE = {
       service_session: {
         select: { id: true, status: true, station: { select: { id: true, name: true } } },
       },
+      // QUI-1505: se aplana a `order.is_scheduled` (`projectTicketTableNotes`).
+      fulfillment_schedule: { select: { status: true } },
       users: { select: { first_name: true, last_name: true } },
       // HOTFIX 18-dic: mesero que abrió la orden (se muestra en el ticket KDS).
       users_orders_created_by: { select: { first_name: true, last_name: true } },
@@ -487,6 +496,8 @@ export interface KdsSseEvent {
     | 'ping';
   /** QUI-1457 — solo en `settings.updated`. */
   confirm_status_change?: boolean;
+  /** QUI-1505 — solo en `settings.updated`: qué pedidos entrega la cocina. */
+  deliverable_types?: KdsDeliverableTypes;
   /** QUI-1484 — solo en `settings.updated`: lo aplica cada panel abierto. */
   kitchen?: KitchenPanelSettings | null;
   ticket?: any;
@@ -635,6 +646,7 @@ export class KitchenFireService {
       this.pushKitchenEvent(event.store_id, {
         type: 'settings.updated',
         confirm_status_change: confirmsKdsStatusChange(row?.settings),
+        deliverable_types: kdsDeliverableTypes(row?.settings),
         kitchen: kitchenPanelSettings(row?.settings),
         ts: Date.now(),
       });
@@ -4116,12 +4128,12 @@ export class KitchenFireService {
    * (`delivered_at` / `delivered_by_user_id`) y la estación es la del ticket.
    * Los platos se siguen entregando con el ticket completo.
    *
-   * QUI-1366 — contrato de entrega (R46): con la mesa o la atención abierta, la
-   * estación solo se lo entrega al mesero (queda «Listo») y el mesero lo entrega
-   * al cliente por `deliverOrderItem`, que exige que ya esté listo. Si llega
-   * una entrega de algo aún pendiente (las pantallas no la ofrecen), cuenta como
-   * la entrega al mesero. Sin mesa, la estación cierra la entrega ella
-   * misma, y si no lo había marcado listo este toque hace las dos cosas.
+   * QUI-1366 — con la mesa o la atención abierta, una entrega de algo aún
+   * pendiente (las pantallas no la ofrecen) cuenta como la entrega al mesero:
+   * queda «Listo». Sin mesa, si no estaba listo este toque hace las dos cosas.
+   * QUI-1505 — lo ya listo de una mesa también se entrega desde aquí, por el
+   * mismo camino del mesero (`deliverOrderItem`). Si la pantalla lo ofrece o no
+   * lo decide la tienda («Qué se entrega desde cocina»), no el servidor.
    */
   async deliverTicketItem(ticketItemId: number) {
     const store_id = RequestContextService.getContext()?.store_id;
@@ -4162,14 +4174,11 @@ export class KitchenFireService {
     }
 
     if (
+      row.status !== 'ready' &&
       row.order_item?.is_takeaway !== true &&
       (await this.isServedInPlace(row.kitchen_ticket.order_id))
     ) {
-      if (row.status !== 'ready') return this.setTicketItemReady(ticketItemId, true);
-      throw new VendixHttpException(
-        ErrorCodes.KITCHEN_TICKET_NOT_TAKEAWAY,
-        'Ya está listo para el mesero: la entrega a la mesa se marca desde la cuenta.',
-      );
+      return this.setTicketItemReady(ticketItemId, true);
     }
 
     await this.prisma.$transaction((tx) => this.readyDeliveryRowsInTx(tx, ticketId, [row.id]));
@@ -4177,6 +4186,7 @@ export class KitchenFireService {
       row.kitchen_ticket.order_id,
       row.order_item_id,
       ticketId,
+      await this.stationName(row.kitchen_ticket.kds_id),
     );
     return (await this.getTicketForStore(ticketId)).ticket;
   }
@@ -4238,7 +4248,46 @@ export class KitchenFireService {
     );
   }
 
-  /** La orden se atiende en una mesa o estación abierta: ahí entrega el mesero, no el KDS. */
+  /** Nombre de la pantalla para el historial; sin él, la entrega se registra igual. */
+  private async stationName(kdsId: number): Promise<string | null> {
+    try {
+      const kds = await this.prisma.kds.findFirst({
+        where: { id: kdsId },
+        select: { name: true },
+      });
+      return kds?.name ?? null;
+    } catch (err) {
+      this.logger.warn(`Could not read the name of KDS ${kdsId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * QUI-1505 — ¿esta tienda deja su entrega en otra pantalla? `null` = la cocina
+   * lo puede entregar; si no, quién lo entrega. Solo para lo que habla o muestra
+   * por la cocina (Vexi): `markDelivered` no lo consulta a propósito, porque los
+   * interruptores no quitan permisos.
+   */
+  async whoDeliversInstead(ticket: {
+    store_id: number;
+    order?: { delivery_type?: string | null; served_in_place?: boolean; is_scheduled?: boolean } | null;
+    items?: ReadonlyArray<{ status: string; order_item?: { is_takeaway?: boolean | null } | null }> | null;
+  }): Promise<'mesero' | 'caja' | null> {
+    const types = kdsDeliverableTypes(await this.readStoreSettings(ticket.store_id));
+    const delivers = (ticket.items ?? [])
+      .filter((it) => it.status !== 'cancelled')
+      .every((it) =>
+        kdsDelivers(
+          types,
+          ticket.order,
+          kdsDeliveryType(ticket.order, it.order_item?.is_takeaway === true),
+        ),
+      );
+    if (delivers) return null;
+    return ticket.order?.served_in_place === true ? 'mesero' : 'caja';
+  }
+
+  /** La orden se atiende en una mesa o estación abierta. */
   private async isServedInPlace(orderId: number): Promise<boolean> {
     const openTableSession = await this.prisma.table_sessions.findFirst({
       where: { order_id: orderId, closed_at: null },
@@ -4560,6 +4609,7 @@ export class KitchenFireService {
     orderId: number,
     orderItemId: number,
     ticketId: number,
+    stationName: string | null,
   ): Promise<void> {
     const orderSync = this.resolveOrderSync();
     if (!orderSync) {
@@ -4569,7 +4619,11 @@ export class KitchenFireService {
       );
     }
     try {
-      await orderSync.deliverOrderItem(orderId, orderItemId);
+      await orderSync.deliverOrderItem(orderId, orderItemId, {
+        returnOrder: false,
+        from: 'kitchen',
+        stationName,
+      });
     } catch (error) {
       await this.emitTicketUpdatedEvent(ticketId);
       throw error;
@@ -5215,8 +5269,8 @@ export class KitchenFireService {
    * `inventory_consumed_at_fire` here (that flag is flipped in
    * fireOrderItems).
    * KDS delivery is ticket-wide: every order item linked to this ticket is
-   * stamped. For a single line (including table service), use
-   * `OrderFlowService.deliverOrderItem` instead of this ticket action.
+   * stamped. QUI-1505: with an open table or station, each line goes through
+   * `OrderFlowService.deliverOrderItem`, the same path as the waiter.
    *
    * Restaurant Suite — Fase K audit jun-2026: emits SPECIFIC error codes
    * for the common UX bug "Marcar entregado cuando el plato está
@@ -5285,65 +5339,25 @@ export class KitchenFireService {
         },
       );
     }
-    // Paso 3 (takeaway-only KDS): en cocina solo se entregan platos
-    // para llevar CUANDO la orden tiene una sesión de mesa ABIERTA — ese es
-    // el caso que este guard protege: un plato de mesa lo entrega el mesero
-    // vía la sesión, no cocina, así que un ticket con filas no-takeaway se
-    // bloquea completo (mixto o de mesa no se entrega por partes desde
-    // cocina).
-    //
-    // B16 (release-855): esta guarda bloqueaba TAMBIÉN mostrador/domicilio
-    // sin sesión de mesa — órdenes cuyos ítems simplemente nunca llevaron
-    // `is_takeaway=true` estampado porque no hay mesero que las entregue vía
-    // sesión. Sin sesión abierta, cocina es la ÚNICA superficie de entrega;
-    // bloquearla dejaba el plato sin forma de cerrarse nunca. La guarda
-    // ahora solo se aplica cuando existe una sesión de mesa abierta para
-    // esta orden.
-    if (await this.isServedInPlace(ticket.order_id)) {
-      // QUI-1366 — también las líneas «Por entregar»: la estación las deja
-      // listas y la mesa las entrega.
-      const nonTakeaway = (ticket.items ?? []).filter(
+    // QUI-1505 — con la mesa o la atención abierta, cada línea se entrega por el
+    // mismo camino del mesero (`deliverOrderItem`): mesa, cuenta e inventario
+    // quedan igual. Un ticket todo para llevar sigue el camino de siempre.
+    // Quién lo entrega es decisión de la pantalla («Qué se entrega desde
+    // cocina»): el servidor no rechaza a quien ya tiene permiso.
+    const rows = ticket.items ?? [];
+    const atTable =
+      rows.some(
         (it) =>
-          it.status !== 'cancelled' && it.order_item?.is_takeaway !== true,
-      );
-      if (nonTakeaway.length > 0) {
-        throw new VendixHttpException(
-          ErrorCodes.KITCHEN_TICKET_NOT_TAKEAWAY,
-          undefined,
-          {
-            from: ticket.status,
-            to: 'delivered',
-            hint: 'Solo los platos para llevar se entregan en cocina',
-          },
-        );
+          it.status !== 'cancelled' &&
+          kdsDeliveryType(null, it.order_item?.is_takeaway === true, true) === 'table',
+      ) && (await this.isServedInPlace(ticket.order_id));
+    const readyTicket = async () => {
+      if (
+        ticket.status !== 'in_preparation' &&
+        !(ticket.status === 'pending' && kitchenMode === 'physical')
+      ) {
+        return;
       }
-    }
-    // QUI-1278 — las líneas «Por entregar» del ticket se entregan por la
-    // entrega de ítem de la orden (inventario incluido, una sola vez). Si con
-    // eso el ticket ya quedó cerrado (solo tenía líneas de entrega), no hay
-    // nada más que hacer aquí.
-    const liveDeliveryRows = (ticket.items ?? []).filter((it) => this.isLiveDeliveryRow(it));
-    if (liveDeliveryRows.length > 0 && ticket.order_id != null) {
-      await this.prisma.$transaction((tx) => this.readyDeliveryRowsInTx(tx, ticketId));
-      for (const it of liveDeliveryRows) {
-        await this.deliverDeliveryLineThroughOrder(ticket.order_id, it.order_item_id, ticketId);
-      }
-      const after = await this.getTicketForStore(ticketId);
-      if (after.ticket.status === 'delivered') {
-        this.pushKitchenEvent(store_id, {
-          type: 'ticket.delivered',
-          ticket: after.ticket,
-          ts: Date.now(),
-        });
-        return after.ticket;
-      }
-    }
-    // ticket.status is `ready` or `in_preparation` — both valid.
-    // If still in_preparation, bump to ready first (sets ready_at).
-    if (
-      ticket.status === 'in_preparation' ||
-      (ticket.status === 'pending' && kitchenMode === 'physical')
-    ) {
       await this.prisma.kitchen_tickets.update({
         where: { id: ticketId },
         data: { status: 'ready', ...kitchenTicketStatusTimes('ready'), updated_at: new Date() },
@@ -5355,7 +5369,45 @@ export class KitchenFireService {
         },
         data: { status: 'ready', updated_at: new Date() },
       });
+    };
+    // QUI-1278 — las líneas «Por entregar» también van por la entrega de ítem de
+    // la orden (inventario incluido, una sola vez). Si con eso el ticket ya quedó
+    // cerrado, no hay nada más que hacer aquí.
+    const throughOrder = rows.filter((it) =>
+      atTable
+        ? ['pending', 'in_preparation', 'ready'].includes(it.status)
+        : this.isLiveDeliveryRow(it),
+    );
+    const stationName = await this.stationName(ticket.kds_id);
+    if (throughOrder.length > 0 && ticket.order_id != null) {
+      await this.prisma.$transaction((tx) => this.readyDeliveryRowsInTx(tx, ticketId));
+      if (atTable) await readyTicket();
+      const movedTo = atTable
+        ? await this.currentOrderOf(throughOrder.map((it) => it.order_item_id))
+        : new Map<number, number>();
+      for (const it of throughOrder) {
+        await this.deliverDeliveryLineThroughOrder(
+          movedTo.get(it.order_item_id) ?? ticket.order_id,
+          it.order_item_id,
+          ticketId,
+          stationName,
+        );
+      }
+      const after = await this.getTicketForStore(ticketId);
+      if (after.ticket.status === 'delivered') {
+        this.pushKitchenEvent(store_id, {
+          type: 'ticket.delivered',
+          ticket: after.ticket,
+          ts: Date.now(),
+        });
+        // QUI-760 — los platos de este ticket consumieron insumos al enviarse.
+        if (atTable) await this.attributeConsumptionSafely(ticketId, ticket.kds_id);
+        return after.ticket;
+      }
     }
+    // ticket.status is `ready` or `in_preparation` — both valid.
+    // If still in_preparation, bump to ready first (sets ready_at).
+    if (!atTable) await readyTicket();
 
     const updated = await this.prisma.kitchen_tickets.update({
       where: { id: ticketId },
@@ -5383,6 +5435,7 @@ export class KitchenFireService {
       where: { kitchen_ticket_id: ticketId, status: { not: 'cancelled' } },
       select: { order_item_id: true },
     });
+    const deliveredAt = new Date();
     if (deliveredItems.length > 0) {
       await this.prisma.order_items.updateMany({
         where: {
@@ -5390,11 +5443,19 @@ export class KitchenFireService {
           delivered_at: null,
         },
         data: {
-          delivered_at: new Date(),
+          delivered_at: deliveredAt,
           delivered_by_user_id:
             RequestContextService.getContext()?.user_id ?? null,
           updated_at: new Date(),
         },
+      });
+      await this.recordKitchenDelivery({
+        ticketId,
+        orderId: ticket.order_id,
+        storeId: store_id,
+        orderItemIds: deliveredItems.map((it) => it.order_item_id),
+        deliveredAt,
+        stationName,
       });
     }
 
@@ -5444,6 +5505,55 @@ export class KitchenFireService {
     }
 
     return full.ticket;
+  }
+
+  /**
+   * Orden en la que está hoy cada línea: un cargo a habitación la pasa a la
+   * cuenta del huésped y su ticket conserva la orden de origen.
+   */
+  private async currentOrderOf(orderItemIds: number[]): Promise<Map<number, number>> {
+    const lines = await this.prisma.order_items.findMany({
+      where: { id: { in: orderItemIds } },
+      select: { id: true, order_id: true },
+    });
+    return new Map(lines.map((line) => [line.id, line.order_id]));
+  }
+
+  /**
+   * QUI-1505 — quién entregó desde cocina, a qué hora y en qué pantalla. Solo las
+   * líneas que marcó ESTE toque. Mejor esfuerzo: la entrega ya quedó guardada.
+   */
+  private async recordKitchenDelivery(p: {
+    ticketId: number;
+    orderId: number | null;
+    storeId: number;
+    orderItemIds: number[];
+    deliveredAt: Date;
+    stationName: string | null;
+  }): Promise<void> {
+    if (!this.orderHistoryService || p.orderId == null) return;
+    try {
+      const stamped = await this.prisma.order_items.findMany({
+        where: { id: { in: p.orderItemIds }, delivered_at: p.deliveredAt },
+        select: { id: true },
+      });
+      if (stamped.length === 0) return;
+      await this.orderHistoryService.record(this.prisma, {
+        orderId: p.orderId,
+        storeId: p.storeId,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        type: 'kitchen_delivered',
+        payload: {
+          ticket_id: p.ticketId,
+          order_item_ids: stamped.map((line) => line.id),
+          station_name: p.stationName,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Could not record the kitchen delivery of ticket ${p.ticketId}: ${(err as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -6444,6 +6554,8 @@ export class KitchenFireService {
     server_ts: number;
     /** QUI-1457 — la ventana de confirmación de la tienda. */
     confirm_status_change: boolean;
+    /** QUI-1505 — qué pedidos entrega la cocina. */
+    deliverable_types: KdsDeliverableTypes;
     closed?: KdsClosedTicketRef[];
   }> {
     const context = RequestContextService.getContext();
@@ -6481,6 +6593,7 @@ export class KitchenFireService {
       total: data.length,
       server_ts: now.getTime(),
       confirm_status_change: confirmsKdsStatusChange(settings),
+      deliverable_types: kdsDeliverableTypes(settings),
       ...(closed && { closed }),
     };
   }

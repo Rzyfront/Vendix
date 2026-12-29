@@ -7,6 +7,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { RecipesService } from '../../recipes/services/recipes.service';
 import type { KitchenOrderDeliveryType, KitchenTicket, KitchenTicketItem } from '../interfaces';
+import { KDS_DELIVERABLE_DEFAULTS, type KdsDeliverableTypes } from '../utils/kds-deliverable-types';
 import { KdsTicketCardComponent } from './kds-ticket-card/kds-ticket-card.component';
 import { KdsTicketDetailModalComponent } from './kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 
@@ -144,6 +145,60 @@ describe('QUI-1505 — qué pedidos entrega la cocina', () => {
     it('una comanda con platos de mesa y para llevar no se entrega completa', () => {
       const open = { delivery_type: 'dine_in' as const, served_in_place: true };
       expect(offers(ticket([line(1, true), line(2, false)], open, TABLE))).toEqual([false, false]);
+    });
+  });
+
+  describe('cada interruptor', () => {
+    const types = (change: Partial<KdsDeliverableTypes>) => ({
+      deliverableTypes: { ...KDS_DELIVERABLE_DEFAULTS, ...change },
+    });
+    const AT_TABLE = { delivery_type: 'dine_in' as const, served_in_place: true };
+    const COUNTER = { delivery_type: 'direct_delivery' as const };
+    const HOME = { delivery_type: 'home_delivery' as const };
+
+    const cases: ReadonlyArray<[keyof KdsDeliverableTypes, KitchenTicket]> = [
+      ['counter', ticket([line(1, false)], COUNTER)],
+      ['takeaway', ticket([line(1, true)], COUNTER)],
+      ['takeaway', ticket([line(1, true)], { delivery_type: 'pickup' })],
+      ['home_delivery', ticket([line(1, false)], HOME)],
+      ['scheduled', ticket([line(1, false)], { ...HOME, is_scheduled: true })],
+      ['counter', ticket([line(1, false, { is_delivery_only: true })], COUNTER)],
+    ];
+    cases.forEach(([key, t], index) => {
+      it(`${key} apagado (${index + 1}): llega a «Listo» y dice que lo entrega la caja`, () => {
+        for (const screen of SCREENS) {
+          const seen = look(screen, t, types({ [key]: false }));
+          expect(seen.deliver).toBeFalse();
+          expect(seen.text).toMatch(/Lo entrega la caja|Espera a la caja/);
+        }
+        // Los demás interruptores no lo afectan.
+        expect(offers(t, types({ table: true }))).toEqual([true, true]);
+      });
+    });
+
+    it('mesa: apagado lo entrega el mesero; encendido, también cocina', () => {
+      for (const t of [
+        ticket([line(1, false)], AT_TABLE, TABLE),
+        ticket([line(1, false, { is_delivery_only: true })], AT_TABLE, TABLE),
+      ]) {
+        for (const screen of SCREENS) {
+          expect(look(screen, t).text).toMatch(/Lo entrega el mesero|Espera al mesero/);
+        }
+        expect(offers(t, types({ table: true }))).toEqual([true, true]);
+      }
+    });
+
+    it('un programado necesita «Programados» y su propio tipo', () => {
+      const t = ticket([line(1, false)], { ...HOME, is_scheduled: true });
+      expect(offers(t, types({ home_delivery: false }))).toEqual([false, false]);
+      expect(offers(t, types({ scheduled: false }))).toEqual([false, false]);
+      expect(offers(ticket([line(1, false)], HOME), types({ scheduled: false }))).toEqual([true, true]);
+    });
+
+    it('una comanda de varios tipos se entrega completa solo con todos encendidos', () => {
+      const mixed = ticket([line(1, true), line(2, false)], AT_TABLE, TABLE);
+      expect(offers(mixed, types({ table: true }))).toEqual([true, true]);
+      expect(offers(mixed, types({ table: true, takeaway: false }))).toEqual([false, false]);
     });
   });
 });

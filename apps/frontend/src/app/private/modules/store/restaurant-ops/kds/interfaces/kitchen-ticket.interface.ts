@@ -7,6 +7,8 @@
  * `apps/backend/src/domains/store/kitchen-fire/kitchen-fire.service.ts`.
  */
 
+import type { KdsDeliverableTypes } from '../utils/kds-deliverable-types';
+
 export type KitchenTicketStatus =
   | 'pending'
   | 'in_preparation'
@@ -243,6 +245,8 @@ export interface KitchenTicket {
     table_note?: string | null;
     /** QUI-1366 — mesa o atención abierta: al cliente le entrega el mesero, no el KDS. */
     served_in_place?: boolean;
+    /** QUI-1505 — pedido programado: cocina lo entrega solo si la tienda lo permite. */
+    is_scheduled?: boolean;
     users?: { first_name: string; last_name: string } | null;
     /** HOTFIX 18-dic: mesero que abrió la orden (usuario creador). */
     users_orders_created_by?: { first_name: string | null; last_name: string | null } | null;
@@ -315,12 +319,15 @@ export type KdsEvent =
       window_minutes: number;
       closed?: KdsClosedTicketRef[];
       confirm_status_change?: boolean;
+      deliverable_types?: KdsDeliverableTypes;
       error?: string;
     }
   | {
       /** QUI-1457 — la tienda cambió un ajuste: aplica sin recargar. */
       type: 'settings.updated';
       confirm_status_change: boolean;
+      /** QUI-1505 — ausente con un servidor anterior. */
+      deliverable_types?: KdsDeliverableTypes;
       ts: number;
     }
   | {
@@ -370,6 +377,8 @@ export interface KdsSnapshotResponse {
   closed?: KdsClosedTicketRef[];
   /** QUI-1457 — ¿la tienda pide confirmar «Iniciar» y «Listo»? */
   confirm_status_change?: boolean;
+  /** QUI-1505 — qué pedidos entrega la cocina de la tienda. */
+  deliverable_types?: KdsDeliverableTypes;
 }
 
 /**

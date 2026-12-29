@@ -51,7 +51,7 @@ describe('KdsTicketCardComponent — origen estación (QUI-1192)', () => {
     const item = (ticket().items as KitchenTicketItem[])[0];
     expect(c.isTableTicket()).toBeTrue();
     expect(c.itemDeliveryBadge(item)).toBeNull();
-    expect(c.allTakeaway()).toBeFalse();
+    expect(c.canDeliverTicket()).toBeFalse();
   });
 
   it('una mesa sigue mostrando su chip de mesa y no el de estación (sin cambios)', () => {

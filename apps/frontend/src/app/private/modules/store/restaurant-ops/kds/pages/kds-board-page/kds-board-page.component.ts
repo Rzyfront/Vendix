@@ -79,6 +79,7 @@ import {
   toTime,
 } from '../../utils/kds-closed-tickets.util';
 import { isDeliveryOnlyTicket, ticketDeliveryRank } from '../../utils/kds-item-progress.util';
+import { resolveKdsDeliverableTypes } from '../../utils/kds-deliverable-types';
 import { applyTouch, KdsPendingTouch, KdsTouch } from '../../utils/kds-touch.util';
 import { KdsConfirmAction, KdsStatusConfirmation } from '../../utils/kds-status-confirm.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
@@ -312,6 +313,15 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     () => this.storeSettings.settings()?.restaurant?.auto_delivery === true,
   );
 
+  /** QUI-1505 — qué pedidos entrega la cocina; cambia en vivo, sin recargar. */
+  readonly deliverableTypes = computed(
+    () =>
+      this.kdsSse.deliverableTypes() ??
+      resolveKdsDeliverableTypes(
+        this.storeSettings.settings()?.restaurant?.kds_deliverable_types,
+      ),
+  );
+
   /** Tickets que se acaban de entregar solos y siguen unos segundos en «Listos». */
   readonly autoDeliveredIds = this.kdsSse.autoDelivered;
 
@@ -369,15 +379,17 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   private activeColumn(status: 'pending' | 'in_preparation' | 'ready') {
     return computed(
-      () =>
-        this.boardTickets()
+      () => {
+        const types = this.deliverableTypes();
+        return this.boardTickets()
           .filter((t) => t.status === status)
           .sort(
             (a, b) =>
-              ticketDeliveryRank(a) - ticketDeliveryRank(b) ||
+              ticketDeliveryRank(a, types) - ticketDeliveryRank(b, types) ||
               (toTime(a.fired_at) || 0) - (toTime(b.fired_at) || 0) ||
               a.id - b.id,
-          ),
+          );
+      },
       { equal: sameTickets },
     );
   }
@@ -858,6 +870,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         now: this.voiceNow(),
         available: this.voice.available(),
         autoDelivery: this.autoDelivery(),
+        deliverableTypes: this.deliverableTypes(),
       };
       untracked(() => this.voice.observe(view));
     });
@@ -1078,6 +1091,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.kdsSse.disconnect();
     // Desconectado no se entera de cambios: al volver no puede mandar lo viejo.
     this.kdsSse.confirmStatusChange.set(null);
+    this.kdsSse.deliverableTypes.set(null);
     this.voice.leave();
     this.clock.stop();
     // Limpia los timeouts de seguridad de mutaciones que quedaron en vuelo.

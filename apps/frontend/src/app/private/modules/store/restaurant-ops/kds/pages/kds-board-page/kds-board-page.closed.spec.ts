@@ -81,6 +81,7 @@ describe('KdsBoardPageComponent · cerrados del día', () => {
             collapseClosed: () => undefined,
             snapshotVersion: signal(1),
             confirmStatusChange: signal(null),
+            deliverableTypes: signal(null),
             connectionState: signal('open'),
             lastReconnect: signal(null),
             lastError: signal(null),

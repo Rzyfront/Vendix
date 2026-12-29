@@ -56,6 +56,8 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      kds: { findFirst: jest.fn().mockResolvedValue({ name: 'Barra' }) },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
       kitchen_ticket_items: {
         findMany: jest.fn(async ({ where }: any) =>
           state.items
@@ -536,13 +538,31 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       expect(whole.deliverOrderItem).toHaveBeenCalledTimes(2);
     });
 
-    it('con mesa abierta, el KDS no cierra el ticket completo', async () => {
-      const t = build('ready', [beer(1, 'ready')]);
+    it('QUI-1505: con mesa abierta, cada línea va una vez por el camino del mesero', async () => {
+      const t = build('ready', [{ id: 1, status: 'ready' }, beer(2, 'ready'), { id: 3, status: 'cancelled' }]);
       t.prisma.table_sessions.findFirst.mockResolvedValue({ id: 5 });
-      await expect(t.service.markDelivered(40)).rejects.toMatchObject({
-        errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY',
-      });
-      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+      // La línea 102 se cargó a la cuenta de una habitación: se entrega allá.
+      t.prisma.order_items.findMany.mockResolvedValue([{ id: 101, order_id: 7 }, { id: 102, order_id: 9 }]);
+
+      await t.service.markDelivered(40);
+
+      const opts = { returnOrder: false, from: 'kitchen', stationName: 'Barra' };
+      expect(t.deliverOrderItem.mock.calls).toEqual([[7, 101, opts], [9, 102, opts]]);
+      expect(t.statuses()).toEqual(['delivered', 'delivered', 'cancelled']);
+      expect(t.state.status).toBe('delivered');
+
+      // Repetir el toque no entrega otra vez.
+      await t.service.markDelivered(40).catch(() => undefined);
+      expect(t.deliverOrderItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('QUI-1505: si la entrega de la mesa falla, el ticket no queda entregado', async () => {
+      const t = build('ready', [{ id: 1, status: 'ready' }]);
+      t.prisma.table_sessions.findFirst.mockResolvedValue({ id: 5 });
+      t.deliverOrderItem.mockRejectedValueOnce(new Error('sin existencias'));
+      await expect(t.service.markDelivered(40)).rejects.toThrow('sin existencias');
+      expect(t.state.status).toBe('ready');
+      expect(t.statuses()).toEqual(['ready']);
     });
 
     it('al cerrar la mesa se reenvía solo lo que sigue por entregar, sin cambiar su estado', async () => {

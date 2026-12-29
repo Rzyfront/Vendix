@@ -42,9 +42,17 @@ import {
   DELIVERY_BUTTON_CLASSES,
   deliveryTurn,
   dishProgress,
+  deliveredElsewhereLabel,
   isDeliveryOnlyTicket,
   isDishDone,
+  isTableTicket,
+  kitchenDeliversTicket,
+  ticketDeliverer,
 } from '../../utils/kds-item-progress.util';
+import {
+  KDS_DELIVERABLE_DEFAULTS,
+  type KdsDeliverableTypes,
+} from '../../utils/kds-deliverable-types';
 import { closedTimes, formatDuration } from '../../utils/kds-ticket-times.util';
 import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -109,44 +117,21 @@ export class KdsTicketDetailModalComponent {
   /**
    * Determina si el ticket pertenece a una mesa de salón (table_id != null, table != null o dine_in).
    */
-  readonly isTableTicket = computed<boolean>(() => {
-    const t = this.ticketDisplay();
-    return (
-      t?.table_id != null ||
-      t?.table != null ||
-      t?.order?.delivery_type === 'dine_in' ||
-      // QUI-1192: a station attention is served in place, like a table.
-      t?.order?.service_session != null
-    );
-  });
+  readonly isTableTicket = computed<boolean>(() => isTableTicket(this.ticketDisplay()));
 
   /** QUI-1192 — name of the station attention that owns the order. */
   readonly stationName = computed<string | null>(
     () => this.ticketDisplay()?.order?.service_session?.station?.name ?? null,
   );
 
-  /** Ver `KdsTicketCardComponent.allTakeaway`: "Entregar" se habilita solo
-   *  para tickets todo-para-llevar; el resto lo registra mesero/cajero. */
-  readonly allTakeaway = computed(() => {
-    const ticket = this.ticketDisplay();
-    // Cocina entrega mostrador (direct_delivery) y domicilio (home_delivery).
-    // Los de mesa (dine_in) los sirve el mesero: siguen bloqueados.
-    const dt = ticket?.order?.delivery_type;
-    if (!this.isTableTicket() && (dt === 'direct_delivery' || dt === 'home_delivery')) {
-      return true;
-    }
-    const items = ticket?.items ?? [];
-    return (
-      items.length > 0 &&
-      items.every((it) => it.order_item?.is_takeaway === true)
-    );
-  });
-  /** Match the card: no disabled hint when the takeaway action is enabled. */
-  readonly deliverDisabledReason = computed(() =>
-    this.allTakeaway()
-      ? null
-      : 'Este ticket incluye platos de mesa: entrégalos por ítem desde la mesa. Cocina solo entrega tickets 100% para llevar.',
+  /** QUI-1505 — «Qué se entrega desde cocina» de la tienda. */
+  readonly deliverableTypes = input<KdsDeliverableTypes>(KDS_DELIVERABLE_DEFAULTS);
+  /** ¿La cocina entrega esta comanda completa? Si no, se dice quién la entrega. */
+  readonly canDeliverTicket = computed(() =>
+    kitchenDeliversTicket(this.ticketDisplay(), this.deliverableTypes()),
   );
+  readonly deliverer = computed(() => ticketDeliverer(this.ticketDisplay()));
+  readonly deliveredElsewhere = computed(() => deliveredElsewhereLabel(this.ticketDisplay()));
   /**
    * Réplica del gating de la tarjeta: gestión avanzada de tickets =
    * admin/encargado. Sin `store:kitchen_fire:cancel`, Cancelar queda visible
@@ -352,19 +337,19 @@ export class KdsTicketDetailModalComponent {
   readonly isDeliveryOnlyTicket = computed(() => isDeliveryOnlyTicket(this.ticketDisplay()));
 
   canDeliverItem(item: KitchenTicketItem): boolean {
-    return canStationDeliver(this.ticketDisplay(), item);
+    return canStationDeliver(this.ticketDisplay(), item, this.deliverableTypes());
   }
 
   /** R48 — mismo orden y énfasis que la tarjeta. */
   readonly orderedItems = computed(() => {
     const ticket = this.ticketDisplay();
-    return ticket ? byDeliveryTurn(ticket) : [];
+    return ticket ? byDeliveryTurn(ticket, this.deliverableTypes()) : [];
   });
   readonly deliveryButtonClasses = DELIVERY_BUTTON_CLASSES;
   readonly actionButtonClasses = ACTION_BUTTON_CLASSES;
 
   deliveryTurn(item: KitchenTicketItem): 'act' | 'wait' | null {
-    return deliveryTurn(this.ticketDisplay(), item);
+    return deliveryTurn(this.ticketDisplay(), item, this.deliverableTypes());
   }
 
   /** QUI-1327 — «N de M listos». */
@@ -732,7 +717,7 @@ export class KdsTicketDetailModalComponent {
   }
   onDeliver(): void {
     const t = this.ticketDisplay();
-    if (t) this.deliverClicked.emit(t);
+    if (t && this.canDeliverTicket()) this.deliverClicked.emit(t);
   }
   onCancel(): void {
     const t = this.ticketDisplay();

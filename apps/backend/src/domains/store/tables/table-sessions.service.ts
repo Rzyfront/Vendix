@@ -4254,6 +4254,7 @@ export class TableSessionsService {
     // vea el `order_items[].delivered_at` nuevo.
     await this.orderFlowService.deliverOrderItem(session.order_id, orderItemId, {
       returnOrder: false,
+      from: 'table',
     });
 
     return this.findOne(sessionId);

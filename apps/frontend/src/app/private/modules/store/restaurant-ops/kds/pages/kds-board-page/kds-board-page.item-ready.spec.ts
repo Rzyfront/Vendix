@@ -30,6 +30,7 @@ import { KdsDisplayService } from '../../services/kds-display.service';
 import type { KdsConnectionState } from '../../services/kds-sse.service';
 import { KdsTicketCardComponent } from '../../components/kds-ticket-card/kds-ticket-card.component';
 import { KdsTicketListComponent } from '../../components/kds-ticket-list/kds-ticket-list.component';
+import { KDS_DELIVERABLE_DEFAULTS, type KdsDeliverableTypes } from '../../utils/kds-deliverable-types';
 import { KdsBoardPageComponent } from './kds-board-page.component';
 
 /** QUI-1327 — marcar platos desde el tablero: bloqueo por plato y confirmación. */
@@ -40,6 +41,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   const connectionState = signal<KdsConnectionState>('open');
   /** QUI-1457 — apagada salvo en sus propias pruebas: el toque cambia directo. */
   const confirmStatusChange = signal<boolean | null>(false);
+  const deliverableTypes = signal<KdsDeliverableTypes | null>(null);
   const voiceStub = {
     available: signal(true),
     enter: () => undefined,
@@ -80,6 +82,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     responses = [];
     canManageTickets.set(true);
     confirmStatusChange.set(false);
+    deliverableTypes.set(null);
     connectionState.set('open');
     const respondLater = () => {
       const response = new Subject<KitchenTicket>();
@@ -111,6 +114,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
             tickets,
             closed: signal(new Map()),
             confirmStatusChange,
+            deliverableTypes,
             snapshotVersion: signal(1),
             connectionState,
             lastReconnect: signal(null),
@@ -270,6 +274,10 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     const page = board(at(1, 30, true, true));
     tickets.set([at(1, 30, true, true), at(2, 20, false, true), at(3, 10, true, false), at(4, 25, false, true)]);
     expect(page.readyTickets().map((t) => t.id)).toEqual([3, 4, 2, 1]);
+
+    // QUI-1505 — la tienda apaga «Mostrador» y enciende «Mesa»: el orden cambia en vivo.
+    deliverableTypes.set({ ...KDS_DELIVERABLE_DEFAULTS, counter: false, table: true });
+    expect(page.readyTickets().map((t) => t.id)).toEqual([1, 4, 2, 3]);
   });
 
   it('QUI-1368: el tablero dice «En vivo» solo mientras está conectado', () => {

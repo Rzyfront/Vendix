@@ -202,6 +202,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
         $transaction: jest.fn((cb: any) => cb(prisma)),
         table_sessions: { findFirst: jest.fn().mockResolvedValue(open.table ? { id: 5 } : null) },
         service_sessions: { findFirst: jest.fn().mockResolvedValue(open.station ? { id: 6 } : null) },
+        kds: { findFirst: jest.fn().mockResolvedValue({ name: 'Barra' }) },
         kitchen_ticket_items: {
           findFirst: jest.fn().mockResolvedValue(r),
           updateManyAndReturn: jest.fn().mockResolvedValue([]),
@@ -213,17 +214,17 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       return prisma;
     }
 
-    // QUI-1366 (R46) — «barra entrega y solo después puede entregar el mesero».
+    const fromKitchen = { returnOrder: false, from: 'kitchen', stationName: 'Barra' };
+
+    // QUI-1505 — si la pantalla lo ofrece, va por el mismo camino del mesero.
     it.each([
       ['mesa', { table: true }],
       ['atención de estación', { station: true }],
-    ])('con la %s abierta el KDS no cierra la entrega: la hace el mesero', async (_l, open) => {
-      const orderSync = { deliverOrderItem: jest.fn() };
+    ])('con la %s abierta, lo ya listo se entrega por el camino del mesero', async (_l, open) => {
+      const orderSync = { deliverOrderItem: jest.fn().mockResolvedValue({}) };
       const { service } = build({ prisma: prismaWith(row('ready'), open), orderSync });
-      await expect(service.deliverTicketItem(70)).rejects.toMatchObject({
-        errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY',
-      });
-      expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
+      await service.deliverTicketItem(70);
+      expect(orderSync.deliverOrderItem.mock.calls).toEqual([[7, 11, fromKitchen]]);
     });
 
     it('una entrega de algo pendiente de una mesa solo lo deja listo para el mesero', async () => {
@@ -244,7 +245,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       const prisma = prismaWith(row('ready', true, true), { table: true });
       const { service } = build({ prisma, orderSync });
       await service.deliverTicketItem(70);
-      expect(orderSync.deliverOrderItem).toHaveBeenCalledWith(7, 11);
+      expect(orderSync.deliverOrderItem).toHaveBeenCalledWith(7, 11, fromKitchen);
     });
 
     it('un toque entrega por la entrega de ítem de la orden (quién, cuándo e inventario una sola vez)', async () => {
@@ -259,7 +260,7 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
         kitchen_ticket: { store_id: 1 },
       });
       expect(kdsSessions.assertCanMutateStationTicket).toHaveBeenCalledWith(2);
-      expect(orderSync.deliverOrderItem).toHaveBeenCalledWith(7, 11);
+      expect(orderSync.deliverOrderItem).toHaveBeenCalledWith(7, 11, fromKitchen);
       expect((ticket as any).id).toBe(40);
     });
 
