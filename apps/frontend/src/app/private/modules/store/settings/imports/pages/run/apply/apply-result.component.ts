@@ -772,7 +772,8 @@ export class ApplyResultComponent {
     }
     // One whose entries could not be read says nothing of the others (u5-51).
     const unread = (entry.by_store ?? []).filter((store) => (store.created ?? 0) > 0 && store.unclassified === undefined);
-    if (unread.length > 0) {
+    const only = !entry.by_store && created > 0 && entry.unclassified === undefined;
+    if (only || unread.length > 0) {
       lines.push({ icon: 'info', css: 'text-text-secondary', text: this.copy.entriesUnread(unread.map((store) => store.store_name).join(', ')) });
     }
     if (entry.without_cost > 0) {
