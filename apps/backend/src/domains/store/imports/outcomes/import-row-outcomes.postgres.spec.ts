@@ -24,7 +24,7 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
-import { settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
+import { countTaxesNotChanged, settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
 
 /**
  * u6-21 · resultado por fila y recuento (odd/tasks/importador-universal.md
@@ -428,6 +428,40 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, spec.run.id);
       await settle();
       expect((await tallyOf(h, spec.run.id)).total.loaded_with_notice).toBe(3);
+    });
+  });
+
+  it('una fila con error que creó su categoría y una pendiente que creó su marca no son cargadas con aviso, ni escritas a mano (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      // The fifth one was written by hand in «Revisar».
+      await setLedger(h, table, ledger(1, 4));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await mark(h, table, 1, 5, `errors = '[{"code":"tax_not_approved","severity":"warning"}]'::jsonb`);
+      const set = (row: number, outcome: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = $3 WHERE run_id = $1 AND row_number = $2`, run.id, row, outcome);
+      const becomes = (row: number, entity: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_run_items SET entity = $3 WHERE run_id = $1 AND row_ref LIKE '%:' || $2::text`, run.id, String(row), entity);
+      await set(1, 'error');
+      await becomes(1, 'categories');
+      await set(2, 'pending');
+      await becomes(2, 'brands');
+      await becomes(5, 'categories');
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      // Only the third and the fourth, which are in the store.
+      expect((await tallyOf(h, run.id)).total.loaded_with_notice).toBe(2);
+      expect(await countTaxesNotChanged(h.tx as any, { id: run.id, store_id: h.a.store_id })).toBe(2);
+      expect(await countTaxesNotChanged(h.tx as any, { id: run.id, store_id: h.b.store_id })).toBe(0);
+
+      const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
+      const access = { visible: async () => stored, context: () => ({ permissions: [], is_super_admin: true }) };
+      const { buffer } = await new ImportReportsService(h.tx as any, access as any, env.registry).errors(run.public_id, new Date(env.clock.now()));
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const states: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && states.push([line.getCell(3).text.split(':').pop()!, line.getCell(10).text]));
+      expect(states).toEqual([['3', 'Cargada con aviso'], ['4', 'Cargada con aviso']]);
     });
   });
 

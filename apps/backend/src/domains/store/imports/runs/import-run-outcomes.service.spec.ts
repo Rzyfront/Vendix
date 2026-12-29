@@ -312,6 +312,29 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(sent.body).toBe(`No se guardó ningún cambio: ${rows} el impuesto no cambió, porque lo aprueba el dueño o el contador.`);
   });
 
+  it('se guardó una fila y en 40 el impuesto no cambió: la campana dice las dos cosas, y otro aviso no se lee como impuesto (u5-38)', async () => {
+    const saved = (loaded_with_notice: number, taxes: number) => {
+      const run = build({ counters: { created: 1, updated: 0, skipped: 40, errors: 0 }, tally: { total: { received: 41, outcomes: { created: 1, unchanged: 40 }, loaded_with_notice } } });
+      // Rows with the notice of the tax, by table; the rest of the 41 are of a NIT.
+      run.db.$queryRaw.mockImplementation((async (query: any) => {
+        const asked = JSON.stringify(query.values);
+        if (!asked.includes('tax_not_approved')) return [];
+        expect(asked).not.toContain('tax_id_other_supplier');
+        return taxes > 0 ? [{ table_id: '1', n: taxes }] : [];
+      }) as any);
+      return run;
+    };
+    const done = move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true });
+    const both = saved(41, 40);
+    await both.service.afterMove(done);
+    expect((both.dispatcher.notify.mock.calls[0] as any[])[0].body).toBe(
+      'Se cargaron 1 registros. En 40 filas el impuesto no cambió, porque lo aprueba el dueño o el contador.',
+    );
+    const other = saved(1, 0);
+    await other.service.afterMove(done);
+    expect((other.dispatcher.notify.mock.calls[0] as any[])[0].body).toBe('Se cargaron 1 registros.');
+  });
+
   it.each(['possible_duplicate', 'exists_other_store'])('con filas %s no dice que todo ya estaba en la tienda (u5-04a)', async (code) => {
     const tally = { total: { received: 40, outcomes: { existing: 40 } } };
     const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 40, errors: 0 }, tally }, ['already_exists', code]);

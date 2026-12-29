@@ -7,7 +7,8 @@ import type { ImportRowChoice, ImportRowOutcome } from '../contracts/imports-con
  * and a tax only its approver may change. The count and the download read this
  * one list, so the screen never offers a file without them, nor hides one.
  */
-export const LOADED_NOTICES = [{ code: 'tax_id_other_supplier', stage: 'apply' }, { code: TAX_NOT_APPROVED.code }] as const;
+export const TAX_NOTICE = { code: TAX_NOT_APPROVED.code } as const;
+export const LOADED_NOTICES = [{ code: 'tax_id_other_supplier', stage: 'apply' }, TAX_NOTICE] as const;
 
 /** Results of a row that is in the store because of this load. */
 export const LOADED_OUTCOMES: readonly ImportRowOutcome[] = ['created', 'updated'];
@@ -17,6 +18,12 @@ export const LOADED_OUTCOMES: readonly ImportRowOutcome[] = ['created', 'updated
  * when the tax nobody approved was all it would have changed.
  */
 export const NOTICED_OUTCOMES: readonly ImportRowOutcome[] = [...LOADED_OUTCOMES, 'unchanged'];
+
+/**
+ * Items the page of a row leaves on it for the categories and brands its cells
+ * name: they do not say the row itself was loaded.
+ */
+export const REFERENCE_ENTITIES: readonly string[] = ['categories', 'brands'];
 
 /** Choices of a repeated row that change its record (`isChangingChoice`). */
 export const NOTICED_CHOICES: readonly ImportRowChoice[] = ['update', 'replace'];

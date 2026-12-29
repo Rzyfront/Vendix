@@ -2504,7 +2504,8 @@ export class ProductsImportTargetAdapter
         const notices = tax_kept && !saysTaxNotApproved(head.issues) ? { notices: [TAX_NOT_APPROVED] } : {};
         answer((id) => {
           const result = results.get(id);
-          return result ? { ...result, ...(id === head.id ? notices : {}) } : null;
+          if (!result) return null;
+          return id === head.id ? { ...(tax_kept ? onlyTaxStayed(result, head) : result), ...notices } : result;
         });
       } else if (!untouched) {
         answer(() => null);
@@ -3465,7 +3466,8 @@ export class ProductsImportTargetAdapter
       for (const [id, values] of Object.entries(kept)) beforeVariants.set(Number(id), values as Record<string, unknown> & { product_id: number });
     }
 
-    /** Head rows whose tax would have changed. */
+    /** Head rows whose tax would have changed; `taxKept`: the ones «Revisar» had not told. */
+    const taxStays = new Set<number>();
     const taxKept = new Set<number>();
     const pending: { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[] = [];
     const reactivatedHeads: { group: ProductsPreviewGroup; item: RunProductItem; productId: number }[] = [];
@@ -3490,9 +3492,12 @@ export class ProductsImportTargetAdapter
         fail(group, prepared.error);
         continue;
       }
-      if (prepared.tax_kept && existingId !== null && !saysTaxNotApproved(head.issues)) {
+      if (prepared.tax_kept && existingId !== null) {
         const sent = await ctx.tx.tax_categories.findMany({ where: { id: { in: prepared.tax_kept } }, select: { id: true, tax_type: true } });
-        if (taxesChange(now.get(existingId), sent).changes) taxKept.add(head.id);
+        if (taxesChange(now.get(existingId), sent).changes) {
+          taxStays.add(head.id);
+          if (!saysTaxNotApproved(head.issues)) taxKept.add(head.id);
+        }
       }
       pending.push({ group, payload: prepared.payload as Record<string, unknown>, existingId });
     }
@@ -3534,7 +3539,11 @@ export class ProductsImportTargetAdapter
         }
         const productId = Number(written.product.id);
         const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, runItems.get(productId));
-        for (const [rowId, result] of rowResults) out.set(rowId, taxKept.has(rowId) ? { ...result, notices: [TAX_NOT_APPROVED] } : result);
+        const head = rowById.get(group.head_row_id) as ImportStagingRow;
+        for (const [rowId, result] of rowResults) {
+          const own = taxStays.has(rowId) ? onlyTaxStayed(result, head) : result;
+          out.set(rowId, taxKept.has(rowId) ? { ...own, notices: [TAX_NOT_APPROVED] } : own);
+        }
       }
     }
     // A product prepareReferences reactivated whose row then failed goes back
@@ -3790,6 +3799,18 @@ export class ProductsImportTargetAdapter
     }
     return out;
   }
+}
+
+/**
+ * The tax of the file stays out for lack of its approver. When it was all the
+ * row brought new, the product is as it was: the row is not an update, and
+ * there is nothing of it to undo. One with a quantity still has its stock to load.
+ */
+function onlyTaxStayed(result: ProductsApplyRowResult, head: ImportStagingRow): ProductsApplyRowResult {
+  const [item, ...others] = result.items ?? [];
+  if (result.status !== 'updated' || !item || others.length > 0 || item.entity !== 'products' || item.action !== 'updated') return result;
+  if (filled(head.data, 'stock_quantity') || !item.before || hashOf(item.before) !== hashOf(item.after ?? {})) return result;
+  return { row_id: result.row_id, status: 'skipped', entity: item.entity, entity_id: item.entity_id, group_key: result.group_key, items: [], ...(result.warnings ? { warnings: result.warnings } : {}) };
 }
 
 /** Pending item this run holds for a product (merged into by later pages). */

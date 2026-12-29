@@ -12,6 +12,7 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
+import { countTaxesNotChanged } from '../outcomes/import-row-outcomes.store';
 import type { ImportOutcomeCounts, ImportRunTally } from '../outcomes/import-row-outcomes.types';
 import {
   IMPORT_RUN_FINISHED_EVENT,
@@ -80,12 +81,16 @@ export function importNeedsReviewText(
   };
 }
 
+/** «En 2 filas el impuesto no cambió…»: only its approver may change it. */
+const taxesKeptText = (rows: number, start: 'En' | 'en'): string =>
+  `${start} ${rows === 1 ? '1 fila' : `${rows} filas`} el impuesto no cambió, porque lo aprueba el dueño o el contador.`;
+
 /** A load that wrote nothing because its rows repeat what the store has; `null` when it was not that. */
 function nothingNewText(outcomes: Partial<ImportOutcomeCounts> | null, notSame: boolean, taxesKept: number): string | null {
   const known = (outcomes?.existing ?? 0) + (outcomes?.unchanged ?? 0);
   if (outcomes?.error || outcomes?.pending) return null;
   if (taxesKept > 0) {
-    return `No se guardó ningún cambio: ${taxesKept === 1 ? 'en 1 fila' : `en ${taxesKept} filas`} el impuesto no cambió, porque lo aprueba el dueño o el contador.`;
+    return `No se guardó ningún cambio: ${taxesKeptText(taxesKept, 'en')}`;
   }
   if (known === 0) return null;
   if (notSame) return 'No se cargó nada: lo que trae el archivo ya existe, está en otra tienda tuya o es un posible repetido.';
@@ -107,38 +112,36 @@ export function importCompletedText(
   outcomes: Partial<ImportOutcomeCounts> | null = null,
   /** Some of the repeated rows are only a possible repeat, or of another store: «todo ya estaba» would not be true. */
   notSame = false,
-  /**
-   * Rows left with a notice (`tally.total.loaded_with_notice`). When nothing was
-   * written it can only be the tax: the notice of a NIT is of a supplier loaded.
-   */
-  withNotice = 0,
+  /** Rows whose tax stayed as it was, also when something else was saved. */
+  taxesKept = 0,
 ): { title: string; body: string } {
   const title = `Importación #${number} terminada`;
+  const taxes = taxesKept > 0 ? ` ${taxesKeptText(taxesKept, 'En')}` : '';
   const written = counters.created + counters.updated;
   switch (status) {
     case 'completed':
       if (saveOnly) return { title, body: 'Tu archivo quedó guardado. No había filas para cargar.' };
       if (written === 0 && counters.errors === 0) {
-        const nothingNew = nothingNewText(outcomes, notSame, withNotice);
+        const nothingNew = nothingNewText(outcomes, notSame, taxesKept);
         if (nothingNew) return { title, body: nothingNew };
       }
       return {
         title,
         body:
-          counters.errors > 0
+          (counters.errors > 0
             ? `Se cargaron ${written} registros; ${counters.errors} filas con error.`
-            : `Se cargaron ${written} registros.`,
+            : `Se cargaron ${written} registros.`) + taxes,
       };
     case 'partial':
       if (!partial.undo) {
         return {
           title,
-          body: `Se cargó una parte. Puedes continuar${partial.until ? ` hasta el ${partial.until}` : ' la carga'}.`,
+          body: `Se cargó una parte. Puedes continuar${partial.until ? ` hasta el ${partial.until}` : ' la carga'}.${taxes}`,
         };
       }
       return {
         title,
-        body: `La carga quedó a medias: se cargaron ${written} registros. Puedes continuar o deshacer lo cargado.`,
+        body: `La carga quedó a medias: se cargaron ${written} registros. Puedes continuar o deshacer lo cargado.${taxes}`,
       };
     case 'cancelled':
       return { title, body: 'Descartaste la carga antes de escribir datos.' };
@@ -405,7 +408,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       isSaveOnly(run.context),
       outcomes,
       notSame,
-      (run.tally as ImportRunTally | null)?.total?.loaded_with_notice ?? 0,
+      await this.taxesKept(run, counters.created + counters.updated),
     );
     const type: ImportNotificationType = 'import_completed';
     await this.dispatcher.notify({
@@ -424,6 +427,17 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         url: importRunDetailUrl(run.public_id),
       },
     });
+  }
+
+  /**
+   * Rows whose tax did not change. The count of the load has them with the
+   * other notices: when nothing was written they can only be taxes (the notice
+   * of a NIT is of a supplier loaded); otherwise the rows say how many are.
+   */
+  private async taxesKept(run: RunFacts, written: number): Promise<number> {
+    const noticed = (run.tally as ImportRunTally | null)?.total?.loaded_with_notice ?? 0;
+    if (noticed === 0 || written === 0) return noticed;
+    return countTaxesNotChanged(this.prisma.withoutScope(), { id: run.id, store_id: run.store_id });
   }
 
   /**
