@@ -20,6 +20,8 @@ const NOT_NUMBER =
   / (fecha|date|valor|vr|total|subtotal|neto|monto|importe|saldo|estado|tipo|clase|cliente|proveedor|compra|nombre|descripcion|observacion|observaciones|concepto|iva|impuesto|vence|vencimiento|dias|cantidad|forma|medio|prefijo|linea|item|producto|cufe|cude) /;
 /** Only when no other column is the number: the index does not take them for one. */
 const BARE_NUMBER = /^ (n|no|nro|num|numero|number)( (de )?(la )?(documento|doc|venta))? $|^ (documento|doc|venta|id venta) $/;
+/** It counts anything, not only sales: «No.», «Orden», «Consecutivo»; not «No. factura». */
+const GENERIC_NUMBER = /^ ((n|no|nro|num|numero|number|id|de|la|el|orden|consecutivo|documento|doc|pedido|folio) )+$/;
 const PREFIX = /^ (prefijo|serie)( (de )?(la )?(factura|documento))? $/;
 
 /** From the surest to the least. */
@@ -27,7 +29,7 @@ const SKU = [/^ sku $/, /^ (codigo|cod|referencia|ref) (de |del )?(producto|arti
 const NAME = [/^ (nombre|descripcion|detalle) (de |del )?(producto|articulo|item|servicio) $/, /^ (producto|productos|articulo|articulos|product) $/, /^ (producto|articulo) (servicio|o servicio) $/, /^ (descripcion|detalle|servicio|item|item name|itemname) $/];
 const QUANTITY = [/^ (cantidad|cant|qty|quantity|unidades|und|uds)( (vendida|vendidas|facturada|de producto))? $/];
 const UNIT_PRICE = [/^ (precio|valor|vr|vlr|p) (unitario|unit|und|unidad|por unidad) /, /^ (precio|p) (de )?venta /, /^ (unit price|precio|pvp) $/];
-const LINE_TOTAL = [/^ (total|valor|importe|vr total|valor total) (de )?(la )?(linea|item|producto|articulo|renglon) $/, /^ (total|valor total|vr total|vlr total|line total) $/, /^ (importe|valor|monto) $/];
+const LINE_TOTAL = [/^ (total|valor|importe|vr total|valor total) (de )?(la )?(linea|item|producto|articulo|renglon) $/, /^ (total|valor total|vr total|vlr total|precio total|importe total|total neto|total con iva|line total) $/, /^ (importe|valor|monto) $/];
 const SALE_TOTAL = [/^ (valor |vr )?total (de )?(la )?(factura|venta|documento|pedido|comprobante) $/, /^ (gran total|total general|total a pagar|neto a pagar|doctotal|valor (de )?(la )?factura|neto factura) $/];
 
 const SUBTOTAL = [/^ (subtotal|sub total|valor bruto|base gravable|base)( (linea|item|producto))? $/];
@@ -81,6 +83,10 @@ export class SalesHistoryColumns {
   private readonly party: ImportArchiveParty;
   /** The index of the archive looks for a sale by this same column; if not, by the one of its order. */
   readonly indexed: boolean;
+  /** «Número», «No.»: it may be the one of the sale or the one of the row, and the index has none. */
+  readonly genericNumber: boolean;
+  /** The index has the number of every row that says one. */
+  readonly inIndex: boolean;
   /** «Cédula vendedor»: a row found by a document may be of whoever sold, not of whoever bought. */
   readonly mayBeOfSomebodyElse: boolean;
   /** Columns whose figures are written «1,234.50». */
@@ -99,6 +105,8 @@ export class SalesHistoryColumns {
     const numbers = headers.flatMap((header, at) => (NUMBER.test(header) && !NOT_NUMBER.test(header) ? [at] : []));
     this.number = numbers.find((at) => INVOICE.test(headers[at])) ?? numbers.find((at) => !ORDER.test(headers[at])) ?? numbers[0] ?? first([BARE_NUMBER]);
     this.indexed = numbers.length === 0 || this.number === numbers[0];
+    this.genericNumber = this.number !== null && GENERIC_NUMBER.test(headers[this.number]);
+    this.inIndex = numbers.length > 0 && this.indexed;
     this.prefix = first([PREFIX]);
     this.sku = first(SKU);
     this.name = first(NAME);
@@ -134,6 +142,14 @@ export class SalesHistoryColumns {
   /** One row per product sold, not one per sale. */
   get hasLines(): boolean {
     return (this.sku !== null || this.name !== null) && (this.quantity !== null || this.unit_price !== null);
+  }
+
+  /**
+   * It names a product and says neither how many nor at what price: one row per
+   * product, or a sale with what it was about. Only its rows tell.
+   */
+  get mayHaveLines(): boolean {
+    return this.number !== null && !this.hasLines && (this.sku !== null || this.name !== null);
   }
 
   numberOf(cells: readonly string[]): SaleNumber | null {
@@ -234,13 +250,35 @@ function readingOf(lines: readonly SaleLineCells[], total: number): 'line' | 'sa
   return line === sale ? null : line ? 'line' : 'sale';
 }
 
+/** «Total factura» is the one of the sale only when every row says the same. */
+const varies = (lines: readonly SaleLineCells[]): boolean => new Set(lines.flatMap((line) => line.sale_total ?? [])).size > 1;
+
+/**
+ * The lines with their total where it is: some systems call «Total venta» the
+ * one of each line. It is of each line when it changes from one to another, or
+ * when it is what each of them costs. Next to a «Total» that adds up to the
+ * same it says nothing new; if it does not, {@link saleTotalOf} has no total.
+ */
+export function settledLines<T extends SaleLineCells>(lines: readonly T[]): T[] {
+  const said = lines.flatMap((line) => line.sale_total ?? []);
+  if (said.length === 0) return [...lines];
+  if (lines.every((line) => line.total === null)) {
+    if (!varies(lines) && !(said.length > 1 && said.length === lines.length && readingOf(lines, said[0]) === 'line')) return [...lines];
+    return lines.map((line) => ({ ...line, total: line.sale_total, sale_total: null }));
+  }
+  if (!varies(lines) || !near(sum(said), sum(lines.flatMap((line) => line.total ?? [])))) return [...lines];
+  return lines.map((line) => ({ ...line, sale_total: null }));
+}
+
 /**
  * The total of a sale from its lines. «Total» may be the one of each line or
  * the one of the sale, repeated in every row or written only in the first:
  * `by_line` says which, and is `null` with no total when the file does not
  * tell: it is never guessed. `known`: what its sheet of sales says it is.
  */
-export function saleTotalOf(lines: readonly SaleLineCells[], known: number | null = null): { total: number | null; by_line: boolean | null } {
+export function saleTotalOf(all: readonly SaleLineCells[], known: number | null = null): { total: number | null; by_line: boolean | null } {
+  const lines = settledLines(all);
+  if (known === null && varies(lines)) return { total: null, by_line: null };
   const whole = known ?? lines.find((line) => line.sale_total !== null)?.sale_total ?? null;
   const said = lines.flatMap((line) => (line.total === null ? [] : [line.total]));
   const repeated = said.length > 1 && said.every((total) => total === said[0]);

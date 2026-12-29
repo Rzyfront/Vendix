@@ -1,4 +1,4 @@
-import { SalesHistoryColumns, saleKey, saleTotalOf, type SaleLineCells } from './sales-history-columns';
+import { SalesHistoryColumns, saleKey, saleTotalOf, settledLines, type SaleLineCells } from './sales-history-columns';
 
 /**
  * u6-06 · qué columnas de un archivo dicen la factura y sus productos (§18.3).
@@ -22,6 +22,14 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
   ])('%j: con número %s, con productos %s', (headers, number, lines) => {
     const columns = new SalesHistoryColumns(headers);
     expect([columns.hasNumber, columns.hasLines]).toEqual([number, lines]);
+  });
+
+  it.each([
+    ['No.', true], ['N°', true], ['Número', true], ['Orden', true], ['Consecutivo', true], ['Documento', true], ['Número de pedido', true], ['Folio', true],
+    ['Factura', false], ['No. factura', false], ['Comprobante', false], ['Número de recibo', false], ['Tiquete', false], ['No. venta', false],
+  ])('«%s»: puede ser el número de cualquier cosa, %s', (header, generic) => {
+    const columns = new SalesHistoryColumns([header, 'SKU', 'Cantidad']);
+    expect([columns.hasNumber, columns.genericNumber]).toEqual([true, generic]);
   });
 
   it('el prefijo en su columna es parte del número, y no se repite si ya viene en él', () => {
@@ -133,6 +141,34 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
       expect(saleTotalOf(twice, 250)).toEqual({ total: 250, by_line: false });
       expect(saleTotalOf(twice, 500)).toEqual({ total: 500, by_line: true });
       expect(saleTotalOf(twice, 900)).toEqual({ total: 900, by_line: null });
+    });
+
+    const read = (total: string, rows: string[][]) => {
+      const columns = new SalesHistoryColumns(['Factura', 'Producto', 'Cantidad', 'Precio unitario', ...total.split('+')]);
+      return rows.map((row, i) => columns.lineOf(['FV-1', `Producto ${i}`, ...row])!);
+    };
+
+    it.each(['Total', 'Total venta', 'Valor total venta', 'Total pedido', 'Total Factura', 'Precio total', 'Importe total', 'Total neto', 'Total con IVA'])(
+      '«%s» distinto en cada fila es el de cada producto',
+      (header) => {
+        const lines = read(header, [['2', '1000', '2000'], ['1', '500', '500']]);
+        expect(saleTotalOf(lines)).toEqual({ total: 2500, by_line: true });
+        expect(settledLines(lines).map((l) => l.total)).toEqual([2000, 500]);
+      },
+    );
+
+    it('«Total venta» repetido es de la compra, salvo que sea lo que cuesta cada producto', () => {
+      expect(saleTotalOf(read('Total venta', [['2', '1000', '2500'], ['1', '500', '2500']]))).toMatchObject({ total: 2500 });
+      expect(saleTotalOf(read('Total venta', [['1', '1000', '1000'], ['1', '1000', '1000']]))).toEqual({ total: 2000, by_line: true });
+      expect(saleTotalOf(read('Total venta', [['1', '1000', '2000'], ['1', '1000', '2000']]))).toMatchObject({ total: 2000 });
+    });
+
+    it('con «Total» y «Total venta» distintos en cada fila: se suman si dicen lo mismo, y si no, no hay total', () => {
+      expect(saleTotalOf(read('Total+Total venta', [['2', '1000', '2000', '2000'], ['1', '500', '500', '500']]))).toEqual({ total: 2500, by_line: true });
+      const other = read('Total+Total venta', [['2', '1000', '2000', '9000'], ['1', '500', '500', '7000']]);
+      expect(saleTotalOf(other)).toEqual({ total: null, by_line: null });
+      // The sheet of sales says it.
+      expect(saleTotalOf(other, 2500)).toEqual({ total: 2500, by_line: true });
     });
 
     it('lo que el archivo no dice no se inventa', () => {
