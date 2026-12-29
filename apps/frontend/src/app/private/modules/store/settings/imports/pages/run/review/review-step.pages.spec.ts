@@ -1486,6 +1486,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       });
 
       it('volver a incluir la fila que trae el celular también lo quita', async () => {
+        server.rows['10'] = [row(2, '3001112233'), importRowFixture(3)];
         await start(empty);
         server.columns['10'] = withMobile({ ...mobile, samples: ['3001112233'] });
         void review().setExcluded('10', row(2, '3001112233'), false);
@@ -1498,6 +1499,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         ['borrar su valor', () => review().editRow('10', row(2, '3001112233'), { '3': '' }), 'PATCH', '/tables/10/rows/Productos!2'],
       ] as const) {
         it(`la única fila con celular deja de contar (${what}): el aviso aparece`, async () => {
+          server.rows['10'] = [row(2, '3001112233'), importRowFixture(3)];
           await start({ ...mobile, samples: ['3001112233'] });
           expect(notice()).toBeFalse();
           server.columns['10'] = withMobile(empty);
@@ -1506,6 +1508,71 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           expect(notice()).toBeTrue();
         });
       }
+
+      describe('con 3 celulares (u5-41)', () => {
+        const NUMBERS = ['3001112233', '3002223344', '3003334455'];
+        const three = (): ImportReviewRow[] => NUMBERS.map((value, i) => row(i + 2, value));
+        const startThree = (): Promise<void> => {
+          server.rows['10'] = three();
+          return start({ ...mobile, samples: NUMBERS });
+        };
+
+        for (const [what, leave, method, path] of [
+          ['borrarlos', (line: ImportReviewRow) => review().editRow('10', line, { '3': '' }), 'PATCH', ''],
+          ['excluir sus filas', (line: ImportReviewRow) => review().setExcluded('10', line, true), 'POST', '/exclude'],
+        ] as const) {
+          it(`${what} uno a uno: el aviso aparece con el último, sin pedir las columnas antes`, async () => {
+            await startThree();
+            for (const [i, line] of three().entries()) {
+              expect(notice()).toBeFalse();
+              expect(asked).not.toHaveBeenCalled();
+              if (i === 2) server.columns['10'] = withMobile(empty);
+              // Una lista nueva: la de antes es la que la pantalla todavía muestra.
+              server.rows['10'] = server.rows['10'].map((old, at) => (at === i ? row(i + 2, '') : old));
+              void leave(line);
+              await accept(method, `/tables/10/rows/Productos!${i + 2}${path}`);
+            }
+            expect(notice()).toBeTrue();
+            expect(asked).toHaveBeenCalledTimes(1);
+          });
+        }
+
+        it('excluir sus filas de una vez: el aviso aparece; escribir uno lo quita y editar otra columna no pide las columnas', async () => {
+          await startThree();
+          server.columns['10'] = withMobile(empty);
+          server.rows['10'] = [row(5, '')];
+          void review().editRows('10', { filter: { error_code: 'x' }, exclude: true });
+          await accept('PATCH', '/tables/10/rows/bulk');
+          expect(notice()).toBeTrue();
+          expect(asked).toHaveBeenCalledTimes(1);
+
+          void review().editRow('10', row(5, ''), { '0': 'Otro nombre' });
+          await accept('PATCH', '/tables/10/rows/Productos!5');
+          expect(asked).toHaveBeenCalledTimes(1);
+
+          server.columns['10'] = withMobile({ ...mobile, samples: [NUMBERS[0]] });
+          server.rows['10'] = [row(5, NUMBERS[0])];
+          void review().editRow('10', row(5, ''), { '3': NUMBERS[0] });
+          await accept('PATCH', '/tables/10/rows/Productos!5');
+          expect(notice()).toBeFalse();
+        });
+
+        it('escribir y borrar muy seguido: el aviso dice lo último', async () => {
+          server.rows['10'] = [row(2, '')];
+          await start(empty);
+          const line = row(2, '');
+          void review().editRow('10', line, { '3': NUMBERS[0] });
+          void review().editRow('10', line, { '3': '' });
+          server.columns['10'] = withMobile({ ...mobile, samples: [NUMBERS[0]] });
+          server.rows['10'] = [row(2, NUMBERS[0])];
+          await accept('PATCH', '/tables/10/rows/Productos!2', {}, { row: row(2, NUMBERS[0]) });
+          expect(notice()).toBeFalse();
+          server.columns['10'] = withMobile(empty);
+          server.rows['10'] = [row(2, '')];
+          await accept('PATCH', '/tables/10/rows/Productos!2', {}, { row: row(2, '') });
+          expect(notice()).toBeTrue();
+        });
+      });
     });
   });
 
