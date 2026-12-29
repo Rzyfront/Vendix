@@ -194,6 +194,8 @@ const PAGE = IMPORT_LIMITS.validatePageSize;
 
 /** Rows compared at once with the records of the store: each comparison reads all of them, whatever the rows are. */
 const MATCH_PAGE = PAGE * 5;
+/** Pages projected at once: each one only reads and writes its own rows. */
+const PROJECTED_AT_ONCE = 3;
 
 /** Answer of the `document_total` card. It names the difference: another one is asked again. */
 const ACCEPT_DOCUMENT_TOTAL = 'accept:';
@@ -427,7 +429,7 @@ export class ImportStagingValidationService {
     // 1. Projection, page by page (resets actions; duplicates come next).
     await this.forEachPage(ctx, async (rows) => {
       await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
-    });
+    }, PAGE, PROJECTED_AT_ONCE);
 
     await this.syncSegmentCard(ctx);
 
@@ -1166,11 +1168,34 @@ export class ImportStagingValidationService {
     return handler && hasExistingHooks(handler) && importKeepsExisting(table.movement) ? handler : null;
   }
 
+  /**
+   * `fn` over the table page by page. `at_once` > 1 only for a `fn` that keeps
+   * to the rows it gets: the pages may end in any order. Whatever stops it,
+   * nothing of it is still writing when it returns.
+   */
   private async forEachPage(
     ctx: TableValidationContext,
     fn: (rows: StagingRowRecord[]) => Promise<void>,
     size: number = PAGE,
+    at_once = 1,
   ): Promise<void> {
+    const going = new Set<Promise<void>>();
+    try {
+      await this.readPages(ctx, size, async (rows) => {
+        if (at_once === 1) return fn(rows);
+        const page: Promise<void> = fn(rows).then(() => void going.delete(page));
+        // One that fails stays in `going` and is thrown below, not on its own.
+        page.catch(() => undefined);
+        going.add(page);
+        if (going.size >= at_once) await Promise.race(going);
+      });
+      await Promise.all(going);
+    } finally {
+      await Promise.allSettled(going);
+    }
+  }
+
+  private async readPages(ctx: TableValidationContext, size: number, fn: (rows: StagingRowRecord[]) => Promise<void>): Promise<void> {
     let cursor: bigint | null = null;
     for (;;) {
       const rows = (await this.prisma.import_staging_rows.findMany({
