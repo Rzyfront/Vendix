@@ -5,7 +5,7 @@ import {
   resolveGrossPromotionByLine,
 } from '../../../../../../../../backend/src/domains/store/taxes/utils/order-discount-tax.util';
 import type { CartDiscount, CartItem, PromotionLineScope } from '../models/cart.model';
-import { cartDiscountDisplay, cartPromotionByLine, discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
+import { cartDiscountDisplay, cartLineGross, cartPromotionByLine, discountedCartTotals, promotionLineScope } from './pos-discount-tax.util';
 
 /**
  * Como cajero, quiero que el descuento y el IVA que veo sean los que quedan en
@@ -196,13 +196,19 @@ describe('cupón que va a su producto', () => {
   const lemonade = () => line(2, 8000, 7407.41, [0.08]);
   const reward = (amount: number) => ({ ...coupon(amount), coupon_by_line: { l1: 22000 } }) as CartDiscount;
   const twenty = promo(4400, { product_ids: [1] });
-  const cases: Array<[string, CartItem[], CartDiscount[], number, number]> = [
-    ['hamburguesa de regalo y gaseosa: INC 0 e IVA $1.277,31', [burger(), soda()], [reward(22000)], 1277.31, 8000],
-    ['20 % en la hamburguesa: el premio descuenta $17.600', [burger(), lemonade()], [twenty, reward(17600)], 592.59, 8000],
-    ['10 % de toda la orden: el premio descuenta $19.800', [burger(), lemonade()], [promo(3000), reward(19800)], 533.33, 7200],
+  /** Como lo valida el servidor: hasta el precio, sin pasar de lo que la promoción le dejó a la línea. */
+  const covered = (items: CartItem[], promotions: CartDiscount[]) =>
+    round2(Math.min(22000, cartLineGross(items[0]) - cartPromotionByLine(items, promotions)[0]));
+  // Con INC incluido la caja despeja $22.000 en 20.370,37 + 1.629,62: la línea vale $21.999,99.
+  const cases: Array<[string, CartItem[], CartDiscount[], number, number, number]> = [
+    ['hamburguesa de regalo y gaseosa: INC 0 e IVA $1.277,31', [burger(), soda()], [], 21999.99, 1277.31, 8000],
+    ['20 % en la hamburguesa: el premio descuenta $17.600', [burger(), lemonade()], [twenty], 17599.99, 592.59, 8000],
+    ['10 % de toda la orden: el premio descuenta $19.800', [burger(), lemonade()], [promo(3000)], 19799.99, 533.33, 7200],
   ];
-  for (const [name, items, discounts, tax, paid] of cases) {
+  for (const [name, items, promotions, gift, tax, paid] of cases) {
     it(name, () => {
+      expect(covered(items, promotions)).toBe(gift);
+      const discounts = [...promotions, reward(gift)];
       const totals = discountedCartTotals(items, discounts);
       expect(totals.taxAmount).toBe(tax);
       expect(Math.round((totals.subtotal - totals.discountAmount + tax) * 100)).toBe(paid * 100);
