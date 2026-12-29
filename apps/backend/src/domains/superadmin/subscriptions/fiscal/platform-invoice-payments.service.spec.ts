@@ -147,8 +147,8 @@ describe('PlatformInvoicePaymentsService', () => {
       { ...dto(25_000), payment_method: 'wompi', reference: 'REF-1' },
       null,
     );
-    await service.registerRefund(7, 'REF-1', '2026-10-05', null);
-    await service.registerRefund(7, 'REF-1', '2026-10-05', null);
+    await service.registerRefund(7, '2026-10-05', null);
+    await service.registerRefund(7, '2026-10-05', null);
 
     expect(emitter.emitAsync).toHaveBeenCalledTimes(2);
     expect(emitter.emitAsync).toHaveBeenLastCalledWith(
@@ -164,9 +164,40 @@ describe('PlatformInvoicePaymentsService', () => {
       refunded_at: '2026-10-05',
       refund_journal_entry_id: 900,
     });
-    await expect(service.registerRefund(7, 'OTRA', '2026-10-05', null)).rejects.toMatchObject({
+    const unpaid = build({ total: 25_000 });
+    await expect(unpaid.service.registerRefund(7, '2026-10-05', null)).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  it('a returned payment is neither collected nor owed, in the detail and in the list', async () => {
+    const { service, client, evidences } = build({ total: 1000, due_date: '2026-01-01' });
+    await service.registerPayment(7, dto(400), 3);
+    await service.registerPayment(7, dto(600), 3);
+    await service.registerRefund(7, '2026-10-05', null);
+    const expected = { amount_paid: '0.00', balance_due: '0.00', collection_status: 'refunded' };
+
+    const s = await service.summarize({
+      transmissionId: 7,
+      total: 1000,
+      dueDate: '2026-01-01',
+      state: 'accepted',
+    });
+    expect(s).toMatchObject(expected);
+    expect(s.payments.map((p) => p.refunded_at)).toEqual(['2026-10-05', '2026-10-05']);
+
+    client.fiscal_evidences.findMany.mockResolvedValue([
+      {
+        fiscal_transmission_id: 7,
+        evidence_type: 'manual_support',
+        metadata: { kind: 'platform_invoice_snapshot', totals: { total: 1000 } },
+      },
+      ...evidences,
+    ]);
+    const list = await service.collectionForTransmissions([
+      { id: 7, source_type: 'platform_invoice', dian_status: 'accepted' },
+    ]);
+    expect(list.get(7)).toMatchObject(expected);
   });
 
   it('an old payment of a closed month is booked today, keeping its real date', async () => {

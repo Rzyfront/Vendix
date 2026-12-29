@@ -156,6 +156,17 @@ describe('AiTopupInvoicingComponent (QUI-1502)', () => {
     expect(page.canRetry(row({ state: 'issued' }))).toBeFalse();
   });
 
+  it('off, it does not promise that a pending invoice is retried', () => {
+    settings = { ...settings, enabled: true, vat: 'excluded' };
+    const { page } = create();
+    const pending = row({ state: 'pending' });
+    expect(page.stateLabel(pending)).toContain('se reintenta sola');
+    page.settings.set({ ...settings, enabled: false });
+    expect(page.stateLabel(pending)).toContain('la facturación está apagada');
+    page.settings.set({ ...settings, live: false });
+    expect(page.stateLabel(pending)).toContain('no está en producción');
+  });
+
   it('says so when Vendix is not invoicing in production', () => {
     settings = { ...settings, live: false, vat_responsible: false };
     const { text } = create();

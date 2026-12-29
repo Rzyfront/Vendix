@@ -19,7 +19,7 @@ export const PLATFORM_INVOICE_REFUND_EVENT = 'platform_invoice.payment_refunded'
 export type PlatformInvoiceCollectionMethod = PlatformInvoicePaymentMethod | 'wompi';
 
 export type PlatformInvoiceState = 'accepted' | 'rejected' | 'pending' | 'error';
-export type PlatformCollectionStatus = 'paid' | 'partial' | 'pending' | 'overdue';
+export type PlatformCollectionStatus = 'paid' | 'partial' | 'pending' | 'overdue' | 'refunded';
 
 export interface PlatformInvoicePayment {
   id: number;
@@ -29,6 +29,8 @@ export interface PlatformInvoicePayment {
   reference: string | null;
   notes: string | null;
   journal_entry_id: number | null;
+  /** Civil day its money went back to who paid it (YYYY-MM-DD). */
+  refunded_at: string | null;
   created_at: string;
 }
 
@@ -76,12 +78,15 @@ export function computeCollectionStatus(args: {
   state: PlatformInvoiceState;
   totalCents: number;
   paidCents: number;
+  /** Paid and returned: neither collected nor owed. */
+  refundedCents?: number;
   dueDate: string | null;
   today: string;
 }): PlatformCollectionStatus | null {
   if (args.state !== 'accepted') return null;
-  const balance = Math.max(0, args.totalCents - args.paidCents);
-  if (balance === 0) return 'paid';
+  const refunded = args.refundedCents ?? 0;
+  const balance = Math.max(0, args.totalCents - args.paidCents - refunded);
+  if (balance === 0) return refunded > 0 && args.paidCents === 0 ? 'refunded' : 'paid';
   if (args.dueDate && args.today > args.dueDate) return 'overdue';
   return args.paidCents > 0 ? 'partial' : 'pending';
 }
@@ -119,6 +124,7 @@ export class PlatformInvoicePaymentsService {
       reference: m.reference ?? null,
       notes: m.notes ?? null,
       journal_entry_id: m.journal_entry_id ?? null,
+      refunded_at: m.refunded_at ?? null,
       created_at:
         row.created_at instanceof Date
           ? row.created_at.toISOString()
@@ -208,6 +214,7 @@ export class PlatformInvoicePaymentsService {
 
     const snapshots = new Map<number, Record<string, any>>();
     const paid = new Map<number, number>();
+    const refunded = new Map<number, number>();
     for (const e of evidences as any[]) {
       const tid = e.fiscal_transmission_id as number;
       const m = (e.metadata ?? {}) as Record<string, any>;
@@ -215,7 +222,8 @@ export class PlatformInvoicePaymentsService {
         // El más reciente gana (orden asc → se sobrescribe).
         if (m.kind === 'platform_invoice_snapshot') snapshots.set(tid, m);
       } else if (m.kind === PLATFORM_INVOICE_PAYMENT_KIND) {
-        paid.set(tid, (paid.get(tid) ?? 0) + toCents(m.amount));
+        const sums = m.refunded_at ? refunded : paid;
+        sums.set(tid, (sums.get(tid) ?? 0) + toCents(m.amount));
       }
     }
 
@@ -224,17 +232,19 @@ export class PlatformInvoicePaymentsService {
       const snap = snapshots.get(r.id);
       const totalCents = toCents(snap?.totals?.total ?? 0);
       const paidCents = paid.get(r.id) ?? 0;
+      const refundedCents = refunded.get(r.id) ?? 0;
       const dueDate = normalizeDueDate(snap?.due_date);
       const state = derivePlatformInvoiceState(r.dian_status, r.transmission_status);
       result.set(r.id, {
         total: centsToString(totalCents),
         amount_paid: centsToString(paidCents),
-        balance_due: centsToString(Math.max(0, totalCents - paidCents)),
+        balance_due: centsToString(Math.max(0, totalCents - paidCents - refundedCents)),
         due_date: dueDate,
         collection_status: computeCollectionStatus({
           state,
           totalCents,
           paidCents,
+          refundedCents,
           dueDate,
           today,
         }),
@@ -248,14 +258,18 @@ export class PlatformInvoicePaymentsService {
     args: { total: unknown; dueDate: string | null; state: PlatformInvoiceState },
   ) {
     const totalCents = toCents(args.total);
-    const paidCents = payments.reduce((acc, p) => acc + toCents(p.amount), 0);
+    const sum = (list: PlatformInvoicePayment[]) =>
+      list.reduce((acc, p) => acc + toCents(p.amount), 0);
+    const paidCents = sum(payments.filter((p) => !p.refunded_at));
+    const refundedCents = sum(payments.filter((p) => p.refunded_at));
     return {
       amount_paid: centsToString(paidCents),
-      balance_due: centsToString(Math.max(0, totalCents - paidCents)),
+      balance_due: centsToString(Math.max(0, totalCents - paidCents - refundedCents)),
       collection_status: computeCollectionStatus({
         state: args.state,
         totalCents,
         paidCents,
+        refundedCents,
         dueDate: args.dueDate,
         today: platformToday(),
       }),
@@ -401,14 +415,13 @@ export class PlatformInvoicePaymentsService {
   }
 
   /**
-   * The money of a payment already registered was returned: takes it out of the
-   * bank and leaves the receivable open again, for the credit note to close. It
-   * does not touch the income: the note does. Once per payment, because the
-   * entry belongs to the evidence of the payment.
+   * All the money of an invoice was returned: takes each registered payment out
+   * of where it came in and leaves the receivable open again, for the credit
+   * note to close. It does not touch the income: the note does. Once per
+   * payment, because the entry belongs to the evidence of the payment.
    */
   async registerRefund(
     transmissionId: number,
-    reference: string,
     refundedAt: string,
     userId: number | null,
   ): Promise<void> {
@@ -416,48 +429,50 @@ export class PlatformInvoicePaymentsService {
     const db = this.prisma.withoutScope();
     const rows = await db.fiscal_evidences.findMany({
       where: { fiscal_transmission_id: transmissionId, evidence_type: 'payment_receipt' },
-      orderBy: { id: 'desc' },
+      orderBy: { id: 'asc' },
     });
-    const evidence = (rows as any[]).find(
-      (r) =>
-        r?.metadata?.kind === PLATFORM_INVOICE_PAYMENT_KIND &&
-        r.metadata.reference === reference,
+    const payments = (rows as any[]).filter(
+      (r) => r?.metadata?.kind === PLATFORM_INVOICE_PAYMENT_KIND,
     );
-    if (!evidence) {
+    if (payments.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.SYS_NOT_FOUND_001,
         'El pago devuelto no está registrado en la factura.',
       );
     }
-    const paid = evidence.metadata as Record<string, any>;
-    if (paid.refunded_at) return;
+    const pending = payments.filter((r) => !r.metadata.refunded_at);
+    if (pending.length === 0) return;
     const transmission = await db.fiscal_transmissions.findUniqueOrThrow({
       where: { id: transmissionId },
       select: { organization_id: true, accounting_entity_id: true, document_number: true },
     });
+    const bookedOn = await this.openBookingDay(transmission, refundedAt);
 
-    const entry = await this.book(PLATFORM_INVOICE_REFUND_EVENT, {
-      organization_id: transmission.organization_id,
-      accounting_entity_id: transmission.accounting_entity_id,
-      evidence_id: evidence.id,
-      transmission_id: transmissionId,
-      document_number: transmission.document_number,
-      amount: Number(centsToString(toCents(paid.amount))),
-      payment_method: paid.payment_method,
-      paid_at: await this.openBookingDay(transmission, refundedAt),
-      reference,
-      user_id: userId,
-    });
-    await db.fiscal_evidences.update({
-      where: { id: evidence.id },
-      data: {
-        metadata: {
-          ...paid,
-          refunded_at: refundedAt,
-          refund_journal_entry_id: entry?.id ?? null,
+    for (const evidence of pending) {
+      const paid = evidence.metadata as Record<string, any>;
+      const entry = await this.book(PLATFORM_INVOICE_REFUND_EVENT, {
+        organization_id: transmission.organization_id,
+        accounting_entity_id: transmission.accounting_entity_id,
+        evidence_id: evidence.id,
+        transmission_id: transmissionId,
+        document_number: transmission.document_number,
+        amount: Number(centsToString(toCents(paid.amount))),
+        payment_method: paid.payment_method,
+        paid_at: bookedOn,
+        reference: paid.reference ?? null,
+        user_id: userId,
+      });
+      await db.fiscal_evidences.update({
+        where: { id: evidence.id },
+        data: {
+          metadata: {
+            ...paid,
+            refunded_at: refundedAt,
+            refund_journal_entry_id: entry?.id ?? null,
+          },
         },
-      },
-    });
+      });
+    }
   }
 
   /** That day, or today when accounting already closed its month or year. */

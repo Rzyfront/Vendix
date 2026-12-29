@@ -105,6 +105,15 @@ describe('BillingProfileFormComponent (QUI-1502)', () => {
     });
   });
 
+  it('keeps the VAT regime on file, if the server takes it', () => {
+    const regime = (tax_regime: string) => {
+      const { form } = create({ profile: { ...PROFILE, email: 'a@example.com', tax_regime } });
+      return form.submit()?.tax_regime;
+    };
+    expect(regime('48')).toBe('48');
+    expect(regime('COMUN')).toBe('49');
+  });
+
   it('with nothing on file it marks everything, the address included', () => {
     const { form, fixture, text } = create({ profile: null });
     expect(form.submit()).toBeNull();

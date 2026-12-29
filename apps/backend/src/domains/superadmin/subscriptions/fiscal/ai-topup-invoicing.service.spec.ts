@@ -105,7 +105,11 @@ function setup(
         return { count: 1 };
       }),
     },
-    store_ai_topups: { findUniqueOrThrow: jest.fn(async () => topup) },
+    store_ai_topups: {
+      findUniqueOrThrow: jest.fn(async () => topup),
+      findMany: jest.fn(async (..._args: any[]) => []),
+      count: jest.fn(async () => 0),
+    },
     organizations: { findUnique: jest.fn(async () => ({ email: 'compras@example.com' })) },
     fiscal_transmissions: {
       findFirst: jest.fn(
@@ -114,12 +118,19 @@ function setup(
       ),
       findUniqueOrThrow: jest.fn(async ({ where }: any) => docs.find((d) => d.id === where.id)),
       findMany: jest.fn(async () => notesDocs().slice().reverse()),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const doc = docs.find((d) => d.id === where.id);
+        if (!doc || doc.transmission_status !== where.transmission_status) return { count: 0 };
+        Object.assign(doc, data);
+        return { count: 1 };
+      }),
     },
   };
   const settings = { enabled: opts.enabled ?? true, vat: opts.vat ?? 'excluded' };
   const queue = {
     getSettings: jest.fn(async () => ({ ...settings })),
     announce: jest.fn(),
+    viewsFor: jest.fn(async () => new Map()),
   };
   const customer = { legal_name: 'Comercial Ejemplo S.A.S.', tax_id: '900123456', tax_id_dv: '8' };
   const fiscal = {
@@ -150,7 +161,7 @@ function setup(
     }),
   };
   const payments = {
-    listPayments: jest.fn(async () => []),
+    listPayments: jest.fn(async (): Promise<any[]> => []),
     registerPayment: jest.fn(async (..._args: any[]): Promise<void> => undefined),
     registerRefund: jest.fn(async (..._args: any[]): Promise<void> => undefined),
   };
@@ -175,7 +186,7 @@ function setup(
   };
   /** What `AiTopupInvoiceQueueService.returned` writes. */
   const giveBack = () => apply({ state: 'credit_pending', attempts: 0, next_attempt_at: new Date(0) });
-  return { service, row, docs, invoices, notesDocs, fiscal, notes, payments, delivery, alerts, queue, settings, run, giveBack };
+  return { prisma, add, settle, service, row, docs, invoices, notesDocs, fiscal, notes, payments, delivery, alerts, queue, settings, run, giveBack };
 }
 
 describe('AiTopupInvoicingService (QUI-1502)', () => {
@@ -251,6 +262,114 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
     expect(t.row.state).toBe('issued');
   });
 
+  it('rejected, then accepted from Facturación: «Reintentar» finishes that same invoice', async () => {
+    const t = setup({ answers: ['rejected', 'accepted'] });
+    await t.run();
+    t.settle(t.docs[0]);
+
+    await t.service.retry(7, 1);
+    await t.run();
+    expect(t.invoices()).toHaveLength(1);
+    expect(t.row).toMatchObject({ state: 'issued', emission: 1, transmission_id: 500 });
+    expect(t.payments.registerPayment).toHaveBeenCalledTimes(1);
+    expect(t.delivery.deliverInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('while Facturación is resending it, «Reintentar» does not issue another one', async () => {
+    const t = setup({ answers: ['rejected', 'accepted'] });
+    await t.run();
+    t.docs[0].transmission_status = 'submitted';
+
+    await t.service.retry(7, 1);
+    await t.run();
+    expect(t.invoices()).toHaveLength(1);
+    expect(t.row).toMatchObject({ state: 'issued', emission: 1 });
+  });
+
+  it('a rejected number that was replaced or returned cannot be resent any more', async () => {
+    const replaced = setup({ answers: ['rejected', 'accepted'] });
+    await replaced.run();
+    await replaced.service.retry(7, 1);
+    await replaced.run();
+    expect(replaced.docs.map((d) => d.transmission_status)).toEqual(['cancelled', 'accepted']);
+
+    const returned = setup({ answers: ['rejected'] });
+    await returned.run();
+    returned.giveBack();
+    await returned.run();
+    expect(returned.docs[0].transmission_status).toBe('cancelled');
+    expect(returned.row.state).toBe('cancelled');
+  });
+
+  it('a payment registered by hand is used, and only what is missing is added', async () => {
+    const full = setup();
+    full.payments.listPayments.mockResolvedValue([{ amount: '25000.00', reference: 'a mano' }]);
+    await full.run();
+    expect(full.payments.registerPayment).not.toHaveBeenCalled();
+    expect(full.row).toMatchObject({ state: 'issued', last_error: null });
+    full.giveBack();
+    await full.run();
+    expect(full.payments.registerRefund).toHaveBeenCalledTimes(1);
+    expect(full.row.state).toBe('credited');
+
+    const part = setup();
+    part.payments.listPayments.mockResolvedValue([{ amount: '10000.00', reference: null }]);
+    await part.run();
+    expect(part.payments.registerPayment.mock.calls[0][1]).toMatchObject({ amount: 15_000 });
+  });
+
+  it('the credit note goes out even if the payment cannot be booked, which is retried', async () => {
+    const t = setup();
+    t.payments.registerPayment.mockRejectedValue(new Error('sin cuenta'));
+    await t.run();
+    t.giveBack();
+    await t.run();
+    expect(t.notesDocs()).toHaveLength(1);
+    expect(t.row).toMatchObject({ state: 'credit_pending', last_error: 'sin cuenta' });
+
+    t.payments.registerPayment.mockResolvedValue(undefined);
+    await t.run();
+    expect(t.notesDocs()).toHaveLength(1);
+    expect(t.payments.registerRefund).toHaveBeenCalledTimes(1);
+    expect(t.row).toMatchObject({ state: 'credited', last_error: null });
+  });
+
+  it('a partial note finished here does not count as the whole return', async () => {
+    const t = setup({ answers: ['accepted', 'down', 'accepted'] });
+    await t.run();
+    try {
+      t.add({
+        source_type: 'platform_credit_note',
+        document_type: 'credit_note',
+        related_transmission_id: 500,
+      });
+    } catch {
+      // Left without an answer, as by hand.
+    }
+    t.notes.getNotesOverview.mockResolvedValue({ credit_balance: '15000.00' });
+    t.giveBack();
+    await t.run();
+    expect(t.row.state).toBe('credit_attention');
+    expect(t.row.last_error).toContain('nota crédito parcial');
+
+    t.notes.getNotesOverview.mockResolvedValue({ credit_balance: '0.00' });
+    await t.service.retry(7, 1);
+    await t.run();
+    expect(t.row.state).toBe('credited');
+    expect(t.notes.createCreditNote).not.toHaveBeenCalled();
+  });
+
+  it('«Con problemas» includes what the switch is holding back', async () => {
+    const held = async (enabled: boolean) => {
+      const t = setup({ enabled });
+      await t.service.list('attention', 1, 20);
+      const { where } = t.prisma.store_ai_topups.findMany.mock.calls[0][0];
+      return where.invoice.is.OR.at(-1);
+    };
+    expect(await held(false)).toEqual({ state: { in: ['pending'] } });
+    expect(await held(true)).toEqual({ state: { in: [] } });
+  });
+
   it('without fiscal data it waits and spends no number', async () => {
     const t = setup();
     t.fiscal.organizationAsCustomer.mockResolvedValue({ customer: null, missing: ['tax_id'] });
@@ -292,7 +411,7 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
     t.giveBack();
     await t.run();
     // 5 Jan 02:00 UTC is still the 4th in Bogotá.
-    expect(t.payments.registerRefund).toHaveBeenCalledWith(500, 'vendix_aitopup_1_x', '2027-01-04', null);
+    expect(t.payments.registerRefund).toHaveBeenCalledWith(500, '2027-01-04', null);
     expect(tenant).toBe(99);
     expect(t.row.state).toBe('credited');
   });

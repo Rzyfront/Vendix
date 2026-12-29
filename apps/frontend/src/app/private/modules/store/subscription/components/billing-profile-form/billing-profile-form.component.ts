@@ -194,6 +194,8 @@ export class BillingProfileFormComponent implements OnInit {
   /** Each one keeps its number: a NIT never turns into an ID card. */
   private readonly nit = signal('');
   private readonly personalId = signal('');
+  /** Not asked here: what is on file stays. '49': not responsible for VAT. */
+  private taxRegime = '49';
   readonly address = signal<AddressPayload | null>(null);
   readonly initialAddress = signal<AddressPayload | null>(null);
   readonly errorsShown = signal(false);
@@ -264,7 +266,7 @@ export class BillingProfileFormComponent implements OnInit {
       tax_id: billingDocumentNumber(this.documentType(), this.taxId()),
       document_type: this.documentType(),
       person_type: this.personType(),
-      tax_regime: '49',
+      tax_regime: this.taxRegime,
       email: this.email().trim(),
       address: {
         address_line1: (address.address_line1 ?? '').trim(),
@@ -317,6 +319,8 @@ export class BillingProfileFormComponent implements OnInit {
     );
     this.nit.set(isNit ? (profile?.tax_id ?? '') : '');
     this.personalId.set(isNit ? '' : (profile?.tax_id ?? ''));
+    // Fiscal may keep it in other words, which the server does not take here.
+    this.taxRegime = profile?.tax_regime === '48' ? '48' : '49';
     this.legalName.set(profile?.legal_name ?? '');
     this.email.set(profile?.email ?? '');
     const saved = profile?.address;

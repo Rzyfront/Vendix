@@ -283,6 +283,8 @@ export class AiTopupInvoicingComponent {
         next: (settings) => {
           this.saving.set(false);
           this.apply(settings);
+          // The switch decides which ones are waiting.
+          if (this.view() === 'attention') this.show('attention');
           this.toast.success(
             settings.enabled ? 'Facturación de recargas encendida.' : 'Facturación de recargas apagada.',
           );
@@ -365,6 +367,13 @@ export class AiTopupInvoicingComponent {
 
   stateLabel(row: AiTopupInvoiceRow): string {
     if (this.isUnfinished(row)) return UNFINISHED_LABEL;
+    const settings = this.settings();
+    if (row.state === 'pending' && settings && !settings.live) {
+      return 'En espera: la facturación de Vendix no está en producción';
+    }
+    if (row.state === 'pending' && settings && !settings.enabled) {
+      return 'En espera: la facturación está apagada';
+    }
     return row.state ? STATE_LABELS[row.state] : 'Pagada, sin factura';
   }
 

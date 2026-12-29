@@ -27,7 +27,11 @@ import { isInconclusiveDianResponse } from '../../invoicing/vendor-support-docum
 import type { CreatePlatformInvoiceDto } from './dto/subscription-fiscal.dto';
 import { PlatformCreditNotesService } from './platform-credit-notes.service';
 import { PlatformDeliveryService } from './platform-delivery.service';
-import { PlatformInvoicePaymentsService } from './platform-invoice-payments.service';
+import {
+  PlatformInvoicePaymentsService,
+  centsToString,
+  toCents,
+} from './platform-invoice-payments.service';
 import { PlatformInvoicePdfService } from './platform-invoice-pdf.service';
 import { SubscriptionFiscalService } from './subscription-fiscal.service';
 
@@ -227,15 +231,23 @@ export class AiTopupInvoicingService {
       invoice = await this.resendInvoice(invoice);
       if (this.verdict(invoice) === 'uncertain') throw new Error(this.reasonOf(invoice));
     }
-    if (!invoice || this.verdict(invoice) === 'rejected') {
+    if (!invoice || (await this.retire(invoice))) {
       await this.move(row, 'cancelled', null);
       return;
     }
+    // Resent by someone else this very moment: its answer decides.
+    if (this.verdict(invoice) === 'rejected') throw new Error(this.reasonOf(invoice));
     await this.save(row.id, { transmission_id: invoice.id });
-    await this.registerPayment(row, topup, invoice);
-    // The money is already back with the store, whatever the DIAN says of the note.
-    await this.inPlatform(invoice, () =>
-      this.payments.registerRefund(invoice.id, topup.reference, this.returnedOn(topup), null),
+    // The money is already back with the store, whatever the DIAN says of the
+    // note; and the note does not wait for the entries of that money.
+    const unbooked = await this.bookReturn(row, topup, invoice).then(
+      () => null,
+      (error: unknown) => {
+        this.logger.warn(
+          `AI_TOPUP_RETURN_UNBOOKED topupId=${topup.id}: ${this.messageOf(error)}`,
+        );
+        return { error };
+      },
     );
 
     const noteId = await this.creditNote(topup, invoice);
@@ -244,7 +256,29 @@ export class AiTopupInvoicingService {
     const verdict = this.verdict(note);
     if (verdict === 'rejected') throw new NeedsAttention(this.reasonOf(note));
     if (verdict === 'uncertain') throw new Error(this.reasonOf(note));
+    // A note started by hand may be for a part only.
+    const { credit_balance } = await this.notes.getNotesOverview(invoice.id);
+    if (toCents(credit_balance) > 0) throw this.partlyCredited(invoice);
+    if (unbooked) throw unbooked.error;
     await this.move(row, 'credited', null);
+  }
+
+  /** The payment that came in and its way back out. */
+  private async bookReturn(
+    row: ai_topup_invoices,
+    topup: Topup,
+    invoice: Transmission,
+  ): Promise<void> {
+    await this.registerPayment(row, topup, invoice);
+    await this.inPlatform(invoice, () =>
+      this.payments.registerRefund(invoice.id, this.returnedOn(topup), null),
+    );
+  }
+
+  private partlyCredited(invoice: Transmission): NeedsAttention {
+    return new NeedsAttention(
+      `La factura ${invoice.document_number} ya tiene una nota crédito parcial. Acredita el resto desde Facturación.`,
+    );
   }
 
   // ── Documents ─────────────────────────────────────────────────────
@@ -339,6 +373,20 @@ export class AiTopupInvoicingService {
       : 'uncertain';
   }
 
+  /**
+   * Gives up a rejected number, so that nobody can resend it from Facturación
+   * once another one replaces it. False when it is not rejected (any more).
+   */
+  private async retire(invoice: Transmission): Promise<boolean> {
+    if (this.verdict(invoice) !== 'rejected') return false;
+    if (invoice.transmission_status === 'cancelled') return true;
+    const { count } = await this.prisma.fiscal_transmissions.updateMany({
+      where: { id: invoice.id, transmission_status: 'rejected' },
+      data: { transmission_status: 'cancelled', updated_at: new Date() },
+    });
+    return count === 1;
+  }
+
   /** Ends with an accepted invoice, or throws what is left to do. */
   private async settleInvoice(row: ai_topup_invoices, found: Transmission): Promise<void> {
     await this.save(row.id, { transmission_id: found.id });
@@ -383,11 +431,7 @@ export class AiTopupInvoicingService {
     }
     const accepted = existing.find((n) => n.dian_status === 'accepted');
     if (balance === 0 && accepted) return accepted.id;
-    if (accepted) {
-      throw new NeedsAttention(
-        `La factura ${invoice.document_number} ya tiene una nota crédito parcial. Acredita el resto desde Facturación.`,
-      );
-    }
+    if (accepted) throw this.partlyCredited(invoice);
     const note = await this.notes.createCreditNote(
       {
         related_invoice_id: invoice.id,
@@ -408,12 +452,15 @@ export class AiTopupInvoicingService {
   ): Promise<void> {
     if (row.payment_registered_at) return;
     const known = await this.payments.listPayments(invoice.id);
-    if (!known.some((p) => p.reference === topup.reference)) {
+    // Someone may have registered it by hand, with another reference or in part.
+    const registered = known.reduce((sum, p) => sum + toCents(p.amount), 0);
+    const missing = toCents(topup.amount) - registered;
+    if (missing > 0 && !known.some((p) => p.reference === topup.reference)) {
       await this.inPlatform(invoice, () =>
         this.payments.registerPayment(
           invoice.id,
           {
-            amount: Number(topup.amount),
+            amount: Number(centsToString(missing)),
             paid_at: localDateString(topup.purchased_at ?? new Date(), PLATFORM_TIMEZONE),
             payment_method: 'wompi',
             reference: topup.reference,
@@ -571,6 +618,9 @@ export class AiTopupInvoicingService {
   }
 
   async list(view: AiTopupInvoiceListView, page: number, limit: number) {
+    // Held back by the switch: nothing moves them until a person acts.
+    const workable = view === 'attention' ? await this.workableStates() : [];
+    const held = ['pending', 'credit_pending'].filter((s) => !workable.includes(s));
     const where: Prisma.store_ai_topupsWhereInput =
       view === 'undecided'
         ? { state: 'paid', invoice: { is: null } }
@@ -587,6 +637,7 @@ export class AiTopupInvoicingService {
                       state: { in: ['pending', 'credit_pending'] },
                       attempts: { gte: ALERT_AT_ATTEMPT },
                     },
+                    { state: { in: held } },
                   ],
                 },
               },
@@ -660,22 +711,30 @@ export class AiTopupInvoicingService {
 
   /**
    * Tries again now. A rejected invoice is issued anew, with the current data
-   * of the store: the rejected number never became an invoice. The VAT stays
-   * the one of the sale, unless Vendix can no longer charge it.
+   * of the store: the rejected number never became an invoice. If it was resent
+   * from Facturación meanwhile, that same one goes on: never a second one. The
+   * VAT stays the one of the sale, unless Vendix can no longer charge it.
    */
   async retry(topupId: number, userId: number | null): Promise<void> {
     const row = await this.prisma.ai_topup_invoices.findUnique({ where: { topup_id: topupId } });
     const isNewInvoice = row?.state === 'pending' || row?.state === 'attention';
     await this.requireOn(isNewInvoice);
     const now = new Date();
+    const rejected = row?.state === 'attention' ? await this.findInvoice(row) : null;
+    const anew = rejected !== null && (await this.retire(rejected));
     const newVat =
-      isNewInvoice && row?.vat && !(await this.canCharge(row.vat))
+      (anew || row?.state === 'pending') && row?.vat && !(await this.canCharge(row.vat))
         ? { vat: (await this.queue.getSettings()).vat }
         : {};
     const next = { ...newVat, attempts: 0, next_attempt_at: now, updated_at: now };
     const change: Prisma.ai_topup_invoicesUpdateManyMutationInput | null =
       row?.state === 'attention'
-        ? { ...next, state: 'pending', emission: { increment: 1 }, last_error: null }
+        ? {
+            ...next,
+            state: 'pending',
+            ...(anew && { emission: { increment: 1 } }),
+            last_error: null,
+          }
         : row?.state === 'credit_attention'
           ? { ...next, state: 'credit_pending', last_error: null }
           : row?.state === 'pending' ||
