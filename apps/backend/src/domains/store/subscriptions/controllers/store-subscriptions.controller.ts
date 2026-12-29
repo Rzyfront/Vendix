@@ -41,6 +41,7 @@ import { TokenizePaymentMethodDto } from '../dto/tokenize-payment-method.dto';
 import { Prisma } from '@prisma/client';
 import { SkipSubscriptionGate } from '../decorators/skip-subscription-gate.decorator';
 import { isAIFeatureKey } from '../types/access.types';
+import { listedPlansWhere } from '../contracts/listed-plans.contract';
 import { PromotionalRulesEvaluator } from '../evaluators/promotional-rules.evaluator';
 import { PromoEligibilityResult } from '../types/promo.types';
 
@@ -99,15 +100,9 @@ export class StoreSubscriptionsController {
 
     // Partner-org stores see ONLY plans the partner has overridden.
     // Non-partner orgs see every active resellable base plan.
-    const planWhere: Prisma.subscription_plansWhereInput = {
-      state: 'active',
-      archived_at: null,
-      resellable: true,
-      is_promotional: false,
-      ...(isPartnerOrg && {
-        id: { in: overrides.map((o) => o.base_plan_id) },
-      }),
-    };
+    const planWhere = listedPlansWhere(
+      isPartnerOrg ? overrides.map((o) => o.base_plan_id) : null,
+    );
 
     const plans =
       isPartnerOrg && overrides.length === 0

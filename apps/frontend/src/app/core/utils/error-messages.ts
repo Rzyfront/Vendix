@@ -1015,6 +1015,22 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // cuotas-ia-planes: the backend message names the window and when it is back.
   AI_POOL_001:
     'Tu tienda alcanzó el tope de IA de su plan. La IA se reactiva cuando se renueve esa ventana, o compra una recarga en Suscripción.',
+  AI_TOPUP_001:
+    'No tienes una tarjeta guardada. Agrega una o paga con PSE o Nequi.',
+  AI_TOPUP_002: 'No encontramos esa recarga de IA.',
+  AI_TOPUP_003:
+    'Tu suscripción no está activa. Reactívala para poder recargar IA.',
+  AI_TOPUP_004: 'Solo se puede devolver una recarga ya pagada.',
+  AI_TOPUP_005: 'Esa recarga ya no está disponible. Escoge otra.',
+  AI_TOPUP_006:
+    'Esta recarga cambió mientras la mirabas. No se cobró nada: revisa el nuevo valor y vuelve a confirmar.',
+  AI_TOPUP_007:
+    'Ese pago ya se había iniciado con otra recarga. No se cobró nada nuevo: cierra la ventana y vuelve a intentarlo.',
+  AI_TOPUP_008:
+    'No pudimos confirmar ese pago con el banco. Intenta de nuevo en un momento.',
+  AI_TOPUP_009: 'No encontramos esa recarga.',
+  AI_TOPUP_010:
+    'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',

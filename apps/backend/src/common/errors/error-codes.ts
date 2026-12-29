@@ -8912,6 +8912,36 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Only a paid AI top-up can be reversed',
   },
+  AI_TOPUP_005: {
+    code: 'AI_TOPUP_005',
+    httpStatus: 409,
+    devMessage: 'The chosen AI top-up size is not on sale',
+  },
+  AI_TOPUP_006: {
+    code: 'AI_TOPUP_006',
+    httpStatus: 409,
+    devMessage: 'The AI top-up size changed after the client loaded it',
+  },
+  AI_TOPUP_007: {
+    code: 'AI_TOPUP_007',
+    httpStatus: 409,
+    devMessage: 'The idempotency key belongs to a different AI top-up purchase',
+  },
+  AI_TOPUP_008: {
+    code: 'AI_TOPUP_008',
+    httpStatus: 503,
+    devMessage: 'The gateway could not be asked about the AI top-up payment',
+  },
+  AI_TOPUP_009: {
+    code: 'AI_TOPUP_009',
+    httpStatus: 404,
+    devMessage: 'AI top-up size not found',
+  },
+  AI_TOPUP_010: {
+    code: 'AI_TOPUP_010',
+    httpStatus: 409,
+    devMessage: 'The AI top-up size was changed by someone else',
+  },
 
   // Partner / reseller
   PARTNER_001: {
