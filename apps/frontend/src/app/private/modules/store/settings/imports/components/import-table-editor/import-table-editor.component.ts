@@ -13,6 +13,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 
 import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
@@ -22,6 +23,7 @@ import { PaginationComponent } from '../../../../../../../shared/components/pagi
 import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import type { ImportReviewColumns, ImportReviewRow, ImportRowsPage } from '../../services/review.api';
+import { ImportScreenRoom, importScroller } from '../import-action-bar/import-screen-room';
 import { ImportExistingMatchComponent } from '../import-existing-match/import-existing-match.component';
 import { ImportRowFormComponent } from './import-row-form.component';
 import {
@@ -34,9 +36,13 @@ import {
   importEditorColumns,
   importEditorRow,
   importHiddenCells,
-
   injectImportFigures,
 } from './table-editor-model';
+
+/** Rows in sight on a low screen: from there on it is the page that moves. */
+const ROWS_MIN_HEIGHT = 288;
+/** Between the rows and the bar, and with the header: what the browser leaves around what takes the focus. */
+const ROWS_GAP = 16;
 
 interface EditingCell {
   row_ref: string;
@@ -74,7 +80,7 @@ interface EditingCell {
     <ng-content select="[choiceForAll]" />
     @if (wide()) {
       <p class="sr-only" [id]="helpId">{{ copy.gridHelp }}</p>
-      <div class="rows overflow-auto border-y border-border">
+      <div #rowsBox class="rows overflow-auto border-y border-border" [style.max-height.px]="rowsHeight()">
         <table
           role="grid"
           class="min-w-full border-collapse text-sm"
@@ -401,9 +407,9 @@ interface EditingCell {
     }
   `,
   styles: `
-    /* The rows scroll on their own: the filters, the names of the columns and the bar stay in sight. */
+    /* The rows scroll on their own, in the room there is down to the bar (rowsHeight); this height is only until it is measured. */
     .rows {
-      max-height: max(18rem, calc(100dvh - 21rem));
+      max-height: 18rem;
       scroll-padding: 4rem 1rem 1rem;
     }
 
@@ -478,7 +484,46 @@ export class ImportTableEditorComponent {
   private readonly formRef = signal<string | null>(null);
   readonly formRow = computed(() => this.lines().find((line) => line.row.row_ref === this.formRef()) ?? null);
 
+  private readonly room = inject(ImportScreenRoom);
+  private readonly rowsBox = viewChild<ElementRef<HTMLElement>>('rowsBox');
+  /** Height of the box that scrolls the page, and where the rows start in it, with the page at its top. */
+  private readonly place = signal<{ screen: number; start: number; below: number } | null>(null);
+  /**
+   * What is left between the start of the rows and the bar. On a low screen, or
+   * with a lot above, the rows keep a useful height and the page moves; they
+   * never take more than what fits between the header and the bar.
+   */
+  readonly rowsHeight = computed(() => {
+    const place = this.place();
+    if (!place) return null;
+    const end = place.screen - this.room.bottom() - ROWS_GAP;
+    return Math.floor(Math.min(end - this.room.top(), Math.max(ROWS_MIN_HEIGHT, end - place.start - place.below)));
+  });
+
   constructor() {
+    effect((onCleanup) => {
+      const rows = this.rowsBox()?.nativeElement;
+      if (!rows) return;
+      const host = this.host.nativeElement;
+      const scroller = importScroller(host);
+      const measure = (): void => {
+        const box = rows.getBoundingClientRect();
+        const origin = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
+        const next = {
+          screen: scroller.clientHeight,
+          start: Math.round(box.top - origin + scroller.scrollTop),
+          // «Agregar fila» and the pages, which belong with the rows.
+          below: Math.round(host.getBoundingClientRect().bottom - box.bottom),
+        };
+        const now = untracked(this.place);
+        if (now?.screen !== next.screen || now.start !== next.start || now.below !== next.below) this.place.set(next);
+      };
+      // Whatever grows or leaves above the rows changes the height of one of the boxes that hold them.
+      const observer = new ResizeObserver(measure);
+      observer.observe(scroller);
+      for (let box: HTMLElement | null = host; box && box !== scroller; box = box.parentElement) observer.observe(box);
+      onCleanup(() => observer.disconnect());
+    });
     effect(() => {
       this.lines();
       untracked(() => {
@@ -634,6 +679,8 @@ export class ImportTableEditorComponent {
     this.focusInside = true;
     const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-r]');
     if (cell) this.wanted.set({ r: Number(cell.dataset['r']), c: Number(cell.dataset['c']) });
+    // With Tab; not with a press, which would move the row away from the pointer.
+    if (cell?.matches(':focus-visible')) this.showRows();
     const row = cell && this.lines()[Number(cell.dataset['r']) - 1]?.row;
     if (row) this.rowFocused.emit(row);
   }
@@ -729,6 +776,12 @@ export class ImportTableEditorComponent {
   private focusActive(): void {
     const { r, c } = this.active();
     this.host.nativeElement.querySelector<HTMLElement>(`[data-r="${r}"][data-c="${c}"]`)?.focus();
+    this.showRows();
+  }
+
+  /** The whole box of the rows, with its horizontal scroll, between the header and the bar. */
+  private showRows(): void {
+    this.rowsBox()?.nativeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   private afterRender(run: () => void): void {

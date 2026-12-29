@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 
 import { ImportDropzoneComponent, importFormatsLine } from './import-dropzone.component';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+import { onImportScreen } from '../../pages/run/review/review.testing';
 
 describe('ImportDropzone (u5-01, §14.4)', () => {
   const setup = () => {
@@ -120,5 +121,30 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     expect(over.defaultPrevented).toBeTrue();
     expect(drop.defaultPrevented).toBeTrue();
     expect(emitted.length).toBe(0);
+  });
+
+  it('con archivos ya elegidos: en el celular el texto va a todo el ancho y los botones bajan; en computador, una línea', async () => {
+    const { fixture, el } = setup();
+    fixture.componentRef.setInput('compact', true);
+    document.body.appendChild(el);
+    fixture.detectChanges();
+    const measure = () => {
+      const zone = el.querySelector<HTMLElement>('[data-testid="zone"]')!;
+      const [words, buttons] = Array.from(zone.children).map((node) => node.getBoundingClientRect());
+      const style = getComputedStyle(zone);
+      return { words, buttons, inner: zone.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+    };
+    await onImportScreen(390, 844, () => {
+      const { words, buttons, inner } = measure();
+      expect(inner).toBeGreaterThan(280);
+      expect(words.width).toBeGreaterThan(inner - 2);
+      expect(buttons.top).toBeGreaterThanOrEqual(words.bottom);
+    });
+    await onImportScreen(1440, 900, () => {
+      const { words, buttons } = measure();
+      expect(buttons.left).toBeGreaterThanOrEqual(words.right);
+      expect(buttons.top).toBeLessThan(words.bottom);
+    });
+    el.remove();
   });
 });

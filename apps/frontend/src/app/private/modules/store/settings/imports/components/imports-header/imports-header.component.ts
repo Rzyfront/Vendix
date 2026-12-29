@@ -7,6 +7,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import type { StickyHeaderTab } from '../../../../../../../shared/components/sticky-header/sticky-header.component';
 import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
 import type { ImportScreenInfo } from '../../state/import-run-screen';
+import { keepImportRoom } from '../import-action-bar/import-screen-room';
 import type { importStatusBadge } from '../import-status-badge/import-status-badge';
 
 /**
@@ -32,8 +33,14 @@ import type { importStatusBadge } from '../import-status-badge/import-status-bad
               {{ copy.headerTitle }}
             </p>
             @if (step() !== null) {
-              <p class="truncate text-xs font-semibold leading-none text-text-secondary xl:hidden" data-testid="step-now">
-                {{ copy.stepOf(step()! + 1, steps().length) }} · {{ steps()[step()!].label }}
+              <p
+                class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-semibold leading-none text-text-secondary xl:hidden"
+                data-testid="step-now"
+              >
+                <span class="whitespace-nowrap">{{ copy.stepOf(step()! + 1, steps().length) }} · {{ steps()[step()!].label }}</span>
+                @if (steps()[step()!].pending) {
+                  &ngsp;<span class="whitespace-nowrap text-warning" data-testid="step-now-pending">{{ copy.stepPending }}</span>
+                }
               </p>
             }
           </div>
@@ -161,6 +168,10 @@ export class ImportsHeaderComponent {
       state: i < now || (i === last && now === last && !pending) ? 'done' : i === now ? 'now' : 'next',
     }));
   });
+
+  constructor() {
+    keepImportRoom('top');
+  }
 
   circle(state: string): string {
     if (state === 'done') return 'bg-primary/15 text-primary-on-tint';

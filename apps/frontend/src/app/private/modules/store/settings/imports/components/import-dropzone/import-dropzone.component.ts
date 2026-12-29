@@ -103,7 +103,8 @@ const isEditable = (target: EventTarget | null): boolean => {
       @if (!compact()) {
         <app-import-vex pose="hello" class="h-40 md:h-52" />
       }
-      <div class="flex min-w-0 flex-col gap-1" [class.flex-1]="compact()">
+      <!-- With files already there: the words keep 18rem or take the whole line, and then the buttons go below. -->
+      <div class="flex min-w-0 flex-col gap-1" [class]="compact() ? 'grow basis-72' : ''">
         @if (dragOver()) {
           <p [class]="titleClasses()">{{ copy.dropOver }}</p>
         } @else if (compact()) {
@@ -121,7 +122,7 @@ const isEditable = (target: EventTarget | null): boolean => {
           {{ formatsLine }} · {{ recordsLine }}
         </p>
       </div>
-      <div [class]="compact() ? 'flex flex-wrap gap-2' : 'flex w-full max-w-xs flex-col gap-2 sm:w-auto sm:max-w-none sm:flex-row'">
+      <div [class]="compact() ? 'flex flex-wrap items-center gap-2' : 'flex w-full max-w-xs flex-col gap-2 sm:w-auto sm:max-w-none sm:flex-row'">
         <button
           type="button"
           [class]="pickClasses()"

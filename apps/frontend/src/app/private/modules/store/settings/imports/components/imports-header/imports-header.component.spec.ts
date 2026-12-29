@@ -2,6 +2,7 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import type { ImportScreenInfo } from '../../state/import-run-screen';
+import { onImportScreen } from '../../pages/run/review/review.testing';
 import { ImportsHeaderComponent } from './imports-header.component';
 
 /** Como dueño que importa, en cualquier pantalla, quiero saber en qué paso voy sin que se repita el título. */
@@ -45,6 +46,30 @@ describe('ImportsHeader (u5-53)', () => {
     at(3, true);
     expect(steps()).toEqual(['done', 'done', 'done', 'now']);
     expect(el().querySelector('[data-testid="step-pending"]')).not.toBeNull();
+  });
+
+  it('«Con pendientes» también se lee en el teléfono (390 px) y en una pantalla mediana, sin cortarse', async () => {
+    document.body.appendChild(el());
+    fixture.componentRef.setInput('badge', { variant: 'warning', icon: 'alert-triangle', label: 'Cargada en parte' });
+    at(1, true);
+    const now = el().querySelector<HTMLElement>('[data-testid="step-now"]')!;
+    expect(flat(now)).toBe('Paso 2 de 4 · Revisar Con pendientes');
+    for (const width of [390, 1024]) {
+      await onImportScreen(width, 844, () => {
+        const row = el().querySelector<HTMLElement>('.header-row')!.getBoundingClientRect();
+        const tabs = el().querySelector<HTMLElement>('nav')!.getBoundingClientRect();
+        for (const part of now.querySelectorAll<HTMLElement>('span')) {
+          const box = part.getBoundingClientRect();
+          expect(box.width).withContext(`${width} ${flat(part)}`).toBeGreaterThan(0);
+          expect(part.scrollWidth).withContext(`${width} ${flat(part)}`).toBeLessThanOrEqual(part.clientWidth + 1);
+          expect(box.right).toBeLessThanOrEqual(tabs.left);
+          expect(box.bottom).toBeLessThanOrEqual(row.bottom);
+        }
+      });
+    }
+    await onImportScreen(1440, 900, () => expect(now.getBoundingClientRect().width).toBe(0));
+    at(1);
+    expect(flat(now)).toBe('Paso 2 de 4 · Revisar');
   });
 
   it('las dos secciones se recorren con flechas, Inicio y Fin, y la flecha atrás avisa', () => {
