@@ -56,6 +56,18 @@ describe('check_payment', () => {
     expect(t.blocks.create).not.toHaveBeenCalled();
   });
 
+  it('con el asistente o su lectura con IA apagados lee el comprobante y propone registrar el pago', async () => {
+    for (const reason of ['assistant_off', 'reading_off']) {
+    const off = { outcome: 'needs_input', reason, check_id: null, matches: [], asked_amount: null, missing: [] };
+    const next = async (args: Record<string, unknown>, channel: 'vex' | 'whatsapp' = 'vex') =>
+      JSON.stringify(await build(off, channel).call(args));
+    expect(await next({ attachment_id: 'att_4' })).toContain('ai_extract_document');
+    expect(await next({ attachment_id: 'att_4' })).toContain('propón registrar el pago');
+    expect(await next({ amount: 45000 })).not.toContain('ai_extract_document');
+    expect(await next({ attachment_id: 'att_4' }, 'whatsapp')).not.toContain('ai_extract_document');
+    }
+  });
+
   it('el pago elegido sigue la misma consulta: no abre otra sin el comprobante', async () => {
     const t = build();
     const out = await t.call({ check_id: 9, notice_id: 3 });
@@ -79,6 +91,13 @@ describe('apply_payment_check', () => {
   it('muestra la venta y el valor antes de aprobar', async () => {
     const preview = await build().apply.preview!({ check_id: 9, payment_ref: MESA.payment_ref }, {});
     expect(preview).toMatchObject({ status: 'ok', target: expect.stringContaining('Mesa 12') });
+  });
+
+  it('avisa si el comprobante de la venta dice otro valor, y deja aplicar', async () => {
+    const receipt_warning = 'El comprobante dice $40.000 y el aviso del banco $45.000';
+    const preview = await build({ ...CONFIRMED, sale_options: [{ ...MESA, receipt_warning }] })
+      .apply.preview!({ check_id: 9, payment_ref: MESA.payment_ref }, {});
+    expect(preview).toMatchObject({ status: 'ok', message: expect.stringContaining(receipt_warning) });
   });
 
   it.each([

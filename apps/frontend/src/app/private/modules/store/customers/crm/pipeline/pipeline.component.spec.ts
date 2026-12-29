@@ -18,6 +18,7 @@ import { OpportunityQuickActionsComponent } from './opportunity-quick-actions.co
 import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
 import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
 import { PipelineComponent } from './pipeline.component';
+import { SegmentFormModalComponent } from '../segments/segment-form-modal.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
@@ -30,6 +31,7 @@ const STUBBED_MODALS = [
   TaskFormModalComponent,
   CrmCustomerSegmentsComponent,
   StageSegmentRuleModalComponent,
+  SegmentFormModalComponent,
 ];
 
 const CRM_METHODS = [

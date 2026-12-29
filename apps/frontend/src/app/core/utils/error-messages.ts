@@ -426,7 +426,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
-    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda.',
+    'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda. Si es una venta a crédito ya devuelta en la que conservaste intereses, ese dinero es el que impide cancelarla: puede quedar así, con los productos devueltos y los intereses cobrados.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
   ORD_EMPTIED_REFUND_PENDING_001:
@@ -782,6 +782,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El servicio de IA está saturado en este momento. Ya avisamos al equipo de Vendix; intenta de nuevo en unos minutos.',
   AI_REQUEST_001: 'La solicitud al proveedor de IA falló.',
   AI_CONFIG_002: 'Ya existe una configuración con ese proveedor y modelo.',
+  AI_KEY_001: 'Esa clave guardada ya no existe.',
+  AI_KEY_002:
+    'La clave no se guardó: a este servidor le falta la llave con la que se protegen las claves.',
+  AI_KEY_003: 'La clave guardada y el modelo son de proveedores distintos.',
+  AI_KEY_004: 'La clave está en uso. Cámbiala en sus modelos antes de eliminarla.',
+  AI_KEY_005: 'El proveedor rechazó la clave. No se guardó.',
   AI_APP_001: 'Aplicación de IA no encontrada.',
   AI_APP_002: 'Ya existe una aplicación con esa clave.',
   AI_APP_003: 'La aplicación de IA está deshabilitada.',
@@ -1677,7 +1683,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KDS_VOICE_NOT_IN_PLAN:
     'Tu plan no incluye voz con IA. El tablero sigue funcionando sin voz.',
   KDS_VOICE_QUOTA_EXHAUSTED:
-    'Se acabó el cupo de voz con IA de este mes. El tablero sigue funcionando sin voz.',
+    'Tu tienda se quedó sin saldo de IA. El tablero sigue funcionando sin voz.',
   KDS_VOICE_UNAVAILABLE:
     'No se pudo generar la voz en este momento. El tablero sigue funcionando.',
   KITCHEN_FIRE_ALL_ALREADY_CONSUMED: 'Este plato ya se envió a cocina.',

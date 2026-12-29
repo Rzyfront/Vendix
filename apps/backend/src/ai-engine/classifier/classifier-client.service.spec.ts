@@ -1,3 +1,4 @@
+import { AI_CONFIG_KEY_INCLUDE } from '../ai-config-security';
 import {
   BATCH_CLASSIFIER_DEFAULTS,
   CHAT_COMPLETIONS_ENDPOINT,
@@ -88,7 +89,7 @@ describe('ClassifierClientService', () => {
       });
       expect(prisma.ai_engine_applications.findUnique).toHaveBeenCalledWith({
         where: { key: APP },
-        include: { config: true },
+        include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
       });
       expect(result.reason).toBe('not_configured');
       expect(result.answers.module).toMatchObject({ value: 'unavailable', reason: 'not_configured' });

@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpClientTestingModule } from '@angular/common/http/testing';
 import { BrowserSpeechService } from './browser-speech.service';
+import { SpokenQueueService } from './spoken-queue.service';
 import { VexiVoicePipelineService, speakableEnd } from './vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 
@@ -56,14 +57,16 @@ describe('VexiVoicePipelineService · voz del dispositivo frase por frase', () =
   let service: VexiVoicePipelineService;
   let spoken: string[];
   let finish: Array<() => void>;
+  let stop: jasmine.Spy;
 
   const settle = async () => {
-    for (let i = 0; i < 5; i++) await Promise.resolve();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
   };
 
   beforeEach(() => {
     spoken = [];
     finish = [];
+    stop = jasmine.createSpy('stop');
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
@@ -73,7 +76,7 @@ describe('VexiVoicePipelineService · voz del dispositivo frase por frase', () =
           provide: BrowserSpeechService,
           useValue: {
             unlock: () => undefined,
-            stop: () => undefined,
+            stop,
             isSpeaking: () => false,
             speak: (text: string) => {
               spoken.push(text.trim());
@@ -111,6 +114,36 @@ describe('VexiVoicePipelineService · voz del dispositivo frase por frase', () =
     finish[0]?.();
     await settle();
     expect(spoken.length).toBe(1);
+  });
+
+  it('espera a que termine el anuncio de un pago y luego lee; empezar o callarla no corta el anuncio', async () => {
+    let paid!: () => void;
+    const payment = TestBed.inject(SpokenQueueService).turn('payments', () => new Promise<void>((done) => (paid = done)));
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Uno listo. ');
+    await settle();
+    expect(spoken).toEqual([]);
+    expect(stop).not.toHaveBeenCalled();
+    paid();
+    await payment;
+    await settle();
+    expect(spoken).toEqual(['Uno listo.']);
+    // Cuando habla Vex, callarla sí la corta.
+    service.interrupt();
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it('si la callan mientras espera su turno, ya no habla', async () => {
+    let paid!: () => void;
+    const payment = TestBed.inject(SpokenQueueService).turn('payments', () => new Promise<void>((done) => (paid = done)));
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Uno listo. ');
+    service.interrupt();
+    expect(stop).not.toHaveBeenCalled();
+    paid();
+    await payment;
+    await settle();
+    expect(spoken).toEqual([]);
   });
 
   it('no corta en decimales, números de lista ni dentro de un bloque de código', () => {

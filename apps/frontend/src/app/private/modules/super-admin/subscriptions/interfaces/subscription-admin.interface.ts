@@ -274,8 +274,6 @@ export interface StoreSubscriptionQuery {
 export interface StoreVoiceUsage {
   enabled: boolean;
   used_seconds: number;
-  cap_seconds: number | null;
-  remaining_seconds: number | null;
 }
 
 export interface StoreSubscription {

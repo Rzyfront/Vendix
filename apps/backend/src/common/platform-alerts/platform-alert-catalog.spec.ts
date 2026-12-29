@@ -56,7 +56,7 @@ describe('catálogo de procesos del monitor (QUI-1031)', () => {
     expect(missing).toEqual([]);
   });
 
-  it('ai-embedding/embed de un producto: «Productos · indexar el producto para la búsqueda con IA», con su registro y su cupo', () => {
+  it('ai-embedding/embed de un producto: «Productos · indexar el producto para la búsqueda con IA», con su registro y sin cupo', () => {
     expect(
       describeJob('ai-embedding', 'embed', {
         store_id: 105,
@@ -69,7 +69,8 @@ describe('catálogo de procesos del monitor (QUI-1031)', () => {
       module: 'Productos',
       action: 'indexar el producto para la búsqueda con IA',
       entity: { type: 'product', id: 123 },
-      aiFeature: 'rag_embeddings',
+      // La indexación ya no consume cupo de IA.
+      aiFeature: null,
     });
   });
 

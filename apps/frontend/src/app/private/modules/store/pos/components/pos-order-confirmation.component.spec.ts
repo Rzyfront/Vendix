@@ -379,6 +379,24 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(component.discountRows()).toEqual({ promotions: [], coupons: [20000], other: 0 });
     });
 
+    it('QUI-1472: con tarifas de IVA distintas, cada promoción dice lo mismo que el carrito', () => {
+      const order = {
+        ...sampleOrder, subtotal: 60000, discount_amount: 6000, tax_amount: 8550, grand_total: 62550,
+        applied_promotions: [
+          { promotion_id: 5, name: 'Jabón', discount_amount: 5950 },
+          { promotion_id: 6, name: 'Pan', discount_amount: 1000 },
+        ],
+        cart_discount_rows: { promotions: { 5: 5000, 6: 1000 }, coupon: null },
+      };
+      expect(rows(order).length).toBe(2);
+      expect(component.discountRows()).toEqual({ promotions: [5000, 1000], coupons: [], other: 0 });
+
+      // Si el servidor guardó otro descuento, manda el guardado.
+      rows({ ...order, discount_amount: 5500 });
+      const saved = component.discountRows();
+      expect(saved.promotions[0] + saved.promotions[1]).toBeCloseTo(5500, 2);
+    });
+
     it('sin desglose de IVA el cupón se ve con impuesto, como los productos', () => {
       mockAuthFacade.printsVatBreakdown.set(false);
       expect(rows(withCoupon).length).toBe(1);

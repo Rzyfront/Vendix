@@ -88,6 +88,12 @@ export class CrmSegmentsController {
       result.meta.total,
       result.meta.page,
       result.meta.limit,
+      undefined,
+      undefined,
+      {
+        segment_total: result.meta.segment_total,
+        ...(result.outside && { outside: result.outside }),
+      },
     );
   }
 

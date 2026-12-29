@@ -8,8 +8,10 @@ import {
   IsEnum,
   IsNumber,
   IsObject,
+  Matches,
   Min,
   MaxLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
@@ -17,6 +19,7 @@ import {
   dispatch_route_partial_collection_enum,
   dispatch_route_stop_result_enum,
 } from '@prisma/client';
+import { breakdownLines } from '../utils/stop-payment-breakdown';
 
 /** Per-item reason a unit was NOT delivered (QUI-1127). */
 export const PARTIAL_ITEM_REASONS = [
@@ -102,6 +105,15 @@ export class StopPaymentBreakdownDto {
   card?: number;
 }
 
+export const STOP_METHOD_MISSING =
+  'Falta el medio de pago: indica si el cliente pagó en efectivo (cash), por transferencia (transfer) o con tarjeta (card).';
+
+/** Se entregó y se recibió dinero, y nadie dijo por dónde entró. */
+const collectsMoney = (dto: SettleStopDto) =>
+  (dto.result === 'delivered' || dto.result === 'partial') &&
+  Number(dto.collected_amount || 0) + Number(dto.anticipo_amount || 0) > 0 &&
+  breakdownLines(dto.payment_breakdown).length === 0;
+
 /**
  * Payload de liquidación de una parada de ruta DSD.
  *
@@ -180,8 +192,13 @@ export class SettleStopDto {
     reteica?: number;
   };
 
-  @IsOptional()
-  @IsString()
+  /**
+   * Obligatorio cuando se recibió dinero: sin él quedaba como efectivo, en Caja,
+   * aunque hubiera entrado al banco.
+   */
+  @ValidateIf((dto: SettleStopDto) => !!dto.payment_method || collectsMoney(dto))
+  @IsString({ message: STOP_METHOD_MISSING })
+  @Matches(/\S/, { message: STOP_METHOD_MISSING })
   @MaxLength(40)
   payment_method?: string;
 

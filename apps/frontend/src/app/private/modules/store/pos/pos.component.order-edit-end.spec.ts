@@ -36,6 +36,7 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       cartService: {
         cartState: cart,
         getCurrentState: cart,
+        savedDiscountRows: () => ({ promotions: {}, coupon: null }),
         loading: signal(false),
         applyingTier: signal(false),
         couponChecking: signal(false),

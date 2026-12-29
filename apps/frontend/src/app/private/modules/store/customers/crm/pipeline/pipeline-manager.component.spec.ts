@@ -12,6 +12,7 @@ import { CrmService } from '../shared/crm.service';
 import { CrmManagedPipeline, CrmStage } from '../shared/crm.interface';
 import { PipelineManagerComponent } from './pipeline-manager.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
+import { SegmentFormModalComponent } from '../segments/segment-form-modal.component';
 import { StageTemplatesModalComponent } from './stage-templates-modal.component';
 
 const stage = (id: number, name: string, kind: CrmStage['kind'] = 'open', active = true): CrmStage => ({
@@ -77,7 +78,7 @@ describe('PipelineManagerComponent', () => {
       ],
     })
       .overrideComponent(PipelineManagerComponent, {
-        remove: { imports: [StageTemplatesModalComponent, StageSegmentRuleModalComponent] },
+        remove: { imports: [StageTemplatesModalComponent, StageSegmentRuleModalComponent, SegmentFormModalComponent] },
         add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
       })
       .compileComponents();
@@ -97,6 +98,24 @@ describe('PipelineManagerComponent', () => {
     expect(crm.managedPipelines).toHaveBeenCalledTimes(1);
     expect(component().pipelines().map((p: CrmManagedPipeline) => p.name)).toEqual(['Ventas', 'Proyectos']);
     expect(component().selectedId()).toBe(1);
+  });
+
+  it('QUI-1480: «Crear segmento» opens the form with the condition and a suggested name', async () => {
+    await setup();
+    const buttons = [
+      ...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('[aria-label="Crear segmento"]'),
+    ];
+    // The selected pipeline and its three stages.
+    expect(buttons.length).toBe(4);
+    buttons[0].click();
+    expect(component().segmentOpen()).toBeTrue();
+    expect(component().segmentPreset()).toEqual({
+      name: 'Pipeline Ventas',
+      filter: { op: 'and', rules: [{ field: 'pipeline', cmp: 'eq', value: 1 }] },
+    });
+    buttons[1].click();
+    expect(component().segmentPreset().name).toBe('Ventas · Nuevo');
+    expect(component().segmentPreset().filter.rules).toEqual([{ field: 'stage', cmp: 'eq', value: 11 }]);
   });
 
   it('sends every pipeline id when reordering', async () => {

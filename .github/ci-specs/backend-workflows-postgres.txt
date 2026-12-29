@@ -15,6 +15,8 @@ src/domains/store/analytics/services/matching-reports.postgres.integration.spec.
 src/domains/store/attendance/attendance.postgres.integration.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice-sweep.postgres.integration.spec.ts
 src/domains/store/cash-registers/sessions/voided-payment-reversals.postgres.integration.spec.ts
+src/domains/store/customers/crm/segments/segment-customer-search.postgres.integration.spec.ts
+src/domains/store/customers/crm/segments/segment-pipeline.postgres.integration.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/purchase-receipt-serials.postgres.integration.spec.ts
 src/domains/store/dispatch-routes/route-flow/detailed-close.postgres.integration.spec.ts
 src/domains/store/dispatch-routes/route-flow/quick-close.postgres.integration.spec.ts

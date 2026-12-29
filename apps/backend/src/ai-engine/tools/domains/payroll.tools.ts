@@ -349,6 +349,36 @@ const advanceMoneyArgs = (args: Record<string, any>) => ({
   }),
 });
 
+/**
+ * La cuenta de la que saldría el anticipo, con su nombre. `missing`: la tienda
+ * tiene cuentas y falta elegir una suya (el servidor lo rechazaría después de
+ * aprobar). Sin cuentas no hay nada que nombrar.
+ */
+async function advanceBankAccount(
+  advances: Pick<AdvancesService, 'paymentSources'>,
+  bank_account_id: number | undefined,
+): Promise<{ label?: string; missing?: string }> {
+  const { bank_accounts } = await advances.paymentSources();
+  const name = (account: (typeof bank_accounts)[number]) =>
+    [
+      account.name,
+      account.bank_name,
+      account.last4 && `termina en ${account.last4}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  const chosen = bank_accounts.find(({ id }) => id === bank_account_id);
+  if (chosen) return { label: name(chosen) };
+  if (!bank_accounts.length && !bank_account_id) return {};
+  return {
+    missing: bank_accounts.length
+      ? `Falta la cuenta de la que sale el dinero. Pregunta cuál es y envíala en bank_account_id: ${bank_accounts
+          .map((account) => `${account.id} = ${name(account)}`)
+          .join('; ')}.`
+      : 'Esa cuenta bancaria no es de esta tienda y la tienda no tiene cuentas registradas: propón el anticipo sin bank_account_id.',
+  };
+}
+
 function projectAdvance(advance: AdvanceRow) {
   return {
     id: advance.id,
@@ -1944,6 +1974,35 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ' Revisa el estado con list_employee_advances.',
           };
         }
+        let moneyFrom: string | undefined;
+        if (args.action === 'approve') {
+          const source = validated.dto.payment_source!;
+          moneyFrom = ADVANCE_MONEY_LABELS[source];
+          if (source === 'bank') {
+            try {
+              const bank = await advanceBankAccount(
+                advancesService,
+                validated.dto.bank_account_id,
+              );
+              if (bank.missing) {
+                return {
+                  status: 'error',
+                  target: 'Decidir anticipo',
+                  changes: [],
+                  message: bank.missing,
+                };
+              }
+              if (bank.label) moneyFrom = `Banco: ${bank.label}`;
+            } catch (error) {
+              return {
+                status: 'error',
+                target: 'Decidir anticipo',
+                changes: [],
+                message: `No pude leer las cuentas bancarias de la tienda: ${describeReadError(error)} Intenta de nuevo.`,
+              };
+            }
+          }
+        }
         // QUI-1399: anular uno ya entregado mueve dinero; se dice antes de confirmar.
         const returned =
           args.action === 'cancel' && advance.status !== 'pending'
@@ -1994,7 +2053,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
                     field: 'sale_de',
                     label: 'El dinero sale de',
                     from: null,
-                    to: ADVANCE_MONEY_LABELS[validated.dto.payment_source!],
+                    to: moneyFrom,
                   },
                 ]
               : []),

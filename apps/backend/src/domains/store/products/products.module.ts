@@ -137,8 +137,8 @@ export class ProductsModule implements OnModuleInit {
       'product_image_enhance',
       'product_image_generate',
     ] as const) {
-      this.aiScanRegistry.register(kind, ({ params, context }) =>
-        this.productsService.runImageScanJob(kind, params, context),
+      this.aiScanRegistry.register(kind, ({ params, context, jobId }) =>
+        this.productsService.runImageScanJob(kind, params, context, jobId),
       );
     }
 

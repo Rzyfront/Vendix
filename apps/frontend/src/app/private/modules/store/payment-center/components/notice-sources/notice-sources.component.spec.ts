@@ -166,6 +166,27 @@ describe('NoticeSourcesComponent (QUI-1467)', () => {
     expect(page.showEdit()).toBeFalse();
   });
 
+  it('«Cambiar correo» asks before dropping what was edited, and only then', async () => {
+    const page = await open({ sources: [source()] });
+    page.edit(source());
+    await page.changeEmail(source());
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledTimes(1);
+
+    page.edit(source());
+    page.form.patchValue({ name: 'Correo del local' });
+    dialog.confirm.and.resolveTo(false);
+    await page.changeEmail(source());
+    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Tienes cambios sin guardar');
+    expect(page.showEdit()).toBeTrue();
+    expect(page.form.getRawValue().name).toBe('Correo del local');
+    expect(navigate).toHaveBeenCalledTimes(1);
+    dialog.confirm.and.resolveTo(true);
+    await page.changeEmail(source());
+    expect(page.showEdit()).toBeFalse();
+    expect(navigate).toHaveBeenCalledTimes(2);
+  });
+
   it('with several stores a mail must serve at least one', async () => {
     const shared = source({ scope: 'organization', store_ids: [7, 9], stores: [
       { id: 7, name: 'Centro', active: true, assistant_on: true }, { id: 9, name: 'Norte', active: true, assistant_on: false },

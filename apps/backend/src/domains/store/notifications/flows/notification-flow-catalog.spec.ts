@@ -488,7 +488,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 130 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 131 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -498,9 +498,8 @@ describe('notification flow catalog', () => {
       // and the rejected payment receipt QUI-1197 already sends; plus the 5
       // booking states of the customer (feat notif-reservas-cliente); plus
       // the two notices of the universal importer (u2-07) and its D-1 undo
-      // notice (u3-13); plus the CRM opportunity assignment notice (QUI-1220)
-      // and the 80 % voice-minutes
-      // warning split from the AI balance notice (QUI-1297).
+      // notice (u3-13); plus the CRM opportunity assignment notice (QUI-1220).
+      // The voice-minutes warning left with its own cap (QUI-1477).
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
       // plus the change proposed by an external AI (QUI-1385).
@@ -508,7 +507,7 @@ describe('notification flow catalog', () => {
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
-      expect(adminFlows).toHaveLength(132);
+      expect(adminFlows).toHaveLength(131);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -731,9 +730,6 @@ describe('notification flow catalog', () => {
       // QUI-1385: a change asked from an external AI waits for its person.
       'mcp_change_approval',
       'vexi_task_failed',
-      // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
-      // without the store switching anything on.
-      'ai_voice_quota_low',
       // QUI-1401: the skipped depreciation of a closed month is always told.
       'depreciation_pending_closed_month',
       // QUI-1452: the sending store is always told that units are asked again.
@@ -1135,18 +1131,9 @@ describe('notification flow catalog', () => {
       );
     });
 
-    it('QUI-1297: the 80 % voice warning has its own flow, on without any store override and worded in voice minutes', () => {
-      const flow = findNotificationFlowByEmission('ai_balance_low', 'voice_quota');
-      expect(flow?.key).toBe('ai_voice_quota_low');
-      // The AI balance flow keeps its own switch (it starts off).
-      expect(findNotificationFlowByEmission('ai_balance_low')?.key).toBe('ai_balance_low');
-      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
-        const effective = computeEffectiveNotificationFlow(flow!, undefined, settings);
-        expect(effective.enabled).toBe(true);
-        expect(effective.in_app).toBe(true);
-      }
-      expect(`${flow!.name} ${flow!.description}`).toMatch(/voz/i);
-      expect(`${flow!.name} ${flow!.description}`).not.toMatch(/saldo|\$|COP|precio|dinero/i);
+    it('QUI-1477: voice spends the single AI balance, so it has no notice of its own', () => {
+      expect(NOTIFICATION_FLOWS.some((flow) => flow.key === 'ai_voice_quota_low')).toBe(false);
+      expect(findNotificationFlowByEmission('ai_balance_low')?.description).toMatch(/texto, imágenes y voz/);
     });
 
     it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {

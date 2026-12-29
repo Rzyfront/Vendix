@@ -250,6 +250,20 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     await t.service.publishBlocked({ ...blocked, event_id: 'blocked:3', attempt_id: 3, check_id: 5, reason: 'edit_signals' });
     expect(t.sse.push).toHaveBeenCalledTimes(2);
   });
+
+  it('otro motivo, después, sí suena; el mismo no se repite', async () => {
+    const blocked = { store_id: STORE, payment_ref: 'order_payment:10', occurred_at: event().occurred_at, check_id: 4 };
+    const t = build();
+    await t.service.publishBlocked({ ...blocked, event_id: 'blocked:1', attempt_id: 1, reason: 'edit_signals' });
+    const answerKey = `payvoice:blocked:${STORE}:4`;
+    expect(t.redis.set).toHaveBeenCalledWith(answerKey, '1', 'EX', 5, 'NX');
+    // Pasaron los segundos de esa respuesta.
+    t.store.delete(answerKey);
+    await t.service.publishBlocked({ ...blocked, event_id: 'blocked:2', attempt_id: 2, reason: 'edit_signals' });
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+    await t.service.publishBlocked({ ...blocked, event_id: 'blocked:3', attempt_id: 3, reason: 'already_used' });
+    expect(t.sse.push).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => {

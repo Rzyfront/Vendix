@@ -62,7 +62,8 @@ export class LayawayService {
   /**
    * B04: el efectivo de la cuota inicial y de los abonos entra al cajón del
    * usuario que lo recibe, dentro de la tx del pago. Sin método elegido no se
-   * puede saber si fue efectivo: no se asume.
+   * puede saber si fue efectivo: no se asume. Devuelve el tipo del método, que
+   * decide si el asiento va a Caja o a Bancos.
    */
   private async recordCashIn(
     tx: Prisma.TransactionClient,
@@ -76,21 +77,25 @@ export class LayawayService {
       notes: string;
     },
   ) {
-    if (!input.store_payment_method_id || !input.user_id) return;
+    if (!input.store_payment_method_id) return undefined;
     const method = await tx.store_payment_methods.findFirst({
       where: { id: input.store_payment_method_id },
       select: { system_payment_method: { select: { type: true } } },
     });
-    await this.movementsService.recordModuleCashMovement(tx, {
-      store_id: input.store_id,
-      user_id: input.user_id,
-      direction: 'in',
-      amount: input.amount.toNumber(),
-      payment_method: method?.system_payment_method?.type ?? null,
-      source_type: 'layaway_payment',
-      source_id: input.layaway_payment_id,
-      reference: `${input.notes} ${input.plan_number}`,
-    });
+    const type = method?.system_payment_method?.type;
+    if (input.user_id) {
+      await this.movementsService.recordModuleCashMovement(tx, {
+        store_id: input.store_id,
+        user_id: input.user_id,
+        direction: 'in',
+        amount: input.amount.toNumber(),
+        payment_method: type ?? null,
+        source_type: 'layaway_payment',
+        source_id: input.layaway_payment_id,
+        reference: `${input.notes} ${input.plan_number}`,
+      });
+    }
+    return type;
   }
 
   // ===== CREATE =====
@@ -579,7 +584,7 @@ export class LayawayService {
           received_by_user_id: context?.user_id || null,
         },
       });
-      await this.recordCashIn(tx, {
+      const payment_method = await this.recordCashIn(tx, {
         store_id: plan.store_id,
         user_id: context?.user_id,
         store_payment_method_id: dto.store_payment_method_id,
@@ -645,6 +650,7 @@ export class LayawayService {
         payment_id: payment.id,
         amount: amount.toNumber(),
         customer_id: plan.customer_id,
+        payment_method,
       });
 
       if (is_completed) {

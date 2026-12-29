@@ -56,6 +56,8 @@ export type AiScanHandler<T = unknown> = (input: {
   files: AiScanFile[];
   params: Record<string, unknown>;
   context: AiScanJobContext;
+  /** Id of the queue job: the same one in every retry. */
+  jobId?: string;
   /**
    * Real progress (pages, rows, steps) for the bar in the web (QUI-1020).
    * Optional to call; never throws.

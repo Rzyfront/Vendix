@@ -776,6 +776,17 @@ describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
       expect(candidates[0]).not.toHaveProperty('ai_signals');
     });
 
+    it('antes de aplicar dice los dos valores, el mismo texto; si coinciden, nada', async () => {
+      const notes = async (reading: Record<string, unknown>) => {
+        const service = setup({ ...readRow(reading), ...after }, true);
+        return service.receiptAmountNotes(await service.loadPendingPayments(), 100_000);
+      };
+      expect([...(await notes({ amount: 10_000 }))]).toEqual([
+        ['order_payment:10', 'El comprobante dice $10.000 y el aviso del banco $100.000'],
+      ]);
+      expect((await notes({})).size).toBe(0);
+    });
+
     it('el mismo archivo subido otra vez conserva su lectura anterior', async () => {
       const before = { created_at: new Date('2026-12-01T09:00:00Z'), receipt_sha256: 'a' };
       const same = setup({ ...readRow({ amount: 10_000, receipt_key: 'nuevo.jpg' }), ...before }, true);

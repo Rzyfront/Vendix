@@ -198,18 +198,11 @@ export class NoticeSourcesComponent {
     const source = this.editing();
     this.form.markAllAsTouched();
     if (!source || !this.canChange(source) || this.form.invalid) return;
-    const value = this.form.getRawValue();
-    const accountIds = value.bank_account_ids.map(Number);
-    const storeIds = value.store_ids.map(Number);
-    if (this.storeOptions().length && !storeIds.length) {
+    if (this.storeOptions().length && !this.form.controls.store_ids.value.length) {
       this.toast.error('Elige al menos una tienda.');
       return;
     }
-    const changes: NoticeSourceUpdate = {
-      ...(value.name.trim() !== source.name && { name: value.name.trim() }),
-      ...(!sameIds(accountIds, source.bank_account_ids) && { bank_account_ids: accountIds }),
-      ...(this.storeOptions().length && !sameIds(storeIds, source.store_ids) && { store_ids: storeIds }),
-    };
+    const changes = this.pendingChanges(source);
     if (!Object.keys(changes).length) {
       this.showEdit.set(false);
       return;
@@ -222,8 +215,29 @@ export class NoticeSourcesComponent {
     }, 'No se pudo guardar el correo.');
   }
 
+  /** What the person edited and has not saved. */
+  private pendingChanges(source: NoticeSource): NoticeSourceUpdate {
+    const value = this.form.getRawValue();
+    const accountIds = value.bank_account_ids.map(Number);
+    const storeIds = value.store_ids.map(Number);
+    return {
+      ...(value.name.trim() !== source.name && { name: value.name.trim() }),
+      ...(!sameIds(accountIds, source.bank_account_ids) && { bank_account_ids: accountIds }),
+      ...(this.storeOptions().length && !sameIds(storeIds, source.store_ids) && { store_ids: storeIds }),
+    };
+  }
+
   /** The step by step of this mail, at the step where it is written. */
-  changeEmail(source: NoticeSource): void {
+  async changeEmail(source: NoticeSource): Promise<void> {
+    if (Object.keys(this.pendingChanges(source)).length) {
+      const leave = await this.dialog.confirm({
+        title: 'Tienes cambios sin guardar',
+        message: 'Si sigues a cambiar el correo, se pierde lo que editaste aquí. Para conservarlo, vuelve y toca «Guardar».',
+        confirmText: 'Seguir sin guardar',
+        cancelText: 'Volver',
+      });
+      if (!leave) return;
+    }
     this.showEdit.set(false);
     this.openGuide(source.id, GUIDE_STEP.mail);
   }

@@ -40,6 +40,11 @@ describe('returnedParts', () => {
     expect(await origin(tx([cancelled({})]))).toEqual([[true, 1]]);
   });
 
+  it('si su «Listo» se había deshecho, también cuenta lo que volvió', async () => {
+    const undone = { delivered: undefined, destination: undefined, restocked_after_undo: true };
+    expect(await origin(tx([cancelled(undone)]))).toEqual([[true, 1]]);
+  });
+
   it('una cancelación que no volvió al inventario no cuenta', async () => {
     expect(await origin(tx([cancelled({ destination: 'waste' })]))).toEqual([[false, 1]]);
     expect(await origin(tx([cancelled({ delivered: undefined })]))).toEqual([[false, 1]]);

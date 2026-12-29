@@ -165,17 +165,13 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
                     data-testid="superadmin-modal-voice-usage"
                   >
                     <span class="text-xs font-medium text-text-secondary">
-                      Consumo de voz este mes (compartido entre Vex, Vexi y cocina)
+                      Consumo de voz este mes (Vex, Vexi y cocina)
                     </span>
                     <p class="text-sm font-semibold text-text-primary mt-1">
                       @if (!voice.enabled) {
                         No incluido en el plan
-                      } @else if (voice.cap_seconds === null) {
-                        {{ formatVoiceMinutes(voice.used_seconds) }} usados · Sin límite
                       } @else {
-                        {{ formatVoiceMinutes(voice.used_seconds) }} usados ·
-                        {{ formatVoiceMinutes(voice.remaining_seconds ?? 0) }} disponibles de
-                        {{ formatVoiceMinutes(voice.cap_seconds) }}
+                        {{ formatVoiceMinutes(voice.used_seconds) }} usados · salen del saldo de IA
                       }
                     </p>
                   </div>

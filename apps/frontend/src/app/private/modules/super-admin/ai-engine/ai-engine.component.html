@@ -16,6 +16,19 @@
       }
     </button>
     <button
+      (click)="switchTab('api-keys')"
+      class="px-4 py-2.5 text-sm font-medium transition-colors relative whitespace-nowrap"
+      [class.text-primary]="activeTab() === 'api-keys'"
+      [class.text-text-secondary]="activeTab() !== 'api-keys'"
+    >
+      API Keys
+      @if (activeTab() === "api-keys") {
+        <span
+          class="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-t-full"
+        ></span>
+      }
+    </button>
+    <button
       (click)="switchTab('apps')"
       class="px-4 py-2.5 text-sm font-medium transition-colors relative"
       [class.text-primary]="activeTab() === 'apps'"
@@ -120,6 +133,11 @@
       }
     </button>
   </div>
+
+  <!-- API Keys guardadas (QUI-1479): carga al abrir la pestaña -->
+  @if (activeTab() === "api-keys") {
+    <app-ai-api-keys-panel (modelsChanged)="refreshData()"></app-ai-api-keys-panel>
+  }
 
   <!-- Voces (F8 T49): catálogo de voces de lectura -->
   @if (activeTab() === "voices") {

@@ -98,13 +98,13 @@ const UNSUPPORTED_NOTICE: KdsVoiceNotice = {
  *
  * Tres modos por pantalla:
  * - `device` (por defecto en pantallas nuevas): voz gratuita del navegador/equipo;
- *   nunca llama a `POST /store/kds/voice` y funciona sin cupo de voz en el plan.
+ *   nunca llama a `POST /store/kds/voice` y funciona sin saldo de IA.
  * - `vendix`: voz con IA del servidor, con caché local por frase.
- * - `auto`: intenta voz Vendix y, si se acaban los minutos o falla, anuncia ese
+ * - `auto`: intenta voz Vendix y, si se acaba el saldo de IA o falla, anuncia ese
  *   mismo aviso una sola vez con la voz del equipo e indica cuál está sonando.
  *
  * Separación clave (QUI-1298): `available` solo refleja si la tienda quiere voz
- * en su KDS (`restaurant.kds_voice_enabled`), nunca si hay cupo de voz Vendix.
+ * en su KDS (`restaurant.kds_voice_enabled`), nunca si hay saldo de IA.
  */
 @Injectable({ providedIn: 'root' })
 export class KdsVoiceService {
@@ -125,7 +125,7 @@ export class KdsVoiceService {
   private speaking = false;
   /** La fila quedó esperando un toque que desbloquee el sonido. */
   private held = false;
-  /** En modo `auto`, la sesión ya cayó a la voz del equipo por cupo/plan. */
+  /** En modo `auto`, la sesión ya cayó a la voz del equipo por saldo/plan. */
   private autoFallbackActive = false;
   /** Lo último que mostró el tablero: decide qué avisos retenidos siguen en pie. */
   private tickets: KitchenTicket[] = [];
@@ -137,7 +137,7 @@ export class KdsVoiceService {
 
   /**
    * Interruptor de la tienda («la tienda quiere voz en su KDS»). Independiente
-   * del plan y del cupo de voz Vendix. La cocina física no usa este tablero.
+   * del plan y del saldo de IA. La cocina física no usa este tablero.
    */
   private readonly storeSwitch = linkedSignal(() => {
     const restaurant = this.settings.settings()?.restaurant;
@@ -465,7 +465,7 @@ export class KdsVoiceService {
 
     const fallbackMessage =
       code === 'KDS_VOICE_QUOTA_EXHAUSTED'
-        ? 'Se agotó el saldo de la Voz de Vendix; anunciando con la voz del dispositivo.'
+        ? 'Tu tienda se quedó sin saldo de IA; anunciando con la voz del dispositivo.'
         : code === 'KDS_VOICE_NOT_IN_PLAN'
           ? 'Tu plan no incluye la Voz de Vendix; anunciando con la voz del dispositivo.'
           : 'No se pudo usar la Voz de Vendix; anunciando con la voz del dispositivo.';
@@ -649,8 +649,9 @@ export class KdsVoiceService {
 
   private stopPlayback(): void {
     this.player.stop();
-    // El anuncio de un pago no es de la cocina: termina de sonar.
-    if (this.spoken.owner() !== 'payments') this.browserSpeech.stop();
+    // El anuncio de un pago o lo que lee Vex no es de la cocina: termina de sonar.
+    const speaker = this.spoken.owner();
+    if (!speaker || speaker === 'kitchen') this.browserSpeech.stop();
   }
 
   private silence(): void {

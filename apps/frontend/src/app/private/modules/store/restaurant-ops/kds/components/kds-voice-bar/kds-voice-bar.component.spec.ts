@@ -88,15 +88,15 @@ describe('KdsVoiceBarComponent (QUI-1272)', () => {
     };
 
     it('con saldo dice cuánto queda y deja activarla', async () => {
-      const { el, button } = await askWith({ enabled: true, used: 600, cap: 1800 });
-      expect(el.textContent).toContain('Quedan 20 min de 30 min');
+      const { el, button } = await askWith({ enabled: true, used: 600, balance: { tokens: 6_400_000, from: 'window', paused: null }, minuteTokens: 320_000 });
+      expect(el.textContent).toContain('que alcanza para 20 min de voz');
       button('Activar la Voz de Vendix')!.click();
       expect(setMode).toHaveBeenCalledOnceWith('vendix');
     });
 
     it('sin saldo o sin plan lo dice y no ofrece activarla', async () => {
-      const { el, button } = await askWith({ enabled: true, used: 1800, cap: 1800 });
-      expect(el.textContent).toContain('Ya se gastó el saldo');
+      const { el, button } = await askWith({ enabled: true, used: 1800, balance: { tokens: 0, from: 'window', paused: 'La IA de tu tienda vuelve en 2 h.' }, minuteTokens: 320_000 });
+      expect(el.textContent).toContain('vuelve en 2 h');
       expect(button('Activar la Voz de Vendix')).toBeUndefined();
     });
   });

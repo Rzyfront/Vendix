@@ -44,7 +44,6 @@ describe('VexiController — acuse de voz por agente (T14)', () => {
     const agentQuota: any = {
       checkAgentVoice: jest.fn(async () => ({
         status: voiceStatus,
-        cap: 60,
         used: 0,
       })),
       consumeAgentVoice: jest.fn(async () => undefined),
@@ -94,7 +93,7 @@ describe('VexiController — acuse de voz por agente (T14)', () => {
     expect(output.audio_base64).toBeUndefined();
     expect(output.voice_notice).toEqual({
       code: 'voice_quota_exhausted',
-      message: 'Se acabó la lectura en voz de este mes',
+      message: 'Tu tienda se quedó sin saldo de IA para la voz',
     });
     expect(speech.synthesize).not.toHaveBeenCalled();
   });

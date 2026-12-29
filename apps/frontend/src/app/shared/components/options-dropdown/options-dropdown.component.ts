@@ -216,6 +216,7 @@ export class OptionsDropdownComponent {
       return value.length > 2 ? `${value.length} elegidos` : value.map(labelOf).join(', ');
     }
     if (!value) return '';
+    if (filter.type === 'amount') return Number(value).toLocaleString('es-CO');
     return filter.type === 'date' ? shortDay(value) : labelOf(value);
   }
 

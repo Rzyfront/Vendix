@@ -124,9 +124,12 @@ export class PaymentDisclaimerService {
         'La validación automática de pagos está en pausa',
         'Hay un aviso de responsabilidad nuevo. Léelo y acéptalo en Pagos, en la pestaña del asistente, para que vuelva a validar. Mientras tanto solo sugiere y una persona valida.',
         { route: '/admin/payments/assistant', disclaimer_version: version },
-        { dedupe_key: `payment_disclaimer:${version}` },
+        // Con `rethrow`, un fallo al guardar el aviso también llega al catch y se reintenta.
+        { dedupe_key: `payment_disclaimer:${version}`, rethrow: true },
       );
     } catch (error) {
+      // Sin avisar todavía: la vuelta siguiente lo intenta otra vez.
+      this.told.delete(storeId);
       this.logger.warn(`PAYVAL_DISCLAIMER notification failed store=${storeId}: ${(error as Error)?.message}`);
     }
   }

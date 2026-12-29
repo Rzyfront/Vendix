@@ -39,8 +39,8 @@ describe('AiPoolMeterComponent', () => {
     tier_icon: 'sparkles',
     windows: [
       win('month', 10_000_000, 50_000_000),
-      win('week', 2_000_000, 17_500_000),
-      win('window', 0, 5_000_000, 'ok', null),
+      win('week', 2_000_000, 22_500_000),
+      win('window', 0, 10_000_000, 'ok', null),
     ],
     level: 'ok',
     paused_by: null,
@@ -65,8 +65,8 @@ describe('AiPoolMeterComponent', () => {
 
   const monthFull = () => [
     win('month', 50_000_000, 50_000_000, 'paused', '2026-12-15T14:00:00.000Z'),
-    win('week', 2_000_000, 17_500_000),
-    win('window', 0, 5_000_000, 'ok', null),
+    win('week', 2_000_000, 22_500_000),
+    win('window', 0, 10_000_000, 'ok', null),
   ];
 
   it('shows 5 h, week and month in that order with tokens, messages and %', () => {

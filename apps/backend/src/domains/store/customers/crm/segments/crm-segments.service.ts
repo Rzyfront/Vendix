@@ -8,6 +8,7 @@ import {
   CrmSegmentQueryService,
   MANUAL_SEGMENT_FILTER,
 } from './crm-segment-query.service';
+import { segmentCustomerSearch } from './segment-customer-search';
 import { SEGMENT_FILTER_VERSION } from './segment-filter.compiler';
 import {
   CreateCrmSegmentDto,
@@ -18,6 +19,9 @@ import {
 
 /** Customers shown with a preview count. */
 export const SEGMENT_PREVIEW_SAMPLE = 20;
+
+/** Store customers shown when a search finds nobody in the segment. */
+export const SEGMENT_OUTSIDE_SAMPLE = 5;
 
 /**
  * Saved segments (PLAN-CRM §4.5): a name and a v1 filter, evaluated every
@@ -178,12 +182,37 @@ export class CrmSegmentsService {
     return { id };
   }
 
-  /** Re-evaluates the saved filter now and refreshes `last_count`. */
+  /**
+   * Re-evaluates the saved filter now and refreshes `last_count`. With
+   * `search`, `total` counts the matches in the whole segment and
+   * `segment_total` keeps its size; when nobody matches, `outside` tells which
+   * customers of the store do.
+   */
   async customers(id: number, query: CrmSegmentCustomersQueryDto) {
     const saved = await this.findOrFail(id);
     const page = query.page ?? 1;
     const limit = query.limit ?? 25;
     const segment = await this.query.resolveSaved(saved);
+    const search = segmentCustomerSearch(query.search);
+    if (search) {
+      const matches = this.query.narrow(segment, search);
+      const [segmentTotal, total, data] = await Promise.all([
+        this.query.count(segment),
+        this.query.count(matches),
+        this.query.page(matches, page, limit),
+      ]);
+      return {
+        data,
+        meta: {
+          total,
+          segment_total: segmentTotal,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+        outside: total ? undefined : await this.outside(search),
+      };
+    }
     const [total, data] = await Promise.all([
       this.query.count(segment),
       this.query.page(segment, page, limit),
@@ -194,8 +223,19 @@ export class CrmSegmentsService {
     });
     return {
       data,
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      meta: { total, segment_total: total, page, limit, totalPages: Math.ceil(total / limit) },
+      outside: undefined,
     };
+  }
+
+  /** Store customers that match a search nobody of the segment matches. */
+  private async outside(search: Prisma.Sql) {
+    const matches = this.query.narrow(this.query.storeCustomers(), search);
+    const [total, customers] = await Promise.all([
+      this.query.count(matches),
+      this.query.page(matches, 1, SEGMENT_OUTSIDE_SAMPLE),
+    ]);
+    return { total, customers };
   }
 
   private async findOrFail(id: number) {

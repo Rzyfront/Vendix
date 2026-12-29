@@ -298,7 +298,10 @@ export async function returnedParts(
   return [{ ...sale, units }];
 }
 
-/** QUI-1440 — cancelaciones por partes de lo entregado que volvieron al inventario. */
+/**
+ * QUI-1440 — cancelaciones por partes que volvieron al inventario: las de lo entregado y
+ * las de una línea cuyo «Listo» se deshizo (`restocked_after_undo`).
+ */
 async function cancelledUnits(tx: Tx, line: ReturnedLine): Promise<{ at: number; back: number }[]> {
   const events =
     (await tx.order_events?.findMany({
@@ -306,14 +309,17 @@ async function cancelledUnits(tx: Tx, line: ReturnedLine): Promise<{ at: number;
       select: { created_at: true, payload: true },
     })) ?? [];
   return events.flatMap(({ created_at, payload }) => {
-    const { partial, delivered, destination, quantity_cancelled } = (payload ?? {}) as {
+    const { partial, delivered, destination, restocked_after_undo, quantity_cancelled } = (payload ??
+      {}) as {
       partial?: boolean;
       delivered?: boolean;
       destination?: string;
+      restocked_after_undo?: boolean;
       quantity_cancelled?: number;
     };
     const back = Number(quantity_cancelled ?? 0);
-    return partial && delivered && destination === 'restock' && back > 0
+    const restocked = restocked_after_undo || (delivered && destination === 'restock');
+    return partial && restocked && back > 0
       ? [{ at: created_at.getTime(), back }]
       : [];
   });
