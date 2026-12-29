@@ -34,7 +34,7 @@ import {
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintJobsService } from './print-jobs.service';
 import { PrintRoutesService } from './print-routes.service';
-import { paperKindOf, supportsSheets } from '../utils/print-paper.util';
+import { PaperKind, paperKindOf, supportsSheets } from '../utils/print-paper.util';
 
 const pairingKey = (code: string) => `vendix-print:pair:${hashPairingCode(code)}`;
 
@@ -231,7 +231,7 @@ export class PrintAgentsService {
   async setCoverage(id: number, { mode, other_all, other_rules }: PrintCoverageDto) {
     const agent = await this.linkedAgent(id);
     const mine = agent.printers.map((p) => p.id);
-    const papers = new Set(
+    const papers = new Set<PaperKind>(
       agent.printers.filter((p) => p.is_active).map((p) => paperKindOf(p.paper_width_mm)),
     );
     if (mode === 'all') {

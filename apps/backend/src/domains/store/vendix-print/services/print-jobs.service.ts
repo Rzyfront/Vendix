@@ -6,7 +6,6 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { PrintGatewayService } from '../../print-formats/services/print-gateway.service';
 import {
   AGENT_OFFLINE_AFTER_MS,
-  AGENT_OFFLINE_AFTER_MS,
   BROWSER_AGENT,
   DirectPrintFormat,
   JOB_IMAGES_FRESH_MS,

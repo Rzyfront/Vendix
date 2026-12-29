@@ -24,6 +24,8 @@ describe('BrowserPrintStationService', () => {
   };
   const outcome = () => api.finishInBrowser.calls.allArgs().map(([job, , o]) => [job.id, o.result]);
 
+  // El servicio lo baja al imprimir: con el archivo ya cargado, `settle` alcanza siempre.
+  beforeAll(() => import('../print/document-print.service'));
   beforeEach(() => {
     printDeviceKey();
     summary.set(null);
