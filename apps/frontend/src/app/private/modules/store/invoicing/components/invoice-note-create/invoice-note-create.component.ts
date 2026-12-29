@@ -43,6 +43,7 @@ import {
   NoteLineSelection,
   buildNotePayload,
   buildNoteReason,
+  defaultLineDiscount,
   invoiceLines,
   noteTotals,
   num,
@@ -1083,10 +1084,7 @@ export class InvoiceNoteCreateComponent {
       const remaining = source?.remaining_quantity;
       if (remaining != null) quantity = Math.min(quantity, num(remaining));
       if (!existing.discount_overridden) {
-        const sourceQuantity = num(source?.quantity ?? item.quantity);
-        discount = sourceQuantity > 0
-          ? round2(num(source?.discount_amount ?? item.discount_amount) * quantity / sourceQuantity)
-          : 0;
+        discount = defaultLineDiscount(item, source, quantity, existing.unit_price);
       }
       existing.controls.quantity.setValue(quantity, { emitEvent: false });
       existing.controls.discount_amount.setValue(discount, { emitEvent: false });
@@ -1121,12 +1119,14 @@ export class InvoiceNoteCreateComponent {
     });
     const patch: Partial<NoteLineState> = { [field]: value };
     if (field === 'discount_amount') patch.discount_overridden = true;
-    if (field === 'quantity' && !old.discount_overridden) {
+    if (field !== 'discount_amount' && !old.discount_overridden) {
       const contextLine = this.noteContext()?.items.find((line) => line.source_invoice_item_id === item.id);
-      const originalQuantity = num(contextLine?.quantity ?? item.quantity);
-      const proratedDiscount = originalQuantity > 0
-        ? round2((num(contextLine?.discount_amount ?? item.discount_amount) * value) / originalQuantity)
-        : 0;
+      const proratedDiscount = defaultLineDiscount(
+        item,
+        contextLine,
+        field === 'quantity' ? value : old.quantity,
+        field === 'unit_price' ? value : old.unit_price,
+      );
       patch.discount_amount = proratedDiscount;
       old.controls.discount_amount.setValue(proratedDiscount, { emitEvent: false });
     }

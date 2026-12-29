@@ -217,6 +217,52 @@ describe('CreditNotesService calculator-backed writer and note context', () => {
     expect(h.prisma.tax_rates).toBeUndefined();
   });
 
+  // QUI-1490 — 3 × $50.000 con $10.000 de descuento, dos unidades ya acreditadas.
+  it('la nota que cierra la línea toma el descuento restante, y la pantalla lo recibe', async () => {
+    const base = sourceInvoice();
+    const h = setup({
+      ...base,
+      subtotal_amount: decimal('117647.06'),
+      discount_amount: decimal(10000),
+      tax_amount: decimal('22352.94'),
+      total_amount: decimal(140000),
+      invoice_items: [{
+        ...base.invoice_items[0],
+        quantity: decimal(3),
+        unit_price: decimal(50000),
+        discount_amount: decimal(10000),
+        tax_amount: decimal('22352.94'),
+        total_amount: decimal(140000),
+        is_inclusive: true,
+      }],
+      invoice_taxes: [{
+        ...base.invoice_taxes[0],
+        taxable_amount: decimal('117647.06'),
+        tax_amount: decimal('22352.94'),
+        is_inclusive: true,
+      }],
+    });
+    h.balance.remaining.mockResolvedValue({
+      remaining_total: decimal('46666.66'),
+      lines: new Map([[501, {
+        remaining_quantity: decimal(1),
+        remaining_base: decimal('39215.68'),
+        remaining_total: decimal('46666.66'),
+        prior_notes: 2,
+        prior_discount: decimal('6666.66'),
+      }]]),
+    } as never);
+
+    const context = await h.service.getNoteContext(7100, 'credit_note');
+    expect(context.items[0]).toMatchObject({ discount_amount: '10000', remaining_discount: '3333.34' });
+
+    const note = await h.service.createCreditNote({
+      related_invoice_id: 7100,
+      items: [{ source_invoice_item_id: 501, quantity: 1, unit_price: 50000 }],
+    });
+    expect(note.total_amount).toEqual(decimal('46666.66'));
+  });
+
   it('rejects client fiscal fields, foreign lines, and currency changes before numbering', async () => {
     const h = setup();
     await expect(h.service.createCreditNote({

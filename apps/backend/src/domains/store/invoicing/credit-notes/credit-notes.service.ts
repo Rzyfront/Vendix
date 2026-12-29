@@ -20,6 +20,7 @@ import {
 } from './credit-note-balance.service';
 import { recalculateNote, type RecalculatedNote } from './recalculate-note.util';
 import {
+  resolveNoteSourceLines,
   type NoteSourceInvoiceSnapshot,
   type ResolveNoteSourceOptions,
 } from './note-source-resolver.util';
@@ -505,7 +506,10 @@ export class CreditNotesService {
     });
     if (!invoice) throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
     const { source, options } = await this.readNoteSource(invoice);
-    const note = recalculateNote(this.calculator, source, items, options);
+    const note = recalculateNote(this.calculator, source, items, {
+      ...options,
+      remaining_lines: await this.discountBalance(source),
+    });
     return {
       lines: note.resolved_lines.map((line, index) => ({
         description: line.item.description,
@@ -515,6 +519,16 @@ export class CreditNotesService {
       tax_amount: Number(note.tax_amount),
       total_amount: Number(note.total_amount),
     };
+  }
+
+  /** Saldo por línea para repartir el descuento; sin descuento no hace falta leerlo. */
+  private async discountBalance(source: NoteSourceInvoiceSnapshot) {
+    const has_discount =
+      new Prisma.Decimal(source.discount_amount ?? 0).gt(0) ||
+      source.invoice_items.some((item) => new Prisma.Decimal(item.discount_amount ?? 0).gt(0));
+    return has_discount
+      ? (await this.credit_note_balance.remaining(source.id))?.lines
+      : undefined;
   }
 
   /** Foto fiscal de la factura y las unidades de medida que se le declararon. */
@@ -761,6 +775,21 @@ export class CreditNotesService {
     const remaining = note_type === 'credit_note'
       ? await this.credit_note_balance.remaining(source.id)
       : null;
+    // Descuento de la nota que cierra cada línea, con la misma regla que la crea.
+    const closing_selection = selection.flatMap((item) => {
+      const line = remaining?.lines.get(item.source_invoice_item_id);
+      return line?.prior_notes && line.remaining_quantity.gt(0)
+        ? [{ ...item, quantity: Number(line.remaining_quantity) }]
+        : [];
+    });
+    const closing_discounts = new Map(
+      closing_selection.length > 0
+        ? resolveNoteSourceLines(source, closing_selection, {
+            ...options,
+            remaining_lines: remaining?.lines,
+          }).map((line) => [line.item.source_invoice_item_id, line.item.discount_amount] as const)
+        : [],
+    );
     return {
       invoice_id: source.id,
       note_type,
@@ -786,6 +815,8 @@ export class CreditNotesService {
           remaining_quantity: remainingLine?.remaining_quantity.toString() ?? null,
           remaining_base: remainingLine?.remaining_base.toString() ?? null,
           remaining_total: remainingLine?.remaining_total.toString() ?? null,
+          remaining_discount:
+            closing_discounts.get(line.item.source_invoice_item_id)?.toString() ?? null,
         };
       }),
       warnings: source.operation_type === '09'
@@ -1013,7 +1044,9 @@ export class CreditNotesService {
       this.calculator,
       source,
       refund_selection?.items ?? (dto.items as readonly CreateInvoiceNoteItemDto[] | undefined),
-      options,
+      type === 'credit_note' && dto.items !== undefined
+        ? { ...options, remaining_lines: await this.discountBalance(source) }
+        : options,
     );
     let foreignTotalAmount = related_invoice.foreign_total_amount;
     const isExactTotal = dto.items === undefined && !refund_link;

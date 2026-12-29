@@ -120,7 +120,7 @@ type AiuContratoSplit = Readonly<Record<AiuBucket, string>>;
  * `common/interfaces/withholding-breakdown.interface.ts`). Los dos contratos
  * conviven en el repo y este servicio recibe de ambos lados.
  */
-const RETENTION_TAX_TYPES: ReadonlySet<string> = new Set([
+export const RETENTION_TAX_TYPES: ReadonlySet<string> = new Set([
   'withholding',
   'retefuente',
   'reteiva',

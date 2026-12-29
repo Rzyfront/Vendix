@@ -1091,6 +1091,8 @@ export interface InvoiceNoteContextLine {
   remaining_quantity: number | string | null;
   remaining_base: number | string | null;
   remaining_total: number | string | null;
+  /** Discount of the note that credits the last units; null when no note was issued yet. */
+  remaining_discount?: number | string | null;
 }
 
 export interface InvoiceNoteContext {

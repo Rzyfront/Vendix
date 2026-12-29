@@ -130,6 +130,22 @@ describe('invoice-note-payload.util', () => {
     });
   }
 
+  it('la nota que cierra la línea usa el descuento restante que informa el servidor', () => {
+    const closing = {
+      ...context, quantity: 3, unit_price: 50000, discount_amount: 10000, price_unit_quantity: 1,
+      remaining_quantity: 1, remaining_discount: '3333.34',
+      is_inclusive: true, taxes: [{ ...context.taxes[0], is_inclusive: true }],
+    };
+    const item = { ...source, quantity: 3, unit_price: 50000, discount_amount: 10000 };
+    const estimate = (extra: { unit_price?: number; discount_amount?: number } = {}) =>
+      estimateLine({ item, quantity: 1, context: closing, ...extra });
+    expect(estimate().discount_amount).toBe(3333.34);
+    expect(estimate().total).toBe(46666.66);
+    expect(estimate({ unit_price: 40000 }).discount_amount).toBe(3333.33);
+    expect(estimate({ discount_amount: 5000 }).discount_amount).toBe(5000);
+    expect(estimateLine({ item, quantity: 1, context: { ...closing, remaining_discount: null } }).total).toBe(46666.67);
+  });
+
   it('omits all line amounts for total notes and keeps both note DTOs source-only', () => {
     const payload = buildNotePayload({
       invoice: { id: 7 } as never,

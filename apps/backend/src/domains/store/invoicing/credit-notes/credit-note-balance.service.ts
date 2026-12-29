@@ -27,6 +27,8 @@ export interface CreditNoteRemainingLine {
   remaining_total: Prisma.Decimal;
   /** Notas vigentes que ya tomaron parte de esta línea. */
   prior_notes?: number;
+  /** Descuento de la línea que esas notas ya tomaron. */
+  prior_discount?: Prisma.Decimal;
   /** Tarifas incluidas en el precio de la línea, cuando son más de una. */
   inclusive_rates?: number;
 }
@@ -876,6 +878,7 @@ export class CreditNoteBalanceService {
       quantity: Prisma.Decimal;
       base: Prisma.Decimal;
       total: Prisma.Decimal;
+      discount: Prisma.Decimal;
       notes: number;
     }>();
     for (const note of notes) {
@@ -907,12 +910,14 @@ export class CreditNoteBalanceService {
           quantity: ZERO,
           base: ZERO,
           total: ZERO,
+          discount: ZERO,
           notes: 0,
         };
         current.notes += 1;
         current.quantity = current.quantity.plus(this.money(line.item.quantity, source.id, sourceItemId));
         current.base = current.base.plus(line.effective_base);
         current.total = current.total.plus(line.effective_total);
+        current.discount = current.discount.plus(line.item.discount_amount ?? ZERO);
         consumedBySource.set(sourceItemId, current);
         onConsumedLine?.(
           note,
@@ -929,6 +934,7 @@ export class CreditNoteBalanceService {
         quantity: ZERO,
         base: ZERO,
         total: ZERO,
+        discount: ZERO,
         notes: 0,
       };
       const inclusiveRates = this.countInclusiveRates(source, sourceLine.item);
@@ -938,7 +944,9 @@ export class CreditNoteBalanceService {
         ),
         remaining_base: this.clampZero(sourceLine.effective_base.minus(consumed.base)),
         remaining_total: this.clampZero(sourceLine.effective_total.minus(consumed.total)),
-        ...(consumed.notes > 0 ? { prior_notes: consumed.notes } : {}),
+        ...(consumed.notes > 0
+          ? { prior_notes: consumed.notes, prior_discount: consumed.discount }
+          : {}),
         ...(inclusiveRates > 1 ? { inclusive_rates: inclusiveRates } : {}),
       });
     }

@@ -175,6 +175,68 @@ describe('QUI-1490 · centavo del impuesto incluido', () => {
       expect(figures(3)[2]).toBe('120000.00');
     });
 
+    // 3 × $50.000 con $10.000 de descuento: truncado, 3.333,33 × 3 deja un
+    // centavo y la tercera nota se rechazaba por 46666.67 contra 46666.66.
+    describe('con descuento, nota por nota', () => {
+      const [saved] = new InvoiceCalculatorService().calculate({
+        items: [{ quantity: 3, unit_price: 50000, discount_amount: 10000, is_inclusive: true, taxes: [{ tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' }] }],
+      }).lines;
+      const discounted = {
+        ...source,
+        invoice_items: [
+          {
+            ...source.invoice_items[0],
+            quantity: D(3),
+            unit_price: D(50000),
+            discount_amount: D(10000),
+            tax_amount: D(saved.tax_amount),
+            total_amount: D(saved.total_amount),
+          },
+        ],
+        invoice_taxes: [
+          { ...source.invoice_taxes[0], taxable_amount: D(saved.line_extension_amount), tax_amount: D(saved.tax_amount) },
+        ],
+        subtotal_amount: D(saved.line_extension_amount),
+        discount_amount: D(10000),
+        tax_amount: D(saved.tax_amount),
+        total_amount: D(saved.total_amount),
+      } as unknown as NoteSourceInvoiceSnapshot;
+      const note = (
+        quantity: number,
+        prior: { notes: number; quantity: number; discount: string },
+        unit_price = 50000,
+        discount_amount?: number,
+      ) => {
+        const r = recalculateNote(
+          new InvoiceCalculatorService(),
+          discounted,
+          [{ source_invoice_item_id: 501, quantity, unit_price, ...(discount_amount === undefined ? {} : { discount_amount }) }],
+          {
+            remaining_lines: new Map([
+              [501, { remaining_quantity: D(3 - prior.quantity), prior_notes: prior.notes, prior_discount: D(prior.discount) }],
+            ]),
+          },
+        );
+        return [r.resolved_lines[0].item.discount_amount.toFixed(2), r.total_amount.toFixed(2)];
+      };
+
+      it('la última nota toma el descuento que falta y cierra en $140.000', () => {
+        expect(note(1, { notes: 0, quantity: 0, discount: '0' })).toEqual(['3333.33', '46666.67']);
+        expect(note(1, { notes: 1, quantity: 1, discount: '3333.33' })).toEqual(['3333.33', '46666.67']);
+        expect(note(1, { notes: 2, quantity: 2, discount: '6666.66' })).toEqual(['3333.34', '46666.66']);
+      });
+
+      it('si una nota previa llevó otro descuento, prorratea como antes', () => {
+        expect(note(2, { notes: 1, quantity: 1, discount: '0' })[0]).toBe('6666.66');
+      });
+
+      it('otro precio o un descuento escrito a mano mandan', () => {
+        const prior = { notes: 2, quantity: 2, discount: '6666.66' };
+        expect(note(1, prior, 40000)[0]).toBe('3333.33');
+        expect(note(1, prior, 50000, 5000)[0]).toBe('5000.00');
+      });
+    });
+
     // `base × (1 + tarifa)` no siempre redondea al precio (1 × $12.000 con IVA
     // 19 % da 12000.01): la nota por líneas se rechazaba como improbable.
     it('la nota por líneas acepta cualquier valor que el motor guardó', () => {

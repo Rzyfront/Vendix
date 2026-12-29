@@ -75,6 +75,31 @@ export function lineTaxRate(item: InvoiceItem): number {
   return round2((tax / base) * 100);
 }
 
+/**
+ * Discount the server applies when nobody typed one: prorated and truncated,
+ * except for the note that credits the last units, which takes what is left.
+ */
+export function defaultLineDiscount(
+  item: InvoiceItem,
+  context: InvoiceNoteContextLine | undefined,
+  quantity: number,
+  unit_price?: number,
+): number {
+  const source_price = num(context?.unit_price ?? item.unit_price);
+  if (
+    context?.remaining_discount != null &&
+    quantity === num(context.remaining_quantity) &&
+    (unit_price ?? source_price) === source_price
+  ) {
+    return num(context.remaining_discount);
+  }
+  const original = num(context?.quantity ?? item.quantity);
+  if (original <= 0) return 0;
+  return Number(dianAmount(
+    toDecimal(num(context?.discount_amount ?? item.discount_amount)).times(quantity).dividedBy(original),
+  ));
+}
+
 /** UI-only estimate; server response remains authoritative. */
 export function estimateLine(selection: NoteLineSelection): {
   quantity: number;
@@ -91,13 +116,10 @@ export function estimateLine(selection: NoteLineSelection): {
   const factor = originalQty > 0 ? qty / originalQty : 0;
   const unit_price = selection.unit_price ?? num(item.unit_price);
   const priceUnitQuantity = num(context?.price_unit_quantity ?? item.price_unit_quantity) || 1;
-  // An explicit discount replaces the effective captured source allowance; the
-  // prorated one is truncated like the server does.
-  const discount_amount = Number(dianAmount(
-    selection.discount_amount ?? (originalQty > 0
-      ? toDecimal(num(context?.discount_amount ?? item.discount_amount)).times(qty).dividedBy(originalQty)
-      : 0),
-  ));
+  // An explicit discount replaces the effective captured source allowance.
+  const discount_amount = selection.discount_amount !== undefined
+    ? Number(dianAmount(selection.discount_amount))
+    : defaultLineDiscount(item, context, qty, unit_price);
   let tax_amount: number;
   let base: number;
   let total: number;

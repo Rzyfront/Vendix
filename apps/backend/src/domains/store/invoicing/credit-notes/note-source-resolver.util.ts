@@ -111,6 +111,41 @@ export interface ResolveNoteSourceOptions {
   emitted_unit_codes?: ReadonlyMap<number, string>;
   /** Validated immutable AIU configuration for source snapshot reproduction. */
   frozen_aiu?: InvoiceCalculatorAiuInput;
+  /** Saldo por línea: deja que la última nota tome el descuento restante. */
+  remaining_lines?: ReadonlyMap<number, CreditedLineBalance>;
+}
+
+export interface CreditedLineBalance {
+  remaining_quantity: Prisma.Decimal;
+  prior_notes?: number;
+  prior_discount?: Prisma.Decimal;
+}
+
+const CENT = new Prisma.Decimal('0.01');
+
+/**
+ * Descuento que le toca a una nota parcial cuando nadie lo escribió. Se
+ * prorratea truncado; la nota que acredita las últimas unidades toma lo que las
+ * anteriores dejaron, para que el total cierre exacto (QUI-1490). Sólo corrige
+ * los centavos del truncado: si una nota previa llevó otro descuento, prorratea.
+ */
+function defaultNoteDiscount(
+  original_discount: Prisma.Decimal,
+  original_quantity: Prisma.Decimal,
+  quantity: Prisma.Decimal,
+  same_price: boolean,
+  balance: CreditedLineBalance | undefined,
+): Prisma.Decimal {
+  const prorated = original_discount
+    .times(quantity)
+    .dividedBy(original_quantity)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+  if (!same_price || !balance?.prior_discount || !quantity.equals(balance.remaining_quantity)) {
+    return prorated;
+  }
+  const left = original_discount.minus(balance.prior_discount);
+  const truncation = CENT.times(balance.prior_notes ?? 0);
+  return left.minus(prorated).abs().lte(truncation) && !left.isNegative() ? left : prorated;
 }
 
 const VALID_TAX_TYPES = new Set([
@@ -801,10 +836,13 @@ export function resolveNoteSourceLines(
       .plus(captured_allowance);
     const discount_amount = request?.discount_amount !== undefined
       ? requestedDecimal(source, request.discount_amount, 'discount_amount', 2, line.id)
-      : original_discount
-          .times(quantity)
-          .dividedBy(original_quantity)
-          .toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+      : defaultNoteDiscount(
+          original_discount,
+          original_quantity,
+          quantity,
+          unit_price.equals(decimal(source, line.unit_price, 'line_unit_price', line.id)),
+          options.remaining_lines?.get(line.id),
+        );
     const taxes = sourceTaxRows.map((tax) => invoiceTaxForCalculator(source, tax, line.id));
 
     const item: ResolvedNoteSourceItem = {
