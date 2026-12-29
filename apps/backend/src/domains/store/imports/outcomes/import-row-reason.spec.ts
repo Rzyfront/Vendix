@@ -99,6 +99,27 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
       }
   });
 
+  // Written by the modules for a person: words with «e» are not names of errors.
+  it.each([
+    'Registro referenciado no encontrado',
+    'No se encontró ubicación de inventario para asignar stock',
+    'Este producto no puede manejar existencias propias.',
+    'Error al procesar el empleado. Verifique los datos',
+    'El cliente no se pudo crear porque entra en conflicto con datos existentes',
+    'El stock no puede ser menor que el inventario reservado',
+    'EMPLEADO SIN CONTRATO: no se puede guardar',
+    'El país no existe en la lista',
+  ])('«%s» se muestra tal cual', async (message) => {
+    for (const code of ['writer_failed', 'writer_rejected', 'IMPORT_ROW_INVALID'])
+      expect((await reasonOf([failed(code, { stage: 'apply', message })], code)).reason).toContain(message);
+  });
+
+  it.each(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', 'EPIPE', 'EAI_AGAIN'])('«%s» sigue oculto', async (name) => {
+    const { reason } = await reasonOf([failed('writer_failed', { stage: 'apply', message: `No se pudo guardar la fila: ${name}` })], 'writer_failed');
+    expect(reason).not.toContain(name);
+    expect(reason).toMatch(/Revisa (la fila|sus datos)/);
+  });
+
   it.each([
     ['writer_rejected', {}, 'La categoría de gasto «Arriendo» está inactiva. Actívala en Gastos.', 'La categoría de gasto «Arriendo» está inactiva. Actívala en Gastos.'],
     ['writer_rejected', { field: 'name' }, 'La dirección admite máximo 200 caracteres.', '«Artículo» dice «Bota». La dirección admite máximo 200 caracteres. Revisa sus datos y vuelve a cargar la fila.'],

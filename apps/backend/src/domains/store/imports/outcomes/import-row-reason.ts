@@ -63,14 +63,18 @@ const GENERAL_CODES: ReadonlySet<string> = new Set(['writer_rejected', 'writer_f
 const MESSAGE_MAX_CHARS = 400;
 /** Of a program, not for a person: «Failed to create row», «Invalid `prisma.products.create()` invocation», «base_price». */
 const INTERNAL_TEXT =
-  /[\n`{}<>=]|\b\d{1,3}(\.\d{1,3}){3}\b|\bE[A-Z]{6,}\b|\w_\w|\b\w+\(\)|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+  /[\n`{}<>=]|\b\d{1,3}(\.\d{1,3}){3}\b|\w_\w|\b\w+\(\)|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+/** «ECONNREFUSED», «ETIMEDOUT»: in capitals only, or it would be «empleado» and «existencias». */
+const ERROR_NAME = /\bE(CONN|TIMEDOUT|HOST|NET|PIPE|ADDR|AI_|NOTFOUND|NOENT|ACCES|PROTO|SOCKET|CANCELED)[A-Z_]*\b/;
 const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|por|no|su|esta?|ese|esa|deben?|mayor|menor|insuficiente|obligatori[oa]|v[aá]lid[oa])(?=[\s,.:;)]|$)/i;
 
 /** The message of a failed load when it is written for the person; what it quotes from the file does not count to tell. */
 function personText(message: unknown): string | null {
   if (typeof message !== 'string') return null;
   const own = message.replace(/«[^»]*»|"[^"\n]*"|“[^”\n]*”/g, ' ').trim();
-  return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !INTERNAL_TEXT.test(own) ? sentence(message) : null;
+  // Without its accents: «país» does not end in «s» nor «encontró» in «encontr».
+  const bare = own.normalize('NFD').replace(/\p{M}/gu, '');
+  return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !INTERNAL_TEXT.test(bare) && !ERROR_NAME.test(bare) ? sentence(message) : null;
 }
 /** The text already says what to do: an order that opens a clause («…: corrígelo»), not «lo usa otro producto». */
 export const SAYS_WHAT_TO_DO =
