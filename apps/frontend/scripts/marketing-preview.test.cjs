@@ -43,7 +43,7 @@ test('SEO-TECH-02: the prerendered pages exist in production (switches on)', () 
   // de prerender-routes.marketing.txt, spa-rewrite.js (MARKETING_PRERENDERED), marketing-host-selector.cjs
   // y MARKETING_PRERENDERED_PATHS. Esta prueba falla para que no se olvide.
   const env = fs.readFileSync(path.join(root, 'src/environments/environment.ts'), 'utf8');
-  for (const flag of ['sectorPagesEnabled', 'implementationPageEnabled', 'comparisonPageEnabled']) {
+  for (const flag of ['sectorPagesEnabled', 'implementationPageEnabled', 'comparisonPageEnabled', 'marginCalculatorEnabled']) {
     assert.match(env, new RegExp(`${flag}:\\s*true`), `${flag} is on while its pages are prerendered`);
   }
 });

@@ -4,7 +4,7 @@ import { provideRouter } from '@angular/router';
 import { MarginCalculatorPageComponent, leerNumero } from './margin-calculator-page.component';
 import { MARGIN_CALCULATOR_INDEXABLE } from './margin-calculator-page.config';
 
-/** SEO-TECH-19: calculadora pública, sin cuenta, noindex hasta la revisión del contador. */
+/** SEO-TECH-19: calculadora pública, sin cuenta, publicada e indexable. */
 describe('MarginCalculatorPageComponent (SEO-TECH-19)', () => {
   let fixture: ComponentFixture<MarginCalculatorPageComponent>;
   let el: HTMLElement;
@@ -62,9 +62,9 @@ describe('MarginCalculatorPageComponent (SEO-TECH-19)', () => {
     expect(Number.isNaN(leerNumero('abc') as number)).toBeTrue();
   });
 
-  it('stays noindex with the draft label and asks for no contact data', () => {
-    expect(MARGIN_CALCULATOR_INDEXABLE).toBeFalse();
-    expect(el.querySelector('.preview-label')).not.toBeNull();
+  it('is published without the draft label and asks for no contact data', () => {
+    expect(MARGIN_CALCULATOR_INDEXABLE).toBeTrue();
+    expect(el.querySelector('.preview-label')).toBeNull();
     expect(el.querySelector('input[type="email"], input[type="tel"]')).toBeNull();
   });
 });

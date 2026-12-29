@@ -80,7 +80,8 @@ var MARKETING_PAGES = {
   '/implementacion': true,
   '/migracion': true,
   // Comparativa aprobada el 2026-12-03 (SEO-OPS-30).
-  '/comparativas/software-pos-colombia': true
+  '/comparativas/software-pos-colombia': true,
+  '/herramientas/calculadora-de-margen': true
 };
 
 // SEO-TECH-02 (aprobado por Adel el 10-nov): la portada de vendix.online se
@@ -93,7 +94,7 @@ var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
 // SEO-TECH-02/04: en /marketing<ruta>/index.html (prerender-routes.marketing.txt) + guías por prefijo.
 var GUIDE_RE = /^\/guias\/[a-z0-9-]+$/;
-var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1, '/comparativas/software-pos-colombia': 1 };
+var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1, '/comparativas/software-pos-colombia': 1, '/herramientas/calculadora-de-margen': 1 };
 
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
 // <meta name="robots" content="noindex, follow"> en el HTML servido (la sube
