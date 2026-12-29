@@ -9,6 +9,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -27,7 +28,9 @@ import {
 } from '../../../../../../core/services/wompi-checkout.service';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ApiResponse } from '../../interfaces/store-subscription.interface';
+import type { BillingProfile } from '../../services/store-subscription.service';
 import {
+  AI_TOPUP_BILLING_DATA_ERRORS,
   AI_TOPUP_CARD_REVOKED_REASON,
   AI_TOPUP_NO_CARD_ERROR,
   AI_TOPUP_NEVER_PAID_REASON,
@@ -44,6 +47,7 @@ import {
   formatAiTokens,
   newAiTopupIdempotencyKey,
 } from '../../services/ai-topup.service';
+import { BillingProfileFormComponent } from '../billing-profile-form/billing-profile-form.component';
 import { AiTopupHistoryComponent } from './ai-topup-history.component';
 
 const CONFIRM_POLL_MS = 4000;
@@ -73,6 +77,7 @@ type Step =
   | 'unverified'
   | 'failed'
   | 'no_card'
+  | 'billing'
   | 'history';
 
 let nextModalId = 0;
@@ -97,6 +102,7 @@ let nextModalId = 0;
     IconComponent,
     CurrencyPipe,
     AiTopupHistoryComponent,
+    BillingProfileFormComponent,
   ],
   template: `
     <app-modal
@@ -115,6 +121,24 @@ let nextModalId = 0;
         @switch (step()) {
           @case ('history') {
             <app-ai-topup-history></app-ai-topup-history>
+          }
+          @case ('billing') {
+            <div class="flex flex-col gap-1">
+              <h3 class="text-base font-bold text-text-primary">Datos para tu factura</h3>
+              <p class="text-sm text-text-secondary">
+                Con estos datos emitimos la factura electrónica de tu recarga. Quedan
+                guardados para las próximas.
+              </p>
+            </div>
+            @if (errorMessage(); as message) {
+              <p
+                class="rounded-lg border border-border bg-amber-50 p-3 text-sm text-text-primary"
+                role="alert"
+              >
+                {{ message }}
+              </p>
+            }
+            <app-billing-profile-form [draft]="billingProfile()"></app-billing-profile-form>
           }
           @case ('paid') {
             <div class="flex flex-col items-center text-center gap-3 py-4" role="status">
@@ -398,6 +422,16 @@ let nextModalId = 0;
             <app-button variant="ghost" (clicked)="goToPaymentMethod()">Ir a mi tarjeta</app-button>
             <app-button variant="primary" (clicked)="payAnotherWay()">Pagar con PSE o Nequi</app-button>
           }
+          @case ('billing') {
+            <app-button variant="ghost" (clicked)="backToOffer()">Volver</app-button>
+            <app-button
+              variant="primary"
+              [disabled]="!billingForm()?.ready()"
+              (clicked)="saveBillingAndPay()"
+            >
+              Guardar y pagar {{ selected()?.price | currency: 0 }}
+            </app-button>
+          }
           @case ('failed') {
             <app-button variant="ghost" [disabled]="busy()" (clicked)="close()">Cerrar</app-button>
             @if (retryable()) {
@@ -494,6 +528,10 @@ export class AiTopupModalComponent {
   readonly confirmingLeave = signal(false);
   /** The no_card step was reached because Wompi revoked the saved card. */
   readonly cardRevoked = signal(false);
+  /** Its invoice needs data the store has not given yet. */
+  private readonly billingRequired = signal(false);
+  readonly billingProfile = signal<BillingProfile | null>(null);
+  readonly billingForm = viewChild(BillingProfileFormComponent);
 
   /** A charge is on its way: the modal stays open until it is answered. */
   readonly charging = computed(() => this.step() === 'processing' && this.busy());
@@ -572,12 +610,22 @@ export class AiTopupModalComponent {
     const offer = this.selected();
     const method = this.method();
     if (this.busy() || !offer || !method) return;
+    if (this.billingRequired() && !this.billingProfile()) {
+      this.errorMessage.set(null);
+      this.step.set('billing');
+      return;
+    }
     this.step.set('processing');
     this.errorMessage.set(null);
     this.retryable.set(false);
     this.topups.setUnanswered(this.idempotencyKey);
     this.ask(
-      this.topups.purchase(this.idempotencyKey, offer, method),
+      this.topups.purchase(
+        this.idempotencyKey,
+        offer,
+        method,
+        this.billingProfile() ?? undefined,
+      ),
       (topup) => {
         // The store may already have another payment going on: show that one
         // instead of opening a window for something the person did not pick.
@@ -593,6 +641,18 @@ export class AiTopupModalComponent {
       },
       (err) => this.onPurchaseError(err),
     );
+  }
+
+  backToOffer(): void {
+    this.errorMessage.set(null);
+    this.step.set('offer');
+  }
+
+  saveBillingAndPay(): void {
+    const profile = this.billingForm()?.submit();
+    if (!profile) return;
+    this.billingProfile.set(profile);
+    this.buy();
   }
 
   /** Same purchase, same key: if it had gone through, it is not charged again. */
@@ -712,6 +772,12 @@ export class AiTopupModalComponent {
       return;
     }
     const message = extractApiErrorMessage(err);
+    if (AI_TOPUP_BILLING_DATA_ERRORS.includes(code)) {
+      this.billingRequired.set(true);
+      this.errorMessage.set(message);
+      this.step.set('billing');
+      return;
+    }
     if (AI_TOPUP_OFFER_CHANGED_ERRORS.includes(code)) {
       // The new terms have to be read and chosen again before paying.
       this.selectedCode.set(null);
@@ -839,6 +905,8 @@ export class AiTopupModalComponent {
     this.busy.set(false);
     this.result.set(null);
     this.cardRevoked.set(false);
+    this.billingRequired.set(false);
+    this.billingProfile.set(null);
     this.confirmingLeave.set(false);
     this.step.set(this.initialView());
 
@@ -871,6 +939,7 @@ export class AiTopupModalComponent {
           this.balance.set(balance);
           this.offers.set(offers);
           this.savedCard.set(saved_card);
+          this.billingRequired.set(res.data.billing_data_required === true);
           if (!offers.some((o) => o.code === this.selectedCode())) this.selectedCode.set(null);
           if (this.method() === 'card' && !saved_card) this.method.set(null);
           if (this.step() !== 'offer') return;

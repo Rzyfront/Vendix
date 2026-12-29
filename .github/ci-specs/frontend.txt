@@ -25,6 +25,7 @@
 **/app/app-init-boot.spec.ts
 **/apps/landing-builder/landing-builder-page.component.spec.ts
 **/bank-reconciliation/bank-accounts.import.spec.ts
+**/billing-profile-form/billing-profile-form.component.spec.ts
 **/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts
 **/bulk-uploads/services/bulk-upload-job.service.spec.ts
 **/core/app-update/*.spec.ts
@@ -962,6 +963,7 @@
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
 **/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
+**/super-admin/subscriptions/pages/ai-topups/ai-topup-invoicing.component.spec.ts
 **/super-admin/subscriptions/pages/ai-topups/ai-topup-offers.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts

@@ -1036,6 +1036,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_TOPUP_009: 'No encontramos esa recarga.',
   AI_TOPUP_010:
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
+  AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
+  AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',

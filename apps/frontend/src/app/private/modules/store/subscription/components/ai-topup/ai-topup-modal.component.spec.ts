@@ -18,6 +18,7 @@ import {
   WompiCheckoutCallbacks,
   WompiCheckoutService,
 } from '../../../../../../core/services/wompi-checkout.service';
+import { StoreSubscriptionService } from '../../services/store-subscription.service';
 import { ModalComponent } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
@@ -147,6 +148,7 @@ describe('AiTopupModalComponent', () => {
         provideRouter([]),
         { provide: AiTopupService, useValue: service },
         { provide: WompiCheckoutService, useValue: wompi },
+        { provide: StoreSubscriptionService, useValue: { getBillingProfile: () => NEVER } },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` },
@@ -566,6 +568,68 @@ describe('AiTopupModalComponent', () => {
     modal.buy();
 
     expect(service.purchase.calls.argsFor(1)[0]).not.toBe(service.purchase.calls.argsFor(0)[0]);
+  });
+
+  describe('billing data for the invoice (QUI-1502)', () => {
+    const profile = {
+      legal_name: 'Empresa de Prueba SAS',
+      tax_id: '900123456',
+      document_type: '31',
+      person_type: '1',
+      email: 'facturas@example.com',
+      address: { address_line1: 'Calle 1 # 2-3', city: 'Riohacha', municipality_code: '44001' },
+    };
+    const fillAndPay = (modal: AiTopupModalComponent) => {
+      spyOn(modal.billingForm()!, 'submit').and.returnValue(profile);
+      modal.saveBillingAndPay();
+      fixture.detectChanges();
+    };
+
+    it('asks for the missing data before charging, and pays with it', () => {
+      summary.billing_data_required = true;
+      service.purchase.and.returnValue(answer(topup('paid')));
+      const modal = create();
+      choose('card');
+      modal.buy();
+      fixture.detectChanges();
+
+      expect(modal.step()).toBe('billing');
+      expect(text()).toContain('Datos para tu factura');
+      expect(service.purchase).not.toHaveBeenCalled();
+
+      modal.saveBillingAndPay();
+      expect(service.purchase).not.toHaveBeenCalled();
+
+      fillAndPay(modal);
+      expect(service.purchase.calls.argsFor(0)[3]).toEqual(profile);
+      expect(modal.step()).toBe('paid');
+    });
+
+    it('if the server finds data missing it charged nothing and asks for it', () => {
+      service.purchase.and.returnValue(
+        throwError(() => ({ status: 412, error: { error_code: 'SUBSCRIPTION_FISCAL_001' } })),
+      );
+      const modal = create();
+      choose('card');
+      modal.buy();
+      fixture.detectChanges();
+
+      expect(service.purchase.calls.argsFor(0)[3]).toBeUndefined();
+      expect(modal.step()).toBe('billing');
+      expect(modal.errorMessage()).toBeTruthy();
+      modal.backToOffer();
+      expect(modal.step()).toBe('offer');
+      expect(modal.errorMessage()).toBeNull();
+    });
+
+    it('with the data complete nothing extra is asked', () => {
+      summary.billing_data_required = false;
+      service.purchase.and.returnValue(answer(topup('paid')));
+      const modal = create();
+      choose('card');
+      modal.buy();
+      expect(modal.step()).toBe('paid');
+    });
   });
 
   it('with every size turned off it says so', () => {
