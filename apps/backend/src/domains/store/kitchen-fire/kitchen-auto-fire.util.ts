@@ -39,6 +39,8 @@ export interface KitchenPrintRequest {
   order_id: number;
   /** Se canceló algo de este ticket: puede tocar una hoja «Cancelado». */
   cancelled_ticket_id?: number;
+  /** QUI-1507 — se canceló una línea sin fila de cocina: pudo salir en una hoja. */
+  cancelled_on_paper?: boolean;
 }
 
 /** Lo que un envío automático dejó en cocina. */

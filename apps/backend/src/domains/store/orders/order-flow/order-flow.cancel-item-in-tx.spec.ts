@@ -80,6 +80,25 @@ describe('OrderFlowService — cancelOrderItemInTx / recalc (QUI-650)', () => {
     expect(emit).not.toHaveBeenCalled();
   });
 
+  it('QUI-1507: en un restaurante, quitar algo que no pasó por cocina revisa su hoja; en otra tienda, no', async () => {
+    const paperRequests = async (industries: string[]) => {
+      const { service, tx, order } = build();
+      const emit = jest.fn();
+      (service as any).eventEmitter = { emit };
+      const effects = await service.cancelOrderItemInTx(tx, {
+        order: { ...order, stores: { ...(order as any).stores, industries } },
+        orderItemId: ITEM_ID,
+        reason: 'cliente cambió',
+      });
+      await service.runOrderItemCancelEffectsAfterCommit(ORDER_ID, ITEM_ID, 4, effects);
+      return emit.mock.calls.filter(([name]) => name === 'kitchen.print_requested').map(([, request]) => request);
+    };
+    expect(await paperRequests(['restaurant'])).toEqual([
+      { store_id: 4, order_id: ORDER_ID, cancelled_on_paper: true },
+    ]);
+    expect(await paperRequests(['retail'])).toEqual([]);
+  });
+
   it('línea entregada -> VendixHttpException ITEM_ALREADY_DELIVERED', async () => {
     const a = build();
     a.tx.order_items.findFirst.mockResolvedValue({

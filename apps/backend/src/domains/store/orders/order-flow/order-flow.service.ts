@@ -636,6 +636,8 @@ export interface OrderItemCancelEffects {
   correctionDocumentIds?: string[];
   /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
   printsCentrally?: boolean;
+  /** QUI-1507 — línea sin fila de cocina en un restaurante: pudo salir en una hoja. */
+  maybeOnPaper?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
   /**
@@ -9083,6 +9085,7 @@ export class OrderFlowService {
       });
       if (reduced) effects.creditReduced = order;
     }
+    if (!activeKti && storeIsRestaurant(order.stores?.industries)) effects.maybeOnPaper = true;
     return effects;
   }
 
@@ -9893,6 +9896,13 @@ export class OrderFlowService {
     }
     if (effects.printsCentrally) {
       requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
+    }
+    if (effects.maybeOnPaper) {
+      requestKitchenPrint(this.eventEmitter, {
+        store_id: storeId,
+        order_id: orderId,
+        cancelled_on_paper: true,
+      });
     }
     for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
       if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);
@@ -11105,6 +11115,13 @@ export class OrderFlowService {
       this.resolveTableSessions()?.announceAccountItemsChanged(order.store_id, orderId);
     } catch (error) {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
+    }
+    if (partialUnits == null && !kdsSync && storeIsRestaurant((order as any).stores?.industries)) {
+      requestKitchenPrint(this.eventEmitter, {
+        store_id: order.store_id,
+        order_id: orderId,
+        cancelled_on_paper: true,
+      });
     }
     if (closesSale) await this.closeMarkedSale(orderId);
 

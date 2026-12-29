@@ -1617,7 +1617,7 @@ export class TableSessionsService {
     this.logger.log(
       `Items appended: session=${sessionId} order=${session.order_id} lines=${dto.items.length}`,
     );
-    const view = await this.findOne(sessionId);
+    const view = await this.findOne(sessionId, { settings: storeSettings });
     const restaurant = (
       storeSettings as { restaurant?: { tables_auto_fire_on_add?: unknown } } | null | undefined
     )?.restaurant;
@@ -3759,7 +3759,7 @@ export class TableSessionsService {
   /** `signImages: false` para quien no usa la foto de cada línea (la cuenta del comensal firma las suyas). */
   async findOne(
     id: number,
-    { signImages = true }: { signImages?: boolean } = {},
+    { signImages = true, settings }: { signImages?: boolean; settings?: unknown } = {},
   ): Promise<TableSessionView> {
     const session = await this.prisma.table_sessions.findFirst({
       where: { id },
@@ -3969,7 +3969,13 @@ export class TableSessionsService {
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
         forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
         // QUI-1507 — cocina física: lo elegido que va en la comanda sin prepararse.
-        forStaff ? loadKitchenPaperView(this.prisma, order.store_id, order.id) : null,
+        // Sin una línea viva que no pase por cocina no hay nada que leer.
+        forStaff &&
+        order.order_items.some(
+          (it) => it.product_id != null && !it.cancelled_at && !it.kitchen_ticket_items?.length,
+        )
+          ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
+          : null,
       ]);
     if (forStaff) {
       for (const it of order.order_items) {

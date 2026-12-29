@@ -11,7 +11,6 @@ import {
   type KitchenAutoFireRequest,
   type KitchenPrintRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
-import { ORDER_ITEMS_CHANGED_EVENT } from '../orders/services/order-sse.service';
 import { PRINT_CHOICES_EVENT } from '../vendix-print/vendix-print.constants';
 import { KitchenAutoFireService } from './kitchen-auto-fire.service';
 import { KitchenPrintService } from './kitchen-print.service';
@@ -35,19 +34,12 @@ export class KitchenPrintListener {
 
   @OnEvent(KITCHEN_PRINT_EVENT)
   async handlePrint(request: KitchenPrintRequest): Promise<void> {
-    await this.inStore(request.store_id, () =>
-      request.cancelled_ticket_id
+    await this.inStore(request.store_id, () => {
+      if (request.cancelled_on_paper) return this.print.reconcilePaper(request.order_id);
+      return request.cancelled_ticket_id
         ? this.print.reconcileCancelled(request.cancelled_ticket_id)
-        : this.print.dispatchPending(request.order_id),
-    );
-  }
-
-  /** QUI-1507 — cambió la cuenta: puede faltar la hoja «Cancelado» de una bebida. */
-  @OnEvent(ORDER_ITEMS_CHANGED_EVENT)
-  async handleItemsChanged(event: { store_id?: number; order_id?: number }): Promise<void> {
-    const { store_id, order_id } = event ?? {};
-    if (!store_id || !order_id) return;
-    await this.inStore(store_id, () => this.print.reconcilePaper(order_id));
+        : this.print.dispatchPending(request.order_id);
+    });
   }
 
   /** Alguien eligió en Impresoras qué imprime un equipo. */
@@ -74,11 +66,14 @@ export class KitchenPrintListener {
     old_state?: string;
     new_state?: string;
   }): Promise<void> {
-    if (event?.new_state === 'cancelled') return this.handleItemsChanged(event);
-    if (event?.new_state !== 'processing') return;
-    if (!['draft', 'created', 'pending_payment'].includes(event.old_state ?? '')) return;
-    const { store_id, order_id } = event;
+    const { store_id, order_id } = event ?? {};
     if (!store_id || !order_id) return;
+    // QUI-1507 — orden cancelada: puede faltar la hoja «Cancelado» de una bebida.
+    if (event.new_state === 'cancelled') {
+      return this.inStore(store_id, () => this.print.reconcilePaper(order_id));
+    }
+    if (event.new_state !== 'processing') return;
+    if (!['draft', 'created', 'pending_payment'].includes(event.old_state ?? '')) return;
     await this.inStore(store_id, async () => {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id },
