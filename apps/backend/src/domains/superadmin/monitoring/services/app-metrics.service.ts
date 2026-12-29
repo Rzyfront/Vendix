@@ -55,16 +55,20 @@ export class AppMetricsService {
       pipeline.zcard(`bull:${name}:completed`);
       pipeline.zcard(`bull:${name}:failed`);
       pipeline.zcard(`bull:${name}:delayed`);
+      // Una cola en pausa guarda lo que espera en otra lista.
+      pipeline.llen(`bull:${name}:paused`);
     }
 
     const results = await pipeline.exec();
     const queues: any[] = [];
 
     for (let i = 0; i < BULL_QUEUES.length; i++) {
-      const offset = i * 5;
+      const offset = i * 6;
       queues.push({
         name: BULL_QUEUES[i],
-        waiting: results?.[offset]?.[1] ?? 0,
+        waiting:
+          Number(results?.[offset]?.[1] ?? 0) +
+          Number(results?.[offset + 5]?.[1] ?? 0),
         active: results?.[offset + 1]?.[1] ?? 0,
         completed: results?.[offset + 2]?.[1] ?? 0,
         failed: results?.[offset + 3]?.[1] ?? 0,

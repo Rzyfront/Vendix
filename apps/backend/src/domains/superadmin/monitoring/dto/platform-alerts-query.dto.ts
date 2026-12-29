@@ -30,6 +30,7 @@ export class PlatformAlertsQueryDto {
     'incident',
     'fiscal',
     'ai_cost',
+    'ai_provider',
     'test',
   ])
   source?: string;

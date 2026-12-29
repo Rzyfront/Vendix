@@ -193,6 +193,16 @@ describe('PlatformIncidentService', () => {
     expect(store.get('incidents:dedupe:bulk-upload-job:7')).toBe('no-ticket');
   });
 
+  it('with the AI provider down, an AI process opens no other ticket (QUI-1478)', async () => {
+    store.set('ai:provider-health:outage', 'ai_provider|openrouter.ai|rejected');
+    const result = await build().report({ ...input(), source: 'ai_job', tags: ['ai'] });
+    expect(result).toEqual({ ticketNumber: null, created: false, emailed: 0 });
+    expect(tickets).toHaveLength(0);
+    // Un proceso trabado sí: no es culpa del proveedor.
+    await build().report({ ...input(), source: 'ai_job', tags: ['ai', 'stalled'] });
+    expect(tickets).toHaveLength(1);
+  });
+
   it('never throws even when Redis is down', async () => {
     redis.set.mockRejectedValue(new Error('redis down'));
     await expect(build().report(input())).resolves.toEqual({

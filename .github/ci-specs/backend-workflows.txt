@@ -11,6 +11,15 @@ src/ai-engine/ai-engine.reload.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
 src/ai-engine/ai-engine.service.plan-gate.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
+src/ai-engine/embeddings/embedding-events.listener.spec.ts
+src/ai-engine/embeddings/embedding-source.service.spec.ts
+src/ai-engine/embeddings/search-index-reconciler.service.spec.ts
+src/ai-engine/embeddings/smart-search.service.spec.ts
+src/ai-engine/provider-health/ai-provider-health.policy.spec.ts
+src/ai-engine/provider-health/ai-provider-probe.spec.ts
+src/ai-engine/provider-health/provider-outage.spec.ts
+src/ai-engine/providers/provider-failure.spec.ts
+src/ai-engine/queue/processors/ai-embedding.processor.spec.ts
 src/ai-engine/classifier/classifier-client.service.spec.ts
 src/ai-engine/guardrail/agent-guardrail.service.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
@@ -82,6 +91,7 @@ src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-job-failure.util.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/banks/colombian-banks.spec.ts
+src/common/platform-alerts/platform-alert-job-watcher.service.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts
 src/common/platform-alerts/platform-alert.service.spec.ts
 src/common/services/data/colombia-puc.data.spec.ts

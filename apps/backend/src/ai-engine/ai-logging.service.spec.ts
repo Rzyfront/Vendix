@@ -157,6 +157,19 @@ describe('AILoggingService phase A correlation/privacy', () => {
     );
   });
 
+  it('keeps the safe cause and the status, never the provider text (QUI-1478)', async () => {
+    const { service, create } = build();
+    await service.logRequest({
+      ...entry,
+      failure: { code: 'credentials_rejected', status: 401 },
+    });
+    expect(create.mock.calls[0][0].data.error_message).toBe(
+      'credentials_rejected:401',
+    );
+    await service.logRequest({ ...entry, failure: { code: 'text sk-secret' } });
+    expect(create.mock.calls[1][0].data.error_message).toBe('[redacted]');
+  });
+
   it('swallows telemetry sink failure without returning or logging the payload', async () => {
     const { service, create } = build();
     create.mockRejectedValue(new Error('rejected body secret-token'));

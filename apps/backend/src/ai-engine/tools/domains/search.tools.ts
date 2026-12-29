@@ -1,13 +1,16 @@
 import { RegisteredTool } from '../interfaces/tool.interface';
-import { EmbeddingService } from '../../embeddings/embedding.service';
-import { EMBEDDABLE_ENTITY_TYPES } from '../../embeddings/embedding-events.listener';
+import type { EmbeddingService } from '../../embeddings/embedding.service';
+import { EMBEDDABLE_ENTITY_TYPES } from '../../embeddings/embedding-source.service';
+import type { SmartSearchService } from '../../embeddings/smart-search.service';
 
 export interface SearchToolDeps {
   embeddingService: EmbeddingService;
+  smartSearch: SmartSearchService;
 }
 
 export function createSearchTools({
   embeddingService,
+  smartSearch,
 }: SearchToolDeps): RegisteredTool[] {
   // Sin embeddings configurados la herramienta no puede funcionar, y ofrecerla
   // es peor que no tenerla: el agente la elige por su descripción antes que
@@ -62,9 +65,9 @@ export function createSearchTools({
         // nada: el usuario ve una respuesta vacía por una dependencia opcional.
         // Devolverlo como resultado con la alternativa concreta mantiene vivo
         // el bucle, que reintenta con find_product o find_customer.
-        let results: Awaited<ReturnType<EmbeddingService['searchByText']>>;
+        let answer: Awaited<ReturnType<SmartSearchService['search']>>;
         try {
-          results = await embeddingService.searchByText(
+          answer = await smartSearch.search(
             context.store_id,
             String(args.query),
             Array.isArray(args.entity_types)
@@ -76,21 +79,25 @@ export function createSearchTools({
           return JSON.stringify({
             query: args.query,
             results: [],
-            note: 'La búsqueda semántica no está disponible en este entorno. Vuelve a intentarlo con find_products o find_customer usando las palabras del usuario; no le digas que no encontraste nada sin haberlo intentado por nombre.',
+            note: 'La búsqueda no está disponible en este entorno. Vuelve a intentarlo con find_products o find_customer usando las palabras del usuario; no le digas que no encontraste nada sin haberlo intentado por nombre.',
           });
         }
 
+        const { mode, results } = answer;
         if (!results.length) {
           return JSON.stringify({
             query: args.query,
             results: [],
-            note: 'Sin coincidencias por significado. La indexación es incremental: un registro creado hace un momento puede no estar indexado todavía, así que reintenta por nombre con find_products o find_customer antes de decirle que no existe.',
+            note: 'Sin coincidencias por significado ni por palabras. Reintenta por nombre con find_products o find_customer antes de decirle que no existe.',
           });
         }
 
         return JSON.stringify({
           query: args.query,
           count: results.length,
+          ...(mode === 'normal' && {
+            note: 'Resultados de la búsqueda normal, por palabras: la búsqueda por significado no encontró nada o no está disponible ahora.',
+          }),
           results,
         });
       },

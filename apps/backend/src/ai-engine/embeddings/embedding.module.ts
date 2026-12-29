@@ -4,6 +4,10 @@ import { AIQueueModule } from '../queue/ai-queue.module';
 import { KnowledgeEmbeddingService } from './knowledge-embedding.service';
 import { KnowledgeSearchService } from './knowledge-search.service';
 import { EmbeddingService } from './embedding.service';
+import { EmbeddingSourceService } from './embedding-source.service';
+import { SearchIndexEligibilityService } from './search-index-eligibility.service';
+import { SearchIndexReconcilerService } from './search-index-reconciler.service';
+import { SmartSearchService } from './smart-search.service';
 import { RAGService } from './rag.service';
 import { EmbeddingEventsListener } from './embedding-events.listener';
 import { EmbeddingBackfillService } from './embedding-backfill.service';
@@ -16,6 +20,10 @@ import { AIEmbeddingProcessor } from '../queue/processors/ai-embedding.processor
   imports: [PrismaModule, AIQueueModule],
   providers: [
     EmbeddingService,
+    EmbeddingSourceService,
+    SearchIndexEligibilityService,
+    SearchIndexReconcilerService,
+    SmartSearchService,
     KnowledgeEmbeddingService,
     KnowledgeSearchService,
     RAGService,
@@ -24,7 +32,7 @@ import { AIEmbeddingProcessor } from '../queue/processors/ai-embedding.processor
     HelpKnowledgeIndexerService,
     AIEmbeddingProcessor,
   ],
-  exports: [KnowledgeEmbeddingService, KnowledgeSearchService, EmbeddingService, RAGService, EmbeddingBackfillService, HelpKnowledgeIndexerService],
+  exports: [KnowledgeEmbeddingService, KnowledgeSearchService, EmbeddingService, SearchIndexReconcilerService, SmartSearchService, RAGService, EmbeddingBackfillService, HelpKnowledgeIndexerService],
 })
 export class EmbeddingModule implements OnModuleInit {
   constructor(

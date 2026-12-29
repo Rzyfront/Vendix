@@ -102,7 +102,6 @@ import { ServiceAllocationModule } from '../domains/store/reservations/service-a
     // Brings DianTestService for the habilitación batch re-poll job.
     InvoicingModule,
     BullModule.registerQueue(
-      { name: 'ai-embedding' },
       { name: 'subscription-payment-retry' },
       { name: 'commission-accrual' },
       { name: 'email-notifications' },

@@ -1,5 +1,5 @@
 import OpenAI from 'openai';
-import { providerFailureMetadata } from './provider-failure';
+import { providerFailureMetadata, withFailureCause } from './provider-failure';
 import { GeminiSpeechProvider } from './gemini-speech.provider';
 import { sampleRateFromMime, wrapPcmAsWav } from './pcm-wav.util';
 import {
@@ -269,11 +269,11 @@ export class OpenAICompatibleProvider implements AIProvider {
     } catch (error: any) {
       if (deadline && isAgentAbort(error, deadline.signal))
         return agentAbortFailure(error, deadline.signal);
-      return {
+      return withFailureCause({
         success: false,
         error: error.message || 'OpenAI-compatible request failed',
         ...providerFailureMetadata(error),
-      };
+      }, error);
     } finally {
       deadline?.dispose();
     }
@@ -363,11 +363,11 @@ export class OpenAICompatibleProvider implements AIProvider {
         error: image?.b64_json ? undefined : 'Image model did not return data',
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         error: error.message || 'OpenAI-compatible image generation failed',
         ...providerFailureMetadata(error),
-      };
+      }, error);
     }
   }
 
@@ -405,10 +405,10 @@ export class OpenAICompatibleProvider implements AIProvider {
           : 'Embedding model returned no data',
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         error: error.message || 'OpenAI-compatible embedding request failed',
-      };
+      }, error);
     }
   }
 
@@ -462,11 +462,11 @@ export class OpenAICompatibleProvider implements AIProvider {
 
       return this.pollVideoUntilComplete(response.pollingUrl, model, options);
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         model,
         error: error.message || 'OpenAI-compatible video request failed',
-      };
+      }, error);
     }
   }
 
@@ -569,11 +569,11 @@ export class OpenAICompatibleProvider implements AIProvider {
         error: buffer.length ? undefined : 'Speech model returned no audio',
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         model,
         error: error.message || 'OpenAI-compatible speech request failed',
-      };
+      }, error);
     }
   }
 
@@ -629,7 +629,9 @@ export class OpenAICompatibleProvider implements AIProvider {
       );
 
       if (!response.ok) {
-        throw new Error(await this.readProviderError(response));
+        throw Object.assign(new Error(await this.readProviderError(response)), {
+          status: response.status,
+        });
       }
 
       // Read through `?.`: a provider answering the literal JSON `null` is a
@@ -659,12 +661,12 @@ export class OpenAICompatibleProvider implements AIProvider {
               `Transcription model returned no text (response fields: ${Object.keys(parsed || {}).join(', ') || 'none'})`,
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         model,
         error:
           error.message || 'OpenAI-compatible transcription request failed',
-      };
+      }, error);
     }
   }
 
@@ -831,11 +833,11 @@ export class OpenAICompatibleProvider implements AIProvider {
           : 'Rerank model returned no results',
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         model,
         error: error.message || 'OpenAI-compatible rerank request failed',
-      };
+      }, error);
     }
   }
 
@@ -1349,7 +1351,7 @@ export class OpenAICompatibleProvider implements AIProvider {
         },
       };
     } catch (error: any) {
-      yield {
+      const frame: AIStreamChunk = {
         type: 'error',
         ...(options?.agenticStream && {
           error_code:
@@ -1366,6 +1368,9 @@ export class OpenAICompatibleProvider implements AIProvider {
             ? agentAbortFailure(error, deadline.signal).error
             : error.message || 'OpenAI-compatible streaming failed',
       };
+      yield deadline && isAgentAbort(error, deadline.signal)
+        ? frame
+        : withFailureCause(frame, error);
     } finally {
       controller?.abort();
       if (controller) options?.signal?.removeEventListener('abort', abort);
@@ -1435,24 +1440,33 @@ export class OpenAICompatibleProvider implements AIProvider {
                 model: retry.model,
               };
             } else {
-              yield {
-                type: 'error',
-                error: retry.error || 'Image model did not return data',
-              };
+              yield withFailureCause(
+                {
+                  type: 'error' as const,
+                  error: retry.error || 'Image model did not return data',
+                },
+                retry,
+              );
             }
           } catch (error: any) {
-            yield {
-              type: 'error',
-              error: error?.message || 'Image request failed',
-            };
+            yield withFailureCause(
+              {
+                type: 'error' as const,
+                error: error?.message || 'Image request failed',
+              },
+              error,
+            );
           }
           return;
         }
 
-        yield {
-          type: 'error',
-          error: response.error || 'Image model did not return data',
-        };
+        yield withFailureCause(
+          {
+            type: 'error' as const,
+            error: response.error || 'Image model did not return data',
+          },
+          response,
+        );
         return;
       }
 
@@ -1462,10 +1476,13 @@ export class OpenAICompatibleProvider implements AIProvider {
           options,
         );
         if (!viaImages.success || !viaImages.imageBase64) {
-          yield {
-            type: 'error',
-            error: viaImages.error || 'Image model did not return data',
-          };
+          yield withFailureCause(
+            {
+              type: 'error' as const,
+              error: viaImages.error || 'Image model did not return data',
+            },
+            viaImages,
+          );
           return;
         }
         yield {
@@ -1536,10 +1553,13 @@ export class OpenAICompatibleProvider implements AIProvider {
       if (!latestImageBase64) {
         const fallback = await this.generateImage(prompt, options);
         if (!fallback.success || !fallback.imageBase64) {
-          yield {
-            type: 'error',
-            error: fallback.error || 'Image model did not return data',
-          };
+          yield withFailureCause(
+            {
+              type: 'error' as const,
+              error: fallback.error || 'Image model did not return data',
+            },
+            fallback,
+          );
           return;
         }
         latestImageBase64 = fallback.imageBase64;
@@ -1554,11 +1574,14 @@ export class OpenAICompatibleProvider implements AIProvider {
       };
       yield { type: 'done', usage, model };
     } catch (error: any) {
-      yield {
-        type: 'error',
-        error:
-          error.message || 'OpenAI-compatible image generation stream failed',
-      };
+      yield withFailureCause(
+        {
+          type: 'error' as const,
+          error:
+            error.message || 'OpenAI-compatible image generation stream failed',
+        },
+        error,
+      );
     }
   }
 
@@ -1635,10 +1658,10 @@ export class OpenAICompatibleProvider implements AIProvider {
     try {
       return await this.generateImageWithChatModalities(prompt, options);
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         error: error?.message || 'Chat-modalities image request failed',
-      };
+      }, error);
     }
   }
 
@@ -1977,7 +2000,9 @@ export class OpenAICompatibleProvider implements AIProvider {
     });
 
     if (!response.ok) {
-      throw new Error(await this.readProviderError(response));
+      throw Object.assign(new Error(await this.readProviderError(response)), {
+        status: response.status,
+      });
     }
 
     return (await response.json()) as T;
@@ -1990,7 +2015,9 @@ export class OpenAICompatibleProvider implements AIProvider {
     });
 
     if (!response.ok) {
-      throw new Error(await this.readProviderError(response));
+      throw Object.assign(new Error(await this.readProviderError(response)), {
+        status: response.status,
+      });
     }
 
     return (await response.json()) as T;

@@ -574,7 +574,10 @@ export const KNOWN_PROVIDERS: KnownProvider[] = [
 export interface AIAppHealthRow {
   app_key: string;
   total_calls: number;
+  /** Fallas reales; las que el plan no incluye van aparte. */
   error_calls: number;
+  plan_blocked_calls: number;
+  main_failure: string | null;
   truncated_calls: number;
   validation_failed_calls: number;
   error_rate: number;
@@ -595,6 +598,41 @@ export interface AIAppHealthReport {
 export interface AIAppHealthQuery {
   date_from?: string;
   date_to?: string;
+}
+
+// --- Conexión con los proveedores (QUI-1478): GET superadmin/ai-engine/provider-health ---
+
+export interface AIProviderConnection {
+  label: string;
+  checked_at: string;
+  ok: boolean;
+  /** El proveedor informa vencimiento y saldo sin gastar. */
+  can_check: boolean;
+  expires_at: string | null;
+  balance_usd: number | null;
+  /** Respondió sin decir el saldo: no puede haber aviso previo por saldo. */
+  balance_unknown: boolean;
+  days_left: number | null;
+  problems: string[];
+}
+
+/** Última comparación de la búsqueda inteligente con los registros reales. */
+export interface AISearchIndexComparison {
+  check_only: boolean;
+  started_at: string;
+  finished_at: string;
+  stores_checked: number;
+  stores_not_included: number;
+  records_checked: number;
+  pending: number;
+  queued: number;
+  capped: boolean;
+}
+
+export interface AIProviderHealth {
+  connections: AIProviderConnection[];
+  queue: { on_hold: boolean; since: string | null; waiting: number };
+  last_comparison: AISearchIndexComparison | null;
 }
 
 // --- Reporte de costos (T5, R21, R27): GET superadmin/ai-engine/cost-report ---
