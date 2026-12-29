@@ -3,8 +3,6 @@
 name: Vendix Print Android
 
 on:
-  push:
-    branches: [todo/print-android]
   pull_request:
     branches: [develop, main]
     paths:
