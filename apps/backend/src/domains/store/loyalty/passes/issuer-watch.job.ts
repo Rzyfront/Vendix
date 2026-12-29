@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
-import { colombiaDay, daysLeft, expiryStage } from './issuer-expiry';
+import { colombiaDay, daysLeft, expiryStage, longColombiaDay } from './issuer-expiry';
 import { IssuerHealthService, type StoredIssuer } from './issuer-health.service';
 import { safeReason } from './pass-platform';
 
@@ -61,16 +61,15 @@ export class IssuerWatchJob {
     const days = daysLeft(expires_at, now);
     const stage = expiryStage(days);
     if (stage === null) return;
-    const day = colombiaDay(expires_at);
     const when =
       days < 0 ? 'ya venció' : days === 0 ? 'vence hoy' : `vence en ${days} ${days === 1 ? 'día' : 'días'}`;
     await this.health.report(issuer, {
       // Con la fecha: una clave nueva vuelve a avisar desde el principio.
-      dedupeKey: `loyalty-issuer-expiry:${issuer.id}:${day}:${stage}`,
+      dedupeKey: `loyalty-issuer-expiry:${issuer.id}:${colombiaDay(expires_at)}:${stage}`,
       severity: days <= URGENT_DAYS ? 'critical' : 'warning',
       title: `La clave de Google Wallet de «${issuer.label}» ${when}`,
       summary:
-        `Fecha de vencimiento: ${day}. Vencida, las tarjetas guardadas dejan de actualizarse; ` +
+        `Fecha de vencimiento: ${longColombiaDay(expires_at)}. Vencida, las tarjetas guardadas dejan de actualizarse; ` +
         'las ventas, los sellos y la tarjeta por enlace siguen igual. ' +
         'Sube una clave nueva en Sistema › Tarjeta de fidelidad.',
     });

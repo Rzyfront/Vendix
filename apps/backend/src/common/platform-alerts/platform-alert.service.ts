@@ -98,6 +98,12 @@ const PLAN_LIMIT_ERROR_TYPES = Object.keys(PLAN_LIMIT_CODES);
 const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider', 'ai_topup'];
 /** Se avisan una sola vez y nada los repite: si el aviso no salió, se reenvía. */
 const RESENT_SOURCES = ['ai_provider', 'ai_topup'];
+/**
+ * Incidentes de una revisión diaria (QUI-1492): se avisan una vez por `dedupeKey`, no
+ * cada día, y siguen abiertos hasta que alguien los cierre o cierre su ticket. Su
+ * `error_type` es el mismo origen.
+ */
+const ONCE_INCIDENT_SOURCES = ['loyalty_wallet'];
 /** Espera antes de reenviar uno de esos avisos. */
 const RESEND_AFTER_MS = 2 * 60_000;
 
@@ -378,6 +384,9 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
   onIncidentReported(payload: PlatformIncidentReportedEvent): void {
     const input = payload?.input;
     if (!input || input.source === API_MONITOR_INCIDENT_SOURCE) return;
+    const once = ONCE_INCIDENT_SOURCES.includes(input.source);
+    // Ya tenía ticket: se avisó otro día.
+    if (once && !payload.result?.created && payload.result?.ticketNumber) return;
     const affected = input.affected ?? {
       organizationId: input.organizationId,
       storeId: input.storeId,
@@ -402,7 +411,12 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         module: described?.module ?? null,
         action: described?.action ?? null,
       },
-      groupKey: ['incident', input.source, input.errorCode ?? '', input.title].join('|'),
+      groupKey: [
+        'incident',
+        input.source,
+        input.errorCode ?? '',
+        once ? input.dedupeKey : input.title,
+      ].join('|'),
       incidentHandled: true,
       ticketNumber: payload.result?.ticketNumber ?? null,
     });
@@ -562,7 +576,7 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
       where: {
         status: 'open',
         last_seen_at: { lt: cutoff },
-        error_type: { notIn: PLAN_LIMIT_ERROR_TYPES },
+        error_type: { notIn: [...PLAN_LIMIT_ERROR_TYPES, ...ONCE_INCIDENT_SOURCES] },
         source: { notIn: PERSISTENT_CONDITION_SOURCES },
       },
       select: { id: true },

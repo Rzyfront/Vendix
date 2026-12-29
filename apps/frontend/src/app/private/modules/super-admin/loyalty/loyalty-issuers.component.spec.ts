@@ -146,5 +146,45 @@ describe('Súper administrador · emisores de Google Wallet (QUI-1492)', () => {
     const other = await mountForm(ISSUER);
     await other.readKey(new File(['{}'], 'clave.json'));
     expect(other.expiresOn()).toBe('');
+    // Sin archivo nuevo, la clave y su fecha siguen siendo las de antes.
+    other.dropKey();
+    expect(other.expiresOn()).toBe('2027-03-10');
+  });
+
+  it('la fecha recién escrita no se pierde al subir la clave nueva', async () => {
+    const form = await mountForm(ISSUER);
+    form.expiresOn.set('2028-01-31');
+    await form.readKey(new File(['{}'], 'clave.json'));
+    form.save();
+    expect(api.saveIssuer).toHaveBeenCalledOnceWith(3, {
+      label: 'Principal', expires_on: '2028-01-31', service_account_secret: '{}',
+    });
+  });
+
+  it('al editar, con un archivo rechazado a la vista no deja guardar hasta quitarlo', async () => {
+    const form = await mountForm(ISSUER);
+    await form.readKey(new File(['x'.repeat(10_001)], 'foto.json'));
+    expect(form.ready()).toBeFalse();
+    expect(form.expiresOn()).toBe('2027-03-10');
+    form.dropKey();
+    expect(form.ready()).toBeTrue();
+    // Tampoco mientras se lee, y uno quitado a mitad de la lectura no se usa.
+    const reading = form.readKey(new File(['{}'], 'clave.json'));
+    expect(form.ready()).toBeFalse();
+    form.dropKey();
+    await reading;
+    form.save();
+    expect(api.saveIssuer).toHaveBeenCalledOnceWith(3, { label: 'Principal', expires_on: '2027-03-10' });
+  });
+
+  it('el ID mal escrito se puede corregir', async () => {
+    const form = await mountForm(ISSUER);
+    form.issuerId.set('33');
+    expect(form.ready()).toBeFalse();
+    form.issuerId.set('3388000000000000002');
+    form.save();
+    expect(api.saveIssuer).toHaveBeenCalledOnceWith(3, {
+      label: 'Principal', expires_on: '2027-03-10', issuer_id: '3388000000000000002',
+    });
   });
 });

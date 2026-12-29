@@ -85,28 +85,40 @@ export class IssuersService {
     return this.get(id);
   }
 
-  /** Con archivo nuevo cambia la clave; la activa solo se reemplaza por una que sirva. */
+  /**
+   * Con archivo nuevo cambia la clave. En uno activo, la clave, el número de emisor y la
+   * fecha solo se reemplazan por unos que sirvan.
+   */
   async update(id: number, dto: UpdateIssuerDto, user_id: number | null): Promise<PublicIssuer> {
     const issuer = await this.require(id);
+    const active = issuer.status === 'active';
+    const issuer_id = dto.issuer_id ?? issuer.issuer_id ?? '';
+    const moved = issuer_id !== (issuer.issuer_id ?? '');
+    if (moved && (await this.prisma.loyalty_passes.count({ where: { issuer_id: id } }))) {
+      throw new VendixHttpException(ErrorCodes.LOYALTY_ISSUER_HAS_PASSES);
+    }
+    const saved_day = issuer.cert_expires_at && colombiaDay(issuer.cert_expires_at);
+    // Una fecha que ya estaba vencida no impide cambiar el nombre.
+    if (active && dto.expires_on && (dto.service_account_secret || dto.expires_on !== saved_day)) {
+      assertNotExpired(endOfColombiaDay(dto.expires_on));
+    }
     const data: Prisma.loyalty_wallet_issuersUpdateManyMutationInput = {};
     if (dto.label) data.label = dto.label;
     if (dto.expires_on !== undefined) {
       data.cert_expires_at = dto.expires_on ? endOfColombiaDay(dto.expires_on) : null;
     }
+    if (moved) {
+      if (active && !dto.service_account_secret) {
+        await this.probe(issuer.platform, () => this.health.credentials({ ...issuer, issuer_id }));
+      }
+      data.issuer_id = issuer_id;
+      // Lo probado era el número anterior.
+      if (issuer.status === 'testing') data.status = 'draft';
+    }
     if (dto.service_account_secret) {
       const { private_key, ...account } = parseServiceAccount(dto.service_account_secret);
-      const active = issuer.status === 'active';
       if (active) {
-        await this.health
-          .probe(issuer.platform, () => ({
-            id,
-            issuer_id: issuer.issuer_id ?? '',
-            ...account,
-            private_key,
-          }))
-          .catch((error: unknown) => {
-            throw checkFailed(safeReason(error));
-          });
+        await this.probe(issuer.platform, () => ({ id, issuer_id, ...account, private_key }));
       }
       Object.assign(data, account, {
         key_enc: this.secrets.encrypt(private_key),
@@ -119,12 +131,18 @@ export class IssuersService {
     }
     // Si otra persona lo cambió mientras se probaba la clave, no se pisa.
     const { count } = await this.prisma.loyalty_wallet_issuers.updateMany({
-      where: { id, status: issuer.status, key_enc: issuer.key_enc },
+      where: {
+        id,
+        status: issuer.status,
+        key_enc: issuer.key_enc,
+        ...(moved && { issuer_id: issuer.issuer_id, passes: { none: {} } }),
+      },
       data,
     });
     if (!count) throw new VendixHttpException(ErrorCodes.LOYALTY_ISSUER_CHANGED);
     await this.log('LOYALTY_ISSUER_UPDATED', id, user_id, {
       label: dto.label,
+      ...(moved && { issuer_id }),
       expires_on: dto.expires_on,
       key_replaced: !!dto.service_account_secret,
     });
@@ -177,13 +195,19 @@ export class IssuersService {
     if (issuer.status === 'revoked') {
       throw new VendixHttpException(ErrorCodes.LOYALTY_ISSUER_REVOKED);
     }
-    if (issuer.cert_expires_at && daysLeft(issuer.cert_expires_at, new Date()) < 0) {
-      throw checkFailed('La clave ya venció');
-    }
+    assertNotExpired(issuer.cert_expires_at);
     const result = await this.health.check(issuer);
     if (result.ok) return result.scope;
     if (result.revoked) throw new VendixHttpException(ErrorCodes.LOYALTY_ISSUER_REVOKED);
     throw checkFailed(result.reason);
+  }
+
+  private async probe(...args: Parameters<IssuerHealthService['probe']>): Promise<void> {
+    try {
+      await this.health.probe(...args);
+    } catch (error) {
+      throw checkFailed(safeReason(error));
+    }
   }
 
   private async require(id: number): Promise<StoredIssuer> {
@@ -219,3 +243,7 @@ export class IssuersService {
 
 const checkFailed = (reason: string) =>
   new VendixHttpException(ErrorCodes.LOYALTY_ISSUER_CHECK_FAILED, undefined, { reason });
+
+function assertNotExpired(expires_at: Date | null): void {
+  if (expires_at && daysLeft(expires_at, new Date()) < 0) throw checkFailed('La clave ya venció');
+}

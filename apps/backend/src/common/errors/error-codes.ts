@@ -7862,6 +7862,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
   },
+  LOYALTY_ISSUER_HAS_PASSES: {
+    code: 'LOYALTY_ISSUER_HAS_PASSES',
+    httpStatus: 409,
+    devMessage: 'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  },
   LOYALTY_ISSUER_CHANGED: {
     code: 'LOYALTY_ISSUER_CHANGED',
     httpStatus: 409,

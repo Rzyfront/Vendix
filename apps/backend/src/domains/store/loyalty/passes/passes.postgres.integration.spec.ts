@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { Client } from 'pg';
-import type { PlatformIncidentInput } from '@common/incidents';
+import { type PlatformIncidentInput, PlatformIncidentService } from '@common/incidents';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
   assertDisposableDatabase,
@@ -45,12 +46,20 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
   const accounts = {} as Record<'a' | 'b', number>;
   let serial = 0;
 
-  const wire = (platforms: FakePassPlatform[]) => {
+  const wire = (
+    platforms: FakePassPlatform[],
+    reporter: Pick<PlatformIncidentService, 'report'> = {
+      report: async (input) => {
+        incidents.push(input);
+        return { ticketNumber: null, created: true, emailed: 0 };
+      },
+    },
+  ) => {
     health = new IssuerHealthService(
       prisma,
       secrets,
-      { report: async (input: PlatformIncidentInput) => void incidents.push(input) } as never,
-      { getPlatformOrganizationId: async () => 1 } as never,
+      reporter as never,
+      { getPlatformOrganizationId: async () => shops.a.organization_id } as never,
       platforms,
     );
     issuers = new IssuersService(prisma, secrets, health, audit as never);
@@ -156,8 +165,8 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
     wire([google]);
     incidents.length = 0;
     logs.length = 0;
-    audit.log.mockClear();
     await switchOn();
+    audit.log.mockClear();
   });
 
   afterAll(async () => {
@@ -207,6 +216,17 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       expect(await prisma.loyalty_wallet_issuers.count({ where: { label: 'Vendix' } })).toBe(0);
     });
 
+    it('si después falta la clave del servidor, el motivo se entiende', async () => {
+      const { id } = await newIssuer();
+      delete process.env.LOYALTY_ENCRYPTION_KEY;
+      try {
+        await expect(issuers.test(id)).rejects.toMatchObject({ errorCode: 'LOYALTY_ISSUER_CHECK_FAILED' });
+      } finally {
+        process.env.LOYALTY_ENCRYPTION_KEY = 'k'.repeat(40);
+      }
+      expect((await issuers.list())[0].last_error).toMatch(/^Falta en el servidor la clave/);
+    });
+
     it('la prueba dice si llegó a la billetera o solo firmó', async () => {
       const { id } = await newIssuer();
       expect(await issuers.test(id)).toMatchObject({ scope: 'connection', issuer: { status: 'testing' } });
@@ -251,6 +271,43 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       expect(await prisma.loyalty_wallet_issuers.findUnique({ where: { id } })).toEqual(before);
       google.onCheck = () => undefined;
       expect(await issuers.update(id, change, 5)).toMatchObject({ status: 'active', expires_on: null });
+    });
+  });
+
+  describe('corregir un emisor', () => {
+    it('el activo no acepta una fecha ya vencida, pero una vieja no impide cambiar el nombre', async () => {
+      const { id } = await activeIssuer(null, { expires_on: '2099-01-31' });
+      const expired = { errorCode: 'LOYALTY_ISSUER_CHECK_FAILED' };
+      const service_account_secret = fakeServiceAccount('nueva').file;
+      await expect(issuers.update(id, { expires_on: '2020-01-01' }, 5)).rejects.toMatchObject(expired);
+      await expect(
+        issuers.update(id, { expires_on: '2020-01-01', service_account_secret }, 5),
+      ).rejects.toMatchObject(expired);
+      expect((await issuers.list())[0].expires_on).toBe('2099-01-31');
+      await prisma.loyalty_wallet_issuers.update({
+        where: { id }, data: { cert_expires_at: endOfColombiaDay('2020-01-01') },
+      });
+      expect(await issuers.update(id, { label: 'Otro', expires_on: '2020-01-01' }, 5)).toMatchObject({ label: 'Otro' });
+    });
+
+    it('el ID se corrige mientras no tenga tarjetas, y en uno activo solo por uno que sirva', async () => {
+      const [first, second, third] = ['3388000000000000002', '3388000000000000003', '3388000000000000004'];
+      const { id } = await newIssuer();
+      await issuers.test(id);
+      expect(await issuers.update(id, { issuer_id: first }, 5)).toMatchObject({ issuer_id: first, status: 'draft' });
+      await issuers.activate(id, 5);
+      google.onCheck = ({ issuer_id }) => {
+        if (issuer_id === second) throw new PassPlatformError('Google no lo conoce');
+      };
+      await expect(issuers.update(id, { issuer_id: second }, 5)).rejects.toMatchObject({
+        errorCode: 'LOYALTY_ISSUER_CHECK_FAILED',
+      });
+      expect(await issuers.update(id, { issuer_id: third }, 5)).toMatchObject({ issuer_id: third, status: 'active' });
+      await newPass(id);
+      await expect(issuers.update(id, { issuer_id: first }, 5)).rejects.toMatchObject({
+        errorCode: 'LOYALTY_ISSUER_HAS_PASSES',
+      });
+      expect(await issuers.update(id, { issuer_id: third, label: 'Otro' }, 5)).toMatchObject({ label: 'Otro' });
     });
   });
 
@@ -389,7 +446,7 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       }
       // La tarjeta por enlace no cambia.
       expect(await prisma.loyalty_cards.count({ where: { passes: { some: { id: { in: mine } } }, revoked_at: null } })).toBe(2);
-      expect(incidents).toEqual([expect.objectContaining({ severity: 'critical', organizationId: 1 })]);
+      expect(incidents).toEqual([expect.objectContaining({ severity: 'critical', organizationId: shops.a.organization_id })]);
       expect(await resolver.resolve('google', shops.a.store_id)).toBeNull();
       await expect(issuers.activate(rejected.id, 5)).rejects.toMatchObject({ errorCode: 'LOYALTY_ISSUER_REVOKED' });
 
@@ -436,6 +493,131 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       expect([...first.values()]).toEqual([
         '2027-05-01', '2027-05-31', '2027-06-15', '2027-06-23', '2027-06-29', '2027-07-01',
       ]);
+    });
+
+    /** Incidentes y bot reales; de mentira solo Redis, el correo y Telegram. */
+    describe('con el bot de monitoreo', () => {
+      const messages: string[] = [];
+      let bot: PlatformAlertService;
+
+      const fakeRedis = () => {
+        const keys = new Map<string, { value: string; until: number }>();
+        const get = (key: string) => {
+          const entry = keys.get(key);
+          return entry && entry.until > Date.now() ? entry : null;
+        };
+        return {
+          get: async (key: string) => get(key)?.value ?? null,
+          del: async (key: string) => Number(keys.delete(key)),
+          set: async (key: string, value: string, mode: string, seconds?: number, only?: string) => {
+            const current = get(key);
+            if (only === 'NX' && current) return null;
+            const until = mode === 'EX' ? Date.now() + seconds! * 1000 : (current?.until ?? Infinity);
+            keys.set(key, { value, until });
+            return 'OK';
+          },
+        };
+      };
+
+      beforeAll(async () => {
+        // Dueño de los tickets.
+        const name = 'super_admin';
+        const role =
+          (await prisma.roles.findFirst({ where: { name } })) ??
+          (await prisma.roles.create({ data: { name, is_system_role: true } }));
+        const user = await prisma.users.findFirstOrThrow({ where: { email: `pas-a-${run}@example.com` } });
+        await prisma.users.update({ where: { id: user.id }, data: { state: 'active' } });
+        await prisma.user_roles.create({ data: { user_id: user.id, role_id: role.id } });
+      });
+
+      beforeEach(async () => {
+        await prisma.platform_alerts.deleteMany({ where: { error_type: 'loyalty_wallet' } });
+        await prisma.support_tickets.deleteMany({ where: { source_channel: 'loyalty_wallet' } });
+        messages.length = 0;
+        const redis = fakeRedis() as never;
+        const config = { get: (key: string) => (key === 'SUPPORT_INCIDENT_EMAILS' ? 'soporte@example.com' : undefined) };
+        const reporter = new PlatformIncidentService(
+          prisma,
+          { sendEmail: async () => ({ success: true }) } as never,
+          config as never,
+          redis,
+          { emit: (_: string, payload: never) => bot.onIncidentReported(payload) } as never,
+        );
+        bot = new PlatformAlertService(
+          prisma,
+          reporter,
+          { getPlatformOrganizationId: async () => shops.a.organization_id } as never,
+          {
+            isEnabled: () => true,
+            edit: async () => true,
+            send: async (text: string) => {
+              messages.push(`${new Date().toISOString().slice(0, 10)} ${text}`);
+              return String(messages.length);
+            },
+          } as never,
+          config as never,
+          redis,
+          { resolve: async () => Promise.reject(new Error('sin nombres')) } as never,
+        );
+        wire([google], reporter);
+        jest.useFakeTimers({
+          doNotFake: [
+            'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
+            'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
+          ],
+        });
+      });
+
+      afterEach(() => jest.useRealTimers());
+
+      /** Cada mañana la vigilancia; el bot barre enseguida y otra vez a los 40 minutos. */
+      const live = async (from: string, days: number, afterDay?: () => Promise<unknown>) => {
+        const start = morning(from).getTime();
+        for (let day = 0; day < days; day++) {
+          const at = start + day * 86_400_000;
+          jest.setSystemTime(at);
+          await watch.run(new Date());
+          await bot.sweepOpenAlerts();
+          jest.setSystemTime(at + 40 * 60_000);
+          await bot.sweepOpenAlerts();
+          await afterDay?.();
+        }
+      };
+      const tickets = () => prisma.support_tickets.count({ where: { source_channel: 'loyalty_wallet' } });
+
+      it('75 días hasta vencer: seis mensajes con la fecha a la vista, aunque se cierre un ticket', async () => {
+        const { id } = await activeIssuer();
+        await prisma.loyalty_wallet_issuers.update({
+          where: { id }, data: { cert_expires_at: endOfColombiaDay('2027-06-30') },
+        });
+        // El primer aviso se atiende: su ticket se cierra y no vuelve a salir.
+        await live('2027-04-20', 75, () =>
+          prisma.support_tickets.updateMany({
+            where: { source_channel: 'loyalty_wallet', title: { contains: 'vence en 60 días' } },
+            data: { status: 'CLOSED' },
+          }),
+        );
+        expect(messages.map((text) => text.slice(0, 10))).toEqual([
+          '2027-05-01', '2027-05-31', '2027-06-15', '2027-06-23', '2027-06-29', '2027-07-01',
+        ]);
+        for (const text of messages) expect(text).toContain('30 de junio de 2027');
+        expect(messages.join()).not.toMatch(/RESUELTA/i);
+        expect(await tickets()).toBe(6);
+        await expectNoSecret(messages);
+      });
+
+      it('30 días con una clave rechazada y otra que falla: un mensaje de cada una y ninguna «RESUELTA»', async () => {
+        const [rejected, broken] = [await activeIssuer('a'), await activeIssuer('b')];
+        google.onCheck = ({ id }) => {
+          if (id === rejected.id) throw new PassIssuerRevokedError('Google rechazó la clave');
+          if (id === broken.id) throw new PassPlatformError('Google no responde');
+        };
+        await live('2027-04-20', 30);
+        expect(messages.map((text) => text.slice(0, 10))).toEqual(['2027-04-20', '2027-04-20']);
+        expect(messages.join()).toMatch(/rechazó la clave de «Propio a»/);
+        expect(messages.join()).toMatch(/prueba diaria de Google Wallet: «Propio b»/);
+        expect(messages.join()).not.toMatch(/RESUELTA/i);
+      });
     });
 
     it('prueba la clave: avisa si falla, detiene el rechazado y sigue con los demás', async () => {

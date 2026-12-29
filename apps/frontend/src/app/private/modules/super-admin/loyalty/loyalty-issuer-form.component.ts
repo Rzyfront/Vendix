@@ -52,14 +52,18 @@ const VENDIX: SelectorOption = { value: 0, label: 'Vendix, para las que no tiene
             (searchChange)="searches.next($event)"
             (valueChange)="pickOwner($event)"
           />
-          <app-input
-            label="ID del emisor"
-            helperText="Solo números. Está en la consola de Google Wallet."
-            inputMode="numeric"
-            [ngModel]="issuerId()"
-            (ngModelChange)="issuerId.set($event)"
-          />
         }
+        <app-input
+          label="ID del emisor"
+          [helperText]="
+            issuer()
+              ? 'Solo se puede corregir mientras no tenga tarjetas guardadas.'
+              : 'Solo números. Está en la consola de Google Wallet.'
+          "
+          inputMode="numeric"
+          [ngModel]="issuerId()"
+          (ngModelChange)="issuerId.set($event)"
+        />
         <div>
           <p class="mb-1 text-sm font-medium text-text-primary">Clave de la cuenta de servicio</p>
           <app-file-upload-dropzone
@@ -74,7 +78,11 @@ const VENDIX: SelectorOption = { value: 0, label: 'Vendix, para las que no tiene
         <app-input
           type="date"
           label="Vence el (opcional)"
-          helperText="Si en Google le pusiste fecha. Vendix avisa 60, 30, 15, 7 y 1 días antes."
+          [helperText]="
+            dateCleared()
+              ? 'Se quitó la fecha de la clave anterior. Escribe la de la nueva, si tiene.'
+              : 'Si en Google le pusiste fecha. Vendix avisa 60, 30, 15, 7 y 1 días antes.'
+          "
           [ngModel]="expiresOn()"
           (ngModelChange)="expiresOn.set($event)"
         />
@@ -107,6 +115,10 @@ export class LoyaltyIssuerFormComponent implements OnInit {
   readonly saving = signal(false);
   /** Never shown: it only travels to the server. */
   private readonly key = signal('');
+  /** On screen but not usable: still being read, or rejected. */
+  private readonly unusable = signal<File | null>(null);
+  /** The saved date was removed because it belonged to the previous key. */
+  protected readonly dateCleared = signal(false);
   private readonly picked = signal<SelectorOption | null>(null);
   private readonly found = signal<SelectorOption[]>([]);
   protected readonly searches = new Subject<string>();
@@ -120,8 +132,10 @@ export class LoyaltyIssuerFormComponent implements OnInit {
   readonly ready = computed(
     () =>
       !this.saving() &&
+      !this.unusable() &&
       !!this.label().trim() &&
-      (!!this.issuer() || (/^\d{5,30}$/.test(this.issuerId().trim()) && !!this.key())),
+      /^\d{5,30}$/.test(this.issuerId().trim()) &&
+      (!!this.issuer() || !!this.key()),
   );
 
   constructor() {
@@ -138,6 +152,7 @@ export class LoyaltyIssuerFormComponent implements OnInit {
     const issuer = this.issuer();
     if (!issuer) return;
     this.label.set(issuer.label);
+    this.issuerId.set(issuer.issuer_id ?? '');
     this.expiresOn.set(issuer.expires_on ?? '');
   }
 
@@ -149,16 +164,31 @@ export class LoyaltyIssuerFormComponent implements OnInit {
 
   async readKey(file: File): Promise<void> {
     this.dropKey();
-    if (file.size > MAX_FILE_BYTES) {
+    this.unusable.set(file);
+    const text = file.size > MAX_FILE_BYTES ? '' : await file.text().catch(() => '');
+    // Removed or replaced while it was being read.
+    if (this.unusable() !== file) return;
+    if (!text) {
       this.error.set('Ese archivo no es una clave de Google.');
       return;
     }
-    this.key.set(await file.text());
-    // The date on screen belongs to the previous key.
-    if (this.issuer()) this.expiresOn.set('');
+    this.unusable.set(null);
+    this.key.set(text);
+    // The saved date belongs to the previous key; one just typed is kept.
+    const saved = this.issuer()?.expires_on;
+    if (saved && this.expiresOn() === saved) {
+      this.expiresOn.set('');
+      this.dateCleared.set(true);
+    }
   }
 
+  /** Without a new file the key stays, and so does its date. */
   dropKey(): void {
+    if (this.dateCleared() && !this.expiresOn()) {
+      this.expiresOn.set(this.issuer()?.expires_on ?? '');
+    }
+    this.dateCleared.set(false);
+    this.unusable.set(null);
     this.key.set('');
     this.error.set('');
   }
@@ -166,6 +196,7 @@ export class LoyaltyIssuerFormComponent implements OnInit {
   save(): void {
     if (!this.ready()) return;
     const issuer = this.issuer();
+    const issuerId = this.issuerId().trim();
     this.error.set('');
     this.saving.set(true);
     this.api
@@ -173,9 +204,8 @@ export class LoyaltyIssuerFormComponent implements OnInit {
         label: this.label().trim(),
         expires_on: this.expiresOn() || null,
         ...(this.key() ? { service_account_secret: this.key() } : {}),
-        ...(issuer
-          ? {}
-          : { issuer_id: this.issuerId().trim(), organization_id: this.owner() || null }),
+        ...(issuerId !== issuer?.issuer_id ? { issuer_id: issuerId } : {}),
+        ...(issuer ? {} : { organization_id: this.owner() || null }),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

@@ -891,6 +891,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Google rechazó la clave de este emisor. Sube una clave nueva.',
   LOYALTY_ISSUER_ACTIVE_EXISTS:
     'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  LOYALTY_ISSUER_HAS_PASSES:
+    'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
   LOYALTY_ISSUER_CHANGED:
     'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',

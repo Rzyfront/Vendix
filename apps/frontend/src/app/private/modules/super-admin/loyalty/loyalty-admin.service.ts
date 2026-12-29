@@ -44,8 +44,9 @@ export interface LoyaltyIssuerInput {
   expires_on: string | null;
   /** Text of the JSON file that Google gives. */
   service_account_secret?: string;
-  /** Only on create. */
+  /** On edit, only to correct it. */
   issuer_id?: string;
+  /** Only on create. */
   organization_id?: number | null;
 }
 

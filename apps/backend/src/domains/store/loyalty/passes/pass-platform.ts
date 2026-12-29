@@ -1,4 +1,4 @@
-import { VendixHttpException } from '../../../../common/errors';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 
 /** Billeteras con emisor. Apple queda por fuera por ahora (T268). */
 export type WalletPlatform = 'google';
@@ -46,7 +46,11 @@ export class PassIssuerRevokedError extends PassPlatformError {}
 /** Motivo que se puede guardar: el texto de un error cualquiera podría traer la clave. */
 export function safeReason(error: unknown): string {
   if (error instanceof PassPlatformError) return error.message.slice(0, 500);
-  if (error instanceof VendixHttpException) return error.errorCode;
+  if (error instanceof VendixHttpException) {
+    return error.errorCode === ErrorCodes.LOYALTY_ENCRYPTION_KEY_MISSING.code
+      ? 'Falta en el servidor la clave que protege los datos de fidelidad'
+      : error.errorCode;
+  }
   const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
   const label = [name, code].filter((part) => typeof part === 'string' && /^\w{1,60}$/.test(part));
   return `Falla inesperada${label.length ? ` (${label.join(', ')})` : ''}`;

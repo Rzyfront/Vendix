@@ -17,6 +17,16 @@ export function colombiaDay(date: Date): string {
   return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
 }
 
+const LONG_DAY = new Intl.DateTimeFormat('es-CO', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  timeZone: DEFAULT_STORE_TIMEZONE,
+});
+
+/** «30 de junio de 2027»: el bot de avisos tapa `AAAA-MM-DD` como si fuera un número de cliente. */
+export const longColombiaDay = (date: Date): string => LONG_DAY.format(date);
+
 /** Días de calendario que faltan; 0 = vence hoy, negativo = ya venció. */
 export const daysLeft = (expires_at: Date, now: Date): number =>
   (Date.parse(colombiaDay(expires_at)) - Date.parse(colombiaDay(now))) / DAY_MS;

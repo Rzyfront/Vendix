@@ -61,6 +61,13 @@ export class UpdateIssuerDto {
   @MaxLength(80)
   label?: string;
 
+  /** Para corregirlo mientras el emisor no tenga tarjetas guardadas. */
+  @Trim()
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{5,30}$/, { message: ISSUER_MESSAGE })
+  issuer_id?: string;
+
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Sube el archivo de la clave' })
