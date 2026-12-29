@@ -128,10 +128,11 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [x] T1 Datos, contrato, servidores de Súper Admin y de tienda, servicios de Angular (`rutas-base`)
 - [ ] T2 Editor (`rutas-editor`)
 - [ ] T3 IA (`rutas-ia`)
-- [ ] T4 Visor (`rutas-visor`)
+- [x] T4 Visor (`rutas-visor`)
 - [ ] T5 Comunidad (`rutas-comunidad`)
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Visor: `/admin/help/learning-routes` (lista), `/:id` (ruta) y `/videos/:id` (series anteriores, mismo visor). El espacio lateral lo llena `rutas-comunidad` registrando `LEARNING_VIEWER_PANEL` en los `providers` de la ruta `help/learning-routes`; recibe `routeId`, `slideKey` y `slideTitle`, y sin proveedor no se ve. `saveProgress` acepta `leaving` para terminar de guardar al cerrar la página.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.

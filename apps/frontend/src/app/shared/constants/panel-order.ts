@@ -213,7 +213,13 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
   },
   {
     key: 'help',
-    children: ['help_support', 'help_pqrs', 'help_center', 'help_videos'],
+    children: [
+      'help_support',
+      'help_pqrs',
+      'help_center',
+      'help_learning_routes',
+      'help_videos',
+    ],
   },
   {
     key: 'settings',

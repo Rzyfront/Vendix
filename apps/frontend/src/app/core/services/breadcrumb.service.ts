@@ -1868,6 +1868,24 @@ export class BreadcrumbService {
       parent: 'Videos de Capacitación',
       icon: 'play-circle',
     },
+    {
+      path: '/admin/help/learning-routes',
+      title: 'Rutas de aprendizaje',
+      parent: 'Ayuda',
+      icon: 'book-open',
+    },
+    {
+      path: '/admin/help/learning-routes/:id',
+      title: 'Ruta',
+      parent: 'Ayuda',
+      icon: 'book-open',
+    },
+    {
+      path: '/admin/help/learning-routes/videos/:id',
+      title: 'Ruta en video',
+      parent: 'Ayuda',
+      icon: 'video',
+    },
 
     // PQRs (Peticiones, Quejas y Reclamos) — visible as "PQRS" in the
     // store-admin sidebar. The internal `help_pqrs` key is unchanged for
