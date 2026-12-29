@@ -275,6 +275,58 @@ describe('Índice de una fila archivada (u6-02)', () => {
     expect(indexer(headers, [row]).read(row).document_number).toBe(number);
   });
 
+  describe('números de factura que salen y documentos que se tapan (u6-37)', () => {
+    const numberOf = (header: string, value: string, other: [string, string] = ['Total', '100']) =>
+      indexer([header, other[0]], [[value, other[1]]]).read([value, other[1]]).document_number;
+
+    it.each([
+      // (a) A prefix that only starts like the name of a document.
+      'CEN-000123', 'CEN 100234', 'TIQ-123456', 'TIE-100234', 'TIE100234', 'TIEN-000123', 'PAS-000123', 'PAL-100234', 'PAR 000123',
+      'PAG-123456', 'PAGO 100234', 'PAGO 1234567', 'PAGO100234', 'CCF-000123', 'CCF-1234567', 'CCB 100234', 'CEL-123456', 'PEPA-123456', 'PPTX 123456',
+      // (b) A prefix with a figure is one prefix.
+      'FEV1-123456', 'FE01-1234567', 'F001-12345678', 'B2-123456', 'F2-1234567', 'A1-123456', 'POS1 234567', 'Factura FE01-1234567',
+      // (c) With 7 figures or fewer it is a receipt; a year and a consecutive are not a document.
+      'RC 1234567', 'RC-000123', 'RC 0001234567', 'RC-2024-000123', 'DOC-2024-000123', 'TE-000123', 'Doc 1045',
+      // As before.
+      'FV-120', 'OC 45', 'SETP 990000001', 'FV-1-100234', '52123456',
+    ])('«%s» en «Factura» se puede buscar', (value) => {
+      expect(numberOf('Factura', value)).toBe(value);
+    });
+
+    it.each([
+      // (a) What a simple «no letter after the label» would leave in clear, and the rest as before.
+      'CC 52123456', 'CC52123456', 'C.C. 52.123.456', 'CCNo. 52123456', 'CCNo 52123456', 'CCN° 52123456', 'CCNº 52123456', 'CCN.º 52123456', 'CCNro. 52123456',
+      'CCN 52123456', 'CC No 52123456', 'PA AB123456', 'PAAB123456', 'PANo. AB123456', 'PPT No. 5212345', 'PEP 912345678901234', 'CE 123456', 'TI: 1012345678',
+      // (b) Not a prefix: the name of a document, or a figure apart from it.
+      'CC1-52123456', 'FV-1 - 52123456', 'FV-1 52123456', 'FE01 - 52123456 Ana Pérez',
+      // (c)
+      'RC 1012345678', 'RC No. 1012345678', 'RC: 1.012.345.678', 'R.C. 1012345678', 'RC 1-012-345-678', 'RC 52123456', 'TE 123456', 'T.E. 1234567', 'ID 52123456',
+      'Id: 52123456', 'I.D. No. 52123456', 'ID N° 52123456', 'Doc 52123456', 'Doc. 52123456', 'Doc. No. 52123456', 'Documento 52123456', 'DOCUMENTO: 52 123 456', 'FV-1 Doc 52123456',
+    ])('«%s» en «Factura» no queda en claro', (value) => {
+      expect(numberOf('Factura', value)).toBeNull();
+    });
+
+    it.each([
+      'Inquilino', 'Arrendatario', 'Arrendataria', 'Afiliado', 'Suscriptor', 'Trabajador', 'Destinatario', 'Señor', 'Señora', 'Señores', 'Customer', 'Customer ID', 'Customer Name', 'CustomerID',
+      'Client', 'Clte', 'Cli', 'Cod Cli', 'CodCli', 'Cod. Clte.', 'Apellidos y nombres',
+    ])('(d) el número de la columna «%s» es de una persona', (header) => {
+      expect(numberOf('Factura', '52123456', [header, '52123456'])).toBeNull();
+      expect(numberOf('Factura', 'FV-120', [header, '52123456'])).toBe('FV-120');
+    });
+
+    it.each(['Documento externo', 'Documento interno', 'Documento de referencia'])('(e) en «%s» un documento con signos alrededor se tapa', (header) => {
+      for (const value of ['52123456', 'N° 52123456', 'Nº 52123456', 'n 52123456', '(52123456)', '52123456;', '52123456*', '"52123456"', 'N° (52.123.456);', '52123456 A', 'N° AB123456']) {
+        expect([value, numberOf(header, value)]).toEqual([value, null]);
+      }
+      for (const value of ['FV-1-100234', 'FEV1-123456', 'SETP 990000001', '(1045)', 'N° 1045', 'Factura 100234']) expect(numberOf(header, value)).toBe(value);
+    });
+
+    it('(b) «Documento» = «FEV1-123456» es el de la factura, no el de una persona', () => {
+      const row = ['FEV1-123456', '900123456'];
+      expect(indexer(['Documento', 'NIT'], [row]).read(row)).toMatchObject({ document_number: 'FEV1-123456', document_hmac: hmac('900123456') });
+    });
+  });
+
   it('«Id Cliente» deja el HMAC de su documento, y si también hay NIT se busca por el NIT', () => {
     for (const header of ['Id Cliente', 'ID del cliente', 'Cliente ID', 'Id proveedor']) {
       expect(indexer([header, 'Total'], [['52.123.456', '100']]).read(['52.123.456', '100']).document_hmac).toBe(hmac('52123456'));

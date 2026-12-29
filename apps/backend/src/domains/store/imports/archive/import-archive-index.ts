@@ -48,12 +48,12 @@ export function canonicalImportDocument(value: string): string | null {
   return /\d/.test(canonical) && canonical.length >= 3 && canonical.length <= 32 ? canonical : null;
 }
 
+const storeKey = (secret: string, storeId: number): Buffer => createHmac('sha256', secret).update(`import-archive:v1:store:${storeId}`).digest();
+
 /** `import_archive_entries.document_hmac` of a document in one store (hex, 64). Another store gives another one. */
 export function importDocumentHmac(secret: string, storeId: number, value: string): string | null {
   const document = canonicalImportDocument(value);
-  if (document === null) return null;
-  const store = createHmac('sha256', secret).update(`import-archive:v1:store:${storeId}`).digest();
-  return createHmac('sha256', store).update(document).digest('hex');
+  return document === null ? null : createHmac('sha256', storeKey(secret, storeId)).update(document).digest('hex');
 }
 
 /**
@@ -115,11 +115,13 @@ const OTHER_PERSON = 'vendedor|asesor|cajero|mesero|conductor|responsable|usuari
 const SOMEBODY_ELSE = new RegExp(` (empresa|compania|emisor|empleador|sucursal|${OTHER_PERSON}) `);
 /** A header that names a person never holds the number of an invoice. */
 const PERSON =
-  / (clientes?|proveedor(es)?|terceros?|empleados?|titular(es)?|beneficiarios?|propietarios?|pagador(es)?|pacientes?|estudiantes?|alumnos?|huesped(es)?|socios?|personas?|comprador(es)?|deudor(es)?|acreedor(es)?) /;
+  / (clientes?|proveedor(es)?|terceros?|empleados?|titular(es)?|beneficiarios?|propietarios?|pagador(es)?|pacientes?|estudiantes?|alumnos?|huesped(es)?|socios?|personas?|comprador(es)?|deudor(es)?|acreedor(es)?|inquilin[oa]s?|arrendatari[oa]s?|afiliad[oa]s?|suscriptor(es)?|trabajador(es)?|destinatari[oa]s?|senor(a|es|as)?|customers?|clients?) /;
+/** «Cód. Cli»: only in a header. In a value it may be the prefix of an invoice. */
+const PERSON_ABBREVIATED = / (cli|clte)s? /;
 /** «CodCliente», «CardCode» (SAP Business One): the same in one word. */
-const PERSON_IN_ONE_WORD = / ((id|cod|codigo|num|numero|doc|documento|nom|nombre)(cliente|proveedor|tercero|empleado)|cardcode|cardname) /;
+const PERSON_IN_ONE_WORD = / ((id|cod|codigo|num|numero|doc|documento|nom|nombre)(cliente|proveedor|tercero|empleado|cli|clte)|(customer|client)(id|code|no|name)|cardcode|cardname) /;
 /** A column that only says who somebody is. */
-const NAME = /^ (nombres?|apellidos?|nombres? (y )?apellidos?|nombre completo|razon social) $/;
+const NAME = /^ (nombres?|apellidos?|nombres? (y )?apellidos?|apellidos? (y )?nombres?|nombre completo|razon social) $/;
 const COMMERCIAL =
   / (factura|facturas|fact|comprobante|recibo|pedido|orden|remision|consecutivo|cotizacion|tiquete|ticket|poliza|cheque|docnum|invoice|folio|nota (credito|debito)|documento (de )?(soporte|equivalente|interno|externo|contable|referencia)) /;
 /** A column about the document, not its number. */
@@ -139,18 +141,35 @@ const VOUCHER_PREFIX = 'fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde
  * from its number proves that it is not a person. «AB 123456» may be a
  * passport, «RC 1012345678» a registro civil and «FV123456» a passport too.
  */
-const VOUCHER = new RegExp(`^(${VOUCHER_PREFIX})\\s*[-\\s#/.]\\s*\\d{1,10}$`, 'i');
+const VOUCHER = new RegExp(`^(${VOUCHER_PREFIX})(\\d{1,3}[-\\s]|\\s*[-\\s#/.]\\s*)\\d{1,10}$`, 'i');
+/** «FEV1-123456», «F001-12345678»: a prefix with figures of its own is one prefix, not a second figure. */
+const PREFIX_WITH_FIGURES = /(?<![a-z\d-])[a-z]{1,4}\d{1,3}(?=[-\s]\d{1,10}$)/;
 /** «FV-1-100234»: prefix, kind and number with nothing but a dash between them. */
 const VOUCHER_IN_PARTS = new RegExp(`^(${VOUCHER_PREFIX})(-\\d+)+$`);
 /** Between the name of a document and its figures: «No.», «N°», «Nro», «número», «#». */
 const NUMBER_WORD = '[^a-z\\d]*((n\\.?o|nro|num|numero|n(?=[^a-z]))[^a-z\\d]*)?';
+/**
+ * The name of a document ends where its letters do, or in a «No.» stuck to it:
+ * «CC52123456», «CCNo. 52123456», «CCN° 52123456». «CEN-000123», «TIQ-123456»
+ * and «PAGO 100234» are the prefixes of an invoice.
+ */
+const LABEL_END = `((?![a-z])${NUMBER_WORD}|(n\\.?o|nro|num(ero)?|n[°.])(?![a-z])[^a-z\\d]*)`;
 /** Letters of a passport or of a foreign document. */
 const SERIES = '([a-z]{1,3}[^a-z\\d]*)?';
+/** The figure of a document: together, or split in thousands. Not a year and a consecutive («RC-2024-000123») nor zeros in front («TE-000123»). */
+const documentFigure = (digits: number, thousands: string): string => `(0*[1-9]\\d{${digits - 1},}|${thousands})(?!\\d)`;
 /** «FV-1 NIT 900123456», «PPT No. 5212345», «900.123.456-7»: the number of a voucher with a document inside. */
 const DOCUMENT_INSIDE = new RegExp(
   [
     `(^|[^a-z])(pasaporte|(nit|rut|dni|rfc|nuip|ced(ula)?|identificacion|n\\.i\\.t\\.?)(?![a-z]))${NUMBER_WORD}${SERIES}\\d`,
-    `(^|[^a-z])(c[.\\s]*c|c[.\\s]*e|t[.\\s]*i|p[.\\s]*p[.\\s]*t|p[.\\s]*e[.\\s]*p|p[.\\s]*a)${NUMBER_WORD}${SERIES}\\d(\\D?\\d){5,}`,
+    `(^|[^a-z])(c[.\\s]*c|c[.\\s]*e|t[.\\s]*i|p[.\\s]*p[.\\s]*t|p[.\\s]*e[.\\s]*p|p[.\\s]*a)${LABEL_END}${SERIES}\\d(\\D?\\d){5,}`,
+    // «PAAB123456»: a passport stuck to its name. «PAGO100234» is a payment.
+    '(^|[^a-z])pa(?!go)[a-z]{2}\\d{6,}',
+    // «CCN 52123456»: the «No.» of a cédula cut short.
+    '(^|[^a-z])ccn\\s*[1-9]\\d{6,}',
+    `(^|[^a-z])(t[.\\s]*e|i[.\\s]*d|doc(umento)?)${LABEL_END}${documentFigure(6, '\\d{1,3}([.,\\s_\'-]\\d{3}){2,3}')}`,
+    // Up to 7 figures it is a receipt; longer, a registro civil.
+    `(^|[^a-z])r[.\\s]*c${LABEL_END}${documentFigure(8, '\\d{2,3}([.,\\s_\'-]\\d{3}){2}|\\d{1,3}([.,\\s_\'-]\\d{3}){3}')}`,
     // «52123456 C.C.»
     '\\d(\\D?\\d){5,}[^a-z\\d]*(c\\.?c|t\\.?i|p\\.?p\\.?t|p\\.?e\\.?p)(?![a-z])',
     '\\d{1,3}(\\.\\d{3}){2,3}',
@@ -159,8 +178,10 @@ const DOCUMENT_INSIDE = new RegExp(
 );
 /** Words that say, in the value itself, that its figures are of somebody: «Cliente 52123456», «Cédula de ciudadanía 52123456». */
 const SOMEBODY = [PERSON, new RegExp(` (${OTHER_PERSON}|cedula|ciudadania|extranjeria|identidad|identificacion|pasaporte|nit|nuip) `)];
-/** Nothing but figures, or like a passport. */
-const LIKE_A_PERSON = /^[a-z]{0,3}[\s.:#_-]*\d[\d\s.,_-]*$/;
+/** Nothing but figures, or like a passport; a letter alone after them says nothing. */
+const LIKE_A_PERSON = /^[a-z]{0,3}[\s.:#_-]*\d[\d\s.,_-]*(\s[a-z])?$/;
+/** «N° (52123456);» is 52123456. */
+const withoutSigns = (text: string): string => text.replace(new RegExp(`^${NUMBER_WORD}`), '').replace(/[^a-z\d]+$/, '');
 /** Words a voucher may carry next to its number. */
 const VOUCHER_WORD =
   /^(facturas?|fact|ventas?|compras?|electronic[ao]|orden|pedido|remision|recibo|comprobante|nota|credito|debito|contado|documento|soporte|equivalente|externo|interno|referencia|cotizacion|tiquete|ticket|pos|punto|caja|egreso|ingreso|servicios?|devolucion|serie|prefijo|consecutivo|folio|anulad[ao]|no|nro|num|numero|del?|la|el|en)\.?$/;
@@ -239,7 +260,7 @@ export class ImportArchiveIndexer {
     const named = all.filter((at) => headerSemantic(headers[at]) === 'document' || has(headers[at], OTHER_IDENTITY));
     const sure = named.filter((at) => has(headers[at], IDENTITY));
     const somebody = (at: number) => has(headers[at], SOMEBODY_ELSE);
-    const isNumber = (h: string) => has(h, COMMERCIAL) && ![NOT_A_NUMBER, IDENTITY, PERSON, SOMEBODY_ELSE].some((words) => has(h, words));
+    const isNumber = (h: string) => has(h, COMMERCIAL) && ![NOT_A_NUMBER, IDENTITY, PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE].some((words) => has(h, words));
     this.number = first(isNumber);
     // «Documento» may be of a person or of an invoice, also next to a NIT: each value decides.
     const maybe = named.filter((at) => !sure.includes(at) && !isNumber(headers[at]));
@@ -252,7 +273,7 @@ export class ImportArchiveIndexer {
     this.people = all.filter(
       (at) =>
         at !== this.number &&
-        ([PERSON, SOMEBODY_ELSE, PERSON_IN_ONE_WORD].some((words) => has(headers[at], words)) || NAME.test(words(headers[at]))) &&
+        ([PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE, PERSON_IN_ONE_WORD].some((words) => has(headers[at], words)) || NAME.test(words(headers[at]))) &&
         ![DATE, TOTAL, AMOUNT].some((words) => has(headers[at], words)),
     );
   }
@@ -284,14 +305,14 @@ function isCommercialNumber(number: string, documents: readonly { value: string;
   if (number.length > 64) return false;
   const text = plainMarks(number.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase());
   if (DOCUMENT_INSIDE.test(text)) return false;
-  const own = figuresOf(text);
+  const own = figuresOf(text.replace(PREFIX_WITH_FIGURES, ''));
   const mayBeOfAPerson = (figure: string) => figure.length >= DOCUMENT_LENGTH;
   if (own.some(mayBeOfAPerson) && SOMEBODY.some((words) => has(text.replace(/\d+/g, ' '), words))) return false;
   const second = SECOND_FIGURE_LENGTH + (VOUCHER_IN_PARTS.test(text) ? 1 : 0);
   if (own.length > 1 && own.some((figure) => figure.length >= second)) return false;
   if (own.some((figure) => figure.length >= NAMED_FIGURE_LENGTH) && otherWords(text) > 1) return false;
   if (doubtful && !VOUCHER.test(text) && !VOUCHER_IN_PARTS.test(text)) {
-    if (LIKE_A_PERSON.test(text) && figuresApart(text).join('').length >= DOCUMENT_LENGTH) return false;
+    if ((LIKE_A_PERSON.test(text) || LIKE_A_PERSON.test(withoutSigns(text))) && figuresApart(text).join('').length >= DOCUMENT_LENGTH) return false;
     if (own.some(mayBeOfAPerson) && otherWords(text) > 0) return false;
   }
   if ([...people, ...documents.map((d) => d.value)].flatMap(figuresOf).some((figure) => mayBeOfAPerson(figure) && own.includes(figure))) return false;
