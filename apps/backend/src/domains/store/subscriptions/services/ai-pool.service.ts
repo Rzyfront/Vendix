@@ -14,6 +14,8 @@ import { AiTopupService } from './ai-topup.service';
 import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 import {
   AI_POOL_DEFAULT_TIER,
+  AI_POOL_PACE_BUCKETS,
+  AI_POOL_PACE_BUCKET_MS,
   AI_POOL_TIER_MONTHLY_TOKENS,
   AI_POOL_WINDOW_MS,
   AiPoolLimits,
@@ -22,12 +24,15 @@ import {
   AiPoolUsage,
   AiPoolWindowStatus,
   aiPoolBlockingWindow,
+  aiPoolMayFinishMessage,
   aiPoolPausedMessage,
   aiPoolPeriods,
   aiPoolWarningMessage,
+  aiPoolWarningWindow,
   deriveAiPoolLimits,
   evaluateAiPool,
 } from '../types/ai-pool';
+import { aiPoolTurnContext } from './ai-pool-turn.context';
 
 /** Extra life of a period counter after its window ends (cleanup only). */
 const PERIOD_GRACE_SECONDS = 7 * 24 * 60 * 60;
@@ -43,10 +48,10 @@ const BALANCE_FLOW_OFF_MEMO_MS = 60 * 1000;
  * Atomic dedup + increment of the three windows.
  *
  * KEYS[1] month counter, KEYS[2] week counter, KEYS[3] 5-hour hash,
- * KEYS[4] dedup set
+ * KEYS[4] dedup set, KEYS[5] 5-minute pace bucket (QUI-1473)
  * ARGV[1] dedup id, ARGV[2] tokens, ARGV[3] now (ms),
  * ARGV[4] month expire-at (s), ARGV[5] week expire-at (s), ARGV[6] window ms,
- * ARGV[7] dedup expire-at (s)
+ * ARGV[7] dedup expire-at (s), ARGV[8] pace bucket life (ms)
  *
  * The 5-hour hash opens on the first use after the previous one expired: it
  * records `start` and expires exactly five hours later, on every replica.
@@ -65,6 +70,8 @@ const CONSUME_LUA = `
     redis.call('PEXPIREAT', KEYS[3], tonumber(ARGV[3]) + tonumber(ARGV[6]))
   end
   redis.call('HINCRBY', KEYS[3], 'tokens', t)
+  redis.call('INCRBY', KEYS[5], t)
+  redis.call('PEXPIRE', KEYS[5], ARGV[8])
   return 1
 `;
 
@@ -87,10 +94,24 @@ export interface AiPoolDecision {
   /** Window that stops the request (only when `allowed` is false). */
   blockedBy: AiPoolWindowStatus | null;
   message: string | null;
-  /** 80 % notice of the most used window (R8), when any. */
+  /** Early notice (80 %, or sooner by pace) of a window (R8), when any. */
   warning: string | null;
   /** Live top-up balance, only when `source` is `topup` (review r2 P2-1). */
   topupTokens?: number;
+  /** A window is full and this is the message in progress ending (QUI-1473). */
+  finishing?: boolean;
+}
+
+/** `finishing`: goes on with a message the pool already let in (QUI-1473). */
+export interface AiPoolCheckOptions {
+  finishing?: boolean;
+}
+
+/** Notice of the pool for the person who just got an answer (QUI-1473). */
+export interface AiPoolNotice {
+  /** Same window, renewal and level = same notice: shown once. */
+  key: string;
+  message: string;
 }
 
 /**
@@ -121,6 +142,10 @@ export interface AiPoolDecision {
  * the same time can all finish, so the overdraft is bounded by the tokens
  * of the calls in flight. The counters themselves are atomic and
  * deduplicated, and the next request after the overdraft is paused.
+ *
+ * Message in progress (QUI-1473): inside `runAsAiPoolTurn`, once a check let
+ * the message in, a window that fills later does not cut it until some window
+ * goes past its cap by `aiPoolOverrunTokens`. A new message always waits.
  *
  * Store id always comes from the server context of the caller (JWT store or
  * the resolved ecommerce domain), never from a request body.
@@ -186,6 +211,7 @@ export class AiPoolService {
   async check(
     storeId: number,
     now: Date = new Date(),
+    options: AiPoolCheckOptions = {},
   ): Promise<AiPoolDecision> {
     const open: AiPoolDecision = {
       allowed: true,
@@ -196,19 +222,31 @@ export class AiPoolService {
       warning: null,
     };
     if (!Number.isInteger(storeId) || storeId <= 0) return open;
+    const turn = aiPoolTurnContext.getStore();
+    const admit = () => {
+      if (turn?.open) turn.admittedStoreId = storeId;
+    };
     try {
       const status = await this.getStatus(storeId, now);
       if (!status) return open;
       const blockedBy = aiPoolBlockingWindow(status);
       if (!blockedBy) {
-        return { ...open, status, warning: this.warningOf(status) };
+        admit();
+        return { ...open, status, warning: this.warningOf(status, now) };
       }
       // A plan without AI (cap 0, API plan R33) never spends a top-up.
       if (blockedBy.tokens_cap > 0) {
         const topup = await this.topupBalance(storeId, now);
         if (topup.tokens > 0) {
+          admit();
           return { ...open, source: 'topup', status, topupTokens: topup.tokens };
         }
+      }
+      const finishing =
+        options.finishing === true ||
+        (turn?.open === true && turn.admittedStoreId === storeId);
+      if (finishing && aiPoolMayFinishMessage(status)) {
+        return { ...open, status, finishing: true };
       }
       return {
         allowed: false,
@@ -222,14 +260,38 @@ export class AiPoolService {
       this.logger.warn(
         `AI pool check failed (fail-open) store=${storeId}: ${(err as Error).message}`,
       );
+      admit();
       return open;
     }
   }
 
+  /**
+   * What to tell the person when their answer ends: the early notice, or that
+   * a window filled and when the AI is back (QUI-1473). `null` = nothing (room
+   * left, a top-up pays, a plan without AI, or the pool cannot be read).
+   */
+  async noticeAfterMessage(
+    storeId: number,
+    now: Date = new Date(),
+  ): Promise<AiPoolNotice | null> {
+    const decision = await this.check(storeId, now);
+    if (!decision.status || decision.source === 'topup') return null;
+    const window = decision.blockedBy ?? aiPoolWarningWindow(decision.status);
+    const message = decision.message ?? decision.warning;
+    if (!window || !message || window.tokens_cap <= 0) return null;
+    return {
+      key: `${storeId}:${window.key}:${window.resets_at ?? ''}:${window.level}`,
+      message,
+    };
+  }
+
   /** Throws `AI_POOL_001` (429) with the customer-facing message (R9). */
-  async assertAvailable(storeId: number | null | undefined): Promise<void> {
+  async assertAvailable(
+    storeId: number | null | undefined,
+    options: AiPoolCheckOptions = {},
+  ): Promise<void> {
     if (!storeId) return;
-    const decision = await this.check(storeId);
+    const decision = await this.check(storeId, new Date(), options);
     if (decision.allowed) return;
     this.logger.warn(
       JSON.stringify({
@@ -300,11 +362,12 @@ export class AiPoolService {
       const keys = this.keys(storeId, periods);
       const applied = await this.redis.eval(
         CONSUME_LUA,
-        4,
+        5,
         keys.month,
         keys.week,
         keys.window,
         keys.dedup,
+        this.paceKey(storeId, this.paceBucket(now)),
         dedupId,
         amount,
         now.getTime(),
@@ -312,6 +375,7 @@ export class AiPoolService {
         Math.ceil(periods.weekEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
         AI_POOL_WINDOW_MS,
         Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+        (AI_POOL_PACE_BUCKETS + 1) * AI_POOL_PACE_BUCKET_MS,
       );
       if (Number(applied) === 1) {
         const month = status.windows.find((w) => w.key === 'month');
@@ -452,11 +516,17 @@ export class AiPoolService {
     return res.unconsumed;
   }
 
-  private warningOf(status: AiPoolStatus): string | null {
-    const worst = status.windows
-      .filter((w) => w.level === 'warning')
-      .sort((a, b) => b.percent - a.percent)[0];
-    return worst ? aiPoolWarningMessage(worst) : null;
+  private warningOf(status: AiPoolStatus, now: Date): string | null {
+    const window = aiPoolWarningWindow(status);
+    return window ? aiPoolWarningMessage(window, now) : null;
+  }
+
+  private paceBucket(now: Date): number {
+    return Math.floor(now.getTime() / AI_POOL_PACE_BUCKET_MS);
+  }
+
+  private paceKey(storeId: number, bucket: number): string {
+    return `ai:pool:${storeId}:p:${bucket}`;
   }
 
   /** Counter keys are named by the start of their period (payment date). */
@@ -476,10 +546,15 @@ export class AiPoolService {
     now: Date,
   ): Promise<AiPoolUsage> {
     const keys = this.keys(storeId, periods);
-    const [month, week, window] = await Promise.all([
+    const oldest = this.paceBucket(now) - (AI_POOL_PACE_BUCKETS - 1);
+    const paceKeys = Array.from({ length: AI_POOL_PACE_BUCKETS }, (_, i) =>
+      this.paceKey(storeId, oldest + i),
+    );
+    const [month, week, window, recent] = await Promise.all([
       this.redis.get(keys.month),
       this.redis.get(keys.week),
       this.redis.hmget(keys.window, 'tokens', 'start'),
+      this.redis.mget(paceKeys),
     ]);
     const num = (raw: string | null | undefined): number => {
       const v = raw ? parseInt(raw, 10) : 0;
@@ -494,6 +569,12 @@ export class AiPoolService {
       window: open
         ? { tokens: num(window[0]), startedAt: new Date(start) }
         : { tokens: 0, startedAt: null },
+      pace: {
+        tokensPerMinute:
+          recent.reduce((sum, raw) => sum + num(raw), 0) /
+          ((now.getTime() - oldest * AI_POOL_PACE_BUCKET_MS) / 60_000),
+        at: now,
+      },
     };
   }
 }

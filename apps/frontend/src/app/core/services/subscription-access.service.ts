@@ -257,6 +257,8 @@ export interface AiPoolWindowView {
   level: 'ok' | 'warning' | 'paused';
   /** ISO date when the window renews; `null` = 5 h window not started. */
   resets_at: string | null;
+  /** Minutes left at the recent pace, only when it fills soon (QUI-1473). */
+  full_in_minutes?: number | null;
 }
 
 /** cuotas-ia-planes — `ai_pool` of `GET /store/subscriptions/usage`. */

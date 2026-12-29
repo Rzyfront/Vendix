@@ -42,6 +42,7 @@ import { VexiUiContextService } from '../../services/vexi-ui-context.service';
 import { VexiUiCommandService } from '../../services/vexi-ui-command.service';
 import { VexiVoicePipelineService } from '../../services/vexi-voice-pipeline.service';
 import { PanelVoicePreferencesService } from '../../services/panel-voice-preferences.service';
+import { AiPoolNoticeService } from '../../services/ai-pool-notice.service';
 import { autoFallbackNotice } from '../../services/voice-readout.types';
 
 @Injectable()
@@ -87,6 +88,7 @@ export class VexiEffects {
   private voice = inject(VexiVoicePipelineService);
   private panelVoice = inject(PanelVoicePreferencesService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
+  private readonly aiPoolNotice = inject(AiPoolNoticeService);
   private readonly realtime = inject(VexiRealtimeService);
 
   private readonly facadeProposal$ = this.store.select(
@@ -1021,6 +1023,7 @@ export class VexiEffects {
                 break;
 
               case 'done':
+                this.aiPoolNotice.show(chunk.ai_pool_notice);
                 if (chunk.objective)
                   subscriber.next(
                     VexiActions.objectiveReceived({

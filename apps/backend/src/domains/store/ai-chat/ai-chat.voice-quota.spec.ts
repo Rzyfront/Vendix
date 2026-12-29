@@ -33,7 +33,10 @@ type Internals = {
     notice?: { type: string; code: string; message: string };
     meter?: (seconds: number, index: number) => void;
   }>;
-  assertTurnAiPool(): Promise<void>;
+  assertTurnAiPool(finishing?: boolean): Promise<void>;
+  turnPoolNotice(
+    errorCode?: string,
+  ): Promise<{ key: string; message: string } | undefined>;
 };
 
 /**
@@ -205,6 +208,41 @@ describe('AIChatService — bolsa de IA antes del turno (cuotas-ia-planes)', () 
     ).rejects.toThrow('cupo agotado');
     expect(assertTurnAiPool).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1473: solo la continuación automática de una tarea sigue como el mismo mensaje', async () => {
+    const assertAvailable = jest.fn().mockResolvedValue(undefined);
+    const service = serviceWith({
+      aiPool: { assertAvailable },
+      getConversation: jest
+        .fn()
+        .mockResolvedValue({ id: 7, metadata: { agent_key: 'vex' }, status: 'active' }),
+      assertVexTurnAccess: jest.fn().mockResolvedValue(undefined),
+      assertConversationFree: jest.fn().mockResolvedValue(undefined),
+      streamIntents: { create: jest.fn().mockResolvedValue('stream-1') },
+    });
+    await RequestContextService.run(context, async () => {
+      await service.createStreamIntent(7, { continuation: 'resume' } as never);
+      await service.createStreamIntent(7, { content: 'otra cosa' } as never);
+    });
+    expect(assertAvailable.mock.calls).toEqual([
+      [context.store_id, { finishing: true }],
+      [context.store_id],
+    ]);
+  });
+
+  it('QUI-1473: el aviso acompaña el cierre y nunca lo rompe', async () => {
+    const notice = { key: 'k', message: 'Se renueva en 2 h.' };
+    const noticeAfterMessage = jest.fn().mockResolvedValue(notice);
+    const service = serviceWith({ aiPool: { noticeAfterMessage } });
+    await RequestContextService.run(context, async () => {
+      await expect(service.turnPoolNotice()).resolves.toEqual(notice);
+      // El turno que se cortó por el tope ya lo dijo en su texto.
+      await expect(service.turnPoolNotice('AI_POOL_001')).resolves.toBeUndefined();
+      noticeAfterMessage.mockRejectedValue(new Error('redis'));
+      await expect(service.turnPoolNotice()).resolves.toBeUndefined();
+    });
+    expect(noticeAfterMessage).toHaveBeenCalledTimes(2);
   });
 
   it('reconectar el stream no vuelve a chequear el cupo (el turno que gastó el último mensaje sigue vivo)', async () => {

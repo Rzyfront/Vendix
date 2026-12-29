@@ -6,6 +6,8 @@
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/adjustment-list/adjustment-list.component.spec.ts
+**/ai-tier-badge/ai-pool-meter.component.spec.ts
+**/ai-tier-badge/ai-tier-badge.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
 **/analytics/config/analytics-registry.spec.ts
 **/analytics/pages/customers/state/customer-acquisition.effects.spec.ts
@@ -33,6 +35,7 @@
 **/core/interceptors/subscription-paywall.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.plan-sale.spec.ts
 **/core/models/fiscal-status.model.spec.ts
+**/core/services/ai-pool-notice.service.spec.ts
 **/core/services/ai-scan-job.service.spec.ts
 **/core/services/app-config.service.spec.ts
 **/core/services/auth.service.environment-access.spec.ts

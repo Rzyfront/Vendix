@@ -3,11 +3,15 @@
  * use of the store: Vex and Vexi conversations (every channel), workflows, AI
  * tools and the design editors (odd/tasks/cuotas-ia-planes.md, F1, R19/R22).
  *
- * A plan sets its tier and its tokens per month. The week cap is 35 % and the
- * 5-hour cap 10 % of the month, rounded down (R4, R17, R20).
+ * A plan sets its tier and its tokens per month. The week cap is 45 % and the
+ * 5-hour cap 20 % of the month, rounded down (R4, R17, R20, QUI-1473).
  *
- * Reaching 100 % of ANY window pauses the AI until THAT window renews; 80 %
- * shows a warning (R8, R9).
+ * Reaching 100 % of ANY window pauses the AI until THAT window renews (R9).
+ * The warning shows at 80 %, or earlier when the recent pace would fill the
+ * window within half an hour (R8, QUI-1473).
+ *
+ * A message already being answered when a window fills may finish, up to
+ * `aiPoolOverrunTokens` past the cap (QUI-1473); the next one waits.
  *
  * How the windows count (R16, R29):
  *   - month and week: from the store's payment date, i.e. the start of its
@@ -122,9 +126,17 @@ export function voiceMonthlyMinutesFromPlan(
   return Math.round(seconds / 60);
 }
 
-/** Week = 35 % of the month, 5 h = 10 % of the month (R4). */
-export const AI_POOL_WEEKLY_PERCENT = 35;
-export const AI_POOL_WINDOW_PERCENT = 10;
+/** Week = 45 % of the month, 5 h = 20 % of the month (R4, QUI-1473). */
+export const AI_POOL_WEEKLY_PERCENT = 45;
+export const AI_POOL_WINDOW_PERCENT = 20;
+
+/**
+ * QUI-1473 — how far past a full window (5 h, week or month) the message in
+ * progress may go before it is cut: about five average messages. It is
+ * measured on the store's counter, so messages in parallel share it instead of
+ * getting one each. Only the provider calls already in flight can go past it.
+ */
+export const AI_POOL_MAX_OVERRUN_TOKENS = 1_000_000;
 
 /** Presentation only: tokens one message is worth (R26: 50 M ≈ 250). */
 export const AI_POOL_TOKENS_PER_MESSAGE = 200_000;
@@ -136,6 +148,17 @@ export const AI_POOL_DEFAULT_TIER: AiPoolTier = 'esencial';
 export const AI_POOL_MAX_VALUE = 2_000_000_000;
 
 export const AI_POOL_WARNING_RATIO = 0.8;
+
+/**
+ * QUI-1473 — early warning by pace: the tokens of the last 15-20 minutes
+ * (current 5-minute bucket plus the three before it) are projected, and the
+ * notice shows when the window would fill within 30 minutes. Below half of
+ * the window it stays quiet: one heavy message is not a pace.
+ */
+export const AI_POOL_PACE_BUCKET_MS = 5 * 60 * 1000;
+export const AI_POOL_PACE_BUCKETS = 4;
+export const AI_POOL_PACE_HORIZON_MINUTES = 30;
+export const AI_POOL_PACE_MIN_RATIO = 0.5;
 
 export const AI_POOL_WINDOW_MS = 5 * 60 * 60 * 1000;
 
@@ -309,6 +332,8 @@ export interface AiPoolUsage {
   week: number;
   /** Tokens of the open 5-hour window; `startedAt: null` = none open. */
   window: { tokens: number; startedAt: Date | null };
+  /** Recent spending pace, measured at `at` (QUI-1473). Absent = unknown. */
+  pace?: { tokensPerMinute: number; at: Date };
 }
 
 export type AiPoolWindowLevel = 'ok' | 'warning' | 'paused';
@@ -325,6 +350,11 @@ export interface AiPoolWindowStatus {
   level: AiPoolWindowLevel;
   /** When this window renews. `null` for an unopened 5-hour window. */
   resets_at: string | null;
+  /**
+   * Minutes left at the recent pace, only when it fills soon and before it
+   * renews (QUI-1473); `null` otherwise.
+   */
+  full_in_minutes: number | null;
 }
 
 export interface AiPoolStatus {
@@ -346,6 +376,26 @@ function ratio(used: number, cap: number): number {
   return used / cap;
 }
 
+/** Minutes until the window fills at the recent pace, when that is soon. */
+function fullInMinutes(
+  used: number,
+  cap: number,
+  endsAt: Date | null,
+  pace: AiPoolUsage['pace'],
+): number | null {
+  if (!pace || !(pace.tokensPerMinute > 0) || cap <= 0 || used >= cap) {
+    return null;
+  }
+  if (used / cap < AI_POOL_PACE_MIN_RATIO) return null;
+  const minutes = (cap - used) / pace.tokensPerMinute;
+  if (minutes > AI_POOL_PACE_HORIZON_MINUTES) return null;
+  // It renews first: nobody is going to be left without AI.
+  if (endsAt && pace.at.getTime() + minutes * 60_000 >= endsAt.getTime()) {
+    return null;
+  }
+  return Math.max(1, Math.floor(minutes));
+}
+
 export function evaluateAiPool(
   limits: AiPoolLimits,
   usage: AiPoolUsage,
@@ -361,8 +411,13 @@ export function evaluateAiPool(
   ];
   const windows: AiPoolWindowStatus[] = rows.map(([key, used, cap, endsAt]) => {
     const r = ratio(used, cap);
+    const fullIn = fullInMinutes(used, cap, endsAt, usage.pace);
     const level: AiPoolWindowLevel =
-      r >= 1 ? 'paused' : r >= AI_POOL_WARNING_RATIO ? 'warning' : 'ok';
+      r >= 1
+        ? 'paused'
+        : r >= AI_POOL_WARNING_RATIO || fullIn !== null
+          ? 'warning'
+          : 'ok';
     return {
       key,
       tokens_used: used,
@@ -372,6 +427,7 @@ export function evaluateAiPool(
       percent: Math.min(100, Math.floor(r * 100)),
       level,
       resets_at: endsAt ? endsAt.toISOString() : null,
+      full_in_minutes: fullIn,
     };
   });
   const paused = windows.filter((w) => w.level === 'paused');
@@ -413,6 +469,38 @@ export function aiPoolBlockingWindow(
   return latestRenewal(status.windows.filter((w) => w.level === 'paused')) ?? null;
 }
 
+/** Most a message in progress may go past a full window (QUI-1473). */
+export function aiPoolOverrunTokens(windowTokensCap: number): number {
+  // A tiny custom plan never gets more overrun than its own 5-hour window.
+  return Math.min(AI_POOL_MAX_OVERRUN_TOKENS, Math.max(0, windowTokensCap));
+}
+
+/**
+ * True while the message in progress may go on although a window is full: no
+ * window (the month included) went past its cap by the maximum overrun.
+ */
+export function aiPoolMayFinishMessage(status: AiPoolStatus): boolean {
+  const fiveHours = status.windows.find((w) => w.key === 'window');
+  const overrun = aiPoolOverrunTokens(fiveHours?.tokens_cap ?? 0);
+  return status.windows.every((w) => w.tokens_used < w.tokens_cap + overrun);
+}
+
+/** The window to warn about: the one that fills first, then the fullest. */
+export function aiPoolWarningWindow(
+  status: AiPoolStatus,
+): AiPoolWindowStatus | null {
+  return (
+    status.windows
+      .filter((w) => w.level === 'warning')
+      .sort(
+        (a, b) =>
+          (a.full_in_minutes ?? Number.MAX_SAFE_INTEGER) -
+            (b.full_in_minutes ?? Number.MAX_SAFE_INTEGER) ||
+          b.percent - a.percent,
+      )[0] ?? null
+  );
+}
+
 /** Customer-facing pause message: which cap, and when it is back (R9). */
 export function aiPoolPausedMessage(
   window: AiPoolWindowStatus,
@@ -432,9 +520,19 @@ export function aiPoolPausedMessage(
     : `Tu tienda alcanzó el tope de IA ${label} de su plan. Espera a que se renueve ${topup}.`;
 }
 
-/** Customer-facing 80 % notice (R8). */
-export function aiPoolWarningMessage(window: AiPoolWindowStatus): string {
-  return `Tu tienda lleva el ${window.percent} % del tope de IA ${AI_POOL_WINDOW_LABELS[window.key]} de su plan.`;
+/** Customer-facing early notice: how much, how long it lasts, when it renews (R8). */
+export function aiPoolWarningMessage(
+  window: AiPoolWindowStatus,
+  now: Date,
+): string {
+  const pace =
+    window.full_in_minutes !== null
+      ? ` A este ritmo se llena en unos ${window.full_in_minutes} min.`
+      : '';
+  const renews = window.resets_at
+    ? ` Se renueva en ${formatWait(new Date(window.resets_at).getTime() - now.getTime())}.`
+    : '';
+  return `Tu tienda lleva el ${window.percent} % del tope de IA ${AI_POOL_WINDOW_LABELS[window.key]} de su plan.${pace}${renews}`;
 }
 
 function formatWait(ms: number): string {

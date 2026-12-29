@@ -10,6 +10,7 @@ import {
 import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import type { VexTurnStatus } from '../../../../../core/services/vex-turn-activity.service';
 import type { VexiToolExecution } from '../../../../../core/services/vexi-api.service';
+import type { AiPoolNotice } from '../../../../../core/services/ai-pool-notice.service';
 import { environment } from '../../../../../../environments/environment';
 import {
   VexBlockInteraction,
@@ -286,6 +287,8 @@ export interface VexStreamChunk {
   };
   /** `done` frame: share of the context window the next turn would use. */
   context_budget?: VexContextBudget;
+  /** `done` frame: the store's AI is about to pause, or just did (QUI-1473). */
+  ai_pool_notice?: AiPoolNotice;
   /** `done` frame: the turn closed incomplete; the UI offers «Continuar». */
   pending_continuation?: boolean;
   /** `context_compacted` frame: the new summary and the last message it covers. */
