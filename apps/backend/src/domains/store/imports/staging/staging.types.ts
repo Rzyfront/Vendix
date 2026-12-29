@@ -48,6 +48,19 @@ export interface ImportTargetCard {
 export const importDecisionKey = (kind: string, column?: string | null): string =>
   column && (kind === 'opening_double_count' || kind === 'opening_includes_advances') ? `${kind}:${column}` : kind;
 
+/**
+ * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
+ * not in its adapter, which reads the staging: the staging needs it while it
+ * loads, and a cycle would leave it `undefined` without an error.
+ */
+export const ADVANCES_KIND = 'opening_includes_advances' satisfies ImportDecisionKind;
+
+/** Whether an answer to it asks to type CARGAR: the books have less than what it declares. */
+export const isTypedAdvancesChoice = (value: string, details: unknown): boolean => {
+  const missing = (details as { missing?: Record<string, unknown> } | null | undefined)?.missing;
+  return Number(missing?.[value] ?? 0) > 0;
+};
+
 /** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
 export const IMPORT_TARGET_NOTICES = {
   /** «Débitos $X · Créditos $Y · Diferencia $Z» of an opening balance (§6.3). */

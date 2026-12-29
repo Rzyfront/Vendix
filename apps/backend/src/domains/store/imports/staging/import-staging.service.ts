@@ -41,7 +41,6 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { ADVANCES_KIND } from '../adapters/wallets/advances';
 import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
@@ -64,6 +63,7 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  ADVANCES_KIND,
   IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,

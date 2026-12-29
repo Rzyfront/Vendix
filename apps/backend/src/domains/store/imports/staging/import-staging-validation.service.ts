@@ -44,7 +44,6 @@ import { IMPORT_MATCHED_OTHER_STORE } from '../match/import-existing.types';
 import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file-repeats';
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
-import { ADVANCES_KIND } from '../adapters/wallets/advances';
 import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
@@ -96,6 +95,7 @@ import {
   type FieldReading,
 } from './staging-layout';
 import {
+  ADVANCES_KIND,
   importDecisionKey,
   isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,

@@ -1,7 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
-  ImportDecisionKind,
   ImportDecisionOption,
   ImportOpeningAdvancesAnswer,
   ImportOpeningAdvancesDetails,
@@ -23,7 +22,6 @@ import { formatAmount, formatDay } from '../accounting/opening-balances.plan';
  * already adds, compares and offers them.
  */
 
-export const ADVANCES_KIND = 'opening_includes_advances' satisfies ImportDecisionKind;
 export const advancesColumn = (account_code: string): string => `account:${account_code}`;
 
 type Decimal = Prisma.Decimal;
@@ -60,12 +58,6 @@ export interface AdvancesCard {
 
 /** The answer says that the books already bring the balances of the customers. */
 export const includesWallets = (answer: string | undefined): boolean => answer === 'both' || answer === 'wallets';
-
-/** Whether that answer asks to type CARGAR: the books have less than what it declares. */
-export const isTypedAdvancesChoice = (value: string, details: unknown): boolean => {
-  const missing = (details as { missing?: Record<string, unknown> } | null | undefined)?.missing;
-  return Number(missing?.[value] ?? 0) > 0;
-};
 
 const LABELS: Readonly<Record<ImportOpeningAdvancesAnswer, string>> = {
   both: 'Sí: incluye los saldos a favor y los planes separe',

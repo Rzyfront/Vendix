@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { importDecisionKey } from '../../staging/staging.types';
-import { ADVANCES_KIND, advancesCards, advancesColumn, advancesWithoutEntryText, includesWallets, isTypedAdvancesChoice, type AdvancesBooks, type AdvancesPart } from './advances';
+import { ADVANCES_KIND, importDecisionKey, isTypedAdvancesChoice } from '../../staging/staging.types';
+import { advancesCards, advancesColumn, advancesWithoutEntryText, includesWallets, type AdvancesBooks, type AdvancesPart } from './advances';
 
 /**
  * u6-09 · «¿Tu balance ya incluye los anticipos de clientes?»
@@ -86,6 +86,16 @@ describe('u6-09 · tarjeta de anticipos', () => {
 
   it('qué respuestas dicen que los saldos a favor ya están', () => {
     expect([undefined, 'none', 'layaway', 'wallets', 'both'].map(includesWallets)).toEqual([false, false, false, true, true]);
+  });
+
+  it('el servicio de tarjetas conoce la suya aunque el adaptador se cargue primero', () => {
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('./advances');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { IMPORT_RUN_CARD_KINDS } = require('../../staging/import-staging-decisions.service') as { IMPORT_RUN_CARD_KINDS: readonly string[] };
+      expect(IMPORT_RUN_CARD_KINDS).toEqual(['opening_includes_subledgers', 'opening_includes_advances']);
+    });
   });
 
   it('el valor sin asiento solo lo ve quien puede abrir los asientos', () => {

@@ -32,7 +32,7 @@ import {
 } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
-import { IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, importDecisionKey, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
+import { ADVANCES_KIND, IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, importDecisionKey, type ImportTargetCard, type ImportValidationPass } from '../../staging/staging.types';
 import {
   AccountingTableReader,
   mayCreatePeriod,
@@ -64,7 +64,7 @@ import {
 import { discountedByOpening } from '../accounting/opening-discount';
 import { formatDay, isIsoDay, monthPeriodOf, type OpeningCutoff } from '../accounting/opening-balances.plan';
 import { OPENING_CUSTOMERS, answeredRepeats, groupedEvents, portfolioCutoff, portfolioParties, type ComingHistoryReader } from '../accounting/receivables-opening.import-target';
-import { ADVANCES_KIND, advancesCards, advancesColumn, advancesWithoutEntry, advancesWithoutEntryText, includesWallets, type AdvancesBooks, type AdvancesCard } from './advances';
+import { advancesCards, advancesColumn, advancesWithoutEntry, advancesWithoutEntryText, includesWallets, type AdvancesBooks, type AdvancesCard } from './advances';
 import { WALLETS_DECISION_KINDS, WALLETS_OPENING_FIELDS, WALLET_ACCOUNT_LABEL, flowOffMessage, planWallets, type ExistingWallet, type WalletCredit, type WalletFlowsOff, type WalletsPlan, type WalletsPlanInput } from './wallets-opening.plan';
 
 /**

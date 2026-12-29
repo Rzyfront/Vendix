@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { isTypedPortfolioChoice } from '../accounting/portfolio-overlap';
-import { ADVANCES_KIND, isTypedAdvancesChoice } from '../adapters/wallets/advances';
 import { isPickedInitialStock, isRepeatedAgain, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
@@ -15,7 +14,7 @@ import {
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
-import { importDecisionKey, type StagingRunRecord } from './staging.types';
+import { ADVANCES_KIND, importDecisionKey, isTypedAdvancesChoice, type StagingRunRecord } from './staging.types';
 
 /** A decision card the staging writes (§14.5). Ids, keys and counts only. */
 export interface StagingDecisionDraft {
