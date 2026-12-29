@@ -1,0 +1,171 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
+import { IssuerHealthService, type StoredIssuer } from './issuer-health.service';
+import {
+  type IssuerCredentials,
+  PassIssuerRevokedError,
+  type PassToSync,
+  safeReason,
+  type WalletPlatform,
+} from './pass-platform';
+
+export const PASS_SYNC_BATCH = 10;
+export const PASS_SYNC_TIMEOUT_MS = 10_000;
+/** Un lote entero, con todas las llamadas al límite de tiempo, cabe dos veces. */
+export const PASS_SYNC_LEASE_MINUTES = 5;
+/** Espera después de cada falla (minutos). La última se repite: un pase nunca se abandona. */
+export const PASS_SYNC_BACKOFF_MINUTES = [1, 5, 30, 120, 360];
+/** En esta falla seguida se avisa a Vendix, una vez por emisor. */
+const ATTEMPTS_TO_REPORT = PASS_SYNC_BACKOFF_MINUTES.length;
+const CYCLE_BUDGET_MS = 50_000;
+
+/** El emisor de un lote; sin `credentials`, dejó de estar activo y sus pases esperan. */
+interface BatchIssuer {
+  issuer: StoredIssuer | null;
+  credentials?: IssuerCredentials;
+}
+
+/**
+ * QUI-1492 — cola `loyalty-pass-sync`: pone al día en la billetera los pases cuya
+ * tarjeta cambió (`synced_version < content_version`). Corre solo en el worker, con el
+ * patrón de `NotificationDeliveriesJob`: `FOR UPDATE SKIP LOCKED` y tiempo apartado.
+ *
+ * Solo toma pases de emisores activos: si uno se detiene, los suyos esperan y los demás
+ * siguen. Nada de la venta ni del sello pasa por aquí.
+ */
+@Injectable()
+export class PassSyncJob {
+  private readonly logger = new Logger('loyalty-pass-sync');
+  private running = false;
+
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    private readonly settings: LoyaltySettingsService,
+    private readonly health: IssuerHealthService,
+  ) {}
+
+  @Cron(CronExpression.EVERY_MINUTE)
+  async handle(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const startedAt = Date.now();
+      while ((await this.runBatch()) > 0 && Date.now() - startedAt < CYCLE_BUDGET_MS);
+    } catch (error) {
+      this.logger.error(`No se pudo revisar la cola: ${safeReason(error)}`);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** Devuelve cuántos pases tomó. */
+  async runBatch(): Promise<number> {
+    const connected = this.health.connected();
+    if (!connected.length) return 0;
+    const vendix = await this.settings.platform();
+    const platforms = connected.filter((platform) => vendix.enabled && vendix[platform]);
+    if (!platforms.length) return 0;
+
+    const passes = await this.claim(platforms);
+    const issuers = new Map<number, BatchIssuer>();
+    for (const pass of passes) {
+      try {
+        const batch = issuers.get(pass.issuer_id) ?? (await this.open(pass.issuer_id));
+        issuers.set(pass.issuer_id, batch);
+        await this.sync(pass, batch);
+      } catch (error) {
+        await this.fail(pass, error);
+      }
+    }
+    return passes.length;
+  }
+
+  private claim(platforms: WalletPlatform[]): Promise<PassToSync[]> {
+    return this.prisma.$queryRaw<PassToSync[]>(Prisma.sql`
+      UPDATE loyalty_passes SET
+        attempts = attempts + 1,
+        next_attempt_at = now() + make_interval(mins => ${PASS_SYNC_LEASE_MINUTES}::int),
+        updated_at = now()
+      WHERE id IN (
+        SELECT p.id FROM loyalty_passes p
+          JOIN loyalty_wallet_issuers i ON i.id = p.issuer_id AND i.status = 'active'
+         WHERE p.platform IN (${Prisma.join(platforms)})
+           AND p.synced_version < p.content_version
+           AND p.status <> 'removed'
+           AND (p.next_attempt_at IS NULL OR p.next_attempt_at <= now())
+         ORDER BY p.next_attempt_at NULLS FIRST, p.id
+         LIMIT ${PASS_SYNC_BATCH}::int
+         FOR UPDATE OF p SKIP LOCKED
+      )
+      RETURNING id, issuer_id, platform, content_version, attempts`);
+  }
+
+  private async open(issuer_id: number): Promise<BatchIssuer> {
+    const issuer = await this.health.find(issuer_id);
+    return issuer?.status === 'active'
+      ? { issuer, credentials: this.health.credentials(issuer) }
+      : { issuer };
+  }
+
+  private async sync(pass: PassToSync, batch: BatchIssuer): Promise<void> {
+    const wallet = this.health.wallet(pass.platform);
+    if (!batch.credentials || !wallet) return this.release(pass);
+    try {
+      await wallet.sync(pass, batch.credentials, AbortSignal.timeout(PASS_SYNC_TIMEOUT_MS));
+    } catch (error) {
+      if (!(error instanceof PassIssuerRevokedError) || !batch.issuer) throw error;
+      batch.credentials = undefined;
+      await this.release(pass);
+      await this.health.revoke(batch.issuer, safeReason(error));
+      return;
+    }
+    // Si la tarjeta cambió mientras tanto, sigue pendiente con su versión nueva.
+    await this.prisma.loyalty_passes.updateMany({
+      where: { id: pass.id, synced_version: { lt: pass.content_version } },
+      data: {
+        synced_version: pass.content_version,
+        attempts: 0,
+        next_attempt_at: null,
+        last_error: null,
+      },
+    });
+  }
+
+  /** Vuelve a la cola sin gastar un intento: la falla no es de este pase. */
+  private async release(pass: PassToSync): Promise<void> {
+    await this.prisma.loyalty_passes.updateMany({
+      where: { id: pass.id, attempts: pass.attempts },
+      data: { attempts: { decrement: 1 }, next_attempt_at: null },
+    });
+  }
+
+  private async fail(pass: PassToSync, error: unknown): Promise<void> {
+    const reason = safeReason(error);
+    const wait =
+      PASS_SYNC_BACKOFF_MINUTES[Math.min(pass.attempts, PASS_SYNC_BACKOFF_MINUTES.length) - 1];
+    this.logger.warn(`Pase ${pass.id}, intento ${pass.attempts}: ${reason}`);
+    try {
+      await this.prisma.loyalty_passes.updateMany({
+        where: { id: pass.id, attempts: pass.attempts },
+        data: { last_error: reason, next_attempt_at: new Date(Date.now() + wait * 60_000) },
+      });
+      if (pass.attempts !== ATTEMPTS_TO_REPORT) return;
+      const issuer = await this.health.find(pass.issuer_id);
+      if (!issuer) return;
+      await this.health.report(issuer, {
+        dedupeKey: `loyalty-pass-sync:${issuer.id}`,
+        dedupeTtlSeconds: 7 * 24 * 60 * 60,
+        severity: 'warning',
+        title: `Hay tarjetas que no se actualizan en Google Wallet: «${issuer.label}»`,
+        summary: 'Se sigue intentando. Las ventas, los sellos y la tarjeta por enlace siguen igual.',
+        reason,
+      });
+    } catch (e) {
+      // El pase vuelve a la cola al terminar su tiempo apartado.
+      this.logger.error(`Pase ${pass.id}: no se anotó la falla (${safeReason(e)})`);
+    }
+  }
+}

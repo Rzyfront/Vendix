@@ -7817,6 +7817,36 @@ export const ErrorCodes = {
     devMessage:
       'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
   },
+  LOYALTY_ISSUER_NOT_FOUND: {
+    code: 'LOYALTY_ISSUER_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese emisor de billetera no existe.',
+  },
+  LOYALTY_ISSUER_KEY_INVALID: {
+    code: 'LOYALTY_ISSUER_KEY_INVALID',
+    httpStatus: 400,
+    devMessage: 'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  },
+  LOYALTY_ISSUER_CHECK_FAILED: {
+    code: 'LOYALTY_ISSUER_CHECK_FAILED',
+    httpStatus: 422,
+    devMessage: 'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  },
+  LOYALTY_ISSUER_REVOKED: {
+    code: 'LOYALTY_ISSUER_REVOKED',
+    httpStatus: 409,
+    devMessage: 'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  },
+  LOYALTY_ISSUER_ACTIVE_EXISTS: {
+    code: 'LOYALTY_ISSUER_ACTIVE_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  },
+  LOYALTY_ISSUER_CHANGED: {
+    code: 'LOYALTY_ISSUER_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  },
 
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)
