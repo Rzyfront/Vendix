@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
@@ -53,7 +54,10 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
   const nextAmount = () => 200_000 + ++sequence * 1_000;
 
   /** Una venta de mostrador ya cobrada y entregada. */
-  async function soldAtCounter(amount: number, opts: { at?: Date; method?: number; account?: number | null } = {}) {
+  async function soldAtCounter(
+    amount: number,
+    opts: { at?: Date; method?: number; account?: number | null; response?: Prisma.InputJsonObject } = {},
+  ) {
     sequence += 1;
     const at = opts.at ?? new Date();
     const order = await db.orders.create({
@@ -65,6 +69,7 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
           create: [{
             amount, state: 'succeeded', store_payment_method_id: opts.method ?? transferId,
             bank_account_id: opts.account === undefined ? accountId : opts.account, created_at: at, paid_at: at,
+            gateway_response: opts.response,
           }],
         },
       },
@@ -174,6 +179,18 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     expect(await loaded(transfer.ref)).toMatchObject({ collected: true, collected_state: 'pending' });
     expect((await loaded(cash.ref)).collected).toBeFalsy();
     expect((await loaded(old.ref)).collected).toBeFalsy();
+  });
+
+  it('hotel: lo que cobra la recepción se verifica; el anticipo o el pago en línea aplicado, no', async () => {
+    const folio = { folio_id: 1, accounting: 'customer_advance' };
+    const direct = await soldAtCounter(nextAmount(), { response: { lodging_folio: folio } });
+    expect(await loaded(direct.ref)).toMatchObject({ collected: true, collected_state: 'pending' });
+    for (const source of ['deposit', 'online_reservation_payment']) {
+      const applied = await soldAtCounter(nextAmount(), { response: { lodging_folio: { ...folio, source } } });
+      expect((await loaded(applied.ref)).collected).toBeFalsy();
+    }
+    await asOwner(() => actions.validate(direct.ref));
+    expect((await loaded(direct.ref)).collected_state).toBe('validated');
   });
 
   it('verificar con su aviso no mueve el dinero, avisa una vez y el aviso no sirve para otra venta', async () => {

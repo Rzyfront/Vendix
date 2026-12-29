@@ -49,13 +49,14 @@ const RECORD_COLUMNS = Prisma.sql`
  * dinero (`state`) no depende de la verificación.
  */
 export function paymentSourceSql(storeId: number): Prisma.Sql {
-  // Lo aplicado de un anticipo, un folio o una retención ya entró antes: se verifica donde entró.
+  // Lo aplicado de un anticipo o una retención ya entró antes: se verifica donde entró.
+  // En un folio, lo aplicado trae `source`; lo que cobra la recepción no, y se verifica aquí.
   const orderCollected = Prisma.sql`(
     p.created_at >= ${SINCE}
     AND p.state::text IN ('succeeded', 'captured', 'partially_refunded')
     AND sys.type::text = 'bank_transfer'
     AND p.gateway_response -> 'service_deposit' IS NULL
-    AND p.gateway_response -> 'lodging_folio' IS NULL
+    AND p.gateway_response #>> '{lodging_folio,source}' IS NULL
     AND p.gateway_response -> 'scheduled_order_retention' IS NULL
     AND p.gateway_response #>> '{service_rental,payment_request_id}' IS NULL
   )`;
