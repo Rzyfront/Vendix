@@ -211,6 +211,7 @@ import {
   applyGrossDiscountRetax,
   preDiscountTaxAmounts,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
   resolveGrossPromotionByLine,
   type GrossDiscountableLine,
@@ -10232,7 +10233,9 @@ export class OrdersService {
             );
     const retax =
       grossDiscount > 0
-        ? applyGrossDiscountRetax(discountable, grossByLine)
+        ? applyGrossDiscountRetax(discountable, grossByLine, {
+            keepUntouchedTax: hasCouponByLine(split, lines.length),
+          })
         : this.undiscountedPlannedLines(lines);
     const out = lines.map((line, i) => {
       const result = retax.lines[i];

@@ -43,6 +43,7 @@ const payments = (test: Case) => {
   jest.spyOn(svc, 'calculatePosPromotionQuote').mockResolvedValue(test.quote);
   jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
   jest.spyOn(svc, 'generateOrderNumber').mockResolvedValue('POS-41');
+  svc.taxes_service = { loadProductTaxAssignments: jest.fn().mockResolvedValue(new Map()) };
   svc.prisma = { orders: { findFirst: jest.fn().mockResolvedValue({ coupon_id: 9 }) } };
   return svc;
 };

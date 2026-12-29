@@ -215,6 +215,7 @@ import {
 import {
   applyGrossDiscountRetax,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
   resolveGrossPromotionByLine,
   type GrossDiscountableLine,
@@ -5460,7 +5461,9 @@ export class PaymentsService {
           totalGrossDiscount,
           lines.map((l) => l.grossOriginal),
         );
-    const retax = applyGrossDiscountRetax(lines, grossDiscountByLine);
+    const retax = applyGrossDiscountRetax(lines, grossDiscountByLine, {
+      keepUntouchedTax: hasCouponByLine(split, lines.length),
+    });
 
     orderItems.forEach((item, i) => {
       const lineResult = retax.lines[i];

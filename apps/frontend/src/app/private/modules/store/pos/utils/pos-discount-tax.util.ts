@@ -386,10 +386,20 @@ function grossDiscountByLine(
   return taken;
 }
 
-/** Rebaja la base de cada línea, recalcula su impuesto y cierra al centavo. */
-function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<number>) {
-  const taxOf = (line: DiscountLine, base: number): number =>
-    round2(sum(line.rates.map((rate) => round2(base * rate))));
+/**
+ * Rebaja la base de cada línea, recalcula su impuesto y cierra al centavo. Con
+ * `keepUntouchedTax` (cupón que va a sus líneas) las que no tienen descuento
+ * conservan su impuesto y no absorben centavos de otras.
+ */
+function retax(
+  lines: ReadonlyArray<DiscountLine>,
+  discounts: ReadonlyArray<number>,
+  keepUntouchedTax: boolean,
+) {
+  const taxOf = (i: number, base: number): number =>
+    keepUntouchedTax && !(discounts[i] > 0)
+      ? round2(lines[i].gross - lines[i].base)
+      : round2(sum(lines[i].rates.map((rate) => round2(base * rate))));
   let discountTotal = 0;
   const bases = lines.map((line, i) => {
     const discount = Math.max(0, Math.min(discounts[i], line.gross));
@@ -398,7 +408,7 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     return round2(Math.max(0, line.base * (1 - fraction)));
   });
   const target = Math.round((sum(lines.map((l) => l.gross)) - discountTotal) * 100);
-  const actual = Math.round(sum(lines.map((l, i) => bases[i] + taxOf(l, bases[i]))) * 100);
+  const actual = Math.round(sum(bases.map((base, i) => base + taxOf(i, base))) * 100);
   const residual = target - actual;
   // El centavo suelto lo absorbe la base de la línea mayor; si esa no cierra
   // (p. ej. quedó gratis), la de la siguiente con descuento. Una sola línea.
@@ -406,18 +416,18 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     .map((line, i) => ({ i, base: line.base }))
     .filter(({ base }) => base > 0)
     .sort((a, b) => b.base - a.base)
-    .filter(({ i }, k) => k === 0 || discounts[i] > 0);
+    .filter(({ i }, k) => (k === 0 && !keepUntouchedTax) || discounts[i] > 0);
   let best = { i: -1, base: 0, left: Math.abs(residual) };
   const span = Math.abs(residual) * 2 + 3;
   for (const { i } of candidates) {
     const line = lines[i];
     const current = bases[i];
-    const currentTax = taxOf(line, current);
+    const currentTax = taxOf(i, current);
     for (let step = 1; step <= span && best.left > 0; step++) {
       for (const cents of [step, -step]) {
         const base = round2(current + cents / 100);
         if (base < 0 || base > line.base) continue;
-        const delta = Math.round((base + taxOf(line, base) - current - currentTax) * 100);
+        const delta = Math.round((base + taxOf(i, base) - current - currentTax) * 100);
         const left = Math.abs(residual - delta);
         if (left < best.left) best = { i, base, left };
         if (left === 0) break;
@@ -425,14 +435,14 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     }
   }
   if (best.i >= 0) bases[best.i] = best.base;
-  const tax = round2(sum(lines.map((line, i) => taxOf(line, bases[i]))));
+  const tax = round2(sum(bases.map((base, i) => taxOf(i, base))));
   // Si ninguna base lo cierra, sale del impuesto: 1 ¢ por tarifa como máximo.
   const left = target - Math.round((sum(bases) + tax) * 100);
   const taxRows = lines.flatMap((line, i) =>
     line.rates.filter((rate) => bases[i] > 0 && round2(bases[i] * rate) > 0),
   ).length;
   return {
-    taxes: lines.map((line, i) => taxOf(line, bases[i])),
+    taxes: bases.map((base, i) => taxOf(i, base)),
     discount: round2(sum(lines.map((line, i) => round2(line.base - bases[i])))),
     tax: round2(tax + (Math.sign(left) * Math.min(Math.abs(left), taxRows)) / 100),
   };
@@ -490,7 +500,8 @@ function discountLines(
   );
   const byLine = promotionsByLine(items, promotions, promotionTotal, rules);
   const coupon = couponLines(items, discounts.filter((d) => !isPromotion(d)));
-  const result = retax(lines, grossDiscountByLine(gross, promotionTotal, byLine, restTotal, coupon));
+  const byCart = grossDiscountByLine(gross, promotionTotal, byLine, restTotal, coupon);
+  const result = retax(lines, byCart, coupon !== null);
   return { lines, grossTotal, result };
 }
 

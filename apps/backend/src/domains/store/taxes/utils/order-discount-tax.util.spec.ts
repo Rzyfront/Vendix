@@ -554,7 +554,15 @@ describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
       }
       if (gross.some((g, i) => cents(byLine[i]) > cents(g))) errors.push('pasa su valor');
       if (cents(sum(byLine)) !== cents(promotionTotal) + cents(couponTotal)) errors.push('no cierra');
-      const { totalBase, totalTax } = applyGrossDiscountRetax(lines, byLine);
+      const { totalBase, totalTax, lines: after } = applyGrossDiscountRetax(lines, byLine, {
+        keepUntouchedTax: couponTotal > 0 || wanted.some((w) => w > 0),
+      });
+      after.forEach((line, i) => {
+        const rows = round(sum(line.taxes.map((t) => t.amount)));
+        if (rows !== line.taxTotal || line.taxTotal < 0) errors.push(`filas ${i}`);
+        const own = round(lines[i].grossOriginal - lines[i].base);
+        if (!(byLine[i] > 0) && (line.base !== lines[i].base || line.taxTotal !== own)) errors.push(`tocó ${i}`);
+      });
       if (cents(totalBase + totalTax) !== cents(sum(gross)) - cents(sum(byLine))) errors.push('impuesto');
       if (errors.length) throw new Error(`venta ${n}: ${errors.join(', ')} ${JSON.stringify({ gross, promo, wanted, byLine })}`);
     }
@@ -564,7 +572,7 @@ describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
   const soda = { base: 6722.69, grossOriginal: 8000, taxRows: [{ rate: 0.19, tax_type: 'iva' }] };
   const lemonade = { base: 7407.41, grossOriginal: 8000, taxRows: [{ rate: 0.08, tax_type: 'inc' }] };
 
-  it('hamburguesa de regalo y gaseosa: INC 0 e IVA $1.277,31; hoy declararía $775,19', () => {
+  it('hamburguesa de regalo y gaseosa: INC 0 e IVA $1.277,31; repartido entre todo serían $775,18', () => {
     const split = { promotionTotal: 0, promotionByLine: null, couponTotal: 22000 };
     const own = applyGrossDiscountRetax(
       [burger, soda],
@@ -573,7 +581,7 @@ describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
     expect(own.lines.map((l) => l.taxTotal)).toEqual([0, 1277.31]);
     expect(round(own.totalBase + own.totalTax)).toBe(8000);
     const spread = applyGrossDiscountRetax([burger, soda], resolveGrossDiscountByLine([22000, 8000], split));
-    expect(spread.totalTax).toBe(775.19);
+    expect(spread.totalTax).toBe(775.18);
   });
 
   it.each([

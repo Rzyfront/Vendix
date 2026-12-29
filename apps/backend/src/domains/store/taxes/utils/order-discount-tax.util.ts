@@ -268,10 +268,27 @@ function closeWithTaxCents(
   }
 }
 
+/** ¿El cupón de este desglose va a sus propias líneas? Hoy, ninguno. */
+export function hasCouponByLine(
+  split: Pick<GrossDiscountSplit, 'couponByLine'> | null | undefined,
+  lineCount: number,
+): boolean {
+  const byLine = split?.couponByLine;
+  return byLine?.length === lineCount && byLine.some((v) => v > 0);
+}
+
+/**
+ * `keepUntouchedTax` (QUI-1492, solo con cupón por línea): una línea sin
+ * descuento conserva el impuesto que ya tenía y no absorbe centavos de otras.
+ * Sin esto, si el producto del cupón queda gratis nadie puede cerrar el
+ * redondeo de las líneas de varias unidades y la orden se va por centavos.
+ */
 export function applyGrossDiscountRetax(
   lines: GrossDiscountableLine[],
   grossDiscountByLine: number[],
+  { keepUntouchedTax = false }: { keepUntouchedTax?: boolean } = {},
 ): OrderDiscountProjection {
+  const isDiscounted = (i: number) => (grossDiscountByLine[i] || 0) > 0;
   const taxesOf = (line: GrossDiscountableLine, newBase: number) => {
     const taxes = line.taxRows.map((row) => ({
       rate: row.rate,
@@ -295,6 +312,13 @@ export function applyGrossDiscountRetax(
     const newBase = round2(Math.max(0, line.base * (1 - fraction)));
     const baseDiscount = round2(line.base - newBase);
     const { taxes, taxTotal } = taxesOf(line, newBase);
+    if (keepUntouchedTax && !isDiscounted(i) && taxes.length > 0) {
+      // La diferencia de redondeo va a la mayor tarifa, como en `preDiscountTaxAmounts`.
+      const own = round2(line.grossOriginal - line.base);
+      const highest = taxes.reduce((a, b) => (b.rate > a.rate ? b : a));
+      highest.amount = round2(highest.amount + own - taxTotal);
+      return { base: newBase, baseDiscount, taxes, taxTotal: own };
+    }
     return { base: newBase, baseDiscount, taxes, taxTotal };
   });
 
@@ -317,7 +341,7 @@ export function applyGrossDiscountRetax(
       .map((l, i) => ({ i, base: l.base }))
       .filter(({ i }) => lines[i].base > 0)
       .sort((a, b) => b.base - a.base)
-      .filter(({ i }, k) => k === 0 || (grossDiscountByLine[i] || 0) > 0);
+      .filter(({ i }, k) => (k === 0 && !keepUntouchedTax) || isDiscounted(i));
     let best: { i: number; nb: number; left: number } | null = null;
     const span = Math.abs(residual) * 2 + 3;
     // El ajuste va a UNA sola línea: no se reparte entre varias.
@@ -522,8 +546,9 @@ export function resolveGrossDiscountByLine(
   const gross = grossByLine.map((g) => Math.max(0, Number(g) || 0));
   const promotionTotal = round2(Math.max(0, Number(split.promotionTotal) || 0));
   const couponTotal = round2(Math.max(0, Number(split.couponTotal) || 0));
-  const alignedCoupon = alignedByLine(split.couponByLine, gross.length);
-  const couponByLine = alignedCoupon?.some((v) => v > 0) ? alignedCoupon : null;
+  const couponByLine = hasCouponByLine(split, gross.length)
+    ? split.couponByLine
+    : null;
   if (!couponByLine && !alignedByLine(split.promotionByLine, gross.length)) {
     const total = round2(promotionTotal + couponTotal);
     return total > 0 ? distributeAmount(total, gross) : gross.map(() => 0);

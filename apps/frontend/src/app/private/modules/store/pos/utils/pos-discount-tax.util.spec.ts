@@ -176,6 +176,7 @@ describe('contra las funciones del servidor', () => {
           couponTotal: giftTotal,
           couponByLine: gross.map((_, i) => (i === gift ? wanted : 0)),
         }),
+        { keepUntouchedTax: true },
       );
       const shown = discountedCartTotals(items, [
         promotion,
