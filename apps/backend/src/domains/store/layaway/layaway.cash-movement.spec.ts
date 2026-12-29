@@ -142,6 +142,7 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
     it.each([
       ['wallet', 'enabled'],
       ['wompi', 'enabled'],
+      ['addi', 'enabled'],
       ['cash_on_delivery', 'enabled'],
       ['cash', 'disabled'],
       ['card', 'archived'],

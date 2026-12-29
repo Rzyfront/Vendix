@@ -2927,8 +2927,13 @@ export class PosComponent {
         },
         error: (err: any) => {
           this.loading.set(false);
-          if (isLayawayAlreadySaved(err)) this.layawayRequestId = null;
           this.toastService.error(extractApiErrorMessage(err));
+          if (isLayawayAlreadySaved(err)) {
+            // Se muestra el que ya quedó: otro toque aquí crearía un segundo separado.
+            this.layawayRequestId = null;
+            this.onLayawayConfigClosed();
+            this.router.navigate(['/admin/orders/layaway']);
+          }
         },
       });
   }

@@ -564,7 +564,7 @@ export class LayawayConfigModalComponent {
   readonly method_hint = computed(() => {
     if (this.methods_status() === 'loading') return 'Cargando medios de pago…';
     if (this.methods_status() === 'error') {
-      return 'No pudimos cargar los medios de pago. Cierra esta ventana y vuelve a abrirla.';
+      return 'No pudimos cargar los medios de pago. Cierra esta ventana y vuelve a abrirla. Si sigue igual, pide a quien administra la tienda que revise tus permisos.';
     }
     if (!this.payment_methods().length) {
       return 'No hay medios de pago disponibles. Revísalos en Configuración › Métodos de pago.';

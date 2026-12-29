@@ -358,7 +358,7 @@
             @if (paymentMethodsStatus() === 'loading') {
               <p class="text-xs text-[var(--color-text-secondary)]">Cargando medios de pago…</p>
             } @else if (paymentMethodsStatus() === 'error') {
-              <p class="text-xs font-medium" style="color: var(--color-error)" data-testid="payment-method-hint">No pudimos cargar los medios de pago. Recarga la página e inténtalo de nuevo.</p>
+              <p class="text-xs font-medium" style="color: var(--color-error)" data-testid="payment-method-hint">No pudimos cargar los medios de pago. Recarga la página e inténtalo de nuevo. Si sigue igual, pide a quien administra la tienda que revise tus permisos.</p>
             } @else if (!paymentMethods().length) {
               <p class="text-xs font-medium" style="color: var(--color-error)" data-testid="payment-method-hint">No hay medios de pago disponibles. Revísalos en Configuración › Métodos de pago.</p>
             } @else if (paymentMethodId() === null) {

@@ -6,7 +6,7 @@ import {
 } from '../../reservations/components/service-stations/open-session-deposit/deposit-payment-methods.util';
 
 /** No se reciben en el mostrador: se confirman o se descuentan en su propio flujo. */
-const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
+const NOT_AT_THE_DESK = ['wompi', 'addi', 'wallet', 'cash_on_delivery'];
 
 /** Consulta de los medios con que se recibe dinero de un separado. */
 export const LAYAWAY_METHODS_QUERY = { state: PaymentMethodState.ENABLED, limit: 50 };

@@ -838,10 +838,11 @@ describe('POS — crear el plan separé', () => {
       destroyRef: { destroyed: false, onDestroy: () => () => undefined },
       toastService: { error: () => undefined, success: () => undefined },
       layawayService: { create },
+      router: { navigate: jasmine.createSpy('navigate') },
     });
   };
 
-  it('reintentar tras una falla de red lleva la misma clave; si ya se guardó distinto, la cambia', () => {
+  it('reintentar tras una falla de red lleva la misma clave; si ya se guardó distinto, cierra y muestra los separados', () => {
     const answers = [
       new HttpErrorResponse({ status: 0 }),
       new HttpErrorResponse({ status: 409, error: { error_code: 'LAY_REQUEST_CHANGED_001' } }),
@@ -851,9 +852,14 @@ describe('POS — crear el plan separé', () => {
       .createSpy('create')
       .and.callFake(() => throwError(() => answers.shift()));
     const component = build(create);
+    const navigate = component.router.navigate;
 
     component.onLayawayConfigSave(CONFIG);
+    expect(component.showLayawayConfigModal()).toBeTrue();
+    expect(navigate).not.toHaveBeenCalled();
     component.onLayawayConfigSave(CONFIG);
+    expect(component.showLayawayConfigModal()).toBeFalse();
+    expect(navigate).toHaveBeenCalledOnceWith(['/admin/orders/layaway']);
     component.onLayawayConfigSave(CONFIG);
 
     const [first, second, third] = create.calls.allArgs().map(([, key]) => key);

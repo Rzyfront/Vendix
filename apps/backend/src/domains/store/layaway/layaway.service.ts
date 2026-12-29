@@ -55,6 +55,7 @@ type LayawayEvent = [name: string, payload: Record<string, unknown>];
 const METHODS_NOT_RECEIVED_HERE: readonly string[] = [
   'wallet',
   'wompi',
+  'addi',
   'cash_on_delivery',
 ];
 
@@ -1054,7 +1055,8 @@ export class LayawayService {
       }
     }
 
-    return this.prisma.$transaction(async (tx: any) => {
+    const events: LayawayEvent[] = [];
+    const cancelled = await this.prisma.$transaction(async (tx: any) => {
       // Un abono que está entrando termina primero, y su dinero también se devuelve.
       await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
@@ -1125,8 +1127,8 @@ export class LayawayService {
         });
       }
 
-      // 5. Emitir evento (asiento: DR 2805 / CR según el método real)
-      this.eventEmitter.emit('layaway.cancelled', {
+      // 5. Avisar al terminar la transacción (asiento: DR 2805 / CR según el método real)
+      events.push(['layaway.cancelled', {
         store_id: plan.store_id,
         organization_id: context?.organization_id,
         plan_id: plan.id,
@@ -1139,7 +1141,7 @@ export class LayawayService {
         refund_method,
         cancellation_reason: dto.cancellation_reason,
         user_id: context?.user_id,
-      });
+      }]);
 
       return tx.layaway_plans.findUnique({
         where: { id: plan_id },
@@ -1148,6 +1150,8 @@ export class LayawayService {
         },
       });
     }, { timeout: 20_000, maxWait: 5_000 });
+    this.emitAll(events);
+    return cancelled;
   }
 
   /**
@@ -1220,7 +1224,8 @@ export class LayawayService {
   // ===== COMPLETE (manual) =====
 
   async complete(plan_id: number) {
-    return this.prisma.$transaction(async (tx: any) => {
+    const events: LayawayEvent[] = [];
+    const completed = await this.prisma.$transaction(async (tx: any) => {
       await this.lockPlan(tx, plan_id);
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
@@ -1260,13 +1265,13 @@ export class LayawayService {
       // Entrega de los productos: baja stock con movimiento y cierra reserva.
       await this.consumeReservedStock(plan, tx);
 
-      this.eventEmitter.emit('layaway.completed', {
+      events.push(['layaway.completed', {
         store_id: plan.store_id,
         plan_id: plan.id,
         plan_number: plan.plan_number,
         customer_id: plan.customer_id,
         total_amount: plan.total_amount,
-      });
+      }]);
 
       return tx.layaway_plans.findUnique({
         where: { id: plan_id },
@@ -1275,5 +1280,7 @@ export class LayawayService {
         },
       });
     });
+    this.emitAll(events);
+    return completed;
   }
 }

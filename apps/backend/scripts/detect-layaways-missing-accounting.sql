@@ -13,8 +13,10 @@
 --                              el dinero. En «false» la falta de asiento es normal:
 --                              no llevaba contabilidad automática.
 --
--- Qué NO sabe: si el contador ya corrigió la diferencia con un asiento manual. Se
--- revisa a mano antes de tocar nada.
+-- Qué NO sabe, y se revisa a mano antes de tocar nada:
+--   - si el contador ya corrigió la diferencia con un asiento manual;
+--   - si la tienda apagó los asientos de separados: sale con «true» en
+--     tienda_con_asientos aunque la falta de asiento sea por decisión suya.
 --
 -- La consulta no trae nombres de clientes.
 
