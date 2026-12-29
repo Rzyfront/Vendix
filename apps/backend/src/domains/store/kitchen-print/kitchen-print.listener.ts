@@ -11,6 +11,7 @@ import {
   type KitchenAutoFireRequest,
   type KitchenPrintRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
+import { PRINT_CHOICES_EVENT } from '../vendix-print/vendix-print.constants';
 import { KitchenAutoFireService } from './kitchen-auto-fire.service';
 import { KitchenPrintService } from './kitchen-print.service';
 
@@ -38,6 +39,12 @@ export class KitchenPrintListener {
         ? this.print.reconcileCancelled(request.cancelled_ticket_id)
         : this.print.dispatchPending(request.order_id),
     );
+  }
+
+  /** Alguien eligió en Impresoras qué imprime un equipo. */
+  @OnEvent(PRINT_CHOICES_EVENT)
+  async handleChoices({ store_id }: { store_id: number }): Promise<void> {
+    await this.inStore(store_id, () => this.print.dispatchWaiting());
   }
 
   @OnEvent(KITCHEN_AUTO_FIRE_EVENT)

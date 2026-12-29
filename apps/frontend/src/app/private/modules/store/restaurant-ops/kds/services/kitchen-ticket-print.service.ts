@@ -344,8 +344,9 @@ export class KitchenTicketPrintService {
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
       // Un resultado con documents 0 en 'automatic' = el comercio no
-      // auto-imprime (silencio); en 'explicit' es una hoja que no salió.
-      if (result === null || (trigger === 'explicit' && result.documents === 0)) {
+      // auto-imprime (silencio); en 'explicit' es una hoja que no salió, salvo que
+      // la persona haya cerrado la pregunta de dónde imprimir (`announced`).
+      if (result === null || (trigger === 'explicit' && result.documents === 0 && !result.announced)) {
         this.reportFailure(ticketId, onFailure);
       } else if (result.documents > 0) {
         onPrinted?.(ticketId);

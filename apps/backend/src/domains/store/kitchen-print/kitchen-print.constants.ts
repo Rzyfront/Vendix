@@ -13,10 +13,6 @@ export const DISPATCH_GIVE_UP_MS = 2 * MINUTE;
 export const DISPATCH_RECHECK_MS = 10 * SECOND;
 /** Cuánto se espera a que salga antes de avisar fuerte. */
 export const ALERT_AFTER_MS = 45 * SECOND;
-export const DEVICE_OFFLINE_AFTER_MS = 60 * SECOND;
-export const DEVICE_SEEN_THROTTLE_MS = 20 * SECOND;
-/** De a una: el plazo de una hoja no corre mientras se imprimen las anteriores. */
-export const DEVICE_MAX_TASKS = 1;
 /** Un programado se envía solo hasta que termina su franja, y como mínimo 2 h. */
 const SCHEDULED_SEND_WINDOW_MS = 2 * 60 * MINUTE;
 export const FINISHED_TASK_RETENTION_DAYS = 30;

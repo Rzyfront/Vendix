@@ -6,12 +6,16 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { PrintGatewayService } from '../../print-formats/services/print-gateway.service';
 import {
   AGENT_OFFLINE_AFTER_MS,
+  BROWSER_AGENT,
   DirectPrintFormat,
   JOB_IMAGES_FRESH_MS,
   JOB_TTL_MS,
   LOCAL_DOCUMENT_FORMAT,
   PRINT_JOB_REASONS,
   PrintNotice,
+  ROUTE_FORMATS,
+  RouteFormat,
+  SHEET_ROUTE_FORMATS,
   TEMPLATE_PAPER_FORMATS,
   isCertificate,
 } from '../vendix-print.constants';
@@ -25,17 +29,25 @@ import {
   PrintDestination,
   PrintDestinationsService,
   PrintResolveOptions,
-  PrintTarget,
+  copyKey,
+  sheetKey,
 } from './print-destinations.service';
 import { assertCanPrint, visibleJobs } from '../utils/print-access.util';
-import { PaperKind, SheetPage, isSheetPaper, sheetPageOf } from '../utils/print-paper.util';
+import {
+  PaperKind,
+  SheetPage,
+  isSheetPaper,
+  paperKindOf,
+  sheetPageOf,
+} from '../utils/print-paper.util';
+import { backupPlace, isPlaceReady } from '../utils/print-routing.util';
 import {
   finishSheet,
   isSafeLocalSheet,
   keepRowsWhole,
   noticesFor,
 } from '../utils/print-sheet.util';
-import { USABLE_PRINTER } from './print-routes.service';
+import { PLACE_VIEW, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
 /** Nunca incluye el documento ni la reserva: el panel no los necesita. */
 export const JOB_VIEW = {
@@ -55,7 +67,18 @@ export const JOB_VIEW = {
 
 export type PrintJobView = Prisma.print_jobsGetPayload<{ select: typeof JOB_VIEW }>;
 
-type RoutedDestination = PrintDestination & { target: PrintTarget };
+const OWN_JOB = {
+  id: true,
+  format_type: true,
+  document_id: true,
+  printer_id: true,
+  copies: true,
+  status: true,
+  claim_id: true,
+  content_html: true,
+  content_meta: true,
+  created_at: true,
+} as const satisfies Prisma.print_jobsSelect;
 
 /** Estados en los que una persona puede decidir qué hacer con el trabajo. */
 const OPEN_FOR_DECISION = ['pending', 'failed', 'needs_review'] as const;
@@ -70,6 +93,7 @@ export class PrintJobsService {
     private readonly gateway: PrintGatewayService,
     private readonly destinations: PrintDestinationsService,
     private readonly hub: PrintAgentHubService,
+    private readonly routes: PrintRoutesService,
   ) {}
 
   /**
@@ -89,14 +113,22 @@ export class PrintJobsService {
     const storeId = this.requireStoreId();
     assertCanPrint(dto.format_type);
     const sheets = await this.destinations.resolve(dto, options);
-    if (sheets.every((s) => s.target === null)) {
+    if (sheets.every((s) => s.targets.length === 0)) {
       return { jobs: [], browser_documents: [dto.document_id] };
     }
 
     const keyOf = (sheet: PrintDestination) =>
       [dto.trigger, dto.format_type, sheet.document_id, dto.request_id].filter(Boolean).join('|');
-    const routed = sheets.filter((s): s is RoutedDestination => s.target !== null);
-    const keys = routed.map(keyOf);
+    // La primera impresora lleva la clave de siempre: si entre dos envíos del mismo
+    // pedido cambió el destino, la hoja no entra dos veces.
+    const routed = sheets.flatMap((sheet) =>
+      sheet.targets.map((target, i) => ({
+        sheet,
+        target,
+        dedupe_key: i === 0 ? keyOf(sheet) : copyKey(keyOf(sheet), target.printer_id),
+      })),
+    );
+    const keys = routed.map((r) => r.dedupe_key);
     const existing = await this.prisma.print_jobs.findMany({
       where: { dedupe_key: { in: keys } },
       select: { dedupe_key: true },
@@ -106,10 +138,9 @@ export class PrintJobsService {
     // Se arma todo antes de guardar: si una hoja falla no queda media comanda.
     const byTemplate = (TEMPLATE_PAPER_FORMATS as readonly string[]).includes(dto.format_type);
     const rows: Prisma.print_jobsCreateManyInput[] = [];
-    for (const sheet of routed) {
-      const dedupe_key = keyOf(sheet);
+    for (const { sheet, target, dedupe_key } of routed) {
       if (known.has(dedupe_key)) continue;
-      const { paper_width_mm, copies, ...printer } = sheet.target;
+      const { paper_width_mm, copies, ...printer } = target;
       const { template_copies, ...content } = await this.build(
         dto.format_type,
         sheet.document_id,
@@ -120,6 +151,8 @@ export class PrintJobsService {
       if (
         sheetPrinter ? !content.content_meta.page : byTemplate && !content.content_meta.is_roll
       ) {
+        // La copia no cabe en esa impresora: sale solo la hoja principal.
+        if (target !== sheet.targets[0]) continue;
         // La plantilla cambió de papel y su impresora no lo tiene: como hoy.
         return { jobs: [], browser_documents: [dto.document_id] };
       }
@@ -147,7 +180,7 @@ export class PrintJobsService {
         orderBy: { id: 'asc' },
         select: JOB_VIEW,
       }),
-      browser_documents: sheets.filter((s) => !s.target).map((s) => s.document_id),
+      browser_documents: sheets.filter((s) => s.targets.length === 0).map((s) => s.document_id),
     };
   }
 
@@ -160,41 +193,45 @@ export class PrintJobsService {
     const certificate = isCertificate(dto.document) ? dto.document : null;
     const format_type = certificate ?? LOCAL_DOCUMENT_FORMAT;
     assertCanPrint(format_type);
-    const { target, cash_register_id } = certificate
-      ? { target: await this.destinations.resolveCertificate(certificate), cash_register_id: null }
-      : await this.destinations.resolveLocal(dto.order_id ?? null);
-    if (!target || isSheetPaper(target.paper_width_mm) !== !!certificate) return { job: null };
+    const { targets, cash_register_id } = await this.destinations.resolveLocal(
+      dto.document,
+      dto.order_id ?? null,
+    );
+    const [main, ...others] = targets;
+    const fits = (width: number) => isSheetPaper(width) === !!certificate;
+    if (!main || !fits(main.paper_width_mm)) return { job: null };
     const page = certificate && sheetPageOf(dto.html);
     if (!isSafeLocalSheet(dto.html) || (certificate && !page)) {
       throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_SHEET_INVALID_001);
     }
-    const { paper_width_mm: _, copies, ...printer } = target;
     const dedupe_key = `manual|${dto.document}|${dto.document_id}|${dto.request_id}`;
-    await this.insert([
-      {
-        store_id: storeId,
-        ...printer,
-        copies: copies ?? dto.copies,
-        format_type,
-        document_id: `${dto.document}:${dto.document_id}`,
-        cash_register_id,
-        title: dto.title,
-        dedupe_key,
-        content_html: page ? keepRowsWhole(dto.html) : dto.html,
-        // `local`: no hay de dónde volver a armarla, un reintento imprime lo guardado.
-        content_meta: page
-          ? { ...sheetMeta(page), local: true }
-          : {
-              width_mm: dto.width_mm,
-              printable_width_mm: dto.printable_width_mm,
-              content_width_mm: dto.content_width_mm,
-              is_roll: true,
-              local: true,
-            },
-        expires_at: new Date(Date.now() + JOB_TTL_MS),
-        created_by: RequestContextService.getUserId() ?? null,
-      },
-    ]);
+    await this.insert(
+      [main, ...others.filter((target) => fits(target.paper_width_mm))].map(
+        ({ paper_width_mm: _, copies, ...printer }, i) => ({
+          store_id: storeId,
+          ...printer,
+          copies: copies ?? dto.copies,
+          format_type,
+          document_id: `${dto.document}:${dto.document_id}`,
+          cash_register_id,
+          title: dto.title,
+          dedupe_key: i === 0 ? dedupe_key : copyKey(dedupe_key, printer.printer_id),
+          content_html: page ? keepRowsWhole(dto.html) : dto.html,
+          // `local`: no hay de dónde volver a armarla, un reintento imprime lo guardado.
+          content_meta: page
+            ? { ...sheetMeta(page), local: true }
+            : {
+                width_mm: dto.width_mm,
+                printable_width_mm: dto.printable_width_mm,
+                content_width_mm: dto.content_width_mm,
+                is_roll: true,
+                local: true,
+              },
+          expires_at: new Date(Date.now() + JOB_TTL_MS),
+          created_by: RequestContextService.getUserId() ?? null,
+        }),
+      ),
+    );
     return {
       job: await this.prisma.print_jobs.findFirst({ where: { dedupe_key }, select: JOB_VIEW }),
     };
@@ -236,8 +273,8 @@ export class PrintJobsService {
     };
   }
 
-  /** «Imprimir prueba»: hoja con tildes y el ancho configurado. */
-  async printTest(printerId: number, requestId: string): Promise<PrintJobView> {
+  /** «Imprimir prueba»: hoja con tildes, el ancho configurado y qué se está probando. */
+  async printTest(printerId: number, requestId: string, label?: string): Promise<PrintJobView> {
     const storeId = this.requireStoreId();
     const printer = await this.usablePrinter(printerId);
     const dedupe_key = `test|${printer.id}|${requestId}`;
@@ -247,9 +284,9 @@ export class PrintJobsService {
         printer_id: printer.id,
         agent_id: printer.agent_id,
         document_id: 'test',
-        title: 'Hoja de prueba',
+        title: label ? `Prueba: ${label}` : 'Hoja de prueba',
         dedupe_key,
-        ...testSheet(printer.paper_width_mm),
+        ...testSheet(printer.paper_width_mm, label),
         expires_at: new Date(Date.now() + JOB_TTL_MS),
         created_by: RequestContextService.getUserId() ?? null,
       },
@@ -264,7 +301,22 @@ export class PrintJobsService {
   private async insert(rows: Prisma.print_jobsCreateManyInput[]): Promise<void> {
     if (rows.length === 0) return;
     await this.prisma.print_jobs.createMany({ data: rows, skipDuplicates: true });
-    for (const agentId of new Set(rows.map((r) => r.agent_id))) this.hub.notify(agentId, 'jobs');
+    await this.wake([...new Set(rows.map((r) => r.agent_id))]);
+  }
+
+  /**
+   * Avisa que hay trabajo. La app tiene su conexión; un equipo con navegador se
+   * entera por el aviso de las pantallas y pregunta qué le toca.
+   */
+  private async wake(agentIds: number[]): Promise<void> {
+    for (const id of agentIds) this.hub.notify(id, 'jobs');
+    const browsers: Array<{ id: number }> = await this.prisma.print_agents.findMany({
+      where: { id: { in: agentIds }, kind: BROWSER_AGENT },
+      select: { id: true },
+    });
+    for (const { id } of browsers) {
+      this.hub.notifyPanel(this.requireStoreId(), { type: 'print_agent.updated', data: { id } });
+    }
   }
 
   // ------------------------------------------------------------------ consulta
@@ -301,10 +353,18 @@ export class PrintJobsService {
    * directo, a qué impresoras se puede mandar, cuántas fallas hay sin resolver y
    * cuántas hojas esperan a un equipo desconectado.
    */
-  async summary() {
+  async summary(deviceKey?: string) {
     await this.settleOverdue();
     const onlineSince = new Date(Date.now() - AGENT_OFFLINE_AFTER_MS);
-    const [printers, routes, needsAttention, waitingOffline] = await Promise.all([
+    const [general, routes, thisAgent, printers, needsAttention, waitingOffline] = await Promise.all([
+      this.routes.generalAgents(),
+      this.routes.activeRoutesByFormat(),
+      deviceKey
+        ? this.prisma.print_agents.findFirst({
+            where: { installation_id: deviceKey, kind: BROWSER_AGENT, revoked_at: null },
+            select: { id: true, name: true },
+          })
+        : null,
       this.prisma.print_printers.findMany({
         where: USABLE_PRINTER,
         orderBy: { id: 'asc' },
@@ -315,10 +375,6 @@ export class PrintJobsService {
           is_available: true,
           agent: { select: { name: true, last_seen_at: true } },
         },
-      }),
-      this.prisma.print_routes.findMany({
-        where: { printer: USABLE_PRINTER },
-        select: { format_type: true },
       }),
       this.prisma.print_jobs.count({
         where: { ...visibleJobs(), status: { in: ['failed', 'needs_review'] } },
@@ -334,7 +390,9 @@ export class PrintJobsService {
       }),
     ]);
     return {
-      direct_formats: [...new Set(routes.map((r) => r.format_type))],
+      direct_formats: directFormats([...routes.keys()], general),
+      /** Este navegador, si es un equipo que imprime. */
+      this_agent: thisAgent,
       needs_attention: needsAttention,
       waiting_offline: waitingOffline,
       printers: printers.map((p) => ({
@@ -376,7 +434,7 @@ export class PrintJobsService {
       where: { status: 'queued', print_job_ids: { has: id } },
       data: { alerted_at: null, queued_at: new Date() },
     });
-    this.hub.notify(printer.agent_id, 'jobs');
+    await this.wake([printer.agent_id]);
     return this.publish(id);
   }
 
@@ -473,18 +531,7 @@ export class PrintJobsService {
   private async ownJob(id: number) {
     const job = await this.prisma.print_jobs.findFirst({
       where: { id },
-      select: {
-        id: true,
-        format_type: true,
-        document_id: true,
-        printer_id: true,
-        copies: true,
-        status: true,
-        claim_id: true,
-        content_html: true,
-        content_meta: true,
-        created_at: true,
-      },
+      select: OWN_JOB,
     });
     if (!job) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_NOT_FOUND_001);
     assertCanPrint(job.format_type);
@@ -567,8 +614,72 @@ export class PrintJobsService {
             },
       });
       if (count === 0) continue;
-      if (requeue) this.hub.notify(job.agent_id, 'jobs');
+      if (requeue) await this.wake([job.agent_id]);
       else await this.publish(job.id);
+    }
+    await this.moveToBackup(now);
+  }
+
+  /**
+   * Respaldo: pasa a ese equipo lo que el principal no pudo sacar. Solo lo que es
+   * seguro que no salió: lo que nadie empezó a imprimir (`pending`: el equipo está
+   * apagado o sin impresora) y lo que su equipo contestó que falló. Lo que quedó «por
+   * verificar» no se toca: pudo salir. Un navegador abierto que no la pide tampoco la va
+   * a sacar: quien tiene la sesión no puede verla. Una hoja se mueve una sola vez, y nunca al
+   * equipo que ya saca su copia.
+   */
+  private async moveToBackup(now: Date): Promise<void> {
+    const general = await this.routes.generalAgents();
+    const backup = general.find((agent) => agent.is_backup);
+    if (!backup) return;
+    const stuck = await this.prisma.print_jobs.findMany({
+      where: {
+        status: { in: ['pending', 'failed'] },
+        agent_id: { not: backup.id },
+        format_type: { not: null },
+        expires_at: { gt: now },
+      },
+      orderBy: { id: 'asc' },
+      take: 50,
+      select: { ...OWN_JOB, agent_id: true, dedupe_key: true, updated_at: true, printer: { select: PLACE_VIEW } },
+    });
+    for (const job of stuck) {
+      if (job.content_html === null) continue;
+      const ignored =
+        job.printer.agent.kind === BROWSER_AGENT &&
+        now.getTime() - job.updated_at.getTime() > AGENT_OFFLINE_AFTER_MS;
+      if (job.status === 'pending' && isPlaceReady(job.printer, now.getTime()) && !ignored) continue;
+      const place = backupPlace(general, paperOf(job.content_meta));
+      if (!place || !isPlaceReady(place, now.getTime())) continue;
+      const key = sheetKey(job.dedupe_key);
+      const there: Array<{ dedupe_key: string }> = await this.prisma.print_jobs.findMany({
+        where: {
+          agent_id: backup.id,
+          dedupe_key: { startsWith: key },
+          status: { not: 'cancelled' },
+        },
+        select: { dedupe_key: true },
+      });
+      if (there.some((other) => sheetKey(other.dedupe_key) === key)) continue;
+      const rebuilt = await this.rebuildIfNeeded(job, place.paper_width_mm);
+      const { count } = await this.prisma.print_jobs.updateMany({
+        // Repite lo leído: su equipo pudo volver y tomarla, o alguien ya decidió.
+        where: { id: job.id, status: job.status, agent_id: job.agent_id, printer_id: job.printer_id },
+        data: {
+          ...rebuilt,
+          status: 'pending',
+          printer_id: place.id,
+          agent_id: backup.id,
+          claim_id: null,
+          lease_expires_at: null,
+          printing_started_at: null,
+          error_code: null,
+          error_message: null,
+        },
+      });
+      if (count === 0) continue;
+      await this.wake([backup.id]);
+      await this.publish(job.id);
     }
   }
 
@@ -615,6 +726,24 @@ export class PrintJobsService {
 const paperOf = (contentMeta: Prisma.JsonValue): PaperKind =>
   (contentMeta as { page?: SheetPage } | null)?.page ? 'sheet' : 'roll';
 
+/** Documentos que pueden salir directo. De más no estorba: el servidor decide al enviar. */
+function directFormats(
+  ruled: RouteFormat[],
+  general: Awaited<ReturnType<PrintRoutesService['generalAgents']>>,
+): RouteFormat[] {
+  const papers = new Set(
+    general.flatMap((agent) => agent.printers.map((p) => paperKindOf(p.paper_width_mm))),
+  );
+  const covered = ROUTE_FORMATS.filter((format) => {
+    if (isCertificate(format)) return papers.has('sheet');
+    const eitherPaper = (TEMPLATE_PAPER_FORMATS as readonly string[]).includes(format);
+    return papers.has('roll') || (eitherPaper && papers.has('sheet'));
+  });
+  const formats = new Set<RouteFormat>([...ruled, ...covered]);
+  if (formats.has(LOCAL_DOCUMENT_FORMAT)) SHEET_ROUTE_FORMATS.forEach((f) => formats.add(f));
+  return [...formats];
+}
+
 const sheetMeta = (page: SheetPage) => ({
   width_mm: page.width_mm,
   is_roll: false,
@@ -627,19 +756,23 @@ const TEST_PAGE: SheetPage = {
   margins: { top: 15, right: 15, bottom: 15, left: 15 },
 };
 
-function testSheet(widthMm: number) {
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function testSheet(widthMm: number, label?: string) {
+  const what = label ? `<p><b>${escapeHtml(label)}</b></p>` : '';
   if (isSheetPaper(widthMm)) {
     const content_html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Hoja de prueba</title><style>
 @page{size:${TEST_PAGE.width_mm}mm ${TEST_PAGE.height_mm}mm;margin:${TEST_PAGE.margins.top}mm}
 body{margin:0;font:14px Arial,sans-serif;color:#000}
 h1{font-size:24px;margin:0 0 4mm}p{margin:0 0 3mm}.marco{border:1px solid #000;padding:8mm}
-</style></head><body><div class="marco"><h1>Vendix Print</h1><p>La impresora de hojas funciona.</p><p>áéíóú ÁÉÍÓÚ ñ Ñ ü ¿? ¡! $ 12.500</p><p>El recuadro debe verse completo por los cuatro lados.</p></div></body></html>`;
+</style></head><body><div class="marco"><h1>Vendix Print</h1>${what}<p>La impresora de hojas funciona.</p><p>áéíóú ÁÉÍÓÚ ñ Ñ ü ¿? ¡! $ 12.500</p><p>El recuadro debe verse completo por los cuatro lados.</p></div></body></html>`;
     return { content_html, content_meta: sheetMeta(TEST_PAGE) };
   }
   const content_html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Hoja de prueba</title><style>
 @page{size:${widthMm}mm auto;margin:0}
 body{margin:0 auto;padding:2mm 4mm;width:${widthMm - 8}mm;box-sizing:border-box;font:12px Arial,sans-serif;color:#000;text-align:center}
 h1{font-size:16px;margin:0 0 2mm}p{margin:0 0 2mm}
-</style></head><body><h1>Vendix Print</h1><p>La impresora funciona.</p><p>áéíóú ÁÉÍÓÚ ñ Ñ ü ¿? ¡! $ 12.500</p><p>Papel de ${widthMm} mm</p></body></html>`;
+</style></head><body><h1>Vendix Print</h1>${what}<p>La impresora funciona.</p><p>áéíóú ÁÉÍÓÚ ñ Ñ ü ¿? ¡! $ 12.500</p><p>Papel de ${widthMm} mm</p></body></html>`;
   return { content_html, content_meta: { width_mm: widthMm, is_roll: true } };
 }

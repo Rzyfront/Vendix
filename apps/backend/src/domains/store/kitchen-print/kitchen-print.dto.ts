@@ -10,12 +10,6 @@ import {
   MaxLength,
 } from 'class-validator';
 
-/** Clave que guarda el navegador de ese equipo. */
-export class KitchenPrintDeviceKeyDto {
-  @IsUUID()
-  device_key!: string;
-}
-
 export class KitchenPrintStatusQueryDto {
   @IsOptional()
   @IsUUID()
@@ -32,7 +26,11 @@ export class KitchenPrintOrderQueryDto {
 }
 
 /** «Este equipo imprime las comandas». */
-export class MarkKitchenPrintDeviceDto extends KitchenPrintDeviceKeyDto {
+export class MarkKitchenPrintDeviceDto {
+  /** Clave que guarda el navegador de ese equipo. */
+  @IsUUID()
+  device_key!: string;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)

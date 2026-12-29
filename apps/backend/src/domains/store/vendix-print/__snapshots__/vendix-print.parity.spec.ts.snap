@@ -1,0 +1,989 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid barra 1`] = `
+{
+  "Barra apagada": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid cocina 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→navegador",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra lista": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→navegador",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→navegador",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin papel": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→navegador",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×2",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid cocina y barra 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→navegador",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra lista": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin papel": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×2",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×2",
+    "70→Principal×2",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×2",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid general 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid general y barra 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Propia×2",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid sin reglas 1`] = `
+{
+  "Barra apagada": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina hybrid área borrada y general 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical barra 1`] = `
+{
+  "Barra apagada": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70:station:12→Propia×2 70:station:11→navegador",
+    "70:station:12→Propia×2 70:station:11→navegador",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra lista, sale sola": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin conexión": [
+    "70:station:12→Propia×2 70:station:11→navegador",
+    "70:station:12→Propia×2 70:station:11→navegador",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin papel": [
+    "70:station:12→Propia×2 70:station:11→navegador",
+    "70:station:12→Propia×2 70:station:11→navegador",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin papel, sale sola": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical cocina 1`] = `
+{
+  "Barra apagada": [
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra apagada, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "71:station:12:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra lista, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "71:station:12:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "71:station:12:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin papel, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "71:station:12:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical cocina y barra 1`] = `
+{
+  "Barra apagada": [
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "70:station:11→Principal×2 70:station:12→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra apagada, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "70:station:11→Principal×2 70:station:12→Principal×1",
+    "71:station:12:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra lista, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin conexión": [
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin papel": [
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin papel, sale sola": [
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "70:station:11→Principal×2 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical general 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical general y barra 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra lista, sale sola": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin conexión": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin papel": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+  "Barra sin papel, sale sola": [
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "70:station:11→Principal×1 70:station:12→Propia×2",
+    "71:station:12:round→Propia×2",
+    "70:correction:2:1:3→Propia×2",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical sin reglas 1`] = `
+{
+  "Barra apagada": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→navegador",
+    "70→navegador",
+    "71:round→navegador",
+    "70:correction:2:1:3→navegador",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado comandas, cocina physical área borrada y general 1`] = `
+{
+  "Barra apagada": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra apagada, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra lista, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin conexión, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+  "Barra sin papel, sale sola": [
+    "70→Principal×1",
+    "70→Principal×1",
+    "71:round→Principal×1",
+    "70:correction:2:1:3→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado tickets, cierres y hojas de pantalla: caja 31 1`] = `
+{
+  "Propia apagada": [
+    "50→Principal×1",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia lista": [
+    "50→Principal×1",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia sin conexión": [
+    "50→Principal×1",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia sin papel": [
+    "50→Principal×1",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado tickets, cierres y hojas de pantalla: caja borrada 1`] = `
+{
+  "Propia apagada": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia lista": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia sin conexión": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia sin papel": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado tickets, cierres y hojas de pantalla: cajas 31 y 32 1`] = `
+{
+  "Propia apagada": [
+    "50→Principal×1",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia lista": [
+    "50→Principal×1",
+    "50→Propia×1",
+    "50→navegador",
+    "50→Propia×1",
+    "81→Propia×1",
+    "60→navegador",
+    "pre_bill:cart→Propia×1",
+  ],
+  "Propia sin conexión": [
+    "50→Principal×1",
+    "50→Propia×1",
+    "50→navegador",
+    "50→Propia×1",
+    "81→Propia×1",
+    "60→navegador",
+    "pre_bill:cart→Propia×1",
+  ],
+  "Propia sin papel": [
+    "50→Principal×1",
+    "50→Propia×1",
+    "50→navegador",
+    "50→Propia×1",
+    "81→Propia×1",
+    "60→navegador",
+    "pre_bill:cart→Propia×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado tickets, cierres y hojas de pantalla: general 1`] = `
+{
+  "Propia apagada": [
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "81→Principal×1",
+    "60→navegador",
+    "pre_bill:cart→Principal×1",
+  ],
+  "Propia lista": [
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "81→Principal×1",
+    "60→Propia×1",
+    "pre_bill:cart→Principal×1",
+  ],
+  "Propia sin conexión": [
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "81→Principal×1",
+    "60→Propia×1",
+    "pre_bill:cart→Principal×1",
+  ],
+  "Propia sin papel": [
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "81→Principal×1",
+    "60→Propia×1",
+    "pre_bill:cart→Principal×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado tickets, cierres y hojas de pantalla: general y caja 32 1`] = `
+{
+  "Propia apagada": [
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "50→Principal×1",
+    "81→Principal×1",
+    "60→navegador",
+    "pre_bill:cart→Principal×1",
+  ],
+  "Propia lista": [
+    "50→Principal×1",
+    "50→Propia×1",
+    "50→Principal×1",
+    "50→Propia×1",
+    "81→Propia×1",
+    "60→navegador",
+    "pre_bill:cart→Propia×1",
+  ],
+  "Propia sin conexión": [
+    "50→Principal×1",
+    "50→Propia×1",
+    "50→Principal×1",
+    "50→Propia×1",
+    "81→Propia×1",
+    "60→navegador",
+    "pre_bill:cart→Propia×1",
+  ],
+  "Propia sin papel": [
+    "50→Principal×1",
+    "50→Propia×1",
+    "50→Principal×1",
+    "50→Propia×1",
+    "81→Propia×1",
+    "60→navegador",
+    "pre_bill:cart→Propia×1",
+  ],
+}
+`;
+
+exports[`QUI-1494 — las reglas actuales dan el mismo resultado tickets, cierres y hojas de pantalla: sin reglas 1`] = `
+{
+  "Propia apagada": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia lista": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia sin conexión": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+  "Propia sin papel": [
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "50→navegador",
+    "81→navegador",
+    "60→navegador",
+    "local→navegador",
+  ],
+}
+`;
