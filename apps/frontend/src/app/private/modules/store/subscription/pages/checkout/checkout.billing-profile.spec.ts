@@ -545,6 +545,22 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
     expect(sentProfile()?.tax_id).toBe('900123456');
   });
 
+  it('QUI-1483: un correo mal escrito se marca, recibe el foco y no cobra; vacío sí se acepta', async () => {
+    await setup({ ...PROFILE, email: 'facturacion-arroba-empresa' });
+
+    await pay();
+
+    const input = field('Correo de facturación')!;
+    expect(document.activeElement).toBe(input);
+    expectLinkedError(input, 'Revisa el correo');
+    expect(service.checkoutCommit).not.toHaveBeenCalled();
+
+    await type(input as HTMLInputElement, '');
+    expect(el('#billing-email-error')).toBeNull();
+    await pay();
+    expect(service.checkoutCommit).toHaveBeenCalledTimes(1);
+  });
+
   it('los datos demasiado cortos dicen el mínimo que falta y no cobran', async () => {
     await setup({ ...PROFILE, legal_name: 'AB', tax_id: '1234' });
 

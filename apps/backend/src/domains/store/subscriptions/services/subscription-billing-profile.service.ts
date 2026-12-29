@@ -290,20 +290,26 @@ export class SubscriptionBillingProfileService {
     const orgFiscalData = ((org?.organization_settings as any)?.settings
       ?.fiscal_data ?? null) as Record<string, unknown> | null;
 
-    // NIT y razón social resueltos por el resolvedor único — la ÚNICA fuente —
-    // en su variante PERMISIVA. Esta es una superficie de LECTURA/EDICIÓN: el
-    // cliente abre la sección fiscal del checkout justamente para completar lo
-    // que le falta. Con el resolvedor estricto, `get()` lanzaba
-    // «No hay municipio DIAN para el NIT …» y la sección quedaba inaccesible
-    // para los tenants que más necesitan llenarla. La emisión sigue usando el
-    // resolvedor estricto; ver la nota de asimetría lectura/emisión en
-    // `fiscal-identity.helper.ts`.
+    // Se muestra la identidad con la que esta suscripción SE FACTURA: las
+    // columnas que escribe `save()` y lee `SubscriptionFiscalService`. Con
+    // `fiscal_data` por delante, tras pagar con una cédula la tarjeta mostraba
+    // «Cédula» con el NIT anterior (QUI-1483), y volver a pagar lo guardaba.
+    // El JSON solo respalda la columna vacía. `save()` no lo toca: es la
+    // identidad con la que el cliente factura a los suyos.
+    //
+    // Resolvedor PERMISIVO: es una superficie de lectura/edición y el estricto
+    // lanzaba justo a quien viene a completar lo que le falta. Ver la nota de
+    // asimetría lectura/emisión en `fiscal-identity.helper.ts`.
+    const invoicedNit = org?.tax_id?.trim();
+    const invoicedName = org?.legal_name?.trim();
     const { identity } = tryResolveTenantFiscalIdentity({
-      nit: org?.tax_id ?? '',
-      fiscal_data: orgFiscalData,
-      organization: org
-        ? { legal_name: org.legal_name, name: org.name }
-        : null,
+      nit: '',
+      fiscal_data: {
+        ...orgFiscalData,
+        ...(invoicedNit ? { nit: invoicedNit } : {}),
+        ...(invoicedName ? { legal_name: invoicedName } : {}),
+      },
+      organization: org ? { name: org.name } : null,
     });
 
     // Misma cascada que usa la emisión para el adquiriente: fiscal → cualquier

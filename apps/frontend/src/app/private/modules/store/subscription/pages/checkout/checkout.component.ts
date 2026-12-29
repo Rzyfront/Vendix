@@ -97,6 +97,9 @@ const BILLING_DOCUMENT_DIGITS_DEFAULT: readonly [number, number] = [5, 15];
 /** El NIT de una empresa tiene 9 dígitos: con 10 trae el DV pegado. */
 const BILLING_COMPANY_NIT_DIGITS: readonly [number, number] = [8, 9];
 
+/** El mismo criterio con el que el servidor frena el pago. */
+const BILLING_EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+
 /** Números de relleno que el servidor rechaza antes de cobrar. */
 const isPlaceholderDocument = (digits: string): boolean =>
   /^(\d)\1+$/.test(digits) ||
@@ -528,8 +531,8 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                           DIAN: el NIT o documento es obligatorio para
                           generarla. Los campos con * son obligatorios.
                         } @else {
-                          Emitimos la factura electrónica de este cobro a nombre
-                          de esta empresa.
+                          Emitimos la factura electrónica de este cobro con estos
+                          datos.
                         }
                       </p>
                     </div>
@@ -714,18 +717,28 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                       </label>
                     }
 
-                    <label class="flex flex-col gap-1 sm:col-span-2">
-                      <span class="text-xs font-medium text-text-secondary">
-                        Correo de facturación
-                      </span>
-                      <input
-                        type="email"
-                        [value]="billingEmail()"
-                        (input)="setBillingField(billingEmail, $event)"
-                        placeholder="facturacion@empresa.com"
-                        class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
-                      />
-                    </label>
+                    <div class="flex flex-col gap-1 sm:col-span-2">
+                      <label class="flex flex-col gap-1">
+                        <span class="text-xs font-medium text-text-secondary">
+                          Correo de facturación
+                        </span>
+                        <input
+                          #billingEmailInput
+                          type="email"
+                          [value]="billingEmail()"
+                          (input)="setBillingField(billingEmail, $event)"
+                          placeholder="facturacion@empresa.com"
+                          [attr.aria-invalid]="billingEmailError() ? 'true' : null"
+                          [attr.aria-describedby]="billingEmailError() ? 'billing-email-error' : null"
+                          [class]="billingInputClass(!!billingEmailError())"
+                        />
+                      </label>
+                      @if (billingEmailError(); as error) {
+                        <p id="billing-email-error" class="text-xs font-medium text-[var(--color-destructive)]">
+                          {{ error }}
+                        </p>
+                      }
+                    </div>
                   </div>
 
                   <!-- Dirección fiscal. La captura entera la hace el componente
@@ -1148,10 +1161,19 @@ export class CheckoutComponent implements OnInit {
       : null;
   });
 
-  /** Campos mínimos que la DIAN exige del adquiriente, y cuáles faltan. */
+  /** El correo es opcional, pero mal escrito el servidor frena el pago. */
+  private readonly billingEmailProblem = computed<string | null>(() => {
+    const email = this.billingEmail().trim();
+    return !email || BILLING_EMAIL_PATTERN.test(email)
+      ? null
+      : 'Revisa el correo: debe verse como nombre@empresa.com';
+  });
+
+  /** Datos que frenan la factura: los que la DIAN exige y el correo mal escrito. */
   private readonly billingMissing = computed(() => ({
     legalName: this.billingLegalNameProblem() !== null,
     taxId: this.billingTaxIdProblem() !== null,
+    email: this.billingEmailProblem() !== null,
     address: this.billingAddressLine().trim().length < 3,
     municipality:
       this.billingCity().trim().length < 2 ||
@@ -1177,10 +1199,16 @@ export class CheckoutComponent implements OnInit {
     this.billingErrorsShown() ? this.billingTaxIdProblem() : null,
   );
 
+  readonly billingEmailError = computed<string | null>(() =>
+    this.billingErrorsShown() ? this.billingEmailProblem() : null,
+  );
+
   private readonly billingLegalNameInput =
     viewChild<ElementRef<HTMLInputElement>>('billingLegalNameInput');
   private readonly billingTaxIdInput =
     viewChild<ElementRef<HTMLInputElement>>('billingTaxIdInput');
+  private readonly billingEmailInput =
+    viewChild<ElementRef<HTMLInputElement>>('billingEmailInput');
   private readonly billingAddressFields = viewChild<
     unknown,
     ElementRef<HTMLElement>
@@ -1230,6 +1258,8 @@ export class CheckoutComponent implements OnInit {
       target = this.billingLegalNameInput()?.nativeElement;
     } else if (missing.taxId) {
       target = this.billingTaxIdInput()?.nativeElement;
+    } else if (missing.email) {
+      target = this.billingEmailInput()?.nativeElement;
     } else if (missing.address) {
       target = this.billingAddressFields()?.nativeElement.querySelector<HTMLElement>(
         '.field-block input',

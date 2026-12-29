@@ -599,6 +599,7 @@ src/domains/store/subscriptions/services/ai-pool.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-offers.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup-plan-advice.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup.service.spec.ts
+src/domains/store/subscriptions/services/subscription-billing-profile.service.spec.ts
 src/domains/store/subscriptions/types/ai-pool-rates.spec.ts
 src/domains/store/subscriptions/types/ai-pool.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
