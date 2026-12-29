@@ -276,6 +276,35 @@
       }
     </div>
   }
+  <!-- QUI-1504 — cambios confirmados que no se guardaron. Dentro del tablero para
+       verse también en pantalla completa, y pegado abajo aunque haya desplazamiento. -->
+  @if (unsavedChanges().length > 0) {
+    <div class="kds-board__unsaved" role="alert">
+      @for (change of unsavedChanges(); track change.id) {
+        <div class="kds-unsaved" data-testid="kds-unsaved">
+          <app-icon name="alert-triangle" [size]="20" />
+          <p class="kds-unsaved__text">
+            <strong>{{ change.state === 'failed' ? 'No se guardó' : 'Sin confirmar' }} {{ change.label }}</strong>
+            @if (change.changes && change.changes.length < change.total) {
+              Se guardaron {{ change.total - change.changes.length }} de {{ change.total }} platos.
+            }
+            {{ change.message }}
+          </p>
+          <div class="kds-unsaved__actions">
+            @if (change.canRetry) {
+              <app-button variant="primary" size="md" (clicked)="retryConfirm(change)" data-testid="kds-unsaved-retry">
+                Reintentar
+              </app-button>
+            }
+            <app-button variant="outline" size="md" (clicked)="dismissUnsaved(change)" data-testid="kds-unsaved-dismiss">
+              Cerrar
+            </app-button>
+          </div>
+        </div>
+      }
+    </div>
+  }
+
   <!-- Restaurant Suite — Fase K Gap 4: detail modal — opens on card click,
        stays live via `detailTicket()` (derived from the SSE-fed `tickets()`). -->
   <app-kds-ticket-detail-modal
@@ -337,7 +366,7 @@
   </app-modal>
 
   <!--
-    QUI-1457 — la cocina revisa el ticket antes de «Iniciar» o «Listo». Va dentro
+    QUI-1457 — la cocina revisa el ticket antes de cada cambio de estado. Va dentro
     del tablero para verse también en pantalla completa, y después del detalle,
     desde donde también se abre.
   -->
@@ -346,10 +375,11 @@
       <app-kds-status-confirm-modal
         [ticket]="ticket"
         [action]="confirm.action"
-        [saving]="confirmSaving()"
-        [problem]="confirmProblem()"
+        [itemId]="confirm.itemId"
+        [initialMarks]="confirm.marks ?? []"
+        [autoDelivery]="autoDelivery()"
+        [notice]="confirmNotice()"
         (confirmed)="confirmStatusChange($event)"
-        (edited)="onConfirmEdited()"
         (dismissed)="closeStatusConfirm()"
       />
     }

@@ -60,6 +60,8 @@ describe('KdsBoardPageComponent · plato por plato', () => {
   let toastWarning: jasmine.Spy;
   let deliverItem: jasmine.Spy;
   let markDelivered: jasmine.Spy;
+  let revert: jasmine.Spy;
+  let lookup: jasmine.Spy;
 
   const dish = (id: number, status: KitchenTicketItem['status']): KitchenTicketItem => ({
     id,
@@ -96,6 +98,8 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     toastWarning = jasmine.createSpy('warning');
     deliverItem = jasmine.createSpy('deliverItem').and.callFake(respondLater);
     markDelivered = jasmine.createSpy('markDelivered').and.callFake(respondLater);
+    revert = jasmine.createSpy('revert').and.callFake(respondLater);
+    lookup = jasmine.createSpy('getTicketsByIds');
     confirm = jasmine.createSpy('confirm');
     prompt = jasmine.createSpy('prompt');
     cancel = jasmine.createSpy('cancel').and.callFake(() => new Subject<KitchenTicket>());
@@ -149,7 +153,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
           },
         },
         { provide: KdsVoiceService, useValue: voiceStub },
-        { provide: KitchenTicketsService, useValue: { setItemReady, cancel, start, markReady, deliverItem, markDelivered } },
+        { provide: KitchenTicketsService, useValue: { setItemReady, cancel, start, markReady, deliverItem, markDelivered, revert, getTicketsByIds: lookup } },
         {
           provide: ToastService,
           useValue: { success: () => undefined, error: toastError, warning: toastWarning },
@@ -514,7 +518,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
     });
   });
 
-  describe('QUI-1457: confirmar «Iniciar» y «Listo»', () => {
+  describe('QUI-1457 / QUI-1504: confirmar cada cambio de estado', () => {
     beforeEach(() => {
       jasmine.clock().install();
       jasmine.clock().mockDate(new Date('2026-12-27T13:00:00Z'));
@@ -531,7 +535,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       const pending = ticket('pending', [dish(1, 'pending')]);
       const page = board(pending);
       page.startTicket(pending);
-      expect(page.statusConfirm()).toEqual({ ticketId: 1, action: 'start' });
+      expect(page.statusConfirm()).toEqual({ ticket: pending, action: 'start' });
       page.closeStatusConfirm();
       expect(page.statusConfirm()).toBeNull();
       expect(start).not.toHaveBeenCalled();
@@ -552,17 +556,29 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       expect(setItemReady).toHaveBeenCalledOnceWith(1, true);
     });
 
-    it('confirmar dos veces envía un solo cambio y se cierra con la respuesta', () => {
+    /** Lo que avisa el tablero, sin el resto del envío. */
+    const notices = (page: KdsBoardPageComponent) =>
+      page.unsavedChanges().map(({ state, label, message, canRetry }) => ({ state, label, message, canRetry }));
+    const withStatuses = (...statuses: KitchenTicketItem['status'][]) =>
+      ticket('in_preparation', statuses.map((status, i) => dish(i + 1, status)));
+
+    it('confirmar cierra ya la ventana y el detalle, y envía un solo cambio', () => {
       const pending = ticket('pending', [dish(1, 'pending')]);
       const page = board(pending);
+      page.openDetail(pending);
       page.startTicket(pending);
       page.confirmStatusChange({ kind: 'ticket' });
       page.confirmStatusChange({ kind: 'ticket' });
       expect(start).toHaveBeenCalledOnceWith(1);
-      expect(page.confirmSaving()).toBeTrue();
+      expect(page.statusConfirm()).toBeNull();
+      expect(page.detailOpen()).toBeFalse();
+      // Se ve en su columna nueva, bloqueado hasta que el servidor responda.
+      expect(page.boardTickets()[0].status).toBe('in_preparation');
+      expect(page.isMutating(1)).toBeTrue();
       responses[0].next(ticket('in_preparation', [dish(1, 'in_preparation')]));
       responses[0].complete();
-      expect(page.statusConfirm()).toBeNull();
+      expect(page.isMutating(1)).toBeFalse();
+      expect(notices(page)).toEqual([]);
     });
 
     it('2 de 3 platos: envía esos 2, uno tras otro, y no el ticket', () => {
@@ -573,120 +589,152 @@ describe('KdsBoardPageComponent · plato por plato', () => {
         changes: [{ itemId: 1, ready: true }, { itemId: 2, ready: true }],
       });
       expect(setItemReady.calls.allArgs()).toEqual([[1, true]]);
-      const [a, b, c] = cooking().items;
-      responses[0].next(ticket('in_preparation', [{ ...a, status: 'ready' }, b, c]));
+      responses[0].next(withStatuses('ready', 'in_preparation', 'in_preparation'));
       responses[0].complete();
       expect(setItemReady.calls.allArgs()).toEqual([[1, true], [2, true]]);
-      expect(page.statusConfirm()).not.toBeNull();
-      responses[1].next(ticket('in_preparation', [{ ...a, status: 'ready' }, { ...b, status: 'ready' }, c]));
+      expect(page.isMutating(1)).toBeTrue();
+      responses[1].next(withStatuses('ready', 'ready', 'in_preparation'));
       responses[1].complete();
-      expect(page.statusConfirm()).toBeNull();
+      expect(page.isMutating(1)).toBeFalse();
       expect(markReady).not.toHaveBeenCalled();
     });
 
-    it('si falla o no hay respuesta, la ventana sigue abierta con el motivo y deja reintentar', () => {
-      const page = board(cooking());
-      page.markTicketReady(cooking());
+    it('«Entregar» y devolver también se confirman, el ticket y una sola línea', () => {
+      const beer = { ...dish(2, 'ready'), is_delivery_only: true };
+      const page = board(ticket('in_preparation', [dish(1, 'in_preparation'), beer]));
+      page.deliverTicketItem(beer);
+      expect(page.statusConfirm()).toEqual(jasmine.objectContaining({ action: 'deliver', itemId: 2 }));
+      expect(deliverItem).not.toHaveBeenCalled();
       page.confirmStatusChange({ kind: 'ticket' });
-      responses[0].error('Sin internet');
-      expect(page.statusConfirm()).not.toBeNull();
-      expect(page.confirmProblem()).toContain('Sin internet');
+      expect(deliverItem).toHaveBeenCalledOnceWith(2);
 
-      page.confirmStatusChange({ kind: 'ticket' });
-      jasmine.clock().tick(5_000);
-      expect(page.confirmSaving()).toBeFalse();
-      expect(page.confirmProblem()).toContain('Sin confirmar');
-      expect(page.statusConfirm()).not.toBeNull();
+      const ready = ticket('ready', [dish(1, 'ready')]);
+      const other = board(ready);
+      other.markTicketDelivered(ready);
+      expect(markDelivered).not.toHaveBeenCalled();
+      other.confirmStatusChange({ kind: 'ticket' });
+      expect(markDelivered).toHaveBeenCalledOnceWith(1);
 
-      page.confirmStatusChange({ kind: 'ticket' });
-      expect(markReady).toHaveBeenCalledTimes(3);
+      const third = board(ready);
+      third.revertTicket(ready);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(revert).not.toHaveBeenCalled();
+      third.confirmStatusChange({ kind: 'ticket' });
+      expect(revert).toHaveBeenCalledOnceWith(1);
     });
 
-    it('corregir una marca tras «Sin confirmar» detiene lo que faltaba y se puede guardar', () => {
+    it('el último plato abre «Listo» ya marcado; desmarcar en uno listo abre la de devolver', () => {
+      const last = withStatuses('ready', 'in_preparation');
+      const page = board(last);
+      page.toggleTicketItem(last.items![1]);
+      expect(setItemReady).not.toHaveBeenCalled();
+      expect(page.statusConfirm()).toEqual(
+        jasmine.objectContaining({ action: 'ready', marks: [{ itemId: 2, ready: true }] }),
+      );
+
+      const ready = ticket('ready', [dish(1, 'ready'), dish(2, 'ready')]);
+      const other = board(ready);
+      other.toggleTicketItem(ready.items![0]);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(other.statusConfirm()?.action).toBe('revert');
+      other.confirmStatusChange({ kind: 'ticket' });
+      expect(setItemReady).toHaveBeenCalledOnceWith(1, false);
+    });
+
+    it('si falla, el ticket vuelve a su estado y el aviso dice cuál fue; «Reintentar» lee antes el ticket', () => {
       const page = board(cooking());
       page.markTicketReady(cooking());
-      page.confirmStatusChange({
-        kind: 'items',
-        changes: [{ itemId: 1, ready: true }, { itemId: 2, ready: true }],
-      });
+      page.confirmStatusChange({ kind: 'ticket' });
+      expect(page.boardTickets()[0].status).toBe('ready');
+      responses[0].error('Sin internet');
+      expect(page.boardTickets()[0].status).toBe('in_preparation');
+      expect(page.statusConfirm()).toBeNull();
+      expect(notices(page)).toEqual([
+        { state: 'failed', label: '«Listo» del ticket #1', message: 'Sin internet', canRetry: true },
+      ]);
+
+      lookup.and.returnValue(of([cooking()]));
+      page.retryConfirm(page.unsavedChanges()[0]);
+      expect(markReady).toHaveBeenCalledTimes(2);
+      expect(notices(page)).toEqual([]);
+    });
+
+    it('al reintentar no repite un cambio que sí había llegado', () => {
+      const page = board(cooking());
+      page.revertTicket(cooking());
+      page.confirmStatusChange({ kind: 'ticket' });
       jasmine.clock().tick(5_000);
-      page.onConfirmEdited();
-      const [a, b, c] = cooking().items!;
-      const arrived = ticket('in_preparation', [{ ...a, status: 'ready' }, b, c]);
+      // Devolver dos veces retrocede dos pasos: sin respuesta no se ofrece repetirlo.
+      expect(notices(page)[0]).toEqual(jasmine.objectContaining({ state: 'unconfirmed', canRetry: false }));
+      responses[0].error('se cortó');
+      expect(notices(page)[0]).toEqual(jasmine.objectContaining({ state: 'failed', canRetry: true }));
+
+      lookup.and.returnValue(of([ticket('pending', [1, 2, 3].map((id) => dish(id, 'pending')))]));
+      page.retryConfirm(page.unsavedChanges()[0]);
+      expect(revert).toHaveBeenCalledTimes(1);
+      expect(notices(page)).toEqual([]);
+    });
+
+    it('sin respuesta avisa a los 5 segundos; si llega tarde se aplica y el aviso se quita', () => {
+      const page = board(cooking());
+      page.markTicketReady(cooking());
+      page.confirmStatusChange({ kind: 'ticket' });
+      jasmine.clock().tick(5_000);
+      expect(notices(page)[0]).toEqual(jasmine.objectContaining({ state: 'unconfirmed', canRetry: true }));
+      expect(page.isMutating(1)).toBeFalse();
+      const arrived = ticket('ready', [1, 2, 3].map((id) => dish(id, 'ready')));
       responses[0].next(arrived);
       responses[0].complete();
-      expect(reconcile).toHaveBeenCalledOnceWith(arrived);
-      expect(setItemReady.calls.allArgs()).toEqual([[1, true]]);
-      expect(page.statusConfirm()).not.toBeNull();
-
-      page.confirmStatusChange({ kind: 'items', changes: [{ itemId: 1, ready: false }] });
-      expect(setItemReady.calls.mostRecent().args).toEqual([1, false]);
-      responses[1].next(cooking());
-      responses[1].complete();
-      expect(page.statusConfirm()).toBeNull();
+      expect(page.boardTickets()[0]).toBe(arrived);
+      expect(notices(page)).toEqual([]);
     });
 
-    it('la corrección espera la respuesta de lo anterior; si nunca llega, sale igual', () => {
-      const corrected = () => {
-        setItemReady.calls.reset();
-        responses.length = 0;
-        const page = board(cooking());
-        page.markTicketReady(cooking());
-        page.confirmStatusChange({ kind: 'items', changes: [{ itemId: 1, ready: true }] });
-        jasmine.clock().tick(5_000);
-        page.onConfirmEdited();
-        page.confirmStatusChange({ kind: 'items', changes: [{ itemId: 1, ready: false }] });
-        expect(setItemReady.calls.allArgs()).toEqual([[1, true]]);
-      };
-      corrected();
-      responses[0].next(cooking());
-      responses[0].complete();
-      expect(setItemReady.calls.allArgs()).toEqual([[1, true], [1, false]]);
-
-      corrected();
-      jasmine.clock().tick(5_000);
-      expect(setItemReady.calls.allArgs()).toEqual([[1, true], [1, false]]);
-    });
-
-    it('con el ticket entero: si llega después de corregir, se aplica y la ventana sigue abierta', () => {
-      const page = board(cooking());
-      page.markTicketReady(cooking());
-      page.confirmStatusChange({ kind: 'ticket' });
-      jasmine.clock().tick(5_000);
-      page.onConfirmEdited();
-      responses[0].next(ticket('ready', [1, 2, 3].map((id) => dish(id, 'ready'))));
-      responses[0].complete();
-      TestBed.tick();
-      expect(page.boardTickets()[0].status).toBe('ready');
-      expect(page.statusConfirm()).not.toBeNull();
-    });
-
-    it('si falla a mitad dice cuántos platos alcanzaron a guardarse', () => {
+    it('si falla a mitad reintenta solo los platos que faltan, y al reabrir siguen marcados', () => {
       const page = board(cooking());
       page.markTicketReady(cooking());
       page.confirmStatusChange({
         kind: 'items',
         changes: [{ itemId: 1, ready: true }, { itemId: 2, ready: true }],
       });
-      const [a, b, c] = cooking().items;
-      responses[0].next(ticket('in_preparation', [{ ...a, status: 'ready' }, b, c]));
+      const half = withStatuses('ready', 'in_preparation', 'in_preparation');
+      responses[0].next(half);
       responses[0].complete();
       responses[1].error('Sin internet');
-      expect(page.statusConfirm()).not.toBeNull();
-      expect(page.confirmProblem()).toContain('Se guardó 1 de 2 cambios');
-      expect(page.confirmProblem()).toContain('Sin internet');
-      expect(page.confirmProblem()).not.toContain('No se guardó');
+      const [unsaved] = page.unsavedChanges();
+      expect(unsaved.total).toBe(2);
+      expect(unsaved.changes).toEqual([{ itemId: 2, ready: true }]);
+
+      jasmine.clock().tick(1_000);
+      page.markTicketReady(half);
+      expect(page.statusConfirm()?.marks).toEqual([{ itemId: 2, ready: true }]);
+      page.closeStatusConfirm();
+
+      lookup.and.returnValue(of([half]));
+      setItemReady.calls.reset();
+      page.retryConfirm(unsaved);
+      expect(setItemReady).toHaveBeenCalledOnceWith(2, true);
     });
 
-    it('se cierra si el cambio confirmado llega en vivo aunque la respuesta se pierda', () => {
+    it('no avisa si el cambio llega en vivo aunque la respuesta se pierda', () => {
       const page = board(cooking());
       page.markTicketReady(cooking());
       page.confirmStatusChange({ kind: 'ticket' });
       tickets.set([ticket('ready', [dish(1, 'ready')])]);
       TestBed.tick();
-      expect(page.statusConfirm()).toBeNull();
+      expect(page.isMutating(1)).toBeFalse();
       responses[0].error('se cortó');
+      expect(notices(page)).toEqual([]);
       expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it('si la persona ya salió del tablero, el error se avisa donde esté', () => {
+      tickets.set([cooking()]);
+      const fixture = TestBed.createComponent(KdsBoardPageComponent);
+      fixture.componentInstance.markTicketReady(cooking());
+      fixture.componentInstance.confirmStatusChange({ kind: 'ticket' });
+      fixture.destroy();
+      responses[0].error('Sin internet');
+      expect(toastError).toHaveBeenCalledOnceWith('Sin internet', 'No se guardó «Listo» del ticket #1');
     });
 
     it('sin turno abierto pide el turno en vez de abrir la ventana', () => {
