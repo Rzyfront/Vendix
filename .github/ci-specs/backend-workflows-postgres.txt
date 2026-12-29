@@ -1,6 +1,7 @@
 # «Backend Workflows Postgres», segundo paso: pruebas contra la base real, una por una y cada una con la base limpia.
 # Solo *postgres.integration.spec.ts: usan la misma base y no pueden ir en paralelo.
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/ai-engine/vex-tokens-migrations.postgres.integration.spec.ts
 src/common/public-images/unsaved-images.postgres.integration.spec.ts
 src/common/services/fiscal-scope-transfer.postgres.integration.spec.ts
 src/common/services/operating-scope-migration.postgres.integration.spec.ts
