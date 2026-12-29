@@ -38,12 +38,15 @@ describe('recarga de saldo a favor · el asiento usa el medio de pago', () => {
     }) as AccountingEventsListener;
     await listener.handleWalletCredited({
       wallet_id: 21,
+      wallet_transaction_id: 500,
       store_id: 10,
       organization_id: 1,
       amount: 100000,
       reference_type: 'topup',
       payment_method,
     });
+    // QUI-1499: el asiento es de la recarga, no de la billetera.
+    expect(create.mock.calls[0][0]).toMatchObject({ source_type: 'wallet_transaction.credited', source_id: 500 });
     const [debit, credit] = create.mock.calls[0][0].lines as any[];
     expect(debit).toMatchObject({ debit_amount: 100000, credit_amount: 0 });
     expect(credit).toMatchObject({ account_code: '280505', debit_amount: 0, credit_amount: 100000 });

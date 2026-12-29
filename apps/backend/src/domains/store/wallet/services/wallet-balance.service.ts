@@ -50,6 +50,7 @@ export class WalletBalanceService {
       reference_type: string;
       reference_id?: number;
       description?: string;
+      metadata?: Prisma.InputJsonObject;
       created_by?: number;
     },
   ) {
@@ -83,6 +84,7 @@ export class WalletBalanceService {
         reference_type: params.reference_type,
         reference_id: params.reference_id,
         description: params.description,
+        ...(params.metadata && { metadata: params.metadata }),
         created_by: params.created_by,
       },
     });

@@ -11,6 +11,7 @@ src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/intercompany-stock-transfer.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/transfer-shortage.postgres.integration.spec.ts
+src/domains/store/accounting/auto-entries/wallet-topup-entries.postgres.integration.spec.ts
 src/domains/store/analytics/services/cash-profit-returned-money.postgres.integration.spec.ts
 src/domains/store/analytics/services/matching-reports.postgres.integration.spec.ts
 src/domains/store/attendance/attendance.postgres.integration.spec.ts

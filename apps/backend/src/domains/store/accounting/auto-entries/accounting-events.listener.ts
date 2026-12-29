@@ -3315,6 +3315,8 @@ export class AccountingEventsListener {
   @OnEvent('wallet.credited')
   async handleWalletCredited(event: {
     wallet_id: number;
+    /** El movimiento de `wallet_transactions`: identifica el asiento. */
+    wallet_transaction_id: number;
     store_id: number;
     organization_id: number;
     amount: number;
@@ -3334,6 +3336,7 @@ export class AccountingEventsListener {
         return;
       await this.auto_entry_service.onWalletCredited({
         wallet_id: event.wallet_id,
+        wallet_transaction_id: event.wallet_transaction_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),
@@ -3342,11 +3345,11 @@ export class AccountingEventsListener {
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for wallet.credited wallet #${event.wallet_id}`,
+        `Auto-entry created for wallet.credited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}`,
       );
     } catch (error) {
       this.logger.error(
-        `Failed to create auto-entry for wallet.credited wallet #${event.wallet_id}: ${error.message}`,
+        `Failed to create auto-entry for wallet.credited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}: ${error.message}`,
         error.stack,
       );
     }
@@ -3355,7 +3358,7 @@ export class AccountingEventsListener {
   @OnEvent('wallet.debited')
   async handleWalletDebited(event: {
     wallet_id: number;
-    wallet_transaction_id?: number;
+    wallet_transaction_id: number;
     store_id: number;
     organization_id: number;
     amount: number;
@@ -3383,11 +3386,11 @@ export class AccountingEventsListener {
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for wallet.debited wallet #${event.wallet_id}`,
+        `Auto-entry created for wallet.debited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}`,
       );
     } catch (error) {
       this.logger.error(
-        `Failed to create auto-entry for wallet.debited wallet #${event.wallet_id}: ${error.message}`,
+        `Failed to create auto-entry for wallet.debited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}: ${error.message}`,
         error.stack,
       );
     }

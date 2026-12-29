@@ -19201,7 +19201,7 @@ export class AutoEntryService {
    * efectivo va a la cuenta de su medio. Sin medio: la de recargas.
    */
   private async walletTopUpCashKey(data: {
-    wallet_id: number;
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     payment_method?: string;
@@ -19221,13 +19221,20 @@ export class AutoEntryService {
     return this.resolveCashBankKey(method, {
       organization_id: data.organization_id,
       store_id: data.store_id,
-      source_type: 'wallet.credited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.credited',
+      source_id: data.wallet_transaction_id,
     });
   }
 
+  /**
+   * QUI-1499 — un asiento por movimiento: `source_id` es `wallet_transactions.id`.
+   * Hasta entonces era `wallets.id` con origen `wallet.credited` / `wallet.debited`,
+   * y solo entraba el primero de cada cliente. El origen es otro para que el número
+   * de un movimiento nunca se confunda con el de una billetera ya contabilizada.
+   */
   async onWalletCredited(data: {
     wallet_id: number;
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
@@ -19256,8 +19263,8 @@ export class AutoEntryService {
     ]);
 
     return this.createAutoEntry({
-      source_type: 'wallet.credited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.credited',
+      source_id: data.wallet_transaction_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
@@ -19268,8 +19275,8 @@ export class AutoEntryService {
 
   async onWalletDebited(data: {
     wallet_id: number;
-    /** El movimiento de este ajuste en `wallet_transactions`. */
-    wallet_transaction_id?: number;
+    /** El movimiento de este ajuste en `wallet_transactions`: identifica el asiento. */
+    wallet_transaction_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
@@ -19297,8 +19304,8 @@ export class AutoEntryService {
     ]);
 
     const entry = await this.createAutoEntry({
-      source_type: 'wallet.debited',
-      source_id: data.wallet_id,
+      source_type: 'wallet_transaction.debited',
+      source_id: data.wallet_transaction_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Pago con wallet #${data.wallet_id}${data.order_id ? ` - Orden #${data.order_id}` : ''}`,

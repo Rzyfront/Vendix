@@ -400,7 +400,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
         source_type: 'scheduled_order_store_credit', source_id: 21, include_non_cash: true,
       }));
       expect(events.emit).toHaveBeenCalledWith('wallet.credited', expect.objectContaining({
-        wallet_id: 44, store_id: 1, amount: 70000, reference_type: 'scheduled_order_cancellation', user_id: 8,
+        wallet_id: 44, wallet_transaction_id: 600, store_id: 1, amount: 70000, reference_type: 'scheduled_order_cancellation', user_id: 8,
       }));
       const written = tx.orders.update.mock.calls.map((c: any) => c[0]).find((a: any) => a.where.id === 10);
       expect(JSON.parse(written.data.internal_notes)._flow_metadata.retention).toMatchObject({
