@@ -204,6 +204,12 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       });
     }
 
+    it('una carga inicial fuera de la cuenta de inventario, descubierta al cargar: también sale en el resultado (u5-51)', async () => {
+      const elsewhere = '1 carga inicial de inventario no está en tu cuenta de inventario';
+      await open(done({ status: 'completed', tables: [sheet('10', { initial_stock_elsewhere: elsewhere, journal_entries: 'Se cargan 3 asientos' })] }));
+      expect(told()).toEqual([elsewhere]);
+    });
+
     it('después de deshacer, desaparece cuando el servidor lo quita', async () => {
       await open(done({ status: 'partially_reverted', tables: [sheet('10', { initial_stock_waiting: waiting })] }));
       expect(told()).toEqual([waiting]);
@@ -583,6 +589,19 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         });
         expect(shown).toContain('Falta 1 asiento por registrar. Tienda Sur: 1');
         expect(shown).toContain('después de «Cargar». Tienda Norte: 2');
+      });
+
+      it('una tienda que no se pudo leer: dice cuál, y la otra conserva lo suyo (u5-51)', async () => {
+        const store = { applies: true, entries_count: 1, total: '1.00', debit_account: null, credit_account: null, without_cost: 0, created: 1, missing: 0 };
+        const shown = await entries({
+          created: 2, missing: 0, unclassified: 1,
+          by_store: [
+            { ...store, store_id: 1, store_name: 'Tienda Norte', unclassified: 1 },
+            { ...store, store_id: 2, store_name: 'Tienda Sur' },
+          ],
+        });
+        expect(shown).toContain('después de «Cargar». Tienda Norte: 1');
+        expect(shown).toContain('No pudimos comprobar si quedaron asientos en «Partidas por clasificar» en Tienda Sur.');
       });
 
       it('una tienda que no lleva esa contabilidad no ve asientos', async () => {
