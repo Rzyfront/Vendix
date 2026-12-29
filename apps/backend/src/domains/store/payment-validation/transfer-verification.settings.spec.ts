@@ -4,6 +4,7 @@ import { validate } from 'class-validator';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { PaymentsService } from '../payments/payments.service';
 import { TransferVerificationSettingsDto } from '../settings/dto/settings-schemas.dto';
+import { isAwaitingBank, isRejectedAwaitedTransfer } from './awaited-transfer.util';
 import { resolveTransferVerification } from './transfer-verification.settings';
 
 const TRANSFER = 1;
@@ -28,6 +29,21 @@ describe('Qué hace la tienda con las transferencias (QUI-1488)', () => {
     expect(await errors({ alert_minutes: 721 })).toEqual(['alert_minutes']);
   });
 
+  const awaited = (over: Record<string, unknown> = {}, metadata: Record<string, unknown> = {}) => ({
+    state: 'pending', gateway_response: { metadata: { awaiting_bank: true, ...metadata } }, ...over,
+  });
+  const REJECTED_AT = '2026-12-29T10:00:00.000Z';
+
+  it('la transferencia espera hasta que se verifica o se rechaza; con otro comprobante vuelve a esperar', () => {
+    expect(isAwaitingBank(awaited())).toBe(true);
+    expect(isAwaitingBank(awaited({ state: 'succeeded' }))).toBe(false);
+    expect(isAwaitingBank({ state: 'pending', gateway_response: null })).toBe(false);
+    const rejected = awaited({}, { bank_rejected_at: REJECTED_AT });
+    expect([isAwaitingBank(rejected), isRejectedAwaitedTransfer(rejected)]).toEqual([false, true]);
+    const resent = { ...rejected, receipt_uploaded_at: new Date('2026-12-29T10:05:00Z') };
+    expect([isAwaitingBank(resent), isRejectedAwaitedTransfer(resent)]).toEqual([true, false]);
+  });
+
   describe('cobrar una orden o una mesa', () => {
     const leg = (store_payment_method_id: number, amount = 1000) => ({ store_payment_method_id, amount });
     const decide = (over: Record<string, unknown> = {}) =>
@@ -40,6 +56,12 @@ describe('Qué hace la tienda con las transferencias (QUI-1488)', () => {
     it('con «Esperar» deja esperando solo la transferencia, también en un pago dividido', () => {
       const transfer = leg(TRANSFER, 600);
       expect(decide({ legs: [leg(CASH, 400), transfer] })).toBe(transfer);
+    });
+
+    it('si Pagos rechazó la anterior, deja esperando la nueva', () => {
+      const transfer = leg(TRANSFER);
+      const rejected = awaited({}, { bank_rejected_at: REJECTED_AT });
+      expect(decide({ legs: [transfer], manualPendingPayments: [rejected] })).toBe(transfer);
     });
 
     it.each([
@@ -56,7 +78,7 @@ describe('Qué hace la tienda con las transferencias (QUI-1488)', () => {
 
     it.each([
       ['dos transferencias en un cobro', { legs: [leg(TRANSFER), leg(TRANSFER)] }],
-      ['otra transferencia de esa venta ya espera', { manualPendingPayments: [{ gateway_response: { metadata: { awaiting_bank: true } } }] }],
+      ['otra transferencia de esa venta ya espera', { manualPendingPayments: [awaited()] }],
     ])('%s: no se puede esperar por las dos', (_name, over) => {
       expect(() => decide(over)).toThrow(expect.objectContaining({ errorCode: 'PAY_AWAIT_ONE_TRANSFER_001' }));
     });

@@ -1109,6 +1109,12 @@ export const ErrorCodes = {
     devMessage:
       'Tu tienda espera a que la transferencia llegue al banco: solo puede haber una por verificar en la venta. Verifícala en Pagos o cobra el resto con otro medio.',
   },
+  POS_TABLE_AWAITING_TRANSFER_001: {
+    code: 'POS_TABLE_AWAITING_TRANSFER_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta ya espera una transferencia por verificar. Verifícala o recházala en Pagos antes de cobrarla otra vez.',
+  },
   PAY_PARTIAL_NOT_ALLOWED_001: {
     code: 'PAY_PARTIAL_NOT_ALLOWED_001',
     httpStatus: 400,

@@ -133,6 +133,7 @@ import type { WithholdingResolution } from '../withholding-tax/withholding-flow.
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
 import { resolveTransferVerification } from '../payment-validation/transfer-verification.settings';
+import { cancelRejectedAwaitedTransfers } from '../payment-validation/awaited-transfer.util';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
@@ -250,6 +251,7 @@ import {
 } from './utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
+  assertNoTransferAwaited,
   formatTableMoney,
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
@@ -2231,6 +2233,8 @@ export class PaymentsService {
         // QUI-1488 — «Esperar la confirmación»: la transferencia nace pendiente y la
         // venta espera a que Pagos la verifique. Un abono ya deja la venta abierta, y
         // con retención o una venta que reemplaza a otra se cobra y se verifica después.
+        // Si el comensal ya dejó un pago por confirmar, cobrar la mesa lo reemplaza: con
+        // los dos pendientes no se podría verificar ninguno.
         awaitTransfer =
           !partialPlan &&
           !noChargeSale &&
@@ -2240,6 +2244,7 @@ export class PaymentsService {
           !paymentRoute.isOnDelivery &&
           wh.lines.length === 0 &&
           !replacedSale &&
+          !('tableHasDinerPayment' in orderCreation && orderCreation.tableHasDinerPayment) &&
           resolveTransferVerification((settings as any)?.transfer_verification).on_charge === 'wait' &&
           (await this.chargesOneTransfer(tx, chargeDto));
         if (awaitTransfer) committedPartialSale = true;
@@ -2248,7 +2253,9 @@ export class PaymentsService {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery || awaitTransfer) {
             throw new VendixHttpException(
               ErrorCodes.SERIAL_REQUIRED_001,
-              'Los productos serializados para llevar requieren cobro inmediato en caja y seriales confirmados.',
+              awaitTransfer
+                ? 'Tu tienda espera a que la transferencia llegue al banco, y un producto con serial para llevar se entrega al cobrarlo. Cobra con otro medio.'
+                : 'Los productos serializados para llevar requieren cobro inmediato en caja y seriales confirmados.',
             );
           }
           await this.assertImmediatePosSerials(tx, order, createPosPaymentDto.items ?? []);
@@ -7097,6 +7104,8 @@ export class PaymentsService {
     // QUI-1343 — what is left to charge when the check already had settled
     // payments; null when nothing had been paid (the whole total is charged).
     tableBalanceDue: number | null;
+    // QUI-1488 — the diner already left a payment to confirm on this check.
+    tableHasDinerPayment: boolean;
     // Regla de negocio (owner, 2026-09-28) — ver comentario en el `return`.
     discount_already_applied_to_lines: boolean;
   }> {
@@ -7169,13 +7178,23 @@ export class PaymentsService {
     // QUI-704 / QUI-1343 — second-charge guard. The session stays open after a
     // payment, so the BALANCE decides: a settled check with nothing owed is
     // rejected; one that still owes money is charged only for what is missing.
-    const priorPayments = await tx.payments.findMany({
+    const checkPayments = await tx.payments.findMany({
       where: {
         order_id: session.order_id,
-        state: { in: [...SETTLED_PAYMENT_STATES] },
+        state: { in: ['pending', ...SETTLED_PAYMENT_STATES] },
       },
-      select: { id: true, state: true, amount: true, withheld_amount: true },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        withheld_amount: true,
+        gateway_response: true,
+        receipt_uploaded_at: true,
+      },
     });
+    const pendingPayments = checkPayments.filter((payment: any) => payment.state === 'pending');
+    const priorPayments = checkPayments.filter((payment: any) => payment.state !== 'pending');
+    assertNoTransferAwaited(pendingPayments);
     const hasPriorPayments = priorPayments.length > 0;
     const priorSettled = getPaidTowardSale({
       ...session.order,
@@ -7206,6 +7225,16 @@ export class PaymentsService {
       }
     }
     assertNoOrderChargeInProgress(session.order);
+    await cancelRejectedAwaitedTransfers(
+      tx,
+      this.orderHistory,
+      {
+        id: session.order_id,
+        store_id: dtoStoreId,
+        organization_id: session.order.stores?.organization_id,
+      },
+      pendingPayments,
+    );
 
     // The screen may be stale: compare what it showed with what the check owes
     // now (stored total, before this charge reprices it). A single method over
@@ -7684,6 +7713,9 @@ export class PaymentsService {
       closedSessionId,
       tableSessionOrderId: session.order_id,
       tableBalanceDue: balanceDue,
+      tableHasDinerPayment: pendingPayments.some(
+        (payment: any) => payment.gateway_response?.table_session_id != null,
+      ),
       // Regla de negocio (owner, 2026-09-28): `orders.tax_amount` ya salió
       // post-descuento y `orders.discount_amount` ya es BASE-only (ver
       // `retaxMergedPosOrderItemsForTableClose`). Consumidores que recalculan

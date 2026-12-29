@@ -1047,7 +1047,7 @@ export class PosOrderConfirmationComponent {
       return `Pedido #${this.derivedOrderNumber()} registrado con envío a domicilio. Listo para despacho.`;
     }
     if (this.awaitsTransfer()) {
-      return `Orden #${this.derivedOrderNumber()} pendiente de pago. Se cierra al verificar la transferencia en Pagos.`;
+      return `Orden #${this.derivedOrderNumber()} pendiente de pago. Queda pagada al verificar la transferencia en Pagos.`;
     }
     return (
       (this.derivedIsPaid() ? 'Orden #' : 'Borrador #') +

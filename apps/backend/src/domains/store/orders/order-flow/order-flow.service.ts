@@ -372,6 +372,12 @@ import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.uti
 import { isUnpaidAddiOrder, releaseOrderCouponUse, retakeOrderCouponUse } from '../../coupons/coupon-usage.util';
 import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 import { resolveTransferVerification } from '../../payment-validation/transfer-verification.settings';
+import {
+  cancelRejectedAwaitedTransfers,
+  isAwaitingBank,
+  isRejectedAwaitedTransfer,
+  withBankRejection,
+} from '../../payment-validation/awaited-transfer.util';
 
 type OrderState = order_state_enum;
 
@@ -3936,6 +3942,12 @@ export class OrderFlowService {
       };
       let pendingPayment: { id: number };
       try {
+        await cancelRejectedAwaitedTransfers(
+          this.prisma as unknown as Prisma.TransactionClient,
+          this.orderHistoryService,
+          { id: orderId, store_id: order.store_id, organization_id: order.stores?.organization_id },
+          manualPendingPayments,
+        );
         pendingPayment = await this.prisma.payments.create({
           data: {
             order_id: orderId,
@@ -5854,6 +5866,13 @@ export class OrderFlowService {
         payload: { reason },
         source: 'http',
       });
+      // QUI-1488: la venta deja de esperar al banco y se puede volver a cobrar.
+      if (isAwaitingBank(payment)) {
+        await tx.payments.update({
+          where: { id: payment.id },
+          data: { gateway_response: withBankRejection(payment.gateway_response, new Date()) },
+        });
+      }
       afterCommit.push(() =>
         this.eventEmitter.emit('payment.rejected', {
           store_id: order.store_id,
@@ -17675,13 +17694,12 @@ export class OrderFlowService {
       (leg) => legMethodTypes[leg.store_payment_method_id] === 'bank_transfer' && Number(leg.amount) > 0,
     );
     if (!transfers.length) return null;
-    const awaiting = input.manualPendingPayments.some(
-      (payment) =>
-        (payment.gateway_response as { metadata?: { awaiting_bank?: boolean } } | null)?.metadata?.awaiting_bank === true,
-    );
-    if (awaiting || transfers.length > 1) throw new VendixHttpException(ErrorCodes.PAY_AWAIT_ONE_TRANSFER_001);
+    if (input.manualPendingPayments.some(isAwaitingBank) || transfers.length > 1) {
+      throw new VendixHttpException(ErrorCodes.PAY_AWAIT_ONE_TRANSFER_001);
+    }
     // La transferencia que pidió el cliente la confirma quien la registra, como siempre.
-    return input.manualPendingPayments.length ? null : transfers[0];
+    // La que Pagos rechazó no cuenta: se anula al dejar esperando la nueva.
+    return input.manualPendingPayments.every(isRejectedAwaitedTransfer) ? transfers[0] : null;
   }
 
   /** Cuenta de destino de cada tramo, comprobada para esta tienda. */

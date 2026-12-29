@@ -1880,6 +1880,31 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
     });
 
+    it('QUI-1488: si la transferencia espera al banco, lo dice y no ofrece cerrar', async () => {
+      component.session.set(session([delivered(1)]));
+      api.payTableSession.and.returnValue(of({ order: { id: 30, awaiting_transfer: true } }));
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(toast.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('Transferencia por verificar en Pagos'));
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.closeSession).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1488: mientras espera no se vuelve a cobrar', () => {
+      const open = session([item(1, false)]);
+      component.session.set({ ...open, order: { ...open.order!, awaiting_transfer: true } });
+
+      component.openPay();
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+
+      expect(component.isPayOpen()).toBeFalse();
+      expect(api.payTableSession).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith('Transferencia por verificar en Pagos');
+    });
+
     it('«No cerrar mesa» deja la mesa abierta, sin cambios', async () => {
       const open = session([item(1, false)]);
       component.session.set(open);

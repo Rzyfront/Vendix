@@ -184,6 +184,8 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
+  /** QUI-1488: la cuenta espera que Pagos verifique su transferencia. */
+  awaiting_transfer?: boolean;
   /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
   delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
