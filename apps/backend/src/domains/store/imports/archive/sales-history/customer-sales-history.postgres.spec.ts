@@ -7,6 +7,10 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 import * as XLSX from 'xlsx';
 import * as request from 'supertest';
 import { closeTwoStoreHarness, describeTwoStores, withTwoStores, type HarnessStore, type TwoStoreHarness } from '../../../../../../test/imports/two-store.harness';
+import { ImportCascadeService } from '../../classify/cascade/import-cascade.service';
+import { RegistryCascadeTargetCatalog } from '../../classify/cascade/target-catalog';
+import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
+import { TableNormalizer } from '../../normalize/table-normalizer';
 import { importSourceArchiveKey } from '../../cleanup/import-archive-key';
 import { OWNER, READ, SALES, SALES_TABLE, archiveQueryWorld, type KeptSheet } from '../import-archive-query.world-spec';
 import { sha } from '../import-archive.world-spec';
@@ -78,8 +82,23 @@ const detail = async (w: World, id: number, view: { archive_id: number; row_numb
 const brief = (body: any) => body.data.map((p: any) => [p.number, p.date, p.total]);
 const linesOf = (view: any) => view.lines.map((l: any) => [l.sku, l.quantity, l.total]);
 
-/** A workbook of an import, archived by the real writer. */
-async function keepWorkbook(w: World, h: TwoStoreHarness, sheets: [string, unknown[][]][], kinds: string[]) {
+/** What the real cascade, without AI, says each sheet is. */
+async function kindsOf(sheets: [string, unknown[][]][]): Promise<string[]> {
+  const normalizer = new TableNormalizer({ today: '2026-12-29' });
+  const tables = sheets.map(([name, rows], i) => {
+    const table_key = `s${i + 1}`;
+    const [table] = normalizer.normalize({ table_key, locator: name, rows: rows.map((row) => row.map(String)) });
+    return { table_id: table_key, source_id: 1, table_key, locator: name, format: 'sheet' as const, table, sheet_name: name };
+  });
+  const cascade = new ImportCascadeService(new RegistryCascadeTargetCatalog(), {} as never, {} as never, undefined, undefined, IMPORT_DEFERRED_KINDS);
+  const found = await cascade.classify({ run_id: 1, run_public_id: 'p', revision: 0, attempt: 1, store_id: 1, organization_id: 1, ai_disabled: true, tables });
+  expect(found.tables.flatMap((table) => table.decisions.filter((d) => d.status === 'open'))).toEqual([]);
+  return found.tables.map((table) => table.unsupported_kind ?? '');
+}
+
+/** A workbook of an import, recognised by the real cascade and archived by the real writer. */
+async function keepWorkbook(w: World, h: TwoStoreHarness, sheets: [string, unknown[][]][]) {
+  const kinds = await kindsOf(sheets);
   const book = XLSX.utils.book_new();
   for (const [name, rows] of sheets) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
   const body: Buffer = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
@@ -142,7 +161,11 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
         for (let l = 0; l < count; l += 1) sold.push([`FV-${n}`, `SKU-${l + 7}`, `Producto ${l + 7}`, 1, 1500, 1500]);
       }
       expect([head.length - 1, sold.length - 1]).toEqual([INVOICES, LINE_COUNT]);
-      await keepWorkbook(w, h, [['Facturas', head], ['Detalle', sold]], ['historical_sales', 'historical_sales']);
+      await keepWorkbook(w, h, [['Facturas', head], ['Detalle', sold]]);
+      expect(await h.tx.import_archives.findMany({ where: { store_id: h.a.store_id }, select: { kind: true, row_count: true }, orderBy: { id: 'asc' } })).toEqual([
+        { kind: 'historical_sales', row_count: INVOICES },
+        { kind: 'historical_sales', row_count: LINE_COUNT },
+      ]);
 
       const seen: any[] = [];
       let cursor: string | undefined;
@@ -340,6 +363,134 @@ describeTwoStores('Compras anteriores del cliente · Postgres (u6-06)', () => {
       const down = await list(w, laura);
       expect(down.data).toEqual([expect.objectContaining({ number: 'FV-1', total: '300.0000', note: expect.stringContaining('No pudimos leer') })]);
       await get(w, url(laura, `/${data[0].archive_id}/${data[0].row_number}`)).expect(503);
+    });
+  });
+
+  it('lo que Laura vendió no sale como comprado por ella, aunque llene páginas; lo que compró sí', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const columns = ['Factura', 'Fecha', 'NIT cliente', 'Cliente', 'Total', 'Cédula vendedor', 'Vendedor'];
+      const sold = Array.from({ length: 30 }, (_, i) => [`FV-${i + 10}`, '2025-03-02', '', 'Consumidor final', '300', '52123456', 'Laura Gómez']);
+      const { sets } = await w.keep(h.a, [
+        { ...heads([]), lines: [columns, ...sold, ['FV-1', '2025-03-01', '52.123.456', 'Laura Gómez', '700', '10203040', 'Ana'], ['FV-2', '2025-02-01', '52123456', 'Laura Gómez', '800', '52123456', 'Laura Gómez'], ['FV-3', '2025-02-01', '99999999', 'Otro', '900', '52123456', 'Laura Gómez']] },
+        products([['FV-1', 'A', 'Café', '1', '700', '10203040'], ['FV-10', 'B', 'Té', '1', '300', '52123456']], 'historical_sales', ['Factura', 'SKU', 'Producto', 'Cantidad', 'Total', 'Cédula vendedor']),
+      ]);
+      const first = await list(w, laura, { limit: 1 });
+      expect(brief(first)).toEqual([['FV-1', '2025-03-01', '700.0000']]);
+      const rest = await list(w, laura, { limit: 1, cursor: first.meta.next_cursor });
+      expect(brief(rest)).toEqual([['FV-2', '2025-02-01', '800.0000']]);
+      expect(rest.meta.next_cursor).toBeNull();
+      // The seller of the lines is not whose sale it is.
+      expect(linesOf(await detail(w, laura, first.data[0]))).toEqual([['A', 1, 700]]);
+      await get(w, url(laura, `/${sets[0]}/2`)).expect(404);
+      // What cannot be checked is not shown as theirs, and it is said.
+      w.hooks.before = (name) => {
+        if (name === 'GetObjectCommand') throw new Error('S3 down');
+      };
+      const down = await list(w, laura);
+      expect(down.data).toEqual([]);
+      expect(down.meta.notice).toContain('no pudimos comprobar');
+    });
+  });
+
+  it('dos prefijos con el mismo número, día y cliente son dos compras', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      await w.keep(h.a, [
+        products([
+          ['FE', '9', '2025-03-01', '52123456', 'A', 'Café', '1', '1000'],
+          ['FE', '9', '2025-03-01', '52123456', 'B', 'Té', '1', '500'],
+          ['POS', '9', '2025-03-01', '52123456', 'C', 'Pan', '3', '300'],
+        ], 'historical_sales', ['Prefijo', 'Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total']),
+      ]);
+      const body = await list(w, laura);
+      expect(brief(body)).toEqual([['FE-9', '2025-03-01', '1500'], ['POS-9', '2025-03-01', '300']]);
+      expect(linesOf(await detail(w, laura, body.data[0]))).toEqual([['A', 1, 1000], ['B', 1, 500]]);
+      expect(linesOf(await detail(w, laura, body.data[1]))).toEqual([['C', 3, 300]]);
+    });
+  });
+
+  it('la factura que está en las dos hojas sale una vez aunque su número esté escrito distinto; la de otro día con ese número no se pierde', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const sold = ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'];
+      await w.keep(h.a, [
+        { ...heads([]), lines: [['Prefijo', 'Factura', 'Fecha', 'NIT cliente', 'Total'], ['FV', '120', '2025-03-01', '52123456', '300'], ['FV', '121', '2025-03-02', '52123456', '400']] },
+        products([['FV-120', '2025-03-01', '52123456', 'A', 'Café', '1', '300'], ['fv 0121', '', '52123456', 'B', 'Té', '1', '400'], ['FV-120', '2024-03-01', '52123456', 'C', 'Pan', '1', '90']], 'historical_sales', sold),
+      ]);
+      const body = await list(w, laura);
+      expect(brief(body)).toEqual([['FV-121', '2025-03-02', '400.0000'], ['FV-120', '2025-03-01', '300.0000'], ['FV-120', '2024-03-01', '90']]);
+      expect(await Promise.all(body.data.map(async (p: any) => linesOf(await detail(w, laura, p))))).toEqual([[['B', 1, 400]], [['A', 1, 300]], [['C', 1, 90]]]);
+    });
+  });
+
+  it('con la fecha solo en la primera fila es una sola compra, con todas sus líneas', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      await w.keep(h.a, [products([['FV-1', '2025-03-01', '52123456', 'A', 'Café', '1', '300'], ['FV-1', '', '52123456', 'B', 'Té', '1', '200']], 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+      const body = await list(w, laura);
+      expect(brief(body)).toEqual([['FV-1', '2025-03-01', '500']]);
+      expect(await detail(w, laura, body.data[0])).toMatchObject({ date: '2025-03-01', total: '500', lines: [{ sku: 'A' }, { sku: 'B' }] });
+    });
+  });
+
+  it('encuentra las líneas con ceros en el número y con el pedido antes de la factura; la cédula bajo «Documento» no se muestra como número', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      await w.keep(h.a, [heads([['FV-120', '2025-03-03', '52123456', 'Laura Gómez', '2500', 'Ana']]), products([['FV 0120', 'A', 'Café', '2', '', '']])]);
+      await w.keep(h.a, [
+        { ...heads([]), lines: [['Pedido', 'Factura', 'Fecha', 'NIT cliente', 'Total'], ['P-5', 'FV-1', '2025-03-02', '52123456', '100']] },
+        products([['FV-1', 'B', 'Té', '1', '100', '100']]),
+      ]);
+      await w.keep(h.a, [heads([['FV-77', '2025-03-01', '52123456', 'Laura Gómez', '100', 'Ana']]), products([['P-9', 'FV-77', 'D', 'Pan', '1']], 'historical_sales', ['Pedido', 'Factura', 'SKU', 'Producto', 'Cantidad'])]);
+      await w.keep(h.a, [{ ...heads([]), lines: [['Documento', 'Nombre', 'Fecha', 'Total'], ['52123456', 'Laura Gómez', '2025-02-01', '900']] }]);
+      const { data } = await list(w, laura);
+      expect(data.map((p: any) => p.number)).toEqual(['FV-120', 'FV-1', 'FV-77', null]);
+      const skus = await Promise.all(data.map(async (p: any) => (await detail(w, laura, p)).lines.map((l: any) => l.sku)));
+      expect(skus).toEqual([['A'], ['B'], ['D'], []]);
+    });
+  });
+
+  it('el NIT de una persona no busca la cédula de otra', async () => {
+    await within(async (w, h) => {
+      const one = await customer(h, h.a, '5212345', { verification_digit: '6' });
+      await w.keep(h.a, [heads([['FV-1', '2025-03-01', '52123456', 'Otra persona', '300', 'Ana'], ['FV-2', '2025-03-01', '5212345-6', 'Laura Gómez', '300', 'Ana']])]);
+      expect((await list(w, one)).data.map((p: any) => p.number)).toEqual(['FV-2']);
+    });
+  });
+
+  it('una página inventada no se abre, y mirar un cliente sin compras también queda en auditoría', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const other = await customer(h, h.a, '10203040');
+      await w.keep(h.a, [heads([1, 2, 3].map((n) => [`FV-${n}`, `2025-03-0${n}`, '52123456', 'Laura Gómez', '300', 'Ana']))]);
+      const made = Buffer.from('9999-12-31:999999999:999999999').toString('base64url');
+      await get(w, url(laura), { cursor: made }).expect(422);
+      const { next_cursor } = (await list(w, laura, { limit: 1 })).meta;
+      expect((await list(w, laura, { limit: 1, cursor: next_cursor })).data).toHaveLength(1);
+      // It is of that customer only.
+      await get(w, url(other), { cursor: next_cursor }).expect(422);
+      expect((await list(w, other)).data).toEqual([]);
+      expect((await w.audits('import.archive_searched')).map((a: any) => a.metadata.customer_id)).toEqual([laura, other]);
+    });
+  });
+
+  it('avisa si el archivo no quedó completo, también sin compras; si no se sabe el total no lo inventa, y una fila perdida no pasa por vacía', async () => {
+    await within(async (w, h) => {
+      const laura = await customer(h, h.a, '52123456');
+      const other = await customer(h, h.a, '10203040');
+      const { sets } = await w.keep(h.a, [products([['FV-1', '2025-03-01', '52123456', 'A', 'Café', '1', '1190'], ['FV-1', '2025-03-01', '52123456', 'B', 'Té', '2', '1190']], 'historical_sales', ['Factura', 'Fecha', 'NIT cliente', 'SKU', 'Producto', 'Cantidad', 'Total'])]);
+      const [purchase] = (await list(w, laura)).data;
+      expect(purchase).toMatchObject({ total: null, note: expect.stringContaining('no deja claro') });
+      expect(await detail(w, laura, purchase)).toMatchObject({ total: null, note: purchase.note, lines: [{ total: null }, { total: null }] });
+      for (const [status, said] of [['writing', 'Todavía estamos guardando'], ['failed', 'No pudimos guardar todos']]) {
+        await h.tx.import_archives.updateMany({ where: { id: sets[0], store_id: h.a.store_id }, data: { status } });
+        for (const id of [laura, other]) expect((await list(w, id)).meta.notice).toContain(said);
+      }
+      // In the index and not in its object.
+      await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 2 }, data: { row_number: 900 } });
+      expect((await list(w, laura)).data).toEqual([expect.objectContaining({ note: expect.stringContaining('No pudimos leer') })]);
+      await get(w, url(laura, `/${sets[0]}/900`)).expect(404);
     });
   });
 });

@@ -12,7 +12,7 @@ export class QueryCustomerPurchasesDto {
   @ApiPropertyOptional({ description: '`next_cursor` de la página anterior' })
   @IsOptional()
   @IsString()
-  @MaxLength(100)
+  @MaxLength(200)
   cursor?: string;
 
   @ApiPropertyOptional({ default: 10, maximum: 25 })

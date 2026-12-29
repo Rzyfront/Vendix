@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
@@ -6,7 +7,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import { IMPORT_PERMISSIONS } from '../../contracts/imports-contract';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
-import { canonicalImportDocument } from '../import-archive-index';
+import { canonicalImportDocument, importArchiveSecret } from '../import-archive-index';
 import { IMPORT_ARCHIVE_AUDIT_ACTIONS, ImportArchiveQueryService, columnNames, type ImportArchiveChunk, type ImportArchiveSet } from '../import-archive-query.service';
 import { SalesHistoryColumns, saleKey, saleTotalOf, type SaleLineCells, type SaleNumber } from './sales-history-columns';
 
@@ -35,9 +36,13 @@ const PURCHASE_TEXT = 'No encontramos esa compra.';
 const CURSOR_TEXT = 'La página que pides no es de estos datos. Vuelve a abrir el cliente.';
 const UNREAD_TEXT = 'No pudimos leer todo lo de esta compra. Intenta de nuevo en un momento.';
 const PENDING_TEXT = 'Todavía estamos guardando datos de tu sistema anterior: pueden faltar compras.';
+const FAILED_TEXT = 'No pudimos guardar todos los datos de tu sistema anterior: pueden faltar compras.';
+const UNCHECKED_TEXT = 'Hay ventas que no pudimos comprobar si son de este cliente, y no las mostramos.';
+const TOTAL_TEXT = 'El archivo no deja claro si el total es de cada producto o de toda la compra.';
 const LONG_TEXT = 'Hay filas sin número de factura que no pudimos separar aquí. Búscalas en los datos del sistema anterior.';
 const NO_LINES_TEXT = 'El archivo no trae los productos de esta compra.';
 const LINES_NOT_FOUND_TEXT = 'No encontramos los productos de esta compra en el archivo.';
+const TOO_LONG_TEXT = 'La hoja de productos es muy grande para encontrar aquí los de esta compra. Búscalos en los datos del sistema anterior.';
 const LINES_CUT_TEXT = `Esta compra tiene más productos: aquí ves los primeros ${MAX_LINES}.`;
 
 export interface CustomerPurchaseView {
@@ -95,12 +100,33 @@ interface SalesSet {
   /** The same table of the same file, kept by each import of it: a row of it is one, however many times it was imported. */
   copy: number;
   lines: boolean;
+  /** Its number comes in two columns, and the index has it without its prefix. */
+  prefix: boolean;
+  /** The index has the number of the sale, not the one of its order. */
+  indexed: boolean;
+  /** «Cédula vendedor»: a document of the index may be of whoever sold. */
+  somebody_else: boolean;
 }
+
+/** Where a page ended. */
+type Cursor = Pick<Entry, 'entry_date' | 'archive_id' | 'row_number'>;
 
 interface SaleRow {
   entry: Entry;
   number: SaleNumber | null;
   line: SaleLineCells | null;
+  /** The row is of the customer; `null`: it does not say whose. */
+  theirs: boolean | null;
+}
+
+/** The customer asked for: their documents, canonical, and the HMAC of each one. */
+interface Whose {
+  documents: ReadonlySet<string>;
+  hmacs: readonly string[];
+}
+
+interface ReadRow extends SaleRow {
+  state: string | null;
 }
 
 /** The objects read for one request, each one once. */
@@ -164,23 +190,25 @@ export class CustomerSalesHistoryService {
     this.assertMayRead();
     const documents = await this.documentsOf(customerId);
     const limit = query.limit ?? 10;
-    const after = query.cursor === undefined ? null : cursorFrom(query.cursor);
+    const after = query.cursor === undefined ? null : this.cursorFrom(customerId, query.cursor);
     const sets = documents.length ? related(await this.archive.openSets([SALES_KIND])) : [];
     if (sets.length === 0) return { data: [], next_cursor: null };
-    const hmacs = this.hmacsOf(sets[0].set, documents);
-    const groups = await this.groups(sets, hmacs, after, limit + 1);
-    const shown = groups.slice(0, limit);
+    const whose = this.whose(sets[0].set, documents);
     const chunks = new Chunks(this.archive);
-    const found = await Promise.all(shown.map((group) => this.viewsOf(group, sets, hmacs, chunks)));
-    const data = found.flatMap((group) => group.views);
-    if (after === null && data.length) await this.recordList(customerId, shown);
+    const { rows: foreign, unchecked } = await this.ofSomebodyElse(sets, whose, chunks);
+    const groups = await this.groups(sets, whose, foreign, after, limit + 1);
+    const shown = groups.slice(0, limit);
+    const found = await Promise.all(shown.map((group) => this.viewsOf(group, sets, whose, chunks)));
+    if (after === null) await this.recordList(customerId, shown);
     const notices = [
       ...(sets.some(({ set }) => set.status === 'pending' || set.status === 'writing') ? [PENDING_TEXT] : []),
+      ...(sets.some(({ set }) => set.status === 'failed') ? [FAILED_TEXT] : []),
+      ...(unchecked ? [UNCHECKED_TEXT] : []),
       ...(found.some((group) => group.cut) ? [LONG_TEXT] : []),
     ];
     return {
-      data,
-      next_cursor: groups.length > limit ? cursorTo(shown[shown.length - 1]) : null,
+      data: found.flatMap((group) => group.views),
+      next_cursor: groups.length > limit ? this.cursorTo(customerId, shown[shown.length - 1]) : null,
       ...(notices.length ? { notice: notices.join(' ') } : {}),
     };
   }
@@ -191,27 +219,28 @@ export class CustomerSalesHistoryService {
     const documents = await this.documentsOf(customerId);
     const sets = documents.length ? related(await this.archive.openSets(LINES_KINDS)) : [];
     const own = sets.find(({ set }) => set.id === archiveId && set.kind === SALES_KIND);
-    const hmacs = own ? this.hmacsOf(own.set, documents) : [];
-    const [entry] = own ? await this.entries(Prisma.sql`e."archive_id" = ${archiveId} AND e."row_number" = ${rowNumber} AND e."document_hmac" = ANY(${hmacs}::text[])`, 1) : [];
+    const whose = own ? this.whose(own.set, documents) : { documents: new Set<string>(), hmacs: [] };
+    const [entry] = own ? await this.entries(Prisma.sql`e."archive_id" = ${archiveId} AND e."row_number" = ${rowNumber} AND e."document_hmac" = ANY(${[...whose.hmacs]}::text[])`, 1) : [];
     if (!own || !entry) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, PURCHASE_TEXT);
 
     const chunks = new Chunks(this.archive);
-    const [head] = await this.read([entry], sets, chunks);
-    const { rows, note } = own.lines ? { rows: await this.saleFrom(head, sets, hmacs, chunks), note: null } : await this.linesElsewhere(own, head, sets, hmacs, chunks);
+    const [head] = await this.read([entry], sets, whose, chunks);
+    if (!head.theirs) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, PURCHASE_TEXT);
+    const { rows, note } = own.lines ? { rows: await this.saleFrom(head, sets, whose, chunks), note: null } : await this.linesElsewhere(own, head, sets, whose, chunks);
     const sold = rows.flatMap((row) => (row.line ? [{ row_number: row.entry.row_number, line: row.line }] : []));
-    const { total, by_line } = saleTotalOf(sold.map(({ line }) => line));
+    const { total, by_line } = saleTotalOf(sold.map(({ line }) => line), own.lines || entry.total === null ? null : Number(entry.total));
     const shown = sold.slice(0, MAX_LINES);
     const products = await this.productsOf(shown.flatMap(({ line }) => (line.sku ? [line.sku] : [])));
     await this.archive.record(own.set, IMPORT_ARCHIVE_AUDIT_ACTIONS.row_viewed, { row_number: rowNumber, customer_id: customerId });
     return {
       archive_id: archiveId,
       row_number: rowNumber,
-      date: entry.entry_date,
-      number: head.number?.text ?? entry.document_number,
+      date: own.lines ? dateOf(rows) : entry.entry_date,
+      number: numberOf(head, whose),
       // Cut, the sum of its lines is not its total.
       total: own.lines ? (sold.length > MAX_LINES && by_line ? null : textOf(total)) : entry.total,
       source_state: head.state,
-      note: null,
+      note: own.lines && by_line === null ? TOTAL_TEXT : null,
       lines: shown.map(({ row_number, line }) => ({
         row_number,
         sku: line.sku,
@@ -245,101 +274,164 @@ export class CustomerSalesHistoryService {
         store_users: { some: { store_id: this.access.context().store_id } },
         user_roles: { some: { roles: { name: 'customer' } } },
       },
-      select: { document_number: true, verification_digit: true },
+      select: { document_number: true },
     });
     if (!customer) throw new VendixHttpException(ErrorCodes.CUST_FIND_001, CUSTOMER_TEXT);
     const document = canonicalImportDocument(customer.document_number ?? '');
     if (document === null || document.length < DOCUMENT_LENGTH) return [];
-    const digit = customer.verification_digit?.trim();
     // The NIT of a company with its check digit stuck to it («9001234567»), there or here. No cédula looks like that.
-    const stuck = /^[89]\d{8}$/.test(document) ? Array.from({ length: 10 }, (_, last) => `${document}${last}`) : digit ? [`${document}${digit}`] : [];
+    const stuck = /^[89]\d{8}$/.test(document) ? Array.from({ length: 10 }, (_, last) => `${document}${last}`) : [];
     return [...new Set([document, ...stuck, ...(/^[89]\d{9}$/.test(document) ? [document.slice(0, 9)] : [])])];
   }
 
-  private hmacsOf(set: ImportArchiveSet, documents: readonly string[]): string[] {
-    return documents.map((document) => this.archive.filterOf(set, { document }).document_hmac!);
+  private whose(set: ImportArchiveSet, documents: readonly string[]): Whose {
+    return { documents: new Set(documents), hmacs: documents.map((document) => this.archive.filterOf(set, { document }).document_hmac!) };
   }
 
   // ─── Sales of the customer ──────────────────────────────────────────────
 
   /**
-   * One row per sale of the customer, from the index of documents. In a sheet
-   * with their products the rows of a number and a day are one sale, and it is
-   * left out when the sheet of sales of the same book already has it.
+   * Rows the index gives for the document of the customer because they sold
+   * them, not because they bought: the index has the document of the seller
+   * when the one of the third party is blank. Only the row says it, so the
+   * ones of the tables with both columns are read; one that cannot be checked
+   * is not shown as theirs.
    */
-  private async groups(sets: readonly SalesSet[], hmacs: readonly string[], after: Cursor | null, take: number): Promise<Group[]> {
+  private async ofSomebodyElse(sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: { copy: number; row_number: number }[]; unchecked: boolean }> {
+    const doubtful = sets.filter((s) => s.somebody_else);
+    if (doubtful.length === 0) return { rows: [], unchecked: false };
+    const entries = onceEach(await this.entries(Prisma.sql`e."archive_id" = ANY(${idsOf(doubtful)}::int[]) AND e."document_hmac" = ANY(${[...whose.hmacs]}::text[])`, null), doubtful);
+    const copyOf = new Map(doubtful.map(({ set, copy }) => [set.id, copy]));
+    const objects = new Map<string, Entry[]>();
+    for (const entry of entries) {
+      const key = `${entry.archive_id}:${entry.chunk}`;
+      objects.set(key, [...(objects.get(key) ?? []), entry]);
+    }
+    let unchecked = false;
+    const found = await Promise.all(
+      [...objects.values()].map(async (of, i) => {
+        try {
+          if (i < MAX_SCANNED_CHUNKS) return (await this.read(of, sets, whose, chunks)).filter((row) => !row.theirs).map((row) => row.entry);
+        } catch (error) {
+          // Already told by `readChunk`.
+          if (!(error instanceof VendixHttpException)) throw error;
+        }
+        unchecked = true;
+        return of;
+      }),
+    );
+    return { rows: found.flat().map((entry) => ({ copy: copyOf.get(entry.archive_id)!, row_number: entry.row_number })), unchecked };
+  }
+
+  /**
+   * One row per sale of the customer, from the index of documents. In a sheet
+   * with their products the rows of a number and a day are one sale (a blank
+   * day is the one of its other rows), and it is left out when the sheet of
+   * sales of the same book already has it: the same number, however it is
+   * written, and not on another day.
+   */
+  private async groups(sets: readonly SalesSet[], whose: Whose, foreign: readonly { copy: number; row_number: number }[], after: Cursor | null, take: number): Promise<Group[]> {
     const store = { store_id: this.access.context().store_id };
-    const none = Prisma.sql`DATE '0001-01-01'`;
     const past = after && Prisma.sql`(g."archive_id", g."row_number") < (${after.archive_id}::int, ${after.row_number}::int)`;
     const beyond = !after
       ? Prisma.empty
-      : after.date === null
+      : after.entry_date === null
         ? Prisma.sql`AND g."entry_date" IS NULL AND ${past}`
-        : Prisma.sql`AND (g."entry_date" < ${after.date}::date OR g."entry_date" IS NULL OR (g."entry_date" = ${after.date}::date AND ${past}))`;
+        : Prisma.sql`AND (g."entry_date" < ${after.entry_date}::date OR g."entry_date" IS NULL OR (g."entry_date" = ${after.entry_date}::date AND ${past}))`;
     return importScopedQueryRaw<Group[]>(
       this.prisma.withoutScope(),
       importScopedSql`WITH sets AS (
-          SELECT * FROM unnest(${sets.map((s) => s.set.id)}::int[], ${sets.map((s) => s.copy)}::int[], ${sets.map((s) => s.book)}::int[], ${sets.map((s) => s.lines)}::boolean[]) AS s(id, copy, book, lines)
+          SELECT * FROM unnest(${sets.map((s) => s.set.id)}::int[], ${sets.map((s) => s.copy)}::int[], ${sets.map((s) => s.book)}::int[], ${sets.map((s) => s.lines)}::boolean[], ${sets.map((s) => s.prefix)}::boolean[]) AS s(id, copy, book, lines, prefix)
+        ), somebody_else AS (
+          SELECT * FROM unnest(${foreign.map((row) => row.copy)}::int[], ${foreign.map((row) => row.row_number)}::int[]) AS f(copy, row_number)
         ), once AS MATERIALIZED (
-          SELECT DISTINCT ON (s.copy, e."row_number") s.copy, s.book, s.lines, e.*
-          FROM (SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = ANY(${[...hmacs]}::text[]) OFFSET 0) e
+          SELECT DISTINCT ON (s.copy, e."row_number") s.copy, s.book, s.lines, s.prefix, ${keySql(Prisma.sql`e."document_number"`)} AS key, e.*
+          FROM (SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = ANY(${[...whose.hmacs]}::text[]) OFFSET 0) e
           JOIN sets s ON s.id = e."archive_id"
-          WHERE e."state" <> 'erased' AND e."chunk" IS NOT NULL
+          WHERE e."state" <> 'erased' AND e."chunk" IS NOT NULL AND (s.copy, e."row_number") NOT IN (SELECT f.copy, f.row_number FROM somebody_else f)
           ORDER BY s.copy, e."row_number", e."archive_id" DESC
+        ), dated AS (
+          SELECT o.*, COALESCE(o."entry_date", CASE WHEN o.lines AND o."document_number" IS NOT NULL AND MIN(o."entry_date") OVER sale = MAX(o."entry_date") OVER sale THEN MIN(o."entry_date") OVER sale END) AS day
+          FROM once o WINDOW sale AS (PARTITION BY o.copy, o."document_number")
         ), marked AS (
           SELECT o.*, CASE
               WHEN NOT o.lines THEN o."row_number"
-              WHEN o."document_number" IS NULL THEN o."row_number" - ROW_NUMBER() OVER (PARTITION BY o.copy, o.lines, o."document_number", o."entry_date" ORDER BY o."row_number")
+              WHEN o."document_number" IS NULL THEN o."row_number" - ROW_NUMBER() OVER (PARTITION BY o.copy, o.lines, o."document_number", o.day ORDER BY o."row_number")
             END AS run
-          FROM once o
+          FROM dated o
         ), g AS (
-          SELECT m.book, m.lines, m."entry_date", m."document_number", COUNT(*)::int AS rows, MIN(m."row_number") AS "row_number",
+          SELECT m.book, m.lines, m.prefix, m.key, m.day AS "entry_date", m."document_number", COUNT(*)::int AS rows, MIN(m."row_number") AS "row_number",
             (ARRAY_AGG(m."archive_id" ORDER BY m."row_number"))[1] AS "archive_id",
             (ARRAY_AGG(m."chunk" ORDER BY m."row_number"))[1] AS "chunk",
             (ARRAY_AGG(m."document_hmac" ORDER BY m."row_number"))[1] AS "document_hmac",
             (ARRAY_AGG(m."total" ORDER BY m."row_number"))[1] AS "total"
-          FROM marked m GROUP BY m.copy, m.book, m.lines, m."document_number", m."entry_date", m.run
+          FROM marked m GROUP BY m.copy, m.book, m.lines, m.prefix, m.key, m."document_number", m.day, m.run
+        ), said AS (
+          -- Each sale of a sheet of sales, by its number («k»), by the figure of it («t», «x»: one of the two has the prefix apart) and by its day.
+          SELECT h.book, s.label, s.day FROM (SELECT o.*, ${tailSql(Prisma.sql`o.key`)} AS tail, COALESCE(o."entry_date"::text, '') AS day FROM once o WHERE NOT o.lines) h
+          CROSS JOIN LATERAL (VALUES
+            ('k' || h.key, h.day), ('k' || h.key, 'any'), ('x' || h.tail, h.day), ('x' || h.tail, 'any'),
+            (CASE WHEN h.prefix THEN 't' || h.key END, h.day), (CASE WHEN h.prefix THEN 't' || h.key END, 'any'),
+            ('day', h.day), (CASE WHEN h.key IS NULL THEN 'unnumbered' END, h.day)
+          ) AS s(label, day) WHERE s.label IS NOT NULL
+        ), hidden AS (
+          SELECT DISTINCT p."archive_id", p."row_number" FROM (
+            SELECT l."archive_id", l."row_number", l.book, s.label, s.day
+            FROM (SELECT g.*, ${tailSql(Prisma.sql`g.key`)} AS tail, COALESCE(g."entry_date"::text, '') AS day FROM g WHERE g.lines) l
+            CROSS JOIN LATERAL (VALUES
+              ('k' || l.key), ('t' || l.tail), (CASE WHEN l.prefix THEN 'x' || l.key END)
+            ) AS n(label)
+            -- The same day, or one of the two does not say it.
+            CROSS JOIN LATERAL (VALUES (n.label, l.day), (n.label, CASE WHEN l.day = '' THEN 'any' ELSE '' END), (CASE WHEN l.key IS NULL THEN 'day' ELSE 'unnumbered' END, l.day)) AS s(label, day)
+          ) p JOIN said h ON h.book = p.book AND h.label = p.label AND h.day = p.day
         )
         SELECT g."archive_id", g."row_number", g."chunk", g."entry_date"::text AS "entry_date", g."document_number", g."document_hmac", g."total"::text AS "total", g.rows
         FROM g
-        WHERE NOT (g.lines AND (
-            (g."document_number" IS NOT NULL AND (g.book, g."document_number") IN (SELECT h.book, h."document_number" FROM once h WHERE NOT h.lines AND h."document_number" IS NOT NULL))
-            OR (g."document_number" IS NOT NULL AND (g.book, COALESCE(g."entry_date", ${none})) IN (SELECT h.book, COALESCE(h."entry_date", ${none}) FROM once h WHERE NOT h.lines AND h."document_number" IS NULL))
-            OR (g."document_number" IS NULL AND (g.book, COALESCE(g."entry_date", ${none})) IN (SELECT h.book, COALESCE(h."entry_date", ${none}) FROM once h WHERE NOT h.lines))
-          )) ${beyond}
+        WHERE NOT EXISTS (SELECT 1 FROM hidden d WHERE d."archive_id" = g."archive_id" AND d."row_number" = g."row_number") ${beyond}
         ORDER BY g."entry_date" DESC NULLS LAST, g."archive_id" DESC, g."row_number" DESC LIMIT ${take}`,
     );
   }
 
   /** What a list shows of a group. If its object cannot be read, what the index says and why there is no more. */
-  private async viewsOf(group: Group, sets: readonly SalesSet[], hmacs: readonly string[], chunks: Chunks): Promise<{ views: CustomerPurchaseView[]; cut: boolean }> {
-    const { lines } = sets.find(({ set }) => set.id === group.archive_id)!;
+  private async viewsOf(group: Group, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ views: CustomerPurchaseView[]; cut: boolean }> {
+    const { lines } = setOf(sets, group);
     const view = { archive_id: group.archive_id, row_number: group.row_number, date: group.entry_date, number: group.document_number, total: lines ? null : group.total, source_state: null, note: null };
     try {
       if (!lines) {
-        const [head] = await this.read([group], sets, chunks);
-        return { views: [{ ...view, number: head.number?.text ?? view.number, source_state: head.state }], cut: false };
+        const [head] = await this.read([group], sets, whose, chunks);
+        return { views: [{ ...view, number: numberOf(head, whose), source_state: head.state }], cut: false };
       }
       const views: CustomerPurchaseView[] = [];
+      const add = async (head: ReadRow): Promise<SaleRow[]> => {
+        const rows = await this.saleFrom(head, sets, whose, chunks);
+        const { total, by_line } = saleTotalOf(rows.flatMap((row) => (row.line ? [row.line] : [])));
+        views.push({
+          ...view,
+          archive_id: head.entry.archive_id,
+          row_number: head.entry.row_number,
+          number: numberOf(head, whose),
+          total: rows.length > MAX_LINES && by_line ? null : textOf(total),
+          source_state: head.state,
+          note: by_line === null ? TOTAL_TEXT : null,
+        });
+        return rows;
+      };
+      if (group.document_number !== null) {
+        // «9» may be FE-9 and POS-9, with the prefix in another column.
+        const heads = new Map<string | undefined, ReadRow>();
+        for (const row of await this.sameNumber(group, sets, whose, chunks)) if (row.theirs && !heads.has(row.number?.key)) heads.set(row.number?.key, row);
+        for (const head of heads.values()) await add(head);
+        return { views, cut: false };
+      }
       let next: Entry | undefined = group;
       const last = group.row_number + group.rows - 1;
       let seen = 0;
       while (next && seen < MAX_LINES) {
-        const [head] = await this.read([next], sets, chunks);
-        const rows = await this.saleFrom(head, sets, hmacs, chunks);
-        const { total, by_line } = saleTotalOf(rows.flatMap((row) => (row.line ? [row.line] : [])));
-        views.push({
-          ...view,
-          archive_id: next.archive_id,
-          row_number: next.row_number,
-          number: head.number?.text ?? next.document_number,
-          total: rows.length > MAX_LINES && by_line ? null : textOf(total),
-          source_state: head.state,
-        });
+        const rows = await add((await this.read([next], sets, whose, chunks))[0]);
         seen += rows.length;
-        const end = rows[rows.length - 1].entry.row_number;
+        const end = rows[rows.length - 1].entry;
         // Without a number in the index, more than one sale may follow.
-        next = group.document_number === null && end < last ? (await this.after(rows[rows.length - 1].entry, sets, 1))[0] : undefined;
+        next = end.row_number < last ? (await this.after(end, sets, 1))[0] : undefined;
       }
       return { views, cut: next !== undefined };
     } catch (error) {
@@ -355,20 +447,35 @@ export class CustomerSalesHistoryService {
    * Every row of the sale `head` starts, in its own sheet: the ones with its
    * number, or the ones that follow it when the index does not have the number.
    */
-  private async saleFrom(head: SaleRow, sets: readonly SalesSet[], hmacs: readonly string[], chunks: Chunks): Promise<SaleRow[]> {
-    const { copy } = sets.find(({ set }) => set.id === head.entry.archive_id)!;
-    const { document_number, entry_date } = head.entry;
-    if (document_number === null) return this.withNext([head], sets, hmacs, chunks);
-    const entries = await this.numbered(sets.filter((s) => s.copy === copy), [document_number], hmacs);
-    const same = entries.filter((entry) => entry.entry_date === entry_date || entry.entry_date === null);
-    const rows = (await this.read(same, sets, chunks)).filter((row) => row.number?.key === head.number?.key);
-    return this.withNext(rows.length ? rows : [head], sets, hmacs, chunks);
+  private async saleFrom(head: ReadRow, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<SaleRow[]> {
+    if (head.entry.document_number === null) return this.withNext([head], sets, whose, chunks);
+    const rows = (await this.sameNumber(head.entry, sets, whose, chunks)).filter((row) => row.number?.key === head.number?.key);
+    return this.withNext(rows.length ? rows : [head], sets, whose, chunks);
   }
 
-  /** Rows with one of those numbers, one of each row of the file. A sale of somebody else is left out, unless `hmacs` is `null`. */
-  private async numbered(sheets: readonly SalesSet[], numbers: readonly string[], hmacs: readonly string[] | null): Promise<Entry[]> {
+  /** The rows of its sheet with the number the index has, of its day: a blank one is the one of the others. */
+  private async sameNumber(entry: Entry, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<ReadRow[]> {
+    const { copy } = setOf(sets, entry);
+    const rows = await this.numbered(sets.filter((s) => s.copy === copy), [entry.document_number!], sets, whose, chunks);
+    const days = new Set(rows.flatMap((row) => row.entry.entry_date ?? []));
+    return days.size <= 1 ? rows : rows.filter((row) => row.entry.entry_date === entry.entry_date);
+  }
+
+  /** Rows with one of those numbers, one of each row of the file. A sale of somebody else is left out. */
+  private async numbered(sheets: readonly SalesSet[], numbers: readonly string[], sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<ReadRow[]> {
+    // In a sheet with the document of the seller, only the row says whose it is.
+    const sure = idsOf(sheets.filter((s) => !s.somebody_else));
+    const entries = await this.withNumber(
+      sheets,
+      numbers,
+      Prisma.sql`AND (e."document_hmac" IS NULL OR e."document_hmac" = ANY(${[...whose.hmacs]}::text[]) OR NOT (e."archive_id" = ANY(${sure}::int[])))`,
+    );
+    return (await this.read(entries, sets, whose, chunks)).filter((row) => row.theirs !== false);
+  }
+
+  private async withNumber(sheets: readonly SalesSet[], numbers: readonly string[], where: Prisma.Sql = Prisma.empty): Promise<Entry[]> {
     const found = await this.entries(
-      Prisma.sql`e."archive_id" = ANY(${idsOf(sheets)}::int[]) ${hmacs ? Prisma.sql`AND (e."document_hmac" IS NULL OR e."document_hmac" = ANY(${[...hmacs]}::text[]))` : Prisma.empty}`,
+      Prisma.sql`e."archive_id" = ANY(${idsOf(sheets)}::int[]) ${where}`,
       MAX_LINES * 4,
       Prisma.sql`(SELECT f.* FROM unnest(${[...numbers]}::text[]) AS n(number) CROSS JOIN LATERAL (
         SELECT * FROM "import_archive_entries" x WHERE ${tenantSql({ store_id: this.access.context().store_id }, 'x')} AND x."document_number" = n.number OFFSET 0
@@ -378,27 +485,27 @@ export class CustomerSalesHistoryService {
   }
 
   /** The rows below that leave the number blank because it is the one above, at the end of each stretch of rows. */
-  private async withNext(rows: readonly SaleRow[], sets: readonly SalesSet[], hmacs: readonly string[], chunks: Chunks): Promise<SaleRow[]> {
+  private async withNext(rows: readonly SaleRow[], sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<SaleRow[]> {
     const all: SaleRow[] = [];
     for (const [i, row] of rows.entries()) {
       all.push(row);
       if (all.length > MAX_LINES) break;
       if (rows[i + 1]?.entry.row_number === row.entry.row_number + 1) continue;
-      all.push(...(await this.following(row, rows[0], sets, hmacs, chunks, MAX_LINES + 1 - all.length)));
+      all.push(...(await this.following(row, rows[0], sets, whose, chunks, MAX_LINES + 1 - all.length)));
     }
     return all;
   }
 
-  private async following(last: SaleRow, head: SaleRow, sets: readonly SalesSet[], hmacs: readonly string[], chunks: Chunks, room: number): Promise<SaleRow[]> {
+  private async following(last: SaleRow, head: SaleRow, sets: readonly SalesSet[], whose: Whose, chunks: Chunks, room: number): Promise<SaleRow[]> {
     const found: SaleRow[] = [];
     const ofTheSale = (entry: Entry): boolean =>
       entry.document_number === null &&
-      (entry.document_hmac === null || hmacs.includes(entry.document_hmac)) &&
+      (entry.document_hmac === null || whose.hmacs.includes(entry.document_hmac)) &&
       (entry.entry_date === null || entry.entry_date === head.entry.entry_date);
     for (let from = last.entry; found.length < room; ) {
       const next = await this.after(from, sets, NEXT_ROWS);
       const end = next.findIndex((entry, i) => entry.row_number !== from.row_number + 1 + i || !ofTheSale(entry));
-      const rows = await this.read(end < 0 ? next : next.slice(0, end), sets, chunks);
+      const rows = await this.read(end < 0 ? next : next.slice(0, end), sets, whose, chunks);
       // Without a number to tell, a row that says whose it is or when starts another sale.
       const stop = rows.findIndex(
         (row) => row.line === null || (row.number ? row.number.key !== head.number?.key : head.number === null && (row.entry.document_hmac !== null || row.entry.entry_date !== null)),
@@ -411,48 +518,60 @@ export class CustomerSalesHistoryService {
   }
 
   /** The products of a sale, in the sheet of products of the same book. */
-  private async linesElsewhere(own: SalesSet, head: SaleRow, sets: readonly SalesSet[], hmacs: readonly string[], chunks: Chunks): Promise<{ rows: SaleRow[]; note: string | null }> {
+  private async linesElsewhere(own: SalesSet, head: SaleRow, sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<{ rows: SaleRow[]; note: string | null }> {
     const sheets = sets.filter((s) => s.book === own.book && s.lines && s.set.id !== own.set.id && (s.set.kind === SALES_KIND || !PURCHASES_SHEET.test(s.set.name)));
     if (sheets.length === 0) return { rows: [], note: NO_LINES_TEXT };
     if (!head.number) return { rows: [], note: LINES_NOT_FOUND_TEXT };
     const { number } = head;
     // «FV» in a column and «120» in another, and only «120» with the products: only if no other sale has that number.
     const sameSheet = sets.filter((s) => s.copy === own.copy);
-    const bareIsOne = number.bare !== number.text && (await this.numbered(sameSheet, [number.bare], null)).length === 1;
+    const bareIsOne = number.bare !== number.text && (await this.withNumber(sameSheet, [number.bare])).length === 1;
     const isIt = (row: SaleRow): boolean =>
       row.number?.key === number.key || (bareIsOne && row.number !== null && row.number.text === row.number.bare && row.number.key === saleKey(number.bare));
 
-    let rows = (await this.read(await this.numbered(sheets, writtenAs(number), hmacs), sets, chunks)).filter(isIt);
+    // The index may have the order instead: the sheet of sales has the same one.
+    const numbers = [...writtenAs(number), ...(head.entry.document_number === null ? [] : [head.entry.document_number])];
+    let rows = (await this.numbered(sheets, numbers, sets, whose, chunks)).filter(isIt);
+    if (rows.length === 0) rows = (await this.read(await this.alike(sheets, number), sets, whose, chunks)).filter((row) => row.theirs !== false && isIt(row));
     let cut = false;
     if (rows.length === 0) {
       // «Número», «Documento»: the index does not take them for the number of a sale.
       const { entries, more } = await this.withoutNumber(sheets);
       cut = more;
-      rows = (await this.read(entries, sets, chunks)).filter(isIt);
+      rows = (await this.read(entries, sets, whose, chunks)).filter((row) => row.theirs !== false && isIt(row));
     }
-    if (rows.length === 0) return { rows, note: cut ? UNREAD_TEXT : LINES_NOT_FOUND_TEXT };
-    const sameDay = rows.filter((row) => row.entry.entry_date === null || row.entry.entry_date === head.entry.entry_date);
-    if (sameDay.length) rows = sameDay;
+    if (rows.length === 0) return { rows, note: cut ? TOO_LONG_TEXT : LINES_NOT_FOUND_TEXT };
+    const { entry_date } = head.entry;
+    const sameDay = rows.filter((row) => row.entry.entry_date === null || entry_date === null || row.entry.entry_date === entry_date);
+    // On another day it is another sale with that number, unless the same file says it («Fecha de entrega»).
+    rows = sameDay.length ? sameDay : rows.filter((row) => row.theirs === null && setOf(sets, row.entry).set.source.sha256 === own.set.source.sha256);
+    if (rows.length === 0) return { rows, note: LINES_NOT_FOUND_TEXT };
     // Two sheets with the products of the same sale say the same.
-    const copyOf = (row: SaleRow): number => sets.find(({ set }) => set.id === row.entry.archive_id)!.copy;
-    const first = copyOf(rows[0]);
-    return { rows: await this.withNext(rows.filter((row) => copyOf(row) === first), sets, hmacs, chunks), note: null };
+    const first = setOf(sets, rows[0].entry).copy;
+    return { rows: await this.withNext(rows.filter((row) => setOf(sets, row.entry).copy === first), sets, whose, chunks), note: null };
   }
 
-  /** The rows of those sheets whose number the index does not have, of a few objects. */
+  /** The rows with that number written in any other way («FV 0120» of «FV-120»). */
+  private async alike(sheets: readonly SalesSet[], number: SaleNumber): Promise<Entry[]> {
+    const keys = [...new Set([number.key, saleKey(number.bare)])];
+    return onceEach(await this.entries(Prisma.sql`e."archive_id" = ANY(${idsOf(sheets)}::int[]) AND ${keySql(Prisma.sql`e."document_number"`)} = ANY(${keys}::text[])`, MAX_LINES * 4), sheets);
+  }
+
+  /** The rows of those sheets whose number the index does not have, or has another one for, of a few objects. */
   private async withoutNumber(sheets: readonly SalesSet[]): Promise<{ entries: Entry[]; more: boolean }> {
     const store = { store_id: this.access.context().store_id };
     const ids = idsOf(sheets);
+    const unknown = Prisma.sql`(e."document_number" IS NULL OR e."archive_id" = ANY(${idsOf(sheets.filter((s) => !s.indexed))}::int[]))`;
     const chunks = await importScopedQueryRaw<{ archive_id: number; chunk: number }[]>(
       this.prisma.withoutScope(),
       importScopedSql`SELECT DISTINCT e."archive_id", e."chunk" FROM "import_archive_entries" e
-        WHERE ${tenantSql(store, 'e')} AND e."archive_id" = ANY(${ids}::int[]) AND e."document_number" IS NULL AND e."chunk" IS NOT NULL AND e."state" <> 'erased'
+        WHERE ${tenantSql(store, 'e')} AND e."archive_id" = ANY(${ids}::int[]) AND ${unknown} AND e."chunk" IS NOT NULL AND e."state" <> 'erased'
         ORDER BY e."archive_id" DESC, e."chunk" LIMIT ${MAX_SCANNED_CHUNKS + 1}`,
     );
     const read = chunks.slice(0, MAX_SCANNED_CHUNKS);
     if (read.length === 0) return { entries: [], more: false };
     const entries = await this.entries(
-      Prisma.sql`e."archive_id" = ANY(${ids}::int[]) AND e."document_number" IS NULL
+      Prisma.sql`e."archive_id" = ANY(${ids}::int[]) AND ${unknown}
         AND (e."archive_id", e."chunk") IN (SELECT * FROM unnest(${read.map((c) => c.archive_id)}::int[], ${read.map((c) => c.chunk)}::int[]))`,
       null,
     );
@@ -460,7 +579,7 @@ export class CustomerSalesHistoryService {
   }
 
   private async after(entry: Entry, sets: readonly SalesSet[], take: number): Promise<Entry[]> {
-    const { copy } = sets.find(({ set }) => set.id === entry.archive_id)!;
+    const { copy } = setOf(sets, entry);
     const same = sets.filter((s) => s.copy === copy);
     const found = await this.entries(
       Prisma.sql`e."archive_id" = ANY(${idsOf(same)}::int[]) AND e."row_number" > ${entry.row_number}::int AND e."row_number" <= ${entry.row_number + take}::int`,
@@ -479,13 +598,16 @@ export class CustomerSalesHistoryService {
     );
   }
 
-  private async read(entries: readonly Entry[], sets: readonly SalesSet[], chunks: Chunks): Promise<(SaleRow & { state: string | null })[]> {
-    const setOf = new Map(sets.map(({ set }) => [set.id, set]));
+  private async read(entries: readonly Entry[], sets: readonly SalesSet[], whose: Whose, chunks: Chunks): Promise<ReadRow[]> {
     return Promise.all(
       entries.map(async (entry) => {
-        const { chunk, columns } = await chunks.of(setOf.get(entry.archive_id)!, entry.chunk);
-        const cells = chunk.rows.get(entry.row_number)?.cells ?? [];
-        return { entry, number: columns.numberOf(cells), line: columns.lineOf(cells), state: columns.stateOf(cells)?.slice(0, STATE_CHARS) ?? null };
+        const { set, somebody_else } = setOf(sets, entry);
+        const { chunk, columns } = await chunks.of(set, entry.chunk);
+        const row = chunk.rows.get(entry.row_number);
+        if (!row) throw this.archive.unreadable(set, new Error(`row ${entry.row_number} is not in chunk ${entry.chunk} of archive ${set.id}`), true);
+        const { cells } = row;
+        const theirs = somebody_else ? columns.isOf(cells, whose.documents) : entry.document_hmac === null ? null : whose.hmacs.includes(entry.document_hmac);
+        return { entry, number: columns.numberOf(cells), line: columns.lineOf(cells), theirs, state: columns.stateOf(cells)?.slice(0, STATE_CHARS) ?? null };
       }),
     );
   }
@@ -519,6 +641,29 @@ export class CustomerSalesHistoryService {
       metadata: { kind: SALES_KIND, customer_id: customerId, archive_ids: [...new Set(groups.map((group) => group.archive_id))] },
     });
   }
+
+  // ─── Pages ──────────────────────────────────────────────────────────────
+
+  /**
+   * Signed for who asks and the customer, as the one of the archive: only the
+   * first page is audited, and nobody makes up a «next» one to skip it.
+   */
+  private cursorTo(customerId: number, { entry_date, archive_id, row_number }: Cursor): string {
+    const { store_id, user_id } = this.access.context();
+    const place = `${entry_date ?? ''}:${archive_id}:${row_number}`;
+    const signature = createHmac('sha256', importArchiveSecret() ?? '')
+      .update(`cursor:${JSON.stringify([store_id, user_id, 'customer-purchases', customerId, place])}`)
+      .digest('hex')
+      .slice(0, 32);
+    return Buffer.from(`${place}:${signature}`).toString('base64url');
+  }
+
+  private cursorFrom(customerId: number, cursor: string): Cursor {
+    const [, date, archive, row] = /^(\d{4}-\d{2}-\d{2})?:(\d{1,10}):(\d{1,10}):[a-f0-9]{32}$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
+    const place = { entry_date: date ?? null, archive_id: Number(archive), row_number: Number(row) };
+    if (!archive || this.cursorTo(customerId, place) !== cursor) throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, CURSOR_TEXT);
+    return place;
+  }
 }
 
 /** Which sets are of the same book, and which are the same table kept twice. */
@@ -541,9 +686,17 @@ function related(sets: readonly ImportArchiveSet[]): SalesSet[] {
     if (set.kind !== SALES_KIND && !(lines && columns.hasNumber)) return [];
     const key = `${set.source.sha256}:${set.table_key}`;
     if (!copies.has(key)) copies.set(key, copies.size);
-    return [{ set, book: top(at), copy: copies.get(key)!, lines }];
+    return [{ set, book: top(at), copy: copies.get(key)!, lines, prefix: columns.hasPrefix, indexed: columns.indexed, somebody_else: columns.mayBeOfSomebodyElse }];
   });
 }
+
+/** {@link saleKey} of a column of the index, `null` without a number. */
+const keySql = (number: Prisma.Sql): Prisma.Sql => Prisma.sql`NULLIF(trim(BOTH '-' FROM regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+  regexp_replace(upper(${number}), '^([0-9]+)[.,]0+$', '\\1'), '[^A-Z0-9]+', '-', 'g'), '([A-Z])([0-9])', '\\1-\\2', 'g'), '([0-9])([A-Z])', '\\1-\\2', 'g'), '(^|-)0+(?=[0-9])', '\\1', 'g')), '')`;
+/** «120» of «FV-120». */
+const tailSql = (key: Prisma.Sql): Prisma.Sql => Prisma.sql`regexp_replace(${key}, '^.*-', '')`;
+
+const setOf = (sets: readonly SalesSet[], { archive_id }: Pick<Entry, 'archive_id'>): SalesSet => sets.find(({ set }) => set.id === archive_id)!;
 
 const idsOf = (sheets: readonly SalesSet[]): number[] => sheets.map(({ set }) => set.id);
 
@@ -565,18 +718,13 @@ function writtenAs({ text, bare }: SaleNumber): string[] {
   return [...new Set([...all, ...plain].flatMap((number) => [number, number.toUpperCase(), number.toLowerCase()]))];
 }
 
+/** «Documento» may hold the one of the customer: it is not the number of their sale. */
+function numberOf({ number, entry }: SaleRow, { documents }: Whose): string | null {
+  if (number === null) return entry.document_number;
+  return documents.has(canonicalImportDocument(number.bare) ?? '') ? null : number.text;
+}
+
+/** The day of a sale may only be in one of its rows. */
+const dateOf = (rows: readonly SaleRow[]): string | null => rows.find((row) => row.entry.entry_date !== null)?.entry.entry_date ?? null;
+
 const textOf = (total: number | null): string | null => (total === null ? null : String(total));
-
-interface Cursor {
-  date: string | null;
-  archive_id: number;
-  row_number: number;
-}
-
-const cursorTo = ({ entry_date, archive_id, row_number }: Group): string => Buffer.from(`${entry_date ?? ''}:${archive_id}:${row_number}`).toString('base64url');
-
-function cursorFrom(cursor: string): Cursor {
-  const [, date, archive, row] = /^(\d{4}-\d{2}-\d{2})?:(\d{1,9}):(\d{1,9})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-  if (!archive || (date && Number.isNaN(Date.parse(date)))) throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, CURSOR_TEXT);
-  return { date: date ?? null, archive_id: Number(archive), row_number: Number(row) };
-}

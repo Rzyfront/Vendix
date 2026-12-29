@@ -711,7 +711,8 @@ export class ImportArchiveQueryService {
     }
   }
 
-  private unreadable(set: ImportArchiveSet, error: unknown, lost: boolean): VendixHttpException {
+  /** What could not be read, told to the platform; `lost`: trying again gives the same. */
+  unreadable(set: ImportArchiveSet, error: unknown, lost: boolean): VendixHttpException {
     const message = (error as Error)?.message ?? String(error);
     this.logger.error(`Archive ${set.id} of import run ${set.run.public_id} not read: ${message}`);
     this.tell(set, 'IMPORT_ARCHIVE_UNREADABLE', 'El importador no pudo leer filas del archivo histórico', message);
