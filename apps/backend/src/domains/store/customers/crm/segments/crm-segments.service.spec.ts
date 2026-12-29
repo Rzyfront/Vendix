@@ -11,6 +11,7 @@ function setup() {
   const prisma = {
     crm_tags: { findMany: jest.fn().mockResolvedValue([{ id: 4 }]) },
     crm_pipeline_stages: { findMany: jest.fn().mockResolvedValue([]) },
+    crm_pipelines: { findMany: jest.fn().mockResolvedValue([]) },
     entity_metadata_fields: { findMany: jest.fn().mockResolvedValue([]) },
     store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
     crm_segments: {
@@ -132,6 +133,15 @@ describe('CrmSegmentsService', () => {
     prisma.crm_tags.findMany.mockResolvedValue([]);
     await expect(code(as(() => service.preview(FILTER)))).resolves.toBe('CRM_SEGMENT_001');
     expect(raw).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1480: rejects a pipeline of another store, accepts one of its own', async () => {
+    const { service, prisma, raw } = setup();
+    const filter = { op: 'and', rules: [{ field: 'pipeline', cmp: 'in', value: [6] }] };
+    await expect(code(as(() => service.preview(filter)))).resolves.toBe('CRM_SEGMENT_001');
+    expect(raw).not.toHaveBeenCalled();
+    prisma.crm_pipelines.findMany.mockResolvedValue([{ id: 6 }]);
+    await expect(as(() => service.preview(filter))).resolves.toMatchObject({ count: 2, filter });
   });
 
   it('saves the normalized filter with the count seen in the preview', async () => {

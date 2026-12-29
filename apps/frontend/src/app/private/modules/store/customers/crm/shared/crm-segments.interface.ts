@@ -4,6 +4,7 @@ export type SegmentOperator =
   | 'eq'
   | 'neq'
   | 'in'
+  | 'not_in'
   | 'gte'
   | 'lte'
   | 'between'
@@ -20,10 +21,14 @@ export type SegmentValue =
   | [number, number]
   | [string, string];
 
+export type OpportunityStatus = 'open' | 'won' | 'lost';
+
 export interface SegmentRule {
   field: string;
   cmp: SegmentOperator;
   value: SegmentValue;
+  /** Only `pipeline`: opportunities it counts; absent = only the open ones. */
+  statuses?: OpportunityStatus[];
 }
 
 export interface SegmentGroup {
