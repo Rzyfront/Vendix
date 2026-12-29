@@ -68,7 +68,7 @@ export interface PrintPrinter {
   agent_id: number;
   name: string;
   printer_key: string;
-  connection: 'windows' | 'network';
+  connection: 'windows' | 'network' | 'bluetooth' | 'usb';
   paper_width_mm: number;
   /** Puntos por pulgada del cabezal. `null` = la app decide. */
   dpi: number | null;
@@ -77,7 +77,7 @@ export interface PrintPrinter {
   status_message: string | null;
 }
 
-/** Un PC de la tienda con la app vinculada. */
+/** Un equipo de la tienda con la app vinculada: un PC o un Android. */
 export interface PrintAgent {
   id: number;
   name: string;

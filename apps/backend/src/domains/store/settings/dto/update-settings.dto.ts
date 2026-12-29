@@ -40,6 +40,7 @@ import {
   CreditRemindersSettingsDto,
   BankReconciliationSettingsDto,
   PaymentVoiceSettingsDto,
+  TransferVerificationSettingsDto,
   CrmSettingsDto,
 } from './settings-schemas.dto';
 import { VOICE_MODES, type VoiceMode } from '../interfaces/store-settings.interface';
@@ -334,6 +335,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => PaymentVoiceSettingsDto)
   payment_voice?: PaymentVoiceSettingsDto;
+
+  @ApiProperty({ type: TransferVerificationSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TransferVerificationSettingsDto)
+  transfer_verification?: TransferVerificationSettingsDto;
 
   @ApiProperty({ type: ProductOptionsSettingsDto, required: false })
   @IsOptional()

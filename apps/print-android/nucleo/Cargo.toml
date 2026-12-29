@@ -1,0 +1,43 @@
+[package]
+name = "vendix-print-android"
+description = "Puente entre Android y el núcleo de Vendix Print"
+# La versión de la app: Gradle la lee de aquí.
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+# Aparte del de Windows: compilar una app no toca la otra.
+[workspace]
+
+[lib]
+name = "vendix_print_android"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+# Escribe el lado de Kotlin a partir de la biblioteca. No va dentro de la app.
+bindgen = ["uniffi/cli"]
+
+[lints.rust]
+unused_must_use = "deny"
+
+[dependencies]
+vendix-print-core = { path = "../../print/crates/core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+uniffi = "0.33.0"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Un hilo caído dejaría la app viva sin imprimir. Cerrada, Android la vuelve a abrir
+# y la hoja que iba a mitad queda «por verificar».
+panic = "abort"

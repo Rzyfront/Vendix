@@ -265,15 +265,16 @@ describe('PosSessionCloseModalComponent — Cierre de caja ciego (QUI-1171)', ()
   });
 
   it('QUI-1463: las transferencias salen después del efectivo esperado y dicen que no lo cambian', async () => {
-    const transfers = { confirmed: { count: 2, total: 150000 }, missing: { count: 1, total: 30000 } };
+    const transfers = { confirmed: { count: 2, total: 150000 }, missing: { count: 1, total: 30000 }, not_arrived: { count: 1, total: 20000 } };
     const fixture = await render({ cash_register: { enabled: true } }, () =>
       getCashSummary.and.returnValue(of({ ...summary, transfers })),
     );
     const page = fixture.nativeElement as HTMLElement;
     const at = (words: string) => text(page).indexOf(words);
     expect(at('Efectivo Esperado en Caja')).toBeGreaterThan(-1);
-    expect(at('Confirmadas (2)')).toBeGreaterThan(at('Efectivo Esperado en Caja'));
-    expect(at('Faltan por confirmar (1)')).toBeGreaterThan(at('Confirmadas (2)'));
+    expect(at('Verificadas (2)')).toBeGreaterThan(at('Efectivo Esperado en Caja'));
+    expect(at('Por verificar (1)')).toBeGreaterThan(at('Verificadas (2)'));
+    expect(at('No llegó (1)')).toBeGreaterThan(at('Por verificar (1)'));
     expect(page.querySelector('[data-testid="transfers-note"]')?.textContent?.trim()).toBe(
       'Solo ventas de este turno. No cambian el efectivo esperado.',
     );

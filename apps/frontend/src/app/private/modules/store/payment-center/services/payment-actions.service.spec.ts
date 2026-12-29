@@ -50,7 +50,21 @@ describe('PaymentActionsService (QUI-1197)', () => {
     api.validate.and.returnValue(of({ payment_ref: item.ref, status: 'validated', notice_id: 4, score: 90, explanation: 'x', warning: null }));
     expect(await service.validate(item, 4)).toBeTrue();
     expect(api.validate).toHaveBeenCalledOnceWith(item.ref, { notice_id: 4 });
-    expect(toast.success).toHaveBeenCalledWith('Pago validado');
+    expect(toast.success).toHaveBeenCalledWith('Pago verificado');
+  });
+
+  it('QUI-1488: «No llegó» y revertir dicen que la venta no cambia', async () => {
+    dialog.prompt.and.resolveTo('No aparece en la cuenta');
+    api.reject.and.returnValue(of({}));
+    expect(await service.reject({ ...item, collected: true })).toBeTrue();
+    expect(api.reject).toHaveBeenCalledOnceWith(item.ref, 'No aparece en la cuenta');
+    expect(dialog.prompt.calls.mostRecent().args[0].message).toContain('La venta no cambia');
+    expect(toast.success).toHaveBeenCalledWith('Quedó marcado como «No llegó»');
+
+    api.revert.and.returnValue(of({ ref: item.ref, order_id: null, released_notice_id: 4 }));
+    expect(await service.revert({ ...item, revert_voids_payment: false })).toBeTrue();
+    expect(dialog.prompt.calls.mostRecent().args[0].message).toContain('vuelve a quedar por verificar');
+    expect(dialog.prompt.calls.mostRecent().args[0].message).not.toContain('Se anula el pago');
   });
 
   it('validate without a notice sends an empty body', async () => {
@@ -151,7 +165,7 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(await service.linkNotice({ id: 4, status: 'unassigned', received_at: null, amount: 50000 }, item)).toBeTrue();
     expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Aviso fuera de lo esperado');
     expect(api.linkNotice.calls.mostRecent().args).toEqual([4, item.ref, { acknowledge_warnings: true }]);
-    expect(toast.success).toHaveBeenCalledWith('Pago validado');
+    expect(toast.success).toHaveBeenCalledWith('Pago verificado');
   });
 
   it('a notice both untrusted and outside the window is confirmed once and retried with both flags', async () => {
@@ -173,7 +187,7 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(await service.validate(item, 4)).toBeTrue();
     // One confirmation for validating plus one for the risks.
     expect(dialog.confirm).toHaveBeenCalledTimes(2);
-    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Confirma el aviso antes de validar');
+    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Confirma el aviso antes de verificar');
     expect(api.validate.calls.argsFor(1)).toEqual([item.ref, { notice_id: 4, acknowledge_untrusted: true, acknowledge_warnings: true }]);
   });
 

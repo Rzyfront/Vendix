@@ -6,13 +6,15 @@ export type PaymentVoiceDetail = NonNullable<PaymentVoiceSettings['detail']>;
 /** Repetido o por revisar: discreto, sin valor ni nombre. */
 export const REVIEW_PHRASE = 'Revisa el último pago';
 
-/** Apagado de fábrica. Encendido, dice solo el valor de los pagos confirmados, repetidos y por revisar. */
+/** Apagado de fábrica. Encendido, dice solo el valor de los pagos confirmados, por verificar, repetidos y por revisar. */
 export function resolvePaymentVoice(saved: unknown): Required<PaymentVoiceSettings> {
   const voice = (saved ?? {}) as PaymentVoiceSettings;
   return {
     enabled: voice.enabled === true,
     detail: (['amount', 'bank', 'table', 'customer'] as const).find((d) => d === voice.detail) ?? 'amount',
     announce_confirmed: voice.announce_confirmed !== false,
+    // Quien ya había callado los cobros no empieza a oír estos (QUI-1488).
+    announce_unverified: voice.announce_unverified ?? voice.announce_confirmed !== false,
     announce_repeated: voice.announce_repeated !== false,
     announce_review: voice.announce_review !== false,
   };
@@ -36,7 +38,7 @@ const clean = (text: string | null | undefined): string =>
 
 /**
  * «Pago confirmado: cuarenta y cinco mil pesos, por Nequi. Mesa 12. De Andrea.»
- * Con `unverified` dice «Pago registrado»: nadie lo ha comparado con el banco.
+ * Con `unverified` dice «Transferencia por verificar»: nadie la ha comparado con el banco.
  */
 export function confirmedPhrase(
   payment: {
@@ -53,7 +55,7 @@ export function confirmedPhrase(
   const table = detail === 'table' || detail === 'customer' ? clean(payment.table) : '';
   const customer = detail === 'customer' ? clean(payment.customer) : '';
   return [
-    `Pago ${unverified ? 'registrado' : 'confirmado'}: ${spokenAmount(payment.amount, payment.currency)}${bank ? `, por ${bank}` : ''}`,
+    `${unverified ? 'Transferencia por verificar' : 'Pago confirmado'}: ${spokenAmount(payment.amount, payment.currency)}${bank ? `, por ${bank}` : ''}`,
     // Una mesa llamada solo «12» se dice «Mesa 12».
     table && (/^\d+$/.test(table) ? `Mesa ${table}` : table),
     customer && `De ${customer}`,

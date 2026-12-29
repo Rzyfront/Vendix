@@ -999,11 +999,14 @@ export class PosOrderConfirmationComponent {
   readonly footerRowSize = computed<'sm' | 'md'>(() =>
     this.derivedIsShippingSale() && this.isPartialOrder() ? 'sm' : 'md',
   );
+  /** QUI-1488 — la venta quedó pendiente hasta que la transferencia llegue al banco. */
+  readonly awaitsTransfer = computed(() => this.orderData()?.awaiting_transfer === true);
   readonly derivedIsPaid = computed(() => {
     const d = this.orderData();
     if (!d) return false;
     // Explicit draft flag from POS draft-saved flow (onCreateOrderConfirmed)
     if (d.isCreateOrder === true) return false;
+    if (this.awaitsTransfer()) return false;
 
     const state = (d.state || d.status || '').toString().toLowerCase();
     const isTerminalPaidState =
@@ -1031,6 +1034,7 @@ export class PosOrderConfirmationComponent {
     if (this.derivedIsShippingSale()) {
       return this.isPickupSale() ? '¡Pedido para Recoger!' : '¡Pedido con Envío!';
     }
+    if (this.awaitsTransfer()) return 'Transferencia por verificar';
     return this.derivedIsPaid()
       ? '¡Venta Completada!'
       : '¡Orden Guardada!';
@@ -1041,6 +1045,9 @@ export class PosOrderConfirmationComponent {
     }
     if (this.derivedIsShippingSale()) {
       return `Pedido #${this.derivedOrderNumber()} registrado con envío a domicilio. Listo para despacho.`;
+    }
+    if (this.awaitsTransfer()) {
+      return `Orden #${this.derivedOrderNumber()} pendiente de pago. Queda pagada al verificar la transferencia en Pagos.`;
     }
     return (
       (this.derivedIsPaid() ? 'Orden #' : 'Borrador #') +

@@ -240,7 +240,7 @@ describe('PaymentValidationActionsService.validate', () => {
       payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
     });
     await service.validate('payment_request:7');
-    expect(requests.confirm).toHaveBeenCalledWith(7);
+    expect(requests.confirm).toHaveBeenCalledWith(7, { bankVerified: true });
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
   });
 

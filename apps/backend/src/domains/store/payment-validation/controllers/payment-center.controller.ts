@@ -76,6 +76,13 @@ export class PaymentCenterController {
     );
   }
 
+  /** Marca «Por verificar» de las transferencias de una orden. */
+  @Get('orders/:orderId/verification')
+  @Permissions('store:payments:view')
+  async orderVerification(@Param('orderId', ParseIntPipe) orderId: number) {
+    return this.responseService.success(await this.payments.ofOrder(orderId), 'Verificación de pagos obtenida');
+  }
+
   @Get('queue')
   @Permissions('store:payments:view')
   async queue(@Query() query: PaymentCenterQueryDto) {
@@ -85,7 +92,7 @@ export class PaymentCenterController {
       result.total,
       result.page,
       result.limit,
-      'Pagos por validar obtenidos',
+      'Pagos por verificar obtenidos',
     );
   }
 

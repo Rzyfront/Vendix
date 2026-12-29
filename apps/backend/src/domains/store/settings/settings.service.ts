@@ -183,6 +183,8 @@ export const KNOWN_SECTIONS = [
   'bank_reconciliation',
   // Anuncio de pagos en voz alta (QUI-1465). Sección + DTO, ver `scheduled_orders`.
   'payment_voice',
+  // Transferencias por verificar (QUI-1488). Sección + DTO, ver `scheduled_orders`.
+  'transfer_verification',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
   // Voz de toda la tienda (QUI-1466). Sección + DTO, ver `scheduled_orders`.
@@ -1152,6 +1154,14 @@ export class SettingsService {
       (updatedSettings as any).payment_voice = {
         ...((currentSettings as any).payment_voice ?? {}),
         ...dto.payment_voice,
+      };
+    }
+
+    // `transfer_verification` se mezcla por clave, como `payment_voice`.
+    if (dto.transfer_verification !== undefined) {
+      (updatedSettings as any).transfer_verification = {
+        ...((currentSettings as any).transfer_verification ?? {}),
+        ...dto.transfer_verification,
       };
     }
 

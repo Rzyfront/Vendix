@@ -503,6 +503,79 @@ describe('SubscriptionBillingProfileService fiscal guards', () => {
       });
     });
 
+    /** `update` escribe de verdad en la fila: lo guardado es lo que se relee. */
+    const createStatefulService = (fiscalData: Record<string, unknown> | null) => {
+      const org = {
+        ...completeOrg,
+        organization_settings: { settings: { fiscal_data: fiscalData } },
+      };
+      const ctx = createService({
+        platform: { is_enabled: true, environment: 'production' },
+        org: org as any,
+      });
+      ctx.organizations.update.mockImplementation(async ({ data }: any) =>
+        Object.assign(org, data),
+      );
+      return { ...ctx, org };
+    };
+
+    it.each([
+      ['NIT y razón social', { nit: '800987654', legal_name: 'Comercial del Norte SAS' }],
+      ['solo el NIT del registro inicial', { nit: '800987654' }],
+      ['ningún dato', null],
+    ])(
+      'QUI-1483: devuelve lo que se guardó al pagar, con %s en los datos fiscales',
+      async (_case, fiscalData) => {
+        const { service, org } = createStatefulService(fiscalData);
+
+        await service.ensureCaptured(
+          ORG_ID,
+          {
+            ...profile,
+            legal_name: 'Persona De Prueba',
+            tax_id: '1000000001',
+            document_type: '13',
+            person_type: '2',
+          } as BillingProfileDto,
+          { required: true },
+        );
+
+        expect((await service.get(ORG_ID)).profile).toMatchObject({
+          legal_name: 'Persona De Prueba',
+          tax_id: '1000000001',
+          document_type: '13',
+          person_type: '2',
+        });
+        // Pagar el plan no cambia la identidad con la que el cliente factura.
+        expect(org.organization_settings.settings.fiscal_data).toEqual(fiscalData);
+      },
+    );
+
+    it('QUI-1483: un NIT corregido al pagar no vuelve al anterior', async () => {
+      const { service } = createStatefulService({ nit: '800987654' });
+
+      await service.ensureCaptured(ORG_ID, profile, { required: true });
+
+      expect((await service.get(ORG_ID)).profile).toMatchObject({
+        legal_name: 'Nombre Cambiado SAS',
+        tax_id: '900123456',
+        document_type: '31',
+        verification_digit: '8',
+      });
+    });
+
+    it('precarga desde los datos fiscales lo que la organización no tiene en columnas', async () => {
+      const { service } = createService({
+        platform: { is_enabled: true, environment: 'production' },
+        org: { ...completeOrg, tax_id: null, legal_name: null } as any,
+      });
+
+      expect((await service.get(ORG_ID)).profile).toMatchObject({
+        legal_name: 'Comercial del Norte SAS',
+        tax_id: '800987654',
+      });
+    });
+
     it('never locks an incomplete profile: the customer must be able to fix it', async () => {
       const { service } = createService({
         platform: { is_enabled: true, environment: 'production' },

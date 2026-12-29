@@ -64,6 +64,16 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
     await expect(accept(StartPrintJobDto, { ...peticiones.start, otro: 1 })).rejects.toThrow();
   });
 
+  it('acepta las impresoras Bluetooth y USB de Vendix Print para Android', async () => {
+    const { peticiones: android } = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../../print-android/contrato-v1-android.json'), 'utf8'),
+    );
+    expect(await accept(SyncPrintersDto, android.printers)).toMatchObject(android.printers);
+    const [printer] = android.printers.printers;
+    const unknown = { printers: [{ ...printer, connection: 'otra' }] };
+    await expect(accept(SyncPrintersDto, unknown)).rejects.toThrow();
+  });
+
   it('acepta lo que envían las pantallas de Vendix al imprimir', async () => {
     const request_id = '3f0c1a52-6a0e-4a86-9f5b-1d2f7a1c9e44';
     const bodies = [

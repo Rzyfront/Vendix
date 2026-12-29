@@ -6,6 +6,7 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { parseValidatableRef } from '../payment-validation.types';
+import { lockVerification } from './verification-lock.util';
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
@@ -49,12 +50,13 @@ export class PaymentValidationRevertService {
     private readonly audit: AuditService,
   ) {}
 
-  async revert(ref: string, input: { reason: string }, cancelledBy: string) {
+  async revert(
+    ref: string,
+    input: { reason: string },
+    cancelledBy: string,
+  ): Promise<{ ref: string; order_id: number | null; released_notice_id: number | null; warning?: string }> {
     const reason = cleanReason(input?.reason);
     const parsed = parseValidatableRef(ref);
-    if (parsed.source_type !== 'order_payment') {
-      throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_UNSUPPORTED);
-    }
     const storeId = RequestContextService.getStoreId();
     if (!storeId) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
     const organizationId = RequestContextService.getOrganizationId();
@@ -62,10 +64,16 @@ export class PaymentValidationRevertService {
 
     const record: any = await this.prisma.payment_validation_records.findFirst({
       where: { store_id: storeId, source_type: parsed.source_type, source_id: parsed.source_id },
-      select: { id: true, status: true, notice_id: true },
+      select: { id: true, status: true, notice_id: true, collected: true },
     });
     if (!record || record.status !== 'validated') {
       throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED);
+    }
+    if (record.collected) {
+      return this.revertVerification({ ref, reason, parsed, storeId, organizationId, userId, noticeId: record.notice_id ?? null, recordId: record.id });
+    }
+    if (parsed.source_type !== 'order_payment') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_UNSUPPORTED);
     }
 
     // `payments` no tiene store_id propio: el alcance va por la orden.
@@ -148,6 +156,64 @@ export class PaymentValidationRevertService {
     return { ref, order_id: orderId, released_notice_id: releasedNoticeId };
   }
 
+  /**
+   * QUI-1488 — la verificación se hizo sobre dinero ya cobrado: revertirla no anula
+   * el pago ni toca la orden. La transferencia vuelve a «Por verificar» y el aviso
+   * queda libre.
+   */
+  private async revertVerification(args: {
+    ref: string;
+    reason: string;
+    parsed: { source_type: string; source_id: number };
+    storeId: number;
+    organizationId: number | undefined;
+    userId: number | undefined;
+    noticeId: number | null;
+    recordId: number;
+  }) {
+    const { ref, reason, parsed, storeId, organizationId, userId, noticeId, recordId } = args;
+    const released = await this.prisma.$transaction(async (tx: any) => {
+      await lockVerification(tx, storeId, ref);
+      return this.release(tx, {
+        storeId,
+        userId,
+        recordId,
+        sourceType: parsed.source_type,
+        sourceId: parsed.source_id,
+        reason,
+        next: {
+          status: 'pending',
+          validation_source: null,
+          validated_at: null,
+          validated_by_user_id: null,
+          notice_id: null,
+          score: null,
+          explanation: null,
+          rejected_at: null,
+          rejected_by_user_id: null,
+          rejection_reason: null,
+        },
+        payload: { money_unchanged: true },
+      });
+    });
+    try {
+      await this.audit.log({
+        userId,
+        storeId,
+        organizationId,
+        action: 'payment_validation.reverted',
+        resource: 'payment_validation_records',
+        resourceId: recordId,
+        oldValues: { status: 'validated', notice_id: noticeId },
+        newValues: { status: 'pending', reason },
+        metadata: { payment_ref: ref, released_notice_id: released, money_unchanged: true },
+      });
+    } catch (error) {
+      this.logger.error(`[revert] ${ref} sin auditoría: ${(error as Error).message}`);
+    }
+    return { ref, order_id: null, released_notice_id: released };
+  }
+
   /** Libera el aviso, rechaza el registro y deja el historial, en una transacción. */
   private async finish(args: {
     storeId: number;
@@ -160,63 +226,89 @@ export class PaymentValidationRevertService {
     alreadyVoided: boolean;
   }): Promise<number | null> {
     const { storeId, userId, recordId, sourceType, sourceId, orderId, reason } = args;
-    return this.prisma.$transaction(async (tx: any) => {
-      let released: number | null = null;
-      // Claim the record first: a concurrent revert that already closed it makes
-      // this one a no-op (no second event, no second release).
-      const claimed = await tx.payment_validation_records.updateMany({
-        where: { id: recordId, store_id: storeId, status: 'validated' },
-        data: {
+    return this.prisma.$transaction((tx: any) =>
+      this.release(tx, {
+        storeId,
+        userId,
+        recordId,
+        sourceType,
+        sourceId,
+        reason,
+        next: {
           status: 'rejected',
           rejected_at: new Date(),
           rejected_by_user_id: userId ?? null,
           rejection_reason: reason,
         },
-      });
-      if (!claimed?.count) throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED);
-      const use = await tx.bank_payment_notice_uses.findFirst({
-        where: { store_id: storeId, source_type: sourceType, source_id: sourceId },
-      });
-      if (use) {
-        const rows: Array<{ status: string; status_reason: string | null }> = await tx.$queryRaw`
-          SELECT status::text AS status, status_reason
-          FROM bank_payment_notices
-          WHERE id = ${use.notice_id} AND store_id = ${storeId}
-          FOR UPDATE
-        `;
-        await tx.bank_payment_notice_uses.deleteMany({ where: { id: use.id, store_id: storeId } });
-        const notice = rows?.[0];
-        if (notice?.status === 'assigned') {
-          await tx.bank_payment_notices.update({
-            where: { id: use.notice_id },
-            data: { status: notice.status_reason ? 'untrusted' : 'unassigned' },
-          });
-        }
-        released = use.notice_id;
+        payload: { order_id: orderId, payment_already_voided: args.alreadyVoided },
+      }),
+    );
+  }
+
+  private async release(
+    tx: any,
+    args: {
+      storeId: number;
+      userId: number | undefined;
+      recordId: number;
+      sourceType: string;
+      sourceId: number;
+      reason: string;
+      next: Record<string, unknown>;
+      payload: Record<string, unknown>;
+    },
+  ): Promise<number | null> {
+    const { storeId, userId, recordId, sourceType, sourceId, reason } = args;
+    let released: number | null = null;
+    // Claim the record first: a concurrent revert that already closed it makes
+    // this one a no-op (no second event, no second release).
+    const claimed = await tx.payment_validation_records.updateMany({
+      where: { id: recordId, store_id: storeId, status: 'validated' },
+      data: args.next,
+    });
+    if (!claimed?.count) throw new VendixHttpException(ErrorCodes.PAYVAL_REVERT_NOT_VALIDATED);
+    const use = await tx.bank_payment_notice_uses.findFirst({
+      where: { store_id: storeId, source_type: sourceType, source_id: sourceId },
+    });
+    if (use) {
+      const rows: Array<{ status: string; status_reason: string | null }> = await tx.$queryRaw`
+        SELECT status::text AS status, status_reason
+        FROM bank_payment_notices
+        WHERE id = ${use.notice_id} AND store_id = ${storeId}
+        FOR UPDATE
+      `;
+      await tx.bank_payment_notice_uses.deleteMany({ where: { id: use.id, store_id: storeId } });
+      const notice = rows?.[0];
+      if (notice?.status === 'assigned') {
+        await tx.bank_payment_notices.update({
+          where: { id: use.notice_id },
+          data: { status: notice.status_reason ? 'untrusted' : 'unassigned' },
+        });
       }
+      released = use.notice_id;
+    }
+    await tx.payment_validation_events.create({
+      data: {
+        store_id: storeId,
+        record_id: recordId,
+        action: 'validation_reverted',
+        actor_user_id: userId ?? null,
+        reason,
+        payload: { notice_id: released, ...args.payload },
+      },
+    });
+    if (released != null) {
       await tx.payment_validation_events.create({
         data: {
           store_id: storeId,
           record_id: recordId,
-          action: 'validation_reverted',
+          action: 'notice_released',
           actor_user_id: userId ?? null,
-          reason,
-          payload: { notice_id: released, order_id: orderId, payment_already_voided: args.alreadyVoided },
+          reason: null,
+          payload: { notice_id: released, ...(args.payload.order_id ? { order_id: args.payload.order_id } : {}) },
         },
       });
-      if (released != null) {
-        await tx.payment_validation_events.create({
-          data: {
-            store_id: storeId,
-            record_id: recordId,
-            action: 'notice_released',
-            actor_user_id: userId ?? null,
-            reason: null,
-            payload: { notice_id: released, order_id: orderId },
-          },
-        });
-      }
-      return released;
-    });
+    }
+    return released;
   }
 }

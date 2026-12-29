@@ -295,6 +295,7 @@ export class NotificationsDropdownComponent {
       // QUI-1197 F4: the backend sends `data.route`; this is the fallback.
       case 'payment_receipt_suspicious':
       case 'payment_auto_validated':
+      case 'payment_not_seen':
         return typeof d?.ref === 'string' && /^(order_payment|payment_request):\d+$/.test(d.ref)
           ? `/admin/payments/detail/${d.ref}`
           : '/admin/payments/queue';
@@ -342,6 +343,8 @@ export class NotificationsDropdownComponent {
       payment_receipt_suspicious: 'shield-alert',
       // QUI-1449 — el asistente validó un pago solo.
       payment_auto_validated: 'shield-check',
+      // QUI-1488 — una transferencia cobrada que el banco no ha avisado.
+      payment_not_seen: 'alert-circle',
       layaway_payment_reminder: 'clock',
       credit_installment_reminder: 'calendar-clock',
       layaway_overdue: 'alert-triangle',

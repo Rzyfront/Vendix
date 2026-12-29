@@ -76,6 +76,35 @@ const BILLING_DOCUMENT_LABELS: Record<string, string> = {
 
 /** Código DIAN del NIT. Es el único documento que lleva dígito de verificación. */
 const BILLING_DOCUMENT_TYPE_NIT = '31';
+const BILLING_DOCUMENT_TYPE_CC = '13';
+const BILLING_DOCUMENT_TYPE_PASSPORT = '41';
+
+/** Códigos DIAN del tipo de persona. */
+const BILLING_PERSON_COMPANY = '1';
+const BILLING_PERSON_NATURAL = '2';
+
+/**
+ * Cantidad de dígitos por documento, sin DV: la misma que exige el servidor
+ * antes de cobrar (`DIAN_IDENTIFICATION_TYPES`). Pedirla aquí evita que el
+ * cliente se entere del dato malo después de pulsar pagar.
+ */
+const BILLING_DOCUMENT_DIGITS: Record<string, readonly [number, number]> = {
+  [BILLING_DOCUMENT_TYPE_NIT]: [8, 10],
+  [BILLING_DOCUMENT_TYPE_CC]: [6, 10],
+  '22': [6, 10],
+};
+const BILLING_DOCUMENT_DIGITS_DEFAULT: readonly [number, number] = [5, 15];
+/** El NIT de una empresa tiene 9 dígitos: con 10 trae el DV pegado. */
+const BILLING_COMPANY_NIT_DIGITS: readonly [number, number] = [8, 9];
+
+/** El mismo criterio con el que el servidor frena el pago. */
+const BILLING_EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+
+/** Números de relleno que el servidor rechaza antes de cobrar. */
+const isPlaceholderDocument = (digits: string): boolean =>
+  /^(\d)\1+$/.test(digits) ||
+  '1234567890'.startsWith(digits) ||
+  digits === '987654321';
 
 /**
  * Copia que explica de dónde salió la dirección precargada.
@@ -502,8 +531,8 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                           DIAN: el NIT o documento es obligatorio para
                           generarla. Los campos con * son obligatorios.
                         } @else {
-                          Emitimos la factura electrónica de este cobro a nombre
-                          de esta empresa.
+                          Emitimos la factura electrónica de este cobro con estos
+                          datos.
                         }
                       </p>
                     </div>
@@ -585,6 +614,19 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
 
                   @if (billingFormVisible()) {
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <!-- Va primero: decide qué datos se piden debajo. -->
+                    <label class="flex flex-col gap-1 sm:col-span-2">
+                      <span class="text-xs font-medium text-text-secondary">Tipo de persona</span>
+                      <select
+                        [value]="billingPersonType()"
+                        (change)="onBillingPersonTypeChange($event)"
+                        class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
+                      >
+                        <option value="1">Persona Jurídica (Empresa)</option>
+                        <option value="2">Persona Natural</option>
+                      </select>
+                    </label>
+
                     <div class="flex flex-col gap-1 sm:col-span-2">
                       <label class="flex flex-col gap-1">
                         <span class="text-xs font-medium text-text-secondary">
@@ -610,56 +652,49 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                       }
                     </div>
 
-                    <label class="flex flex-col gap-1">
-                      <span class="text-xs font-medium text-text-secondary">Tipo de documento</span>
-                      <select
-                        [value]="billingDocumentType()"
-                        (change)="onBillingDocumentTypeChange($event)"
-                        class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
-                      >
-                        <option value="31">NIT</option>
-                        <option value="13">Cédula de ciudadanía</option>
-                        <option value="22">Cédula de extranjería</option>
-                        <option value="41">Pasaporte</option>
-                      </select>
-                    </label>
-
-                    @if (billingDocumentIsNit()) {
+                    <!-- La empresa solo se identifica con NIT: no hay nada que elegir. -->
+                    @if (!billingIsCompany()) {
                       <label class="flex flex-col gap-1">
-                        <span class="text-xs font-medium text-text-secondary">Tipo de persona</span>
+                        <span class="text-xs font-medium text-text-secondary">Tipo de documento</span>
                         <select
-                          [value]="billingPersonType()"
-                          (change)="setBillingField(billingPersonType, $event)"
+                          [value]="billingDocumentType()"
+                          (change)="onBillingDocumentTypeChange($event)"
                           class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
                         >
-                          <option value="1">Persona Jurídica (Empresa)</option>
-                          <option value="2">Persona Natural (Independiente con NIT)</option>
+                          <option value="13">Cédula de ciudadanía</option>
+                          <option value="22">Cédula de extranjería</option>
+                          <option value="41">Pasaporte</option>
+                          <option value="31">NIT</option>
                         </select>
                       </label>
                     }
 
-                    <div class="flex flex-col gap-1" [class.sm:col-span-2]="!billingDocumentIsNit()">
+                    <div class="flex flex-col gap-1">
                       <label class="flex flex-col gap-1">
                         <span class="text-xs font-medium text-text-secondary">
-                          Número de documento
+                          {{ billingTaxIdLabel() }}
                           <span class="text-[var(--color-destructive)]" aria-hidden="true">*</span>
                         </span>
                         <input
                           #billingTaxIdInput
                           type="text"
-                          inputmode="numeric"
+                          [attr.inputmode]="billingDocumentIsPassport() ? 'text' : 'numeric'"
                           [value]="billingTaxId()"
                           (input)="setBillingField(billingTaxId, $event)"
                           [placeholder]="billingTaxIdPlaceholder()"
                           aria-required="true"
                           [attr.aria-invalid]="billingTaxIdError() ? 'true' : null"
-                          [attr.aria-describedby]="billingTaxIdError() ? 'billing-tax-id-error' : null"
+                          [attr.aria-describedby]="billingTaxIdError() ? 'billing-tax-id-error' : billingDocumentIsPassport() ? 'billing-tax-id-hint' : null"
                           [class]="billingInputClass(!!billingTaxIdError())"
                         />
                       </label>
                       @if (billingTaxIdError(); as error) {
                         <p id="billing-tax-id-error" class="text-xs font-medium text-[var(--color-destructive)]">
                           {{ error }}
+                        </p>
+                      } @else if (billingDocumentIsPassport()) {
+                        <p id="billing-tax-id-hint" class="text-xs text-text-secondary">
+                          Si tu pasaporte lleva letras, elige otro documento: por ahora solo aceptamos números.
                         </p>
                       }
                     </div>
@@ -668,7 +703,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                          Para documentos que no son NIT (Cédula, Pasaporte, etc.)
                          el campo NO se muestra. -->
                     @if (billingDocumentIsNit()) {
-                      <label class="flex flex-col gap-1">
+                      <label class="flex flex-col gap-1" [class.sm:col-span-2]="!billingIsCompany()">
                         <span class="text-xs font-medium text-text-secondary">
                           Dígito de verificación
                         </span>
@@ -682,18 +717,28 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                       </label>
                     }
 
-                    <label class="flex flex-col gap-1 sm:col-span-2">
-                      <span class="text-xs font-medium text-text-secondary">
-                        Correo de facturación
-                      </span>
-                      <input
-                        type="email"
-                        [value]="billingEmail()"
-                        (input)="setBillingField(billingEmail, $event)"
-                        placeholder="facturacion@empresa.com"
-                        class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
-                      />
-                    </label>
+                    <div class="flex flex-col gap-1 sm:col-span-2">
+                      <label class="flex flex-col gap-1">
+                        <span class="text-xs font-medium text-text-secondary">
+                          Correo de facturación
+                        </span>
+                        <input
+                          #billingEmailInput
+                          type="email"
+                          [value]="billingEmail()"
+                          (input)="setBillingField(billingEmail, $event)"
+                          placeholder="facturacion@empresa.com"
+                          [attr.aria-invalid]="billingEmailError() ? 'true' : null"
+                          [attr.aria-describedby]="billingEmailError() ? 'billing-email-error' : null"
+                          [class]="billingInputClass(!!billingEmailError())"
+                        />
+                      </label>
+                      @if (billingEmailError(); as error) {
+                        <p id="billing-email-error" class="text-xs font-medium text-[var(--color-destructive)]">
+                          {{ error }}
+                        </p>
+                      }
+                    </div>
                   </div>
 
                   <!-- Dirección fiscal. La captura entera la hace el componente
@@ -1006,6 +1051,16 @@ export class CheckoutComponent implements OnInit {
    */
   readonly billingInitialAddress = signal<AddressPayload | null>(null);
 
+  /**
+   * Números escritos, aparte para el NIT y para el documento personal, y el
+   * último tipo de documento elegido como persona natural.
+   */
+  private billingDocumentDrafts: {
+    nit?: string;
+    personal?: string;
+    naturalType?: string;
+  } = {};
+
   /** Últimos valores en archivo, para poder descartar una edición. */
   private billingProfileSnapshot: BillingProfileStatus['profile'] = null;
 
@@ -1047,19 +1102,86 @@ export class CheckoutComponent implements OnInit {
    * Número de documento sin el DV. Muchas organizaciones tienen el NIT
    * guardado con el DV pegado (`800987654-3`); quitar todo lo no-numérico
    * daría `8009876543`, un NIT de diez dígitos que no es de nadie. El DV es
-   * checksum: el backend lo deriva, aquí solo se descarta.
+   * checksum: el backend lo deriva, aquí solo se descarta. Los demás documentos
+   * no llevan DV, así que en ellos no se corta nada.
    */
   private documentNumber(): string {
     const raw = this.billingTaxId().trim();
-    const head = raw.includes('-') ? raw.split('-')[0] : raw;
+    const head = this.billingDocumentIsNit() ? raw.split('-')[0] : raw;
     return head.replace(/\D/g, '');
   }
 
-  /** Campos mínimos que la DIAN exige del adquiriente, y cuáles faltan. */
+  /** Qué le falta al nombre según el tipo de persona; `null` si está bien. */
+  private readonly billingLegalNameProblem = computed<string | null>(() => {
+    const isCompany = this.billingIsCompany();
+    const name = this.billingLegalName().trim();
+    if (!name) {
+      return isCompany
+        ? 'La razón social es obligatoria para emitir tu factura'
+        : 'El nombre completo es obligatorio para emitir tu factura';
+    }
+    if (name.length < 3) {
+      return isCompany
+        ? 'La razón social debe tener al menos 3 caracteres'
+        : 'El nombre debe tener al menos 3 caracteres';
+    }
+    return isCompany || /\s/.test(name) ? null : 'Escribe el nombre y el apellido';
+  });
+
+  /** Qué le falta al documento según persona y tipo; `null` si está bien. */
+  private readonly billingTaxIdProblem = computed<string | null>(() => {
+    const type = this.billingDocumentType();
+    const isNit = this.billingDocumentIsNit();
+    const subject = isNit ? 'El NIT' : 'El número de documento';
+    const raw = this.billingTaxId().trim();
+    if (!raw) return `${subject} es obligatorio para emitir tu factura`;
+    if (/[^\d.\s-]/.test(raw)) {
+      // El servidor solo guarda dígitos: sin sus letras, la factura saldría con
+      // un pasaporte que no es el del cliente.
+      return this.billingDocumentIsPassport()
+        ? 'Por ahora no podemos facturar con un pasaporte que lleva letras. Elige otro documento'
+        : `${subject} solo lleva números`;
+    }
+    if (!isNit && raw.includes('-')) {
+      return `${subject} no lleva guion. Escribe solo los números`;
+    }
+    const number = this.documentNumber();
+    const [min, max] = this.billingIsCompany()
+      ? BILLING_COMPANY_NIT_DIGITS
+      : (BILLING_DOCUMENT_DIGITS[type] ?? BILLING_DOCUMENT_DIGITS_DEFAULT);
+    if (number.length < min || number.length > max) {
+      const suffix = isNit ? ', sin el dígito de verificación' : '';
+      // Un NIT de 10 dígitos puede ser la cédula de un independiente: sin esta
+      // salida, el mensaje lo invitaría a borrarle un dígito.
+      const personHint =
+        this.billingIsCompany() && number.length === 10
+          ? '. Si eres persona natural, cámbialo en «Tipo de persona»'
+          : '';
+      return `${subject} debe tener entre ${min} y ${max} dígitos${suffix}${personHint}`;
+    }
+    if (isPlaceholderDocument(number)) {
+      return `${subject} no parece real. Escribe el que aparece en tu documento`;
+    }
+    // Un DV escrito tras el guion que no cuadra delata un número mal tecleado.
+    const typedDv = isNit ? raw.split('-').slice(1).join('').trim() : '';
+    return typedDv && typedDv !== computeNitDv(number)
+      ? 'El dígito de verificación no corresponde a este NIT. Revisa el número'
+      : null;
+  });
+
+  /** El correo es opcional, pero mal escrito el servidor frena el pago. */
+  private readonly billingEmailProblem = computed<string | null>(() => {
+    const email = this.billingEmail().trim();
+    return !email || BILLING_EMAIL_PATTERN.test(email)
+      ? null
+      : 'Revisa el correo: debe verse como nombre@empresa.com';
+  });
+
+  /** Datos que frenan la factura: los que la DIAN exige y el correo mal escrito. */
   private readonly billingMissing = computed(() => ({
-    legalName: this.billingLegalName().trim().length < 3,
-    // Reads `billingTaxId()` inside the computed, so the dependency is tracked.
-    taxId: this.documentNumber().length < 5,
+    legalName: this.billingLegalNameProblem() !== null,
+    taxId: this.billingTaxIdProblem() !== null,
+    email: this.billingEmailProblem() !== null,
     address: this.billingAddressLine().trim().length < 3,
     municipality:
       this.billingCity().trim().length < 2 ||
@@ -1077,31 +1199,24 @@ export class CheckoutComponent implements OnInit {
    */
   readonly billingErrorsShown = signal(false);
 
-  readonly billingLegalNameError = computed<string | null>(() => {
-    if (!this.billingErrorsShown() || !this.billingMissing().legalName) return null;
-    const isNit = this.billingDocumentIsNit();
-    if (this.billingLegalName().trim()) {
-      return isNit
-        ? 'La razón social debe tener al menos 3 caracteres'
-        : 'El nombre debe tener al menos 3 caracteres';
-    }
-    return isNit
-      ? 'La razón social es obligatoria para emitir tu factura'
-      : 'El nombre completo es obligatorio para emitir tu factura';
-  });
+  readonly billingLegalNameError = computed<string | null>(() =>
+    this.billingErrorsShown() ? this.billingLegalNameProblem() : null,
+  );
 
-  readonly billingTaxIdError = computed<string | null>(() => {
-    if (!this.billingErrorsShown() || !this.billingMissing().taxId) return null;
-    const subject = this.billingDocumentIsNit() ? 'El NIT' : 'El número de documento';
-    return this.billingTaxId().trim()
-      ? `${subject} debe tener al menos 5 dígitos`
-      : `${subject} es obligatorio para emitir tu factura`;
-  });
+  readonly billingTaxIdError = computed<string | null>(() =>
+    this.billingErrorsShown() ? this.billingTaxIdProblem() : null,
+  );
+
+  readonly billingEmailError = computed<string | null>(() =>
+    this.billingErrorsShown() ? this.billingEmailProblem() : null,
+  );
 
   private readonly billingLegalNameInput =
     viewChild<ElementRef<HTMLInputElement>>('billingLegalNameInput');
   private readonly billingTaxIdInput =
     viewChild<ElementRef<HTMLInputElement>>('billingTaxIdInput');
+  private readonly billingEmailInput =
+    viewChild<ElementRef<HTMLInputElement>>('billingEmailInput');
   private readonly billingAddressFields = viewChild<
     unknown,
     ElementRef<HTMLElement>
@@ -1151,6 +1266,8 @@ export class CheckoutComponent implements OnInit {
       target = this.billingLegalNameInput()?.nativeElement;
     } else if (missing.taxId) {
       target = this.billingTaxIdInput()?.nativeElement;
+    } else if (missing.email) {
+      target = this.billingEmailInput()?.nativeElement;
     } else if (missing.address) {
       target = this.billingAddressFields()?.nativeElement.querySelector<HTMLElement>(
         '.field-block input',
@@ -1180,23 +1297,35 @@ export class CheckoutComponent implements OnInit {
       BILLING_DOCUMENT_LABELS[this.billingDocumentType()] ?? 'Documento',
   );
 
-  /** Solo el NIT lleva DV; una cédula no tiene checksum que mostrar. */
   readonly billingDocumentIsNit = computed(
     () => this.billingDocumentType() === BILLING_DOCUMENT_TYPE_NIT,
   );
 
+  readonly billingDocumentIsPassport = computed(
+    () => this.billingDocumentType() === BILLING_DOCUMENT_TYPE_PASSPORT,
+  );
+
+  /** El tipo de persona decide qué datos se piden y con qué nombre. */
+  readonly billingIsCompany = computed(
+    () => this.billingPersonType() === BILLING_PERSON_COMPANY,
+  );
+
   readonly billingLegalNameLabel = computed(() =>
-    this.billingDocumentIsNit() ? 'Razón social' : 'Nombre completo',
+    this.billingIsCompany() ? 'Razón social' : 'Nombre completo',
   );
 
   readonly billingLegalNamePlaceholder = computed(() =>
-    this.billingDocumentIsNit()
+    this.billingIsCompany()
       ? 'Nombre de la empresa registrado ante la DIAN'
-      : 'Nombre y apellido (ej. Keilin Luz Sierra Toro)',
+      : 'Nombre y apellido',
+  );
+
+  readonly billingTaxIdLabel = computed(() =>
+    this.billingDocumentIsNit() ? 'NIT' : 'Número de documento',
   );
 
   readonly billingTaxIdPlaceholder = computed(() =>
-    this.billingDocumentIsNit() ? '900123456' : '1118860902',
+    this.billingIsCompany() ? '900123456' : '1000000001',
   );
 
   /**
@@ -1205,14 +1334,11 @@ export class CheckoutComponent implements OnInit {
    * Se DERIVA del número tecleado con el mismo módulo 11 que usa el backend
    * (`computeNitDv`), no se lee del perfil en archivo: mientras el cliente
    * corrige su NIT, el DV guardado corresponde al número viejo y mostrarlo
-   * sería mostrar un checksum que no cuadra con lo que tiene delante. El valor
-   * en archivo solo se usa como respaldo cuando todavía no hay número escrito.
+   * sería mostrar un checksum que no cuadra con lo que tiene delante.
    */
   readonly billingDvDisplay = computed(() => {
     if (!this.billingDocumentIsNit()) return 'No aplica';
-    const number = this.documentNumber();
-    if (!number) return this.billingVerificationDigit() || '—';
-    return computeNitDv(number) ?? '—';
+    return computeNitDv(this.documentNumber()) ?? '—';
   });
 
   /**
@@ -1488,7 +1614,15 @@ export class CheckoutComponent implements OnInit {
           this.billingProfileSnapshot = status.profile;
           this.applyBillingProfile(status.profile);
           this.billingProfileEnabled.set(status.enabled);
-          this.billingProfileComplete.set(status.complete);
+          // Una empresa guardada con un NIT que el formulario rechaza no se
+          // confirma en la tarjeta: se abre el formulario para corregirlo. Sin
+          // tipo de persona guardado también es empresa: así saldría la factura.
+          this.billingProfileComplete.set(
+            status.complete &&
+              (status.locked ||
+                !this.billingIsCompany() ||
+                this.billingTaxIdProblem() === null),
+          );
           this.billingProfileLocked.set(status.locked);
           this.billingProfileLoaded.set(true);
         },
@@ -1503,14 +1637,40 @@ export class CheckoutComponent implements OnInit {
       });
   }
 
+  /**
+   * El servidor guarda los datos antes de cobrar, así que quedan en archivo
+   * aunque el pago no termine. Se releen para que «Cancelar edición» muestre
+   * los que llevará la factura. No toca un formulario abierto.
+   */
+  private refreshSavedBillingProfile(): void {
+    this.subscriptionService
+      .getBillingProfile()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ profile }) => {
+          this.billingProfileSnapshot = profile;
+          if (this.billingSummaryVisible()) this.applyBillingProfile(profile);
+        },
+        // Sin respuesta se conserva la copia anterior; el pago no depende de esto.
+        error: () => undefined,
+      });
+  }
+
   /** Vuelca un perfil en las señales del formulario. `null` las deja vacías. */
   private applyBillingProfile(p: BillingProfileStatus['profile']): void {
     this.billingLegalName.set(p?.legal_name ?? '');
     this.billingTaxId.set(p?.tax_id ?? '');
-    this.billingDocumentType.set(p?.document_type ?? BILLING_DOCUMENT_TYPE_NIT);
+    const documentType = p?.document_type || BILLING_DOCUMENT_TYPE_NIT;
+    this.billingDocumentType.set(documentType);
+    // Mismo criterio que el servidor: sin tipo guardado, NIT es empresa; y un
+    // documento personal nunca lo es.
     this.billingPersonType.set(
-      p?.person_type ?? (p?.document_type === BILLING_DOCUMENT_TYPE_NIT ? '1' : '2'),
+      documentType !== BILLING_DOCUMENT_TYPE_NIT ||
+        p?.person_type === BILLING_PERSON_NATURAL
+        ? BILLING_PERSON_NATURAL
+        : BILLING_PERSON_COMPANY,
     );
+    this.billingDocumentDrafts = {};
     this.billingEmail.set(p?.email ?? '');
     this.billingVerificationDigit.set(p?.verification_digit ?? '');
 
@@ -1623,12 +1783,51 @@ export class CheckoutComponent implements OnInit {
     target.set((event.target as HTMLInputElement | HTMLSelectElement).value);
   }
 
-  onBillingDocumentTypeChange(event: Event): void {
-    const value = (event.target as HTMLSelectElement).value;
-    this.billingDocumentType.set(value);
-    if (value !== BILLING_DOCUMENT_TYPE_NIT) {
-      this.billingPersonType.set('2');
+  /**
+   * Cambia los datos que se piden. Nombre, correo y dirección se conservan. El
+   * NIT sirve para ambos tipos de persona y siempre manda el último escrito; el
+   * documento personal solo vuelve con Persona Natural.
+   */
+  onBillingPersonTypeChange(event: Event): void {
+    const next = (event.target as HTMLSelectElement).value;
+    if (next === this.billingPersonType()) return;
+
+    if (next === BILLING_PERSON_COMPANY) {
+      this.billingDocumentDrafts.naturalType = this.billingDocumentType();
+      this.switchBillingDocument(BILLING_DOCUMENT_TYPE_NIT);
+    } else {
+      // Se viene de empresa: el número en pantalla es el NIT.
+      const { naturalType, personal } = this.billingDocumentDrafts;
+      const keepsNit = !personal?.trim() && !!this.billingTaxId().trim();
+      this.switchBillingDocument(
+        keepsNit
+          ? BILLING_DOCUMENT_TYPE_NIT
+          : (naturalType ?? BILLING_DOCUMENT_TYPE_CC),
+      );
     }
+
+    this.billingPersonType.set(next);
+    // Los datos recién pedidos no nacen en rojo.
+    this.billingErrorsShown.set(false);
+  }
+
+  onBillingDocumentTypeChange(event: Event): void {
+    this.switchBillingDocument((event.target as HTMLSelectElement).value);
+  }
+
+  /**
+   * Cambia el tipo de documento sin que un NIT pase por cédula ni al revés:
+   * cada uno recuerda su número. Entre documentos personales se conserva.
+   */
+  private switchBillingDocument(next: string): void {
+    const wasNit = this.billingDocumentIsNit();
+    const isNit = next === BILLING_DOCUMENT_TYPE_NIT;
+    if (wasNit !== isNit) {
+      const drafts = this.billingDocumentDrafts;
+      drafts[wasNit ? 'nit' : 'personal'] = this.billingTaxId();
+      this.billingTaxId.set(drafts[isNit ? 'nit' : 'personal'] ?? '');
+    }
+    this.billingDocumentType.set(next);
   }
 
   /**
@@ -1642,7 +1841,7 @@ export class CheckoutComponent implements OnInit {
       legal_name: this.billingLegalName().trim(),
       tax_id: this.documentNumber(),
       document_type: this.billingDocumentType(),
-      person_type: this.billingDocumentIsNit() ? this.billingPersonType() : '2',
+      person_type: this.billingPersonType(),
       tax_regime: '49',
       email: this.billingEmail().trim() || undefined,
       // La dirección viaja ENTERA. `postal_code` y `address_line2` los captura
@@ -1777,7 +1976,7 @@ export class CheckoutComponent implements OnInit {
     // gastar un consecutivo.
     if (this.billingFormVisible() && !this.billingProfileValid()) {
       this.toastService.error(
-        'Completa los datos de facturación de tu empresa para continuar',
+        'Completa los datos de facturación para continuar',
       );
       this.trimMissingBillingAddress();
       this.billingErrorsShown.set(true);
@@ -1798,6 +1997,7 @@ export class CheckoutComponent implements OnInit {
 
     this.committing.set(true);
     const couponCode = this.appliedCoupon()?.code;
+    const billingProfile = this.buildBillingProfile();
     this.subscriptionService
       .checkoutCommit(
         planId,
@@ -1806,13 +2006,14 @@ export class CheckoutComponent implements OnInit {
         ackFlag,
         acknowledgedAt,
         couponCode,
-        this.buildBillingProfile(),
+        billingProfile,
         terms ? { accepted: this.termsAccepted(), version: terms.version } : undefined,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.facade.loadCurrent();
+          if (billingProfile) this.refreshSavedBillingProfile();
           // Paid fresh purchase → backend returns Wompi widget config.
           // Free plan / inline-charged upgrade / trial swap → widget is null.
           const widget = res?.data?.widget as WompiWidgetConfig | null;
@@ -1865,6 +2066,7 @@ export class CheckoutComponent implements OnInit {
         },
         error: (err) => {
           this.committing.set(false);
+          if (billingProfile) this.refreshSavedBillingProfile();
           // S3.7 — Translate backend error_code into precise Spanish copy via
           // the canonical helper. Critical for SUBSCRIPTION_GATEWAY_003,
           // SUBSCRIPTION_CARD_DECLINED, SUBSCRIPTION_PROVIDER_UNAVAILABLE.

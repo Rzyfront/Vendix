@@ -30,6 +30,7 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
   let userId: number;
   let methodId: number;
   let wompiMethodId: number;
+  let transferMethodId: number;
   let sequence = 0;
 
   /** Lo que no es de este ticket (promos, cupón, propina, seriales) va fijo. */
@@ -206,6 +207,12 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
       data: { store_id: store.id, system_payment_method_id: system.id, state: 'enabled' },
     });
     methodId = method.id;
+    const transferSystem = await db.system_payment_methods.create({
+      data: { name: `transfer-${run}`, display_name: 'Transferencia', type: 'bank_transfer', provider: 'internal' },
+    });
+    transferMethodId = (await db.store_payment_methods.create({
+      data: { store_id: store.id, system_payment_method_id: transferSystem.id, state: 'enabled' },
+    })).id;
     const wompiSystem = await db.system_payment_methods.create({
       data: { name: `wompi-${run}`, display_name: 'Wompi', type: 'wompi', provider: 'wompi' },
     });
@@ -263,6 +270,81 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     expect(await received(check.orderId)).toBe(TOTAL);
     await expect(confirm(check, diner.id)).rejects.toMatchObject({
       errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
+    });
+  });
+
+  describe('QUI-1488: con «Esperar la confirmación»', () => {
+    const none = {} as any;
+    const orderFlow = new OrderFlowService(
+      prisma, { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any,
+      { getSettings: async () => ({}) } as any, none, none, none,
+      { computeEta: () => ({ readyAt: null, deliveredAt: null }) } as any, none,
+      { logCustom: async () => undefined } as any,
+    );
+    const awaitingError = { errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' };
+    const isAwaiting = async (check: { sessionId: number }) =>
+      (await asStaff(() => sessions.findOne(check.sessionId))).order?.awaiting_transfer;
+    /** El cobro por transferencia que queda esperando al banco. */
+    const chargeAndWait = (check: { orderId: number; sessionId: number }) =>
+      asStaff(() =>
+        db.$transaction(
+          async (tx) => {
+            await payments.applyPosPaymentToTableSession(
+              tx, { table_session_id: check.sessionId, expected_amount_due: TOTAL }, { id: userId }, storeId,
+            );
+            await tx.orders.update({ where: { id: check.orderId }, data: { state: 'pending_payment' } });
+            return tx.payments.create({
+              data: {
+                order_id: check.orderId, amount: TOTAL, state: 'pending', store_payment_method_id: transferMethodId,
+                gateway_response: { metadata: { awaiting_bank: true } },
+              },
+            });
+          },
+          { maxWait: 10_000, timeout: 20_000 },
+        ),
+      );
+    const verify = (check: { orderId: number }, paymentId: number) =>
+      asStaff(() =>
+        orderFlow.confirmPayment(check.orderId, {
+          source: 'job', paymentId, manualValidation: true, automatic: { guard: async () => undefined },
+        }),
+      );
+
+    it('dos equipos cobran a la vez: queda una sola transferencia por verificar', async () => {
+      for (let round = 0; round < 5; round++) {
+        const check = await openCheck();
+        const results = await Promise.allSettled([chargeAndWait(check), chargeAndWait(check)]);
+        expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+        expect((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject(awaitingError);
+        expect(await db.payments.count({ where: { order_id: check.orderId } })).toBe(1);
+      }
+    });
+
+    it('mientras espera no entra efectivo ni otro pago del comensal; al verificarla queda pagada una vez', async () => {
+      const check = await openCheck();
+      const diner = await addPayment(check.orderId, TOTAL, 'pending');
+      const transfer = await chargeAndWait(check);
+      await expect(charge(check)).rejects.toMatchObject(awaitingError);
+      await expect(confirm(check, diner.id)).rejects.toMatchObject(awaitingError);
+      expect(await isAwaiting(check)).toBe(true);
+      expect(await received(check.orderId)).toBe(0);
+
+      await db.payments.update({ where: { id: diner.id }, data: { state: 'cancelled' } });
+      await verify(check, transfer.id);
+      expect(await received(check.orderId)).toBe(TOTAL);
+      expect(await isAwaiting(check)).toBe(false);
+      await expect(charge(check)).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED' });
+    });
+
+    it('si Pagos la rechaza, la mesa se cobra otra vez y la rechazada queda anulada', async () => {
+      const check = await openCheck();
+      const lost = await chargeAndWait(check);
+      await asStaff(() => orderFlow.rejectManualPayment(check.orderId, lost.id, 'No aparece en el banco'));
+      expect(await isAwaiting(check)).toBe(false);
+      const next = await chargeAndWait(check);
+      expect((await db.payments.findUniqueOrThrow({ where: { id: lost.id } })).state).toBe('cancelled');
+      await verify(check, next.id);
+      expect(await received(check.orderId)).toBe(TOTAL);
     });
   });
 

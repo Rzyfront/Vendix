@@ -154,6 +154,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Elige la cuenta bancaria a la que el cliente transfirió el abono.',
   PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001:
     'El abono inicial debe ser menor que el total de la venta a crédito.',
+  // QUI-1488 — «Esperar la confirmación» admite una transferencia por venta.
+  POS_TABLE_AWAITING_TRANSFER_001:
+    'Esta cuenta ya espera una transferencia por verificar. Verifícala o recházala en Pagos antes de cobrarla otra vez.',
+  PAY_AWAIT_ONE_TRANSFER_001:
+    'La venta ya espera una transferencia. Verifícala en Pagos, o cobra el resto con otro medio.',
   PAY_MULTI_TENDER_WALLET_INSUFFICIENT:
     'El saldo Wallet no cubre los tramos asignados. No se cobró ningún método.',
   // QUI-1360 — sobrante «Por conciliar» de un pago en línea a crédito.

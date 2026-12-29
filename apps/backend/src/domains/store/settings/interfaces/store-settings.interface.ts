@@ -666,6 +666,9 @@ export interface StoreSettings {
   // Anuncio de pagos en voz alta (QUI-1465): sin clave = apagado
   payment_voice?: PaymentVoiceSettings;
 
+  // Transferencias por verificar (QUI-1488): sin clave = cerrar la venta y verificar después
+  transfer_verification?: TransferVerificationSettings;
+
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
   // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
   purchases?: PurchasesSettings;
@@ -1821,6 +1824,14 @@ export interface VoiceSettings {
   default_mode?: VoiceMode;
 }
 
+/** QUI-1488 — qué pasa con la venta mientras la transferencia no aparece en el banco. */
+export interface TransferVerificationSettings {
+  /** `close`: se cobra y se verifica después. `wait`: la venta sigue pendiente hasta verificar. Ausente = `close`. */
+  on_charge?: 'close' | 'wait';
+  /** Minutos sin aviso del banco para alertar. Ausente = 10. */
+  alert_minutes?: number;
+}
+
 /** QUI-1465 — la caja dice en voz alta cuando entra un pago. */
 export interface PaymentVoiceSettings {
   /** Ausente = apagado. Cada equipo se puede callar aparte. */
@@ -1828,6 +1839,8 @@ export interface PaymentVoiceSettings {
   /** Qué dice, cada opción suma a la anterior: valor, banco, mesa y cliente. Ausente = solo el valor. */
   detail?: 'amount' | 'bank' | 'table' | 'customer';
   announce_confirmed?: boolean;
+  /** «Transferencia por verificar», al registrarla. Ausente = igual que los confirmados. */
+  announce_unverified?: boolean;
   announce_repeated?: boolean;
   announce_review?: boolean;
 }

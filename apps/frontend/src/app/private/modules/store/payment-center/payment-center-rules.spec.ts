@@ -162,6 +162,6 @@ describe('PaymentExportService (E4)', () => {
     const [row] = service.toSheetRows([item({ amount: 1500, has_receipt: true, state: 'succeeded' } as Partial<PaymentCenterItem>)]);
     expect(row['Valor']).toBe(1500);
     expect(row['Comprobante']).toBe('Sí');
-    expect(row['Validación']).toBe('Por validar');
+    expect(row['Verificación']).toBe('Por verificar');
   });
 });
