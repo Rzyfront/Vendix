@@ -18,9 +18,10 @@ import { ReservationsService } from '../../../reservations/reservations.service'
 import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
 import { ImportApplyLockService } from '../../apply/import-apply-lock.service';
 import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../apply/import-apply.providers';
-import { ImportApplyRepository } from '../../apply/import-apply.repository';
+import { ImportApplyRepository, type ImportApplyDb } from '../../apply/import-apply.repository';
 import { ImportApplyRunner } from '../../apply/import-apply.runner';
-import type { ImportApplyDb, ImportApplyJobData, ImportTransactionOptions } from '../../apply/import-apply.types';
+import type { ImportApplyJobData } from '../../apply/import-apply.types';
+import type { ImportTransactionOptions } from '../../contracts/import-decisions';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../../revert/import-revert-interrupted';
@@ -325,7 +326,7 @@ describeDestructiveE2E('u6-11 · reservas futuras por el runner real (Postgres)'
   it('40 citas futuras quedan en la agenda y ningún cliente recibe mensajes el día de la carga; mañana sí salen los recordatorios', async () => {
     const { store, corte, ana } = await ready();
     await publishFlow(store);
-    const customers = [];
+    const customers: { id: number; document_number: string }[] = [];
     for (let i = 0; i < 40; i += 1) customers.push(await customerOf(store, `Cliente${i}`));
     // Eight a day, from tomorrow: the ones of tomorrow are the ones a reminder of today could reach.
     const rows = customers.map((c, i) => ({ date: day(1 + Math.floor(i / 8)), time: `${8 + (i % 8)}:00`, service: 'Corte', provider: 'Ana Ruiz', customer_document: c.document_number }));
