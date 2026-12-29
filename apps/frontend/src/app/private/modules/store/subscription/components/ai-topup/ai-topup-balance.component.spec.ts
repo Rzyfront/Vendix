@@ -12,7 +12,8 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 /** Cuotas de IA T7 — live top-up balance and its expiry (R18, R28). */
 describe('AiTopupBalanceComponent', () => {
   const summary: AiTopupSummary = {
-    offer: { tokens: 100_000_000, price: 25_000, currency: 'COP', validity_days: 30 },
+    offers: [],
+    saved_card: null,
     balance: { tokens: 150_000_000, next_expires_at: '2027-01-01T12:00:00Z' },
     topups: [
       {
@@ -27,6 +28,13 @@ describe('AiTopupBalanceComponent', () => {
         expires_at: '2027-01-01T12:00:00Z',
         created_at: '2026-12-02T12:00:00Z',
         failure_reason: null,
+        validity_days: 30,
+        payment_method: 'card',
+        gateway_payment_method: null,
+        expired: false,
+        awaiting_payment: false,
+        payment_unverified: false,
+        idempotency_key: 'aitopup_prueba',
       },
       {
         id: 2,
@@ -40,6 +48,13 @@ describe('AiTopupBalanceComponent', () => {
         expires_at: '2027-01-09T12:00:00Z',
         created_at: '2026-12-10T12:00:00Z',
         failure_reason: null,
+        validity_days: 30,
+        payment_method: 'card',
+        gateway_payment_method: null,
+        expired: false,
+        awaiting_payment: false,
+        payment_unverified: false,
+        idempotency_key: 'aitopup_prueba',
       },
     ],
   };
@@ -84,8 +99,7 @@ describe('AiTopupBalanceComponent', () => {
     fixture.detectChanges();
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
 
-    expect(text).toContain('Recarga 100 M tokens');
-    expect(text).toContain('Vence a los 30 días');
+    expect(text).toContain('Recarga tokens y sigue usando la IA');
     fixture.componentInstance.open();
     expect(fixture.componentInstance.modalOpen()).toBeTrue();
   });

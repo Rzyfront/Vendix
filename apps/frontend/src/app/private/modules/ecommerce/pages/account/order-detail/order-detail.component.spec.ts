@@ -1,9 +1,11 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Params, Router } from '@angular/router';
 import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 import { OrderDetailComponent } from './order-detail.component';
 import { AccountService, OrderDetail } from '../../../services/account.service';
+import { GuestOrderSseService } from '../../../services/guest-order-sse.service';
+import { OrderProgress } from '../../../../../../shared/utils/order-progress.util';
 import { EcommerceBookingService } from '../../../services/ecommerce-booking.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 
@@ -21,6 +23,7 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
   let account: jasmine.SpyObj<Pick<AccountService, 'getOrderDetail'>>;
   let queryParams: BehaviorSubject<Params>;
   let snapshot: { params: Params; queryParams: Params };
+  let sse: { connectAccount: jasmine.Spy; disconnect: jasmine.Spy; lastEventAt: ReturnType<typeof signal<number>>; orderState: ReturnType<typeof signal<string | null>>; progress: ReturnType<typeof signal<OrderProgress | null>> };
   let toast: jasmine.SpyObj<Pick<ToastService, 'warning' | 'error' | 'success'>>;
 
   beforeEach(() => {
@@ -29,7 +32,8 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
     account.getOrderDetail.and.returnValue(of({ success: true, data: orderFixture() }));
     queryParams = new BehaviorSubject<Params>({}); snapshot = { params: { id: '95' }, queryParams: {} };
     toast = jasmine.createSpyObj('ToastService', ['warning', 'error', 'success']);
-    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: ToastService, useValue: toast }] });
+    sse = { connectAccount: jasmine.createSpy('connectAccount'), disconnect: jasmine.createSpy('disconnect'), lastEventAt: signal(0), orderState: signal<string | null>(null), progress: signal<OrderProgress | null>(null) };
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: GuestOrderSseService, useValue: sse }, { provide: ToastService, useValue: toast }] });
     component = TestBed.runInInjectionContext(() => new OrderDetailComponent(
       account as unknown as AccountService, {} as EcommerceBookingService,
       { snapshot, queryParams } as unknown as ActivatedRoute, {} as Router,
@@ -43,6 +47,45 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
     snapshot.queryParams = params; queryParams.next(params); component.ngOnInit();
   }
 
+  const progress = (stage: OrderProgress['stage']): OrderProgress => ({ kitchen: true, fulfillment: 'delivery', stage });
+  function liveEvent(state: string, stage: OrderProgress['stage']): void {
+    sse.orderState.set(state); sse.progress.set(progress(stage)); sse.lastEventAt.update(at => at + 1); TestBed.tick();
+  }
+
+  it('QUI-1486: con cuenta se conecta en vivo, pinta el aviso al instante y recarga sin spinner', () => {
+    account.getOrderDetail.and.returnValue(of({ success: true, data: { ...orderFixture(), progress: progress('confirmed') } }));
+    component.ngOnInit();
+    expect(sse.connectAccount).toHaveBeenCalledWith(95, jasmine.any(Function));
+    liveEvent('pending_payment', 'confirmed');
+    expect(account.getOrderDetail).toHaveBeenCalledTimes(1);
+
+    const reload = new Subject<{ success: boolean; data: OrderDetail }>();
+    account.getOrderDetail.and.returnValue(reload);
+    liveEvent('pending_payment', 'ready');
+    expect(component.guestSummary()?.order.progress?.stage).toBe('ready');
+    expect(component.is_loading()).toBeFalse();
+    expect(account.getOrderDetail).toHaveBeenCalledTimes(2);
+
+    // Otro aviso con la recarga en curso: esa respuesta ya es vieja y se repite.
+    liveEvent('finished', 'completed');
+    reload.next({ success: true, data: { ...orderFixture(), progress: progress('ready') } });
+    expect(component.order()?.state).toBe('finished');
+    expect(account.getOrderDetail).toHaveBeenCalledTimes(3);
+  });
+  it('QUI-1486: el título de retiro no retrocede si cocina deshace un «Listo»', () => {
+    const at = (stage: OrderProgress['stage']) => component.order.set({ ...orderFixture(['physical']), delivery_type: 'pickup', progress: { ...progress(stage), fulfillment: 'pickup' } } as OrderDetail);
+    at('ready');
+    expect(component.shippingBlock()?.title).toBe('¡Tu pedido está listo para recoger!');
+    at('preparing');
+    expect(component.shippingBlock()?.title).toBe('¡Tu pedido está listo para recoger!');
+  });
+  it('QUI-1486: la consulta de respaldo recarga la orden y al salir se desconecta', () => {
+    component.ngOnInit();
+    account.getOrderDetail.and.returnValue(of({ success: true, data: { ...orderFixture(), state: 'finished', progress: progress('completed') } }));
+    (sse.connectAccount.calls.mostRecent().args[1] as () => void)();
+    expect(component.order()?.state).toBe('finished');
+    component.ngOnDestroy(); expect(sse.disconnect).toHaveBeenCalled();
+  });
   it('preserves service-only types for parent physical gate and child mapper', () => {
     component.order.set(orderFixture(['service']));
     expect(component.hasOnlyServices()).toBeTrue(); expect(component.hasServiceItems()).toBeTrue(); expect(component.hasPhysicalItems()).toBeFalse();

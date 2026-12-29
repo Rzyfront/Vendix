@@ -1106,6 +1106,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.store_ai_topups;
   }
 
+  // QUI-1475 — platform catalog of AI top-up sizes.
+  get ai_topup_offers() {
+    return this.baseClient.ai_topup_offers;
+  }
+
   get partner_commissions() {
     return this.baseClient.partner_commissions;
   }

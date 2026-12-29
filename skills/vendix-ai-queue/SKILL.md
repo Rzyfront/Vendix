@@ -35,7 +35,7 @@ metadata:
 | Queue / job | Processor (module) | Options |
 |---|---|---|
 | `ai-generation` / `generate` | `AIGenerationProcessor` (`AIQueueModule`) | 3 attempts, exp. 2000 ms, keep 100/50, adds `request_id`; emits `ai.generation.completed/failed` |
-| `ai-embedding` / `embed`, `delete-embedding` | `AIEmbeddingProcessor` (`EmbeddingModule`) | 2 attempts, exp. 3000 ms, keep 500/100; no events |
+| `ai-embedding` / `embed`, `delete-embedding`, `reconcile-index`, `index-knowledge` | `AIEmbeddingProcessor` (`EmbeddingModule`) | `embedJob()` (`embeddings/embed-job.ts`): 5 attempts, exp. 30 s, keep 500/100; only ids, the text is read when it runs; no events |
 | `ai-agent` / `agent-task` | `AIAgentProcessor` (`AIEngineModule`, needs `AIAgentService`; moving it closes a DI cycle) | 1 attempt |
 | `ai-recipe-miner` | `recipe-miner.processor.ts` (concurrency 1) | see `vendix-agent-procedural-memory` |
 
@@ -74,6 +74,7 @@ BullMQ job ids are global sequential integers on queues shared by all tenants, a
 ## Rules
 
 - Pass tenant/user context in job data; workers have no request context.
+- **Provider refuses (key or balance, QUI-1478)**: the job goes back with `moveToDelayed` + `DelayedError` (spends no attempt) and `EmbeddingQueueHoldService` pauses `ai-embedding`; `AiProviderHealthService` resumes it. Never pause/resume that queue elsewhere: a pause made by hand is respected. A plan refusal ends the job as completed (`not_included`), never as failed.
 - Add processors to module providers explicitly; throw to let BullMQ retry.
 - Status checks via `getJobStatus(queueName, jobId)`.
 - Image input: `aiEngine.run(appKey, {}, [imageMessage])`, never `runByApplicationType` (drops `extraMessages` on `image` apps; see `vendix-ai-platform-core`).

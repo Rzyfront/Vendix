@@ -1205,6 +1205,12 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   AI_TOPUP_001: 'No hay una tarjeta guardada para comprar la recarga de IA.',
   AI_TOPUP_003:
     'El estado del plan no permite usar IA, así que no se puede comprar la recarga.',
+  AI_TOPUP_005: 'Esa recarga de IA ya no está disponible.',
+  AI_TOPUP_006: 'La recarga de IA cambió de valor; hay que revisarla y confirmar de nuevo.',
+  AI_TOPUP_007: 'Ese pago ya se había iniciado con otra recarga de IA.',
+  AI_TOPUP_008: 'No se pudo confirmar el pago de la recarga con el banco.',
+  AI_TOPUP_009: 'No se encontró esa recarga de IA.',
+  AI_TOPUP_010: 'Otra persona cambió esa recarga de IA al mismo tiempo.',
   DUNNING_001: 'No hay una factura pendiente para reintentar el cobro.',
   FISCAL_NIT_DUPLICATE:
     'Ese NIT ya lo usa otra tienda de la organización. Ante la DIAN un NIT es una sola empresa y las tiendas son sus establecimientos: se configura una sola vez, en la organización.',

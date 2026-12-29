@@ -12,6 +12,7 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
   let prismaMock: any;
   let routeNumberGeneratorMock: any;
   let eventEmitterMock: any;
+  let serviceEmitterMock: any;
   let orderFlowServiceMock: any;
   let routeFlow: RouteFlowService;
   let context: any;
@@ -84,6 +85,7 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
       vehicles: {
         findFirst: jest.fn(),
       },
+      orders: { updateMany: jest.fn() },
     };
     // Run the transaction callback with the prismaMock itself as the tx client,
     // so `tx.<model>.<op>` routes to the same jest.fn() the assertions inspect.
@@ -115,7 +117,7 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
       routeNumberGeneratorMock as any,
       {} as any,
       routeFlow,
-      { emit: jest.fn() } as any,
+      (serviceEmitterMock = { emit: jest.fn() }) as any,
     );
   });
 
@@ -304,6 +306,25 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
     );
     expect(eventEmitterMock.emit).toHaveBeenCalledTimes(1);
   });
+
+  it('QUI-1486: saca las órdenes del pool y avisa al seguimiento del cliente', async () => {
+    prismaMock.dispatch_notes.findMany.mockResolvedValue(buildExistingNotes());
+    prismaMock.dispatch_route_stops.findMany.mockResolvedValue([]);
+    prismaMock.dispatch_routes.create.mockImplementation((args: any) => ({ id: 1, ...args.data }));
+
+    await service.create(baseDto() as any);
+
+    expect(prismaMock.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [7000, 7001] }, store_id: STORE_ID },
+      data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
+    });
+    for (const order_id of [7000, 7001]) {
+      expect(serviceEmitterMock.emit).toHaveBeenCalledWith('order.dispatch_updated', {
+        store_id: STORE_ID,
+        order_id,
+      });
+    }
+  });
 });
 
 describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () => {
@@ -355,7 +376,7 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
       { generateNextNumber: jest.fn() } as any,
       {} as any,
       routeFlow,
-      { emit: jest.fn() } as any,
+      eventEmitterMock as any,
     );
   });
 
@@ -427,6 +448,11 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
         data: expect.objectContaining({ status: 'confirmed' }),
       }),
     );
+    // QUI-1486: el seguimiento del cliente se entera de que hay quien lo lleve.
+    expect(eventEmitterMock.emit).toHaveBeenCalledWith('order.dispatch_updated', {
+      store_id: STORE_ID,
+      order_id: 8000,
+    });
     // And the confirmed event is emitted post-commit with the full payload.
     expect(eventEmitterMock.emit).toHaveBeenCalledWith(
       'dispatch_note.confirmed',

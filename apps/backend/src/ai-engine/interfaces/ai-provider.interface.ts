@@ -34,6 +34,8 @@ export interface AIMessageContentPart {
 export interface AIMessage {
   /** Server-only H retention hint; never forwarded to provider SDKs. */
   context_retention?: 'required' | 'history';
+  /** Server-only: `applicationMessages` fills or removes it (turn-context-slot). */
+  turn_context_slot?: true;
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | AIMessageContentPart[];
   tool_calls?: AIToolCall[];
@@ -122,6 +124,12 @@ export interface AIRequestOptions {
    * Never taken from a client request.
    */
   providerPreferences?: Record<string, unknown>;
+  /**
+   * Server-only, opaque (a hash, never an id): calls that repeat the same
+   * beginning. OpenRouter keeps them where that beginning is already cached,
+   * from the first call on. It names no provider and is ignored elsewhere.
+   */
+  cacheSessionKey?: string;
 }
 
 /** What a caller (ai-ingest) adds to the log row of one `run()`. */
@@ -195,12 +203,20 @@ export interface AIResponse {
     /** Input tokens written to the provider prompt cache (Anthropic). */
     cacheCreationTokens?: number;
     /**
+     * Part of `promptTokens` the provider served from its cache, when the
+     * counter is reported but `promptTokens` still includes it (buffered
+     * OpenAI-compatible calls). Only for the log; cost and pool ignore it.
+     */
+    cachedPromptTokens?: number;
+    /**
      * T5: real USD cost the provider billed for this call (OpenRouter
      * `usage.cost`). Absent = not reported. Internal; never sent to a client.
      */
     cost?: number;
   };
   model?: string;
+  /** Provider that really served behind a router (OpenRouter `provider`). Log only. */
+  served_by?: string;
   error?: string;
   tool_calls?: AIToolCall[];
   finish_reason?: 'stop' | 'tool_calls' | 'length';
@@ -240,6 +256,8 @@ export interface AIStreamChunk {
   tool_calls?: AIToolCall[];
   finish_reason?: AIResponse['finish_reason'];
   model?: string;
+  /** See `AIResponse.served_by`; the engine removes it before yielding. */
+  served_by?: string;
   error_code?: string;
   usage_state?: 'reported' | 'unknown';
   /**
@@ -387,6 +405,8 @@ export interface AIStreamChunk {
     cacheReadTokens?: number;
     /** Input tokens written to the provider prompt cache (Anthropic). */
     cacheCreationTokens?: number;
+    /** See `AIResponse.usage`; the engine removes it before yielding. */
+    cachedPromptTokens?: number;
     /** T5: provider-billed USD cost (internal; stripped for clients). */
     cost?: number;
   };
@@ -667,6 +687,10 @@ export interface AIProvider {
     input: string,
     options?: AISpeechRequestOptions,
   ): Promise<AISpeechResponse>;
+  /** Real cost of a finished generation, when the provider settles it later. */
+  lookupGenerationCost?(
+    generationId: string,
+  ): Promise<{ cost: number; served_by?: string } | null>;
   transcribeAudio?(
     options: AITranscriptionRequestOptions,
   ): Promise<AITranscriptionResponse>;

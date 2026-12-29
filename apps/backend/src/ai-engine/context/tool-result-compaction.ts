@@ -446,6 +446,46 @@ export function isBoundedArtifactPage(value: unknown, depth = 0): boolean {
   );
 }
 
+/**
+ * First whole rows (or the first stretch of a plain text) of a saved result, so
+ * a question answered by the top of a list does not need a second model call
+ * just to open it. A serialized JSON without rows gets no preview: a cut JSON
+ * reads like data and is not.
+ */
+function previewOf(raw: string, maxChars: number, textOffsets: boolean) {
+  if (maxChars < 768) return null;
+  let parsed: unknown = raw;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    /* Plain text is previewed as text. */
+  }
+  try {
+    const page = readArtifactPage(parsed, { max_json_chars: maxChars });
+    if (!page.returned) return null;
+    if (page.format === 'rows')
+      return {
+        records: page.data,
+        returned: page.returned,
+        total: page.total,
+        partial: page.has_more,
+      };
+    if (page.encoding !== 'text') return null;
+    return {
+      text: page.text,
+      returned_chars: page.returned,
+      total_chars: page.total,
+      partial: page.has_more,
+      ...(textOffsets ? { next_text_offset: page.next_offset } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const PREVIEW_STEP =
+  'preview holds the first part of the saved result. If it answers the question, answer from it and say it is partial. Never total, average, rank or say something is missing from a partial preview: read the rest first. ';
+
 export async function compactRecoverableToolResult(
   toolName: string,
   raw: string,
@@ -515,7 +555,20 @@ export async function compactRecoverableToolResult(
     envelope.evidence_refs.length > 1
   )
     envelope.evidence_refs.pop();
-  return JSON.stringify(envelope).length <= maxChars
-    ? JSON.stringify(envelope)
-    : raw;
+  const length = JSON.stringify(envelope).length;
+  if (length > maxChars) return raw;
+  const preview = previewOf(
+    raw,
+    maxChars - length - PREVIEW_STEP.length - 32,
+    !!ref.block_id,
+  );
+  if (!preview) return JSON.stringify(envelope);
+  const previewed = JSON.stringify({
+    ...envelope,
+    // The rows carry their own ids; listing them twice only costs tokens.
+    ...('records' in preview ? { ids: [] } : {}),
+    preview,
+    next_step: PREVIEW_STEP + envelope.next_step,
+  });
+  return previewed.length <= maxChars ? previewed : JSON.stringify(envelope);
 }

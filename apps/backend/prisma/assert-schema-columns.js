@@ -39,6 +39,15 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1474 proveedor que atendió cada llamada de IA (20270622090500) ---
+  // Se escribe en cada llamada de IA: sin la migración se pierde el registro.
+  'ai_engine_logs.provider',
+  // --- QUI-1475 recargas de IA en tres tamaños (20270622110000) ---
+  // Prisma las nombra en cada lectura de recargas: sin la migración, la bolsa de IA falla.
+  'store_ai_topups.offer_code',
+  'store_ai_topups.validity_days',
+  'store_ai_topups.payment_method',
+  'store_ai_topups.gateway_payment_method',
   // --- QUI-1461 llave Bre-B de la cuenta (20270614100000) ---
   // Prisma la nombra en cada lectura de cuentas: sin la migración, cobrar por transferencia da 500.
   'bank_accounts.bre_b_key',
@@ -689,6 +698,8 @@ const REQUIRED_TABLES = [
   'platform_push_subscriptions',
   // Cuotas de IA T7 — recarga paga de tokens (20270119100000).
   'store_ai_topups',
+  // QUI-1475 — tamaños de recarga (20270622110000).
+  'ai_topup_offers',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).

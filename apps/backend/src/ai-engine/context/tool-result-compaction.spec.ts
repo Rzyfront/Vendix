@@ -46,8 +46,35 @@ describe('recoverable tool-result compaction', () => {
       evidence_refs: ['tool_call:c1'],
     });
     expect(compacted.summary).not.toContain(raw.slice(0, 20));
-    expect(compacted.ids).toContainEqual({ field: 'id', value: 0 });
+    // The first whole rows travel with the reference (QUI-1474).
+    const { preview } = compacted;
+    expect(preview.returned).toBeGreaterThan(5);
+    expect(preview).toMatchObject({ total: 400, partial: true });
+    expect(preview.records.data).toEqual(
+      JSON.parse(raw).data.slice(0, preview.returned),
+    );
+    expect(compacted.next_step).toContain('Never total');
+    expect(compacted.next_step).toContain('artifact_ref.path');
     expect(compacted.ids_complete).toBe(false);
+  });
+
+  it('previews plain text with where to continue, and never a cut JSON', async () => {
+    const compact = async (raw: string) =>
+      JSON.parse(
+        await compactRecoverableToolResult('read', raw, {
+          persist: async () => ({ block_id: 'b1' }),
+        }),
+      );
+    const text = 'Paso uno, abre la caja. '.repeat(500);
+    const { preview } = await compact(text);
+    expect(preview.text).toBe(text.slice(0, preview.next_text_offset));
+    expect(preview.partial).toBe(true);
+
+    const withoutRows = await compact(
+      JSON.stringify({ id: 7, article: 'x'.repeat(9000) }),
+    );
+    expect(withoutRows).not.toHaveProperty('preview');
+    expect(withoutRows.ids).toEqual([{ field: 'id', value: 7 }]);
   });
 
   it('retains full data when persistence fails or is unavailable', async () => {

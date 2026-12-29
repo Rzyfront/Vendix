@@ -256,6 +256,10 @@ describe('ToolCatalogIndexerService B', () => {
     const storeEmbedding = jest.fn();
     const worker = new AIEmbeddingProcessor(
       { storeEmbedding } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
       { indexBatch } as any,
     );
     const job = { release_hash: 'release', documents: [] };
@@ -279,6 +283,14 @@ describe('ToolCatalogIndexerService B', () => {
       await import('../embeddings/knowledge-embedding.service');
     const { KnowledgeSearchService } =
       await import('../embeddings/knowledge-search.service');
+    const { EmbeddingSourceService } =
+      await import('../embeddings/embedding-source.service');
+    const { SearchIndexEligibilityService } =
+      await import('../embeddings/search-index-eligibility.service');
+    const { SearchIndexReconcilerService } =
+      await import('../embeddings/search-index-reconciler.service');
+    const { EmbeddingQueueHoldService } =
+      await import('../queue/embedding-queue-hold.service');
     const { ToolRouterService } = await import('./tool-router.service');
     const { REDIS_CLIENT } = await import('../../common/redis/redis.module');
     const { VexiConfirmationService } =
@@ -292,6 +304,10 @@ describe('ToolCatalogIndexerService B', () => {
         KnowledgeSearchService,
         ToolRouterService,
         AIEmbeddingProcessor,
+        EmbeddingSourceService,
+        SearchIndexReconcilerService,
+        EmbeddingQueueHoldService,
+        { provide: SearchIndexEligibilityService, useValue: {} },
         { provide: GlobalPrismaService, useValue: prisma },
         { provide: AIEngineService, useValue: {} },
         { provide: ConfigService, useValue: { get: () => undefined } },

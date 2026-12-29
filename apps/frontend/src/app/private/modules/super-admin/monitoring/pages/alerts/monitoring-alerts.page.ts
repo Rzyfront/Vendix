@@ -84,12 +84,16 @@ export const SOURCE_LABELS: Record<string, string> = {
   worker: 'Proceso de fondo sin latido',
   incident: 'Incidente reportado',
   fiscal: 'Facturación de suscripciones',
+  ai_cost: 'Gasto de IA de la plataforma',
+  ai_provider: 'Conexión con el proveedor de IA',
+  ai_topup: 'Recarga de IA pagada de más',
   test: 'Alerta de prueba',
 };
 
 export const RESOLUTION_LABELS: Record<PlatformAlertResolution, string> = {
   auto_quiet: 'Dejó de repetirse',
   recovered: 'El proceso se recuperó',
+  superseded: 'La reemplazó un aviso más urgente',
   manual: 'Marcada a mano',
   ticket_closed: 'Ticket cerrado',
 };

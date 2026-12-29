@@ -253,6 +253,7 @@ export class SuperAdminLayoutComponent {
     '/super-admin/subscriptions/plans': 'Planes',
     '/super-admin/subscriptions/active': 'Suscripciones',
     '/super-admin/subscriptions/metrics': 'Métricas SaaS',
+    '/super-admin/subscriptions/ai-topups': 'Recargas de IA',
     '/super-admin/fiscal': 'Fiscal Vendix',
     '/super-admin/fiscal/dashboard': 'Centro Fiscal',
     '/super-admin/fiscal/identity': 'Identidad',

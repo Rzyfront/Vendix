@@ -3,6 +3,7 @@ export type PlatformAlertStatus = 'open' | 'resolved';
 export type PlatformAlertResolution =
   | 'auto_quiet'
   | 'recovered'
+  | 'superseded'
   | 'manual'
   | 'ticket_closed';
 

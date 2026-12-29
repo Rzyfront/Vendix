@@ -127,6 +127,7 @@ const NAMES: AlertNames = {
 describe('PlatformAlertService', () => {
   let prisma: ReturnType<typeof fakePrisma>;
   let report: jest.Mock;
+  let resendOwedEmail: jest.Mock;
   let send: jest.Mock;
   let edit: jest.Mock;
   let env: Record<string, string>;
@@ -137,7 +138,7 @@ describe('PlatformAlertService', () => {
   const build = () =>
     new PlatformAlertService(
       prisma as never,
-      { report } as never,
+      { report, resendOwedEmail } as never,
       { getPlatformOrganizationId: jest.fn().mockResolvedValue(1) } as never,
       { send, edit, isEnabled: () => true } as never,
       { get: (k: string) => env[k] } as never,
@@ -167,6 +168,7 @@ describe('PlatformAlertService', () => {
       });
       return { ticketNumber, created: true, emailed: 1 };
     });
+    resendOwedEmail = jest.fn();
     send = jest.fn().mockResolvedValue('555');
     edit = jest.fn().mockResolvedValue(true);
     redis = fakeRedis();
@@ -191,6 +193,126 @@ describe('PlatformAlertService', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toContain('LEVE');
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it('conexión con el proveedor de IA: un aviso al abrir y uno al resolver; reemplazada, en silencio (QUI-1478)', async () => {
+    const service = build();
+    const event = (problem: string): PlatformAlertEvent => ({
+      source: 'ai_provider',
+      process: 'Conexión de IA con OpenRouter',
+      errorType: `ai_provider_${problem}`,
+      severity: 'warning',
+      title: 'La clave vence',
+      message: 'Vence pronto',
+      groupKey: `ai_provider|openrouter.ai|${problem}`,
+      alreadyCounted: true,
+    });
+    await service.recordNow(event('expires_7d'));
+    await service.recordNow(event('expires_7d'));
+    expect(send).toHaveBeenCalledTimes(1);
+    const group = 'ai_provider|openrouter.ai|expires_7d';
+    await expect(service.isGroupOpen(group)).resolves.toBe(true);
+    await service.resolveGroup(group, 'recovered');
+    await expect(service.isGroupOpen(group)).resolves.toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await service.recordNow(event('expires_1d'));
+    send.mockClear();
+    await service.resolveGroup('ai_provider|openrouter.ai|expires_1d', 'superseded');
+    expect(send).not.toHaveBeenCalled();
+    expect(prisma.rows.every((row) => row.status === 'resolved')).toBe(true);
+  });
+
+  it('conexión con el proveedor de IA: si Telegram y el ticket fallan al abrir, salen después y una sola vez (QUI-1478)', async () => {
+    const service = build();
+    const minutes = (n: number) => new Date(Date.now() + n * 60_000);
+    send.mockResolvedValueOnce(null);
+    report.mockResolvedValueOnce({ ticketNumber: null, created: false, emailed: 0 });
+    await service.recordNow({
+      source: 'ai_provider',
+      process: 'Conexión de IA con OpenRouter',
+      errorType: 'ai_provider_rejected',
+      severity: 'critical',
+      title: 'La IA de Vendix está caída',
+      groupKey: 'ai_provider|openrouter.ai|rejected',
+      alreadyCounted: true,
+    });
+    expect(prisma.rows[0]).toMatchObject({ telegram_message_id: null, ticket_number: null });
+
+    // Quien la abrió puede estar enviándola todavía.
+    await service.sweepOpenAlerts(minutes(1));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    send.mockResolvedValueOnce(null); // Telegram sigue sin responder.
+    await service.sweepOpenAlerts(minutes(3));
+    await service.sweepOpenAlerts(minutes(4));
+    await service.sweepOpenAlerts(minutes(5));
+    expect(prisma.rows[0]).toMatchObject({
+      telegram_message_id: '555',
+      ticket_number: 'INC-TEST-1',
+    });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledTimes(2);
+    // Con el ticket ya abierto solo queda el correo, si se debe.
+    expect(resendOwedEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ dedupeKey: `api-monitor:alert:${prisma.rows[0].id}` }),
+    );
+  });
+
+  it('recarga de IA pagada de más: grave, con ticket, y sigue abierta hasta que alguien la cierre (QUI-1475)', async () => {
+    const service = build();
+    await service.recordNow({
+      source: 'ai_topup',
+      process: 'Recargas de IA',
+      errorType: 'ai_topup_double_approval',
+      severity: 'critical',
+      title: 'Pago de más en la recarga de IA #9',
+      details: { 'Valor de la recarga': 25_000 },
+      storeId: 105,
+      groupKey: 'ai_topup|double_approval|9',
+    });
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toContain('Recarga de IA pagada de más');
+
+    await service.sweepOpenAlerts(new Date(Date.now() + 24 * 60 * 60_000));
+    expect(prisma.rows[0]).toMatchObject({ status: 'open', store_id: 105 });
+  });
+
+  it('con la IA caída, las demás fallas de IA se suman a ese aviso (QUI-1478)', async () => {
+    const groupKey = 'ai_provider|openrouter.ai|rejected';
+    (redis as any).get = jest.fn(async () => groupKey);
+    const service = build();
+    await service.recordNow({
+      source: 'ai_provider',
+      process: 'Conexión de IA con OpenRouter',
+      errorType: 'ai_provider_rejected',
+      severity: 'critical',
+      title: 'La IA de Vendix está caída: la clave del proveedor venció',
+      groupKey,
+      alreadyCounted: true,
+    });
+    const job = (queue: string, storeId: number): PlatformAlertEvent => ({
+      source: 'job',
+      process: `cola ${queue} · embed`,
+      errorType: 'job_failed',
+      severity: 'warning',
+      title: 'Trabajo fallido',
+      message: 'falló',
+      storeId,
+    });
+    await service.recordNow(job('ai-embedding', 5));
+    await service.recordNow(job('ai-embedding', 6));
+    expect(prisma.rows).toHaveLength(1);
+    expect(prisma.rows[0]).toMatchObject({
+      title: 'La IA de Vendix está caída: la clave del proveedor venció',
+      occurrences: 3,
+      affected_store_ids: [5, 6],
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Lo que no es de IA sigue con su propio aviso.
+    await service.recordNow(job('email-notifications', 5));
+    expect(prisma.rows).toHaveLength(2);
   });
 
   it('una respuesta lenta de tienda lleva tienda, usuario, petición y parámetros aunque el ALS esté vacío', async () => {

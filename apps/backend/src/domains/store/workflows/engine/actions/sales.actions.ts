@@ -364,8 +364,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * its message; it never opens a session). `record_id` is the payment row.
    *
    * The catalog requires the method, so the editor asks for it before a flow
-   * is published. A version published before that, whose map has no method,
-   * still runs: nobody chose one, so none is made up; the payment is saved
+   * is published. A version published before that, whose map has no method
+   * (or a fixed text left blank: `resolveMap` drops it), still runs: nobody chose one, so none is made up; the payment is saved
    * without it and both the request history and the accounting tray say so.
    * A map that does name the method but resolves to nothing (an empty field)
    * or to something unclear («caja») stops before saving.

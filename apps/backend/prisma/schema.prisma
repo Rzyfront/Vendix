@@ -8930,6 +8930,8 @@ model ai_engine_logs {
   store_id          Int?
   user_id           Int?
   model             String?  @db.VarChar(100)
+  // QUI-1474: quién atendió detrás del enrutador; NULL = no lo informó.
+  provider          String?  @db.VarChar(80)
   prompt_tokens         Int      @default(0)
   completion_tokens     Int      @default(0)
   cache_read_tokens     Int      @default(0)
@@ -15947,6 +15949,14 @@ model store_ai_topups {
   reference              String    @unique @db.VarChar(128)
   gateway_transaction_id String?   @db.VarChar(64)
   payment_method_id      Int?
+  /// QUI-1475: `ai_topup_offers.code` sold (NULL on purchases made before it).
+  offer_code             String?   @db.VarChar(32)
+  /// Validity sold with this purchase; later offer changes never touch it.
+  validity_days          Int       @default(30)
+  /// card (saved card) | checkout (Wompi window: PSE, Nequi...)
+  payment_method         String    @default("card") @db.VarChar(16)
+  /// What Wompi says was used: CARD, PSE, NEQUI...
+  gateway_payment_method String?   @db.VarChar(32)
   failure_reason         String?   @db.Text
   purchased_at           DateTime? @db.Timestamp(6)
   expires_at             DateTime? @db.Timestamp(6)
@@ -15958,6 +15968,25 @@ model store_ai_topups {
 
   @@unique([store_id, idempotency_key])
   @@index([store_id, state, expires_at])
+}
+
+/// QUI-1475 — AI top-up sizes the platform sells, edited by the super admin.
+/// `version` grows on every change: a purchase quotes the version it saw, so
+/// nobody pays a price that was not on their screen. Who changed what lives in
+/// `audit_logs` (resource `ai_topup_offers`), written in the same transaction.
+model ai_topup_offers {
+  id            Int      @id @default(autoincrement())
+  code          String   @unique @db.VarChar(32)
+  name          String   @db.VarChar(64)
+  tokens        Int
+  price         Decimal  @db.Decimal(12, 2)
+  currency      String   @default("COP") @db.VarChar(3)
+  validity_days Int      @default(30)
+  is_active     Boolean  @default(true)
+  sort_order    Int      @default(0)
+  version       Int      @default(1)
+  created_at    DateTime @default(now()) @db.Timestamp(6)
+  updated_at    DateTime @default(now()) @db.Timestamp(6)
 }
 
 model subscription_events {

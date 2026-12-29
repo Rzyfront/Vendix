@@ -8,6 +8,7 @@ Banco offline para medir cuánto cuesta, en tokens estimados, que Vex lleve sus 
 - `tool-result-fixtures.json`: una fila de muestra por herramienta, con la forma del resultado del handler y su `fidelity` (`handler_shape`, `service_shape_approx`, `assumed_shape`).
 - `tool-token-metrics.ts` (+ spec): funciones puras (trayectoria, vueltas, éxito estructural, totales, validación del banco).
 - `measure-tool-tokens.ts`: CLI determinista. Construye el registro real desde el código, autoriza como owner en Vex y mide cada tarea con el enrutador actual y con el catálogo completo.
+- `measure-vex-turns.ts`: antes/después de un mensaje completo de Vex (primer mensaje y seguimiento) con el buscador léxico, el plan, los playbooks y las conversaciones de oro. Incluye los mismos casos con listas de 60 filas, porque ningún resultado del banco llega al tamaño que se acorta. No escribe en el repositorio: `--out <archivo>` guarda la medida y `--compare <archivo>` imprime la tabla. Para el «antes», córrelo sobre el código anterior. Son bytes estimados, no tokens del proveedor.
 - `baseline.config-0.json`, `baseline.config-1.json`, `baseline.config-2.json` y `REPORT.md`: salida generada; no se editan a mano. Cada corrida reescribe solo su sección de `REPORT.md` y conserva las demás.
 
 ## Uso

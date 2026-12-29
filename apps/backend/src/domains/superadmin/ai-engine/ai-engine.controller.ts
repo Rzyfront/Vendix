@@ -13,10 +13,13 @@ import {
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { AIEngineConfigService } from './ai-engine.service';
 import { AILoggingService } from '../../../ai-engine/ai-logging.service';
+import { SearchIndexReconcilerService } from '../../../ai-engine/embeddings/search-index-reconciler.service';
+import { AiProviderHealthService } from '../../../ai-engine/provider-health/ai-provider-health.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { CreateAIConfigDto, UpdateAIConfigDto, AIConfigQueryDto } from './dto';
 import { AIAppHealthQueryDto } from './dto/ai-app-health-query.dto';
 import { AICostReportQueryDto } from './dto/ai-cost-report-query.dto';
+import { ReconcileSearchIndexDto } from './dto/reconcile-search-index.dto';
 import { AICostReportService } from './ai-cost-report.service';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
@@ -32,6 +35,8 @@ export class AIEngineController {
     private readonly aiLoggingService: AILoggingService,
     private readonly responseService: ResponseService,
     private readonly costReportService: AICostReportService,
+    private readonly providerHealth: AiProviderHealthService,
+    private readonly searchIndex: SearchIndexReconcilerService,
   ) {}
 
   @Post()
@@ -130,6 +135,42 @@ export class AIEngineController {
       app_key: query.app_key,
     });
     return this.responseService.success(report, 'AI app health retrieved');
+  }
+
+  /**
+   * QUI-1478: connection with each AI provider (accepted, expiry, balance),
+   * the indexing queue and the last comparison of the smart search.
+   */
+  @Get('provider-health')
+  @ApiOperation({ summary: 'AI provider connection and search index status' })
+  @ApiResponse({ status: 200, description: 'AI connection status retrieved' })
+  async getProviderHealth() {
+    const [health, last_comparison] = await Promise.all([
+      this.providerHealth.snapshot(),
+      this.searchIndex.lastReport(),
+    ]);
+    return this.responseService.success(
+      { ...health, last_comparison },
+      'AI connection status retrieved',
+    );
+  }
+
+  /** Runs in the indexing queue; by default it only counts and spends nothing. */
+  @Post('search-index/reconcile')
+  @ApiOperation({
+    summary: 'Compare (and optionally complete) the search index',
+  })
+  @ApiResponse({ status: 201, description: 'Comparison queued' })
+  async reconcileSearchIndex(@Body() dto: ReconcileSearchIndexDto) {
+    const check_only = dto.check_only ?? true;
+    await this.searchIndex.enqueue(
+      check_only,
+      'http:superadmin/busqueda-inteligente',
+    );
+    return this.responseService.created(
+      { check_only },
+      'Search index comparison queued',
+    );
   }
 
   /**

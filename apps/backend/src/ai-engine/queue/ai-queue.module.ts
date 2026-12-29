@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AIQueueService } from './ai-queue.service';
+import { EmbeddingQueueHoldService } from './embedding-queue-hold.service';
 import { AIGenerationProcessor } from './processors/ai-generation.processor';
 
 @Module({
@@ -12,7 +13,7 @@ import { AIGenerationProcessor } from './processors/ai-generation.processor';
       { name: 'ai-recipe-miner' },
     ),
   ],
-  providers: [AIQueueService, AIGenerationProcessor],
-  exports: [AIQueueService, BullModule],
+  providers: [AIQueueService, EmbeddingQueueHoldService, AIGenerationProcessor],
+  exports: [AIQueueService, EmbeddingQueueHoldService, BullModule],
 })
 export class AIQueueModule {}

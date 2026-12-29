@@ -1,5 +1,14 @@
+import {
+  HttpClient,
+  HttpDownloadProgressEvent,
+  HttpEventType,
+} from '@angular/common/http';
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { environment } from '../../../../../environments/environment';
+import {
+  OrderProgress,
+  parseOrderProgress,
+} from '../../../../shared/utils/order-progress.util';
 
 /**
  * Connection state for the guest order stream. Exposed as a signal so the
@@ -69,6 +78,18 @@ function kitchenItemKey(raw: {
  */
 const MAX_BACKOFF_MS = 30_000;
 
+/** Cada cuánto se revisa la conexión y, si no la hay, se consulta el pedido. */
+const CHECK_EVERY_MS = 20_000;
+/** El servidor late cada 30 s: más de esto en silencio es una conexión muerta. */
+const SILENCE_LIMIT_MS = 75_000;
+/** Con la página oculta más de esto, al volver se reconecta siempre. */
+const HIDDEN_LIMIT_MS = 10_000;
+
+/** Pedido que se sigue: por enlace de invitado o por la cuenta del cliente. */
+type LiveTarget =
+  | { key: string; kind: 'guest'; token: string; storeId: number | null }
+  | { key: string; kind: 'account'; orderId: number };
+
 /** Kitchen statuses the guest UI understands (KDS vocabulary + QUI-761 `expired`). */
 const KNOWN_KITCHEN_STATUSES = new Set([
   'pending',
@@ -92,7 +113,7 @@ const KITCHEN_EVENT_STATUS: Record<GuestKitchenEventType, string> = {
 
 /**
  * Mapeo defensivo de una fila cruda de pago al shape vivo
- * (`GuestSsePayment`). Compartido por `applySnapshot` y
+ * (`GuestSsePayment`). Compartido por `applyOrder` y
  * `applyPaymentUpdated`: `null` si no hay `state` usable; `payment_id`
  * sólo cuando es número (`null` en otro caso) y `has_receipt` sólo con
  * `true` estricto. Cada llamador decide qué hacer con un `payment_id`
@@ -113,36 +134,42 @@ function toGuestPayment(
 }
 
 /**
- * Anonymous SSE client for the public guest order page (`/pedido/:token`).
+ * Conexión en vivo de la página del pedido (invitado y cuenta).
  *
- * Clon de `TableSessionSseService` sin dispositivos ni sesiones: el guest es
- * ANÓNIMO y el token uuid en el path es la única credencial (nunca JWT en
- * query). El servidor re-resuelve el binding `{order_id, store_id}` en CADA
- * conexión desde el token, así que cada reconnect re-valida el vínculo y
- * re-emite un `snapshot` fresco — no hay que "re-resolver" nada en cliente
- * más allá de reabrir el `EventSource`.
+ * - Invitado (`connect`): `EventSource`; el token uuid en el path es su única
+ *   credencial.
+ * - Cuenta (`connectAccount`, QUI-1486): la misma lectura por `HttpClient`, así
+ *   la sesión viaja en el encabezado y nunca en la dirección.
  *
- * Seguridad: el token es la capability guest — jamás se loguea (F3). Sin
- * token válido no hay suscripción (`connect` exige token no vacío).
+ * En CADA conexión el servidor comprueba de nuevo a quién pertenece el pedido
+ * y manda un `snapshot` fresco, así que reconectar es ponerse al día. La
+ * conexión se rehace sola tras un corte, al volver de otra aplicación, al
+ * recuperar la red y cuando se queda muda. Mientras no haya conexión se llama
+ * a `refresh` cada cierto tiempo (consulta de respaldo). Solo se declara
+ * `open` («En vivo») con el primer mensaje recibido, no al abrir.
  *
- * Diseño zoneless (`vendix-zoneless-signals`):
- *  - Todo estado vivo es SIGNAL; el componente fusiona estos signals en su
- *    `summary` vía `effect(..., { untracked writes })`. Sin NgZone.
- *  - `EventSource` + timers se limpian en `disconnect()` y `onDestroy`.
- *  - `prefersReducedMotion` expone `prefers-reduced-motion` como signal para
- *    que la vista apague el pulso de "plato actualizado" y cualquier
- *    animación atada a eventos en vivo.
+ * Seguridad: el token es la capability guest — jamás se loguea (F3).
+ *
+ * Diseño zoneless (`vendix-zoneless-signals`): todo estado vivo es SIGNAL;
+ * conexión, timers y escuchas se limpian en `disconnect()` y `onDestroy`.
  */
 @Injectable({ providedIn: 'root' })
 export class GuestOrderSseService {
   private readonly apiUrl = environment.apiUrl;
   private readonly destroyRef = inject(DestroyRef);
 
-  private eventSource: EventSource | null = null;
+  private readonly http = inject(HttpClient);
+
+  /** Cierra la conexión actual; `null` = no hay ninguna abierta. */
+  private closeSource: (() => void) | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
-  private currentToken: string | null = null;
-  private currentStoreId: number | null = null;
+  private target: LiveTarget | null = null;
+  private refresh: (() => void) | null = null;
+  private checkTimer: ReturnType<typeof setInterval> | null = null;
+  /** Último dato recibido (o intento de conexión). */
+  private lastActivityAt = 0;
+  private hiddenAt: number | null = null;
   private destroyed = false;
   private mediaQuery: MediaQueryList | null = null;
   private readonly onMediaChange = (e: MediaQueryListEvent): void => {
@@ -156,6 +183,8 @@ export class GuestOrderSseService {
   // ── Fused live state (written by events, read by the guest page) ──────
   /** Order `state` from `snapshot` + `order.status_changed`. */
   readonly orderState = signal<string | null>(null);
+  /** Avance del pedido calculado por el servidor (QUI-1486). */
+  readonly progress = signal<OrderProgress | null>(null);
   /** `delivery_type` from `snapshot` + `order.shipping_assigned`. */
   readonly deliveryType = signal<string | null>(null);
   /**
@@ -187,53 +216,149 @@ export class GuestOrderSseService {
   }
 
   /**
-   * Open the stream for `token`. Idempotent while already streaming the same
-   * token; switching tokens tears the old stream down first. No-op sin token
-   * válido: sin capability no hay suscripción.
+   * Sigue el pedido del invitado. Idempotente para el mismo token; sin token
+   * no hay suscripción.
    *
    * `storeId` viaja como query param porque `EventSource` NO puede enviar el
    * header `x-store-id` (`DomainResolverMiddleware` lee `req.query.store_id`;
    * sin tienda el stream responde 403 — mismo patrón que mesa).
    */
-  connect(token: string, storeId: number | null | undefined): void {
-    if (this.destroyed) return;
+  connect(
+    token: string,
+    storeId: number | null | undefined,
+    refresh?: () => void,
+  ): void {
     if (!token) return;
-    if (
-      this.currentToken === token &&
-      this.eventSource &&
-      (this.connectionState() === 'open' ||
-        this.connectionState() === 'connecting' ||
-        this.connectionState() === 'reconnecting')
-    ) {
-      return;
-    }
-    this.teardownSource();
-    this.clearReconnectTimer();
-    this.currentToken = token;
-    this.currentStoreId = typeof storeId === 'number' ? storeId : null;
-    this.reconnectAttempt = 0;
-    this.openEventSource(token, this.currentStoreId);
+    this.start(
+      {
+        key: `guest:${token}`,
+        kind: 'guest',
+        token,
+        storeId: typeof storeId === 'number' ? storeId : null,
+      },
+      refresh,
+    );
+  }
+
+  /** Sigue un pedido de la cuenta con la sesión iniciada. */
+  connectAccount(orderId: number, refresh: () => void): void {
+    if (!Number.isInteger(orderId) || orderId <= 0) return;
+    this.start({ key: `account:${orderId}`, kind: 'account', orderId }, refresh);
   }
 
   /** Close the stream, cancel reconnects and clear the fused live state. */
   disconnect(): void {
-    this.clearReconnectTimer();
-    this.teardownSource();
-    this.currentToken = null;
-    this.currentStoreId = null;
+    this.stop();
     this.orderState.set(null);
+    this.progress.set(null);
     this.deliveryType.set(null);
     this.kitchenByProduct.set({});
     this.paymentsLive.set([]);
     this.eta.set(null);
     this.lastEventAt.set(0);
-    this.connectionState.set('closed');
   }
 
   // ─── private ─────────────────────────────────────────────────────────
 
+  private start(target: LiveTarget, refresh?: () => void): void {
+    if (this.destroyed || this.target?.key === target.key) return;
+    if (this.target) this.disconnect();
+    this.target = target;
+    this.refresh = refresh ?? null;
+    this.reconnectAttempt = 0;
+    this.hiddenAt = null;
+    if (typeof window !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibility);
+      window.addEventListener('pageshow', this.onPageShow);
+      window.addEventListener('online', this.onOnline);
+      window.addEventListener('offline', this.onOffline);
+    }
+    this.checkTimer = setInterval(() => this.check(), CHECK_EVERY_MS);
+    this.open();
+  }
+
+  /** Suelta la conexión, los timers y las escuchas; conserva lo ya mostrado. */
+  private stop(): void {
+    this.clearReconnectTimer();
+    this.teardownSource();
+    if (this.checkTimer) clearInterval(this.checkTimer);
+    this.checkTimer = null;
+    if (typeof window !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+      window.removeEventListener('pageshow', this.onPageShow);
+      window.removeEventListener('online', this.onOnline);
+      window.removeEventListener('offline', this.onOffline);
+    }
+    this.target = null;
+    this.refresh = null;
+    this.connectionState.set('closed');
+  }
+
+  private readonly onVisibility = (): void => {
+    if (document.visibilityState !== 'visible') {
+      this.hiddenAt = Date.now();
+      return;
+    }
+    const hiddenFor = this.hiddenAt == null ? 0 : Date.now() - this.hiddenAt;
+    this.hiddenAt = null;
+    // El celular congela la conexión sin avisar: puede figurar abierta y estar
+    // muerta. Tras una ausencia real se rehace siempre.
+    if (hiddenFor >= HIDDEN_LIMIT_MS || this.connectionState() !== 'open') {
+      this.reconnectNow();
+    }
+  };
+
+  /** Volver con «Atrás»: la página sale de la memoria con la conexión cerrada. */
+  private readonly onPageShow = (event: PageTransitionEvent): void => {
+    if (event.persisted) this.reconnectNow();
+  };
+
+  private readonly onOnline = (): void => this.reconnectNow();
+
+  private readonly onOffline = (): void => this.connectionLost();
+
+  private reconnectNow(): void {
+    if (!this.target) return;
+    this.clearReconnectTimer();
+    this.teardownSource();
+    this.reconnectAttempt = 1;
+    this.open();
+  }
+
+  private connectionLost(): void {
+    this.teardownSource();
+    this.connectionState.set('error');
+    this.scheduleReconnect();
+  }
+
+  private check(): void {
+    if (
+      this.closeSource &&
+      Date.now() - this.lastActivityAt > SILENCE_LIMIT_MS
+    ) {
+      this.reconnectNow();
+    }
+    const visible =
+      typeof document === 'undefined' || document.visibilityState === 'visible';
+    if (visible && this.connectionState() !== 'open') this.refresh?.();
+  }
+
+  private open(): void {
+    const target = this.target;
+    if (this.destroyed || !target) return;
+    this.lastActivityAt = Date.now();
+    this.connectionState.set(
+      this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
+    );
+    if (target.kind === 'account') {
+      this.openAccountStream(target.orderId);
+    } else {
+      this.openEventSource(target.token, target.storeId);
+    }
+  }
+
   private openEventSource(token: string, storeId: number | null): void {
-    if (this.destroyed) return;
+    // Sin `EventSource` queda la consulta de respaldo.
     if (typeof EventSource === 'undefined') {
       this.connectionState.set('error');
       return;
@@ -242,65 +367,79 @@ export class GuestOrderSseService {
     const query = storeId != null ? `?store_id=${storeId}` : '';
     const url = `${this.apiUrl}/ecommerce/invoice-data/${encodeURIComponent(token)}/stream${query}`;
 
-    this.connectionState.set(
-      this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
-    );
-
     let es: EventSource;
     try {
       es = new EventSource(url);
     } catch {
-      this.connectionState.set('error');
-      this.scheduleReconnect();
+      this.connectionLost();
       return;
     }
-    this.eventSource = es;
-
-    es.onopen = () => {
-      // CP-853-fix (paso 5): el backoff NO se resetea aquí — un stream
-      // denegado abre y corta sin datos, y resetear en open lo deja
-      // reintentando cada 1s. Se resetea al primer mensaje válido.
-      this.connectionState.set('open');
-    };
-
-    es.onmessage = (event: MessageEvent) => {
-      this.handleMessage(event);
-    };
-
-    es.onerror = () => {
-      // Reconexión propia con backoff visible en vez del retry fijo interno
-      // de EventSource. Cada reapertura re-resuelve el binding server-side y
-      // re-emite `snapshot`, así que el estado se re-calienta solo.
-      this.connectionState.set('error');
-      this.teardownSource();
-      this.scheduleReconnect();
-    };
+    this.closeSource = () => es.close();
+    es.onmessage = (event: MessageEvent) => this.handleMessage(event.data);
+    // Reconexión propia con backoff visible en vez del retry fijo interno de
+    // EventSource. Cada reapertura re-emite `snapshot`.
+    es.onerror = () => this.connectionLost();
   }
 
-  private handleMessage(event: MessageEvent): void {
-    if (typeof event.data !== 'string') return;
-    // Heartbeats (`: heartbeat`) — ignorar.
-    if (event.data.startsWith(':')) return;
+  private openAccountStream(orderId: number): void {
+    let read = 0;
+    const subscription = this.http
+      .get(`${this.apiUrl}/ecommerce/account/orders/${orderId}/stream`, {
+        observe: 'events',
+        responseType: 'text',
+        reportProgress: true,
+      })
+      .subscribe({
+        next: (event) => {
+          if (event.type !== HttpEventType.DownloadProgress) return;
+          const text = (event as HttpDownloadProgressEvent).partialText ?? '';
+          // Solo bloques completos: el último puede llegar partido.
+          const end = text.lastIndexOf('\n\n');
+          if (end < read) return;
+          const lines = text.slice(read, end).split('\n');
+          read = end + 2;
+          for (const line of lines) {
+            if (line.startsWith('data:')) this.handleMessage(line.slice(5).trim());
+          }
+        },
+        error: () => this.connectionLost(),
+        complete: () => this.connectionLost(),
+      });
+    this.closeSource = () => subscription.unsubscribe();
+  }
+
+  private handleMessage(data: unknown): void {
+    if (typeof data !== 'string' || !data) return;
+    this.lastActivityAt = Date.now();
+    // Heartbeats (`: heartbeat`): solo prueban que la conexión sigue viva.
+    if (data.startsWith(':')) return;
 
     let parsed: GuestSseEvent;
     try {
-      parsed = JSON.parse(event.data) as GuestSseEvent;
+      parsed = JSON.parse(data) as GuestSseEvent;
     } catch {
       return;
     }
     if (typeof parsed.type !== 'string' || !parsed.type) return;
     // CP-853-fix (paso 5): el primer mensaje válido prueba que el stream
-    // vive — ahí se reinicia el backoff, no en `onopen`.
+    // vive — ahí se reinicia el backoff y se declara «En vivo», no al abrir
+    // (una conexión denegada abre y se corta sin datos).
     this.reconnectAttempt = 0;
+    this.connectionState.set('open');
     this.lastEventAt.set(Date.now());
 
     // `parsed` es `Record`-ish: `noPropertyAccessFromIndexSignature`
     // obliga corchetes en todo lo que no sea el `type` declarado.
     switch (parsed.type) {
       case 'snapshot': {
-        this.applySnapshot(
+        this.applyOrder(
           parsed['order'] as Record<string, unknown> | undefined,
         );
+        return;
+      }
+
+      case 'order.progress': {
+        this.applyProgress(parsed);
         return;
       }
 
@@ -341,10 +480,7 @@ export class GuestOrderSseService {
         // guest no expira, así que nunca se emite). Si algún día llega, el
         // vínculo murió: corte limpio SIN reconnect (reintentar rebotaría el
         // deny en un loop de backoff contra un token muerto).
-        this.clearReconnectTimer();
-        this.teardownSource();
-        this.currentToken = null;
-        this.connectionState.set('closed');
+        this.stop();
         return;
       }
 
@@ -357,14 +493,13 @@ export class GuestOrderSseService {
   /**
    * Funde el `snapshot` inicial (mismo shape vivo del summary, proyectado
    * con whitelist) en los signals. Llega en cada (re)conexión, así que
-   * también es el re-calientamiento tras un corte.
+   * también es el re-calientamiento tras un corte. La consulta de respaldo del
+   * invitado entra por aquí con la misma forma.
    */
-  private applySnapshot(order: Record<string, unknown> | undefined): void {
+  applyOrder(order: Record<string, unknown> | undefined): void {
     if (!order || typeof order !== 'object') return;
 
-    if (typeof order['state'] === 'string' && order['state']) {
-      this.orderState.set(order['state'] as string);
-    }
+    this.applyProgress(order);
     if (
       typeof order['delivery_type'] === 'string' &&
       order['delivery_type']
@@ -415,6 +550,13 @@ export class GuestOrderSseService {
       }
       this.paymentsLive.set(payments);
     }
+  }
+
+  private applyProgress(source: Record<string, unknown>): void {
+    const state = source['state'];
+    if (typeof state === 'string' && state) this.orderState.set(state);
+    const progress = parseOrderProgress(source['progress']);
+    if (progress) this.progress.set(progress);
   }
 
   /**
@@ -502,9 +644,7 @@ export class GuestOrderSseService {
   }
 
   private scheduleReconnect(): void {
-    if (this.destroyed) return;
-    const token = this.currentToken;
-    if (!token) return;
+    if (this.destroyed || !this.target) return;
 
     this.reconnectAttempt += 1;
     const delay = Math.min(
@@ -516,19 +656,14 @@ export class GuestOrderSseService {
       this.reconnectTimer = null;
       // Reapertura = re-resolución server-side del binding + `snapshot`
       // fresco; el backoff se resetea al primer mensaje válido.
-      this.openEventSource(token, this.currentStoreId);
+      this.open();
     }, delay);
   }
 
   private teardownSource(): void {
-    if (this.eventSource) {
-      try {
-        this.eventSource.close();
-      } catch {
-        // ignore
-      }
-      this.eventSource = null;
-    }
+    const close = this.closeSource;
+    this.closeSource = null;
+    close?.();
   }
 
   private clearReconnectTimer(): void {

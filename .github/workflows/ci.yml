@@ -582,7 +582,8 @@ jobs:
         working-directory: apps/backend
         run: >-
           npx jest --ci --runInBand --config jest.isolated.config.js --roots ../test/agentic --runTestsByPath
-          test/agentic/d2-execution.spec.ts
+          test/agentic/d2-execution.spec.ts test/agentic/b-routing.spec.ts
+          test/agentic/crm-routing.spec.ts
       # Bloqueos, triggers, carreras y cuentas que solo la base real muestra. Una
       # por una, cada una en su proceso y con una copia limpia de la base: sin
       # eso, el resultado dependía de qué pruebas hubieran corrido antes.
