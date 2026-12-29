@@ -5321,6 +5321,9 @@ export class OrderFlowService {
     }
     // QUI-1458: después de descontar, para que la entrega encuentre la línea ya descontada.
     this.requestAutoDeliveryAfterCharge(order, undefined, undefined);
+    // QUI-1484: pagada por cuentas, igual que cobrada de una vez. Repetir la
+    // conciliación no duplica: solo se envía lo que falta.
+    this.requestKitchenAfterCharge(order, undefined);
   }
 
   /**

@@ -41,8 +41,25 @@ export interface KitchenPrintRequest {
   cancelled_ticket_id?: number;
 }
 
+/** Lo que un envío automático dejó en cocina. */
+export interface KitchenAutoFireSent {
+  kitchen_ticket_id: number;
+  kitchen_ticket_ids?: number[];
+  fired_item_ids: number[];
+}
+
+/**
+ * Cómo terminó un envío automático. `nothing`: no había nada por enviar.
+ * `failed`: la tienda ya recibió el aviso.
+ */
+export type KitchenAutoFireOutcome =
+  | { status: 'sent'; result: KitchenAutoFireSent }
+  | { status: 'nothing' }
+  | { status: 'failed' };
+
 interface Emitter {
   emit?: (event: string, payload: unknown) => unknown;
+  emitAsync?: (event: string, payload: unknown) => Promise<unknown[]>;
 }
 
 /** Avisa después de guardar. Nunca lanza: el pedido no depende de esto. */
@@ -56,6 +73,36 @@ export function requestKitchenAutoFire(
     // El pedido queda guardado; se envía a mano como siempre.
   }
 }
+
+/**
+ * Igual, pero espera el resultado para decírselo a quien guardó el pedido.
+ * `null` = el servidor no se encarga (opción u origen apagados, o el pedido espera
+ * su momento): se envía como siempre. Nunca lanza.
+ */
+export async function awaitKitchenAutoFire(
+  emitter: Emitter | null | undefined,
+  request: KitchenAutoFireRequest,
+): Promise<KitchenAutoFireOutcome | null> {
+  try {
+    const outcomes = await emitter?.emitAsync?.(KITCHEN_AUTO_FIRE_EVENT, request);
+    return (outcomes?.find(Boolean) as KitchenAutoFireOutcome | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ¿Esta orden de caja va a cocina apenas se guarda, sin cobrar? Un domicilio
+ * espera el cobro y una estación de servicio se envía a mano.
+ */
+export const goesToKitchenOnSave = (order: {
+  channel?: string | null;
+  delivery_type?: string | null;
+  service_session_id?: number | null;
+}): boolean =>
+  order.channel === 'pos' &&
+  order.delivery_type !== 'home_delivery' &&
+  order.service_session_id == null;
 
 export function requestKitchenPrint(
   emitter: Emitter | null | undefined,
@@ -136,7 +183,7 @@ export function kitchenSendFailedNotice(
   error: unknown,
 ) {
   const body = error instanceof VendixHttpException ? error.getResponse() : null;
-  const reason = (body as { message?: unknown } | null)?.message;
+  const reason = typeof error === 'string' ? error : (body as { message?: unknown } | null)?.message;
   const why = typeof reason === 'string' ? `: ${reason.replace(/\.+$/, '')}` : '';
   return {
     type: 'kitchen_dispatch_failed',

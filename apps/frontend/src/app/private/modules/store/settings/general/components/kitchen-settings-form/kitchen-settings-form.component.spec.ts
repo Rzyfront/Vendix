@@ -178,6 +178,7 @@ describe('KitchenSettingsForm', () => {
       expect(component.originsOn()).toBe(6);
       toggle(q('auto-fire-origins')).click();
       fixture.detectChanges();
+      expect(q('stations-by-hand')?.textContent).toContain('estaciones de servicio no van solas');
       toggle(q('origin-online')).click();
       expect(emitted[0].kitchen_auto_fire).toEqual({ enabled: true, sources: { online: false } });
       toggle(q('origin-qr_auto_fire')).click();

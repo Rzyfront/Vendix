@@ -16,7 +16,7 @@ describe('PosRestaurantIntegrationService — mesa al recargar por versión nuev
   const karmaUnload = window.onbeforeunload;
 
   /** Un arranque nuevo de la app: servicios nuevos, mismo almacenamiento de la pestaña. */
-  function boot(http: unknown = {}): PosRestaurantIntegrationService {
+  function boot(http: unknown = {}, payment: unknown = {}): PosRestaurantIntegrationService {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
@@ -25,7 +25,7 @@ describe('PosRestaurantIntegrationService — mesa al recargar por versión nuev
         { provide: AuthFacade, useValue: { isRestaurant: signal(true), storeIndustries: signal([]) } },
         { provide: TablesService, useValue: {} },
         { provide: MenusService, useValue: {} },
-        { provide: PosPaymentService, useValue: {} },
+        { provide: PosPaymentService, useValue: payment },
       ],
     });
     return TestBed.inject(PosRestaurantIntegrationService);
@@ -96,6 +96,43 @@ describe('PosRestaurantIntegrationService — mesa al recargar por versión nuev
       } finally {
         jasmine.clock().uninstall();
       }
+    });
+  });
+
+  describe('QUI-1484 — la orden de mostrador que el servidor ya envió a cocina', () => {
+    const result = { kitchen_ticket_id: 5, order_id: 40, fired_item_ids: [1] };
+
+    const save = (kitchen_auto_fire?: unknown) => {
+      const post = jasmine.createSpy('post').and.returnValue(of({ data: result }));
+      const service = boot(
+        { get: () => of({ data: { id: 40, order_items: [{ id: 1 }] } }), post },
+        { saveDraft: () => of({ success: true, order: { id: 40 }, ...(kitchen_auto_fire ? { kitchen_auto_fire } : {}) }) },
+      );
+      let answer: unknown = 'sin respuesta';
+      service.createCounterDraftOrder({} as never).subscribe((order) =>
+        service.fireCounterOrder(order, [1]).subscribe({
+          next: (fired) => (answer = fired),
+          error: () => (answer = 'falló'),
+        }),
+      );
+      return { answer, post };
+    };
+
+    it('no la envía otra vez y usa ese resultado', () => {
+      const { answer, post } = save({ status: 'sent', result });
+      expect(answer).toEqual(result);
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('si no había nada por enviar no avisa una falla; si falló, sí', () => {
+      expect(save({ status: 'nothing' }).answer).toBeNull();
+      const failed = save({ status: 'failed' });
+      expect(failed.answer).toBe('falló');
+      expect(failed.post).not.toHaveBeenCalled();
+    });
+
+    it('si el servidor no se encargó, la envía la pantalla como siempre', () => {
+      expect(save().post).toHaveBeenCalledTimes(1);
     });
   });
 });

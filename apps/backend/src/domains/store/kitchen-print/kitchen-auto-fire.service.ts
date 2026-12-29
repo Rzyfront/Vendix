@@ -3,17 +3,19 @@ import type { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   autoFiresSource,
+  isKitchenAutoFireOn,
   isNothingToSend,
   kitchenSendFailedNotice,
   loadRestaurantSettings,
   sendUnsentDishes,
   unsentDishesWhere,
+  type KitchenAutoFireOutcome,
   type KitchenAutoFireRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ScheduledOrderProductionService } from '../scheduled-orders/scheduled-order-production.service';
-import { SCHEDULED_SEND_WINDOW_MS } from './kitchen-print.constants';
+import { dueSchedulesWhere, scheduleSendExpired } from './kitchen-print.constants';
 
 const CLOSED_STATES = new Set(['cancelled', 'refunded', 'shipped', 'delivered', 'finished']);
 const UNPAID_STATES = new Set(['draft', 'created', 'pending_payment']);
@@ -56,25 +58,39 @@ export class KitchenAutoFireService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  async send({ store_id, order_id, source }: KitchenAutoFireRequest): Promise<void> {
+  /** `null` = no le toca al servidor: el pedido espera, o se envía a mano. */
+  async send({
+    store_id,
+    order_id,
+    source,
+  }: KitchenAutoFireRequest): Promise<KitchenAutoFireOutcome | null> {
     const restaurant = await loadRestaurantSettings(this.prisma, store_id);
-    if (!autoFiresSource(restaurant, source)) return;
+    if (!isKitchenAutoFireOn(restaurant)) return null;
     const order = await this.prisma.orders.findFirst({
       where: { id: order_id },
       select: {
         state: true,
         channel: true,
         order_number: true,
-        fulfillment_schedule: { select: { id: true } },
+        fulfillment_schedule: {
+          select: { id: true, status: true, scheduled_start: true, scheduled_end: true },
+        },
         table_sessions: { take: 1, select: { id: true } },
         payments: COD_PROMISE,
       },
     });
-    // Un programado espera su hora: lo envía `sendDueScheduled`.
-    if (!order || CLOSED_STATES.has(order.state) || order.fulfillment_schedule) return;
+    if (!order || CLOSED_STATES.has(order.state)) return null;
+    if (order.fulfillment_schedule) {
+      // Un programado espera su hora: lo envía `sendDueScheduled`.
+      if (autoFiresSource(restaurant, 'scheduled')) {
+        await this.tellPaidTooLate(store_id, order_id, order, order.fulfillment_schedule);
+      }
+      return null;
+    }
+    if (!autoFiresSource(restaurant, source)) return null;
     // El QR de una mesa tiene su propio ajuste (`qr_auto_fire`).
-    if (source !== 'vex' && order.table_sessions.length > 0) return;
-    if (awaitsPayment(order)) return;
+    if (source !== 'vex' && order.table_sessions.length > 0) return null;
+    if (awaitsPayment(order)) return null;
 
     try {
       const sent = await sendUnsentDishes(
@@ -88,13 +104,39 @@ export class KitchenAutoFireService {
         (order_item_ids) =>
           this.kitchenFire.fireOrderItems({ order_id, order_item_ids }, { fromServer: true }),
       );
-      if (sent === null) {
-        await this.kitchenFire.sendPendingDeliveryLines(order_id, { fromServer: true });
-      }
+      const result =
+        sent ?? (await this.kitchenFire.sendPendingDeliveryLines(order_id, { fromServer: true }));
+      return result ? { status: 'sent', result } : { status: 'nothing' };
     } catch (error) {
-      if (isNothingToSend(error)) return;
+      if (isNothingToSend(error)) return { status: 'nothing' };
       await this.notifyFailure(store_id, order_id, order.order_number, error);
+      return { status: 'failed' };
     }
+  }
+
+  /**
+   * Un programado que se pagó con su franja ya terminada: el repaso no lo envía,
+   * así que la tienda se entera al recibir el pago. Una vez por pedido.
+   */
+  private async tellPaidTooLate(
+    store_id: number,
+    order_id: number,
+    order: { state: string; order_number: string; payments: unknown[] },
+    schedule: { id: number; status: string; scheduled_start: Date; scheduled_end: Date },
+  ): Promise<void> {
+    if (schedule.status !== 'scheduled' || !scheduleSendExpired(schedule, new Date())) return;
+    if (UNPAID_STATES.has(order.state) && order.payments.length === 0) return;
+    if (this.told.has(schedule.id)) return;
+    const unsent = await this.prisma.order_items.findMany({
+      where: unsentDishesWhere(order_id),
+      take: 1,
+      select: { id: true },
+    });
+    if (unsent.length === 0) return;
+    this.told.add(schedule.id);
+    await this.notifyFailure(
+      store_id, order_id, order.order_number, 'su hora ya había pasado cuando se pagó',
+    );
   }
 
   /** Programados cuya franja ya empezó. */
@@ -102,10 +144,7 @@ export class KitchenAutoFireService {
     const restaurant = await loadRestaurantSettings(this.prisma, store_id);
     if (!autoFiresSource(restaurant, 'scheduled')) return;
     const due = await this.prisma.order_fulfillment_schedules.findMany({
-      where: {
-        status: 'scheduled',
-        scheduled_start: { lte: now, gt: new Date(now.getTime() - SCHEDULED_SEND_WINDOW_MS) },
-      },
+      where: dueSchedulesWhere(now),
       orderBy: { id: 'asc' },
       take: 50,
       select: {
@@ -133,7 +172,7 @@ export class KitchenAutoFireService {
     order_number: string,
     error: unknown,
   ): Promise<void> {
-    this.logger.warn(`Pedido #${order_id} sin enviar a cocina: ${(error as Error)?.message}`);
+    this.logger.warn(`Pedido #${order_id} sin enviar a cocina: ${error instanceof Error ? error.message : error}`);
     const notice = kitchenSendFailedNotice({ id: order_id, order_number }, error);
     await this.notifications.createAndBroadcast(
       store_id,

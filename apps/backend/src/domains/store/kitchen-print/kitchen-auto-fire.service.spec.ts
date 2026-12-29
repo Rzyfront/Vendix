@@ -1,6 +1,12 @@
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { getDefaultStoreSettings } from '../settings/defaults/default-store-settings';
-import { autoFiresSource, qrAutoFires } from '../kitchen-fire/kitchen-auto-fire.util';
+import {
+  autoFiresSource,
+  awaitKitchenAutoFire,
+  goesToKitchenOnSave,
+  qrAutoFires,
+} from '../kitchen-fire/kitchen-auto-fire.util';
+import { dueSchedulesWhere, scheduleSendExpired } from './kitchen-print.constants';
 import { KitchenAutoFireService } from './kitchen-auto-fire.service';
 import { KitchenPrintListener } from './kitchen-print.listener';
 
@@ -35,6 +41,12 @@ const setup = (opts: { order?: Record<string, unknown>; fire?: unknown; on?: Rec
   );
   return { service, listener, fire, scheduled, notifications, unsent: prisma.order_items.findMany };
 };
+/** Franja que empieza y termina a tantas horas de ahora. */
+const slot = (start: number, end: number, status = 'scheduled') => ({
+  id: 4, status,
+  scheduled_start: new Date(Date.now() + start * 3_600_000),
+  scheduled_end: new Date(Date.now() + end * 3_600_000),
+});
 const taken = () => new VendixHttpException(ErrorCodes.KITCHEN_FIRE_ALL_ALREADY_CONSUMED);
 const request = { store_id: 7, order_id: 9, source: 'online' as const };
 const paid = { store_id: 7, order_id: 9, old_state: 'pending_payment', new_state: 'processing' };
@@ -83,7 +95,7 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
 
   it.each([
     ['sin pagar', { state: 'pending_payment' }],
-    ['programado', { fulfillment_schedule: { id: 4 } }],
+    ['programado', { fulfillment_schedule: slot(1, 3) }],
     ['de una mesa', { table_sessions: [{ id: 1 }] }],
     ['cancelado', { state: 'cancelled' }],
   ])('un pedido en línea %s no entra', async (_name, order) => {
@@ -157,6 +169,72 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     await t.service.send(request);
     expect(t.fire.fireOrderItems).toHaveBeenCalledTimes(3);
     expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('le dice a quien guardó cómo terminó, sin lanzar', async () => {
+    const counter = { ...request, source: 'counter' as const };
+    const pos = { channel: 'pos', state: 'draft' };
+    const ask = (t: ReturnType<typeof setup>) =>
+      awaitKitchenAutoFire(
+        { emitAsync: async (_event, payload) => [await t.listener.handleAutoFire(payload as any)] }, counter,
+      );
+    const sent = setup({ order: pos });
+    sent.fire.fireOrderItems.mockResolvedValue({ kitchen_ticket_id: 5, fired_item_ids: [1, 2] });
+    expect(await ask(sent)).toMatchObject({ status: 'sent', result: { kitchen_ticket_id: 5 } });
+    expect(await ask(setup({ order: pos, dishes: [] }))).toEqual({ status: 'nothing' });
+    expect(await ask(setup({ order: pos, fire: new Error('sin receta') }))).toEqual({ status: 'failed' });
+    // No es asunto del servidor: la pantalla envía como siempre.
+    expect(await ask(setup({ order: pos, on: { enabled: true, sources: { counter: false } } }))).toBeNull();
+    expect(await ask(setup({ order: pos, on: { enabled: false } }))).toBeNull();
+    expect(await awaitKitchenAutoFire({ emitAsync: () => Promise.reject(new Error('x')) }, counter)).toBeNull();
+  });
+
+  it('al guardar solo va lo de caja que no es domicilio ni de una estación', () => {
+    expect(goesToKitchenOnSave({ channel: 'pos', delivery_type: 'direct_delivery' })).toBe(true);
+    expect(goesToKitchenOnSave({ channel: 'pos' })).toBe(true);
+    expect(goesToKitchenOnSave({ channel: 'pos', delivery_type: 'home_delivery' })).toBe(false);
+    expect(goesToKitchenOnSave({ channel: 'pos', service_session_id: 3 })).toBe(false);
+    expect(goesToKitchenOnSave({ channel: 'ecommerce' })).toBe(false);
+  });
+
+  it('un programado se envía hasta que termina su franja, y como mínimo 2 horas', () => {
+    const now = new Date('2026-12-29T14:30:00Z');
+    const at = (start: string, end: string) => ({
+      scheduled_start: new Date(`2026-12-29T${start}:00Z`), scheduled_end: new Date(`2026-12-29T${end}:00Z`),
+    });
+    expect(scheduleSendExpired(at('12:00', '16:00'), now)).toBe(false);
+    expect(scheduleSendExpired(at('13:00', '14:00'), now)).toBe(false);
+    expect(scheduleSendExpired(at('10:00', '12:00'), now)).toBe(true);
+    expect(dueSchedulesWhere(now)).toEqual({
+      status: 'scheduled',
+      scheduled_start: { lte: now },
+      OR: [
+        { scheduled_start: { gt: new Date('2026-12-29T12:30:00Z') } },
+        { scheduled_end: { gt: now } },
+      ],
+    });
+  });
+
+  it('un programado pagado con su franja ya terminada avisa una sola vez', async () => {
+    const late = setup({ order: { fulfillment_schedule: slot(-5, -1) } });
+    await late.service.send(request);
+    await late.service.send(request);
+    expect(late.scheduled.sendToKitchen).not.toHaveBeenCalled();
+    expect(late.fire.fireOrderItems).not.toHaveBeenCalled();
+    expect(late.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    expect(late.notifications.createAndBroadcast.mock.calls[0][3]).toContain('su hora ya había pasado');
+  });
+
+  it.each([
+    ['sigue dentro de su franja', { fulfillment_schedule: slot(-3, 1) }, {}],
+    ['ya se envió', { fulfillment_schedule: slot(-5, -1, 'in_production') }, {}],
+    ['sigue sin pagar', { state: 'pending_payment', fulfillment_schedule: slot(-5, -1) }, {}],
+    ['no tiene platos', { fulfillment_schedule: slot(-5, -1) }, { dishes: [] }],
+    ['tiene «Programados» apagado', { fulfillment_schedule: slot(-5, -1) }, { on: { enabled: true, sources: { scheduled: false } } }],
+  ])('un programado que %s no avisa', async (_name, order, opts) => {
+    const t = setup({ order, ...opts });
+    await t.service.send(request);
+    expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 
   it('un programado va a su hora y su falla se avisa una sola vez', async () => {

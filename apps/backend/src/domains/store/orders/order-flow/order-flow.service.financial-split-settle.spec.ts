@@ -14,6 +14,7 @@ describe('OrderFlowService — reparto financiero saldado (mesa)', () => {
     payments?: any[];
     table?: boolean;
     split?: number | null;
+    order?: Record<string, unknown>;
   }) => {
     const state = { value: opts.state ?? 'draft' };
     const prisma: any = {
@@ -42,6 +43,7 @@ describe('OrderFlowService — reparto financiero saldado (mesa)', () => {
       active_financial_split_id: opts.split === undefined ? 3 : opts.split,
       payments: opts.payments ?? [paid(60000), paid(78500)],
       order_items: [{ id: 1 }],
+      ...opts.order,
     });
     jest.spyOn(service as any, 'getOrder').mockImplementation(async () => base());
     const promote = jest
@@ -94,6 +96,33 @@ describe('OrderFlowService — reparto financiero saldado (mesa)', () => {
       const h = build({ table: false });
       await h.service.settleFinancialSplitSource(9635);
       expect(h.commit.commitOrderDelivery).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // «Dividir cuenta» sobre una orden guardada: al completar el pago va a cocina.
+  describe('QUI-1484: envío a cocina al saldar las cuentas', () => {
+    const sent = (h: ReturnType<typeof build>) =>
+      (h.service as any).eventEmitter.emit.mock.calls
+        .filter(([event]: [string]) => event === 'kitchen.auto_fire_requested')
+        .map(([, request]: [string, unknown]) => request);
+    const pos = { channel: 'pos', delivery_type: 'home_delivery' };
+
+    it('sin mesa: la primera cuenta no pide nada y la última lo pide una vez', async () => {
+      const first = build({ table: false, order: pos, payments: [paid(60000)] });
+      await first.service.settleFinancialSplitSource(9635);
+      expect(sent(first)).toEqual([]);
+      const last = build({ table: false, order: pos });
+      await last.service.settleFinancialSplitSource(9635);
+      expect(sent(last)).toEqual([{ store_id: 105, order_id: 9635, source: 'counter' }]);
+    });
+
+    it.each([
+      ['de una mesa', { order: pos }],
+      ['de una estación', { table: false, order: { ...pos, service_session_id: 3 } }],
+    ])('una cuenta %s no lo pide', async (_name, opts) => {
+      const h = build(opts);
+      await h.service.settleFinancialSplitSource(9635);
+      expect(sent(h)).toEqual([]);
     });
   });
 

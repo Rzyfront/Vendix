@@ -4394,6 +4394,45 @@ describe('PaymentsService', () => {
       expect(result.payment).toMatchObject({ id: 7 });
     });
 
+    // La app móvil guarda por aquí y no pide el envío a cocina aparte.
+    describe('QUI-1484: lo guardado en caja va a cocina y la respuesta lo dice', () => {
+      const outcome = { status: 'sent', result: { kitchen_ticket_id: 5, fired_item_ids: [1] } };
+      const save = async (dto: Record<string, unknown> = {}, answer: unknown = outcome) => {
+        arrange();
+        (prisma as any).$transaction = jest.fn(async () => ({
+          success: true, order: { id: 56, order_number: 'ORD Test 003', grand_total: 90, currency: 'COP' },
+        }));
+        const emitAsync = jest.fn().mockResolvedValue([answer]);
+        (service as any).eventEmitter.emitAsync = emitAsync;
+        const result = await service.processPosPayment(
+          { store_id: CONTEXT_STORE_ID, currency: 'COP', items: [], payments: [], is_draft: true, ...dto } as any,
+          posUser,
+        );
+        const asked = emitAsync.mock.calls.filter(([event]) => event === 'kitchen.auto_fire_requested');
+        return { result, asked: asked.map(([, request]) => request) };
+      };
+
+      it('un borrador de mostrador se envía una vez, sin otra petición', async () => {
+        const { result, asked } = await save();
+        expect(asked).toEqual([{ store_id: CONTEXT_STORE_ID, order_id: 56, source: 'counter' }]);
+        expect(result.kitchen_auto_fire).toEqual(outcome);
+      });
+
+      it('si el servidor no se encarga, la respuesta queda como siempre', async () => {
+        const { result } = await save({}, null);
+        expect(result).not.toHaveProperty('kitchen_auto_fire');
+      });
+
+      it.each([
+        ['un domicilio espera el cobro', { delivery_type: 'home_delivery' }],
+        ['lo del chat lo pide quien crea la orden', { chat_origin: { conversation_id: 1 } }],
+      ])('%s', async (_name, dto) => {
+        const { result, asked } = await save(dto);
+        expect(asked).toEqual([]);
+        expect(result).not.toHaveProperty('kitchen_auto_fire');
+      });
+    });
+
     it('draft audit site snapshots the persisted grand_total, not total_amount', async () => {
       arrange();
       (prisma as any).$transaction = jest.fn(async () => ({

@@ -1469,6 +1469,8 @@ export class PosPaymentService {
             success: true,
             order: data.order,
             message: data.message,
+            // QUI-1484 — presente si el servidor se encargó de enviarla a cocina.
+            ...(data.kitchen_auto_fire && { kitchen_auto_fire: data.kitchen_auto_fire }),
           };
         } else {
           throw new Error(data.message || 'Error al guardar el borrador');

@@ -7,6 +7,7 @@ import {
   KITCHEN_AUTO_FIRE_EVENT,
   KITCHEN_PRINT_EVENT,
   autoFireSourceOf,
+  type KitchenAutoFireOutcome,
   type KitchenAutoFireRequest,
   type KitchenPrintRequest,
 } from '../kitchen-fire/kitchen-auto-fire.util';
@@ -40,8 +41,8 @@ export class KitchenPrintListener {
   }
 
   @OnEvent(KITCHEN_AUTO_FIRE_EVENT)
-  async handleAutoFire(request: KitchenAutoFireRequest): Promise<void> {
-    await this.inStore(request.store_id, () => this.autoFire.send(request));
+  async handleAutoFire(request: KitchenAutoFireRequest): Promise<KitchenAutoFireOutcome | null> {
+    return (await this.inStore(request.store_id, () => this.autoFire.send(request))) ?? null;
   }
 
   /**
@@ -72,14 +73,15 @@ export class KitchenPrintListener {
   }
 
   /** Conserva a la persona de la petición; un job corre con la tienda del aviso. */
-  private async inStore(storeId: number, fn: () => Promise<void>): Promise<void> {
+  private async inStore<T>(storeId: number, fn: () => Promise<T>): Promise<T | undefined> {
     try {
       const current = RequestContextService.getContext();
-      await (current?.store_id === storeId
+      return await (current?.store_id === storeId
         ? RequestContextService.runIsolated({ ...current }, fn)
         : this.storeRunner.runInStoreContext(storeId, fn));
     } catch (error) {
       this.logger.error(`Tienda ${storeId}: ${(error as Error)?.message}`, (error as Error)?.stack);
+      return undefined;
     }
   }
 }

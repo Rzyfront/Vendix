@@ -17,9 +17,28 @@ export const DEVICE_OFFLINE_AFTER_MS = 60 * SECOND;
 export const DEVICE_SEEN_THROTTLE_MS = 20 * SECOND;
 /** De a una: el plazo de una hoja no corre mientras se imprimen las anteriores. */
 export const DEVICE_MAX_TASKS = 1;
-/** Un programado se envía solo hasta 2 h después de empezar su franja. */
-export const SCHEDULED_SEND_WINDOW_MS = 2 * 60 * MINUTE;
+/** Un programado se envía solo hasta que termina su franja, y como mínimo 2 h. */
+const SCHEDULED_SEND_WINDOW_MS = 2 * 60 * MINUTE;
 export const FINISHED_TASK_RETENTION_DAYS = 30;
+
+/** Programados que ya empezaron y todavía se envían solos. */
+export const dueSchedulesWhere = (now: Date) =>
+  ({
+    status: 'scheduled',
+    scheduled_start: { lte: now },
+    OR: [
+      { scheduled_start: { gt: new Date(now.getTime() - SCHEDULED_SEND_WINDOW_MS) } },
+      { scheduled_end: { gt: now } },
+    ],
+  }) satisfies Prisma.order_fulfillment_schedulesWhereInput;
+
+/** La misma regla para un pedido ya leído: ¿se le pasó la hora de enviarse solo? */
+export const scheduleSendExpired = (
+  schedule: { scheduled_start: Date; scheduled_end: Date },
+  now: Date,
+): boolean =>
+  schedule.scheduled_start.getTime() <= now.getTime() - SCHEDULED_SEND_WINDOW_MS &&
+  schedule.scheduled_end <= now;
 
 export const TASK_REASONS = {
   /** Se mandó a imprimir y nadie confirmó: pudo salir. No se repite sola. */

@@ -3,7 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { KitchenAutoFireService } from './kitchen-auto-fire.service';
-import { FINISHED_TASK_RETENTION_DAYS, SCHEDULED_SEND_WINDOW_MS } from './kitchen-print.constants';
+import { FINISHED_TASK_RETENTION_DAYS, dueSchedulesWhere } from './kitchen-print.constants';
 import { KitchenPrintService } from './kitchen-print.service';
 
 /**
@@ -48,10 +48,7 @@ export class KitchenPrintJob {
       'scheduled',
       () =>
         this.prisma.withoutScope().order_fulfillment_schedules.findMany({
-          where: {
-            status: 'scheduled',
-            scheduled_start: { lte: now, gt: new Date(now.getTime() - SCHEDULED_SEND_WINDOW_MS) },
-          },
+          where: dueSchedulesWhere(now),
           distinct: ['store_id'],
           select: { store_id: true },
         }),
