@@ -212,21 +212,58 @@ export class PrintLayoutComposerService {
   }
 
   /**
+   * QUI-1506 — con «Valor de los productos» encendido, pone el valor de cada
+   * plato de la comanda. Apagado, o en otro formato, los datos no cambian. Un
+   * texto propio de la tienda (`template`) que no usa `total_price` lo lleva
+   * junto al nombre: así conserva su diseño y también lo muestra.
+   */
+  private withKitchenValues(
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    template?: string,
+  ): StandardPrintDataModel {
+    if (definition.show_item_values !== true || !data?.items?.some((item) => item.kitchen?.value !== undefined)) {
+      return data;
+    }
+    const besideName = template !== undefined && !template.includes('total_price');
+    return {
+      ...data,
+      items: data.items.map((item) => {
+        const value = item.kitchen?.value;
+        if (value === undefined) return item;
+        const formatted = `$${value.toLocaleString('es-CO')}`;
+        return {
+          ...item,
+          total_price: value,
+          total_price_formatted: formatted,
+          ...(besideName && { product_name: `${item.product_name} · ${formatted}` }),
+        };
+      }),
+    };
+  }
+
+  /**
    * Genera el HTML completo con CSS para imprimir o mostrar en preview
    */
   compose(
     definition: PrintFormatDefinition,
-    data: StandardPrintDataModel,
+    source: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
     images?: PrintImageRenderContext,
   ): string {
     // Si la definición incluye una plantilla custom completa, se compila directamente
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
-      const compiledCustom = this.compiler.compile(definition.custom_template, this.withCashTenderNote(data), mode, tz);
+      const compiledCustom = this.compiler.compile(
+        definition.custom_template,
+        this.withCashTenderNote(this.withKitchenValues(definition, source, definition.custom_template)),
+        mode,
+        tz,
+      );
       return this.wrapInHtmlDocument(definition, compiledCustom.compiled);
     }
 
+    const data = this.withKitchenValues(definition, source);
     // De lo contrario, se compone estructuralmente por secciones
     const sortedSections = [...(definition.sections || [])]
       .filter((s) => s.enabled)
@@ -241,6 +278,7 @@ export class PrintLayoutComposerService {
           this.resolveDocumentGeometry(definition.paper).content_width_mm,
           definition.styles?.font_size_base_pt,
           (value) => this.compiler.escapeHtml(value),
+          definition.show_item_values === true,
         )
       : null;
     // QUI-1200 (S5, D10) — en un formato fiscal una imagen en línea entre las
@@ -260,7 +298,14 @@ export class PrintLayoutComposerService {
       }
       const sectionHtml =
         (sheet && this.renderKitchenSheetSection(sheet, section, data, mode)) ??
-        this.renderSection(section, definition, data, mode, tz, images);
+        this.renderSection(
+          section,
+          definition,
+          section.custom_content ? this.withKitchenValues(definition, source, section.custom_content) : data,
+          mode,
+          tz,
+          images,
+        );
       if (sectionHtml) {
         rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
       }
@@ -1594,6 +1639,9 @@ export class PrintLayoutComposerService {
     const showNotes = isKitchen || section.show_notes !== false;
     const showItemDiscounts = section.show_item_discounts !== false;
     const showItemTaxes = section.show_item_taxes !== false;
+    // Con la columna «Total» encendida, el valor ya sale en ella.
+    const showKitchenValue =
+      definition.show_item_values === true && !configured.some((col) => col.key === 'total_price');
 
     let tbodyRows = '';
     if (mode === 'tokenized') {
@@ -1682,6 +1730,10 @@ export class PrintLayoutComposerService {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
                     }
                     val = `${this.compiler.escapeHtml(item.product_name)}${sublines}`;
+                    // QUI-1506 — a la derecha del nombre, o debajo si no caben juntos.
+                    if (showKitchenValue && item.kitchen?.value !== undefined) {
+                      val = `<div style="display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 2mm;"><span>${this.compiler.escapeHtml(item.product_name)}</span><span class="item-value" style="margin-left: auto; white-space: nowrap;">${this.compiler.escapeHtml(item.total_price_formatted)}</span></div>${sublines.replace(/^<br>/, '')}`;
+                    }
                     return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${val}</td>`;
                   }
                   default:
