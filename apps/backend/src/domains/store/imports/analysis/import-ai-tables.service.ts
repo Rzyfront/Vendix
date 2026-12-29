@@ -212,7 +212,7 @@ export class ImportAiTablesService {
           format: (source?.format_class ?? 'pdf') as CascadeTableInput['format'],
           table: sample,
           // Nobody read the rest of the rows: what is in them may not be over.
-          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const } : {}),
+          ...(sample.rows.length >= NORMALIZER_SAMPLE_ROWS ? { beyond_sample: 'current' as const, company_beyond_sample: true as const } : {}),
         },
       ],
     });

@@ -13,6 +13,7 @@ import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import type { CascadeRunInput, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import { ImportCascadeService } from './import-cascade.service';
 import { stockHistoryKind } from './rule-level';
+import { RowsBeyondSample } from './signatures';
 import { RegistryCascadeTargetCatalog } from './target-catalog';
 
 /**
@@ -39,7 +40,7 @@ const RUN = { run_id: 1, run_public_id: 'p', revision: 0, attempt: 1, store_id: 
 
 const inputOf = (sheet: string, table: NormalizedTable): CascadeTableInput => ({
   table_id: table.table_key, source_id: 1, table_key: table.table_key, locator: table.locator, sheet_name: sheet, format: 'sheet', table,
-  ...(table.title ? { title: table.title } : {}),
+  ...(table.titles ? { titles: table.titles } : {}),
 });
 
 /** The workbook as the analysis reads it: its extractor, chunk by chunk, and the normalizer. */
@@ -197,8 +198,133 @@ describe('clientes por su documento (u5-54)', () => {
   });
 });
 
+/** Las tablas de la revisión 1: todas preguntaban antes de la unidad. */
+describe('en la duda se pregunta: un nombre o una columna que nadie conoce (u5-54)', () => {
+  const PEOPLE = list('Nombre, Cédula, Celular');
+  const notCustomers = async (sheet: string, rows: string[][]) => {
+    for (const using of [today, everything]) expect((await first(sheet, rows, {}, using)).key).not.toBe('customers');
+  };
+
+  it.each([
+    ...['Equipo de trabajo', 'Equipo', 'Staff', 'Payroll', 'Operarios', 'Domiciliarios', 'Técnicos', 'Barberos', 'Cocina', 'Cocineros', 'Planta', 'Turnos', 'Turnos enero'],
+    ...['Administradores', 'Administrativos', 'Auxiliares', 'Ayudantes', 'Mensajeros', 'Estilistas', 'Instructores', 'Recursos humanos', 'RRHH'],
+    ...['Distribuidores', 'Fabricantes', 'Mayoristas', 'Transportadores', 'Productores', 'Artesanos', 'Proveedoras', 'Prov.', 'Aliados'],
+    ...['Visitantes', 'Inquilinos', 'Arrendatarios', 'Accionistas', 'Inversionistas', 'Jugadores'],
+    ...['Empleados Acme SAS', 'Ferretería Prueba - Empleados'],
+  ])('«%s», en la hoja o en el título → no va sola a Clientes', async (name) => {
+    await notCustomers(name, PEOPLE);
+    await notCustomers('Hoja1', [[name], ...PEOPLE]);
+  });
+
+  it.each([
+    ...['Rol, Comisión', 'Rol', 'Oficio, Jefe inmediato', 'Oficio', 'Días de vacaciones, Seguridad social', 'Sucursal, Horario', 'Sede, Horario', 'Fecha de retiro', 'Dotación'],
+    ...['Quincena', 'Ocupación', 'Función', 'Jefe', 'Supervisor', 'Honorarios', 'Horas', 'Horario', 'RH', 'Fondo', 'Talla uniforme', 'Placa', 'Departamento'],
+    ...['Productos que vende', 'Producto que vende', 'Qué suministra', 'Mercancía', 'Insumo', 'Servicio que presta', 'Contacto'],
+  ])('Nombre, Cédula, Celular y «%s» → no va sola a Clientes', (more) => notCustomers('Hoja1', list(`Nombre, Cédula, Celular, ${more}`)));
+
+  it.each([
+    ...['Ciudad, Departamento', 'Barrio, Municipio, País', 'Fecha de nacimiento', 'Cumpleaños, Género', 'Observaciones', 'Correo electrónico', 'E-mail', 'WhatsApp', 'Teléfono fijo'],
+    ...['Fecha de registro, Estado', 'Código postal', 'Correo personal', 'Teléfono de contacto', 'Lugar de expedición', 'Autoriza tratamiento de datos'],
+  ])('Nombre, Cédula, Celular y «%s» → Clientes, sin preguntar', async (more) => {
+    expect(await first('Hoja1', list(`Nombre, Cédula, Celular, ${more}`))).toEqual(CUSTOMERS);
+  });
+
+  it.each(['Hoja 3', 'Sheet1', 'Datos', 'Listado general', 'Base de datos', 'Diciembre de 2026', 'Todo junto', 'Página 1', 'tabla 2'])(
+    '«%s» no dice quiénes son → Clientes, sin preguntar',
+    async (name) => {
+      expect(await first(name, PEOPLE)).toEqual(CUSTOMERS);
+      expect(await first('Hoja1', [[name], ...PEOPLE])).toEqual(CUSTOMERS);
+      expect(await first('Hoja1', [[name], ...list('Nombre, Celular, Correo')])).toEqual(CUSTOMERS);
+    },
+  );
+
+  it('el nombre del negocio encima: con documento pregunta, porque nadie sabe si dice quiénes son; sin él, como antes', async () => {
+    for (const title of ['Ferretería Prueba', 'DISTRIBUIDORA DE LICORES EL SOCIO']) {
+      expect(await first('Hoja1', [[title], ...PEOPLE])).toEqual(ASKED);
+      expect(await first('Hoja1', [[title], ['CLIENTES'], ...PEOPLE])).toEqual(CUSTOMERS);
+      expect(await first('Hoja1', [[title], ...list('Nombre, Celular, Correo')])).toEqual(CUSTOMERS);
+    }
+  });
+
+  it('una hoja «Clientes» sigue siendo de clientes con cualquier columna o renglón encima', async () => {
+    expect(await first('Clientes', [['El Rincón de Ana'], ...PEOPLE])).toEqual(CUSTOMERS);
+    expect(await first('Clientes', list('Nombre, Cédula, Celular, Vendedor'))).toEqual(CUSTOMERS);
+  });
+
+  it('una columna sin nombre y vacía es el ancho de la hoja; con datos, es una duda', async () => {
+    const wide = (last: string) => [['Nombre', 'Cédula', 'Celular', ''], ['Ana Prueba', '1090000900', '3005550090', last], ['Luis Prueba', '52123456', '3005550091', last]];
+    expect(await first('Hoja1', wide(''))).toEqual(CUSTOMERS);
+    expect(await first('Hoja1', wide('Cajero'))).toEqual(ASKED);
+  });
+
+  it('una empresa después de la muestra también es una duda', async () => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: 'Hoja1', rows: PEOPLE });
+    const read = async (extra: Partial<CascadeTableInput>) => (await today.classify({ ...RUN, tables: [{ ...inputOf('Hoja1', table), ...extra }] })).tables[0];
+    expect(kindOf(await read({}))).toBe('customers');
+    expect(asks(await read({ company_beyond_sample: true }))).toBe(true);
+    const seen = (...rows: string[][]) => {
+      const beyond = new RowsBeyondSample('Hoja1', '2026-12-29');
+      for (const row of rows) beyond.add(table.columns, row.map((raw) => ({ raw })));
+      return beyond.company;
+    };
+    expect(seen(['Ana', '1090000901', '3005550092'], ['Luis', '52123457', '3005550093'])).toBe(false);
+    expect(seen(['Ana', '1090000901', '3005550092'], ['Granos', '900.123.456-7', '3005550093'])).toBe(true);
+    expect(seen(['Ana', '1090000901', '3005550092'], ['Granos Andinos SAS', '52123457', '3005550093'])).toBe(true);
+  });
+});
+
 describe('el título escrito encima de la tabla (u5-54)', () => {
   const NIT = list('Nombre, NIT, Teléfono');
+
+  it.each([
+    [['EMPLEADOS'], ['Sede Norte']],
+    [['EMPLEADOS'], ['Diciembre de 2026']],
+    [['EMPLEADOS'], ['Ferretería Prueba']],
+    [['PROVEEDORES'], [], ['Ferretería Prueba']],
+    [['LISTADO: EMPLEADOS']],
+    [['Listado: Proveedores']],
+    [['EMPLEADOS', 'Diciembre de 2026']],
+  ])('de otras personas, con otro renglón encima o debajo → no va sola a Clientes (%j)', async (...above) => {
+    for (const using of [today, everything])
+      expect((await first('Hoja1', [...above, ...list('Nombre, Cédula, Celular')], {}, using)).key).not.toBe('customers');
+  });
+
+  it('el renglón que dice qué es la tabla vale aunque tenga otro debajo', async () => {
+    for (const below of ['Ferretería Prueba', 'Sede Norte', 'Diciembre de 2026', 'NIT: 900123456-7']) {
+      expect(await first('Hoja1', [['CLIENTES'], [below], ...NIT])).toEqual(CUSTOMERS);
+      expect(await first('Hoja1', [['PROVEEDORES'], [below], ...NIT])).toEqual(SUPPLIERS);
+    }
+    expect(await first('Hoja1', [['LISTADO: CLIENTES'], ...NIT])).toEqual(CUSTOMERS);
+  });
+
+  it('dos títulos que dicen cosas distintas → pregunta', async () => {
+    expect(await first('Hoja1', [['CLIENTES'], ['PROVEEDORES'], ...NIT])).toEqual(ASKED);
+    expect(await first('Hoja1', [['CLIENTES'], ['EMPLEADOS'], ...list('Nombre, Cédula, Celular')])).toEqual(ASKED);
+  });
+
+  const GOODS: [string, string][] = [
+    ['Ferretería y Servicios El Paisa SAS', 'Código, Nombre, Precio, Categoría'],
+    ['Talleres y Servicios El Paisa SAS', 'Nombre, Precio, Descripción'],
+    ['PRODUCTOS Y SERVICIOS', 'Código, Nombre, Precio, Categoría'],
+    ['Precios de productos y servicios', 'Código, Nombre, Costo, Precio, Stock'],
+    ['Restaurante La Carta', 'SKU, Producto, Precio, Costo, Stock'],
+  ];
+  const goods = (headers: string) => {
+    const names = headers.split(', ');
+    const cell: Record<string, string[]> = { Código: ['A-1', 'A-2'], SKU: ['A-1', 'A-2'], Nombre: ['Mesa', 'Silla'], Producto: ['Mesa', 'Silla'], Precio: ['90000', '45000'], Costo: ['50000', '20000'], Stock: ['3', '8'], Categoría: ['Hogar', 'Hogar'], Descripción: ['De madera', 'De pino'] };
+    return [names, ...[0, 1].map((i) => names.map((h) => cell[h][i]))];
+  };
+  it.each(GOODS)('«%s» no saca una lista de productos de Productos ni abre una pregunta', async (title, headers) => {
+    for (const sheet of ['Hoja1', 'Productos', 'Inventario', 'Lista de precios'])
+      expect(await first(sheet, [[title], ['NIT: 900123456-7'], ...goods(headers)])).toEqual({ key: 'products', asks: false });
+  });
+
+  it('«MENÚ» o «SERVICIOS» solos tampoco: las columnas ya dicen que son productos', async () => {
+    for (const title of ['MENU', 'MENÚ', 'SERVICIOS', 'Lista de servicios']) {
+      for (const sheet of ['Hoja1', 'Productos'])
+        expect(await first(sheet, [[title], ...goods('SKU, Producto, Precio, Costo, Stock')])).toEqual({ key: 'products', asks: false });
+    }
+  });
 
   it('vale como el nombre de la hoja', async () => {
     expect(await first('Hoja1', NIT)).toEqual(ASKED);
@@ -249,8 +375,10 @@ describe('el título escrito encima de la tabla (u5-54)', () => {
   });
 
   it('un título de anticipos a empleados pide el permiso de nómina, aunque no cambie el módulo', async () => {
-    const [table] = await classify('Hoja1', [['ANTICIPOS A EMPLEADOS'], ['Nombre', 'Observación'], ['Ana', 'Enero'], ['Luis', 'Febrero']]);
-    expect(table.is_payroll === true || table.unsupported_kind === 'employee_advances').toBe(true);
+    for (const below of [[], [['Sede Norte']]]) {
+      const [table] = await classify('Hoja1', [['ANTICIPOS A EMPLEADOS'], ...below, ['Nombre', 'Observación'], ['Ana', 'Enero'], ['Luis', 'Febrero']]);
+      expect(table.is_payroll === true || table.unsupported_kind === 'employee_advances').toBe(true);
+    }
   });
 });
 
@@ -260,11 +388,11 @@ describe('la unidad del nombre es la presentación (u5-54)', () => {
   const row = (name: string, i: number) => [`SKU-${i}`, name, '12000'];
   const NAMES = ['Café molido 500 g', 'Gaseosa 1,5 L', 'Arroz 1 kg'];
 
-  it.each(['Nombre', 'Producto', 'Descripción', 'Artículo'])('«%s» queda como viene y no pregunta', async (header) => {
+  it.each(['Nombre', 'Producto', 'Descripción', 'Artículo', 'Nombre comercial', 'Nombre del producto', 'Descripción larga'])('«%s» queda como viene y no pregunta', async (header) => {
     expect(await formats([['SKU', header, 'Precio'], ...NAMES.map(row)])).toEqual([]);
   });
 
-  it.each(['Contenido', 'Contenido del producto', 'Empaque'])('«%s», escrita con su unidad, sí pregunta', async (header) => {
+  it.each(['Contenido', 'Contenido del producto', 'Empaque', 'Stock producto', 'Existencias de productos', 'Neto producto', 'Largo del producto'])('«%s», escrita con su unidad, sí pregunta', async (header) => {
     expect(await formats([['SKU', 'Nombre', 'Precio', header], ...['Bolsa 500 g', 'Bolsa 250 g', 'Caja 100 g'].map((v, i) => [`SKU-${i}`, `Café ${i}`, '12000', v])])).toEqual([header]);
   });
 

@@ -397,7 +397,8 @@ function listedCustomers(live: readonly RuleCandidate[], input: CascadeTableInpu
   const others = live.filter((c) => c !== customers && isStrongCandidate(c));
   if (others.some((c) => c.key === options.contextHint)) return null;
   if (others.some((c) => !PARTY_SHEET_NAMES[c.key] && [...c.columns.keys()].some((index) => !customers.columns.has(index)))) return null;
-  return isCustomerList(headers, [tableName(input)], cellsOf(input)) ? customers : null;
+  const names = [tableName(input), ...(input.titles ?? [])];
+  return isCustomerList(headers, names, cellsOf(input), input.company_beyond_sample) ? customers : null;
 }
 
 /** Fields that do not name a record. */
@@ -514,24 +515,39 @@ const verdictOf = (rule: RuleOutcome): string =>
  * Level R for one table. Never throws; an empty catalog simply leaves the
  * table for C / K / U.
  *
- * The title written above it is a hint like the name of its sheet (u5-54). It
- * speaks when it changes what the columns alone say; if the name of the sheet
- * speaks too and says something else, the person is asked. It never touches
- * what is already settled (the export of another system, a template, a module
- * that is off, the archive), and it never makes a table history by itself:
- * Revisar does not see the title, and the lock of a history is read again there.
+ * What is written above it is a hint like the name of its sheet (u5-54). A
+ * title speaks when it changes what the columns alone say, or names the party
+ * they are of; when two of them, or the name of the sheet, say different
+ * things, the person is asked. It never touches what is already settled (the
+ * export of another system, a template, a module that is off, the archive),
+ * it never takes a table out of a module that is on, and it never makes one
+ * history by itself: Revisar does not see the titles, and the lock of a
+ * history is read again there.
  */
 export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
   const named = ruleByName(input, options);
-  if (!input.title || !input.table || named.kind !== 'target' || named.source_system) return named;
-  const readAs = (sheet_name: string) => ruleByName({ ...input, sheet_name }, { ...options, profiles: null });
-  const titled = readAs(input.title);
-  if (verdictOf(titled) === verdictOf(named)) return named;
-  const plain = verdictOf(readAs(''));
-  if (verdictOf(titled) === plain) return named;
-  const sheetSpeaks = verdictOf(named) !== plain || isListSheet(tableName(input));
+  const titles = input.titles ?? [];
+  if (titles.length === 0 || !input.table || named.kind !== 'target' || named.source_system) return named;
+  const readAs = (sheet_name: string) => ruleByName({ ...input, titles: undefined, sheet_name }, { ...options, profiles: null });
+  const plain = readAs('');
+  const plainly = verdictOf(plain);
+  /** A name nobody knows («El Rincón de Ana») decides nothing: it only leaves a list of persons in doubt ({@link listedCustomers}). */
+  const speaks = (name: string, rule: RuleOutcome): boolean => {
+    if (verdictOf(rule) !== plainly) return rule.kind !== 'target' || !!rule.target || isListOfOthers(name) || Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name)));
+    return rule.kind === 'target' && !!rule.target && !!PARTY_SHEET_NAMES[rule.target]?.test(headerKey(name));
+  };
+  /** «Ferretería y Servicios», «MENÚ»: it would take the table to a module that is off, out of one that is on. */
+  const leaves = (rule: RuleOutcome): boolean => rule.kind === 'deferred' && plain.kind === 'target' && !!plain.target;
+  const said = titles
+    .map((title) => ({ title, rule: readAs(title) }))
+    .filter(({ title, rule }) => speaks(title, rule) && !leaves(rule));
+  const verdicts = new Set(said.map(({ rule }) => verdictOf(rule)));
+  if (verdicts.size === 0 || (verdicts.size === 1 && verdicts.has(verdictOf(named)))) return named;
+  const [{ rule: titled }] = said;
+  const sheet = tableName(input);
+  const sheetSpeaks = isListSheet(sheet) || speaks(sheet, ruleByName({ ...input, titles: undefined }, options));
   const archives = titled.kind === 'unsupported' && (!!named.target || !!titled.locked || isPastStock(titled.unsupported_kind));
-  if (!sheetSpeaks && !archives) return titled;
+  if (verdicts.size === 1 && !sheetSpeaks && !archives) return titled;
   return { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates: named.candidates, undecided: true };
 }
 

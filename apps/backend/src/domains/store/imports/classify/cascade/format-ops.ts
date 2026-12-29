@@ -34,17 +34,20 @@ export const FORMAT_CHOICES: Readonly<Record<FormatDoubtKind, readonly string[]>
 
 const TRAILING_UNIT = /\s(\d+(?:[.,]\d+)?)\s?([a-zA-Z.]{1,12})$/;
 
-const NAMES_PRODUCT = /\b(nombres?|productos?|articulos?|descripcion|detalle|items?|servicios?|platos?|insumos?|name|product|description)\b/;
-const NAMES_AMOUNT = /\b(cantidad(es)?|cant|contenido|peso|gramaje|volumen|presentacion|medida|tamano|unidad(es)?|empaque|porcion|rendimiento)\b/;
+/** The words a column that names the product is written with. */
+const PRODUCT_NAME_WORDS =
+  /^((nombres?|productos?|articulos?|descripcion(es)?|detalles?|items?|servicios?|platos?|bebidas?|insumos?|mercancias?|materiales|material|repuestos?|medicamentos?|name|product|item|description)\b ?|(de|del|la|el|los|las|y|o|comercial|completo|completa|corta|corto|larga|largo|generico|\d+)\b ?)+$/;
 
 /**
- * The column names the product, so its unit is the presentation («Café molido
- * 500 g»): it stays as it comes and nothing is asked (u5-54). A column of how
- * much there is («Contenido», «Peso del producto») is still asked.
+ * The column names the product and nothing else, so its unit is the
+ * presentation («Café molido 500 g»): it stays as it comes and nothing is
+ * asked (u5-54). Any other word is of how much there is («Contenido», «Peso
+ * del producto», «Stock producto») and is still asked.
  */
 function isProductName(column: NormalizedColumn): boolean {
   const key = headerKey(column.header);
-  return (column.semantic === 'product_name' || NAMES_PRODUCT.test(key)) && !NAMES_AMOUNT.test(key);
+  // «Largo del producto» measures it; «Descripción larga» does not.
+  return PRODUCT_NAME_WORDS.test(key) && !/^(largo|corto|\d)/.test(key);
 }
 
 /** Unit most cells of the column end with («500 g» → `g`). */

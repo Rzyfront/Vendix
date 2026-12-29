@@ -99,12 +99,13 @@ interface TableLayout {
   table_key: string;
   locator: string;
   sheet_name?: string;
-  title?: string;
+  titles?: string[];
   columns: NormalizedColumn[];
   header_source: NormalizedTable['header_source'];
   sample: NormalizedRow[];
   /** What the rows out of the sample say of a plan or a booking (§18.3). */
   beyond_sample?: 'ended' | 'current';
+  company_beyond_sample?: true;
   rows: number;
   last_row_number: number;
   row_ledger: ImportRowLedger;
@@ -368,11 +369,12 @@ export class ImportTableAnalysisService {
           table_key: table.table_key.replace(/\./g, '-'),
           locator: table.locator,
           ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
-          ...(table.title ? { title: table.title } : {}),
+          ...(table.titles?.length ? { titles: table.titles } : {}),
           columns: table.columns,
           header_source: table.header_source,
           sample: part.hidden && table.header_source !== 'positional' ? [] : entry.sample,
           ...(entry.beyond?.beyond ? { beyond_sample: entry.beyond.beyond } : {}),
+          ...(entry.beyond?.company ? { company_beyond_sample: true as const } : {}),
           rows: entry.count,
           last_row_number: entry.last,
           row_ledger,
@@ -547,10 +549,11 @@ export class ImportTableAnalysisService {
         : t.source.verification.format,
       table: { columns: t.columns, rows: t.sample, header_source: t.header_source },
       ...(t.beyond_sample ? { beyond_sample: t.beyond_sample } : {}),
+      ...(t.company_beyond_sample ? { company_beyond_sample: t.company_beyond_sample } : {}),
       row_ledger: t.row_ledger,
       ...(t.set_aside ? { set_aside: t.set_aside } : {}),
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
-      ...(t.title ? { title: t.title } : {}),
+      ...(t.titles ? { titles: t.titles } : {}),
       ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
       ...correctsOf(t, replaced.twins.get(refOf(t))),
     }));

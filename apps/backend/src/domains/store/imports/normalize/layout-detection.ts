@@ -59,17 +59,38 @@ function isLabelText(text: string): boolean {
   );
 }
 
+/** Titles kept of one table, the nearest to its header. */
+const MAX_TITLES = 10;
+/** «NIT: 900…», «Empresa: Ferretería Prueba»: whose the report is or how it was made, not what it lists. */
+const REPORT_DATA =
+  /^(nit|rut|empresa|razon social|negocio|compania|direccion|telefonos?|celular|correo|e ?mail|ciudad|sede|sucursal|bodega|fecha.*|hora|periodo|desde|hasta|ano|mes|usuario|vendedora?|asesora?|responsable|elaboro|elaborado.*|generado.*|impreso.*|pagina|version|moneda)$/;
+/** «LISTADO: EMPLEADOS»: what it lists comes after. */
+const NAMES_WHAT_FOLLOWS = /^(lista|listado|relacion|reporte|informe|tabla|hoja|titulo|modulo|nombre|archivo)( de(l)?)?$/;
+
+/** What one text above a table names, or `null`: a figure, a date, «NIT: 900…». */
+function namedBy(text: string): string | null {
+  const [, key, value] = /^([^:]*):\s*(\S.*)$/.exec(text) ?? [];
+  if (key === undefined) return isLabelText(text) ? text.replace(/:\s*$/, '') : null;
+  const label = normalizeLabel(key);
+  if (REPORT_DATA.test(label)) return null;
+  const said = NAMES_WHAT_FOLLOWS.test(label) || !isLabelText(key) ? value : isLabelText(value) ? `${key} ${value}` : key;
+  return isLabelText(said) ? said : null;
+}
+
 /**
- * The name written above a table: the text alone in its row nearest to the
- * header. Not a figure, a date, «NIT: 900…» nor «Generado el…».
+ * What is written above a table, top down: every text that reads as a name,
+ * since the one that says what the table is may have the name of the business
+ * or the month under it. Rows of one to three cells; not «Generado el…».
  */
-export function tableTitle(above: readonly SourceLine[]): string | undefined {
-  for (const line of [...above].reverse()) {
-    const [text, ...more] = line.cells.filter((c) => c !== '');
-    if (text === undefined || more.length > 0) continue;
-    if (isLabelText(text) && !isFooterLine(line.cells)) return text;
-  }
-  return undefined;
+export function tableTitles(above: readonly SourceLine[]): string[] {
+  const titles = above.flatMap((line) => {
+    const texts = line.cells.filter((c) => c !== '');
+    if (texts.length > 3 || isFooterLine(line.cells)) return [];
+    // «NIT | 900…», «Empresa | Ferretería Prueba»: a pair in two cells.
+    if (texts.length > 1 && REPORT_DATA.test(normalizeLabel(texts[0]))) return [];
+    return texts.flatMap((text) => namedBy(text) ?? []);
+  });
+  return [...new Set(titles)].slice(-MAX_TITLES);
 }
 
 /** A year written alone («2024»): a column label of pivot and comparative reports. */

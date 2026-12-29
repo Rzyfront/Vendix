@@ -223,11 +223,11 @@ export interface NormalizedTable {
   /** Row of the group titles joined to the header; `null` without one. */
   header_band_row_number: number | null;
   /**
-   * What is written above the header, when it reads as the name of the table
-   * («CLIENTES», «LISTA DE PRODUCTOS»). Only a hint to classify it: never
+   * What is written above the header, top down, when it reads as a name
+   * («Ferretería Prueba», «CLIENTES»). Only a hint to classify it: never
    * stored nor sent to the classifier.
    */
-  title?: string;
+  titles?: string[];
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];

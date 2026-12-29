@@ -40,7 +40,7 @@ import {
   newTableStartIndex,
   nonEmptyCount,
   positionalHeader,
-  tableTitle,
+  tableTitles,
 } from './layout-detection';
 import type {
   NormalizeInput,
@@ -75,8 +75,8 @@ interface Segment {
   header_source: NormalizedTable['header_source'];
   header_row_number: number | null;
   header_band_row_number: number | null;
-  /** `NormalizedTable.title`. */
-  title?: string;
+  /** `NormalizedTable.titles`. */
+  titles?: string[];
   /** `lineKey` of the header row, to drop repeated headers. */
   header_key: string | null;
   /** Names by source column. */
@@ -205,7 +205,7 @@ export class TableNormalizerSession {
       header_source: s.header_source,
       header_row_number: s.header_row_number,
       header_band_row_number: s.header_band_row_number,
-      ...(s.title ? { title: s.title } : {}),
+      ...(s.titles?.length ? { titles: s.titles } : {}),
       columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
       rows: [],
       skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
@@ -416,7 +416,7 @@ export class TableNormalizerSession {
       bandLine ? header.cells : [],
     );
     segment.header_band_row_number = bandLine?.row_number ?? null;
-    segment.title = tableTitle(
+    segment.titles = tableTitles(
       lines.slice(0, index).filter((line) => line !== bandLine),
     );
     for (let i = 0; i < index; i++) {
