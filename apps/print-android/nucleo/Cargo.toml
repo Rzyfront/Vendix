@@ -2,7 +2,7 @@
 name = "vendix-print-android"
 description = "Puente entre Android y el núcleo de Vendix Print"
 # La versión de la app: Gradle la lee de aquí.
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.92"
 publish = false

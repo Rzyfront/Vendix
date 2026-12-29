@@ -21,7 +21,7 @@
     <application
         android:name=".PrintApp"
         android:allowBackup="false"
-        android:icon="@drawable/icono"
+        android:icon="@mipmap/icono"
         android:label="@string/app"
         android:supportsRtl="false"
         android:theme="@style/Vendix">

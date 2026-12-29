@@ -1,7 +1,9 @@
 """Prueba el APK en un emulador, vinculado a un Vendix de mentira y con una impresora de
 red de mentira: los mismos de `apps/print/ci`.
 
-  prueba_android.py <apk> <carpeta de evidencia> [--corta]
+  prueba_android.py <apk> <apk siguiente> <carpeta de evidencia> [--corta]
+
+El «siguiente» es la misma app con un número de versión mayor y la misma firma.
 
 `--corta`: lo indispensable, para comprobar la versión de Android más vieja.
 Lo que se revisa siempre es lo mismo: cada hoja sale una vez.
@@ -31,7 +33,7 @@ APP = "online.vendix.print"
 DATA = f"/data/data/{APP}/no_backup"
 DEAF = 8443  # acepta la conexión y no contesta nunca
 
-APK, OUT = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+APK, NEXT, OUT = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]).resolve()
 SHORT = "--corta" in sys.argv
 log = []
 
@@ -85,6 +87,47 @@ def tap(*, text=None, id=None):
     until(look, 30, f"no se ve {text or id}")
     left, top, right, bottom = map(int, re.findall(r"\d+", hit[0].get("bounds")))
     shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+
+def box(id):
+    [node] = [n for n in nodes() if n.get("resource-id") == f"{APP}:id/{id}"]
+    return map(int, re.findall(r"\d+", node.get("bounds")))
+
+
+def look_of(level):
+    """El logo y la etiqueta del encabezado en pantalla angosta con letra grande, y en oscuro."""
+    screen = int(re.findall(r"(\d+)x\d+", shell("wm size"))[-1])
+    for name, scale in (("angosta", 1.0), ("angosta-letra-grande", 1.3), ("angosta-letra-maxima", 2.0)):
+        # 320 dp de ancho: el celular más angosto.
+        shell(f"wm density {screen * 160 // 320}; settings put system font_scale {scale}")
+        time.sleep(3)
+        until(lambda: seen("Sin vincular"), 30, f"no se ve la etiqueta: {name}")
+        picture(f"encabezado-{name}")
+        left, top, right, bottom = box("conexion")
+        t_left, t_top, t_right, t_bottom = box("titulo")
+        margin = screen * 16 // 320
+        assert left >= margin and right <= screen - margin, f"{name}: la etiqueta se sale"
+        assert right - left > 2 * (bottom - top), f"{name}: la etiqueta se parte"
+        assert t_right - t_left > 3 * (t_bottom - t_top), f"{name}: el título se parte"
+        assert left >= t_right or top >= t_bottom, f"{name}: la etiqueta tapa el título"
+    shell("wm density reset; settings put system font_scale 1.0")
+    if level >= 29:
+        # Algunas marcas oscurecen por su cuenta las apps claras.
+        shell("setprop debug.hwui.force_dark true; cmd uimode night yes")
+        shell(f"am force-stop {APP}; am start -W -n {APP}/.MainActivity")
+        until(lambda: seen("Sin vincular"), 60, "no abrió en oscuro")
+        time.sleep(2)
+        picture("encabezado-oscuro")
+        shell("setprop debug.hwui.force_dark false; cmd uimode night no")
+    shell(f"am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{APP}")
+    time.sleep(3)
+    picture("icono")
+    shell("input keyevent KEYCODE_HOME")
+    shell(f"am force-stop {APP}; am start -n {APP}/.MainActivity")
+    for i in range(4):
+        picture(f"arranque-{i}")
+    until(lambda: seen("Sin vincular"), 60, "no volvió a abrir")
+    say("El logo y la etiqueta caben en 320 dp con letra normal, grande y máxima")
 
 
 def running():
@@ -164,6 +207,7 @@ def main():
         until(lambda: seen("Vincular con Vendix"), 60, "no abrió")
         assert not on_duty(), "sin vínculo no debe quedarse encendida"
         picture("1-sin-vincular")
+        look_of(level)
 
         # Agregar la impresora: primero de 58 mm, y luego otra vez de 80
         def add(paper):
@@ -334,10 +378,26 @@ def main():
             assert on_duty()
             say("Tras reiniciar imprime lo que llegó mientras estaba apagado, sin abrir la app")
 
+        # 11 · Una versión nueva encima, sin desinstalar ni abrir la app
+        def version():
+            return int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {APP}")).group(1))
+
+        before, old = len(printer.sheets), version()
+        adb("install", "-r", NEXT)
+        assert version() == old + 1, "no quedó la versión nueva"
+        finished(vendix.send(kitchen, NET), "printed", 60)
+        assert len(printer.sheets) == before + 1 and on_duty()
+        shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        shell(f"am start -W -n {APP}/.MainActivity")
+        until(lambda: seen(STORE) and seen("Conectado"), 60, "perdió el vínculo al actualizar")
+        until(lambda: any(n.get("resource-id") == f"{APP}:id/quitar" for n in nodes()), 20, "perdió la impresora al actualizar")
+        picture("actualizada")
+        say("Una versión nueva se instala encima, conserva el vínculo y la impresora, e imprime sin abrirla")
+
         memory = re.search(r"TOTAL(?: PSS)?:?\s+(\d+)", shell(f"dumpsys meminfo {APP}"))
         say(f"Memoria de la app: {int(memory.group(1)) // 1024} MB")
 
-        # 11 · La pantalla con todo
+        # 12 · La pantalla con todo
         shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
         if level >= 33:  # antes no hay permiso que quitar; quitarlo cierra la app
             shell(f"pm revoke {APP} android.permission.POST_NOTIFICATIONS")
@@ -366,7 +426,7 @@ def main():
         picture("6-avisos")
         shell("cmd statusbar collapse", check=False)
 
-        # 12 · Desvincular desde Vendix
+        # 13 · Desvincular desde Vendix
         vendix.revoke()
         until(lambda: "vinculo.bin" not in shell(f"ls {DATA}"), 30, "no olvidó el vínculo")
         job = vendix.send(kitchen, NET)

@@ -13,24 +13,40 @@
         android:orientation="vertical"
         android:padding="16dp">
 
-        <LinearLayout
+        <online.vendix.print.HeaderView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="16dp"
-            android:gravity="center_vertical">
+            android:divider="@drawable/separador"
+            android:gravity="center_vertical"
+            android:showDividers="middle">
 
-            <TextView
-                style="@style/Texto.Titulo"
-                android:layout_width="0dp"
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:accessibilityHeading="true"
-                android:text="@string/app"
-                android:textSize="20sp" />
+                android:gravity="center_vertical">
+
+                <ImageView
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="10dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/logo" />
+
+                <TextView
+                    android:id="@+id/titulo"
+                    style="@style/Texto.Titulo"
+                    android:layout_width="wrap_content"
+                    android:accessibilityHeading="true"
+                    android:text="@string/app"
+                    android:textSize="20sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/conexion"
                 style="@style/Texto.Chip" />
-        </LinearLayout>
+        </online.vendix.print.HeaderView>
 
         <TextView
             android:id="@+id/aviso"

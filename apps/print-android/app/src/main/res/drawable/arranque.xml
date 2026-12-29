@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mientras abre, en Android 8 a 11. Desde el 12 lo hace el sistema con el ícono. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/bg" />
+    <item
+        android:width="96dp"
+        android:height="96dp"
+        android:drawable="@mipmap/icono"
+        android:gravity="center" />
+</layer-list>
