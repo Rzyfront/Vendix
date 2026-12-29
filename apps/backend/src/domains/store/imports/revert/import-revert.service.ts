@@ -989,6 +989,31 @@ export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'ki
   };
 }
 
+/** Records undone in one transaction when they are several products (u5-38). */
+const TOGETHER_ITEMS = 20;
+
+/**
+ * The units of a page as they are undone: consecutive products, each with its
+ * variants and its stock, up to {@link TOGETHER_ITEMS} records per transaction,
+ * so what is the same for all of them is read once. The numbering of the
+ * entries is taken until the transaction ends: that is why they are few.
+ */
+export function importRevertTogether(units: readonly ImportRevertUnit[]): ImportRevertUnit[][] {
+  const out: ImportRevertUnit[][] = [];
+  let count = 0;
+  for (const unit of units) {
+    const last = out.at(-1);
+    if (last && unit.kind === 'group' && last[0].kind === 'group' && last[0].rank === unit.rank && count + unit.items.length <= TOGETHER_ITEMS) {
+      last.push(unit);
+      count += unit.items.length;
+    } else {
+      out.push([unit]);
+      count = unit.items.length;
+    }
+  }
+  return out;
+}
+
 /** Units cut in pages of about `size` items (a unit is never split). */
 export function importRevertPages(units: readonly ImportRevertUnit[], size: number): ImportRevertUnit[][] {
   const pages: ImportRevertUnit[][] = [];
@@ -1994,6 +2019,50 @@ export class ImportRevertEngine {
     return [...missing];
   }
 
+  /** The unit in its Serializable transaction, tried again after a conflict; throws when it fails for good. */
+  private async inOneTx(unit: ImportRevertUnit, c: ImportRevertUnitContext): Promise<ImportRevertItemMark[]> {
+    const options = importRevertTxOptions(unit);
+    const waits = { numbering: [...REVERT_NUMBERING_BACKOFF_MS], other: [...IMPORT_LIMITS.p2034Backoff].slice(0, IMPORT_LIMITS.p2034MaxRetries) };
+    const budget = waits.numbering.length + waits.other.length;
+    let wait = 0;
+    return withEntryReversalRetry(
+      async (proof) => {
+        // The wait lives here (injectable clock): the loop's own delays are 0.
+        if (proof.attempt > 1) await this.clock.sleep(wait);
+        try {
+          return await this.tx.serializable((tx) => this.revertInTx(tx, unit.items, { ...c, attempt: proof }), options);
+        } catch (caught) {
+          const { cause } = unwrapHandlerError(caught);
+          const error = !isEntryReversalRetryable(caught) && (isRevertSerializationFailure(cause) || isExpiredTransaction(cause))
+            ? new ImportRevertSerializationError(cause)
+            : caught;
+          if (!isEntryReversalRetryable(error)) throw error;
+          const numbering = (error as { code?: unknown }).code === 'P2002';
+          const next = (numbering ? waits.numbering.shift() : undefined) ?? waits.other.shift();
+          if (next === undefined) throw new ImportRevertRetriesExhaustedError(error);
+          wait = next;
+          throw error;
+        }
+      },
+      { delays_ms: Array.from({ length: budget }, () => 0), logger: this.logger },
+    );
+  }
+
+  /**
+   * Several units in one transaction; `null` when it fails, with nothing of it
+   * written: the caller undoes them one by one, which says what each one needs.
+   */
+  async revertTogether(units: readonly ImportRevertUnit[], c: ImportRevertUnitContext): Promise<ImportRevertItemMark[] | null> {
+    try {
+      return await this.inOneTx({ items: units.flatMap((u) => u.items), rank: units[0].rank, kind: 'page' }, c);
+    } catch (caught) {
+      const error = caught instanceof ImportRevertRetriesExhaustedError ? caught.original : caught;
+      if (error instanceof ImportRevertOwnershipLostError) throw error;
+      this.logger.warn(`[ImportRevert] run=${c.run.public_id} ${units.length} units one by one: ${(error as Error)?.message ?? error}`);
+      return null;
+    }
+  }
+
   /**
    * Undoes one unit in its own Serializable transaction (§9.3), retried on
    * `P2034` / `P2028` / numbering `P2002` with the backoff of `IMPORT_LIMITS`
@@ -2004,32 +2073,8 @@ export class ImportRevertEngine {
    * owner and infrastructure errors while recording the outcome propagate.
    */
   async revertUnit(unit: ImportRevertUnit, c: ImportRevertUnitContext): Promise<ImportRevertItemMark[]> {
-    const options = importRevertTxOptions(unit);
-    const waits = { numbering: [...REVERT_NUMBERING_BACKOFF_MS], other: [...IMPORT_LIMITS.p2034Backoff].slice(0, IMPORT_LIMITS.p2034MaxRetries) };
-    const budget = waits.numbering.length + waits.other.length;
-    let wait = 0;
     try {
-      return await withEntryReversalRetry(
-        async (proof) => {
-          // The wait lives here (injectable clock): the loop's own delays are 0.
-          if (proof.attempt > 1) await this.clock.sleep(wait);
-          try {
-            return await this.tx.serializable((tx) => this.revertInTx(tx, unit.items, { ...c, attempt: proof }), options);
-          } catch (caught) {
-            const { cause } = unwrapHandlerError(caught);
-            const error = !isEntryReversalRetryable(caught) && (isRevertSerializationFailure(cause) || isExpiredTransaction(cause))
-              ? new ImportRevertSerializationError(cause)
-              : caught;
-            if (!isEntryReversalRetryable(error)) throw error;
-            const numbering = (error as { code?: unknown }).code === 'P2002';
-            const next = (numbering ? waits.numbering.shift() : undefined) ?? waits.other.shift();
-            if (next === undefined) throw new ImportRevertRetriesExhaustedError(error);
-            wait = next;
-            throw error;
-          }
-        },
-        { delays_ms: Array.from({ length: budget }, () => 0), logger: this.logger },
-      );
+      return await this.inOneTx(unit, c);
     } catch (caught) {
       const error = caught instanceof ImportRevertRetriesExhaustedError ? caught.original : caught;
       if (error instanceof ImportRevertOwnershipLostError) throw error;

@@ -47,6 +47,7 @@ import {
   PrismaImportRevertTransactions,
   importRevertTxOptions,
   isRevertSerializationFailure,
+  type ImportRevertHandler,
   type ImportRevertJobData,
   type ImportRevertRequest,
   type ImportRevertRunRow,
@@ -1239,7 +1240,7 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
    * Como dueño de una tienda, quiero que «Deshacer» termine aunque otra tienda
    * esté cargando su contabilidad, sin que un producto quede a medias.
    */
-  it('a transaction that expired (P2028), before or after its commit, is repeated and each product goes out once (u5-37)', async () => {
+  it('a transaction that expired (P2028), before or after its commit, is repeated and each product goes out once (u5-37, u5-38)', async () => {
     const tag = uid();
     const rows: Data[] = [1, 2].map((n) => ({ name: `Producto ${tag} ${n}`, sku: `P-${tag}-${n}`, base_price: 10_000, cost_price: 4_000, stock_quantity: 5 }));
     const job = await createRun(a, 'products', rows);
@@ -1258,11 +1259,11 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         return done;
       }, options);
       // The answer of a commit that did happen is lost.
-      if (call === 3) throw expired();
+      if (call === 2) throw expired();
       return out;
     });
     expect(await undo(a, job)).toBe('reverted');
-    expect(calls).toBe(4);
+    expect(calls).toBe(3);
     const items = await itemsOf(job);
     expect(items.map((i) => i.revert_status)).toEqual(items.map(() => 'reverted'));
     expect(await shown(a, 'products', rows)).toBe(0);
@@ -1270,6 +1271,76 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(saved.map((p: any) => p.stock_levels.reduce((n: number, s: any) => n + Number(s.quantity_on_hand), 0))).toEqual([0, 0]);
     // The stock in and the stock out of each one, once.
     expect(await db().inventory_adjustments.count({ where: { product_id: { in: saved.map((p: any) => p.id) } } })).toBe(4);
+  });
+
+  /**
+   * Como dueño de una tienda que cargó miles de productos, quiero que «Deshacer»
+   * los quite de a varios, para que termine a tiempo y deje lo mismo que uno por uno.
+   */
+  it('several products in one transaction leave the same as one by one, also when one of them fails or was sold (u5-38)', async () => {
+    const products = registry.require('products') as unknown as ImportRevertHandler;
+    const revert = products.revert.bind(products);
+    const run = async (together: boolean, sold: boolean, fails: boolean) => {
+      const who = await createStore(together ? 'juntos' : 'uno');
+      const tag = uid();
+      const rows: Data[] = Array.from({ length: 12 }, (_, i) => ({ name: `Producto ${tag} ${i}`, sku: `T-${tag}-${i}`, base_price: 10_000, cost_price: 4_000 + i, stock_quantity: 5 }));
+      const job = await createRun(who, 'products', rows);
+      expect(await load(who, job)).toBe('completed');
+      const saved = async () => {
+        const found = await db().products.findMany({ where: { store_id: who.store_id }, include: { stock_levels: true } });
+        return rows.map((row) => found.find((p: any) => p.sku === row.sku));
+      };
+      const before = await saved();
+      const ids = before.map((p) => p.id);
+      const adjustments = async () =>
+        (await db().inventory_adjustments.findMany({ where: { product_id: { in: ids } }, orderBy: { id: 'asc' } })) as { id: number; product_id: number; quantity_change: number }[];
+      const entriesOf = async (states?: string[]) =>
+        (await db().accounting_entries.findMany({ where: { store_id: who.store_id, ...(states ? { status: { in: states } } : {}) }, orderBy: { id: 'asc' } })) as any[];
+      for (let i = 0; i < 100 && (await entriesOf(['posted'])).length < rows.length; i += 1) await new Promise((r) => setTimeout(r, 100));
+      const loaded = await adjustments();
+      // Somebody sold one of the third product.
+      if (sold) {
+        await db().inventory_movements.create({
+          data: { organization_id: who.organization_id, product_id: ids[2], from_location_id: before[2].stock_levels[0].location_id, quantity: 1, movement_type: 'sale', user_id: who.user_id },
+        });
+      }
+      const spies = [
+        ...(together ? [] : [jest.spyOn(engine, 'revertTogether').mockResolvedValue(null)]),
+        jest.spyOn(products, 'revert').mockImplementation(async (items, effects, ctx) => {
+          if (fails && items.some((i) => i.entity_id === ids[7])) throw new Error('boom');
+          return revert(items, effects, ctx);
+        }),
+      ];
+      const serializable = jest.spyOn((engine as any).tx as PrismaImportRevertTransactions, 'serializable');
+      const status = await undo(who, job);
+      const calls = serializable.mock.calls.length;
+      [...spies, serializable].forEach((spy) => spy.mockRestore());
+      const entries = await entriesOf();
+      return {
+        calls,
+        left: {
+          status,
+          items: (await itemsOf(job)).map((i) => [i.entity, i.entity === 'products' ? ids.indexOf(i.entity_id) : null, i.revert_status, i.revert_reason, i.revert_message]),
+          products: (await saved()).map((p) => [p.state, Number(p.stock_quantity), String(p.cost_price), p.stock_levels.map((l: any) => [Number(l.quantity_on_hand), String(l.cost_per_unit)])]),
+          adjustments: (await adjustments()).slice(loaded.length).map((x) => [ids.indexOf(x.product_id), x.quantity_change]).sort(([x], [y]) => x - y),
+          entries: entries.map((e) => [e.source_type, e.status, String(e.total_debit), String(e.total_credit)]).sort(),
+          numbers: new Set(entries.map((e) => e.entry_number)).size === entries.length,
+        },
+      };
+    };
+    const clean = await run(true, false, false);
+    // Ten products (twenty records) at most in each one.
+    expect(clean.calls).toBe(2);
+    expect(clean.left.status).toBe('reverted');
+    expect(clean.left.adjustments).toHaveLength(12);
+    expect(clean.left).toEqual((await run(false, false, false)).left);
+
+    const mixed = await run(true, true, true);
+    expect(mixed.left.items.filter(([, , status]) => status !== 'reverted').map(([entity, n, status]) => [entity, n, status])).toEqual(
+      expect.arrayContaining([['products', 2, 'blocked'], ['products', 7, 'failed']]),
+    );
+    expect(mixed.left.adjustments).toHaveLength(10);
+    expect(mixed.left).toEqual((await run(false, true, true)).left);
   });
 
   it('a P2028 that repeats leaves the item failed, asking to try again, and nothing half undone', async () => {

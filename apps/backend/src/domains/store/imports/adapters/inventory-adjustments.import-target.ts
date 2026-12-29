@@ -2836,7 +2836,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     ctx: RevertCtx,
   ): Promise<RevertOutcome[]> {
     const outcomes: RevertOutcome[] = [];
-    for (const item of items) outcomes.push(await this.revertItem(item, ctx));
+    // What no item changes (store, location, settings) is read once for all of them.
+    const once = { ...ctx, tx: rememberFixedReads(ctx.tx) };
+    for (const item of items) outcomes.push(await this.revertItem(item, once));
     return outcomes;
   }
 
