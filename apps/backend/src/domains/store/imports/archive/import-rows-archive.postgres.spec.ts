@@ -114,6 +114,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   const validation = new Proxy({ documentTables: async () => [] } as any, {
     get: (target, prop) => target[prop] ?? (prop === 'then' ? undefined : async () => undefined),
   }) as never;
+  const writer = new ImportStagingWriterService(prisma, repo, access, validation, decisions);
   const reader = new GenericDocumentExtractor(
     prisma,
     s3,
@@ -121,7 +122,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
     { extractWithUsage: extract } as never,
     { assertVisionModelLinked: async () => undefined } as never,
     { check: async () => ({ allowed: true }) } as never,
-    new ImportStagingWriterService(prisma, repo, access, validation, decisions),
+    writer,
     new ImportAnalysisRunWriter(prisma),
     new StateImportAiReadPause(prisma),
     { capture: jest.fn() } as never,
@@ -130,7 +131,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   );
   const view = new ImportRunViewService(prisma, repo, env.registry, decisions, access, {} as never);
   const staging = new ImportStagingService(prisma, repo, env.registry, access, view, validation, decisions);
-  const consent = new AiConsentService(prisma, {} as never, access, decisions, { removeResume: async () => true } as never, {} as never, {} as never);
+  const consent = new AiConsentService(prisma, {} as never, access, decisions, { removeResume: async () => true } as never, {} as never, {} as never, writer);
   const split = new ImportSplitService(prisma, access, { analyze: jest.fn() } as never, decisions, validation, env.registry, new ImportApplyRepository());
   (split as any).logger = quiet;
   const lifecycle = confirmService(prisma, archive, { launch: jest.fn(async () => undefined) });

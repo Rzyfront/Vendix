@@ -217,11 +217,11 @@ export class AiConsentService {
     private readonly dispatcher: ImportAiLaneDispatcher,
     private readonly estimator: AiEstimatePort,
     private readonly pool: AiPoolService,
+    /** u5-43: what stays after `skip` is checked and asks for its module before the run settles. */
+    private readonly staging: ImportStagingWriterService,
     @Optional() private readonly topups?: AiTopupService,
     /** u4-05: `read_at_reset` waits in `ai_quota` with a deferred resume. */
     @Optional() private readonly pauses?: AiPauseService,
-    /** u5-43: what stays after `skip` is checked and asks for its module before the run settles. */
-    @Optional() private readonly staging?: ImportStagingWriterService,
   ) {}
 
   // ─── Live balance ─────────────────────────────────────────────────────────
@@ -676,9 +676,9 @@ export class AiConsentService {
       });
       // Also the check a dead process did not get to (`AiPauseService`): the
       // totals are of the rows that stay, or the run does not settle.
-      await this.staging?.recheckRead(bumped);
+      await this.staging.recheckRead(bumped);
       // The page that went may be the one that asked for the module of the others.
-      await this.staging?.askUndecided(bumped);
+      await this.staging.askUndecided(bumped);
       await closeSolvedNotice(this.prisma, this.decisions, bumped);
       return this.decisions.settle(bumped, { leaveAiWait: true });
     });

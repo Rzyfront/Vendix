@@ -17,6 +17,7 @@ import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -97,9 +98,8 @@ function build(pool: PoolState = {}, opts: { openRouter?: boolean; queueFails?: 
     dispatcher,
     estimator,
     poolFake as any,
+    (opts.staging ?? { recheckRead: async () => undefined, askUndecided: async () => undefined }) as any,
     topups as any,
-    undefined,
-    opts.staging as any,
   );
   const capabilities = new ImportPlanCapabilitiesService(poolFake as any);
   const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent);
@@ -357,6 +357,12 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       // Sin aceptación registrada: el estimado pendiente ya no se muestra fuera de la espera.
       const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
       expect(view.ai_consent).toBeNull();
+    });
+
+    it('sin el servicio que comprueba y pregunta, el módulo no arranca: nunca se lo salta en silencio (u5-43)', () => {
+      const at = (Reflect.getMetadata('design:paramtypes', AiConsentService) as unknown[]).indexOf(ImportStagingWriterService);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(Reflect.getMetadata('optional:paramtypes', AiConsentService)).not.toContain(at);
     });
 
     it('antes de asentar vuelve a comprobar lo que se leyó y pregunta por lo que quedó sin módulo (u5-43)', async () => {
