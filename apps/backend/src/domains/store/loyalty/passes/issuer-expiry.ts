@@ -1,4 +1,4 @@
-import { DEFAULT_STORE_TIMEZONE, localCivil } from '@common/utils/store-timezone.util';
+import { DEFAULT_STORE_TIMEZONE, localCivil, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -6,7 +6,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const ISSUER_EXPIRY_DAYS = [1, 7, 15, 30, 60] as const;
 
 /** Un vencimiento cuenta hasta el final de ese día en Colombia. */
-export const endOfColombiaDay = (day: string): Date => new Date(`${day}T23:59:59-05:00`);
+export function endOfColombiaDay(day: string): Date {
+  const [year, month, date] = day.split('-').map(Number);
+  return zonedWallClockToUtc(year, month, date, 23, 59, 59, 0, DEFAULT_STORE_TIMEZONE);
+}
 
 /** `AAAA-MM-DD` en Colombia. */
 export function colombiaDay(date: Date): string {
