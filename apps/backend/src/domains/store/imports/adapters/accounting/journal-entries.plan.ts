@@ -1,12 +1,15 @@
+import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../../common/services/data/default-account-mappings.data';
 import { ENTRY_TOTAL_MAX } from '../../../accounting/journal-entries/journal-entries.service';
 import {
   readAutoEntriesChoice,
+  repeatedAgainValue,
   stockMark,
   writeAutoEntriesChoice,
   type AutoEntriesChoice,
 } from '../../accounting/auto-entries-choice';
+import { PORTFOLIO_OVERLAP_KIND, otherAccountsText, portfolioLoadValue, type LivePortfolio } from '../../accounting/portfolio-overlap';
 import { sharedBooksNotice, sharedBooksText } from '../../accounting/shared-books';
 import type {
   FieldSpec,
@@ -143,6 +146,9 @@ export const JOURNAL_DECISION_KINDS = [
   'period',
   'opening_overlap',
   'auto_entries_overlap',
+  'journal_repeated',
+  'stock_difference',
+  PORTFOLIO_OVERLAP_KIND,
 ] as const satisfies readonly ImportDecisionKind[];
 export type JournalDecisionKind = (typeof JOURNAL_DECISION_KINDS)[number];
 
@@ -157,6 +163,13 @@ export const JOURNAL_VALUES = {
   create: 'create',
   load_anyway: 'load_anyway',
 } as const;
+
+/** «Aceptar la diferencia»: the amount goes in the answer, so another one asks again. */
+export const stockDifferenceValue = (difference: Decimal): string => `accept:${difference.toFixed(2)}`;
+export function acceptedStockDifference(value: string | null | undefined): Decimal | null {
+  const [, amount] = /^accept:(-?\d+\.\d{2})$/.exec(value ?? '') ?? [];
+  return amount === undefined ? null : D(amount);
+}
 
 // ─── Input ──────────────────────────────────────────────────────────────────
 
@@ -200,6 +213,18 @@ export interface InitialStockInput {
   opening: readonly DatedAmount[];
 }
 
+/** Live initial loads whose entry does not touch the inventory account (PERLA-U311 Q3). */
+export interface StockElsewhere {
+  count: number;
+  accounts: readonly { code: string; name: string; amount: Decimal }[];
+}
+
+/** A live entry that another import loaded (PERLA-U311 N4). */
+export interface ImportedEntry {
+  entry_number: string;
+  run_number: number;
+}
+
 export interface JournalPlanInput {
   /** Every row of the table that is not excluded. */
   rows: readonly ImportStagingRow[];
@@ -222,6 +247,15 @@ export interface JournalPlanInput {
   /** Posted automatic entries by period, without the initial stock ones. */
   autos: readonly { period_id: number; name: string; count: number }[];
   stock: InitialStockInput | null;
+  /** Code that starts every inventory account, when there are live initial loads: other inventory accounts of the file are told (N3). */
+  counted_prefix?: string | null;
+  elsewhere?: StockElsewhere | null;
+  /** By {@link JournalCandidate.id}: entries of the file that another import already loaded and still count. */
+  repeated?: ReadonlyMap<string, ImportedEntry>;
+  /** Opening portfolio already in the books with its own entries (PERLA-CARTERA Q4). */
+  portfolio?: readonly LivePortfolio[];
+  /** What the import took out and nothing it loaded replaces yet, in the last sheet that can bring it (Q2). */
+  gap?: { missing: Decimal; run_number: number; siblings: Decimal } | null;
   /** Groups the person asked to compare, although the card does not propose them. */
   picked?: readonly string[];
   /** Load only: rows the preview left out. They stay out although the reason is gone. */
@@ -417,6 +451,18 @@ const byPart = (rows: readonly Parsed[], partOf: (date: string) => string): Map<
 };
 const yearOf = (date: string): string => date.slice(0, 4);
 
+/** «2025 y 2026». */
+const both = (items: readonly string[]): string => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} y ${items[items.length - 1]}`);
+
+/** Why a line without a date leaves its number out, naming the years it takes with it. */
+function undated(dates: readonly string[]): string {
+  if (dates.length < 2) return 'una línea no trae fecha';
+  const years = [...new Set(dates.map(yearOf))].sort();
+  return years.length > 1
+    ? `una línea no trae fecha y ese número viene en ${both(years)}: no se sabe de cuál es, así que no se carga en ninguno. Escribe la fecha de esa línea`
+    : 'una línea no trae fecha y ese número viene con varias: no se sabe de cuál es';
+}
+
 /**
  * One entry per voucher; a voucher with several dates is one per date when
  * each date balances by itself. The numbers start again every year: one that
@@ -436,7 +482,7 @@ function draftsOf(rows: readonly Parsed[], input: JournalPlanInput): Draft[] {
     if (dates.length === 1) for (const p of group) p.date ??= dates[0];
     if (group.some((p) => p.date === null)) {
       const draft = draftOf(key, '', group, dates[0] ?? '', input);
-      draft.problem = { code: 'invalid_date', message: draft.problem?.code === 'invalid_date' ? draft.problem.message : dates.length > 1 ? 'una línea no trae fecha y ese número viene con varias: no se sabe de cuál es' : 'una línea no trae fecha' };
+      draft.problem = { code: 'invalid_date', message: draft.problem?.code === 'invalid_date' ? draft.problem.message : undated(dates) };
       out.push(draft);
       continue;
     }
@@ -454,6 +500,23 @@ function draftsOf(rows: readonly Parsed[], input: JournalPlanInput): Draft[] {
   }
   return out;
 }
+
+/** What tells an entry from another one in the books: number, date and total (N4). */
+export interface JournalCandidate {
+  id: string;
+  /** Voucher as {@link journalVoucherOf} leaves it. */
+  voucher: string;
+  date: string;
+  total: string;
+}
+/** Voucher of the key an entry is saved with (`import_run_items.group_key`): without its date or year. */
+export const VOUCHER_PART = '@[0-9]{4}(-[0-9]{2}-[0-9]{2})?$';
+const candidateOf = (d: Pick<Draft, 'group_key' | 'date' | 'debits'>): JournalCandidate => {
+  const total = d.debits.toFixed(2);
+  return { id: [d.group_key, d.date, total].join('|'), voucher: d.group_key, date: d.date, total };
+};
+export const journalCandidates = (input: JournalPlanInput): JournalCandidate[] =>
+  draftsOf(input.rows.map(parseRow).filter((p) => !p.total), input).filter((d) => !d.problem).map(candidateOf);
 
 /** Entries of dated rows of one voucher. `year`: only the ones of that year. */
 function draftsOfGroup(key: string, group: readonly Parsed[], input: JournalPlanInput, year: string): Draft[] {
@@ -675,7 +738,7 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     pending,
     create_periods: [],
     revert_groups: [],
-    notices: tableNotices(entries, excluded, input.shared_stores),
+    notices: [...tableNotices(entries, excluded, input.shared_stores), ...stockNotices(entries, input)],
     ...extra,
   });
 
@@ -767,6 +830,56 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     }
   }
 
+  // The next two cards say what is going to enter: neither counts what
+  // another answer already leaves out. So the load, which starts from the rows
+  // the preview left, finds the same entries and the same figure.
+  const later = leavesLater(input, stateOf);
+  const owed_choice = decisions[PORTFOLIO_OVERLAP_KIND];
+  const leaves_owed = owed_choice === JOURNAL_VALUES.exclude ? movesPortfolio(input.portfolio ?? []) : () => false;
+  // Without an answer they show the recommended one, unless a later card was
+  // already answered over them: taking them out would change what it said.
+  const suggest = decisions.period === undefined && decisions.auto_entries_overlap === undefined;
+
+  // Already in the books, from another import (N4).
+  const { repeated } = input;
+  const isRepeated = (d: Draft): boolean => !!repeated?.has(candidateOf(d).id);
+  const twice = repeated?.size ? drafts.filter((d) => isRepeated(d) && !later(d) && !leaves_owed(d)) : [];
+  if (repeated && twice.length > 0) {
+    const chosen = decisions.journal_repeated;
+    const again = repeatedAgainValue(markOfRepeated(twice));
+    const known = (d: Draft): ImportedEntry => repeated.get(candidateOf(d).id) as ImportedEntry;
+    const one = twice.length === 1;
+    add(
+      {
+        kind: 'journal_repeated',
+        message: `${one ? 'Este asiento ya está cargado' : `Estos ${thousands(twice.length)} asientos ya están cargados`} con el mismo comprobante, fecha y total: ${list(twice.map((d) => `${d.reference} (${known(d).entry_number}, importación #${known(d).run_number})`))}`,
+        options: [
+          { value: JOURNAL_VALUES.exclude, label: one ? 'Excluirlo' : 'Excluirlos', description: `Recomendada: ya ${one ? 'está' : 'están'} en tu contabilidad.` },
+          { value: again, label: one ? 'Cargarlo otra vez' : 'Cargarlos otra vez', description: `Entiendo que ${one ? 'quedará contado' : 'quedarán contados'} dos veces.` },
+        ],
+        details: { count: twice.length, accounts: twice.slice(0, MAX_REPEATED).map((d) => candidateOf(d).id), entries: twice.slice(0, MAX_REPEATED).map((d) => ({ reference: d.reference, date: d.date, total: d.debits.toFixed(2), ...known(d) })) },
+      },
+      // At load, the ones it excludes are already out: whatever is left was never asked.
+      chosen === again || (chosen === JOURNAL_VALUES.exclude && !loading),
+    );
+    if (chosen === JOURNAL_VALUES.exclude || (chosen !== again && suggest)) {
+      drop((d) => {
+        const found = later(d) ? undefined : repeated.get(candidateOf(d).id);
+        return found ? { code: 'excluded_by_decision', message: `ya está cargado: es el asiento ${found.entry_number} de la importación #${found.run_number}` } : null;
+      });
+    }
+  }
+
+  // Already in the books as opening portfolio (PERLA-O6 c.9).
+  const owed = portfolioCard(drafts.filter((d) => !later(d)), input.portfolio ?? []);
+  if (owed) {
+    // At load, the ones it excludes are already out: whatever is left was never asked.
+    add(owed.card, owed_choice === owed.load || (owed_choice === JOURNAL_VALUES.exclude && !loading));
+    if (owed_choice === JOURNAL_VALUES.exclude || (owed_choice !== owed.load && suggest)) {
+      drop((d) => (owed.touches(d) && !later(d) ? { code: 'excluded_by_decision', message: `mueve ${owed.accounts} y esa cartera ya está cargada con su asiento` } : null));
+    }
+  }
+
   // 4. Periods to create, in one card.
   const missing = new Map<string, ReturnType<typeof monthPeriodOf>>();
   for (const d of drafts) {
@@ -813,6 +926,8 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
       });
     }
   }
+  const difference = differenceCard(drafts, input);
+  if (difference) add(difference, decisions.stock_difference === difference.options[0].value);
   const stock_choice = overlap?.choice.stock ?? readAutoEntriesChoice(decisions.auto_entries_overlap)?.stock;
 
   leftOutLines(drafts, input.excluded_rows ?? [], (row_id, said) => rows.get(row_id)?.issues.push(said));
@@ -891,6 +1006,123 @@ function tableNotices(entries: readonly JournalEntryPlan[], excluded: JournalPla
       },
     },
   ];
+}
+
+/** Whether a card further on already has the answer that leaves this entry out: no period for it, or one with automatic entries. */
+function leavesLater(input: JournalPlanInput, stateOf: (date: string) => DayState): (d: Draft) => boolean {
+  const { decisions } = input;
+  const no_periods = decisions.period === JOURNAL_VALUES.exclude;
+  const no_autos = readAutoEntriesChoice(decisions.auto_entries_overlap)?.autos === 'exclude';
+  const busy = new Set(input.autos.filter((a) => a.count > 0).map((a) => a.period_id));
+  return (d) => (no_periods && 'create' in stateOf(d.date)) || (no_autos && d.period_id !== null && busy.has(d.period_id));
+}
+
+/** Entries up to the cut-off of a portfolio of the books that move its account. */
+const movesPortfolio = (portfolio: readonly LivePortfolio[]) => (d: Draft): boolean =>
+  portfolio.some((p) => d.date <= p.until && d.lines.some((l) => l.account_code.startsWith(p.prefix)));
+
+/** Entries the card of the repeated ones lists. */
+const MAX_REPEATED = 100;
+const markOfRepeated = (drafts: readonly Draft[]): string =>
+  createHash('sha256').update(JSON.stringify(drafts.map((d) => candidateOf(d).id).sort())).digest('hex').slice(0, 12);
+
+/**
+ * Entries up to the cut-off that move the account of a portfolio already
+ * loaded with its own entries: they would count it twice.
+ */
+function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfolio[]) {
+  const moves = (d: Draft, p: LivePortfolio): boolean => movesPortfolio([p])(d);
+  const found = portfolio
+    .map((p) => {
+      const own = drafts.filter((d) => moves(d, p));
+      const lines = own.flatMap((d) => d.lines).filter((l) => l.account_code.startsWith(p.prefix));
+      const net = lines.reduce((total, l) => total.plus(l.debit).minus(l.credit), ZERO);
+      const others = otherAccountsText([...new Set(lines.map((l) => l.account_code))].sort(), p.accounts);
+      return { ...p, entries: own.length, others, net: p.side === 'debit' ? net : net.negated() };
+    })
+    .filter((p) => p.entries > 0);
+  if (found.length === 0) return null;
+  const touches = (d: Draft): boolean => found.some((p) => moves(d, p));
+  const count = drafts.filter(touches).length;
+  const accounts = both(found.map((p) => `${p.label} (${p.prefix})`));
+  const load = portfolioLoadValue(found);
+  const card: Omit<JournalCard, 'impact'> = {
+    kind: PORTFOLIO_OVERLAP_KIND,
+    message:
+      `Ya cargaste cartera de apertura con su asiento y ${plural(count, 'asiento de tu archivo mueve', 'asientos de tu archivo mueven')} la misma cuenta: contaría dos veces. ` +
+      found.map((p) => `${p.label} (${p.prefix}) al ${formatDay(p.until)}: $${formatAmount(p.amount)} de tu cartera y $${formatAmount(p.net)} de estos asientos${p.others && `. ${p.others}`}`).join('. '),
+    options: [
+      { value: JOURNAL_VALUES.exclude, label: count === 1 ? 'No cargar ese asiento' : 'No cargar esos asientos', description: `Recomendada: ${accounts} se queda como está. Se dejan por fuera completos, también sus otras cuentas.` },
+      { value: load, label: count === 1 ? 'Cargarlo' : 'Cargarlos', description: `Entiendo que ${accounts} suma los dos valores.` },
+    ],
+    details: { count, accounts: found.map((p) => ({ account: p.prefix, name: p.label, cutoff_date: p.until, portfolio: p.amount.toFixed(2), entries: p.net.toFixed(2) })) },
+  };
+  return { card, touches, load, accounts };
+}
+
+/** «$1.000 menos» / «$1.000 más». */
+const lessOrMore = (difference: Decimal): string => `$${formatAmount(difference.abs())} ${difference.isNegative() ? 'más' : 'menos'}`;
+
+/**
+ * The import took out an initial stock that its entries do not bring whole,
+ * not even with this sheet (PERLA-U311 Q2): the person fixes the sheet, or
+ * accepts the difference by typing CARGAR.
+ */
+function differenceCard(drafts: readonly Draft[], input: JournalPlanInput): Omit<JournalCard, 'impact'> | null {
+  if (!input.gap) return null;
+  const { missing, run_number, siblings } = input.gap;
+  const left = drafts.reduce((rest, d) => rest.minus(d.inventory), missing.minus(siblings));
+  if (left.isZero()) return null;
+  const amount = left.toFixed(2);
+  return {
+    kind: 'stock_difference',
+    message: `La importación #${run_number} revirtió tu inventario inicial y, con esta hoja como está, el inventario queda en ${lessOrMore(left)} de lo que traían sus asientos. Mientras tanto ese mes no se puede cerrar. Corrige la hoja o acepta la diferencia`,
+    options: [{ value: stockDifferenceValue(left), label: 'Aceptar la diferencia', description: `Entiendo que mi inventario en contabilidad queda en ${lessOrMore(left)} y que lo ajusta mi contador.` }],
+    details: { missing: amount, run_number },
+    subject: amount,
+  };
+}
+
+const accountsText = (accounts: StockElsewhere['accounts']): string => list(accounts.map((a) => `${`${a.code} ${a.name}`.trim()} ($${formatAmount(a.amount)})`));
+
+/** What the person has to know of their initial stock although nothing is asked (PERLA-U311 Q3, N3). */
+function stockNotices(entries: readonly JournalEntryPlan[], input: JournalPlanInput): ImportTableNotice[] {
+  if (entries.length === 0) return [];
+  const out: ImportTableNotice[] = [];
+  const { elsewhere, counted_prefix } = input;
+  if (elsewhere && elsewhere.count > 0) out.push(elsewhereNotice(elsewhere));
+  if (counted_prefix) {
+    const group = counted_prefix.slice(0, 2);
+    const others = new Map<string, Decimal>();
+    for (const { account_code, debit, credit } of entries.flatMap((e) => e.lines)) {
+      if (!account_code.startsWith(group) || account_code.startsWith(counted_prefix)) continue;
+      others.set(account_code, (others.get(account_code) ?? ZERO).plus(debit).minus(credit));
+    }
+    if (others.size > 0) {
+      const accounts = [...others].sort(([a], [b]) => a.localeCompare(b)).map(([code, amount]) => ({ code, name: input.accounts.get(code)?.name ?? '', amount }));
+      out.push({
+        key: IMPORT_TARGET_NOTICES.inventoryOtherAccounts,
+        params: {
+          accounts: String(accounts.length),
+          message: `Tu archivo mueve inventario en ${accounts.length === 1 ? 'una cuenta distinta' : 'cuentas distintas'} de la que usa tu inventario inicial (${counted_prefix}): ${accountsText(accounts)}. No se revierte nada por ${accounts.length === 1 ? 'ella' : 'ellas'}: si es la misma mercancía que ya cargaste, contaría dos veces. Revísalo con tu contador`,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+/** Q3: also told when the entries load, where the preview could not know it. */
+export function elsewhereNotice({ count, accounts }: StockElsewhere): ImportTableNotice {
+  const value = accounts.reduce((total, a) => total.plus(a.amount), ZERO);
+  const one = count === 1;
+  return {
+    key: IMPORT_TARGET_NOTICES.initialStockElsewhere,
+    params: {
+      loads: String(count),
+      message: `${one ? '1 carga inicial de inventario no está' : `${thousands(count)} cargas iniciales de inventario no están`} en tu cuenta de inventario, por $${formatAmount(value)}: ${one ? 'está' : 'están'} en ${accountsText(accounts)}. No se ${one ? 'revierte' : 'revierten'} con esta importación y su patrimonio contaría dos veces con el de tus asientos: ${one ? 'reclasifícala o anúlala' : 'reclasifícalas o anúlalas'} en Contabilidad → Asientos`,
+    },
+  };
 }
 
 interface Overlap {
@@ -1004,6 +1236,8 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
       details: {
         periods: periods.map((p) => ({ id: p.period_id, name: p.name, count: p.count })),
         groups: with_stock ? details_groups : [],
+        // The screen offers to pick loads only to who may revert them; the server decides all the same.
+        can_void: input.may_void,
         ...(with_stock && picked.length > 0 ? { picked: picked.map((g) => g.key) } : {}),
         ...(shown ? { comparison: comparisonOf(shown) } : {}),
       },

@@ -1,11 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { lockFiscalYear, yearsOfRange } from '../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { PRESENTED_DECLARATION_STATUSES } from '../../accounting/journal-entries/journal-entry-flow.service';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { RevertBlockReason } from '../contracts/imports-contract';
+import { EntryPeriodClosedError, holdEntryPeriods, type EntityScope } from './entry-periods';
+import { IMPORT_REVERT_ENTRY_KEYS, importRevertStockKey } from '../revert/import-revert-words';
 import { readEntryChains, type EntryChainState } from './entry-reversal-chain';
-import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT, liveHistoricalEntries, type LiveHistoricalEntry } from './initial-stock-period';
+import {
+  INITIAL_STOCK_REGISTER,
+  INITIAL_STOCK_REGISTER_EFFECT,
+  displacedHistoricalEntries,
+  liveHistoricalEntries,
+  type DisplacedEntry,
+  type LiveHistoricalEntry,
+} from './initial-stock-period';
+import { inRunFamily, runFamily } from './run-family';
 import {
   EntryReversalRollbackError,
   ImportEntryReversalAdapter,
@@ -26,8 +35,10 @@ import {
  * What a run took out is written down in one item of the run
  * ({@link INITIAL_STOCK_REGISTER}) with one effect per load:
  * `ref_id` = the original entry, `compensated_by_ref_id` = the entry that made
- * it count again. That item is not something the person undoes, so the undo
- * and the counters of the run leave it out.
+ * it count again, `value_before` = inventory the entries of the import said
+ * they would bring instead and `value_after` = the difference with it that the
+ * person accepted (PERLA-U311 Q2). That item is not something the person
+ * undoes, so the undo and the counters of the run leave it out.
  */
 
 type Db = Prisma.TransactionClient;
@@ -46,10 +57,7 @@ export const INITIAL_STOCK_PAGE = 100;
 const SOURCE_TYPE = 'inventory.adjusted';
 export const CENTRAL_NAME = 'Bodega central';
 
-export interface EntityScope {
-  organization_id: number;
-  accounting_entity_id: number;
-}
+export type { EntityScope };
 
 export interface InitialStockRun {
   id: number;
@@ -81,6 +89,8 @@ export interface InitialStockLoad {
   date: string;
   /** What it leaves in the inventory accounts. */
   amount: Prisma.Decimal;
+  /** Its entry does not touch the inventory account: reverting it would not be seen there (PERLA-U311 Q3). */
+  elsewhere: boolean;
   store_id: number;
   store_name: string;
   /** Import that loaded it, if one did. */
@@ -98,7 +108,17 @@ export interface InitialStockRegisterHead {
   prefix: string;
 }
 export interface InitialStockRegister extends InitialStockRegisterHead {
-  loads: { effect_id: bigint; entry_id: number; restored_by: number | null; stock_undone: boolean }[];
+  loads: { effect_id: bigint; entry_id: number; restored_by: number | null; stock_undone: boolean; closed: boolean }[];
+}
+
+export type { DisplacedEntry };
+
+/** How the end of a load or of an undo left what one sheet took out. */
+export interface InitialStockSheet {
+  table_id: bigint;
+  restored: number;
+  waiting: number;
+  displaced: DisplacedEntry | null;
 }
 
 /** Why the effect of an entry cannot move with its own date (§6.5.1 point 1.2). */
@@ -122,9 +142,19 @@ export class InitialStockBlockedError extends Error {
     readonly reason: RevertBlockReason,
     readonly entry_id: number,
     message: string,
+    /** When the entry is not the load but the historical one. */
+    private readonly key?: string,
   ) {
     super(message);
     this.name = 'InitialStockBlockedError';
+  }
+
+  /** What the undo writes down with the reason (PERLA-U311 Q5). */
+  get message_key(): string | undefined {
+    return this.key ?? importRevertStockKey(this.reason);
+  }
+  get ref(): { ref_table: string; ref_id: number } {
+    return { ref_table: 'accounting_entries', ref_id: this.entry_id };
   }
 }
 
@@ -166,10 +196,10 @@ export class InitialStockEntries {
    */
   async live(db: Db, scope: EntityScope, prefix: string, taken: ReadonlySet<number> = new Set()): Promise<InitialStockLoad[]> {
     const rows = await importScopedQueryRaw<
-      { id: number; entry_date: Date; amount: Prisma.Decimal; store_id: number | null; store_name: string | null; run_id: number | null; run_number: number | null }[]
+      { id: number; entry_date: Date; amount: Prisma.Decimal | null; store_id: number | null; store_name: string | null; run_id: number | null; run_number: number | null }[]
     >(
       db,
-      importScopedSql`SELECT e."id", e."entry_date", COALESCE(l.amount, 0) AS amount, s."id" AS store_id, s."name" AS store_name,
+      importScopedSql`SELECT e."id", e."entry_date", l.amount, s."id" AS store_id, s."name" AS store_name,
           r."id" AS run_id, r."number" AS run_number
         FROM "accounting_entries" e
         JOIN "inventory_adjustments" a ON a."id" = e."source_id" AND a."organization_id" = e."organization_id" AND a."adjustment_type"::text = 'initial_load'
@@ -202,7 +232,8 @@ export class InitialStockEntries {
         entry_id: Number(r.id),
         chain,
         date: isoDay(new Date(r.entry_date)),
-        amount: new Prisma.Decimal(r.amount),
+        amount: new Prisma.Decimal(r.amount ?? 0),
+        elsewhere: r.amount === null,
         store_id: Number(r.store_id ?? 0),
         store_name: r.store_name ?? CENTRAL_NAME,
         run_id: r.run_id === null ? null : Number(r.run_id),
@@ -211,6 +242,20 @@ export class InitialStockEntries {
         out: out(Number(r.id)),
       }];
     });
+  }
+
+  /** Accounts where the entries of these loads left the goods, with their value (the debit side). */
+  async accountsOf(db: Db, scope: EntityScope, entry_ids: readonly number[]): Promise<{ code: string; name: string; amount: Prisma.Decimal }[]> {
+    if (entry_ids.length === 0) return [];
+    const found = await importScopedQueryRaw<{ code: string; name: string; amount: Prisma.Decimal }[]>(
+      db,
+      importScopedSql`SELECT c."code", c."name", SUM(l."debit_amount") AS amount
+        FROM "accounting_entries" e JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE e."id" = ANY(${[...entry_ids]}::int[]) AND e."accounting_entity_id" = ${scope.accounting_entity_id}
+          AND ${tenantSql({ organization_id: scope.organization_id }, 'e')} AND l."debit_amount" > 0
+        GROUP BY c."code", c."name" ORDER BY c."code"`,
+    );
+    return found.map((r) => ({ ...r, amount: new Prisma.Decimal(r.amount) }));
   }
 
   /**
@@ -264,9 +309,9 @@ export class InitialStockEntries {
     const store = { store_id: run.store_id };
     const head = await this.head(db, run, table_id);
     if (!head) return null;
-    const loads = await importScopedQueryRaw<{ id: bigint; ref_id: number; compensated_by_ref_id: number | null; stock_undone: boolean }[]>(
+    const loads = await importScopedQueryRaw<{ id: bigint; ref_id: number; compensated_by_ref_id: number | null; closed: boolean; stock_undone: boolean }[]>(
       db,
-      importScopedSql`SELECT f."id", f."ref_id", f."compensated_by_ref_id",
+      importScopedSql`SELECT f."id", f."ref_id", f."compensated_by_ref_id", (f."ref_status" IS DISTINCT FROM 'posted') AS closed,
           EXISTS (SELECT 1 FROM "accounting_entries" e
             JOIN "import_run_effects" a ON a."organization_id" = e."organization_id" AND a."kind" = 'inventory_adjustment'
               AND a."ref_id" = e."source_id" AND a."compensated_by_ref_id" IS NOT NULL
@@ -282,8 +327,48 @@ export class InitialStockEntries {
         entry_id: Number(l.ref_id),
         restored_by: l.compensated_by_ref_id === null ? null : Number(l.compensated_by_ref_id),
         stock_undone: l.stock_undone,
+        closed: l.closed,
       })),
     };
+  }
+
+  /** Imports that count as one with this one: itself, the ones it comes from and its retries (PERLA-U311 N2). */
+  async family(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id' | 'organization_id'>): Promise<Pick<InitialStockRun, 'id' | 'store_id'>[]> {
+    return (await runFamily(db, run)).map((id) => ({ id, store_id: run.store_id }));
+  }
+
+  /** What the import and its retries took out and is still out. */
+  async outstanding(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id' | 'organization_id'>): Promise<InitialStockRegister[]> {
+    const out: InitialStockRegister[] = [];
+    for (const member of await this.family(db, run)) out.push(...(await this.registers(db, member, { outstanding: true })));
+    return out.filter((r) => r.loads.some((l) => l.restored_by === null && !l.stock_undone && !l.closed));
+  }
+
+  /**
+   * Holds what the import and its retries have out, until `tx` ends: a sheet
+   * that loads instead of it and the undo that brings it back cannot cross
+   * (N2). `false` = some of it came back meanwhile.
+   */
+  async claim(tx: Db, run: Pick<InitialStockRun, 'id' | 'store_id' | 'organization_id'>, registers: readonly InitialStockRegister[]): Promise<boolean> {
+    const effects = registers.flatMap((r) => r.loads.filter((l) => l.restored_by === null && !l.closed).map((l) => l.effect_id));
+    if (effects.length === 0) return true;
+    const held = await importScopedExecuteRaw(
+      tx,
+      importScopedSql`UPDATE "import_run_effects" f SET "ref_status" = f."ref_status"
+        WHERE f."id" = ANY(${effects}::bigint[]) AND ${tenantSql({ store_id: run.store_id }, 'f')} AND f."compensated_by_ref_id" IS NULL AND f."ref_status" = 'posted'`,
+    );
+    return held === effects.length;
+  }
+
+  /** The person accepted, by typing CARGAR, what the entries of the import do not bring (Q2). */
+  async acceptGap(tx: Db, run: Pick<InitialStockRun, 'id' | 'store_id' | 'organization_id'>, prefix: string, difference: Prisma.Decimal): Promise<void> {
+    await importScopedExecuteRaw(
+      tx,
+      importScopedSql`UPDATE "import_run_effects" f SET "value_after" = ${difference.toFixed(2)}::numeric FROM "import_run_items" i
+        WHERE i."id" = f."item_id" AND i."run_id" = f."run_id" AND ${inRunFamily('i', run)} AND ${tenantSql({ store_id: run.store_id }, 'i')}
+          AND i."entity" = ${INITIAL_STOCK_REGISTER} AND i."group_key" = ${prefix} AND f."kind" = ${INITIAL_STOCK_REGISTER_EFFECT}
+          AND f."compensated_by_ref_id" IS NULL AND f."ref_status" = 'posted'`,
+    );
   }
 
   /** Sheets of the run that took loads out. `outstanding`: only the ones with a load still out. */
@@ -312,11 +397,60 @@ export class InitialStockEntries {
   }
 
   /**
-   * Historical entries of the RUN that still count and move inventory: another
-   * sheet of the same import may bring part of what a load had (point 1.4).
+   * Historical entries of the import, and of its retries, that still count and
+   * move inventory: another sheet may bring part of what a load had (point 1.4).
    */
   historical(db: Db, run: Pick<InitialStockRun, 'id' | 'organization_id'>, prefix: string, options?: { but?: readonly number[]; any?: boolean }): Promise<LiveHistoricalEntry[]> {
     return liveHistoricalEntries(db, run, prefix, options);
+  }
+
+  /** Of these entries, the ones that move inventory. */
+  async moving(db: Db, run: Pick<InitialStockRun, 'organization_id'>, prefix: string, entry_ids: readonly number[]): Promise<Set<number>> {
+    if (entry_ids.length === 0) return new Set();
+    const found = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`SELECT DISTINCT e."id" FROM "accounting_entries" e
+        JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE e."id" = ANY(${[...entry_ids]}::int[]) AND ${tenantSql({ organization_id: run.organization_id }, 'e')} AND starts_with(c."code", ${prefix})`,
+    );
+    return new Set(found.map((r) => Number(r.id)));
+  }
+
+  /** Import whose sheet took these loads out: it may be the one a retry comes from. */
+  async runOfRegister(db: Db, run: Pick<InitialStockRun, 'store_id'>, register: Pick<InitialStockRegister, 'item_id'>): Promise<InitialStockRun> {
+    const { run_id } = await db.import_run_items.findFirstOrThrow({ where: { id: register.item_id, store_id: run.store_id }, select: { run_id: true } });
+    return db.import_runs.findFirstOrThrow({
+      where: { id: run_id, store_id: run.store_id },
+      select: { id: true, public_id: true, number: true, store_id: true, organization_id: true, user_id: true },
+    });
+  }
+
+  /** Other imports of the same books whose entries bring inventory, with how much (PERLA-U311 N2). */
+  async others(db: Db, run: Pick<InitialStockRun, 'id' | 'organization_id'>, scope: EntityScope, prefix: string): Promise<{ run_number: number; amount: Prisma.Decimal }[]> {
+    const rows = await importScopedQueryRaw<{ entry_id: number; run_id: number; run_number: number; net: Prisma.Decimal }[]>(
+      db,
+      importScopedSql`SELECT e."id" AS entry_id, r."id" AS run_id, r."number" AS run_number, SUM(l."debit_amount" - l."credit_amount") AS net
+        FROM "import_run_items" i JOIN "import_runs" r ON r."id" = i."run_id"
+        JOIN "accounting_entries" e ON e."id" = i."entity_id" AND e."organization_id" = i."organization_id"
+        JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE ${tenantSql({ organization_id: scope.organization_id }, 'i')} AND i."entity" = 'journal_entries' AND i."action" = 'posted'
+          AND NOT (${inRunFamily('i', run)}) AND e."accounting_entity_id" = ${scope.accounting_entity_id}
+          AND e."status"::text IN ('posted', 'voided') AND starts_with(c."code", ${prefix})
+        GROUP BY e."id", r."id", r."number"`,
+    );
+    const chains = await readEntryChains(db, scope, rows.map((r) => Number(r.entry_id)));
+    const out = new Map<number, { run_number: number; amount: Prisma.Decimal }>();
+    for (const row of rows) {
+      if (chains.get(Number(row.entry_id))?.kind !== 'live') continue;
+      const own = out.get(Number(row.run_id)) ?? { run_number: Number(row.run_number), amount: new Prisma.Decimal(0) };
+      out.set(Number(row.run_id), { ...own, amount: own.amount.plus(row.net) });
+    }
+    return [...out.values()].filter((o) => !o.amount.isZero()).sort((a, b) => a.run_number - b.run_number);
+  }
+
+  /** Historical entries that went out and still leave something in some month: their load may not come back yet (PERLA-U311 N1). */
+  displaced(db: Db, run: Pick<InitialStockRun, 'id' | 'organization_id'>, prefix: string, only?: readonly number[]): Promise<DisplacedEntry[]> {
+    return displacedHistoricalEntries(db, run, prefix, { only });
   }
 
   /** Whether the entries of a sheet were ever published. */
@@ -358,32 +492,18 @@ export class InitialStockEntries {
   // ── Writes ─────────────────────────────────────────────────────────────────
 
   /**
-   * Holds the months of `entry_ids` until `tx` ends: the close of a month (or
-   * of the year) takes the same lock first, so it waits and then sees what was
-   * written. A month closed meanwhile throws. Before any numbering lock, the
-   * order the annual close takes them.
+   * {@link holdEntryPeriods} of the loads and, in the same call, of the
+   * historical entries that go out in their own month (PERLA-U311 Q1, N1): a
+   * closed month is a reason of the one that has it.
    */
-  async holdPeriods(tx: Db, scope: EntityScope, entry_ids: readonly number[]): Promise<void> {
-    if (entry_ids.length === 0) return;
-    const periods = await importScopedQueryRaw<{ id: number; name: string; start_date: Date; end_date: Date; entry_id: number }[]>(
-      tx,
-      importScopedSql`SELECT p."id", p."name", p."start_date", p."end_date", MIN(e."id")::int AS entry_id
-        FROM "accounting_entries" e JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id"
-        WHERE e."id" = ANY(${[...entry_ids]}::int[]) AND e."accounting_entity_id" = ${scope.accounting_entity_id}
-          AND ${tenantSql({ organization_id: scope.organization_id }, 'e')}
-        GROUP BY p."id" ORDER BY p."id"`,
-    );
-    const years = [...new Set(periods.flatMap((p) => yearsOfRange(new Date(p.start_date), new Date(p.end_date))))].sort((a, b) => a - b);
-    for (const year of years) await lockFiscalYear(tx, scope.accounting_entity_id, year);
-    for (const period of periods) {
-      // Locks the row too: under Serializable, a close committed while this waited is a conflict to run again.
-      const open = await importScopedExecuteRaw(
-        tx,
-        importScopedSql`SELECT 1 FROM "fiscal_periods" WHERE "id" = ${period.id} AND "status"::text = 'open'
-          AND ${tenantSql({ organization_id: scope.organization_id })} FOR SHARE`,
-      );
-      if (open === 0) throw new InitialStockBlockedError('period_closed', Number(period.entry_id), `el periodo ${period.name} está cerrado`);
-    }
+  async holdPeriods(tx: Db, scope: EntityScope, entry_ids: readonly number[], historical: readonly number[] = []): Promise<void> {
+    await holdEntryPeriods(tx, scope, [...historical, ...entry_ids]).catch(async (error: unknown) => {
+      if (!(error instanceof EntryPeriodClosedError)) throw error;
+      const own = [...(await this.facts(tx, scope, historical)).values()].find((f) => f.period_id === Number(error.period.id));
+      throw own
+        ? new InitialStockBlockedError('period_closed', own.id, error.message, IMPORT_REVERT_ENTRY_KEYS.own_month)
+        : new InitialStockBlockedError('period_closed', error.entry_id, error.message);
+    });
   }
 
   /**
@@ -399,6 +519,8 @@ export class InitialStockEntries {
     prefix: string,
     entry_ids: readonly number[],
     amounts: ReadonlyMap<number, Prisma.Decimal>,
+    /** Inventory that every sheet of the import brings instead of them. */
+    expected: Prisma.Decimal,
     attempt?: EntryReversalAttempt,
   ): Promise<void> {
     if (entry_ids.length === 0) return;
@@ -411,8 +533,8 @@ export class InitialStockEntries {
       if (done.reason === 'already_reverted') continue;
       await importScopedExecuteRaw(
         tx,
-        importScopedSql`INSERT INTO "import_run_effects" ("run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id", "amount", "ref_status")
-          SELECT i."run_id", i."store_id", i."organization_id", i."id", ${INITIAL_STOCK_REGISTER_EFFECT}, 'accounting_entries', ${entry_id}::int, ${amounts.get(entry_id)?.toFixed(2) ?? null}::numeric, 'posted'
+        importScopedSql`INSERT INTO "import_run_effects" ("run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id", "amount", "value_before", "ref_status")
+          SELECT i."run_id", i."store_id", i."organization_id", i."id", ${INITIAL_STOCK_REGISTER_EFFECT}, 'accounting_entries', ${entry_id}::int, ${amounts.get(entry_id)?.toFixed(2) ?? null}::numeric, ${expected.toFixed(2)}::numeric, 'posted'
           FROM "import_run_items" i
           WHERE i."id" = ${item_id} AND ${tenantSql({ store_id: run.store_id }, 'i')}
             AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f WHERE f."item_id" = i."id" AND f."ref_id" = ${entry_id} AND f."kind" = ${INITIAL_STOCK_REGISTER_EFFECT} AND f."compensated_by_ref_id" IS NULL)`,
@@ -489,25 +611,29 @@ export class InitialStockEntries {
    * moves inventory counts any more, whether it was never published or it was
    * undone. A load that does not fit waits by itself: the others come back.
    * Idempotent and resumable: `page` opens one transaction per page. Returns,
-   * by sheet, how many loads came back and how many still wait.
+   * by sheet, how many loads came back and how many still wait, and the entry
+   * voided out of its own month that holds them all (PERLA-U311 N1).
    */
   async settle(
     db: Db,
     run: InitialStockRun,
     page: <T>(fn: (tx: Db, attempt: EntryReversalAttempt) => Promise<T>) => Promise<T>,
-  ): Promise<{ table_id: bigint; restored: number; waiting: number }[]> {
-    const out: { table_id: bigint; restored: number; waiting: number }[] = [];
+  ): Promise<InitialStockSheet[]> {
+    const out: InitialStockSheet[] = [];
     for (const { table_id } of await this.heads(db, run)) {
-      const sheet = { table_id, restored: 0, waiting: 0 };
+      const sheet: InitialStockSheet = { table_id, restored: 0, waiting: 0, displaced: null };
       out.push(sheet);
       // Found blocked by its own write (it moved while this went on).
       const refused = new Set<number>();
       for (;;) {
         const step = await page(async (tx, attempt) => {
           const register = await this.register(tx, run, table_id);
-          if (!register || (await this.historical(tx, run, register.prefix, { any: true })).length > 0) return { done: true, restored: 0, waiting: 0 };
+          if (!register || (await this.historical(tx, run, register.prefix, { any: true })).length > 0) return { done: true, restored: 0, waiting: 0, displaced: null };
           const scope = await this.scopeOf(tx, run, register);
           const found = scope ? await this.toRestore(tx, scope, register) : { entry_ids: [], held: [] };
+          const wanted = found.entry_ids.length + found.held.length;
+          const [displaced] = wanted > 0 ? await this.displaced(tx, run, register.prefix) : [];
+          if (displaced) return { done: true, restored: 0, waiting: wanted, displaced };
           const ids = found.entry_ids.filter((id) => !refused.has(id));
           const waiting = found.held.length + (found.entry_ids.length - ids.length);
           const part = ids.slice(0, INITIAL_STOCK_PAGE);
@@ -515,15 +641,16 @@ export class InitialStockEntries {
           const left = ids.length - part.length;
           // A load that never got its entries starts from zero the next time.
           if (left === 0 && waiting === 0) await ((await this.published(tx, run, table_id)) ? this.close(tx, run, register) : this.forget(tx, run, register));
-          return { done: left === 0, restored: part.length, waiting };
+          return { done: left === 0, restored: part.length, waiting, displaced: null };
         }).catch((error: unknown) => {
           if (!(error instanceof InitialStockBlockedError) || refused.has(error.entry_id)) throw error;
           this.logger.warn(`import ${run.public_id}: initial stock not restored: ${error.message}`);
           refused.add(error.entry_id);
-          return { done: false, restored: 0, waiting: 0 };
+          return { done: false, restored: 0, waiting: 0, displaced: null };
         });
         sheet.restored += step.restored;
         sheet.waiting = step.waiting;
+        sheet.displaced = step.displaced;
         if (step.done) break;
       }
       if (sheet.waiting > 0) this.logger.warn(`import ${run.public_id}: ${sheet.waiting} initial loads wait to count again`);

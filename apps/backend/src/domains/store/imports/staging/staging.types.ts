@@ -59,6 +59,12 @@ export const IMPORT_TARGET_NOTICES = {
   organizationAccounting: 'imports.notice.organization_accounting',
   /** Initial stock an import took out and could not bring back (§6.5.1 point 1.3). */
   initialStockWaiting: 'imports.notice.initial_stock_waiting',
+  /** Inventory that a sheet did not bring and its import took out (PERLA-U311 Q2). */
+  initialStockMissing: 'imports.notice.initial_stock_missing',
+  /** Initial loads whose entry is not in the inventory account (PERLA-U311 Q3). */
+  initialStockElsewhere: 'imports.notice.initial_stock_elsewhere',
+  /** Entries that move inventory in accounts the initial stock does not use (PERLA-U311 N3). */
+  inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);

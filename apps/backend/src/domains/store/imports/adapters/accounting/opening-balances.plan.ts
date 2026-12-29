@@ -398,6 +398,8 @@ export interface OpeningPlanInput {
   not_ready: readonly { code: string; message: string }[];
   /** What the run or the store already has of each module. */
   has: { stock: boolean; receivables: boolean; payables: boolean };
+  /** Load only: rows the preview left out. */
+  kept_out?: ReadonlySet<number>;
 }
 
 export interface OpeningLine {
@@ -578,6 +580,13 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
   if (overlap && decisions.opening_overlap === OPENING_VALUES.skip) {
     cards.push(overlap);
     for (const p of all) skip(p, 'excluded_by_decision', 'No se carga: elegiste no sumar saldos iniciales a los asientos que ya tienes.');
+    return finish();
+  }
+
+  // They said «Cancelar» and what the card named is gone: what they left out stays out.
+  const left = [decisions.opening_exists, decisions.opening_overlap].includes(OPENING_VALUES.skip);
+  if (left && all.length > 0 && input.kept_out && all.every((p) => input.kept_out!.has(p.row.id))) {
+    for (const p of all) skip(p, 'excluded_by_decision', 'No se carga: quedó por fuera al revisar la importación.');
     return finish();
   }
 

@@ -86,3 +86,8 @@ export function isPickedInitialStock(value: string, options: readonly { value: s
     return offered !== null && offered.stock !== null && offered.autos === choice.autos;
   });
 }
+
+/** «Cargarlos otra vez» of `journal_repeated`: the mark says which entries, so with others the card asks again. */
+const REPEATED_AGAIN = 'load_anyway:';
+export const repeatedAgainValue = (mark: string): string => `${REPEATED_AGAIN}${mark}`;
+export const isRepeatedAgain = (value: string): boolean => value.startsWith(REPEATED_AGAIN);

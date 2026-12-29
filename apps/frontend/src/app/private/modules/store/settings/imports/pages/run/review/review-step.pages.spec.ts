@@ -1176,11 +1176,14 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       http.expectNone((req) => /analyze|ai-read|reread/.test(req.url));
     });
 
-    it('los tres avisos contables se ven con el texto del servidor', async () => {
+    it('los avisos contables se ven con el texto del servidor', async () => {
       const said = {
         journal_entries: 'Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados',
         organization_accounting: 'Esta contabilidad es de la organización: afecta a 4 tiendas',
         initial_stock_waiting: 'Faltan 2 cargas de inventario inicial por volver a contar',
+        initial_stock_missing: 'Faltan $300 de inventario: no podrás cerrar ese mes',
+        initial_stock_elsewhere: '1 carga inicial de inventario no está en tu cuenta de inventario',
+        inventory_other_accounts: 'Tu archivo mueve inventario en una cuenta distinta',
       };
       const notices = Object.entries(said).map(([key, message]) => ({ key: `imports.notice.${key}`, params: { message } }));
       await open({ tables: [opening({ target: 'journal_entries', movement: 'journal_entry', notices })] });

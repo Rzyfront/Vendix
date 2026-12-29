@@ -187,6 +187,13 @@ class MemoryRevertStore extends ImportRevertStore {
     }
   }
 
+  async reviveItems(_db: ImportApplyDb, run: ImportRevertRunRow, ids: readonly number[]) {
+    for (const id of ids) Object.assign(this.item(id), { revert_status: 'pending', revert_reason: null, revert_message: null, revert_ref: null, revert_id: null, reverted_at: null });
+    const row = this.state.runs.get(run.id);
+    if (row?.status === 'reverted') row.status = 'partially_reverted';
+    return structuredClone(row ?? run);
+  }
+
   async effects(_db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[]) {
     const ids = new Set(itemIds);
     return this.effectsList.filter((e) => e.run_id === run.id && ids.has(e.item_id));
@@ -240,6 +247,11 @@ class MemoryRevertStore extends ImportRevertStore {
   /** Who closed each request, by gate. */
   closed: Record<number, { by: string | null; reason: string | null }> = {};
   written: { kind: 'adjustment' | 'entry'; total: number; first: { id: number; number: string | null }[] }[] = [];
+
+  readonly facts = new Map<number, { entry_number: string; month: string; amount: string }>();
+  async entryFacts(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    return new Map(ids.flatMap((id) => (this.facts.has(id) ? [[id, this.facts.get(id)!] as const] : [])));
+  }
 
   async names(_db: ImportApplyDb, _run: ImportRevertRunRow, products: readonly number[], sizes: readonly number[]) {
     const pick = (from: Record<number, string>, ids: readonly number[]) =>
@@ -2036,6 +2048,76 @@ describe('job: transactions, retries and pages', () => {
     expect(h.statuses([1, 2])).toEqual(['1:blocked/stock_moved_after', '2:reverted']);
     // Rolled back: the record the adapter deleted before throwing is back.
     expect(h.store.state.alive.has('inventory_adjustments:600')).toBe(true);
+  });
+
+  it('a block about an entry says month, entry, value and the way out: in the preview and in what the undo leaves (PERLA-U311 Q5)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    h.store.facts.set(77, { entry_number: 'AE-77', month: 'Octubre 2026', amount: '$1.000' });
+    const handler = h.handler('journal_entries');
+    const ref = { ref_table: 'accounting_entries', ref_id: 77 };
+    handler.blocked.set(1, { reason: 'period_closed', message_key: 'imports.revert.entry.stock_period_closed', ref });
+    const said = async () => (await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.blocked_records.map((b) => b.message);
+    expect(await said()).toEqual([expect.stringMatching(/AE-77 por \$1\.000.*Octubre 2026.*Deshaz primero la importación del inventario y después estos asientos, o reabre Octubre 2026/)]);
+    // Found by the writer: the error carries the same key and entry.
+    handler.errors.set(2, [Object.assign(new Error('x'), { name: 'InitialStockBlockedError', reason: 'period_closed', message_key: 'imports.revert.entry.own_month_closed', ref })]);
+    await h.undo({ scope: 'all' });
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/period_closed', '2:blocked/period_closed']);
+    expect(h.store.state.items.get(2)).toMatchObject({ revert_message: 'imports.revert.entry.own_month_closed', revert_ref: ref });
+  });
+
+  it('the number, the month and the value of an entry, only for who can read the entries: on screen, in the file and in the notices (PERLA-U311 Q5)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    h.store.facts.set(77, { entry_number: 'AE-77', month: 'Octubre 2026', amount: '$1.000' });
+    const handler = h.handler('journal_entries');
+    handler.blocked.set(1, { reason: 'period_closed', message_key: 'imports.revert.entry.own_month_closed', ref: { ref_table: 'accounting_entries', ref_id: 77 } });
+    const notices = jest.fn(async (_run: unknown, _undoing: unknown, _db: unknown, may_read?: boolean) => [may_read ? 'con valor' : 'sin valor']);
+    Object.assign(handler, { revertNotices: notices });
+    const undoes = ['store:imports:use', 'store:imports:revert', 'store:accounting:journal_entries:void'];
+    const seen = async (...more: string[]) => {
+      const user = { permissions: [...undoes, ...more] };
+      const { preview } = await h.as(user, () => h.service.preview(RUN_UUID, { scope: 'all' }));
+      const book = new Workbook();
+      await book.xlsx.load((await h.as(user, () => h.service.blockedFile(RUN_UUID, { scope: 'all' }))).buffer as never);
+      return { screen: preview.blocked_records[0].message, file: String(book.worksheets[0].getRow(2).getCell(6).value), notices: preview.notices.filter((n) => n.endsWith('valor')) };
+    };
+    const generic = 'Mueve inventario y su mes está cerrado: reábrelo en Contabilidad y vuelve a deshacer';
+    expect(await seen()).toEqual({ screen: generic, file: generic, notices: ['sin valor'] });
+    const whole = expect.stringMatching(/AE-77 por \$1\.000 es de Octubre 2026/);
+    expect(await seen('store:accounting:journal_entries:read')).toEqual({ screen: whole, file: whole, notices: ['con valor'] });
+  });
+
+  it('an undone import with an entry that counts again: only that one is undone, once (PERLA-U311 N1)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 600);
+    h.addItem(journal, 2, 'journal_entries', 601);
+    const handler = h.handler('journal_entries');
+    let again: number[] = [];
+    Object.assign(handler, { countsAgain: async () => again });
+    await h.undo({ scope: 'all' });
+    expect(h.store.run().status).toBe('reverted');
+    expect(await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })))).toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
+    again = [2];
+    const before = h.store.snapshot();
+    expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview).toMatchObject({ to_revert: 1 });
+    expect(h.store.snapshot()).toEqual(before);
+    handler.calls.length = 0;
+    await h.undo({ scope: 'all' });
+    again = [];
+    expect([handler.calls.flatMap((c) => c.ids), h.statuses([1, 2]), h.store.run().status]).toEqual([[2], ['1:reverted', '2:reverted'], 'reverted']);
+    // Out of time it stays as it is.
+    again = [2];
+    h.clock.advance(10 * DAY);
+    expect(await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })))).toMatchObject({ errorCode: 'IMPORT_UNDO_WINDOW_CLOSED' });
   });
 
   it('undo in parts twice: completed → partially_reverted → reverted', async () => {

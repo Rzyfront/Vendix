@@ -1003,7 +1003,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         const cards = (kind: string) => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === kind && c.status !== 'obsolete');
-        const decide = (card: any, value: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value } as any));
+        const decide = (card: any, value: string, typed_confirmation?: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
         const seen = () => (portfolio.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
         return { w, run, tableId, portfolioId, question, subledgersCard, decisionCards, again, cards, decide, seen };
@@ -1056,7 +1056,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         expect(subledgersCard).toHaveBeenLastCalledWith(expect.anything(), run.id, [7]);
-        const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open');
+        const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open')!;
         stock.validateRows.mockClear();
         await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'yes' } as any));
         expect(stock.validateRows).toHaveBeenCalledTimes(1);
@@ -1078,6 +1078,37 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         t.decisionCards.mockResolvedValue(all.slice(0, 2));
         await t.again();
         expect(t.cards(DOUBLE).map((c: any) => [c.suggested.details.message, c.status])).toEqual([['general', 'resolved'], ['account:1435', 'resolved']]);
+      });
+
+      it.each([
+        ['portfolio_overlap', 'load:1305=70.00/100.00', (...a: string[]) => a.map((account) => ({ account, entries: '70.00' }))],
+        ['journal_repeated', 'load_anyway:0123456789ab', (...a: string[]) => a],
+      ])('%s: lo respondido se conserva mientras la tarjeta diga lo mismo; con otra cuenta u otro asiento vuelve a preguntar', async (kind, load, accounts) => {
+        const t = await opening();
+        const card = (listed: string[], value = load) => t.decisionCards.mockResolvedValue([{ kind, impact: 'high', message: 'x', options: [option('exclude'), option(value)], details: { count: listed.length, accounts: accounts(...listed) } }]);
+        const status = () => t.cards(kind).map((c: any) => c.status);
+        for (const answer of ['exclude', load]) {
+          card(['1305', '2205']);
+          await t.again();
+          const [open] = t.cards(kind);
+          if (answer === load) await expect(t.decide(open, load)).rejects.toBeInstanceOf(VendixHttpException);
+          await t.decide(open, answer, answer === load ? 'CARGAR' : undefined);
+          await t.again();
+          expect(status()).toEqual(['resolved']);
+          // Fewer of the ones it named: «No cargarlos» still covers them.
+          card(['1305']);
+          await t.again();
+          expect(status()).toEqual(['resolved']);
+          card(['1305', '1330']);
+          await t.again();
+          expect(status()).toEqual(['open']);
+        }
+        // Another figure is another answer.
+        card(['1305', '1330']);
+        await t.decide(t.cards(kind)[0], load, 'CARGAR');
+        card(['1305', '1330'], `${load}9`);
+        await t.again();
+        expect(status()).toEqual(['open']);
       });
 
       it('«Cargar igual» en el doble conteo pide escribir CARGAR', async () => {
@@ -1312,6 +1343,13 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       );
       expect(await after(BigInt(9_999))).toBe(true);
       expect(await after(tableId)).toBe(false);
+      // The one that asks about the inventory the entries do not bring also depends on the other sheets.
+      const [card] = w.db.rows('import_decisions', { kind: 'auto_entries_overlap' });
+      card.status = 'obsolete';
+      expect(await after(BigInt(9_999))).toBe(false);
+      card.kind = 'stock_difference';
+      card.status = 'open';
+      expect(await after(BigInt(9_999))).toBe(true);
     });
 
     it('los totales del balance salen en la tabla, se reemplazan al validar otra vez y respetan los demás avisos', async () => {
@@ -1331,6 +1369,32 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '1.000' } }]);
       difference = '0';
       expect(await notices()).toEqual([other, { key: 'imports.notice.opening_totals', params: { debits: '5.000', credits: '4.000', difference: '0' } }]);
+    });
+
+    it('el inventario que falta o que espera: las cifras y el asiento, solo a quien puede leer asientos (u5-33)', async () => {
+      const w = build({ handlers: [products, balances] });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505']], OPENING);
+      const other = { key: 'imports.notice.remembered', params: { date: '2026-12-04' } };
+      w.db.rows('import_tables', { id: tableId })[0].decided_by = {
+        notices: [
+          other,
+          { key: 'imports.notice.initial_stock_missing', params: { amount: '300.00', message: 'Faltan $300 de inventario', general: 'Falta inventario en tu contabilidad' } },
+          { key: 'imports.notice.initial_stock_waiting', params: { loads: '1', message: 'el asiento AE-2026-000007, de Octubre 2026', general: 'Falta 1 carga' } },
+        ],
+      };
+      const seen = async (extra: string[]) =>
+        (await asUser({ ...AUTHOR, permissions: [...AUTHOR.permissions, ...extra] }, async () => w.view.view(await w.access.reload(run)))).tables[0].notices;
+      expect(AUTHOR.permissions).not.toContain('store:accounting:journal_entries:read');
+      expect(await seen([])).toEqual([
+        other,
+        { key: 'imports.notice.initial_stock_missing', params: { message: 'Falta inventario en tu contabilidad' } },
+        { key: 'imports.notice.initial_stock_waiting', params: { message: 'Falta 1 carga' } },
+      ]);
+      expect(await seen(['store:accounting:journal_entries:read'])).toEqual([
+        other,
+        { key: 'imports.notice.initial_stock_missing', params: { amount: '300.00', message: 'Faltan $300 de inventario' } },
+        { key: 'imports.notice.initial_stock_waiting', params: { loads: '1', message: 'el asiento AE-2026-000007, de Octubre 2026' } },
+      ]);
     });
 
     it('cuando cambia el PUC de la importación, el balance se valida otra vez; con productos no', async () => {
@@ -2673,6 +2737,18 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(w.view.canConfirm(record, tables, sources, [], counts(52_000))).toBe(false);
     // Excluding rows to get under the cap is a way out.
     expect(w.view.canConfirm(record, tables, sources, [], counts(52_000, 2_000))).toBe(true);
+  });
+
+  it('una hoja con todo por fuera que solo acepta la diferencia de inventario se carga, no se guarda (PERLA-U311 Q2)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const record = await asUser(AUTHOR, () => w.access.reload(run));
+    const [tables, sources] = [await w.view.tables(run.id), await w.view.sources(run.id)];
+    const out = new Map([[tableId.toString(), { total: 1, create: 0, update: 0, skip: 0, error: 0, warning: 0, excluded: 1 }]]);
+    const accepting = new Set([tableId.toString()]);
+    const mode = (ids?: Set<string>) => w.view.confirmMode(record, tables, [], out, ids);
+    expect([mode(), mode(accepting)]).toEqual(['save_only', 'load']);
+    expect(w.view.canConfirm(record, tables, sources, [], out, accepting)).toBe(true);
   });
 
   it('GET …/decisions y la vista sirven las tarjetas con id y opciones; relations[] lleva decision_id', async () => {

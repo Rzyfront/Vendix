@@ -332,7 +332,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
       'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers',
-      'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'puc_seed', 'puc_intermediate',
+      'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];
     const where = { sheet: '', column: '' };
@@ -342,6 +342,32 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(texts.every((text) => text.title !== 'Necesitamos que elijas cómo seguir')).toBeTrue();
     const own = importDecisionFixture({ kind: 'opening_exists', details: { message: 'Ya cargaste saldos al 31/12/2026' } });
     expect(importDecisionText(own, where).title).toBe('Ya cargaste saldos al 31/12/2026');
+  });
+
+  describe('asientos históricos (u5-33): CARGAR solo cuando algo queda dos veces o con diferencia', () => {
+    const cases: [ImportDecisionView['kind'], string, RegExp | null][] = [
+      ['journal_repeated', 'exclude', null],
+      ['journal_repeated', 'load_anyway:0a1b2c3d4e5f', /dos veces/],
+      ['stock_difference', 'accept:300.00', /diferencia/],
+      ['portfolio_overlap', 'included:100.00:100.00', null],
+      ['portfolio_overlap', 'included:80.00:100.00', /sin asiento.*diferencia/],
+      ['portfolio_overlap', 'post:0.00', null],
+      ['portfolio_overlap', 'post:100.00', /los dos valores/],
+      ['portfolio_overlap', 'exclude', null],
+      ['portfolio_overlap', 'load:1305=100.00/80.00', /los dos valores/],
+    ];
+    for (const [kind, value, consequence] of cases) {
+      it(`${kind} · ${value}`, () => {
+        const el = show({ kind, impact: 'high', requires_typed_confirmation: true, options: [{ value, label: 'Esta' }] });
+        el.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+        fixture.detectChanges();
+        button(el, 'Guardar decisión').click();
+        fixture.detectChanges();
+        expect(!!el.querySelector('app-input')).toBe(!!consequence);
+        expect(answers).toEqual(consequence ? [] : [{ value }]);
+        if (consequence) expect(el.querySelector('[data-testid="consequence"]')!.textContent).toMatch(consequence);
+      });
+    }
   });
 
   it('cartera con documentos repetidos: lo que se acepta con CARGAR habla de documentos, no de inventario', () => {
@@ -410,13 +436,18 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
         details: { groups, ...details },
       });
 
-    it('sin permiso para anular asientos no se ofrece elegir cargas; con otro motivo, sí', () => {
-      const loads = [load('r1s1'), load('d9s2', { selected: false })];
-      const picker = (message: string): Element | null => overlap(loads, { message }).querySelector('app-import-stock-loads-picker');
-      expect(picker('Tu archivo mueve inventario. Revertir la carga inicial dejaría el inventario en −300')).not.toBeNull();
-      for (const books of ['', ' de la organización']) {
-        TestBed.resetTestingModule();
-        expect(picker(`Tu archivo mueve inventario. No tienes permiso para anular asientos${books}: pide a quien lo tenga que revierta la carga inicial`)).toBeNull();
+    describe('elegir cargas depende del permiso que dice el servidor, no de cómo lo redacta (u5-44)', () => {
+      const none = [load('r1s1', { selected: false }), load('d9s2', { selected: false })];
+      const cases: [string, boolean, string, object[]][] = [
+        ['sin permiso y sin ninguna sugerida', false, 'No tienes permiso para anular asientos: pide a quien lo tenga', none],
+        ['sin permiso, con otra redacción', false, 'Pídele a tu contador que revierta la carga inicial', [load('r1s1'), load('d9s2', { selected: false })]],
+        ['con permiso y sin ninguna sugerida', true, 'Tu archivo mueve inventario', none],
+        ['con permiso, aunque el mensaje traiga la frase', true, 'No tienes permiso para anular asientos', none],
+      ];
+      for (const [name, can_void, message, loads] of cases) {
+        it(`${name}: ${can_void ? 'sale' : 'no sale'} el selector`, () => {
+          expect(!!overlap(loads, { message, can_void }).querySelector('app-import-stock-loads-picker')).toBe(can_void);
+        });
       }
     });
 

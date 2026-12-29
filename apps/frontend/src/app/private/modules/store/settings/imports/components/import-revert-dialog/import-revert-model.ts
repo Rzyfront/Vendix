@@ -33,7 +33,8 @@ export function canUndoImport(view: ImportRunView, can: (permission: string) => 
     IMPORT_ENABLED_SCOPE.undo &&
     importRunOffersUndo(
       {
-        status,
+        // Undone, and something of it counts again: only that is left to undo.
+        status: view.counts_again ? 'partially_reverted' : status,
         undo_until,
         created: counters.created,
         updated: counters.updated,

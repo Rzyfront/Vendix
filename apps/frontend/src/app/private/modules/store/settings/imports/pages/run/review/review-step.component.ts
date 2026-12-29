@@ -1486,6 +1486,9 @@ export class ReviewStepComponent {
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
           break;
         case 'imports.notice.initial_stock_waiting':
+        case 'imports.notice.initial_stock_missing':
+        case 'imports.notice.initial_stock_elsewhere':
+        case 'imports.notice.inventory_other_accounts':
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
           break;
       }

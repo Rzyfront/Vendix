@@ -269,14 +269,17 @@ export async function voidEntryWithReversal(
     },
   });
 
-  // Create reversed lines (swap debit/credit)
+  // Create reversed lines (swap debit/credit). `copyReversedLines`
+  // (imports/accounting/import-entry-reversal.adapter.ts) writes these same
+  // lines in SQL for big entries: whoever changes one has to change the other.
   const original_lines = entry.accounting_entry_lines;
   if (original_lines && original_lines.length > 0) {
     await tx.accounting_entry_lines.createMany({
       data: original_lines.map((line) => ({
         entry_id: reversal_entry.id,
         account_id: line.account_id,
-        description: `Reversal: ${line.description || ''}`.trim(),
+        // By characters, as the column (500) and `left()` count them.
+        description: Array.from(`Reversal: ${line.description || ''}`.trim()).slice(0, 500).join(''),
         debit_amount: line.credit_amount, // Swap
         credit_amount: line.debit_amount, // Swap
         // The reversal keeps the third party of each line (C-02), so the
