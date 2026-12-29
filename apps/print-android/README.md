@@ -34,8 +34,10 @@ ella a los pocos segundos.
 ## Límites conocidos
 
 - Dos impresoras USB del mismo modelo en un equipo se ven como una sola.
-- Por USB se ven las que se anuncian como impresora y las que se anuncian como equipo del fabricante (muchas Epson TM). Las que
-  van por un adaptador de puerto serie, no.
+- Por USB se ven las que se anuncian como impresora y las que se anuncian como equipo del fabricante (muchas Epson TM). Un
+  adaptador de puerto serie puede salir en la lista, pero no está soportado.
+- Una Bluetooth que contestaba y se calla al final de la hoja queda «por verificar», porque el final pudo no llegarle. De una que
+  nunca contesta su estado no se puede saber: queda «Impreso».
 - Si el equipo se reinicia y tiene PIN, patrón o clave, no imprime hasta que alguien lo desbloquee una vez: antes, Android
   guarda bajo llave los datos de la app. Lo que llegue mientras tanto sale después.
 - Una Bluetooth o USB aparece «Emparejada» o «Conectada»: sin imprimir no se sabe si está encendida o tiene papel.

@@ -137,7 +137,7 @@ pub struct PrinterView {
     pub paper_mm: u32,
     /// La elegida aquí; sin ella, la de Vendix o 203.
     pub dpi: Option<u32>,
-    /// «Cocina · 80 mm», como la tienda la ve.
+    /// «Cocina · 80 mm», como la tienda la ve, y si ese papel no es el de aquí.
     pub in_vendix: Option<String>,
 }
 
@@ -266,7 +266,13 @@ impl Shared {
             dpi: p.dpi.map(Dpi::number),
             in_vendix: self.configured(&p.key).map(|c| {
                 let off = if c.is_active { "" } else { " · apagada" };
-                format!("{} · {} mm{off}", c.name, c.paper_width_mm)
+                // El papel de aquí solo vale para la prueba y para proponerlo la primera vez.
+                let other = if c.paper_width_mm == p.roll.paper_mm() {
+                    ""
+                } else {
+                    ". No es el mismo papel de aquí: las comandas salen con el de Vendix."
+                };
+                format!("{} · {} mm{off}{other}", c.name, c.paper_width_mm)
             }),
         }
     }
@@ -538,8 +544,14 @@ mod tests {
     /// Android de mentira: una impresora con cable que guarda lo que recibe.
     #[derive(Default)]
     struct Fake {
-        /// Respuestas a cada pregunta de estado; al acabarse, no contesta.
-        answers: Mutex<VecDeque<u8>>,
+        /// Respuesta a cada pregunta de estado; al acabarse, no contesta.
+        answers: Mutex<VecDeque<Option<u8>>>,
+        /// Lo que ya contestó y nadie ha leído.
+        unread: Mutex<VecDeque<u8>>,
+        /// Una respuesta de antes de la hoja, que llega cuando ya se está enviando.
+        late: Option<u8>,
+        /// Después de la hoja no recibe nada más.
+        gone: bool,
         asked: Mutex<usize>,
         paper: Mutex<Vec<u8>>,
         off: bool,
@@ -566,9 +578,15 @@ mod tests {
         }
         fn send(&self, bytes: Vec<u8>) -> Result<(), Trouble> {
             if bytes.len() <= 3 {
+                if self.gone && !lock(&self.paper).is_empty() {
+                    return Err("Dejó de recibir.".to_owned().into());
+                }
                 *lock(&self.asked) += 1;
+                let answer = lock(&self.answers).pop_front().flatten();
+                lock(&self.unread).extend(answer);
                 return Ok(());
             }
+            lock(&self.unread).extend(self.late);
             let cut = lock(&self.cut).take();
             lock(&self.paper).extend(&bytes[..cut.unwrap_or(bytes.len())]);
             if cut.is_some() {
@@ -578,7 +596,7 @@ mod tests {
             }
         }
         fn receive(&self, _: u32) -> Result<Option<u8>, Trouble> {
-            Ok(lock(&self.answers).pop_front())
+            Ok(lock(&self.unread).pop_front())
         }
         fn disconnect(&self) -> Result<(), Trouble> {
             Ok(())
@@ -601,30 +619,29 @@ mod tests {
     }
 
     const DATA: &[u8] = b"una hoja completa";
+    const RADIO: &str = "Bluetooth 00:11:22:33:44:55";
+
+    fn answering(answers: &[Option<u8>]) -> Fake {
+        Fake {
+            answers: Mutex::new(answers.iter().copied().collect()),
+            ..Fake::default()
+        }
+    }
 
     #[test]
     fn a_cable_printer_follows_the_same_rules_as_a_network_one() {
         // Lista, avisa que terminó y sigue con papel.
-        let ok = Fake {
-            answers: Mutex::new([0x12, 0x12, 0x00, 0x12, 0x12].into()),
-            ..Fake::default()
-        };
+        let ok = answering(&[Some(0x12), Some(0x12), Some(0x00), Some(0x12), Some(0x12)]);
         assert_eq!(cable::send(&ok, "USB 0416:5011", DATA), Ok(false));
         assert_eq!((lock(&ok.paper).as_slice(), *lock(&ok.asked)), (DATA, 5));
 
         // Sin papel no se manda nada y es seguro que no salió.
-        let empty = Fake {
-            answers: Mutex::new([0x72].into()),
-            ..Fake::default()
-        };
+        let empty = answering(&[Some(0x72)]);
         let fault = cable::send(&empty, "USB 0416:5011", DATA).unwrap_err();
         assert!(!fault.doubtful && fault.text.contains("sin papel") && lock(&empty.paper).is_empty());
 
         // Se acabó el papel a mitad: es una duda.
-        let halfway = Fake {
-            answers: Mutex::new([0x12, 0x12, 0x00, 0x72].into()),
-            ..Fake::default()
-        };
+        let halfway = answering(&[Some(0x12), Some(0x12), Some(0x00), Some(0x72)]);
         assert!(cable::send(&halfway, "USB 0416:5011", DATA).unwrap_err().doubtful);
 
         // Se cortó a mitad: otra duda. Apagada: seguro que no salió.
@@ -658,12 +675,41 @@ mod tests {
     }
 
     #[test]
-    fn a_bluetooth_printer_that_stops_answering_may_miss_the_end() {
-        let fake = Fake {
-            answers: Mutex::new([0x12, 0x12].into()),
-            ..Fake::default()
+    fn a_bluetooth_printer_that_stops_answering_is_a_doubt() {
+        let ready = [Some(0x12), Some(0x12)];
+        let fault = cable::send(&answering(&ready), RADIO, DATA).unwrap_err();
+        assert!(fault.doubtful && fault.text.contains("dejó de contestar"), "{fault:?}");
+
+        // Una respuesta de antes de la hoja, que llega tarde, no confirma nada.
+        let late = Fake {
+            late: Some(0x12),
+            ..answering(&ready)
         };
-        assert_eq!(cable::send(&fake, "Bluetooth 00:11:22:33:44:55", DATA), Ok(true));
+        assert!(cable::send(&late, RADIO, DATA).unwrap_err().doubtful);
+
+        // Las económicas que contestan su estado, pero no `GS r`, siguen dando «Impreso».
+        let cheap = answering(&[Some(0x12), Some(0x12), None, Some(0x12), Some(0x12)]);
+        assert_eq!(cable::send(&cheap, RADIO, DATA), Ok(true));
+    }
+
+    #[test]
+    fn a_usb_printer_is_a_doubt_only_if_it_stops_receiving() {
+        let ready = [Some(0x12), Some(0x12)];
+        assert_eq!(cable::send(&answering(&ready), "USB 0416:5011", DATA), Ok(false));
+        let gone = Fake {
+            gone: true,
+            ..answering(&ready)
+        };
+        assert!(cable::send(&gone, "USB 0416:5011", DATA).unwrap_err().doubtful);
+    }
+
+    #[test]
+    fn an_answer_left_from_the_previous_sheet_is_ignored() {
+        // Quedó sin leer el `GS r` de la hoja anterior y otra vez no hay papel.
+        let fake = answering(&[Some(0x72)]);
+        lock(&fake.unread).push_back(0x00);
+        let fault = cable::send(&fake, "USB 0416:5011", DATA).unwrap_err();
+        assert!(!fault.doubtful && fault.text.contains("sin papel") && lock(&fake.paper).is_empty());
     }
 
     /// Letras que saldrían sueltas en el papel: lo que llega fuera de una imagen.
@@ -777,6 +823,23 @@ mod tests {
         s.on_link("hoy", State::default(), vec![note]);
         assert_eq!(s.notice, "Comanda · POS-58 · Impreso");
         std::fs::remove_file(s.file.with_extension("txt")).unwrap();
+    }
+
+    #[test]
+    fn the_screen_says_when_vendix_has_another_paper() {
+        let mut s = shared(&[("USB 0416:5011", "POS-58", Roll::Mm58)]);
+        let mut seen = |paper| {
+            s.link.printers = vec![Configured {
+                printer_key: "USB 0416:5011".into(),
+                name: "Cocina".into(),
+                paper_width_mm: paper,
+                is_active: true,
+                dpi: None,
+            }];
+            s.printer_view(&s.settings.printers[0]).in_vendix.unwrap()
+        };
+        assert_eq!(seen(58), "Cocina · 58 mm");
+        assert!(seen(80).starts_with("Cocina · 80 mm. No es el mismo papel"));
     }
 
     #[test]

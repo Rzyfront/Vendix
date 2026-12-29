@@ -88,7 +88,9 @@ class StartReceiver : BroadcastReceiver() {
 
 object Notices {
     const val SERVICE_ID = 1
-    private var lastAlert = SERVICE_ID
+
+    /** Empieza en la hora: al reabrirse la app, un aviso nuevo no reemplaza uno sin atender. */
+    private var lastAlert = (System.currentTimeMillis() / 1000).toInt()
     private const val SERVICE = "servicio"
     private const val ALERT = "fallas"
 

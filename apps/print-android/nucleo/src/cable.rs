@@ -16,26 +16,50 @@ const PRINTING_USB: Duration = Duration::from_secs(3);
 /// segundo una impresora lenta.
 const BUFFER: usize = 64 * 1024;
 const BYTES_PER_MS: u64 = 20;
+/// Espera corta para botar respuestas viejas, y cuántas como mucho.
+const LEFTOVER: Duration = Duration::from_millis(50);
+const LEFTOVERS: usize = 32;
 
 struct Cable<'a> {
     android: &'a dyn Android,
     usb: bool,
     /// Por Bluetooth contestaba y dejó de hacerlo: cerrar puede botar el final de la hoja.
     stuck: bool,
+    /// Contestó algo después de recibir la hoja.
+    heard: bool,
+    /// Después de la hoja ya no recibió ni una pregunta.
+    cut: bool,
+}
+
+impl Cable<'_> {
+    /// Una respuesta atrasada se leería como si fuera la de la pregunta siguiente.
+    fn forget_leftovers(&mut self) {
+        for _ in 0..LEFTOVERS {
+            if self.read(LEFTOVER).is_none() {
+                break;
+            }
+        }
+    }
 }
 
 impl Wire for Cable<'_> {
     fn write(&mut self, bytes: &[u8]) -> bool {
-        self.android.send(bytes.to_vec()).is_ok()
+        let sent = self.android.send(bytes.to_vec()).is_ok();
+        self.cut |= !sent;
+        sent
     }
 
     fn read(&mut self, wait: Duration) -> Option<u8> {
-        self.android.receive(wait.as_millis() as u32).ok().flatten()
+        let answer = self.android.receive(wait.as_millis() as u32).ok().flatten();
+        self.heard |= answer.is_some();
+        answer
     }
 
     /// Cerrar Bluetooth bota lo que falte por llegar a la impresora.
     fn settle(&mut self, state: Health, sent: usize) {
         if state != Health::Silent {
+            self.forget_leftovers();
+            (self.heard, self.cut) = (false, false);
             // `GS r 1`: a diferencia de `DLE EOT`, contesta cuando le llega el turno,
             // es decir, después de imprimir todo lo anterior.
             let wait = if self.usb { PRINTING_USB } else { PRINTING };
@@ -54,8 +78,19 @@ pub fn send(android: &dyn Android, key: &str, bytes: &[u8]) -> Result<bool, Faul
         android,
         usb: key.starts_with(USB),
         stuck: false,
+        heard: false,
+        cut: false,
     };
+    // Si el papel se acabó en la hoja anterior, su respuesta llega al cambiar el rollo.
+    cable.forget_leftovers();
     let result = deliver(&mut cable, bytes);
     let _ = android.disconnect();
-    result.map(|_| cable.stuck)
+    // Contestaba y se calló: por Bluetooth, el final pudo quedarse en Android. Por USB ya lo
+    // tenía todo, y solo es una duda si además dejó de recibir.
+    if result? != Health::Silent && !cable.heard && (!cable.usb || cable.cut) {
+        return Err(Fault::doubtful(
+            "La impresora dejó de contestar al final. Mira si la hoja salió completa antes de repetir.",
+        ));
+    }
+    Ok(cable.stuck)
 }

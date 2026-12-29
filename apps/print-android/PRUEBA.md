@@ -33,8 +33,8 @@ Luego elige el papel. Vendix toma ese ancho la primera vez que ve la impresora:
 | Epson TM-T88 (por ejemplo TM-T88V) | 80 mm · 180 dpi (Epson TM-T88) |
 | Otra de 80 mm | 80 mm · automático |
 
-Si te equivocas, cámbialo con el botón que dice el papel **y** en Vendix, en Impresoras. Si la impresora no corta sola, arranca
-la hoja a mano. Después toca **Imprimir prueba**: deben verse bien las tildes, las eñes y los dos bordes.
+Si te equivocas, cámbialo con el botón que dice el papel **y** en Vendix, en Impresoras: las comandas salen con el de Vendix.
+Si la impresora no corta sola, arranca la hoja a mano. Después toca **Imprimir prueba**: deben verse bien las tildes, las eñes y los dos bordes.
 
 En Vendix, en la misma pantalla de Impresoras, elige qué sale en ella.
 
@@ -47,6 +47,7 @@ En Vendix, en la misma pantalla de Impresoras, elige qué sale en ella.
 | Apaga el wifi, envía dos y vuelve a encenderlo | Salen las dos, una vez cada una |
 | Quita el papel y envía una | No sale, el equipo avisa y Vendix deja reintentar |
 | Deja que el rollo se acabe a mitad de una comanda larga, espera 20 segundos, cámbialo y reintenta | La comanda sale completa, sin símbolos |
+| Por Bluetooth, apaga la impresora a mitad de una comanda larga | Vendix la deja «por verificar» y el equipo avisa. Con una que nunca informa su estado puede decir «Impreso»: cuéntanos |
 | Apaga y enciende el equipo y, si tiene PIN, desbloquéalo una vez, sin abrir la app | Aparece «Vendix Print está activo» e imprime |
 | Imprime un ticket con logo y un cierre de caja | Mismo diseño que en la vista previa |
 
