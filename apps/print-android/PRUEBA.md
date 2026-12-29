@@ -24,7 +24,7 @@ Toca **Agregar** y elige cómo está conectada:
 - **Red o wifi:** la IP de la impresora (sale al encenderla con el botón de avance presionado) y el puerto 9100.
 - **Bluetooth:** emparéjala antes en los ajustes de Android (PIN 0000 o 1234).
 
-Luego elige el papel. Vendix toma ese ancho al vincular:
+Luego elige el papel. Vendix toma ese ancho la primera vez que ve la impresora:
 
 | Impresora | Elige |
 | --- | --- |

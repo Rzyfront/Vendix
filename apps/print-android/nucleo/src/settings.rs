@@ -73,12 +73,7 @@ impl Settings {
         if self.printer(&key).is_some() {
             return Err("Esa impresora ya está en la lista.".into());
         }
-        self.printers.push(Printer {
-            key,
-            name,
-            roll,
-            dpi,
-        });
+        self.printers.push(Printer { key, name, roll, dpi });
         Ok(())
     }
 }
