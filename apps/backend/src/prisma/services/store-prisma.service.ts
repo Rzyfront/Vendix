@@ -432,6 +432,9 @@ export class StorePrismaService extends BasePrismaService {
     'print_printers',
     'print_routes',
     'print_jobs',
+    // QUI-1484: cola de comandas y equipo que las imprime
+    'kitchen_print_tasks',
+    'kitchen_print_devices',
   ];
 
   private readonly fiscal_entity_scoped_models = [
@@ -3180,6 +3183,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get print_jobs() {
     return this.scoped_client.print_jobs;
+  }
+
+  get kitchen_print_tasks() {
+    return this.scoped_client.kitchen_print_tasks;
+  }
+
+  get kitchen_print_devices() {
+    return this.scoped_client.kitchen_print_devices;
   }
 
   // Email reception remains scoped to the operational tenant, not a shared NIT.

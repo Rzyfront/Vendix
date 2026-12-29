@@ -612,6 +612,7 @@
 **/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts
 **/restaurant-ops/kds/utils/kds-touch.util.spec.ts
 **/restaurant-ops/kds/utils/kds-voice.util.spec.ts
+**/restaurant-ops/kds/utils/kitchen-fire.util.spec.ts
 **/restaurant-ops/kds/utils/order-item-service-state.util.spec.ts
 **/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts
 **/restaurant-ops/menus/pages/menus-list-page/menus-list-page.component.spec.ts
@@ -779,6 +780,7 @@
 **/shared/services/image-upload.service.spec.ts
 **/shared/services/import-entry.spec.ts
 **/shared/services/import-launcher.service.spec.ts
+**/shared/services/kitchen-print/kitchen-print-live.service.spec.ts
 **/shared/services/list-url-state.service.spec.ts
 **/shared/services/panel-history.service.spec.ts
 **/shared/services/pricing/price-resolver.service.spec.ts

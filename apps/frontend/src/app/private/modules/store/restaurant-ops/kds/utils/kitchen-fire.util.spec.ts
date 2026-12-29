@@ -14,10 +14,12 @@ describe('QUI-1192 kitchen-fire.util (mesa y estación)', () => {
 
   it('con comanda confirma e imprime; sin comanda avisa; los faltantes de stock se avisan', () => {
     const toast = jasmine.createSpyObj('toast', ['success', 'warning']);
-    const printer = jasmine.createSpyObj('printer', ['printAfterFire']);
+    const printer = jasmine.createSpyObj('printer', ['printAfterFire', 'followOrder']);
     announceFireResult({ kitchen_ticket_id: 7, kitchen_ticket_ids: [7, 8], cogs_total: 0, order_id: 9 }, toast, printer);
     expect(toast.success).toHaveBeenCalledWith('Enviado a cocina — ticket #7');
     expect(printer.printAfterFire).toHaveBeenCalledWith([7, 8]);
+    // QUI-1484: solo las comandas de este envío; una ronda anterior sin imprimir no cuenta.
+    expect(printer.followOrder).toHaveBeenCalledOnceWith(9, [7, 8]);
 
     toast.success.calls.reset();
     printer.printAfterFire.calls.reset();

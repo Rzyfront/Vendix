@@ -3,6 +3,7 @@ import { notification_type_enum, notifications, Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { kitchenPanelSettings, type KitchenPanelSettings } from '../kitchen-fire/kitchen-mode.util';
 import { NotificationsSseService } from './notifications-sse.service';
 import { NotificationsPushService } from './notifications-push.service';
 import {
@@ -56,6 +57,23 @@ export class NotificationsService {
     const context = RequestContextService.getContext();
     if (!context) throw new Error('No request context found');
     return context;
+  }
+
+  /**
+   * QUI-1484: ajustes de cocina de la tienda para un panel que se conecta. Nunca
+   * lanza: un fallo aquí no puede cortar los avisos.
+   */
+  async kitchenSettings(store_id: number): Promise<KitchenPanelSettings | null> {
+    try {
+      const row = await this.global_prisma.store_settings.findUnique({
+        where: { store_id },
+        select: { settings: true },
+      });
+      return kitchenPanelSettings(row?.settings);
+    } catch (error) {
+      this.logger.warn(`Kitchen settings of store ${store_id}: ${(error as Error)?.message}`);
+      return null;
+    }
   }
 
   private get notificationsModel() {

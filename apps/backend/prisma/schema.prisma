@@ -1551,6 +1551,8 @@ model stores {
   print_printers                print_printers[]
   print_routes                  print_routes[]
   print_jobs                    print_jobs[]
+  kitchen_print_tasks           kitchen_print_tasks[]
+  kitchen_print_device          kitchen_print_devices?
 
   service_stations_store_fkey service_stations[] @relation("service_stations_store_fkey")
   service_station_type_rules_store_fkey service_station_type_rules[] @relation("service_station_type_rules_store_fkey")
@@ -6436,6 +6438,8 @@ enum notification_type_enum {
   /// ya no es una alerta para el operador; lo silencia el listener de
   /// `order.status_changed` cuando `source === 'kitchen_bridge'`.
   kitchen_ticket_ready
+  /// QUI-1484 — una comanda no salió, o un pedido no llegó solo a cocina.
+  kitchen_dispatch_failed
   service_session_email_failed
   service_reminder_due
   checkout_reconciliation_required
@@ -15252,6 +15256,66 @@ model print_jobs {
   @@index([store_id, status, id])
   @@index([store_id, format_type, source_id])
   @@index([status, updated_at])
+}
+
+/// QUI-1484 — comandas que deben salir solas. La fila nace en la misma
+/// transacción del envío a cocina; imprimir va después y su falla nunca toca el
+/// pedido. `queued`: la lleva Vendix Print (`print_job_ids`). `waiting`: la
+/// imprime el equipo marcado de la tienda.
+model kitchen_print_tasks {
+  id                Int       @id @default(autoincrement())
+  store_id          Int
+  /// Pedido y ticket sin FK a propósito: la cola no estorba si se borran.
+  order_id          Int
+  kitchen_ticket_id Int
+  /// comanda | correction | cancelled
+  kind              String    @db.VarChar(20)
+  /// Documento del formato `kitchen_ticket`. Único: la misma hoja entra una vez.
+  document_id       String    @db.VarChar(120)
+  /// `kind = cancelled`: líneas del ticket (`kitchen_ticket_items`) canceladas.
+  item_ids          Int[]     @default([])
+  /// pending | queued | waiting | printing | printed | failed | cancelled
+  status            String    @default("pending") @db.VarChar(20)
+  print_job_ids     Int[]     @default([])
+  attempts          Int       @default(0)
+  /// Identifica una entrega a un navegador; la respuesta debe traer la misma.
+  claim_id          String?   @db.VarChar(36)
+  lease_expires_at  DateTime? @db.Timestamp(6)
+  error_code        String?   @db.VarChar(40)
+  error_message     String?   @db.VarChar(500)
+  /// Quien hizo el pedido (auditoría y aviso, sin FK).
+  requested_by      Int?
+  /// Último intento pedido: desde aquí se cuenta la demora.
+  queued_at         DateTime  @default(now()) @db.Timestamp(6)
+  /// Ya se avisó que no salió. Se limpia al reintentar.
+  alerted_at        DateTime? @db.Timestamp(6)
+  printed_at        DateTime? @db.Timestamp(6)
+  created_at        DateTime  @default(now()) @db.Timestamp(6)
+  updated_at        DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, document_id])
+  @@index([store_id, status, id])
+  @@index([status, updated_at])
+  @@index([kitchen_ticket_id])
+  @@index([store_id, order_id])
+  @@index([created_at])
+}
+
+/// QUI-1484 — «Este equipo imprime las comandas»: uno por tienda.
+model kitchen_print_devices {
+  id           Int       @id @default(autoincrement())
+  store_id     Int       @unique
+  /// Clave que guarda ese navegador.
+  device_key   String    @db.VarChar(64)
+  name         String    @db.VarChar(100)
+  last_seen_at DateTime? @db.Timestamp(6)
+  marked_by    Int?
+  created_at   DateTime  @default(now()) @db.Timestamp(6)
+  updated_at   DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 }
 
 // ============================================

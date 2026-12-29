@@ -1421,6 +1421,23 @@ export interface HybridPrintingSettings {
   /** Estaciones (kds.id) que solo muestran en pantalla y nunca imprimen solas. */
   screen_only_kds_ids?: number[];
 }
+/** QUI-1484 — orígenes de «Enviar a cocina al pedir» que no tenían ajuste propio. */
+export type KitchenAutoFireSource =
+  | 'counter'
+  | 'online'
+  | 'delivery_chat'
+  | 'scheduled'
+  | 'vex';
+
+/** QUI-1484 — «Enviar a cocina al pedir». Leer con `kitchen-auto-fire.util.ts`. */
+export interface KitchenAutoFireSettings {
+  /** Ausente = apagado. */
+  enabled?: boolean;
+  /** Ausente = incluido. Mesas y QR: `tables_auto_fire_on_add` y `qr_auto_fire`. */
+  sources?: Partial<Record<KitchenAutoFireSource, boolean>>;
+  /** Mesas y QR como estaban antes de encender: apagar los devuelve. */
+  before?: { tables_auto_fire_on_add?: boolean; qr_auto_fire?: boolean };
+}
 export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'require_staff';
 
 export interface RestaurantSettings {
@@ -1459,6 +1476,11 @@ export interface RestaurantSettings {
   kitchen_mode?: KitchenMode;
   /** QUI-1301 — solo aplica con `kitchen_mode: 'hybrid'`. */
   hybrid_printing?: HybridPrintingSettings;
+  /**
+   * QUI-1484 — «Enviar a cocina al pedir» (absent/null => off): the order goes
+   * to the kitchen by itself and the ticket prints where the printer is.
+   */
+  kitchen_auto_fire?: KitchenAutoFireSettings;
   /**
    * QUI-1272 — spoken KDS announcements (absent/null => off). Spends the AI
    * quota of the plan; each screen still turns its own voice on.

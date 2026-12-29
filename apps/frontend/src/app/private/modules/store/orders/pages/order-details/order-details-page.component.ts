@@ -7971,6 +7971,8 @@ export class OrderDetailsPageComponent {
           // No-op en cocina virtual; en fisica imprime la comanda.
           this.kitchenTicketPrint.printAfterFire(
             res.kitchen_ticket_ids ?? [res.kitchen_ticket_id],
+            undefined,
+            order.id,
           );
           if (res?.stock_warnings?.length) {
             this.toastService.warning(

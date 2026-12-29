@@ -3028,6 +3028,8 @@ export class PosComponent {
                 );
                 this.kitchenTicketPrint.printAfterFire(
                   fireResult.kitchen_ticket_ids ?? [fireResult.kitchen_ticket_id],
+                  undefined,
+                  session.order_id,
                 );
                 if (fireResult.stock_warnings?.length) {
                   this.toastService.warning(
@@ -3136,6 +3138,8 @@ export class PosComponent {
                 );
                 this.kitchenTicketPrint.printAfterFire(
                   fireResult.kitchen_ticket_ids ?? [fireResult.kitchen_ticket_id],
+                  undefined,
+                  order.id,
                 );
                 if (fireResult.stock_warnings?.length) {
                   this.toastService.warning(
@@ -3698,6 +3702,8 @@ export class PosComponent {
         this.kitchenTicketPrint.printAfterFire(
           fireInfo.kitchen_ticket_ids ??
             (fireInfo.kitchen_ticket_id != null ? [fireInfo.kitchen_ticket_id] : []),
+          undefined,
+          Number(paymentData.order?.id) || null,
         );
       }
 
@@ -4788,6 +4794,8 @@ export class PosComponent {
         this.kitchenTicketPrint.printAfterFire(
           fireInfo.kitchen_ticket_ids ??
             (fireInfo.kitchen_ticket_id != null ? [fireInfo.kitchen_ticket_id] : []),
+          undefined,
+          Number(shippingData.order?.id) || null,
         );
       }
 

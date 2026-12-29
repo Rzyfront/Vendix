@@ -1773,6 +1773,71 @@ export class HybridPrintingSettingsDto {
   screen_only_kds_ids?: number[];
 }
 
+/** QUI-1484 — orígenes de «Enviar a cocina al pedir». Ausente = incluido. */
+export class KitchenAutoFireSourcesDto {
+  @ApiProperty({ required: false, description: 'Caja.' })
+  @IsOptional()
+  @IsBoolean()
+  counter?: boolean;
+
+  @ApiProperty({ required: false, description: 'Tienda en línea, al quedar pagada o confirmada.' })
+  @IsOptional()
+  @IsBoolean()
+  online?: boolean;
+
+  @ApiProperty({ required: false, description: 'Domicilios y pedidos por chat.' })
+  @IsOptional()
+  @IsBoolean()
+  delivery_chat?: boolean;
+
+  @ApiProperty({ required: false, description: 'Pedidos programados, al empezar su franja.' })
+  @IsOptional()
+  @IsBoolean()
+  scheduled?: boolean;
+
+  @ApiProperty({ required: false, description: 'Vex y flujos.' })
+  @IsOptional()
+  @IsBoolean()
+  vex?: boolean;
+}
+
+/** QUI-1484 — mesas y QR antes de encender la opción general. */
+export class KitchenAutoFireBeforeDto {
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  tables_auto_fire_on_add?: boolean;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsBoolean()
+  qr_auto_fire?: boolean;
+}
+
+/** QUI-1484 — «Enviar a cocina al pedir». */
+export class KitchenAutoFireSettingsDto {
+  @ApiProperty({ required: false, example: false })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiProperty({ type: () => KitchenAutoFireSourcesDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => KitchenAutoFireSourcesDto)
+  sources?: KitchenAutoFireSourcesDto;
+
+  @ApiProperty({
+    type: () => KitchenAutoFireBeforeDto,
+    required: false,
+    description: 'Mesas y QR como estaban antes de encender: apagar los devuelve.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => KitchenAutoFireBeforeDto)
+  before?: KitchenAutoFireBeforeDto;
+}
+
 export class RestaurantSettingsDto {
   @ApiProperty({
     example: false,
@@ -1836,6 +1901,17 @@ export class RestaurantSettingsDto {
   @ValidateNested()
   @Type(() => HybridPrintingSettingsDto)
   hybrid_printing?: HybridPrintingSettingsDto;
+
+  @ApiProperty({
+    type: () => KitchenAutoFireSettingsDto,
+    required: false,
+    description:
+      'QUI-1484 — «Enviar a cocina al pedir». Default off. When on, orders of every included source go to the kitchen by themselves and the kitchen ticket prints where the printer is, never on the device that ordered.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => KitchenAutoFireSettingsDto)
+  kitchen_auto_fire?: KitchenAutoFireSettingsDto;
 
   @ApiProperty({
     example: false,

@@ -580,6 +580,23 @@ export interface HybridPrintingSettings {
   screen_only_kds_ids?: number[];
 }
 
+/** QUI-1484 — orígenes de «Enviar a cocina al pedir». Mesas y QR tienen su propio ajuste. */
+export type KitchenAutoFireSource = 'counter' | 'online' | 'delivery_chat' | 'scheduled' | 'vex';
+
+/** QUI-1484 — «Enviar a cocina al pedir». Missing resolves to off; a missing source is included. */
+export interface KitchenAutoFireSettings {
+  enabled?: boolean;
+  sources?: Partial<Record<KitchenAutoFireSource, boolean>>;
+  /** Tables and QR as they were before turning it on: turning it off restores them. */
+  before?: { tables_auto_fire_on_add?: boolean; qr_auto_fire?: boolean };
+}
+
+/** QUI-1484 — lo que un panel abierto recibe en vivo, sin volver a entrar. */
+export type KitchenPanelSettings = Pick<
+  RestaurantSettings,
+  'kitchen_mode' | 'tables_auto_fire_on_add' | 'kitchen_auto_fire' | 'hybrid_printing'
+>;
+
 /** Hotelería (H0.5): check-in/check-out hours (`HH:mm`) and RNT number. */
 export interface HospitalitySettings {
   check_in_time: string;
@@ -674,6 +691,8 @@ export interface RestaurantSettings {
   kitchen_mode?: KitchenMode;
   /** QUI-1301 — solo aplica con `kitchen_mode: 'hybrid'`. */
   hybrid_printing?: HybridPrintingSettings;
+  /** QUI-1484 — el pedido va solo a cocina y la comanda sale donde está la impresora. */
+  kitchen_auto_fire?: KitchenAutoFireSettings;
   /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
   kds_voice_enabled?: boolean;
   /** QUI-1457 — the KDS confirms «Iniciar» and «Listo» in a window. Missing/null resolves to ON. */

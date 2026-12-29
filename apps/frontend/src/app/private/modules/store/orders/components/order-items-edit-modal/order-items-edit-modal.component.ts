@@ -800,7 +800,7 @@ export class OrderItemsEditModalComponent {
             'Los cambios se guardaron, pero no se pudo imprimir la comanda. Imprímela desde el detalle de la orden.',
           ),
         );
-      });
+      }, result.new_order?.id ?? result.order?.id ?? this.currentOrder().id);
     }
     const warnings = result.kitchen?.stock_warnings?.length
       ? result.kitchen.stock_warnings

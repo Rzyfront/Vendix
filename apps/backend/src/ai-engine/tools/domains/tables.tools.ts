@@ -31,6 +31,8 @@ export interface TablesToolDeps {
   tablesService: TablesService;
   tableSessionsService: TableSessionsService;
   splitOrderService: SplitOrderService;
+  /** QUI-1484 — lo que Vex agrega va solo a cocina si la tienda lo pidió. */
+  sendToKitchen?: (order_id: number) => void;
 }
 
 export interface ComensalToolDeps {
@@ -908,8 +910,10 @@ export function createTablesTools(deps: TablesToolDeps): RegisteredTool[] {
               sessionId,
               checked.dto,
             );
+            const orderId = toPositiveInt((session as any)?.order_id);
+            if (orderId) deps.sendToKitchen?.(orderId);
             return JSON.stringify({
-              resumen: `Agregados ${items.length} plato(s) a ${sessionLabel(session)} (borrador, sin disparar a cocina)`,
+              resumen: `Agregados ${items.length} plato(s) a ${sessionLabel(session)}. A cocina van solos si la tienda tiene encendido «Enviar a cocina al pedir»; si no, falta enviarlos`,
               session_id: sessionId,
               order_id: (session as any)?.order_id ?? null,
               ...((session as any)?.stock_warnings

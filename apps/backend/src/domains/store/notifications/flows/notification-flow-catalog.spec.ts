@@ -290,9 +290,10 @@ describe('notification flow catalog', () => {
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
       // QUI-1452: + stock_transfer_shortage.
+      // QUI-1484: + kitchen_dispatch_failed.
       // QUI-1482: + crm_campaign_finished.
       // QUI-1488: + payment_not_seen.
-      expect(enumTypes.length).toBe(123);
+      expect(enumTypes.length).toBe(124);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -490,7 +491,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 133 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 134 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -509,9 +510,10 @@ describe('notification flow catalog', () => {
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
+      // plus the kitchen ticket that did not come out (QUI-1484).
       // plus the end of a campaign send (QUI-1482).
       // plus the transfer that the bank has not announced (QUI-1488).
-      expect(adminFlows).toHaveLength(133);
+      expect(adminFlows).toHaveLength(134);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -754,7 +756,13 @@ describe('notification flow catalog', () => {
      * turning them on first; QUI-1482, for the end of a send to reach who
      * confirmed it.
      */
-    const ON_BY_TICKET = ['payment_attempts_rising', 'ai_balance_low', 'crm_campaign_finished'];
+    const ON_BY_TICKET = [
+      'payment_attempts_rising',
+      'ai_balance_low',
+      'crm_campaign_finished',
+      // QUI-1484: it only exists in stores that turned «Enviar a cocina al pedir» on.
+      'kitchen_dispatch_failed',
+    ];
     const isNew = (key: string) => ![...STAFF_SENT_TODAY, ...ON_BY_PLAN, ...ON_BY_TICKET].includes(key);
 
     it('the rise of stopped payments starts on in the bell, without email nor WhatsApp (QUI-1463)', () => {

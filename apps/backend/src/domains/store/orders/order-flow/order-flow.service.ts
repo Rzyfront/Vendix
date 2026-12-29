@@ -221,6 +221,14 @@ import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fir
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import {
+  autoFireSourceOf,
+  autoFiresSource,
+  queueCorrectionInTx,
+  requestKitchenAutoFire,
+  requestKitchenPrint,
+  unsentDishesWhere,
+} from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
@@ -625,6 +633,8 @@ export interface OrderItemCancelEffects {
    * con el ítem afectado y las unidades canceladas ESTA vez.
    */
   correctionDocumentIds?: string[];
+  /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
+  printsCentrally?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
   /**
@@ -2954,6 +2964,56 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1484 — con «Enviar a cocina al pedir», lo que se cobra o queda contra
+   * entrega desde Órdenes va solo a cocina. Se pide aquí y no por
+   * `order.status_changed`: ese aviso sale con el estado del reclamo
+   * (`processing`), no con el de antes de cobrar. «Procesar orden completa»
+   * (`strictKitchenPending`) entrega todo enseguida y no lo pide.
+   */
+  private requestKitchenAfterCharge(
+    order: { id: number; store_id: number; channel: string; service_session_id?: number | null },
+    options: { strictKitchenPending?: boolean } | undefined,
+  ): void {
+    const source = autoFireSourceOf(order.channel);
+    if (!source || options?.strictKitchenPending || order.service_session_id != null) return;
+    requestKitchenAutoFire(this.eventEmitter, {
+      store_id: order.store_id,
+      order_id: order.id,
+      source,
+    });
+  }
+
+  /**
+   * ¿Falta enviar platos que van a salir solos a cocina? Cobrada, la orden queda
+   * en `processing` hasta que la cocina los entregue, igual que con platos ya
+   * enviados: cerrada no se podrían enviar.
+   */
+  private async awaitsKitchenAutoFire(
+    order: {
+      id: number;
+      channel: string;
+      service_session_id?: number | null;
+      stores?: { industries?: unknown } | null;
+    },
+    options: { strictKitchenPending?: boolean } | undefined,
+    settings: unknown,
+  ): Promise<boolean> {
+    const source = autoFireSourceOf(order.channel);
+    if (!source || options?.strictKitchenPending || order.service_session_id != null) return false;
+    const restaurant = (settings as { restaurant?: unknown } | null | undefined)?.restaurant;
+    if (!autoFiresSource(restaurant, source)) return false;
+    if (!storeIsRestaurant((order as any).stores?.industries)) return false;
+    // Una mesa o un programado no salen por aquí: tienen su propio momento.
+    const unsent = await this.prisma.order_items.count({
+      where: {
+        ...unsentDishesWhere(order.id),
+        orders: { fulfillment_schedule: { is: null }, table_sessions: { none: {} } },
+      },
+    });
+    return unsent > 0;
+  }
+
+  /**
    * Pay an order from POS (created state)
    * - Direct payment: goes to finished
    * - Online payment: goes to pending_payment
@@ -3606,6 +3666,7 @@ export class OrderFlowService {
         fromState: preClaimState,
       });
       paymentPersisted = true;
+      this.requestKitchenAfterCharge(order, options);
       return promised;
     }
     const paidBalance = owedTotal.toNumber();
@@ -4331,6 +4392,7 @@ export class OrderFlowService {
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
         this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
+        this.requestKitchenAfterCharge(order, options);
 
         return {
           order: updatedOrder,
@@ -4361,7 +4423,10 @@ export class OrderFlowService {
       // up). So `fastTrackOrder` opts into the OLD strict behavior via
       // `options.strictKitchenPending`, preserving its existing contract;
       // only the direct "pagar" call gets the new lenient one.
-      if (await this.hasPendingKitchenItems(orderId)) {
+      if (
+        (await this.hasPendingKitchenItems(orderId)) ||
+        (await this.awaitsKitchenAutoFire(order, options, chargeSettings))
+      ) {
         if (options?.strictKitchenPending) {
           // Los pagos `succeeded` ya están creados arriba. Los cancelamos TODOS
           // con el mismo motivo para mantener la regla "un payment por intento
@@ -4413,6 +4478,7 @@ export class OrderFlowService {
         );
         await this.projectPaidOrderToTable(orderId, legPayments[0].payment.id);
         this.requestAutoDeliveryAfterCharge(order, options, chargeSettings);
+        this.requestKitchenAfterCharge(order, options);
 
         return {
           order: updatedOrder,
@@ -5346,6 +5412,9 @@ export class OrderFlowService {
     }
     // QUI-1458: después de descontar, para que la entrega encuentre la línea ya descontada.
     this.requestAutoDeliveryAfterCharge(order, undefined, undefined);
+    // QUI-1484: pagada por cuentas, igual que cobrada de una vez. Repetir la
+    // conciliación no duplica: solo se envía lo que falta.
+    this.requestKitchenAfterCharge(order, undefined);
   }
 
   /**
@@ -5719,6 +5788,11 @@ export class OrderFlowService {
         order_number: result.order.order_number,
         old_state: 'pending_payment', new_state: 'processing',
       });
+      // QUI-1484 — lo de caja se pide aquí: el oyente de ese aviso solo atiende
+      // la tienda en línea y el chat.
+      if (autoFireSourceOf(result.order.channel) === 'counter') {
+        this.requestKitchenAfterCharge(result.order, undefined);
+      }
     }
     // Pago en vivo guest (`/pedido/:token`): tras el commit, y sólo si se
     // aplicó — un no-op no cambió ningún pago y sería ruido. Va antes del
@@ -9349,14 +9423,23 @@ export class OrderFlowService {
       // fijados al cancelar (no al imprimir): la hoja no se corre si entra
       // otra cancelación antes de imprimir.
       if (printed && kti && ticketUnitsCancelled > 0) {
-        effects.correctionDocumentIds = [
-          kitchenCorrectionDocumentId(
-            effects.updatedTicketId,
-            kti.id,
-            ticketUnitsCancelled,
-            ticketUnitsBefore,
-          ),
-        ];
+        const documentId = kitchenCorrectionDocumentId(
+          effects.updatedTicketId,
+          kti.id,
+          ticketUnitsCancelled,
+          ticketUnitsBefore,
+        );
+        // QUI-1484 — si la comanda la sacó el servidor, la corrección sale por
+        // la misma impresora; si no, la imprime el equipo que canceló.
+        const central = await queueCorrectionInTx(tx, {
+          store_id: order.store_id,
+          order_id: orderId,
+          ticket_id: effects.updatedTicketId,
+          document_id: documentId,
+          requested_by: RequestContextService.getUserId(),
+        });
+        if (central) effects.printsCentrally = true;
+        else effects.correctionDocumentIds = [documentId];
       }
     }
     return effects;
@@ -9707,6 +9790,9 @@ export class OrderFlowService {
     }
     if (effects.updatedTicketId != null) {
       await kds?.emitTicketUpdatedEvent(effects.updatedTicketId);
+    }
+    if (effects.printsCentrally) {
+      requestKitchenPrint(this.eventEmitter, { store_id: storeId, order_id: orderId });
     }
     for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
       if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);

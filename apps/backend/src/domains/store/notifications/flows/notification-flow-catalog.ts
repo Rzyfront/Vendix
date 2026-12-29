@@ -479,6 +479,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     user_preference: { group: 'restaurant', kind: 'broadcast' },
   }),
   admin(
+    'kitchen_dispatch_failed',
+    'restaurant',
+    'Comanda sin imprimir o pedido sin enviar',
+    'Cuando una comanda no sale en la impresora, o un pedido no llega solo a cocina con «Enviar a cocina al pedir» encendido.',
+    { keywords: ['cocina', 'comanda', 'impresora', 'imprimir', 'sin papel', 'pedido'] },
+  ),
+  admin(
     'kitchen_ticket_fired',
     'restaurant',
     'Nueva comanda en cocina',

@@ -44,6 +44,11 @@ import { TemplateFlowsModule } from '../template-flows/template-flows.module';
     ScheduledOrderRemindersJob,
     ScheduledOrderReminderEmailListener,
   ],
-  exports: [FulfillmentAvailabilityService, ScheduledOrdersService],
+  // QUI-1484: el envío solo a cocina al empezar la franja usa el mismo de la agenda.
+  exports: [
+    FulfillmentAvailabilityService,
+    ScheduledOrdersService,
+    ScheduledOrderProductionService,
+  ],
 })
 export class ScheduledOrdersModule {}
