@@ -506,7 +506,8 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             );
           }
 
-          const fired = await kitchenFireService.fireOrderItems(dto);
+          // QUI-1484: ninguna pantalla imprime lo que envía el asistente.
+          const fired = await kitchenFireService.fireOrderItems(dto, { fromServer: true });
           const dishNames = result.items
             .map((item) => `${item.product_name} x${item.quantity}`)
             .join('; ');
@@ -696,7 +697,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
           }
 
           const resent =
-            await kitchenFireService.resendOrderItems(dto);
+            await kitchenFireService.resendOrderItems(dto, { fromServer: true });
           return JSON.stringify({
             resumen: `Reenviados ${resent.firedItemIds.length} renglón(es) a cocina (ticket #${resent.ticketId}, motivo ${reason})`,
             ticket_id: resent.ticketId,

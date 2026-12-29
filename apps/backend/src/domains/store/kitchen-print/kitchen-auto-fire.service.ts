@@ -81,12 +81,12 @@ export class KitchenAutoFireService {
         select: { id: true },
       });
       if (dishes.length > 0) {
-        await this.kitchenFire.fireOrderItems({
-          order_id,
-          order_item_ids: dishes.map((item) => item.id),
-        });
+        await this.kitchenFire.fireOrderItems(
+          { order_id, order_item_ids: dishes.map((item) => item.id) },
+          { fromServer: true },
+        );
       } else {
-        await this.kitchenFire.sendPendingDeliveryLines(order_id);
+        await this.kitchenFire.sendPendingDeliveryLines(order_id, { fromServer: true });
       }
     } catch (error) {
       if (isNothingToSend(error)) return;

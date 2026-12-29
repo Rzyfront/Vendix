@@ -12,7 +12,7 @@ import {
   loadRestaurantSettings,
   printsAnyComandaCentrally,
 } from '../kitchen-fire/kitchen-auto-fire.util';
-import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
+import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from '../kitchen-fire/kitchen-mode.util';
 import { kitchenItemStationId } from '../kitchen-fire/kitchen-station-document.util';
 import { KITCHEN_FORMAT } from '../vendix-print/vendix-print.constants';
 import { PrintAgentHubService } from '../vendix-print/services/print-agent-hub.service';
@@ -438,11 +438,13 @@ export class KitchenPrintService {
   /** Quién imprime en la tienda y qué comandas siguen sin salir. */
   async status(device_key?: string) {
     const restaurant = await loadRestaurantSettings(this.prisma, this.storeId());
-    const [device, printer_ready, issues] = await Promise.all([
+    // La lista de «solo pantalla» es del modo híbrido: en física imprimen todas.
+    const policy = resolveHybridPrintPolicyFrom(restaurant);
+    const [device, printers, issues] = await Promise.all([
       this.prisma.kitchen_print_devices.findFirst({
         select: { name: true, device_key: true, last_seen_at: true },
       }),
-      this.destinations.hasComandaPrinter(),
+      this.destinations.comandaPrinters(policy.enabled ? policy.screenOnlyKdsIds : undefined),
       this.prisma.kitchen_print_tasks.findMany({
         // Las que tiene Vendix Print (`queued`) ya salen en su propia lista.
         where: {
@@ -459,7 +461,8 @@ export class KitchenPrintService {
     return {
       enabled: isKitchenAutoFireOn(restaurant),
       prints: printsAnyComandaCentrally(restaurant),
-      printer_ready,
+      printer_ready: printers.ready,
+      areas_without_printer: printers.missing,
       device: device && {
         name: device.name,
         is_this: device.device_key === device_key,

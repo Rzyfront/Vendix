@@ -108,13 +108,29 @@ export class PrintDestinationsService {
       : [await this.document(request, routes)];
   }
 
-  /** ¿Una comanda tiene por dónde salir sin navegador? La del área o la de la caja. */
-  async hasComandaPrinter(): Promise<boolean> {
+  /**
+   * ¿Las comandas tienen por dónde salir sin navegador? La general o la de la caja
+   * cubren todas las áreas; si no, cada área necesita la suya. `missing`: las que
+   * no tienen cuando otras sí. `screenOnly`: áreas que no imprimen.
+   */
+  async comandaPrinters(
+    screenOnly: ReadonlySet<number> = new Set(),
+  ): Promise<{ ready: boolean; missing: string[] }> {
     const [kitchen, register] = await Promise.all([
       this.routes.activeRoutes(KITCHEN_FORMAT),
       this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT),
     ]);
-    return kitchen.length > 0 || register.length > 0;
+    if (register.length > 0 || pickPrintRoute(kitchen, {})) return { ready: true, missing: [] };
+    if (kitchen.length === 0) return { ready: false, missing: [] };
+    const areas: Array<{ id: number; name: string }> = await this.prisma.kds.findMany({
+      where: { is_active: true },
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true },
+    });
+    const missing = areas
+      .filter(({ id }) => !screenOnly.has(id) && !pickPrintRoute(kitchen, { kds_id: id }))
+      .map(({ name }) => name);
+    return { ready: missing.length === 0, missing };
   }
 
   /** ¿La cocina física separa una hoja por área? */

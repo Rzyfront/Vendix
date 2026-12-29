@@ -58,7 +58,7 @@
         entry="envio-cocina"
         name="Quién imprime las comandas"
         [hint]="whoPrintsHint()"
-        [warning]="nobodyPrints() ? 'Nadie las imprime todavía. Pon una impresora o marca este equipo.' : ''"
+        [warning]="whoPrintsWarning()"
         data-testid="who-prints"
       >
         <app-setting-link [route]="printersRoute" name="Impresoras" />

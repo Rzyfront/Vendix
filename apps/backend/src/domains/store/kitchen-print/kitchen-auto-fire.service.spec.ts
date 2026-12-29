@@ -4,7 +4,7 @@ import { autoFiresSource, qrAutoFires } from '../kitchen-fire/kitchen-auto-fire.
 import { KitchenAutoFireService } from './kitchen-auto-fire.service';
 import { KitchenPrintListener } from './kitchen-print.listener';
 
-const setup = (opts: { order?: Record<string, unknown>; fire?: unknown; on?: Record<string, unknown> } = {}) => {
+const setup = (opts: { order?: Record<string, unknown>; fire?: unknown; on?: Record<string, unknown>; dishes?: unknown[] } = {}) => {
   const order = {
     state: 'processing', channel: 'ecommerce', order_number: 'ORD9', fulfillment_schedule: null,
     table_sessions: [], payments: [], ...opts.order,
@@ -16,7 +16,7 @@ const setup = (opts: { order?: Record<string, unknown>; fire?: unknown; on?: Rec
       }),
     },
     orders: { findFirst: jest.fn().mockResolvedValue(order) },
-    order_items: { findMany: jest.fn().mockResolvedValue([{ id: 1 }, { id: 2 }]) },
+    order_items: { findMany: jest.fn().mockResolvedValue(opts.dishes ?? [{ id: 1 }, { id: 2 }]) },
     order_fulfillment_schedules: { findMany: jest.fn().mockResolvedValue([{ id: 4, order_id: 9, order }]) },
   };
   const fire = { fireOrderItems: jest.fn(), sendPendingDeliveryLines: jest.fn() };
@@ -62,7 +62,22 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     const t = setup();
     await t.listener.handleStatusChanged(paid);
     expect(t.fire.fireOrderItems).toHaveBeenCalledTimes(1);
-    expect(t.fire.fireOrderItems).toHaveBeenCalledWith({ order_id: 9, order_item_ids: [1, 2] });
+    expect(t.fire.fireOrderItems).toHaveBeenCalledWith(
+      { order_id: 9, order_item_ids: [1, 2] },
+      { fromServer: true },
+    );
+  });
+
+  // Se guardan con canal `pos`: sin la marca pasarían por ventas de caja y, con
+  // «Caja» apagada, la comanda no saldría en ningún lado.
+  it.each(['delivery_chat', 'vex'] as const)('%s con «Caja» apagada sale por la cola', async (source) => {
+    const on = { enabled: true, sources: { counter: false } };
+    const dishes = setup({ order: { channel: 'pos' }, on });
+    await dishes.service.send({ ...request, source });
+    expect(dishes.fire.fireOrderItems).toHaveBeenCalledWith(expect.anything(), { fromServer: true });
+    const drinks = setup({ order: { channel: 'pos' }, on, dishes: [] });
+    await drinks.service.send({ ...request, source });
+    expect(drinks.fire.sendPendingDeliveryLines).toHaveBeenCalledWith(9, { fromServer: true });
   });
 
   it.each([

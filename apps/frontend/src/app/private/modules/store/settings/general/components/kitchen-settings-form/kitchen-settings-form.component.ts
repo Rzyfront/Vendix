@@ -54,7 +54,7 @@ interface AutoFireOrigin {
 const AUTO_FIRE_ORIGINS: readonly AutoFireOrigin[] = [
   { id: 'tables_auto_fire_on_add', label: 'Mesas', hint: 'Al agregar productos a la cuenta' },
   { id: 'qr_auto_fire', label: 'QR de la mesa', hint: 'Lo que pide el cliente desde su celular' },
-  { id: 'counter', label: 'Caja', hint: 'Lo cobrado siempre va a cocina; apagado, imprime el equipo que cobra' },
+  { id: 'counter', label: 'Caja', hint: 'Al guardar o cobrar; un domicilio, al cobrarlo. Apagado, imprime el equipo que cobra' },
   { id: 'online', label: 'Tienda en línea', hint: 'Al quedar pagado; contra entrega, al pedir' },
   { id: 'delivery_chat', label: 'Domicilios y pedidos por chat', hint: 'Al crear la orden desde la conversación' },
   { id: 'scheduled', label: 'Programados', hint: 'Al empezar la hora elegida' },
@@ -170,16 +170,33 @@ export class KitchenSettingsForm {
   readonly markingDevice = signal(false);
   private statusRequested = false;
   readonly thisDevicePrints = computed(() => this.printStatus()?.device?.is_this === true);
+  /** Áreas sin impresora cuando otras sí tienen: «Bar y Parrilla». */
+  private readonly uncovered = computed(() =>
+    new Intl.ListFormat('es').format(this.printStatus()?.areas_without_printer ?? []),
+  );
   readonly nobodyPrints = computed(() => {
     const status = this.printStatus();
-    return !!status && !status.printer_ready && !status.device;
+    return !!status && !status.printer_ready && !status.device && !this.uncovered();
+  });
+  readonly whoPrintsWarning = computed(() => {
+    if (this.nobodyPrints()) {
+      return 'Nadie las imprime todavía. Pon una impresora o marca este equipo.';
+    }
+    return this.uncovered() && !this.printStatus()?.device
+      ? `Sin impresora: ${this.uncovered()}. Ponle una o marca este equipo.`
+      : '';
   });
   readonly whoPrintsHint = computed(() => {
     const status = this.printStatus();
     if (!status || this.nobodyPrints()) return '';
     if (status.printer_ready) return 'Las impresoras de Vendix Print: la del área o la de la caja';
-    if (status.device?.is_this) return 'Este equipo, con Vendix abierto';
-    return `«${status.device?.name}»${status.device?.is_online ? '' : ', que ahora no tiene Vendix abierto'}`;
+    if (!status.device) return '';
+    const device = status.device.is_this
+      ? 'Este equipo, con Vendix abierto'
+      : `«${status.device.name}»${status.device.is_online ? '' : ', que ahora no tiene Vendix abierto'}`;
+    return this.uncovered()
+      ? `Las impresoras de Vendix Print. Lo de ${this.uncovered()}: ${device}`
+      : device;
   });
 
   /** Estaciones activas: solo se piden la primera vez que se ve el híbrido. */

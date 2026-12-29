@@ -23,8 +23,10 @@ export interface KitchenPrintStatus {
   enabled: boolean;
   /** La comanda la imprime el servidor (cocina física, o híbrida «Al enviar»). */
   prints: boolean;
-  /** Vendix Print tiene impresora de comandas o de la caja. */
+  /** Vendix Print tiene impresora para todas las comandas: por área, general o la de la caja. */
   printer_ready: boolean;
+  /** Áreas sin impresora cuando otras sí tienen. */
+  areas_without_printer?: string[];
   device: { name: string; is_this: boolean; is_online: boolean } | null;
   issues: KitchenPrintIssue[];
 }

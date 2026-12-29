@@ -169,6 +169,8 @@ export class ResendDishModalComponent {
           // No-op en cocina virtual; en fisica imprime la comanda reenviada.
           this.kitchenTicketPrint.printAfterFire(
             res?.ticketIds ?? (res?.ticketId != null ? [res.ticketId] : []),
+            undefined,
+            orderId,
           );
           if (res?.stock_warnings?.length) {
             this.toastService.warning(formatStockWarningSummary(res.stock_warnings));

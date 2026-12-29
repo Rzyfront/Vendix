@@ -1340,6 +1340,21 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(created.length).toBe(1);
   });
 
+  it('with «Enviar a cocina al pedir» it says the kitchen may already have that order', async () => {
+    settings = { restaurant: { kitchen_auto_fire: { enabled: true } } };
+    restaurant.isRestaurantMode.and.returnValue(true);
+    await open();
+    await press('delivery-pickup');
+    inbox.createOrder.and.returnValue(throwError(() => ({ status: 0 })));
+    await press('create-order');
+    inbox.createOrder.and.returnValue(of({ order_id: 90, order_number: 'ORD90', replayed: true }));
+    await press('line-candidate', 1);
+    await press('create-order');
+    expect(toast.warning).toHaveBeenCalledWith(jasmine.stringContaining('avísale a cocina'));
+    expect(toast.warning).not.toHaveBeenCalledWith(jasmine.stringContaining('antes de enviarla'));
+    expect(restaurant.fireOrderItems).not.toHaveBeenCalled();
+  });
+
   it('out of hours the order is not made and the window says why', async () => {
     await open();
     const reason = 'El horario de atención es de 08:00 a 18:00. Fuera de horario. Próxima apertura: Hoy 08:00 - 18:00';

@@ -173,6 +173,8 @@ export async function loadRestaurantSettings(client: any, store_id: number): Pro
 /**
  * Pedido de caja con la caja apagada en «Ajustar por origen»: la comanda la
  * imprime el equipo que cobra, como antes. Solo consulta si la caja está apagada.
+ * Los pedidos del chat, Vex y los flujos también se guardan con canal `pos`: por
+ * eso lo que envía el servidor (`from_server`) no pasa por esta pregunta.
  */
 async function printsAtCounter(
   tx: Prisma.TransactionClient,
@@ -211,11 +213,18 @@ export async function queueComandasInTx(
     restaurant: unknown;
     tickets: Array<{ id: number; kds_id: number }>;
     requested_by?: number | null;
+    /** Lo envió el servidor: ninguna pantalla va a imprimir esta comanda. */
+    from_server?: boolean;
   },
 ): Promise<void> {
   const tickets = args.tickets.filter((t) => printsComandaCentrally(args.restaurant, t.kds_id));
   if (tickets.length === 0) return;
-  if (await printsAtCounter(tx, args.restaurant, args.store_id, args.order_id)) return;
+  if (
+    !args.from_server &&
+    (await printsAtCounter(tx, args.restaurant, args.store_id, args.order_id))
+  ) {
+    return;
+  }
   const now = new Date();
   await tx.kitchen_tickets.updateMany({
     where: { id: { in: tickets.map((t) => t.id) }, store_id: args.store_id },

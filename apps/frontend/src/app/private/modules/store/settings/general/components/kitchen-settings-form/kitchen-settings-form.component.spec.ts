@@ -199,6 +199,26 @@ describe('KitchenSettingsForm', () => {
       expect(q('who-prints')!.textContent).not.toContain('Nadie');
     });
 
+    it('un área sin impresora se dice y se puede marcar este equipo', async () => {
+      const { q, fixture, component } = build({
+        kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true },
+      });
+      const status = { ...nobody, areas_without_printer: ['Bar'] };
+      kitchenPrint.setThisDevice.and.resolveTo({
+        ...status, device: { name: 'Caja', is_this: true, is_online: true },
+      });
+      await fixture.whenStable();
+      component.printStatus.set(status);
+      fixture.detectChanges();
+      expect(q('who-prints')!.textContent).toContain('Sin impresora: Bar');
+      expect(q('who-prints')!.textContent).not.toContain('Nadie');
+      toggle(q('this-device-prints')).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(q('who-prints')!.textContent).toContain('Lo de Bar: Este equipo');
+      expect(q('who-prints')!.textContent).not.toContain('Sin impresora');
+    });
+
     it('en virtual no habla de impresoras', () => {
       const { q } = build({ kitchen_mode: 'virtual', kitchen_auto_fire: { enabled: true } });
       expect(q('auto-fire-origins')).not.toBeNull();

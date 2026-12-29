@@ -403,6 +403,7 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
       expect(deps.kitchenFireService.fireOrderItems).toHaveBeenCalledTimes(1);
       expect(deps.kitchenFireService.fireOrderItems).toHaveBeenCalledWith(
         expect.objectContaining({ order_id: 501 }),
+        { fromServer: true },
       );
     });
 
@@ -898,6 +899,7 @@ describe('kitchen.tools · K-1 preview / K-2 fire / K-4 tickets / K-5 transition
           order_item_ids: [9001],
           reason: 'lost_command',
         }),
+        { fromServer: true },
       );
       expect(answer).toEqual({
         resumen:

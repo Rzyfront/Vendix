@@ -338,6 +338,8 @@ export interface KdsDeliverySendResult {
  */
 export interface FireOrderItemsOptions {
   withinTx?: (tx: Prisma.TransactionClient, afterCommit: Array<() => void>) => Promise<void>;
+  /** QUI-1484 — lo envía el servidor (envío automático, Vex): ninguna pantalla imprime. */
+  fromServer?: boolean;
 }
 
 /**
@@ -460,6 +462,8 @@ export interface PreExplodedFireContext {
    * lo omiten.
    */
   historyExtras?: { resend: true; reason?: string };
+  /** QUI-1484 — ver `FireOrderItemsOptions.fromServer`. */
+  fromServer?: boolean;
 }
 
 /**
@@ -965,6 +969,7 @@ export class KitchenFireService {
         orderItemIds: effectiveItemIds,
         allowScheduled: true,
         withinTx: opts?.withinTx,
+        fromServer: opts?.fromServer,
       });
       if (delivery) {
         const sentIds = new Set(delivery.fired_item_ids);
@@ -1188,6 +1193,7 @@ export class KitchenFireService {
       // doesn't re-resolve/re-query for the same demand.
       allowIngredientOveruse: inventoryPolicy.allowIngredientOveruse,
       preCheckedStockWarnings,
+      fromServer: opts?.fromServer,
       itemNotesByOrderItem: (() => {
         const notesMap = new Map<number, string>();
         if (dto.item_notes && Array.isArray(dto.item_notes)) {
@@ -2204,6 +2210,7 @@ export class KitchenFireService {
     const delivery = await this.sendDeliveryLinesInTx(tx, store_id, order.id, {
       joinTicketIds: ticketIds,
       allowScheduled: true,
+      fromServer: preComputed.fromServer,
     });
     ticketIds.push(...delivery.createdTicketIds);
 
@@ -2214,6 +2221,7 @@ export class KitchenFireService {
       restaurant,
       tickets: comandas,
       requested_by: user_id,
+      from_server: preComputed.fromServer,
     });
 
     return {
@@ -2320,6 +2328,7 @@ export class KitchenFireService {
    */
   async resendOrderItems(
     dto: ResendOrderItemsDto,
+    opts?: Pick<FireOrderItemsOptions, 'fromServer'>,
   ): Promise<{
     /** Ticket primario (estacion de menor id). */
     ticketId: number;
@@ -2707,6 +2716,7 @@ export class KitchenFireService {
           includeCancelled: true,
           reconsumeAddonItemIds: addonResetIds,
           historyExtras: { resend: true, reason: dto.reason },
+          fromServer: opts?.fromServer,
         });
       }, { timeout: 20_000, maxWait: 5_000 });
       if (wasteResult) {
@@ -2850,6 +2860,7 @@ export class KitchenFireService {
           restaurant,
           tickets: comandas,
           requested_by: user_id,
+          from_server: opts?.fromServer,
         });
 
         // Historial de orden: reimpresión sin consumo = `kitchen_fired` con
@@ -3855,6 +3866,8 @@ export class KitchenFireService {
       dryRun?: boolean;
       /** Solo pedidos programados (lo que espera la agenda). */
       onlyScheduled?: boolean;
+      /** QUI-1484 — ver `FireOrderItemsOptions.fromServer`. */
+      fromServer?: boolean;
     } = {},
   ): Promise<KdsDeliverySendResult> {
     const empty: KdsDeliverySendResult = {
@@ -3990,6 +4003,7 @@ export class KitchenFireService {
         restaurant: (settings as { restaurant?: unknown } | null)?.restaurant,
         tickets: result.createdTicketIds.map((id, at) => ({ id, kds_id: createdKdsIds[at] })),
         requested_by: RequestContextService.getUserId(),
+        from_server: opts.fromServer,
       });
     }
     return result;
@@ -4035,6 +4049,7 @@ export class KitchenFireService {
       orderItemIds?: number[];
       allowScheduled?: boolean;
       withinTx?: (tx: Prisma.TransactionClient, afterCommit: Array<() => void>) => Promise<void>;
+      fromServer?: boolean;
     } = {},
   ): Promise<FireOrderItemsResult | null> {
     const store_id = RequestContextService.getContext()?.store_id;
@@ -4053,6 +4068,7 @@ export class KitchenFireService {
         const r = await this.sendDeliveryLinesInTx(tx, store_id, orderId, {
           orderItemIds: opts.orderItemIds,
           allowScheduled: opts.allowScheduled,
+          fromServer: opts.fromServer,
         });
         if (r.createdTicketIds.length > 0 && opts.withinTx) {
           await opts.withinTx(tx, afterCommit);

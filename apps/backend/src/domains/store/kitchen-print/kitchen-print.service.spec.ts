@@ -259,6 +259,39 @@ describe('KitchenPrintService (QUI-1484)', () => {
   });
 });
 
+describe('quién imprime las comandas', () => {
+  const who = async (t: ReturnType<typeof setup>) => {
+    const { printer_ready, areas_without_printer } = await t.at(() => t.service.status());
+    return { printer_ready, areas_without_printer };
+  };
+  const twoAreas = (restaurant?: Record<string, unknown>) => {
+    const t = setup(restaurant);
+    t.db.add('kds', { id: 2, store_id: STORE, name: 'Bar', is_active: true, is_default: false });
+    t.db.add('kds', { id: 3, store_id: STORE, name: 'Vieja', is_active: false, is_default: false });
+    const { printers } = t.linkAgent(STORE, 'Cocina');
+    t.route(STORE, 'kitchen_ticket', printers[0], { kds_id: 1 });
+    return { ...t, printer: printers[0] };
+  };
+
+  it('sin ninguna impresora no hay quién imprima', async () => {
+    expect(await who(setup())).toEqual({ printer_ready: false, areas_without_printer: [] });
+  });
+  it('dice qué área activa se quedó sin impresora', async () => {
+    expect(await who(twoAreas())).toEqual({ printer_ready: false, areas_without_printer: ['Bar'] });
+  });
+  it.each(['kitchen_ticket', 'pos_sale_ticket'])('una regla general de %s cubre todas las áreas', async (format) => {
+    const t = twoAreas();
+    t.route(STORE, format, t.printer);
+    expect(await who(t)).toEqual({ printer_ready: true, areas_without_printer: [] });
+  });
+  it('en híbrida no cuenta el área de «solo pantalla»', async () => {
+    const t = twoAreas({
+      ...ON, kitchen_mode: 'hybrid', hybrid_printing: { print_trigger: 'on_fire', screen_only_kds_ids: [2] },
+    });
+    expect(await who(t)).toEqual({ printer_ready: true, areas_without_printer: [] });
+  });
+});
+
 describe('queueComandasInTx', () => {
   it('apagado: ni una consulta', async () => {
     const tx = new Proxy({}, { get: () => { throw new Error('consultó'); } }) as any;
