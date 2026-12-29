@@ -7,7 +7,7 @@ import { SalesHistoryColumns, saleKey, saleTotalOf, type SaleLineCells } from '.
  * anteriores se entiendan como las exportó mi sistema, en una hoja o en dos,
  * para ver qué compró cada cliente sin arreglar el Excel.
  */
-const line = (values: Partial<SaleLineCells>): SaleLineCells => ({ sku: 'A', name: null, quantity: null, unit_price: null, total: null, sale_total: null, ...values });
+const line = (values: Partial<SaleLineCells>): SaleLineCells => ({ sku: 'A', name: null, quantity: null, unit_price: null, total: null, sale_total: null, subtotal: null, tax: null, discount: null, ...values });
 
 describe('Ventas anteriores · columnas (u6-06)', () => {
   it.each([
@@ -40,14 +40,82 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
   it('lee la línea con sus cifras como las escribe Excel o un CSV de Colombia, y no toma el «Total» de abajo por un producto', () => {
     const headers = ['Factura', 'SKU', 'Producto', 'Cantidad', 'Precio unitario', 'Total'];
     const excel = new SalesHistoryColumns(headers, [['FV-1', 'A-1', 'Café', '2', '1,235.50', '2,471.00']], true);
-    expect(excel.lineOf(['FV-1', 'A-1', 'Café', '2', '1,235.50', '2,471.00'])).toEqual({ sku: 'A-1', name: 'Café', quantity: 2, unit_price: 1235.5, total: 2471, sale_total: null });
+    expect(excel.lineOf(['FV-1', 'A-1', 'Café', '2', '1,235.50', '2,471.00'])).toEqual({ sku: 'A-1', name: 'Café', quantity: 2, unit_price: 1235.5, total: 2471, sale_total: null, subtotal: null, tax: null, discount: null });
     const csv = new SalesHistoryColumns(headers, [['FV-1', 'A-1', 'Café', '2', '1.235,50', '2.471,00']]);
     expect(csv.lineOf(['FV-1', 'A-1', 'Café', '2', '1.235,50', '2.471,00'])).toMatchObject({ unit_price: 1235.5, total: 2471 });
     expect(csv.lineOf(['', '', 'Total', '2', '', '2.471,00'])).toBeNull();
     expect(csv.lineOf(['FV-1', '', '', '', '', '10'])).toBeNull();
   });
 
+  it('el número es el de la factura, aunque antes venga el del pedido', () => {
+    const order = new SalesHistoryColumns(['Pedido', 'Fecha', 'Factura', 'Total']);
+    expect(order.numberOf(['P-5', '2025-03-01', 'FV-1', '1'])).toMatchObject({ text: 'FV-1' });
+    expect(order.indexed).toBe(false);
+    expect(new SalesHistoryColumns(['Factura', 'Pedido']).indexed).toBe(true);
+    expect(new SalesHistoryColumns(['Pedido', 'Total']).numberOf(['P-5', '1'])).toMatchObject({ text: 'P-5' });
+  });
+
+  it('reconoce el documento del cliente, y no el del vendedor', () => {
+    const columns = new SalesHistoryColumns(['Factura', 'Fecha', 'NIT cliente', 'Cliente', 'Total', 'Cédula vendedor', 'Vendedor']);
+    const documents = new Set(['52123456']);
+    expect(columns.isOf(['FV-1', '', '52.123.456', 'Laura', '1', '10203040', 'Ana'], documents)).toBe(true);
+    expect(columns.isOf(['FV-1', '', '', 'Consumidor final', '1', '52123456', 'Laura'], documents)).toBeNull();
+    expect(columns.isOf(['FV-1', '', '99999999', 'Otro', '1', '52123456', 'Laura'], documents)).toBe(false);
+    expect([columns.mayBeOfSomebodyElse, new SalesHistoryColumns(['Factura', 'NIT cliente', 'Vendedor']).mayBeOfSomebodyElse]).toEqual([true, false]);
+  });
+
   describe('total de la venta', () => {
+    const same = (count: number, values: Partial<SaleLineCells>) => Array.from({ length: count }, () => line({ quantity: 1, unit_price: 1000, ...values }));
+
+    it.each<[string, SaleLineCells[], number]>([
+      ['IVA del 19 % en dos productos del mismo precio', same(2, { total: 1190 }), 2380],
+      ['lo mismo con su columna «IVA»', same(2, { total: 1190, tax: 190 }), 2380],
+      ['lo mismo con «Subtotal» e «IVA»', same(2, { subtotal: 1000, tax: 190, total: 1190 }), 2380],
+      ['tres productos del mismo precio', same(3, { total: 1190 }), 3570],
+      ['10 % de descuento', same(2, { total: 900 }), 1800],
+      ['la mitad de descuento, con su columna', same(2, { discount: 500, total: 500 }), 1000],
+      ['el descuento en porcentaje', same(2, { discount: 50, total: 500 }), 1000],
+      ['totales distintos con IVA', [...same(1, { total: 1190 }), ...same(1, { quantity: 2, total: 2380 })], 3570],
+      ['precios distintos cuyo IVA los iguala', [line({ quantity: 1, unit_price: 1000, tax: 190, total: 1190 }), line({ quantity: 1, unit_price: 1190, tax: 0, total: 1190 })], 2380],
+      ['una sola línea', same(1, { total: 1190 }), 1190],
+    ])('el total es de cada línea: %s', (_, lines, total) => {
+      expect(saleTotalOf(lines)).toEqual({ total, by_line: true });
+    });
+
+    it.each<[string, SaleLineCells[], number]>([
+      ['con IVA', [line({ quantity: 2, unit_price: 100, total: 297.5 }), line({ quantity: 1, unit_price: 50, total: 297.5 })], 297.5],
+      ['con IVA, y los productos cuestan lo mismo', same(2, { total: 2380 }), 2380],
+      ['con el «Subtotal» y el «IVA» también de la factura', same(2, { subtotal: 2000, tax: 380, total: 2380 }), 2380],
+      ['con el «IVA» de cada línea', same(2, { tax: 190, total: 2380 }), 2380],
+      ['con descuento', same(2, { total: 1800 }), 1800],
+      ['con el descuento de la factura', same(2, { discount: 1000, total: 1000 }).map((l, i) => ({ ...l, unit_price: i ? 500 : 1500 })), 1000],
+      ['con un producto sin precio', [...same(1, { total: 5000 }), line({ total: 5000 })], 5000],
+    ])('el total repetido es de la factura: %s', (_, lines, total) => {
+      expect(saleTotalOf(lines)).toEqual({ total, by_line: false });
+    });
+
+    it.each<[string, SaleLineCells[]]>([
+      ['sin cantidad ni precio', [line({ total: 250 }), line({ total: 250 })]],
+      ['un producto sin precio, y el total cabe en el otro', [...same(1, { total: 1190 }), line({ total: 1190 })]],
+      ['no cuadra ni con cada línea ni con la suma', same(2, { total: 400 })],
+      ['cuadra con las dos', same(2, { discount: 50, total: 1000 })],
+      ['«Subtotal» e «IVA» repetidos, sin precio', [line({ subtotal: 1000, tax: 190, total: 1190 }), line({ subtotal: 1000, tax: 190, total: 1190 })]],
+    ])('si caben las dos lecturas, o ninguna, no hay total: %s', (_, lines) => {
+      expect(saleTotalOf(lines)).toEqual({ total: null, by_line: null });
+    });
+
+    it.each([
+      [['Subtotal', 'IVA', 'Total'], ['1000', '190', '1190']],
+      [['Valor unitario', 'IVA', 'Valor total'], ['1000', '19%', '1190']],
+      [['Precio unitario', 'Descuento', 'Valor IVA', 'Total línea'], ['1000', '0', '190', '1190']],
+    ])('lee esas cifras del archivo: %j', (headers, cells) => {
+      const columns = new SalesHistoryColumns(['Factura', 'Producto', 'Cantidad', ...headers]);
+      const other = headers[0] === 'Subtotal' ? ['2000', '380', '2380'] : cells;
+      const lines = [cells, other].map((row, i) => columns.lineOf(['FV-1', `Producto ${i}`, '1', ...row])!);
+      expect(saleTotalOf(lines)).toEqual({ total: headers[0] === 'Subtotal' ? 3570 : 2380, by_line: true });
+      expect(lines[0].tax).not.toBeNull();
+    });
+
     it('suma el de cada línea', () => {
       expect(saleTotalOf([line({ quantity: 2, unit_price: 100, total: 200 }), line({ quantity: 1, unit_price: 50, total: 50 })])).toEqual({ total: 250, by_line: true });
       // Two lines that cost the same are two lines.
@@ -58,6 +126,13 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
       expect(saleTotalOf([line({ quantity: 2, unit_price: 100, total: 250 }), line({ quantity: 1, unit_price: 50, total: 250 })])).toEqual({ total: 250, by_line: false });
       expect(saleTotalOf([line({ quantity: 2, unit_price: 100, total: 250 }), line({ quantity: 1, unit_price: 50 })])).toEqual({ total: 250, by_line: false });
       expect(saleTotalOf([line({ total: 200, sale_total: 250 }), line({ total: 50, sale_total: 250 })])).toEqual({ total: 250, by_line: true });
+    });
+
+    it('con el total que dice la hoja de ventas se sabe de quién es el repetido', () => {
+      const twice = [line({ total: 250 }), line({ total: 250 })];
+      expect(saleTotalOf(twice, 250)).toEqual({ total: 250, by_line: false });
+      expect(saleTotalOf(twice, 500)).toEqual({ total: 500, by_line: true });
+      expect(saleTotalOf(twice, 900)).toEqual({ total: 900, by_line: null });
     });
 
     it('lo que el archivo no dice no se inventa', () => {
