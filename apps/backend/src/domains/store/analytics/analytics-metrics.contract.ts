@@ -524,11 +524,11 @@ export interface StockRowValueInput {
   costingMethod: ResolvedCostingMethod;
 }
 
-/** Value of one stock_levels row and whether it came from a real cost. */
+/** Value of one stock_levels row and how many of its units have no known cost. */
 export interface StockRowValue {
   value: number;
-  /** `false` = no cost layer and no unit cost: the row entered the total at 0. */
-  costed: boolean;
+  /** Units with no cost layer and no unit cost: they entered the total at 0. */
+  unitsWithoutCost: number;
 }
 
 /**
@@ -540,26 +540,30 @@ export interface StockRowValue {
  *     weighted average → quantity × unit cost, which already averages them all;
  *     FIFO → the layers plus the remaining units at the unit cost, the same
  *     cost `consumeCostLayers` charges for units without a layer;
+ *     no unit cost → only the layers, and the rest counts as without cost;
  *  3. no layers → quantity × `stock_levels.cost_per_unit`;
- *  4. else → 0, flagged `costed: false` so coverage can warn about it.
+ *  4. else → 0, with every unit without cost so coverage can warn about it.
  */
 export function resolveStockRowValue(input: StockRowValueInput): StockRowValue {
   if (input.layerValue !== undefined) {
     const unitsWithoutLayer = input.quantity - input.layerUnits;
-    if (unitsWithoutLayer <= 0 || !input.unitCost) {
-      return { value: input.layerValue, costed: true };
+    if (unitsWithoutLayer <= 0) {
+      return { value: input.layerValue, unitsWithoutCost: 0 };
+    }
+    if (!input.unitCost) {
+      return { value: input.layerValue, unitsWithoutCost: unitsWithoutLayer };
     }
     if (input.costingMethod === 'fifo') {
       return {
         value: input.layerValue + unitsWithoutLayer * input.unitCost,
-        costed: true,
+        unitsWithoutCost: 0,
       };
     }
   }
   if (input.unitCost !== null) {
-    return { value: input.quantity * input.unitCost, costed: true };
+    return { value: input.quantity * input.unitCost, unitsWithoutCost: 0 };
   }
-  return { value: 0, costed: false };
+  return { value: 0, unitsWithoutCost: input.quantity };
 }
 
 /**

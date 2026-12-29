@@ -121,6 +121,7 @@ describe('CostingService', () => {
     // Scoped aggregate default: no in-scope stock anywhere.
     rawQuery.mockResolvedValue([]);
     (prismaService as any).inventory_cost_layers.create.mockResolvedValue({});
+    (prismaService as any).inventory_cost_layers.findMany.mockResolvedValue([]);
     (prismaService as any).products.update.mockResolvedValue({});
     (prismaService as any).product_variants.update.mockResolvedValue({});
     (prismaService as any).stock_levels.update.mockResolvedValue({});
@@ -298,6 +299,46 @@ describe('CostingService', () => {
         }),
       );
     });
+
+    // QUI-1497 — 100 a $1.000 y una compra de 1 a $2.000 valen $102.000.
+    it.each([
+      ['fifo', [], [[100, 1000], [1, 2000]]],
+      ['fifo', [60], [[40, 1000], [1, 2000]]],
+      ['fifo', [100], [[1, 2000]]],
+      ['weighted_average', [], [[1, 2000]]],
+    ] as const)(
+      '%s con capas de %j: lo que ya había sin capa conserva su costo en una propia',
+      async (costing_method, covered, expected) => {
+        const layers = (prismaService as any).inventory_cost_layers;
+        (prismaService as any).stock_levels.findFirst.mockResolvedValue({
+          id: 9,
+          quantity_on_hand: 100,
+          cost_per_unit: 1000,
+        });
+        layers.findMany.mockResolvedValue(
+          covered.map((quantity_remaining) => ({ quantity_remaining })),
+        );
+
+        await service.calculateCostOnReceipt({
+          product_id: 1,
+          location_id: 100,
+          quantity_received: 1,
+          unit_cost: 2000,
+          costing_method,
+        });
+
+        const created = layers.create.mock.calls.map(([{ data }]: any) => data);
+        expect(
+          created.map((l: any) => [l.quantity_remaining, Number(l.unit_cost)]),
+        ).toEqual(expected);
+        // PEPS: lo que ya había sale antes que la compra.
+        if (created.length === 2) {
+          expect(created[0].received_at.getTime()).toBeLessThan(
+            created[1].received_at.getTime(),
+          );
+        }
+      },
+    );
   });
 
   describe('scoped aggregation by operating_scope', () => {

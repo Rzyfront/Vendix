@@ -398,8 +398,8 @@ interface ValuedStockRow {
   /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
   unit_cost: number | null;
   value: number;
-  /** `false` = no cost layer and no unit cost: entered the value at 0. */
-  costed: boolean;
+  /** Units with no cost layer and no unit cost: entered the value at 0. */
+  units_without_cost: number;
 }
 
 /**
@@ -565,8 +565,8 @@ export class InventoryAnalyticsService {
     for (const row of stockRows) {
       totalValue += row.value;
       totalQuantity += row.quantity;
-      if (!row.costed && row.quantity > 0) {
-        unitsWithoutCost += row.quantity;
+      if (row.units_without_cost > 0) {
+        unitsWithoutCost += row.units_without_cost;
         // Only SKUs of the counts' universe; an untracked product still
         // enters the value and the unit coverage, never a SKU figure.
         if (skuIds.has(row.product_id)) productsWithoutCost.add(row.product_id);
@@ -715,7 +715,7 @@ export class InventoryAnalyticsService {
       const rowLayers = layersByStockKey.get(
         this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
       );
-      const { value, costed } = resolveStockRowValue({
+      const { value, unitsWithoutCost } = resolveStockRowValue({
         quantity,
         layerValue: rowLayers?.value,
         layerUnits: rowLayers?.units ?? 0,
@@ -730,7 +730,7 @@ export class InventoryAnalyticsService {
         reserved: Number(sl.quantity_reserved || 0),
         unit_cost: unitCost,
         value,
-        costed,
+        units_without_cost: unitsWithoutCost,
       };
     });
   }
@@ -759,8 +759,8 @@ export class InventoryAnalyticsService {
       entry.quantity += row.quantity;
       entry.reserved += row.reserved;
       entry.value += row.value;
-      if (!row.costed && row.quantity > 0) {
-        entry.units_without_cost += row.quantity;
+      if (row.units_without_cost > 0) {
+        entry.units_without_cost += row.units_without_cost;
       }
       if (row.unit_cost !== null) entry.recorded_unit_costs.push(row.unit_cost);
       byProduct.set(row.product_id, entry);
@@ -1666,11 +1666,11 @@ export class InventoryAnalyticsService {
       // qty into `unauditable_quantity`, so the UI renders "X unidades sin
       // costo registrado — este valor no es auditable" instead of a silent,
       // mixed number. See resolveStockRowValue in the metrics contract.
-      const unauditableQty = row.costed ? 0 : row.quantity;
+      const unauditableQty = row.units_without_cost;
       totalValue += row.value;
       totalQuantity += row.quantity;
-      if (!row.costed && row.quantity > 0) {
-        unitsWithoutCost += row.quantity;
+      if (row.units_without_cost > 0) {
+        unitsWithoutCost += row.units_without_cost;
       }
 
       const existing = locationMap.get(row.location_id) || {
