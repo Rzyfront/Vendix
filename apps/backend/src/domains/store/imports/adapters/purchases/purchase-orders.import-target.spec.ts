@@ -261,9 +261,36 @@ describe('la columna del impuesto (u5-50)', () => {
     for (const title of ['INC', 'Impoconsumo', 'INC %']) expect(rate([title])).toEqual([[title], [title]]);
   });
 
+  it.each(['Valor IVA', 'Vr. IVA', 'IVA 19%', 'Impuestos', 'Valor impuesto', 'Total con IVA'])('«%s» también nombra el IVA: el INC no toma la tarifa', (vat) => {
+    for (const other of ['INC', 'Impoconsumo', 'INC %']) {
+      for (const titles of [[vat, other], [other, vat]]) {
+        for (const taken of rate(titles)) expect(taken).not.toContain(other);
+      }
+    }
+  });
+
+  it('«inc.» es «incluido» y «Valor INC» es dinero: ninguna es una tarifa', () => {
+    for (const title of ['Total inc. impuestos', 'Vlr total inc. imp.', 'Precio inc. imp.', 'Valor INC', 'Base INC', 'INC ($)']) expect(rate([title])).toEqual([[], []]);
+    // Un título que no es de un impuesto de la línea no le quita la tarifa al INC.
+    for (const title of ['Tipo de impuesto', 'Total sin impuestos', 'Referencia']) expect(rate([title, 'INC'])).toEqual([['INC'], ['INC']]);
+  });
+
+  it('un impoconsumo en pesos no es una tarifa: la línea va sin él y lo dice; lo que eligió la persona sigue siendo una tarifa', () => {
+    for (const tax_rate of ['8.000', '500', '80']) {
+      const line = readPurchaseLine({ sku: 'A', quantity: '1', unit_cost: '1.000', tax_rate }, { tax_title: 'Impoconsumo', page: true });
+      expect([line.tax_rate, line.issues.map((i) => [i.code, i.severity])]).toEqual([null, [['tax_left_out', 'warning']]]);
+    }
+    const line = { sku: 'A', quantity: '1', unit_cost: '1.000' };
+    expect(readPurchaseLine({ ...line, tax_rate: '8' }, { tax_title: 'Impoconsumo', page: true })).toMatchObject({ tax_rate: 8, issues: [] });
+    expect(readPurchaseLine({ ...line, tax_rate: '8' }, { tax_title: 'Impoconsumo', tax_in_money: true, page: true }).tax_rate).toBeNull();
+    for (const [tax_rate, source] of [['8.000', { tax_title: 'Impoconsumo', tax_by_person: true }], ['8.000', { tax_title: 'Impoconsumo (%)' }], ['19.000', { tax_title: 'Vr. IVA' }]] as const) {
+      expect(readPurchaseLine({ ...line, tax_rate }, { ...source, page: true }).issues).toEqual([expect.objectContaining({ field: 'tax_rate', code: 'invalid' })]);
+    }
+  });
+
   it('el error de la tarifa nombra el impuesto de la columna', () => {
     const said = (tax_title?: string) => readPurchaseLine({ sku: 'A', quantity: 1, unit_cost: 100, tax_rate: '8.000' }, { tax_title }).issues.map((i) => i.message);
-    expect(said('Impoconsumo')).toEqual(['El INC debe ser un porcentaje entre 0 y 100']);
+    expect(said('Impoconsumo (%)')).toEqual(['El INC debe ser un porcentaje entre 0 y 100']);
     expect(said('IVA')).toEqual(['El IVA debe ser un porcentaje entre 0 y 100']);
     expect(said()).toEqual(['El IVA debe ser un porcentaje entre 0 y 100']);
   });
@@ -1828,6 +1855,74 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
       if (left) expect(await said(w)).toContain(left);
       await w.load();
       expect((await w.orders()).map((o) => Number(o.total_amount))).toEqual([1190]);
+    });
+
+    it.each<[string[], string[], string[]]>([
+      [['Valor IVA', 'Impoconsumo'], ['190', '80'], ['«80» en «Impoconsumo»']],
+      [['Vr. IVA', 'Impoconsumo'], ['19.000', '8.000'], ['en «Impoconsumo»']],
+      [['Impuestos', 'Impoconsumo'], ['19.000', '8.000'], ['en «Impoconsumo»']],
+      [['Valor IVA', 'INC'], ['190', '8'], ['«8» en «INC»']],
+      [['IVA 19%', 'INC'], ['190', '8'], ['«8» en «INC»']],
+      [['Impoconsumo'], ['8.000'], ['en «Impoconsumo» y no es una tarifa']],
+      [['Impoconsumo'], ['80'], ['«80» en «Impoconsumo» y no es una tarifa']],
+    ])('columnas %j con %j: la factura carga sin impuesto y dice lo que falta', async (titles, cells, left) => {
+      const all = [...TITLES, ...titles];
+      const columns = autoMapColumns(all.map((title, i) => ({ ref: String(i), column_index: i, header: title, field: null, decided_by: 'user' })), pure().fields)
+        .map((c) => [c.field as string, c.header] as const);
+      const w = await invoice((tax) => [{ columns, header: head(tax), lines: [['CAM-1', 1, '1.000', ...cells]] }]);
+      expect((await w.codes())[0]).toEqual(['warning', 'create', 'tax_left_out', 'tax_unconfirmed']);
+      for (const words of left) expect(await said(w)).toContain(words);
+      await w.load();
+      const [order] = await w.orders();
+      expect(Number(order.total_amount)).toBe(1000);
+      expect(await db().purchase_order_item_taxes.count({ where: { purchase_order_item_id: order.purchase_order_items[0].id } })).toBe(0);
+    });
+
+    it('una columna de INC en pesos lo es entera: el 8 y el 80 al lado de un 8.000 tampoco son tarifas', async () => {
+      const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['tax_rate', 'Impoconsumo']] as const;
+      const w = await invoice((tax) => [
+        { columns, header: head(tax), lines: [['CAM-1', 1, '1.000', '8.000'], ['PAN-1', 1, '500', '80']] },
+        { columns, header: {}, lines: [['CAM-1', 1, '700', '8'], ['PAN-1', 1, '300', '0']] },
+      ]);
+      expect((await w.codes()).map((c) => [c[0], c.includes('tax_left_out')])).toEqual([['warning', true], ['warning', true], ['warning', true], ['warning', false]]);
+      await w.load();
+      expect((await w.orders()).map((o) => Number(o.total_amount))).toEqual([2500]);
+    });
+
+    it('si la persona elige el INC y la tabla trae el IVA aparte, la línea dice que ese IVA no va', async () => {
+      const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['', 'Valor IVA'], ['tax_rate', 'INC']] as const;
+      const w = await invoice((tax) => [{ columns, header: head(tax), lines: [['CAM-1', 1, '1.000', '190', '8']] }]);
+      expect((await w.codes())[0]).toContain('tax_left_out');
+      expect(await said(w)).toContain('«190» en «Valor IVA»');
+    });
+
+    it.each(['1.000', '900'])('el costo ya trae el descuento y «Total descuentos %s» es el de la línea, no uno general', async (off) => {
+      const w = await invoice((tax) => [{ columns: DISCOUNTS, header: head(tax, { 'Total descuentos': off }), lines: [['CAM-1', 10, '900', '10 %', 0, '9.000']] }]);
+      expect((await w.codes())[0].slice(2)).toEqual(['discount_unsure']);
+    });
+
+    it('un descuento general de verdad se sigue diciendo aunque la línea esté en duda', async () => {
+      const w = await invoice((tax) => [{ columns: DISCOUNTS, header: head(tax, { Descuento: '2.500' }), lines: [['CAM-1', 10, '900', '10 %', 0, '9.000']] }]);
+      expect((await w.codes())[0].slice(2)).toEqual(['discount_unsure', 'document_discount']);
+    });
+
+    it('un descuento redondeado no es «un descuento general de 2,5»', async () => {
+      const w = await invoice((tax) => [
+        { columns: DISCOUNTS.slice(0, 5), header: head(tax, { Subtotal: '12.350', Descuento: '620', IVA: '2.229', Total: '13.959' }), lines: [['CAM-1', 1, '12.350', '5 %', 19]] },
+      ]);
+      expect([await kinds(w), (await w.codes())[0].slice(2)]).toEqual([[], ['document_total_mismatch']]);
+      expect(await said(w)).toContain('difieren en 2,5 por el redondeo');
+      expect(await said(w)).not.toContain('descuento general');
+    });
+
+    it.each<[string, Record<string, string>, readonly (readonly [string, string])[], (string | number)[], string[]]>([
+      ['con otro general', { 'Descuento general': '500', IVA: '1.615', Total: '11.115' }, DISCOUNTS.slice(0, 5), ['CAM-1', 10, '1.000', '10 %', 19], ['document_total']],
+      ['con otro general, bien', { 'Descuento general': '500', IVA: '1.615', Total: '10.115' }, DISCOUNTS.slice(0, 5), ['CAM-1', 10, '1.000', '10 %', 19], []],
+      ['sin columna de IVA', { IVA: '1.710', Total: '11.710' }, DISCOUNTS.slice(0, 4), ['CAM-1', 10, '1.000', '10 %'], ['document_total']],
+      ['sin columna de IVA, bien', { IVA: '1.710', Total: '10.710' }, DISCOUNTS.slice(0, 4), ['CAM-1', 10, '1.000', '10 %'], []],
+    ])('el IVA de después del descuento, %s: nunca con las líneas sin él', async (_label, figures, columns, cells, cards) => {
+      const w = await invoice((tax) => [{ columns, header: head(tax, figures), lines: [cells] }]);
+      expect(await kinds(w)).toEqual(cards);
     });
 
     it.each<[string, Record<string, string>, Record<string, string>]>([

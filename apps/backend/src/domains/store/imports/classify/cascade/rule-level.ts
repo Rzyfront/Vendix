@@ -19,7 +19,7 @@ import type {
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
-import { yieldsColumn } from '../../staging/staging-layout';
+import { takesColumn } from '../../staging/staging-layout';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   formatSignature,
@@ -181,7 +181,8 @@ function score(
   const headers = withData
     .map((c) => c.header)
     .filter((h) => !ofProducts || !mentionsSupplier(h) || names.has(headerKey(h)));
-  const mapping = mapColumnsBySynonyms(headers, synonyms, yieldsColumn);
+  const titles = columns.map((c) => c.header);
+  const mapping = mapColumnsBySynonyms(headers, synonyms, (header, field) => takesColumn(header, field, titles));
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
   for (const [header, field] of mapping) {

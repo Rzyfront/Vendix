@@ -19,14 +19,14 @@ export function headerKey(value: string): string {
  * Deterministic header → field mapping from a synonym dictionary.
  * An exact label match beats a whole-word match inside a longer label, and a
  * longer synonym beats a shorter one; each header and each field is used once.
- * `last`: headers that only take a field when no other header names it.
+ * `takes`: whether a header may take a field at all, whatever it says.
  */
 export function mapColumnsBySynonyms<TField extends string>(
   headers: readonly string[],
   synonyms: Record<TField, string[]>,
-  last: (header: string, field: TField) => boolean = () => false,
+  takes: (header: string, field: TField) => boolean = () => true,
 ): ColumnMapping<TField> {
-  const candidates: { header: string; field: TField; score: number; last: boolean }[] = [];
+  const candidates: { header: string; field: TField; score: number }[] = [];
   for (const header of headers) {
     const label = headerKey(header);
     if (!label) continue;
@@ -39,10 +39,10 @@ export function mapColumnsBySynonyms<TField extends string>(
         if (label === key) best = Math.max(best, 1000 + key.length);
         else if (padded.includes(` ${key} `)) best = Math.max(best, 100 + key.length);
       }
-      if (best) candidates.push({ header, field, score: best, last: last(header, field) });
+      if (best && takes(header, field)) candidates.push({ header, field, score: best });
     }
   }
-  candidates.sort((a, b) => Number(a.last) - Number(b.last) || b.score - a.score);
+  candidates.sort((a, b) => b.score - a.score);
 
   const mapping: ColumnMapping<TField> = new Map();
   const usedFields = new Set<TField>();

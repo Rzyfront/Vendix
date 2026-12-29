@@ -49,7 +49,7 @@ import {
 } from '../../match/import-existing.reader';
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import type { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { CONSUMPTION_TAX, compileLayout, entryRef, fileCells, layoutRow, readColumnMap, readLayoutOps, type CompiledLayout } from '../../staging/staging-layout';
+import { CONSUMPTION_TAX, compileLayout, entryRef, fileCells, isTaxColumn, layoutRow, readColumnMap, readLayoutOps, type CompiledLayout } from '../../staging/staging-layout';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
@@ -461,7 +461,9 @@ export interface PurchaseTable {
   titles?: ReadonlyMap<string, string>;
   /** Where the discount of its lines is written. */
   discount_cell?: CellPlace | null;
-  /** Columns of the consumption tax that no field took: next to «IVA», a line only loads one tax. */
+  /** The person chose the column of the rate. */
+  tax_by_person?: boolean;
+  /** Columns of a tax that no field took: a line only loads one, the INC or the VAT. */
   unread_taxes?: readonly (CellPlace & { title: string })[];
 }
 
@@ -534,6 +536,8 @@ interface DiscountDoubt {
 type NamedTax = 'inc' | 'icui';
 
 const VAT_RATES = [0, 5, 19];
+/** The ones there are in Colombia: «80» under «Impoconsumo» is money. */
+const INC_RATES = [0, 2, 4, 8, 16];
 
 type SaidTax = NamedTax | 'iva' | 'other';
 
@@ -577,12 +581,36 @@ function discountOf(value: unknown): number | null | 'invalid' {
   return plain === 'invalid' && /^\$\s*[-–−]\s*\d/.test(String(said)) ? number(String(said).replace(/[-–−]\s*/, '')) : plain;
 }
 
+/** «8.000» or «80» under «Impoconsumo»: neither the cell nor the title says that it is a rate. */
+const isBareInc = (cell: unknown, title: string | undefined): boolean =>
+  taxNamed(title) === 'inc' && (taxNamed(text(cell)) ?? 'inc') === 'inc' && !/%|porc|tarifa|tasa/i.test(`${text(cell) ?? ''} ${title}`);
+
+/**
+ * Tables whose «Impoconsumo» is money: some line of the invoice has there more
+ * than 100, so an 80 next to an 8.000 is money too. What the person chose stays
+ * a rate.
+ */
+function inMoneyTaxes({ tables, rows }: Pick<PurchaseDocument, 'tables' | 'rows'>): ReadonlySet<string> {
+  const titles = new Map(tables.filter((t) => !t.tax_by_person).map((t) => [t.id, t.titles?.get('tax_rate')]));
+  const charged = new Set<string>();
+  for (const { table_id, data } of rows) {
+    const title = titles.get(table_id);
+    const rate = rateOf(data.tax_rate);
+    if (isBareInc(data.tax_rate, title) && typeof rate === 'number' && rate > 100) charged.add(headerKey(title as string));
+  }
+  return new Set([...titles].filter(([, title]) => title && charged.has(headerKey(title))).map(([id]) => id));
+}
+
 const round100 = (value: number): number => round(value * 100, 4);
 
 /** What is known of a line besides its data. */
 export interface PurchaseLineSource {
   /** Title of the column of the rate: «INC» names the tax. */
   tax_title?: string;
+  /** That column holds what was charged, not a rate ({@link inMoneyTaxes}). */
+  tax_in_money?: boolean;
+  /** The person chose that column: its figures are a rate. */
+  tax_by_person?: boolean;
   /** Read from a page, where a figure is what is printed; in a sheet «0,1» may be 10 %. */
   page?: boolean;
   /** «10 %» or «$ 50» in the cell of the discount: the staging keeps only the figure. */
@@ -608,7 +636,7 @@ const PERCENT_TITLE = /%|porc|\btasa\b/i;
 const DISCOUNT_READING_CODES: readonly string[] = ['discount_rate_unclear', 'discount_percent_assumed', 'discount_unit_unclear', 'discount_disagrees'];
 
 /** Reads one line; the product comes later. A line with an error keeps zeros. */
-export function readPurchaseLine(data: Record<string, unknown> | null | undefined, { tax_title, page, discount_sign, discount_title, discount_amount_title }: PurchaseLineSource = {}): PurchaseLine {
+export function readPurchaseLine(data: Record<string, unknown> | null | undefined, { tax_title, tax_in_money, tax_by_person, page, discount_sign, discount_title, discount_amount_title }: PurchaseLineSource = {}): PurchaseLine {
   const row = data ?? {};
   const issues: ImportRowIssue[] = [];
   const [sku, barcode, name] = [text(row.sku), text(row.barcode), text(row.name)];
@@ -653,6 +681,10 @@ export function readPurchaseLine(data: Record<string, unknown> | null | undefine
   // A percentage cell of a sheet may arrive as a fraction (0,19): no tax is under 1 %.
   if (typeof rate === 'number' && rate > 0 && rate < 1) rate = round100(rate);
   const named = taxNamed(text(row.tax_rate)) ?? taxNamed(text(row.tax_type)) ?? taxNamed(tax_title);
+  if (typeof rate === 'number' && named === 'inc' && !tax_by_person && isBareInc(row.tax_rate, tax_title) && (tax_in_money || !INC_RATES.includes(rate))) {
+    if (rate !== 0) issues.push(issue('tax_rate', 'tax_left_out', `La factura trae «${money(rate)}» en «${tax_title}» y no es una tarifa: la línea se carga sin ese impuesto. Revísalo en Compras`, 'warning'));
+    rate = null;
+  }
   if (rate === 'invalid' || (rate !== null && (rate < 0 || rate > 100))) {
     issues.push(issue('tax_rate', 'invalid', `El ${TAX_NAMES[named ?? 'iva']} debe ser un porcentaje entre 0 y 100`));
     rate = null;
@@ -871,6 +903,8 @@ interface PrintedCharge {
   tax: boolean;
   /** «Descuento: 10 %»: `amount` is that percentage until the lines give its value ({@link ownCharges}). */
   percent?: boolean;
+  /** What is left of a printed discount without the ones of the lines is just how it was rounded. */
+  rounding?: boolean;
 }
 
 interface PrintedFigures {
@@ -962,7 +996,7 @@ function writtenCell(rowRef: string, raw: unknown, at: CellPlace): unknown {
   return whole ? fileCells(stored, at.layout)[Number(at.ref)] : layoutRow(rowRef, stored, at.layout)?.[at.ref];
 }
 
-/** «Impoconsumo: 500» next to «IVA: 19»: the line takes one tax and says the one it leaves out. */
+/** «Impoconsumo: 500» next to «IVA: 19», or the other way: the line takes one tax and says the one it leaves out. */
 function unreadTaxes(row: Pick<ImportStagingRow, 'row_ref'>, raw: unknown, { unread_taxes = [] }: PurchaseTable): ImportRowIssue[] {
   return unread_taxes.flatMap((at) => {
     const said = text(writtenCell(row.row_ref, raw, at));
@@ -1013,13 +1047,33 @@ function ownCharges(lines: readonly PurchaseLine[], { charges }: PrintedFigures,
   const isOwn = (amount: number): boolean => own > 0 && Math.abs(own + amount) <= margin;
   const inMoney = charges
     .filter((c) => !c.percent && !(c.discount && isOwn(c.amount)))
-    .map((c) => (general && c.discount && own > 0 && own + c.amount < 0 ? { ...c, amount: round(c.amount + own, 2) } : c));
+    .map((c) => {
+      if (!general || !c.discount || own <= 0 || own + c.amount >= 0) return c;
+      const rest = round(c.amount + own, 2);
+      // As far as the check of the document lets a rounded percentage go.
+      return { ...c, amount: rest, rounding: -rest <= Math.min(own / 2, Math.max(5, (net + own) * 0.005)) };
+    });
   const shares = charges.flatMap((c) => {
     if (!c.percent || (!general && isOwn((c.amount * (net + own)) / 100))) return [];
     const amount = round((c.amount * net) / 100, 2);
     return charges.some((other) => !other.percent && other.discount && Math.abs(other.amount - amount) <= margin) ? [] : [{ ...c, amount }];
   });
   return [...inMoney, ...shares];
+}
+
+/**
+ * What the discounts of the lines add up to, with the ones that were not taken
+ * off because the cost may already have them (0 = no line is in doubt). `gross`:
+ * worked out from the price before it, 10 % of 1.000 and not of 900.
+ */
+function doubtedDiscount(lines: readonly PurchaseLine[], gross: boolean): number {
+  if (!lines.some((l) => l.doubt)) return 0;
+  return lines.reduce((sum, { doubt, discount, discount_percentage: own }) => {
+    const said = doubt && (doubt.of === 'cost' ? doubt.as_read : doubt.other);
+    if (!said) return sum + discount;
+    const share = said.discount_percentage ?? own ?? 0;
+    return sum + (gross && share > 0 && share < 100 ? (said.discount * 100) / (100 - share) : said.discount);
+  }, 0);
 }
 
 /** The charges between the lines and `total`: from the lines with their tax, before it, or with the discount taken off before it. */
@@ -1101,12 +1155,16 @@ function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages,
     return all.length > 0 ? issue('amount', code, all.join('. '), 'warning') : null;
   };
   const leftOut = ({ used, before_tax }: Explained, total: number | null): ImportRowIssue | null => {
-    const discount = -used.filter((c) => c.discount).reduce((sum, c) => sum + c.amount, 0);
+    const rounding = -used.filter((c) => c.rounding).reduce((sum, c) => sum + c.amount, 0);
+    const discount = -used.filter((c) => c.discount && !c.rounding).reduce((sum, c) => sum + c.amount, 0);
     // Printed apart, but it is the tax the lines already carry.
     const taxes = before_tax && ownTax > 0 ? used.filter((c) => c.tax) : [];
     const printedTax = taxes.reduce((sum, c) => sum + c.amount, 0);
     const others = used.filter((c) => !c.discount && !taxes.includes(c));
     const said: string[] = [];
+    if (rounding > 0) {
+      said.push(`El descuento impreso y el de las líneas difieren en ${money(rounding)} por el redondeo${total === null || outside ? '' : `: ${orderIs} y la factura dice ${money(total)}`}`);
+    }
     if (discount > 0) {
       said.push(
         `La factura trae un descuento general de ${money(discount)} que no es de ninguna línea: ${outside ? 'la orden no lo resta' : `${orderIs}, por encima de lo facturado`}. Ajústalo en Compras`,
@@ -1118,7 +1176,7 @@ function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages,
     }
     // Only a total counted before the tax of the lines says anything of it; a
     // general discount lowers the printed one, so there only what is missing is told.
-    if (before_tax && (printedTax - ownTax > margin || (discount === 0 && ownTax - printedTax > margin))) {
+    if (before_tax && (printedTax - ownTax > margin || (discount === 0 && rounding === 0 && ownTax - printedTax > margin))) {
       said.push(
         taxes.length > 0
           ? `La factura trae ${money(printedTax)} de impuestos y sus líneas suman ${money(ownTax)}: revísalos en Compras`
@@ -1130,7 +1188,9 @@ function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages,
   };
   const explain = (total: number): Explained | null =>
     explainPrinted(lines, totals.total, total, charges) ?? explainPrinted(lines, totals.total, total, ownCharges(lines, figures, true));
-  const discounts = charges.filter((c) => c.discount);
+  // Without a printed total, a line in doubt still says its discount: it is not a general one.
+  const inDoubt = [doubtedDiscount(lines, false), doubtedDiscount(lines, true)].filter((off) => off > 0);
+  const discounts = charges.filter((c) => c.discount && !inDoubt.some((off) => Math.abs(off + c.amount) <= margin));
   // Nothing to compare with: the row left out already says so.
   if (printed === null) return discounts.length > 0 ? leftOut({ used: discounts, before_tax: false }, null) : null;
   if (totals.matches) {
@@ -1419,6 +1479,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         return ref === null ? [] : [{ ref, layout }];
       };
       const mapped = readColumnMap(t.column_map);
+      const loadsInc = mapped.some((c) => c.field === 'tax_rate' && taxNamed(c.header) === 'inc');
       const table: PurchaseTable = {
         id: String(t.id),
         table_key: t.table_key,
@@ -1428,8 +1489,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         figures: headerFigures(t.document_header),
         held: heldTotal(t.document_header),
         discount_cell: mapped.filter((c) => c.field === 'discount_percentage').flatMap(placeOf)[0] ?? null,
+        tax_by_person: mapped.some((c) => c.field === 'tax_rate' && c.decided_by === 'user'),
         unread_taxes: mapped
-          .filter((c) => (!c.field || c.field === IMPORT_IGNORE_COLUMN) && taxNamed(c.header) === 'inc')
+          .filter((c) => (!c.field || c.field === IMPORT_IGNORE_COLUMN) && (isTaxColumn(String(c.header), 'inc') || (loadsInc && isTaxColumn(String(c.header), 'iva'))))
           .flatMap((c) => placeOf(c).map((at) => ({ ...at, title: String(c.header) }))),
         titles: new Map(columns.map((c, i) => [text(c.field) ?? `#${i}`, text(c.header) ?? ''])),
       };
@@ -1544,6 +1606,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
 
     // Lines and their products.
     const tables = new Map(document.tables.map((t) => [t.id, t]));
+    const inMoney = inMoneyTaxes(document);
     const readings = new Map(
       document.rows
         .filter((row) => !aside.has(row.id))
@@ -1551,6 +1614,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
           const table = tables.get(row.table_id) as PurchaseTable;
           const source: PurchaseLineSource = {
             tax_title: table.titles?.get('tax_rate'),
+            tax_in_money: inMoney.has(table.id),
+            tax_by_person: table.tax_by_person,
             page: pageOf(table) !== null,
             discount_sign: document.discount_signs.get(row.id),
             discount_title: table.titles?.get('discount_percentage'),
