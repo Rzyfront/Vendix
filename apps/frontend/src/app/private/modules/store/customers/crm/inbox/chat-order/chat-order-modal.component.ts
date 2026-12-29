@@ -1130,6 +1130,12 @@ export class ChatOrderModalComponent implements OnInit {
    */
   private async sendToKitchen(orderId: number, retry: boolean): Promise<void> {
     if (!this.restaurant.isRestaurantMode()) return;
+    // QUI-1484: with «Enviar a cocina al pedir» the server already sent it.
+    const auto = this.settings.settings()?.restaurant?.kitchen_auto_fire;
+    if (auto?.enabled === true && auto.sources?.delivery_chat !== false) {
+      this.kitchenPrint.followOrder(orderId);
+      return;
+    }
     if (!retry && !this.lines().some((line) => this.cart.product(line.product_id)?.product_type === 'prepared')) {
       return;
     }

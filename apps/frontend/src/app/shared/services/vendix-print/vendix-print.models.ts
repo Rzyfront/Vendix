@@ -192,4 +192,6 @@ export interface PrintSummary {
 export type PrintPanelEvent =
   | { type: 'print_job.updated'; data: { id: number } }
   | { type: 'print_agent.updated'; data: { id: number; linked?: boolean } }
+  /** QUI-1484 — cambió la cola de comandas que salen solas. */
+  | { type: 'kitchen_print.updated'; data: { order_id: number } }
   | { type: 'ping' };

@@ -98,6 +98,8 @@ describe('Buscador de Configuración', () => {
     'No permitir cerrar mesa sin pago': 'mesas-cobro',
     'Modo de escaneo QR': 'qr-mesas',
     'Cuándo se imprime la comanda': 'impresion-comandas',
+    'Enviar a cocina al pedir': 'envio-cocina',
+    'Este equipo imprime las comandas': 'envio-cocina',
     'Hora para marcar «No se presentó»': 'horas-hotel',
     'Tarifa Fontur (por mil)': 'reportes-huespedes',
     'Reservas de más por tipo de habitación': 'reservas-de-mas',

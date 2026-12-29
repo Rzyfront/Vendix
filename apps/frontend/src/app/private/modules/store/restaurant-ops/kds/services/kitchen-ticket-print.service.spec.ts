@@ -11,6 +11,7 @@ import {
   KitchenTicketPrintService,
   kitchenManualPrintMarkFailed,
 } from './kitchen-ticket-print.service';
+import { KitchenPrintLiveService } from '../../../../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /** QUI-1301 — impresión de comandas por modo de cocina. */
@@ -19,6 +20,7 @@ describe('KitchenTicketPrintService', () => {
   let printViaGateway: jasmine.Spy;
   let claimFirePrint: jasmine.Spy;
   let markManualPrint: jasmine.Spy;
+  let follow: jasmine.Spy;
   let toast: { error: jasmine.Spy; warning: jasmine.Spy };
 
   const ok = { documents: 1, pages: 1, copies: 1, format: 'kitchen_ticket' };
@@ -38,8 +40,10 @@ describe('KitchenTicketPrintService', () => {
     claimFirePrint = jasmine.createSpy('claimFirePrint');
     markManualPrint = jasmine.createSpy('markManualPrint').and.returnValue(of([]));
     toast = { error: jasmine.createSpy('error'), warning: jasmine.createSpy('warning') };
+    follow = jasmine.createSpy('follow').and.resolveTo();
     TestBed.configureTestingModule({
       providers: [
+        { provide: KitchenPrintLiveService, useValue: { follow } },
         provideZonelessChangeDetection(),
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: DocumentPrintService, useValue: { printViaGateway } },
@@ -64,6 +68,36 @@ describe('KitchenTicketPrintService', () => {
       expect(s.isHybridKitchen()).toBeTrue();
       expect(s.canPrintTickets()).toBeTrue();
       expect(s.hybridPrintTrigger()).toBe('manual');
+    });
+  });
+
+  describe('QUI-1484 — «Enviar a cocina al pedir»', () => {
+    const on = { kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true } };
+
+    it('si el servidor se quedó la comanda, este equipo no abre impresión', async () => {
+      restaurant(on);
+      claimFirePrint.and.returnValue(of([]));
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(claimFirePrint).toHaveBeenCalledOnceWith([10, 11]);
+      expect(printViaGateway).not.toHaveBeenCalled();
+    });
+
+    it('lo que el servidor no tomó sale aquí en una sola hoja', async () => {
+      restaurant(on);
+      claimFirePrint.and.returnValue(of([10, 11]));
+      service().printAfterFire([10, 11]);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledTimes(1);
+    });
+
+    it('le sigue la pista a la comanda solo con la opción encendida', () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().followOrder(5);
+      expect(follow).not.toHaveBeenCalled();
+      restaurant(on);
+      service().followOrder(5);
+      expect(follow).toHaveBeenCalledOnceWith(5);
     });
   });
 

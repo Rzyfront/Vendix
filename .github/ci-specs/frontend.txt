@@ -755,6 +755,7 @@
 **/shared/services/image-upload.service.spec.ts
 **/shared/services/import-entry.spec.ts
 **/shared/services/import-launcher.service.spec.ts
+**/shared/services/kitchen-print/kitchen-print-live.service.spec.ts
 **/shared/services/list-url-state.service.spec.ts
 **/shared/services/panel-history.service.spec.ts
 **/shared/services/pricing/price-resolver.service.spec.ts

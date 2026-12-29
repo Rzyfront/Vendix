@@ -1127,6 +1127,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         settings: [
           { id: 'modo-cocina', name: 'Modo de cocina', hint: 'Impresa, en pantalla o ambas', keywords: 'kds física virtual híbrida' },
           {
+            id: 'envio-cocina', name: 'Enviar a cocina al pedir', hint: 'El pedido y su comanda salen solos',
+            keywords: 'automático comanda sola imprimir mesero celular',
+            labels: ['Ajustar por origen', 'Quién imprime las comandas', 'Este equipo imprime las comandas'],
+          },
+          {
             id: 'impresion-comandas', name: 'Impresión de comandas', hint: 'Cuándo salen', keywords: 'impresora',
             labels: ['Cuándo se imprime la comanda'],
           },

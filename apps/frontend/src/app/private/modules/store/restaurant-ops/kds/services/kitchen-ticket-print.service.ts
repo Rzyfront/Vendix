@@ -1,4 +1,4 @@
-import { Injectable, computed, inject } from '@angular/core';
+import { Injectable, Injector, computed, inject } from '@angular/core';
 import { firstValueFrom, retry } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type {
@@ -11,6 +11,7 @@ import {
   type PrintTrigger,
 } from '../../../../../../shared/services/print/document-print.service';
 import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
+import { KitchenPrintLiveService } from '../../../../../../shared/services/kitchen-print/kitchen-print-live.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /**
@@ -92,6 +93,7 @@ export class KitchenTicketPrintService {
   private readonly documentPrint = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
   private readonly ticketsApi = inject(KitchenTicketsService);
+  private readonly injector = inject(Injector);
 
   private static readonly AUTO_DEDUP_WINDOW_MS = 30_000;
   /** QUI-1333 r4 — reintentos de la marca `manual_printed_at` (híbrida). */
@@ -129,6 +131,21 @@ export class KitchenTicketPrintService {
   );
 
   /**
+   * QUI-1484 — «Enviar a cocina al pedir»: la comanda sale donde está la
+   * impresora. Este equipo solo imprime lo que el servidor no se quedó.
+   */
+  readonly autoFire = computed(
+    () => this.settingsFacade.settings()?.restaurant?.kitchen_auto_fire?.enabled === true,
+  );
+
+  /** Le dice a quien pidió si la comanda ya salió. Apagada la opción, nada. */
+  followOrder(orderId: number | null | undefined): void {
+    if (orderId && this.autoFire() && this.canPrintTickets()) {
+      void this.injector.get(KitchenPrintLiveService).follow(orderId);
+    }
+  }
+
+  /**
    * Impresion automatica tras el envio a cocina. Fisica: como siempre. Hibrida
    * con «Al enviar a cocina»: imprime solo lo que el backend le asigna a este
    * equipo. En el resto de casos es un no-op.
@@ -138,6 +155,11 @@ export class KitchenTicketPrintService {
     onFailure?: PrintFailureHandler,
   ): void {
     if (!ticketIds?.length) return;
+    if (this.isPhysicalKitchen() && this.autoFire()) {
+      const valid = [...new Set(ticketIds.filter((id): id is number => id != null))];
+      void this.claimAndPrint(valid, onFailure);
+      return;
+    }
     if (this.isPhysicalKitchen()) {
       const fresh = this.collapseForMode(ticketIds).filter(
         (id) => !this.isDuplicateAutoPrint(id),
@@ -251,7 +273,7 @@ export class KitchenTicketPrintService {
 
   private async claimAndPrint(
     ticketIds: number[],
-    onFailure: PrintFailureHandler,
+    onFailure?: PrintFailureHandler,
   ): Promise<void> {
     if (ticketIds.length === 0) return;
     let claimed: number[];
@@ -263,7 +285,7 @@ export class KitchenTicketPrintService {
       this.reportFailure(ticketIds[0], onFailure);
       return;
     }
-    for (const id of claimed) this.enqueue(id, 'automatic', { onFailure });
+    for (const id of this.collapseForMode(claimed)) this.enqueue(id, 'automatic', { onFailure });
   }
 
   /**

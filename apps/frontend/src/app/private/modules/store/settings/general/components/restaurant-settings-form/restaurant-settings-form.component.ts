@@ -9,6 +9,7 @@ export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'requi
 
 import type {
   HybridPrintingSettings,
+  KitchenAutoFireSettings,
   KitchenMode,
 } from '../../../../../../../core/models/store-settings.interface';
 
@@ -19,6 +20,8 @@ export interface RestaurantSettings {
   /** QUI-1301 — lo edita la sección «Cocina» (`KitchenSettingsForm`). */
   kitchen_mode?: KitchenMode;
   hybrid_printing?: HybridPrintingSettings;
+  /** QUI-1484 — también lo edita «Cocina». */
+  kitchen_auto_fire?: KitchenAutoFireSettings;
   qr_scan_behavior?: QrScanBehavior;
   qr_auto_fire?: boolean;
   tables_auto_fire_on_add?: boolean;

@@ -8,6 +8,8 @@ import { extractApiErrorMessage } from '../../../core/utils/api-error-handler';
 import { EmptyStateComponent } from '../empty-state/empty-state.component';
 import { IconComponent } from '../icon/icon.component';
 import { ModalComponent } from '../modal/modal.component';
+import { KitchenPrintLiveService } from '../../services/kitchen-print/kitchen-print-live.service';
+import { KitchenPrintIssuesComponent } from './kitchen-print-issues.component';
 import { PrintJobsListComponent } from './print-jobs-list.component';
 
 const MAX_JOBS = 100;
@@ -21,9 +23,9 @@ const MAX_JOBS = 100;
 @Component({
   selector: 'app-print-issues-notice',
   standalone: true,
-  imports: [EmptyStateComponent, IconComponent, ModalComponent, PrintJobsListComponent],
+  imports: [EmptyStateComponent, IconComponent, ModalComponent, KitchenPrintIssuesComponent, PrintJobsListComponent],
   template: `
-    @if (live.issueCount() > 0) {
+    @if (live.issueCount() + kitchen.issues().length > 0) {
       <button
         type="button"
         class="flex h-9 w-full min-w-0 shrink-0 items-center gap-2 border-b border-warning/25 bg-warning/10 px-3 text-left text-xs text-text-primary transition-colors hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/20"
@@ -42,6 +44,9 @@ const MAX_JOBS = 100;
       title="Impresiones sin resolver"
       size="md"
     >
+      @if (kitchen.issues().length) {
+        <app-kitchen-print-issues />
+      }
       @if (error(); as message) {
         <app-empty-state
           size="sm"
@@ -61,6 +66,8 @@ const MAX_JOBS = 100;
             No se pudo cargar la lista. Revisa el internet y recarga la página.
           </p>
         }
+      } @else if (kitchen.issues().length) {
+        <!-- Las comandas de arriba son todo lo que falta. -->
       } @else if (loaded()) {
         <app-empty-state
           size="sm"
@@ -78,6 +85,7 @@ const MAX_JOBS = 100;
 export class PrintIssuesNoticeComponent {
   private readonly api = inject(VendixPrintApiService);
   protected readonly live = inject(VendixPrintLiveService);
+  protected readonly kitchen = inject(KitchenPrintLiveService);
 
   private readonly fetched = signal<PrintJob[]>([]);
   protected readonly loaded = signal(false);
@@ -93,9 +101,11 @@ export class PrintIssuesNoticeComponent {
     const summary = this.live.summary();
     const failed = summary?.needs_attention ?? 0;
     const waiting = summary?.waiting_offline ?? 0;
+    const kitchen = this.kitchen.issues().length;
     const sheets = (n: number, one: string, many: string) =>
       n === 1 ? `1 impresión ${one}` : `${n} impresiones ${many}`;
     return [
+      kitchen && (kitchen === 1 ? '1 comanda sin imprimir' : `${kitchen} comandas sin imprimir`),
       failed && sheets(failed, 'no salió', 'no salieron'),
       waiting &&
         sheets(waiting, 'espera a un equipo desconectado', 'esperan a un equipo desconectado'),

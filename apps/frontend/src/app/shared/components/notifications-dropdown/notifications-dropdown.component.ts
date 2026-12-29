@@ -198,6 +198,7 @@ export class NotificationsDropdownComponent {
       case 'new_order':
       case 'order_status_change':
       case 'payment_received':
+      case 'kitchen_dispatch_failed':
       case 'credit_installment_reminder':
         return d?.order_id
           ? `/admin/orders/${d.order_id}`
@@ -332,6 +333,7 @@ export class NotificationsDropdownComponent {
       new_order: 'shopping-cart',
       order_status_change: 'refresh-cw',
       low_stock: 'alert-triangle',
+      kitchen_dispatch_failed: 'printer',
       new_customer: 'user-plus',
       payment_received: 'credit-card',
       new_review: 'star',
