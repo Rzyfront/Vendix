@@ -327,6 +327,13 @@ function setup() {
   );
   const planAdvice = { forOffers: jest.fn(async () => ({})) };
   const alerts = { capture: jest.fn() };
+  const invoices = {
+    isOn: jest.fn(async () => false),
+    owe: jest.fn(async () => undefined),
+    returned: jest.fn(async () => false),
+    announce: jest.fn(),
+    viewsFor: jest.fn(async () => new Map()),
+  };
   const service = new AiTopupService(
     db.prisma,
     platformGw as any,
@@ -334,9 +341,10 @@ function setup() {
     factory as any,
     new AiTopupOffersService(db.prisma),
     planAdvice as any,
+    invoices as any,
     alerts as any,
   );
-  return { ...db, service, alerts, wompiProcessor, client, platformGw, factory, planAdvice };
+  return { ...db, service, invoices, alerts, wompiProcessor, client, platformGw, factory, planAdvice };
 }
 
 describe('AiTopupService.purchase — charge and credit', () => {
@@ -1533,5 +1541,60 @@ describe('AiTopupService.listHistory (QUI-1475)', () => {
     expect(items.map((i) => i.id)).toEqual([live.id, old.id]);
     expect(items[1]).toMatchObject({ expired: true, tokens_remaining: 0, amount: 25_000 });
     expect((await service.listHistory(1, { page: 2, limit: 1 }, T0)).items[0].id).toBe(old.id);
+  });
+});
+
+describe('AiTopupService — the invoice of each top-up (QUI-1502)', () => {
+  it('notes one invoice with the credit, and none for the same news again', async () => {
+    const { service, invoices, wompiProcessor, client, rows } = setup();
+    invoices.isOn.mockResolvedValue(true);
+    wompiProcessor.processPayment.mockResolvedValue({ success: true, status: 'pending' });
+    await service.purchase(1, buy('key-invoice-1'), T0);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [
+        {
+          id: 'txn-1',
+          status: 'APPROVED',
+          amount_in_cents: MEDIUM.price * 100,
+          created_at: T0.toISOString(),
+        },
+      ],
+    } as any);
+
+    await Promise.all([service.confirm(1, rows[0].id), service.confirm(1, rows[0].id)]);
+
+    expect(rows[0].state).toBe('paid');
+    expect(invoices.owe).toHaveBeenCalledTimes(1);
+    expect(invoices.announce).toHaveBeenCalledTimes(1);
+  });
+
+  it('owes nothing with the switch off, nor for a rejected payment', async () => {
+    const off = setup();
+    off.wompiProcessor.processPayment.mockResolvedValue(approved());
+    await off.service.purchase(1, buy('key-invoice-2'), T0);
+    expect(off.rows[0].state).toBe('paid');
+    expect(off.invoices.owe).not.toHaveBeenCalled();
+
+    const rejected = setup();
+    rejected.invoices.isOn.mockResolvedValue(true);
+    rejected.wompiProcessor.processPayment.mockResolvedValue({
+      success: false,
+      status: 'failed',
+      transactionId: 'txn-2',
+    });
+    await rejected.service.purchase(1, buy('key-invoice-3'), T0);
+    expect(rejected.rows[0].state).toBe('failed');
+    expect(rejected.invoices.owe).not.toHaveBeenCalled();
+  });
+
+  it('tells the invoice once when the payment is returned', async () => {
+    const { service, invoices, rows } = setup();
+    invoices.returned.mockResolvedValue(true);
+    const paid = addPaid(rows, 1, T0);
+    const input = { reason: 'refunded', source: 'superadmin' } as const;
+    await service.reverse(paid.id, input, T0);
+    await service.reverse(paid.id, input, T0);
+    expect(invoices.returned).toHaveBeenCalledTimes(1);
+    expect(invoices.announce).toHaveBeenCalledTimes(1);
   });
 });

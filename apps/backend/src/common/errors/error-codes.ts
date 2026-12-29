@@ -8960,6 +8960,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The AI top-up size was changed by someone else',
   },
+  AI_TOPUP_011: {
+    code: 'AI_TOPUP_011',
+    httpStatus: 409,
+    devMessage: 'AI top-up invoicing is off or cannot be turned on as asked',
+  },
+  AI_TOPUP_012: {
+    code: 'AI_TOPUP_012',
+    httpStatus: 409,
+    devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
+  },
 
   // Partner / reseller
   PARTNER_001: {

@@ -87,6 +87,10 @@ import {
   resolveIdentityNit,
 } from '../../../../common/helpers/fiscal-identity.helper';
 import {
+  resolveVatResponsibility,
+  type VatFiscalDataInput,
+} from '../../../../common/helpers/vat-responsibility.helper';
+import {
   normalizeAcquirerTaxRegime,
   normalizePersonType,
 } from '../../../../common/utils/dian-party-vocabulary.util';
@@ -414,6 +418,40 @@ const PLATFORM_ORGANIZATION_ID_FALLBACK = 1;
  */
 const ACQUIRER_ADDRESS_CANDIDATE_LIMIT = 10;
 
+/** What the emission reads of the organization that buys. */
+const ACQUIRER_ORGANIZATION_SELECT = {
+  id: true,
+  name: true,
+  legal_name: true,
+  tax_id: true,
+  email: true,
+  document_type: true,
+  verification_digit: true,
+  person_type: true,
+  tax_regime: true,
+  fiscal_responsibilities: true,
+  // TODAS las direcciones de la organización, no sólo las de tipo `billing`: la
+  // cascada de la emisión agota primero las fiscales (`billing` / `legal`) y
+  // después cualquier otra, y no puede elegir entre candidatas que la consulta
+  // filtró. El orden de la base entra tal cual —la principal primero—; la
+  // POLÍTICA la aplica `resolveAcquirerAddress`.
+  addresses: {
+    orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+    take: ACQUIRER_ADDRESS_CANDIDATE_LIMIT,
+    select: {
+      address_line1: true,
+      address_line2: true,
+      city: true,
+      state_province: true,
+      country_code: true,
+      postal_code: true,
+      municipality_code: true,
+      is_primary: true,
+      type: true,
+    },
+  },
+} satisfies Prisma.organizationsSelect;
+
 interface SubscriptionFiscalSettings {
   is_enabled: boolean;
   auto_issue: boolean;
@@ -434,6 +472,10 @@ interface SubscriptionFiscalSettings {
   updated_by_user_id?: number | null;
   updated_at?: string | null;
 }
+
+type AcquirerOrganization = NonNullable<
+  SubscriptionInvoiceForFiscal['store_subscription']['store']['organizations']
+>;
 
 interface SubscriptionInvoiceForFiscal {
   id: number;
@@ -2988,7 +3030,7 @@ export class SubscriptionFiscalService {
       await this.markSubmitted(transmission.id);
       try {
         const response = await this.sendPlatformNote(type, providerData);
-        if (response.success) {
+        if (response.success || (await this.dianAlreadyHasIt(response))) {
           await this.markAccepted(transmission.id, response);
         } else {
           await this.markRejected(transmission.id, response);
@@ -2999,6 +3041,24 @@ export class SubscriptionFiscalService {
       }
       return this.platformNoteResult(transmission.id);
     });
+  }
+
+  /**
+   * A resend answered with rule 90 («procesado anteriormente»): the first try
+   * did arrive. Only DIAN's own status query turns that into an acceptance.
+   */
+  private async dianAlreadyHasIt(response: ProviderResponse): Promise<boolean> {
+    if (response.provider_data?.already_processed !== true) return false;
+    const key = response.cufe ?? response.cude ?? response.tracking_id;
+    if (!key) return false;
+    try {
+      return (await this.dianProvider.checkStatus(key)).status === 'accepted';
+    } catch (error) {
+      this.logger.warn(
+        `DIAN status query failed after rule 90: ${error instanceof Error ? error.message : error}`,
+      );
+      return false;
+    }
   }
 
   async retryTransmission(transmissionId: number) {
@@ -3153,7 +3213,7 @@ export class SubscriptionFiscalService {
 
       try {
         const response = await this.dianProvider.sendInvoice(providerData);
-        if (response.success) {
+        if (response.success || (await this.dianAlreadyHasIt(response))) {
           await this.markAccepted(transmission.id, response);
         } else {
           await this.markRejected(transmission.id, response);
@@ -3665,7 +3725,13 @@ export class SubscriptionFiscalService {
    * que el cliente pasa (si lo da) o de un uuid generado server-side:
    * dos requests con la misma key no emiten dos facturas.
    */
-  async createPlatformInvoice(dto: CreatePlatformInvoiceDto): Promise<{
+  async createPlatformInvoice(
+    dto: CreatePlatformInvoiceDto,
+    options: {
+      /** Identity of a sale the server knows. Without it, the content is the identity. */
+      idempotencyKey?: string;
+    } = {},
+  ): Promise<{
     invoice_id: number;
     fiscal_number: string;
     transmission_id: number;
@@ -3787,7 +3853,7 @@ export class SubscriptionFiscalService {
       //     Sumamos `taxes`, `withholdings` y `total` al hash.
       //     La UNIQUE (accounting_entity_id, document_type, idempotency_key)
       //     en fiscal_transmissions rechaza la segunda.
-      const idempotencyKey = this.hash({
+      const idempotencyKey = options.idempotencyKey ?? this.hash({
         kind: 'platform_invoice',
         tax_id: dto.customer.tax_id,
         items: lineItems,
@@ -6293,41 +6359,7 @@ export class SubscriptionFiscalService {
             plan: { select: { name: true, code: true, billing_cycle: true } },
             store: {
               include: {
-                organizations: {
-                  select: {
-                    id: true,
-                    name: true,
-                    legal_name: true,
-                    tax_id: true,
-                    email: true,
-                    document_type: true,
-                    verification_digit: true,
-                    person_type: true,
-                    tax_regime: true,
-                    fiscal_responsibilities: true,
-                    // TODAS las direcciones de la organización, no sólo las de
-                    // tipo `billing`: la cascada de la emisión agota primero las
-                    // fiscales (`billing` / `legal`) y después cualquier otra, y
-                    // no puede elegir entre candidatas que la consulta filtró.
-                    // El orden de la base entra tal cual —la principal primero—;
-                    // la POLÍTICA la aplica `resolveAcquirerAddress`.
-                    addresses: {
-                      orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
-                      take: ACQUIRER_ADDRESS_CANDIDATE_LIMIT,
-                      select: {
-                        address_line1: true,
-                        address_line2: true,
-                        city: true,
-                        state_province: true,
-                        country_code: true,
-                        postal_code: true,
-                        municipality_code: true,
-                        is_primary: true,
-                        type: true,
-                      },
-                    },
-                  },
-                },
+                organizations: { select: ACQUIRER_ORGANIZATION_SELECT },
               },
             },
           },
@@ -6599,7 +6631,10 @@ export class SubscriptionFiscalService {
   private missingCustomerFiscalData(
     invoice: SubscriptionInvoiceForFiscal,
   ): string[] {
-    const org = invoice.store_subscription.store.organizations;
+    return this.missingAcquirerData(invoice.store_subscription.store.organizations);
+  }
+
+  private missingAcquirerData(org: AcquirerOrganization | null): string[] {
     const missing: string[] = [];
     if (!org) return ['organization'];
 
@@ -6635,6 +6670,65 @@ export class SubscriptionFiscalService {
     }
 
     return missing;
+  }
+
+  /**
+   * An organization as the buyer of a platform invoice, with the same identity
+   * and address the subscription invoice declares. `missing` names what the
+   * DIAN needs and is not on file; with anything missing there is no customer.
+   */
+  async organizationAsCustomer(organizationId: number): Promise<{
+    customer: CreatePlatformInvoiceDto['customer'] | null;
+    missing: string[];
+  }> {
+    const org = (await this.prisma.withoutScope().organizations.findUnique({
+      where: { id: organizationId },
+      select: ACQUIRER_ORGANIZATION_SELECT,
+    })) as unknown as AcquirerOrganization | null;
+    const missing = this.missingAcquirerData(org);
+    if (!org || missing.length > 0) return { customer: null, missing };
+
+    const { number, dv } = this.splitCustomerNit(org);
+    const address = this.buildCustomerAddress(org);
+    const documentType = org.document_type ?? '31';
+    const isNit = documentType === '31' || documentType === 'NIT';
+    return {
+      missing,
+      customer: {
+        legal_name: org.legal_name!.trim(),
+        tax_id: number!,
+        tax_id_dv: isNit ? (dv ?? '') : '',
+        email: org.email!.trim(),
+        document_type: documentType,
+        person_type:
+          org.person_type === '1' || org.person_type === '2'
+            ? org.person_type
+            : isNit
+              ? '1'
+              : '2',
+        tax_regime_code: org.tax_regime ?? '49',
+        fiscal_responsibilities: org.fiscal_responsibilities?.length
+          ? org.fiscal_responsibilities
+          : ['R-99-PN'],
+        address_line: address?.address_line,
+        city: address?.city_name,
+        city_code: address?.city_code,
+        department_code: address?.department_code,
+      },
+    };
+  }
+
+  /** Whether Vendix itself declares to be responsible for VAT (RUT, box 53). */
+  async platformIsVatResponsible(): Promise<boolean> {
+    const { platform_organization_id } = await this.getSettings();
+    if (!platform_organization_id) return false;
+    const row = await this.prisma.withoutScope().organization_settings.findFirst({
+      where: { organization_id: platform_organization_id },
+      select: { settings: true },
+    });
+    const fiscalData = (row?.settings as { fiscal_data?: VatFiscalDataInput } | null)
+      ?.fiscal_data;
+    return resolveVatResponsibility(fiscalData).responsible;
   }
 
   /**
