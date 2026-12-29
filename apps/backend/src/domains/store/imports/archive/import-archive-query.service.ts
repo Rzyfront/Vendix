@@ -73,6 +73,7 @@ const UNSETTLED_FILTER_TEXTS: Readonly<Record<Unsettled, string>> = {
   late: 'El estado de estas filas aún no está listo: a esta búsqueda le pueden faltar o sobrar resultados.',
 };
 const NOT_FULLY_READ_TEXT = 'El archivo no se leyó completo. Consúltalo en su original.';
+const NOT_READ_TEXT = 'No pudimos leer este archivo. Consúltalo en su original.';
 
 const STATE_TEXTS: Readonly<Record<ImportArchiveState, string>> = {
   loaded: 'Cargada',
@@ -400,8 +401,8 @@ export class ImportArchiveQueryService {
     const shown = rows.slice(0, limit);
     const views = await this.views(set, shown, standing);
     const parties = await this.parties(shown.map((entry) => ({ set, entry })));
-    // Once per search: which filters, never what was typed in them.
-    if (after === null && Object.keys(filter).length) await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.searched, { filters: Object.keys(filter) });
+    // Once per search, also the one without filters: which ones, never what was typed in them.
+    if (after === null) await this.record(set, IMPORT_ARCHIVE_AUDIT_ACTIONS.searched, { filters: Object.keys(filter) });
     return {
       data: views.map((view, i) => ({ ...view, ...parties[i] })),
       // By row of the file, which never changes: a page never repeats nor skips one, whatever is archived meanwhile.
@@ -795,7 +796,8 @@ export class ImportArchiveQueryService {
 
   private cursorOf(set: ImportArchiveSet, cursor: string): number {
     const [, archive, row] = /^(\d{1,10}):(\d{1,10})$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-    if (idOf(archive ?? '') !== set.id) throw invalid(CURSOR_TEXT);
+    // Row 0 is none: it would be the first page without its trace.
+    if (idOf(archive ?? '') !== set.id || idOf(row) === 0) throw invalid(CURSOR_TEXT);
     return idOf(row);
   }
 
@@ -809,28 +811,43 @@ export class ImportArchiveQueryService {
    * The retries of an import write in the rows of its archive, so they count
    * too. An import that asked for no archive (`archive_status` NULL) has
    * nothing to bring.
+   *
+   * `failed` is two things. With the mark of an original nobody can read
+   * (`ImportArchiveRepository.noteUnreadable`), the attempt got to the end: the
+   * mark goes after every state is written, so a set that is whole has its last
+   * word, however many times the other file fails. Without it (S3, the
+   * database or the key; `doubtUnreadable` takes the mark away when a later
+   * attempt ends so) nobody knows where it stopped.
    */
   private async standings(sets: readonly ImportArchiveSet[]): Promise<Map<number, ImportArchiveStanding>> {
     if (sets.length === 0) return new Map();
     const store = { store_id: this.access.context().store_id };
-    const found = await importScopedQueryRaw<{ id: number; cut: boolean; open: boolean }[]>(
+    const found = await importScopedQueryRaw<{ id: number; cut: boolean; open: boolean; unreadable: boolean }[]>(
       this.prisma.withoutScope(),
       importScopedSql`WITH RECURSIVE runs AS (
           SELECT r."id" AS root, r."id", r."archive_status" FROM "import_runs" r
           WHERE r."id" = ANY(${[...new Set(sets.map((set) => set.run.id))]}::int[]) AND ${tenantSql(store, 'r')}
           UNION
           SELECT runs.root, c."id", c."archive_status" FROM "import_runs" c JOIN runs ON c."parent_run_id" = runs."id" WHERE ${tenantSql(store, 'c')}
+        ), told AS (
+          SELECT runs.root, runs."archive_status", runs."archive_status" = 'failed' AND EXISTS (
+            SELECT 1 FROM "import_archives" a
+            WHERE a."run_id" = runs."id" AND a."table_key" = ${IMPORT_ARCHIVE_ORIGINAL_KEY} AND a."status" = 'failed' AND ${tenantSql(store, 'a')}
+          ) AS marked FROM runs
         )
         SELECT root AS id,
-          COALESCE(BOOL_OR("archive_status" = 'failed'), false) AS cut,
-          COALESCE(BOOL_OR("archive_status" NOT IN ('complete', 'failed')), false) AS open
-        FROM runs GROUP BY root`,
+          COALESCE(BOOL_OR("archive_status" = 'failed' AND NOT marked), false) AS cut,
+          COALESCE(BOOL_OR("archive_status" NOT IN ('complete', 'failed')), false) AS open,
+          COALESCE(BOOL_OR(marked), false) AS unreadable
+        FROM told GROUP BY root`,
     );
     const byRun = new Map(found.map((run) => [run.id, run]));
     return new Map(
       sets.map((set) => {
         const run = byRun.get(set.run.id);
-        return [set.id, !run || run.cut ? 'late' : run.open ? 'updating' : 'settled'] as const;
+        // Whole, or the mark itself, which says why there is nothing else.
+        const said = set.status === 'complete' || (set.table_key === IMPORT_ARCHIVE_ORIGINAL_KEY && set.status === 'failed');
+        return [set.id, !run || run.cut ? 'late' : run.open ? 'updating' : run.unreadable && !said ? 'late' : 'settled'] as const;
       }),
     );
   }
@@ -861,6 +878,8 @@ export class ImportArchiveQueryService {
   private detailOf(entry: ImportArchiveEntryRow, result: RowResult | null): string {
     if (entry.state === 'erased') return STATE_TEXTS.erased;
     if (entry.reason === IMPORT_ARCHIVE_NOT_FULLY_READ) return NOT_FULLY_READ_TEXT;
+    // The mark of an original nobody could read.
+    if (entry.chunk === null) return NOT_READ_TEXT;
     if (result) {
       const did = result.folded ? FOLDED_TEXT : result.outcome === 'unchanged' && entry.entity === null ? NOTHING_DONE_TEXT : OUTCOME_TEXTS[result.outcome];
       const why = importOutcomeReasonText(result.outcome, result.failure_code);

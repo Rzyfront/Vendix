@@ -970,6 +970,35 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
       });
     });
 
+    it('S3 caído después de un original ilegible: la marca queda en duda, sin perder la cuenta, y vuelve con el intento que llega al final (u6-37)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const body = Buffer.from('sku\nA-1\nA-2\n');
+        const { run, source } = await w.loaded(h.a, 'productos.csv', body, undefined, 'text/csv');
+        await w.keep(run, source, 'productos.csv', Buffer.from('sku\nA-1\n'), 'text/csv');
+        const mark = async () => (await w.archives(run)).filter((a) => a.table_key === 'original').map((a) => [a.status, a.row_count]);
+        for (let time = 0; time < 2; time += 1) await w.write(run);
+        expect(await mark()).toEqual([['failed', 2]]);
+        w.hooks.before = () => {
+          throw new Error('S3 down');
+        };
+        expect(await w.write(run)).toBe('failed');
+        expect(await mark()).toEqual([['pending', 2]]);
+        w.hooks.before = undefined;
+        expect(await w.write(run)).toBe('failed');
+        expect(await mark()).toEqual([['failed', 3]]);
+        // In doubt too, it goes away once the original is read.
+        w.hooks.before = () => {
+          throw new Error('S3 down');
+        };
+        await w.write(run);
+        w.hooks.before = undefined;
+        await w.keep(run, source, 'productos.csv', body, 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        expect(await mark()).toEqual([]);
+      });
+    });
+
     it('el nombre del tercero queda como una huella por palabra, y el vendedor no (u6-37)', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);

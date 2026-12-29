@@ -118,6 +118,10 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       for (let i = 0; i < 6; i += 1) await grow(h.b, 20_000);
       for (const table of BIG) await h.tx.$executeRawUnsafe(`ANALYZE ${table}`);
       const { run, sources, sets } = await grow(h.a, ROWS);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_archive_entries SET document_hmac = $1 WHERE archive_id = $2 AND row_number % 20000 = 7`,
+        importDocumentHmac(importArchiveSecret()!, h.a.store_id, '52123456'), sets[0],
+      );
       // A plan that compares every row with every row is cut, not waited for.
       await h.tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '20s'`);
 
@@ -146,6 +150,10 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
         );
         const first = await timed(`${stats}: 50 filas`, () => search(w, path).expect(200));
         expect(first.body.data.map((e: any) => e.result?.with_other_rows)).toEqual(Array(50).fill(true));
+        await timed(`${stats}: documento`, async () => {
+          const res = await search(w, path, { document: '52123456' }).expect(200);
+          expect(res.body.meta.total).toBe(15);
+        });
         await timed(`${stats}: un mes`, () => search(w, path, { date_from: '2024-01-01', date_to: '2024-01-31' }).expect(200));
         await timed(`${stats}: total`, () => search(w, path, { total_min: 299_990 }).expect(200));
         await timed(`${stats}: conjuntos`, () => get(w, '').expect(200));
@@ -204,7 +212,7 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       for (const query of [
         { date_from: '2025-02-31' }, { date_from: '15/04/2025' }, { date_from: '2025-05-01', date_to: '2025-04-01' }, { document: 'Laura' },
         { total_min: 'mil' }, { total_min: 10, total_max: 5 }, { state: 'otra' }, { reason: "x'; --" }, { limit: 101 },
-        { cursor: 'no-es' }, { cursor }, { name: 'a' }, { name: '52123456' }, { name: 'x'.repeat(121) }, { store_id: h.b.store_id },
+        { cursor: 'no-es' }, { cursor }, { cursor: Buffer.from(`${sets[0]}:0`).toString('base64url') }, { name: 'a' }, { name: '52123456' }, { name: 'x'.repeat(121) }, { store_id: h.b.store_id },
       ]) {
         const res = await search(w, `/${sets[0]}/entries`, query);
         // 400 what is malformed, 422 what cannot be.
@@ -423,10 +431,13 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       const { run, sets } = await w.keep(h.a, [FOUR]);
       await search(w, `/${sets[0]}/entries`, { document: '52123456' }).expect(200);
       expect(await w.audits('import.archive_row_viewed')).toEqual([]);
-      // That somebody searched, and by what; never the value. Once, and not for the list alone.
-      await search(w, `/${sets[0]}/entries`).expect(200);
-      const [searched, ...others] = await w.audits('import.archive_searched');
+      // That somebody searched, and by what; never the value. Its first page, also without filters, and none of the next ones.
+      const { next_cursor: cursor } = (await search(w, `/${sets[0]}/entries`, { limit: 2 }).expect(200)).body.meta;
+      await search(w, `/${sets[0]}/entries`, { limit: 2, cursor }).expect(200);
+      await search(w, `/${sets[0]}/entries`, { cursor: Buffer.from(`${sets[0]}:0`).toString('base64url') }).expect(422);
+      const [searched, whole, ...others] = await w.audits('import.archive_searched');
       expect(others).toEqual([]);
+      expect(whole).toMatchObject({ user_id: h.a.user_id, metadata: { archive_id: sets[0], filters: [] } });
       expect(searched).toMatchObject({ user_id: h.a.user_id, metadata: { archive_id: sets[0], filters: ['document_hmac'] } });
       expect(JSON.stringify(searched)).not.toContain('52123456');
       await get(w, `/${sets[0]}/entries/3`).expect(200);
@@ -814,5 +825,70 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
         for (const [name, ms] of Object.entries(took)) expect({ name, ok: ms < 1_000 }).toEqual({ name, ok: true });
       });
     }, 600_000);
+  });
+
+  it('dos archivos en una importación, uno ilegible: el sano dice sus estados y arma su Excel; S3 caído, `pending`, `writing` o un reintento a medias, no (u6-37)', async () => {
+    await within(async (w, h) => {
+      const sheet = (sku: string): KeptSheet => ({ lines: [['SKU'], [`${sku}-1`], [`${sku}-2`]], table: { target_key: 'products' }, result: (n) => (n === 2 ? { outcome: 'created', entity: 'products', entity_id: 1 } : { outcome: 'error', failure_code: 'price_invalid' }) });
+      const { run, sources, sets } = await w.keep(h.a, [sheet('A'), sheet('B')]);
+      const ref = { id: run.id, store_id: run.store_id };
+      await h.tx.import_archive_entries.deleteMany({ where: { archive_id: sets[1], store_id: h.a.store_id } });
+      await h.tx.import_archives.deleteMany({ where: { id: sets[1], store_id: h.a.store_id } });
+      const { archive_key } = await h.tx.import_sources.findFirstOrThrow({ where: { id: sources[1], store_id: run.store_id } });
+      // Half of the file is gone: it is read, and it is not what was loaded.
+      w.bucket.seed(archive_key!, Buffer.from('SKU\nB-1'), 'text/csv');
+      const move = (archive_status: string) => h.tx.import_runs.updateMany({ where: ref, data: { archive_status } });
+      const texts = async (id: number) => (await search(w, `/${id}/entries`).expect(200)).body.data.map((e: any) => [e.provisional, e.state_text]);
+      const settled = [[false, 'Cargada'], [false, 'Solo consulta']];
+      const late = [[true, 'Aún no está listo'], [true, 'Aún no está listo']];
+      const updating = [[true, 'Actualizando'], [true, 'Actualizando']];
+      const excel = (id: number) => search(w, `/${id}/export`);
+
+      await move('pending');
+      expect(await w.writer.execute(ref)).toBe('failed');
+      expect(await texts(sets[0])).toEqual(settled);
+      const { export_id } = (await excel(sets[0]).expect(202)).body.data;
+      const job = w.queue.jobs.get(`import-archive-export-${export_id}`);
+      expect(await w.work(job)).toMatchObject({ rows: 2, size: expect.any(Number) });
+      expect((await search(w, '/kinds/products/entries').expect(200)).body.data.filter((e: any) => e.archive_id === sets[0]).map((e: any) => e.state_text)).toEqual(['Cargada', 'Solo consulta']);
+
+      // The one nobody can read says so.
+      const others = await h.tx.import_archives.findMany({ where: { run_id: run.id, store_id: run.store_id, id: { not: sets[0] } }, orderBy: { id: 'asc' } });
+      const mark = others.find((a) => a.table_key === 'original')!;
+      const [told] = (await search(w, `/${mark.id}/entries`).expect(200)).body.data;
+      expect(told).toMatchObject({ provisional: false, detail: 'No pudimos leer este archivo. Consúltalo en su original.', third_party: null, content_note: null });
+      for (const { id } of others) await excel(id).expect(409);
+      for (const { id } of others.filter((a) => a.table_key !== 'original')) expect((await texts(id)).every(([provisional]: [boolean]) => provisional)).toBe(true);
+
+      // A later attempt that S3 cuts: nobody knows where it stopped, although the mark of the first one was there.
+      const down = (name: string, input: any) => {
+        if (name === 'GetObjectCommand' && input.Key === archive_key) throw new Error('S3 down');
+      };
+      for (let time = 0; time < 2; time += 1) {
+        w.hooks.before = down;
+        expect(await w.writer.execute(ref)).toBe('failed');
+        expect(await texts(sets[0])).toEqual(late);
+        await excel(sets[0]).expect(409);
+        w.hooks.before = undefined;
+        expect(await w.writer.execute(ref)).toBe('failed');
+        expect(await texts(sets[0])).toEqual(settled);
+      }
+      // The count goes on where it was.
+      expect(await h.tx.import_archives.findFirst({ where: { id: mark.id, store_id: h.a.store_id }, select: { row_count: true, status: true } })).toEqual({ row_count: 3, status: 'failed' });
+
+      for (const status of ['pending', 'writing']) {
+        await move(status);
+        expect(await texts(sets[0])).toEqual(updating);
+        await excel(sets[0]).expect(409);
+      }
+      await move('failed');
+      expect(await texts(sets[0])).toEqual(settled);
+      const child = await h.createRun(h.a, { archive_status: 'failed', parent_run_id: run.id });
+      expect(await texts(sets[0])).toEqual(late);
+      await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: child.store_id }, data: { archive_status: 'writing' } });
+      expect(await texts(sets[0])).toEqual(updating);
+      await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: child.store_id }, data: { archive_status: 'complete' } });
+      expect(await texts(sets[0])).toEqual(settled);
+    });
   });
 });

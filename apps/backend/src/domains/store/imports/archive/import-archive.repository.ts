@@ -99,6 +99,8 @@ export class ImportArchiveGoneError extends Error {}
 export const IMPORT_ARCHIVE_MAX_UNREADABLE = 5;
 /** The entry of an original nobody could read: while it is there, `row_count` is how many times in a row. */
 const UNREADABLE = { table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, status: 'failed' } as const;
+/** The same entry after an attempt that ended before looking at it: it keeps the count and says nothing of the other files. */
+const UNREADABLE_BEFORE = 'pending' satisfies ImportArchiveStatus;
 
 const TABLE_SELECT = {
   source_id: true,
@@ -353,10 +355,23 @@ export class ImportArchiveRepository {
     }, SYNC_TX);
   }
 
+  /**
+   * An attempt that S3, the database or the key cut does not know whether every
+   * state was written: the mark of an earlier one no longer says that they are
+   * (`ImportArchiveQueryService.standing`). The next attempt that gets to the
+   * end puts it back and goes on counting.
+   */
+  async doubtUnreadable(run: RunRef): Promise<void> {
+    await this.db.import_archives.updateMany({
+      where: tenantWhere({ store_id: run.store_id }, { ...UNREADABLE, run_id: run.id }),
+      data: { status: UNREADABLE_BEFORE },
+    });
+  }
+
   /** The import changed, its original was read after all or its owner deleted it: the count starts again. */
   async forgetUnreadable(run: RunRef, sourceId?: number): Promise<void> {
     const store = { store_id: run.store_id };
-    const mine = { ...UNREADABLE, run_id: run.id, ...(sourceId === undefined ? {} : { source_id: sourceId }) };
+    const mine = { ...UNREADABLE, status: { in: [UNREADABLE.status, UNREADABLE_BEFORE] }, run_id: run.id, ...(sourceId === undefined ? {} : { source_id: sourceId }) };
     await this.db.import_archive_entries.deleteMany({ where: tenantWhere(store, { archive: mine }) });
     await this.db.import_archives.deleteMany({ where: tenantWhere(store, mine) });
   }

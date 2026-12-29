@@ -250,6 +250,10 @@ export class ImportArchiveExportService {
     if (!job || job.data.store_id !== store_id || job.data.organization_id !== organization_id || job.data.user_id !== user_id) {
       throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, EXPIRED_TEXT);
     }
+    // `removeOnComplete` only looks when another job ends: the time it was told is kept here.
+    if (job.finishedOn && job.finishedOn + IMPORT_ARCHIVE_EXPORT_TTL_SECONDS * 1000 <= Date.now() && (await job.getState()) === 'completed') {
+      throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, EXPIRED_TEXT);
+    }
     return job;
   }
 
@@ -291,7 +295,7 @@ export class ImportArchiveExportService {
     const rows = this.rowsOf(set, data.filter, progress);
     const sheets: ImportReportSheet[] = Array.from({ length: Math.max(1, Math.ceil(total / this.sheetRows)) }, () => ({
       name: set.name,
-      headers: ['Fila', 'Estado', 'Detalle', ...columns],
+      headers: ['Fila', 'Estado', 'Detalle', ...columns.map(headerText)],
       rows: take(rows, this.sheetRows),
     }));
 
@@ -358,5 +362,11 @@ function text(value: string): ImportReportCell {
 
 /** What fits in a cell of Excel. */
 const fitted = (value: string): string => (value.length > CELL_CHARS ? `${value.slice(0, CELL_CHARS - CUT_NOTE.length)}${CUT_NOTE}` : value);
+
+/** The name of a column, as long as a cell once the workbook has neutralized it. */
+function headerText(name: string): string {
+  const added = neutralizeReportText(name).length - name.length;
+  return name.length + added > CELL_CHARS ? `${name.slice(0, CELL_CHARS - CUT_NOTE.length - added)}${CUT_NOTE}` : name;
+}
 
 const tooMany = (): VendixHttpException => new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, TOO_MANY_TEXT);

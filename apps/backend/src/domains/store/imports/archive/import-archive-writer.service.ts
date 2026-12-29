@@ -192,6 +192,8 @@ export class ImportArchiveWriterService {
   private async failed(run: ArchiveRun, error: unknown): Promise<void> {
     const message = String((error as Error)?.message ?? error);
     this.logger.error(`[ImportArchive] run=${run.public_id}: ${message}`);
+    // Before it says `failed`: with the mark of an earlier attempt it would read as finished.
+    await this.repo.doubtUnreadable(run);
     await this.repo.move(run, ['writing', 'pending'], 'failed');
     await this.repo.failOpen(run);
     const secret = error instanceof ArchiveSecretMissingError;
