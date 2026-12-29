@@ -19,6 +19,7 @@ export type MyProfileSectionId =
   | 'notificaciones'
   | 'panel'
   | 'apariencia'
+  | 'impresion'
   | 'asistencia';
 
 export interface MyProfileSection {
@@ -79,6 +80,15 @@ export const MY_PROFILE_SECTIONS: readonly MyProfileSection[] = [
     hint: 'Tema, tamaño, lectura, voz y menú',
     icon: 'sun',
     enabled: true,
+  },
+  {
+    id: 'impresion',
+    label: 'Impresión',
+    hint: 'Dónde sale lo que imprimes en este dispositivo',
+    listHint: 'En la tienda, aquí o preguntar',
+    icon: 'printer',
+    enabled: true,
+    appTypes: ['STORE_ADMIN'],
   },
   {
     id: 'asistencia',

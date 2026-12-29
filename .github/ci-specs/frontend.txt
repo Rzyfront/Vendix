@@ -787,6 +787,7 @@
 **/shared/services/print/document-print.service.spec.ts
 **/shared/services/print/print-gateway-client.service.spec.ts
 **/shared/services/report-download.service.spec.ts
+**/shared/services/vendix-print/browser-print-station.service.spec.ts
 **/shared/services/vendix-print/direct-print.service.spec.ts
 **/shared/services/vendix-print/vendix-print-live.service.spec.ts
 **/shared/utils/account-mapping-defaults.util.spec.ts

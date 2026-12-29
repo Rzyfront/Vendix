@@ -431,6 +431,7 @@ export class StorePrismaService extends BasePrismaService {
     'print_agents',
     'print_printers',
     'print_routes',
+    'print_sheet_routes',
     'print_jobs',
     // QUI-1484: cola de comandas y equipo que las imprime
     'kitchen_print_tasks',
@@ -3179,6 +3180,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get print_routes() {
     return this.scoped_client.print_routes;
+  }
+
+  get print_sheet_routes() {
+    return this.scoped_client.print_sheet_routes;
   }
 
   get print_jobs() {

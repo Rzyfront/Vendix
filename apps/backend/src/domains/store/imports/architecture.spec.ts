@@ -784,6 +784,8 @@ const NOT_BULK: Record<string, string> = {
     SELECTION_ACTION,
   'domains/store/templates/variables/template-variables.controller.ts#TemplateVariablesController.validate':
     READ_ONLY,
+  'domains/store/vendix-print/vendix-print.controller.ts#VendixPrintController.updateAgent':
+    SINGLE_RECORD,
   'domains/store/vex/vex.controller.ts#VexController.blockInteraction':
     SINGLE_RECORD,
   'domains/store/vex/vex.controller.ts#VexController.uploadAttachment':

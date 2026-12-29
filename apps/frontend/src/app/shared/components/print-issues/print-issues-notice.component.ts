@@ -45,7 +45,16 @@ const MAX_JOBS = 100;
       size="md"
     >
       @if (kitchen.issues().length) {
-        <app-kitchen-print-issues />
+        <!-- Como la lista de abajo: se baja al abrir. -->
+        @defer (when live.issuesOpen()) {
+          <app-kitchen-print-issues />
+        } @placeholder {
+          <p class="py-6 text-center text-sm text-text-secondary">Cargando…</p>
+        } @error {
+          <p class="py-6 text-center text-sm text-text-secondary" role="alert">
+            No se pudo cargar la lista. Revisa el internet y recarga la página.
+          </p>
+        }
       }
       @if (error(); as message) {
         <app-empty-state

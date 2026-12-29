@@ -1,3 +1,5 @@
+import { applyDecorators } from '@nestjs/common';
+import { IntersectionType } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -19,6 +21,7 @@ import {
 import { Transform, Type } from 'class-transformer';
 import { print_job_status_enum } from '@prisma/client';
 import {
+  ALL_ROUTE_FORMATS,
   DIRECT_PRINT_FORMATS,
   DirectPrintFormat,
   LOCAL_DOCUMENT_MAX_CHARS,
@@ -26,16 +29,99 @@ import {
   LocalPrintDocument,
   PRINT_NOTICES,
   PrintNotice,
-  ROUTE_FORMATS,
+  RouteFormat,
   isCertificate,
 } from '../vendix-print.constants';
+import { PrintJobResultDto, StartPrintJobDto } from './print-agent.dto';
+
+/** Se puede no mandar, pero no mandar vacío (`null`). */
+const IfSent = () => ValidateIf((_dto: object, value: unknown) => value !== undefined);
+
+/** Áreas, cajas o personas. Vacía = de todas. */
+const IsIdList = () =>
+  applyDecorators(
+    IfSent(),
+    IsArray(),
+    ArrayMaxSize(200),
+    ArrayUnique(),
+    IsInt({ each: true }),
+    Min(1, { each: true }),
+  );
 
 export class UpdatePrintAgentDto {
+  @IfSent()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  name?: string;
+
+  /** «Equipo de respaldo»: uno por tienda. */
+  @IfSent()
+  @IsBoolean()
+  is_backup?: boolean;
+
+  /** Con cuál imprime «Todo» en rollo y en hoja. `null` = la primera que sirva. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  roll_printer_id?: number | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  sheet_printer_id?: number | null;
+
+  @IsIdList()
+  only_cash_register_ids?: number[];
+
+  @IsIdList()
+  only_kds_ids?: number[];
+
+  @IsIdList()
+  only_user_ids?: number[];
+}
+
+/** «Qué imprime aquí». */
+export class PrintCoverageDto {
+  @IsIn(['all', 'some', 'none'])
+  mode!: 'all' | 'some' | 'none';
+
+  /** Otro equipo ya imprime todo: este lo reemplaza, o sale en los dos. */
+  @IsOptional()
+  @IsIn(['replace', 'copy'])
+  other_all?: 'replace' | 'copy';
+
+  /** Lo que otros equipos ya tienen elegido: pasa a este, o se queda allá. */
+  @IsOptional()
+  @IsIn(['replace', 'keep'])
+  other_rules?: 'replace' | 'keep';
+}
+
+/** Clave que guarda el navegador de ese equipo. */
+export class BrowserAgentKeyDto {
+  @IsUUID()
+  device_key!: string;
+}
+
+export class BrowserAgentQueryDto {
+  @IsOptional()
+  @IsUUID()
+  device_key?: string;
+}
+
+/** «Usar este equipo»: un computador con Vendix abierto en el navegador. */
+export class RegisterBrowserAgentDto extends BrowserAgentKeyDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
   name!: string;
 }
+
+export class StartBrowserPrintJobDto extends IntersectionType(BrowserAgentKeyDto, StartPrintJobDto) {}
+export class BrowserPrintJobResultDto extends IntersectionType(
+  BrowserAgentKeyDto,
+  PrintJobResultDto,
+) {}
 
 export class UpdatePrintPrinterDto {
   @IsOptional()
@@ -60,10 +146,10 @@ export class UpdatePrintPrinterDto {
   is_active?: boolean;
 }
 
-/** Crea la regla de ese documento y destino, o cambia la que ya existe. */
-export class SavePrintRouteDto {
-  @IsIn(ROUTE_FORMATS)
-  format_type!: DirectPrintFormat;
+/** Un documento en una impresora: para todos, o solo en un área o caja. */
+export class ReleasePrintRouteDto {
+  @IsIn(ALL_ROUTE_FORMATS)
+  format_type!: RouteFormat;
 
   /** Estación (solo comandas). Sin estación ni caja es la regla general. */
   @IsOptional()
@@ -80,6 +166,20 @@ export class SavePrintRouteDto {
   @IsInt()
   @Min(1)
   printer_id!: number;
+}
+
+/** Crea la regla de ese documento y destino, o cambia la que ya existe. */
+export class SavePrintRouteDto extends ReleasePrintRouteDto {
+  /** «Sacar copia en los dos»: se suma a las que ya lo imprimen. */
+  @IsOptional()
+  @IsBoolean()
+  copy?: boolean;
+
+  /** Impresora a la que reemplaza: las demás copias se quedan. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  replaces_printer_id?: number;
 
   /** Ausente = las copias de la plantilla del documento. */
   @IsOptional()
@@ -231,4 +331,10 @@ export class PrintTestDto {
   /** Uno por pulsación de «Imprimir prueba». */
   @IsUUID()
   request_id!: string;
+
+  /** Qué se está probando, para leerlo en la hoja: «Comandas», «Cuentas»… */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  label?: string;
 }

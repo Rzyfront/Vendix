@@ -66,5 +66,9 @@
   "shared/services/print/document-print.service.ts": {
     "veces": 2,
     "motivo": "El motor: abre el cuadro del navegador y le pasa las hojas de áreas sin impresora."
+  },
+  "shared/services/vendix-print/browser-print-station.service.ts": {
+    "veces": 1,
+    "motivo": "Este navegador es el equipo que imprime: la hoja ya pasó por Vendix Print."
   }
 }

@@ -1550,6 +1550,7 @@ model stores {
   print_agents                  print_agents[]
   print_printers                print_printers[]
   print_routes                  print_routes[]
+  print_sheet_routes            print_sheet_routes[]
   print_jobs                    print_jobs[]
   kitchen_print_tasks           kitchen_print_tasks[]
   kitchen_print_device          kitchen_print_devices?
@@ -15144,6 +15145,19 @@ model print_agents {
   revoked_at      DateTime? @db.Timestamp(6)
   /// Usuario que generó el código con el que se vinculó (auditoría, sin FK).
   linked_by       Int?
+  /// QUI-1494 — `app` (Windows, Android) o `browser`: Vendix abierto en ese equipo.
+  kind                   String  @default("app") @db.VarChar(10)
+  /// «Todo»: recibe lo que ninguna regla manda a otro equipo.
+  prints_all             Boolean @default(false)
+  /// Recibe lo que el equipo principal no pudo sacar. Uno por tienda.
+  is_backup              Boolean @default(false)
+  /// Impresora de «Todo» y de respaldo, sin FK: si ya no sirve se usa la primera.
+  roll_printer_id        Int?
+  sheet_printer_id       Int?
+  /// Desde dónde recibe. Vacío = de todos.
+  only_cash_register_ids Int[]   @default([])
+  only_kds_ids           Int[]   @default([])
+  only_user_ids          Int[]   @default([])
   created_at      DateTime  @default(now()) @db.Timestamp(6)
   updated_at      DateTime  @default(now()) @updatedAt @db.Timestamp(6)
 
@@ -15175,11 +15189,12 @@ model print_printers {
   created_at     DateTime  @default(now()) @db.Timestamp(6)
   updated_at     DateTime  @default(now()) @updatedAt @db.Timestamp(6)
 
-  store  stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   /// FK compuesta: una impresora nunca puede quedar en otra tienda que su equipo.
-  agent  print_agents   @relation(fields: [agent_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
-  routes print_routes[]
-  jobs   print_jobs[]
+  agent        print_agents         @relation(fields: [agent_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  routes       print_routes[]
+  sheet_routes print_sheet_routes[]
+  jobs         print_jobs[]
 
   @@unique([agent_id, printer_key])
   @@unique([id, store_id])
@@ -15201,6 +15216,8 @@ model print_routes {
   printer_id       Int
   /// null = las copias de la plantilla.
   copies           Int?
+  /// QUI-1494 — otras impresoras que también sacan la hoja, a propósito.
+  copy_printer_ids Int[]                  @default([])
   created_at       DateTime               @default(now()) @db.Timestamp(6)
   updated_at       DateTime               @default(now()) @updatedAt @db.Timestamp(6)
 
@@ -15208,6 +15225,27 @@ model print_routes {
   printer print_printers @relation(fields: [printer_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([store_id, format_type])
+  @@index([printer_id])
+}
+
+/// QUI-1494 — reglas de lo que no es una plantilla: `bill` (cuentas y precuentas) y
+/// `reservation` (reservas y plan separé). Sin regla propia siguen a los tickets.
+/// Tabla aparte: la versión anterior las leería como reglas de tickets. Única por
+/// destino con `print_sheet_routes_scope_uq`, que solo existe en SQL.
+model print_sheet_routes {
+  id               Int      @id @default(autoincrement())
+  store_id         Int
+  format_type      String   @db.VarChar(20)
+  cash_register_id Int?
+  printer_id       Int
+  copy_printer_ids Int[]    @default([])
+  copies           Int?
+  created_at       DateTime @default(now()) @db.Timestamp(6)
+  updated_at       DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store   stores         @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  printer print_printers @relation(fields: [printer_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+
   @@index([printer_id])
 }
 
@@ -15303,7 +15341,8 @@ model kitchen_print_tasks {
   @@index([created_at])
 }
 
-/// QUI-1484 — «Este equipo imprime las comandas»: uno por tienda.
+/// QUI-1484 — «Este equipo imprime las comandas». Desde QUI-1494 es un equipo más
+/// (`print_agents.kind = browser`); la tabla ya no se lee ni se escribe.
 model kitchen_print_devices {
   id           Int       @id @default(autoincrement())
   store_id     Int       @unique

@@ -17,7 +17,6 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { VENDIX_PRINT_PERMISSIONS } from '../vendix-print/vendix-print.constants';
 import {
   FinishKitchenPrintDto,
-  KitchenPrintDeviceKeyDto,
   KitchenPrintOrderQueryDto,
   KitchenPrintStatusQueryDto,
   MarkKitchenPrintDeviceDto,
@@ -67,14 +66,6 @@ export class KitchenPrintController {
       await this.print.unmarkDevice(query.device_key),
       'Ningún equipo imprime las comandas',
     );
-  }
-
-  /** El equipo marcado pide lo que le toca imprimir. */
-  @Post('device/claim')
-  @HttpCode(200)
-  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
-  async claim(@Body() dto: KitchenPrintDeviceKeyDto) {
-    return this.responseService.success(await this.print.claimForDevice(dto.device_key));
   }
 
   @Post('tasks/:id/take')

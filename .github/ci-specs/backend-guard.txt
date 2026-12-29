@@ -183,9 +183,11 @@ src/domains/store/taxes/ica.service.spec.ts
 src/domains/store/taxes/taxes.service.sales-tax-type.spec.ts
 src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
 src/domains/store/taxes/utils/tax-inclusive-mirror.parity.spec.ts
+src/domains/store/vendix-print/vendix-print.choices.spec.ts
 src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts
 src/domains/store/vendix-print/vendix-print.pairing.spec.ts
+src/domains/store/vendix-print/vendix-print.parity.spec.ts
 src/domains/store/vendix-print/vendix-print.routing.spec.ts
 src/domains/store/vendix-print/vendix-print.sheets.spec.ts
 src/domains/store/vendix-whatsapp-assistant/approval-changes.spec.ts

@@ -7,6 +7,7 @@ import {
   signal,
   computed,
   DestroyRef,
+  Injector,
   afterNextRender,
   effect,
   untracked,
@@ -685,6 +686,15 @@ export class StoreAdminLayoutComponent {
     effect(() => {
       const storeId = printStoreId();
       untracked(() => (storeId ? vendixPrint.start() : vendixPrint.stop()));
+    });
+    // QUI-1494: si este navegador es un equipo que imprime, saca lo suyo.
+    const injector = inject(Injector);
+    effect(() => {
+      if (!vendixPrint.summary()?.this_agent) return;
+      import('../../../shared/services/vendix-print/browser-print-station.service')
+        .then(({ BrowserPrintStationService }) => injector.get(BrowserPrintStationService))
+        // Sin internet: se vuelve a intentar con el siguiente aviso.
+        .catch(() => undefined);
     });
     // QUI-1484: comandas que salen solas, solo con la opción encendida.
     const kitchenPrint = inject(KitchenPrintLiveService);

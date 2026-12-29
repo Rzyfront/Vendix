@@ -11,13 +11,14 @@ const ids = (appType: string | null, attendance = false) =>
 
 describe('QUI-1394 · secciones de «Mi perfil»', () => {
   it('la tienda las tiene todas; «Mi asistencia» solo si la lleva', () => {
-    expect(ids('STORE_ADMIN')).toEqual(['datos', 'seguridad', 'notificaciones', 'panel', 'apariencia']);
+    expect(ids('STORE_ADMIN')).toEqual(['datos', 'seguridad', 'notificaciones', 'panel', 'apariencia', 'impresion']);
     expect(ids('STORE_ADMIN', true)).toEqual([
       'datos',
       'seguridad',
       'notificaciones',
       'panel',
       'apariencia',
+      'impresion',
       'asistencia',
     ]);
   });
