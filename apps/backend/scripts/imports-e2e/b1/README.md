@@ -65,10 +65,16 @@ zsh scripts/imports-e2e/b1/limpiar.sh carga   # además, el worker y la carpeta 
 | `U515_DIR` | Carpeta de trabajo (`~/.openclaw/tmp/u515`); debe estar bajo `$HOME` para que Docker la comparta |
 | `U515_SRC` | Otro `src/` para el worker. Así se compararon versiones: `git archive <commit> apps/backend/src \| tar -x -C <carpeta>`; para páginas de 100, esa copia con `STOCK_PAGE_ROWS` (`import-apply.runner.ts`) en 100, y para el peor escenario con 2 cargas, con `IMPORT_APPLY_QUEUE_CONCURRENCY` (`import-apply.types.ts`) en 2 |
 | `U515_PEOR` | Qué partes del peor escenario corren: `lector`, `cargas` e `ia`. Sin ella, las tres. Sirve para saber cuánta memoria pone cada una |
+| `U515_PERFIL` | Carpeta donde guardar el perfil de CPU de la API en cada tarjeta y en la vista previa del deshacer |
+| `U515_MASIVA`, `U515_SEGMENTOS`, `U515_OCUPADAS` | Filas de `accion-masiva` (50.000), miembros de `segmentos` (10.000) y productos con el inventario ocupado de `retomar-inventario` (500) |
 | `U515_HEAP`, `U515_ANCHO`, `U515_LATENCIA_MS`, `U515_CLIENTES`, `U515_PROVEEDORES`, `U515_VECES`, `U515_TRAMO_MIN`, `U515_DESHACER_MIN` | Heap del worker, filas del libro ancho de `peor`, espera del modelo simulado, filas por cargar, repeticiones de `ritmo` y de `hilo-solo`, y corte de cada tramo |
 
 Cada línea de evidencia guarda el commit (o `U515_SRC`), el heap del worker, las cargas a la vez y las filas por página. `memoria_mib.en_el_pico` dice a los cuántos segundos cayó el pico, cuánto era heap y si se estaba leyendo un libro. `node_mib.fuera_tras_limpiar` es lo que sigue ocupado fuera del heap justo después de una limpieza: archivos retenidos, no basura. `lectura_mas_larga_s` se compara con los 120 s que tiene una lectura. Si el worker muere, guarda además su última memoria y los asientos manuales medidos hasta ahí; las fases que siguen fallan con «No corrió» y no dejan línea.
 
 `hilo-solo` mide el hilo lector sin API ni worker: la memoria anónima que agrega a un contenedor suelto al leer 100.000 × 40, con el Excel compartido y copiado, `U515_VECES` de cada uno (3 si no se indica).
+
+`partes` mide de qué está hecha la memoria, sin API ni worker y siempre después de limpiar: el heap de cada librería, el de uno a cuatro clientes de Prisma y lo que retiene fuera del heap la lectura de un PDF de 50 páginas, con las páginas de verdad y un almacén que no guarda. Con `U515_SRC` se repite sobre otro código.
+
+`avisos_inventario` trae cada producto que quedó sin inventario, con su importación, su fila y el motivo guardado en `import_staging_rows.errors`. Se lee de la base al terminar la carga. En `dos-cargas-saldos`, `cumple` dice por separado la numeración y la apertura, con la espera de esta en `espera_apertura_ms`.
 
 La carga de 50.000 va por tramos: `cadena`, luego `cadena-seguir` hasta completar y al final `cadena-deshacer`, sobre la misma base.

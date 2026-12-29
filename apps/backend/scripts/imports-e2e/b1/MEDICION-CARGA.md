@@ -134,7 +134,7 @@ El lector de Excel ya no tiene la hoja entera en memoria: la lee por partes de 1
 | `1466db9012`, **final** | **Compartido** | **2.263**, 2.241 y **2.283** | 2.249, **2.264** y 2.239 |
 
 - **`1976e42064` no compartía el Excel, aunque se presentó así.** La condición que decidía compartirlo comparaba con un valor que ese campo nunca tiene, y el archivo se seguía copiando. Sus corridas sirven como medición del Excel copiado. `1466db9012` lo corrige y una prueba pasa por el servicio de análisis para comprobarlo.
-- **Compartir el archivo no baja el pico del escenario completo.** Ahorra en el hilo medido solo, pero aquí se pierde entre las diferencias de una corrida a otra: 42 MiB con el mismo código y las mismas cargas.
+- **Compartir el archivo no tiene un ahorro demostrado, ni en el escenario completo ni en el hilo solo.** En el escenario completo, cualquier diferencia queda dentro de lo que varía una corrida a otra: 42 MiB con el mismo código y las mismas cargas. El hilo solo, más abajo.
 - En las 17 corridas completas con cifra el worker terminó: el contenedor tiene 2.560 MiB y el tope de 2.253 deja un margen a propósito.
 - En las seis del código final: 12.000 de 12.000 productos creados en cada una, ninguno sin inventario, ningún trabajo atascado, ninguna transacción vencida (la mayor, 11,7 s) y ninguna lectura de más de 25 s.
 - En la de 2.225, con `1976e42064`, la máquina estaba muy cargada: dos transacciones vencieron (17,3 s) y se reintentaron, y una lectura tardó 91 s de los 120 permitidos.
@@ -230,7 +230,7 @@ Es una corrida de cada lado. El rango de u5-18 para la IA sola era de 1.830 a 1.
 | Excel | Partida | Agrega el hilo | Suma |
 |---|---|---|---|
 | Compartido | 63 a 64 | 119 a 130 | 182 a 194 |
-| Copiado | 39 a 40 | 151 a 155 | 190 a 195 |
+| Copiado | 39 a 40 | 151 a 155 | 192, 190 y 194 |
 
 La partida del compartido ya incluye su copia, por eso se comparan las sumas: la diferencia es de pocos MiB, así que tampoco aquí hay un ahorro claro. Estas cifras no se comparan con las de 70 a 113 de u5-18, cuyo script no estaba en el repo: aquí el hilo también carga sus librerías. Leer tomó de 15,8 a 18,2 s.
 
@@ -245,7 +245,7 @@ La partida del compartido ya incluye su copia, por eso se comparan las sumas: la
 | Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto. Corregido en u5-37: 91 ms |
 | `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
 | `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. **Hecho en u5-37:** ahora tarda 1,6 s |
-| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s, pero en la primera ronda; en el código integrado ningún «Reemplazar» terminó. Con u5-37 la mayor de saldos dura 27,9 s y la de cartera 28,7 s: sin cambio |
+| `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s en la primera ronda; en la segunda, antes de u5-37, ningún «Reemplazar» terminó. Desde u5-37 sí termina: la mayor de saldos dura 27,9 s y la de cartera 28,7 s |
 
 **`tx.applyPage`, la transacción más larga de cada escenario:**
 
