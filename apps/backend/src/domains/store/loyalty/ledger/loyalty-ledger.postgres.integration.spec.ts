@@ -29,6 +29,8 @@ interface World {
 describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => {
   jest.setTimeout(120_000);
   const prisma = new GlobalPrismaService();
+  /** El cliente completo: `GlobalPrismaService` solo expone los modelos que declara. */
+  const raw = prisma.withoutScope();
   const settings = new LoyaltySettingsService(prisma, { log: jest.fn().mockResolvedValue(undefined) } as never);
   const ledger = new LoyaltyLedgerService(prisma, settings);
   const run = Date.now();
@@ -331,7 +333,7 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     it('una cuota condonada no da sellos, y el abono de Cuentas por cobrar sí', async () => {
       const w = await world(BY_AMOUNT);
       const order = await sell(w, 100_000, { pays: [{ amount: 20_000 }], ...credit(60_000, 0) });
-      await prisma.order_installments.create({
+      await raw.order_installments.create({
         data: {
           order_id: order.id, installment_number: 1, amount: 40_000, capital_amount: 40_000, remaining_balance: 0,
           due_date: NOON, state: 'forgiven',
@@ -369,7 +371,7 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     it('un abono que no llegó, devuelto y pagado de nuevo, da el sello', async () => {
       const w = await world(BY_AMOUNT);
       const order = await sell(w, 100_000, { ...credit(100_000, 0) });
-      await prisma.payment_validation_records.create({
+      await raw.payment_validation_records.create({
         data: {
           store_id: w.store_id, source_type: 'order_payment', source_id: order.payments[0].id,
           status: 'rejected', collected: true,
@@ -540,14 +542,14 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     const w = await world();
     const order = await sell(w, 30_000, { pays: [{ amount: 10_000 }, { amount: 20_000 }] });
     expect(await evaluate(order)).toMatchObject({ stamps: 1 });
-    const record = await prisma.payment_validation_records.create({
+    const record = await raw.payment_validation_records.create({
       data: {
         store_id: w.store_id, source_type: 'order_payment', source_id: order.payments[1].id,
         status: 'rejected', collected: true,
       },
     });
     expect(await evaluate(order)).toMatchObject({ stamps: 0, reason: 'not_paid', balance: 0 });
-    await prisma.payment_validation_records.update({ where: { id: record.id }, data: { status: 'pending' } });
+    await raw.payment_validation_records.update({ where: { id: record.id }, data: { status: 'pending' } });
     expect(await evaluate(order)).toMatchObject({ stamps: 1, balance: 1 });
   });
 
@@ -575,7 +577,7 @@ describeDestructiveE2E('Libro de sellos contra Postgres real (QUI-1492)', () => 
     it('poner el cliente después de pagar no da sello', async () => {
       const w = await world();
       const order = await sell(w, 30_000);
-      await prisma.order_events.create({
+      await raw.order_events.create({
         data: {
           store_id: w.store_id, order_id: order.id, event_type: 'customer_changed', actor_source: 'http',
           payload: { from_customer_id: null, to_customer_id: w.customer_id }, created_at: at(1),
