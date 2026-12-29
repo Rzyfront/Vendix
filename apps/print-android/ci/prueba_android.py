@@ -31,7 +31,7 @@ APP = "online.vendix.print"
 DATA = f"/data/data/{APP}/no_backup"
 DEAF = 8443  # acepta la conexión y no contesta nunca
 
-APK, OUT = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+APK, OUT = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
 SHORT = "--corta" in sys.argv
 log = []
 
