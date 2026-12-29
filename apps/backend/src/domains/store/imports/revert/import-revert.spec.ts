@@ -2113,6 +2113,22 @@ describe('job: transactions, retries and pages', () => {
     expect(await seen('store:accounting:journal_entries:read')).toEqual({ screen: whole, file: whole, notices: ['con valor'] });
   });
 
+  it('the notices of a module know what is undone with it, of every module (u6-09)', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 600);
+    h.addItem(h.table('wallets_opening'), 2, 'wallets_opening', 700);
+    const notices = jest.fn(async (..._args: unknown[]) => [] as string[]);
+    for (const target of ['journal_entries', 'wallets_opening'] as const) Object.assign(h.handler(target), { revertNotices: notices });
+    const seen = async (request: Parameters<typeof h.service.preview>[1]) => {
+      notices.mockClear();
+      await h.admin(() => h.service.preview(RUN_UUID, request));
+      return notices.mock.calls.map((call) => [call[1], [...(call[4] as number[])].sort()]).sort();
+    };
+    expect(await seen({ scope: 'all' })).toEqual([[[1], [1, 2]], [[2], [1, 2]]]);
+    expect(await seen({ scope: 'modules', modules: ['wallets_opening'] })).toEqual([[[2], [2]]]);
+  });
+
   it('an undone import with an entry that counts again: only that one is undone, once (PERLA-U311 N1)', async () => {
     const h = new Harness();
     h.addRun();

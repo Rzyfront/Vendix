@@ -49,6 +49,12 @@ describe('u6-09 · tarjeta de anticipos', () => {
     expect(isTypedAdvancesChoice('both', null)).toBe(false);
   });
 
+  it('lo que otras importaciones cargaron sin asiento queda en la tarjeta, y si cambia se pregunta otra vez', () => {
+    const seen = (elsewhere: number) => ask([{ ...part('wallets', 50_000, 'A', 30_000), elsewhere: D(elsewhere) }], 100_000);
+    expect([seen(30_000).details.loaded_elsewhere, ask(both, 100_000).details.loaded_elsewhere]).toEqual([30_000, 0]);
+    expect(seen(30_000).subject).not.toBe(seen(20_000).subject);
+  });
+
   it('las llaves en dos cuentas: dos tarjetas con su propia llave; en una, una sola', () => {
     const cards = advancesCards([part('wallets', 50_000, 'A'), part('layaway', 120_000, 'B')], new Map([['A', books(50_000)], ['B', books(0)]]), DAY);
     expect(cards.map((c) => [c.column, c.suggested])).toEqual([['account:A', 'wallets'], ['account:B', null]]);

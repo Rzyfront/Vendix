@@ -659,6 +659,8 @@ export class ImportStagingValidationService {
     }, PORTFOLIO_TARGETS);
     // After them: it compares what every sheet of customer balances loads with the books.
     if (await this.syncAdvancesCards(run)) await this.revalidateAdvances(run, checkpoint);
+    // «Antes y después» of a customer adds what the sheets before it bring.
+    else if (from?.target_key === WALLETS_TARGET) await this.revalidateSheets(run, checkpoint, (sheet) => sheet.id > from.id, [WALLETS_TARGET]);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
   }
 
@@ -1029,13 +1031,13 @@ export class ImportStagingValidationService {
     return !!this.handlerOf(table)?.decisionCards;
   }
 
-  /** The card is one the module of the table opens: its answer changes the rows. */
   /** Its target writes the table in one transaction: when it fails, every row has the reason of the sheet. */
   loadsWhole(table: StagingTableRecord): boolean {
     const handler = this.handlerOf(table) as { atomicity?: unknown } | undefined;
     return handler?.atomicity === 'table';
   }
 
+  /** The card is one the module of the table opens: its answer changes the rows. */
   isTargetCard(table: StagingTableRecord, kind: string): boolean {
     return (this.handlerOf(table)?.decisionKinds as readonly string[] | undefined)?.includes(kind) ?? false;
   }

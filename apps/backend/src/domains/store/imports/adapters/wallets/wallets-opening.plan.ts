@@ -77,12 +77,39 @@ export interface WalletsPlan {
   table_errors: string[];
   /** What the rows that load add up to. */
   total: Decimal;
+  /** What they add to each customer, for the sheets that load after this one. */
+  added: Map<string, Decimal>;
+}
+
+/** What of accounting is switched off in the store, for {@link flowOffMessage}. */
+export interface WalletFlowsOff {
+  /** The whole automatic accounting: its area or the plan of the store. */
+  automatic: boolean;
+  /** «Pagos»: a sale paid with the wallet takes the advance down. */
+  payments: boolean;
+  /** «Wallet»: top-ups and adjustments of the wallet. */
+  wallet: boolean;
+}
+
+/** What will not be booked with what the store has switched off (PERLA-O6 e.9); `null` = everything is. */
+export function flowOffMessage({ automatic, payments, wallet }: WalletFlowsOff): string | null {
+  const open = 'no se hará el asiento y el anticipo quedará abierto en contabilidad';
+  const fix = 'en Contabilidad → Flujos o pídele a tu contador que lo ajuste';
+  if (automatic) return `Tu tienda no tiene contabilidad automática: los saldos entran, pero cuando un cliente use el suyo ${open}. Actívala o pídele a tu contador que lo ajuste`;
+  if (payments) {
+    return `Tu tienda tiene apagado el flujo contable «Pagos»: los saldos entran, pero cuando un cliente pague con el suyo ${open}.${wallet ? ' También está apagado «Wallet»: las recargas y los ajustes de la billetera tampoco se contabilizan.' : ''} Actívalo ${fix}`;
+  }
+  return wallet
+    ? `Tu tienda tiene apagado el flujo contable «Wallet»: los saldos entran y las ventas que se paguen con ellos sí se contabilizan, pero las recargas y los ajustes de la billetera no. Actívalo ${fix}`
+    : null;
 }
 
 export interface WalletsPlanInput {
   rows: readonly ImportStagingRow[];
   parties: readonly PortfolioParty[];
   wallets: readonly ExistingWallet[];
+  /** Preview only: what the sheets of this import that load before add to each customer ({@link WalletsPlan.added}). */
+  ahead?: ReadonlyMap<string, Decimal>;
   decisions: Partial<Record<string, string>>;
   cutoff: OpeningCutoff;
   accounting_excluded: boolean;
@@ -143,6 +170,7 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
   const rows = new Map<number, WalletOutcome>();
   /** The answer covers customers the person did not see when they gave it. */
   let unseen: ImportTargetCard | null = null;
+  let added = new Map<string, Decimal>();
   const finish = (): WalletsPlan => {
     const total = [...rows.values()].reduce((sum, r) => (r.action === 'create' && r.credit ? sum.plus(r.credit.amount) : sum), ZERO);
     const head = [...rows.values()].find((r) => r.action !== 'skip');
@@ -158,6 +186,7 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
       unanswered: open.map((c) => c.kind),
       table_errors,
       total,
+      added,
     };
   };
   if (input.accounting_excluded) {
@@ -224,7 +253,7 @@ export function planWallets(input: WalletsPlanInput): WalletsPlan {
   if (missing.size > 0) cards.push(missingPartiesCard(missing, rows, decisions.relation, PARTY, 'saldos', leftOut));
 
   openedBefore(input, rows, cards, (card) => { unseen = card; });
-  runningBalances(input, rows, partyKeys);
+  added = runningBalances(input, rows, partyKeys);
   return finish();
 }
 
@@ -264,9 +293,10 @@ function openedBefore(input: WalletsPlanInput, rows: Map<number, WalletOutcome>,
 }
 
 /** «Tenía $20.000, queda en $70.000», row by row; a wallet that is off or would overflow stops its row. */
-function runningBalances(input: WalletsPlanInput, rows: ReadonlyMap<number, WalletOutcome>, partyKeys: ReadonlyMap<number, string>): void {
+function runningBalances(input: WalletsPlanInput, rows: ReadonlyMap<number, WalletOutcome>, partyKeys: ReadonlyMap<number, string>): Map<string, Decimal> {
   const wallets = new Map(input.wallets.map((w) => [`#${w.customer_id}`, w]));
   const running = new Map<string, { balance: Decimal; rows: number }>();
+  const added = new Map<string, Decimal>();
   for (const [id, outcome] of rows) {
     const key = partyKeys.get(id);
     if (outcome.action !== 'create' || !outcome.credit || key === undefined) continue;
@@ -277,7 +307,7 @@ function runningBalances(input: WalletsPlanInput, rows: ReadonlyMap<number, Wall
       outcome.issues.push(issue('party_name', 'wallet_inactive', `La billetera de «${customer_name}» está desactivada: actívala antes de cargar su saldo.`));
       continue;
     }
-    const known = running.get(key) ?? { balance: wallet?.balance ?? ZERO, rows: 0 };
+    const known = running.get(key) ?? { balance: (wallet?.balance ?? ZERO).plus(input.ahead?.get(key) ?? 0), rows: 0 };
     const after = known.balance.plus(amount);
     if (after.gt(ENTRY_TOTAL_MAX)) {
       outcome.action = 'error';
@@ -285,8 +315,10 @@ function runningBalances(input: WalletsPlanInput, rows: ReadonlyMap<number, Wall
       continue;
     }
     running.set(key, { balance: after, rows: known.rows + 1 });
+    added.set(key, (added.get(key) ?? ZERO).plus(amount));
     if (known.balance.isZero()) continue;
     outcome.issues.push(issue('balance', 'balance_before_after',
-      `${known.rows > 0 ? `«${customer_name}» viene en varias filas: sus saldos se suman. ` : ''}Saldo antes: $${formatAmount(known.balance)}. Después: $${formatAmount(after)}.`, 'warning'));
+      `${known.rows > 0 ? `«${customer_name}» viene en varias filas: sus saldos se suman. ` : input.ahead?.has(key) ? `«${customer_name}» también viene en otra hoja de esta importación: sus saldos se suman. ` : ''}Saldo antes: $${formatAmount(known.balance)}. Después: $${formatAmount(after)}.`, 'warning'));
   }
+  return added;
 }

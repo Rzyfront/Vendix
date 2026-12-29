@@ -1075,6 +1075,27 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect(Object.keys(seen()).filter((k) => k.startsWith(ADVANCES))).toEqual([]);
       });
 
+      it('dos hojas de saldos a favor (u6-09): validar una vuelve a leer las que siguen, que muestran el «antes», y no las anteriores', async () => {
+        const map = [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }];
+        const wallets = fakeHandler({ key: 'wallets_opening', fields: [field('balance', 'Saldo a favor', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] });
+        const w = build({ handlers: [wallets] });
+        const { run, source, tableId: first } = await analyzed(w, AUTHOR, [['50']], { target_key: 'wallets_opening', movement: 'opening_balance', column_map: map });
+        w.db.rows('import_runs', { id: run.id })[0].status = 'analyzing';
+        const second = await asUser(AUTHOR, async () => {
+          const id = (await w.writer.ensureTable(run, { source_id: source.id, table_key: 's2', locator: 'Hoja 2', layout: 'grid' }))!;
+          Object.assign(w.db.rows('import_tables', { id })[0], { target_key: 'wallets_opening', movement: 'opening_balance', column_map: map, status: 'ready' });
+          await w.writer.writeRows(run, { id, source_id: source.id, table_key: 's2' }, [{ row_number: 1, cells: ['30'] }]);
+          return id;
+        });
+        w.db.rows('import_runs', { id: run.id })[0].status = 'ready';
+        const validated = async (id: number) => {
+          wallets.validateRows.mockClear();
+          await asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), id));
+          return (wallets.validateRows.mock.calls as any[]).map(([, scope]) => scope.table_id);
+        };
+        expect([await validated(first), await validated(second)]).toEqual([[String(first), String(second)], [String(second)]]);
+      });
+
       it('responder D17 valida una sola vez la hoja de existencias de la organización (u5-25)', async () => {
         const question = { options: [option('yes'), option('no')], suggested: 'yes', subject: 'run', details: { message: '¿Ya incluyen…?' } };
         const subledgersCard = jest.fn(async (..._args: unknown[]) => question);

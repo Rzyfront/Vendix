@@ -37,6 +37,8 @@ export interface AdvancesPart {
   amount: Decimal;
   /** Loaded before without entry because the books had it: it takes its share of them. */
   already?: Decimal;
+  /** Of `already`, what OTHER imports loaded: the load compares it again, nothing in the books shows it. */
+  elsewhere?: Decimal;
 }
 
 /** What the books have, or this import will leave, in one account. Credit (+): what is owed to customers. */
@@ -53,7 +55,7 @@ export interface AdvancesCard {
   options: ImportDecisionOption[];
   suggested: ImportOpeningAdvancesAnswer | null;
   subject: string;
-  details: ImportOpeningAdvancesDetails & { message: string; cutoff_date: string };
+  details: ImportOpeningAdvancesDetails & { message: string; cutoff_date: string; loaded_elsewhere: number };
 }
 
 /** The answer says that the books already bring the balances of the customers. */
@@ -90,6 +92,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const wallets = of('wallets');
   const layaway = of('layaway');
   const already = parts.reduce((sum, p) => sum.plus(p.already ?? 0), ZERO);
+  const elsewhere = parts.reduce((sum, p) => sum.plus(p.elsewhere ?? 0), ZERO);
   const total = wallets.plus(layaway);
   const name = parts[0].account.name;
   const account = `${code} ${name}`.trim();
@@ -144,7 +147,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
     column: advancesColumn(code),
     options,
     suggested: exact.length === 1 ? exact[0][0] : null,
-    subject: [code, net, wallets, layaway].map((v) => (typeof v === 'string' ? v : v.toFixed(2))).join('|'),
+    subject: [code, net, wallets, layaway, elsewhere].map((v) => (typeof v === 'string' ? v : v.toFixed(2))).join('|'),
     details: {
       message,
       account_code: code,
@@ -156,6 +159,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
       difference: net.minus(total).toNumber(),
       missing,
       cutoff_date,
+      loaded_elsewhere: elsewhere.toNumber(),
     },
   };
 }
@@ -175,7 +179,7 @@ export interface AdvancesWithoutEntry {
 export async function advancesWithoutEntry(
   db: Db,
   tenant: { store_id: number } | { organization_id: number },
-  { account_codes, run_id, not_run_id, items }: { account_codes?: readonly string[]; run_id?: number; not_run_id?: number; items?: readonly number[] } = {},
+  { account_codes, run_id, not_run_id, items, not_items }: { account_codes?: readonly string[]; run_id?: number; not_run_id?: number; items?: readonly number[]; not_items?: readonly number[] } = {},
 ): Promise<AdvancesWithoutEntry> {
   const [found] = await query<{ count: number; amount: unknown }>(
     db,
@@ -186,7 +190,8 @@ export async function advancesWithoutEntry(
         ${account_codes === undefined ? Prisma.empty : Prisma.sql`AND (i."receipt" ->> 'account_code' IS NULL OR i."receipt" ->> 'account_code' = ANY(${[...account_codes]}::text[]))`}
         ${run_id === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" = ${run_id}`}
         ${not_run_id === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" <> ${not_run_id}`}
-        ${items === undefined ? Prisma.empty : Prisma.sql`AND i."id" = ANY(${items.map(BigInt)}::bigint[])`}`,
+        ${items === undefined ? Prisma.empty : Prisma.sql`AND i."id" = ANY(${items.map(BigInt)}::bigint[])`}
+        ${not_items === undefined ? Prisma.empty : Prisma.sql`AND i."id" <> ALL(${not_items.map(BigInt)}::bigint[])`}`,
   );
   return { count: Number(found?.count ?? 0), amount: D((found?.amount as string | null) ?? 0) };
 }

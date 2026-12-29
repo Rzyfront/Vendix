@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { ImportStagingRow } from '../../contracts/imports-contract';
 import type { ExistingWallet, WalletsPlanInput } from './wallets-opening.plan';
-import { planWallets } from './wallets-opening.plan';
+import { flowOffMessage, planWallets } from './wallets-opening.plan';
 
 /**
  * u6-09 · reglas de los saldos a favor de clientes
@@ -54,6 +54,24 @@ describe('u6-09 · plan de los saldos a favor', () => {
       '«Juan Pérez» viene en varias filas: sus saldos se suman. Saldo antes: $70.000. Después: $75.000.',
     ]);
     expect(found.rows.get(1)!.issues[0].severity).toBe('warning');
+  });
+
+  it('lo que traen las hojas anteriores entra en el «antes», y cada hoja dice lo que suma', () => {
+    const first = plan([row(1, 50_000), row(2, 5_000)]);
+    expect([...first.added].map(([key, amount]) => [key, +amount])).toEqual([['#7', 55_000]]);
+    const second = plan([row(3, 10_000)], { wallets: [wallet()], ahead: first.added });
+    expect(second.rows.get(3)!.issues[0].message).toBe('«Juan Pérez» también viene en otra hoja de esta importación: sus saldos se suman. Saldo antes: $75.000. Después: $85.000.');
+  });
+
+  it('cada interruptor contable apagado dice lo que deja de asentarse', () => {
+    const none = { automatic: false, payments: false, wallet: false };
+    expect(flowOffMessage(none)).toBeNull();
+    expect(flowOffMessage({ ...none, automatic: true })).toContain('no tiene contabilidad automática');
+    const payments = flowOffMessage({ ...none, payments: true });
+    expect(payments).toContain('cuando un cliente pague con el suyo no se hará el asiento');
+    expect(payments).not.toContain('Wallet');
+    expect(flowOffMessage({ ...none, wallet: true })).toContain('sí se contabilizan, pero las recargas');
+    expect(flowOffMessage({ ...none, payments: true, wallet: true })).toMatch(/«Pagos».*«Wallet»/);
   });
 
   it('una billetera desactivada detiene su fila, no la tabla', () => {

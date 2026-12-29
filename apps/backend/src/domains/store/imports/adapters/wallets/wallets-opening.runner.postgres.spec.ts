@@ -138,7 +138,8 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
   let revertRunner: ImportRevertRunner;
   const queue = new MemoryQueue();
   const events = { emit: jest.fn(() => true), emitAsync: jest.fn(async () => []) };
-  const flows = { wallet: true };
+  /** Switches of accounting that are off in the store. */
+  const off = new Set<string>();
 
   const db = () => prisma.withoutScope() as any;
   const wallets = () => registry.require('wallets_opening') as unknown as WalletsOpeningImportTarget;
@@ -325,6 +326,10 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
       .reduce((sum: number, l: any) => sum + Number(l.credit_amount) - Number(l.debit_amount), 0);
   }
   const walletOf = (store: SpecStore, customer: Customer) => db().wallets.findUnique({ where: { store_id_customer_id: { store_id: store.store_id, customer_id: customer.id } } });
+  const spend = async (store: SpecStore, customer: Customer, amount: number) => {
+    const wallet = await walletOf(store, customer);
+    await inStore(store, () => module.get(WalletBalanceService).debit(wallet.id, amount, { reference_type: 'pos', expected_store_id: store.store_id, expected_customer_id: customer.id }));
+  };
   const available = async (store: SpecStore, customer: Customer) => {
     const wallet = await walletOf(store, customer);
     return wallet ? Number(wallet.balance) - Number(wallet.held_balance) : null;
@@ -351,7 +356,10 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
         ImportTargetRegistry, ChartOfAccountsImportTargetsRegistrar, OpeningBalancesImportTargetsRegistrar, JournalEntriesImportTargetsRegistrar,
         AccountsReceivableService, AccountsPayableService, OperatingScopeService,
         WalletBalanceService, WalletService, WalletsOpeningImportTargetsRegistrar,
-        { provide: FiscalGateService, useValue: { isSubflowEnabled: async () => flows.wallet, isAreaEnabled: async () => true } },
+        { provide: FiscalGateService, useValue: {
+          isAreaEnabled: async () => !off.has('accounting'),
+          isSubflowEnabled: async (_org: number, _store: number, flow: string) => !off.has('accounting') && !off.has(flow),
+        } },
         { provide: EventEmitter2, useValue: events },
         { provide: ImportRunTransitionHooks, useValue: { afterMove: async () => undefined } },
         { provide: CACHE_MANAGER, useValue: { get: async () => undefined, set: async () => undefined } },
@@ -387,7 +395,7 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
     jest.restoreAllMocks();
     events.emit.mockClear();
     events.emitAsync.mockClear();
-    flows.wallet = true;
+    off.clear();
   });
 
   afterAll(async () => {
@@ -428,8 +436,7 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
     await db().fiscal_periods.create({
       data: { organization_id: store.organization_id, accounting_entity_id: store.entity, name: 'Hoy', start_date: new Date('2020-01-01'), end_date: new Date('2026-11-30'), status: 'open' },
     });
-    const wallet = await walletOf(store, juan);
-    await inStore(store, () => module.get(WalletBalanceService).debit(wallet.id, 50_000, { reference_type: 'pos', expected_store_id: store.store_id, expected_customer_id: juan.id }));
+    await spend(store, juan, 50_000);
     const engine = new AutoEntryService(
       prisma, module.get(AccountMappingService), module.get(FiscalScopeService),
       { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never,
@@ -489,14 +496,44 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
     expect([await walletOf(store, juan), await entriesOf(store)]).toEqual([null, []]);
   });
 
-  it('billetera desactivada: error en su fila; flujo contable apagado: aviso', async () => {
+  it('billetera desactivada: error en su fila; cada flujo contable apagado dice lo que no se asentará', async () => {
     const { store, juan } = await ready();
     await db().wallets.create({ data: { store_id: store.store_id, organization_id: store.organization_id, customer_id: juan.id, is_active: false } });
-    flows.wallet = false;
     const ana = await customerOf(store, 'Ana');
-    const found = await review(store, await createRun(store, [owes([juan, 10], [ana, 20])]), 'wallets_opening');
-    expect(found.rows).toEqual([['error', ['wallet_inactive']], ['create', []]]);
-    expect(found.notices.map((n) => n.key)).toEqual(['imports.notice.wallet_flow_off']);
+    const job = await createRun(store, [owes([juan, 10], [ana, 20])]);
+    const found = await review(store, job, 'wallets_opening');
+    expect([found.rows, found.notices]).toEqual([[['error', ['wallet_inactive']], ['create', []]], []]);
+    const said = async (...flows: string[]) => {
+      off.clear();
+      flows.forEach((flow) => off.add(flow));
+      return (await review(store, job, 'wallets_opening')).notices.map((n) => [n.key, n.params.message]);
+    };
+    // A sale paid with the wallet is booked by `payments`, not by `wallet`.
+    const key = 'imports.notice.wallet_flow_off';
+    expect(await said('payments')).toEqual([[key, expect.stringMatching(/«Pagos».*cuando un cliente pague con el suyo no se hará el asiento/)]]);
+    expect(await said('wallet')).toEqual([[key, expect.stringMatching(/«Wallet».*las ventas que se paguen con ellos sí se contabilizan/)]]);
+    expect(await said('accounting')).toEqual([[key, expect.stringContaining('no tiene contabilidad automática')]]);
+  });
+
+  it('periodo de la fecha de corte: cerrado, no carga ni en la vista previa ni si se cerró después; sin crear, se pregunta y se crea', async () => {
+    const { store, juan } = await ready();
+    const job = await createRun(store, [owes([juan, 50_000])]);
+    expect((await review(store, job, 'wallets_opening')).rows).toEqual([['create', []]]);
+    await db().fiscal_periods.updateMany({ where: { accounting_entity_id: store.entity }, data: { status: 'closed' } });
+    await execute(store, job);
+    expect((await errorsOf(job))[0].message).toContain('Diciembre 2026');
+    expect([await walletOf(store, juan), await entriesOf(store)]).toEqual([null, []]);
+    const closed = await review(store, await createRun(store, [owes([juan, 50_000])]), 'wallets_opening');
+    expect([closed.rows, closed.said.join()]).toEqual([[['error', ['opening_table']]], expect.stringContaining('Diciembre 2026 está cerrado')]);
+
+    const bare = await createStore({ december: false });
+    const ana = await customerOf(bare, 'Ana');
+    const fresh = await createRun(bare, [owes([ana, 50_000])]);
+    const { asked } = await review(bare, fresh, 'wallets_opening', { period: (card) => card.options[0].value });
+    expect(asked.map((c) => c.kind)).toEqual(['period']);
+    await execute(bare, fresh);
+    expect(await errorsOf(fresh)).toEqual([]);
+    expect([await available(bare, ana), await owed(bare)]).toEqual([50_000, 50_000]);
   });
 
   it('dos tiendas: el saldo y su asiento quedan en la tienda que importa', async () => {
@@ -508,12 +545,27 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
     expect(foreign.asked.map((c) => c.kind)).toEqual(['relation']);
   });
 
-  it('dos hojas del mismo cliente en una importación: una sola tarjeta, con la suma', async () => {
+  it('dos hojas del mismo cliente en una importación: una sola tarjeta, con la suma, y el antes y el después siguen de una a otra', async () => {
     const { store, juan } = await ready();
     await load(store, [await balance(store, 80_000)]);
     const job = await createRun(store, [owes([juan, 50_000]), owes([juan, 30_000])]);
     const cards = await advances(store, job);
     expect(cards.map((c) => [c.suggested, c.details.wallets])).toEqual([['wallets', 80_000]]);
+    const tables = await db().import_tables.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } });
+    const said = async (table: any): Promise<string[]> => {
+      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+      const checked = await inStore(store, () => wallets().validateRows(rows, { table_id: String(table.id), decisions: {}, pass: new Map() } as never));
+      return checked.flatMap((r) => r.issues.map((i) => i.message));
+    };
+    expect([await said(tables[0]), await said(tables[1])]).toEqual([
+      [],
+      ['«Juan Pérez» también viene en otra hoja de esta importación: sus saldos se suman. Saldo antes: $50.000. Después: $80.000.'],
+    ]);
+    // Its first sheet, loaded without entry, is not «another import» for the second one.
+    for (const card of cards) await answer(job, null, ADVANCES_KIND, 'wallets', card);
+    await execute(store, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect([await available(store, juan), await owed(store)]).toEqual([80_000, 80_000]);
   });
 
   // ── Doble conteo ─────────────────────────────────────────────────────────
@@ -570,6 +622,69 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
       await execute(store, job);
       expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('ningún balance ni asiento publicado') });
       expect(await available(store, juan)).toBeNull();
+    });
+
+    it('dos importaciones revisadas a la vez no cuentan con el mismo saldo: la segunda vuelve a preguntar y dice cuánto falta', async () => {
+      const { store, juan } = await ready();
+      const ana = await customerOf(store, 'Ana');
+      await load(store, [await balance(store, 50_000)]);
+      const [first, second] = [await createRun(store, [owes([juan, 50_000])]), await createRun(store, [owes([ana, 50_000])])];
+      for (const job of [first, second]) {
+        expect((await advances(store, job, 'wallets')).map((c) => c.suggested)).toEqual(['wallets']);
+        await review(store, job, 'wallets_opening');
+      }
+      await execute(store, first);
+      expect(await errorsOf(first)).toEqual([]);
+      await execute(store, second);
+      expect((await errorsOf(second))[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('otras importaciones') });
+      expect([await available(store, juan), await available(store, ana), await owed(store)]).toEqual([50_000, null, 50_000]);
+
+      const [again] = await advances(store, await createRun(store, [owes([ana, 50_000])]));
+      expect([again.suggested, again.details.missing, again.details.loaded_elsewhere]).toEqual([null, { wallets: 50_000 }, 50_000]);
+      // Seen and accepted: it loads.
+      await load(store, [owes([ana, 50_000])], { value: 'wallets' });
+      expect(await available(store, ana)).toBe(50_000);
+    });
+
+    it('la cuenta cambió después de responder: ni «Sí» con otra cifra ni «No» con un balance que creció', async () => {
+      for (const [value, brought] of [['wallets', 20_000], ['none', 20_000]] as const) {
+        const { store, juan } = await ready();
+        await load(store, [await balance(store, 50_000)]);
+        const job = await createRun(store, [owes([juan, 50_000])]);
+        await advances(store, job, value);
+        await review(store, job, 'wallets_opening');
+        await load(store, [await history(store, brought)], { choices: { opening_overlap: 'load_anyway' } });
+        await execute(store, job);
+        expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required', message: expect.stringContaining('cambió en tu contabilidad') });
+        expect([await available(store, juan), await owed(store)]).toEqual([null, 70_000]);
+      }
+    });
+
+    it('reemplazar el balance avisa los saldos que contaban con él', async () => {
+      const { store, juan } = await ready();
+      await load(store, [await balance(store, 50_000)]);
+      await load(store, [owes([juan, 50_000])], { value: 'wallets' });
+      const { asked } = await review(store, await createRun(store, [await balance(store, 60_000)]), 'opening_balances');
+      const card = asked.find((c) => c.kind === 'opening_exists');
+      const replace = card.options.find((o: any) => o.value.startsWith('replace:'));
+      expect(replace.description).toContain('1 saldo a favor de un cliente se cargó sin asiento, por $50.000, porque tu contabilidad ya lo traía. Verifica que el balance nuevo');
+    });
+
+    it('deshacer los históricos avisa los saldos que contaban con ellos; juntos, ninguno de los dos avisa', async () => {
+      const { store, juan } = await ready();
+      const books = await load(store, [await history(store, 50_000)]);
+      await load(store, [owes([juan, 50_000])], { value: 'wallets' });
+      expect((await noticesOf(store, books)).join(' ')).toContain('Si eran estos asientos, al deshacerlos contabilidad no tendrá esos anticipos');
+
+      const same = await ready();
+      const together = await load(same.store, [await history(same.store, 50_000), owes([same.juan, 50_000])], { value: 'wallets' });
+      const alone = async (target: string) => (await noticesOf(same.store, together, { scope: 'modules', modules: [target] } as ImportRevertRequest)).filter((n) => n.includes('sin asiento'));
+      expect([await alone('journal_entries'), await alone('wallets_opening')]).toEqual([
+        [expect.stringContaining('al deshacerlos contabilidad no tendrá')], [expect.stringContaining('contabilidad seguirá mostrando')],
+      ]);
+      expect((await noticesOf(same.store, together)).filter((n) => n.includes('sin asiento'))).toEqual([]);
+      await undo(same.store, together);
+      expect([await available(same.store, same.juan), await owed(same.store)]).toEqual([0, 0]);
     });
 
     it('el balance que llega después cuenta estos saldos: «Descontar» deja el pasivo una vez, y deshechos no cuentan', async () => {
@@ -667,10 +782,66 @@ describeDestructiveE2E('u6-09 · saldos a favor de clientes por el runner real (
       expect(item.revert_status).not.toBe('reverted');
     });
 
+    it('gastado en parte con la billetera: bloqueado completo', async () => {
+      const { store, juan } = await ready();
+      const job = await load(store, [owes([juan, 50_000])]);
+      await spend(store, juan, 20_000);
+      await undo(store, job).catch(() => undefined);
+      expect([await available(store, juan), await owed(store), (await ledgerOf(store, juan)).length]).toEqual([30_000, 50_000, 2]);
+    });
+
+    // Two of the same customer: the one that still fits goes whole, the other stays whole.
+    it.each([
+      ['un saldo: no sale', [50_000], ['blocked'], 30_000],
+      ['dos saldos del mismo cliente: sale entero el que alcanza y el otro queda entero', [50_000, 10_000], ['blocked', 'reverted'], 30_000],
+    ])('una venta entra mientras se deshace, y el deshacer la espera; %s, y los libros cuadran', async (_what, amounts, statuses, left) => {
+      const { store, juan } = await ready();
+      const job = await load(store, [owes(...amounts.map((amount): [Customer, number] => [juan, amount]))]);
+      const wallet = await walletOf(store, juan);
+      let paid!: () => void;
+      const paying = new Promise<void>((resolve) => { paid = resolve; });
+      let taken!: () => void;
+      const holds = new Promise<void>((resolve) => { taken = resolve; });
+      const sale = db().$transaction(async (tx: any) => {
+        await module.get(WalletBalanceService).debitInTransaction(tx, wallet.id, 20_000, { reference_type: 'pos', expected_store_id: store.store_id, expected_customer_id: juan.id });
+        taken();
+        await paying;
+      }, { timeout: 60_000 });
+      await holds;
+      // The preview still sees the whole balance: the sale has not committed.
+      const { preview } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
+      expect([preview.to_revert, preview.blocked_total]).toEqual([amounts.length, 0]);
+      const undoing = undo(store, job);
+      const waits = async (): Promise<boolean> => (await db().$queryRawUnsafe(`SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%wallet%'`))[0].n > 0;
+      for (let i = 0; i < 100 && !(await waits()); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await waits()).toBe(true);
+      paid();
+      await sale;
+      await undoing;
+      const items = await db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { entity_id: 'asc' } });
+      expect([items.map((i: any) => i.revert_status), items[0].revert_reason]).toEqual([statuses, 'used_downstream']);
+      // The sale books its own 20.000 apart (`payments`).
+      expect([await available(store, juan), await owed(store)]).toEqual([left, left + 20_000]);
+    });
+
+    it('mes de la fecha de corte cerrado: bloqueado con su motivo y el saldo sigue; reabierto, se deshace', async () => {
+      const { store, juan } = await ready();
+      const job = await load(store, [owes([juan, 50_000])]);
+      const month = (status: string) => db().fiscal_periods.updateMany({ where: { accounting_entity_id: store.entity }, data: { status } });
+      await month('closed');
+      await undo(store, job).catch(() => undefined);
+      expect([await available(store, juan), await owed(store)]).toEqual([50_000, 50_000]);
+      const { preview } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
+      expect([preview.to_revert, preview.blocked_total, preview.blocked[0]?.revert_reason]).toEqual([0, 1, 'period_closed']);
+      await month('open');
+      await undo(store, job);
+      expect([await available(store, juan), await owed(store)]).toEqual([0, 0]);
+    });
+
     it('dos saldos del mismo cliente y solo alcanza para uno: no se deshace ninguno', async () => {
       const { store, juan } = await ready();
       const job = await load(store, [owes([juan, 50_000], [juan, 10_000])]);
-      await db().wallets.update({ where: { id: (await walletOf(store, juan)).id }, data: { balance: 50_000 } });
+      await spend(store, juan, 10_000);
       const { preview } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
       expect([preview.to_revert, preview.blocked_total]).toEqual([0, 2]);
     });

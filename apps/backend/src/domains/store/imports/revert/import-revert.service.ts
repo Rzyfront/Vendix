@@ -382,8 +382,8 @@ export interface ImportRevertHandler {
   revertApprovalState?(items: ImportRunItem[], db: ImportApplyDb): Promise<ImportRevertApprovalCounts>;
   scopeActivity?(items: readonly ImportRevertItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<LaterActivity[]>;
   revertPermissions?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
-  /** What the preview says of undoing `undoing` (items that will go), read-only. */
-  revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb, may_read_entries?: boolean): Promise<string[]>;
+  /** What the preview says of undoing `undoing` (its items that will go), read-only. `going`: the ones of every module that go with them. */
+  revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb, may_read_entries?: boolean, going?: readonly number[]): Promise<string[]>;
   /** Items already undone whose record counts again, because somebody brought it back elsewhere: they can be undone once more. */
   countsAgain?(run: { id: number; store_id: number }, db: ImportApplyDb): Promise<number[]>;
   /** Last step of an undo, once its items are done and before the run leaves `reverting`. Idempotent. */
@@ -1674,9 +1674,11 @@ export class ImportRevertEngine {
   /** `revertNotices` of the targets of the run. `may_read_entries`: with the values of the books. */
   async notices(db: ImportApplyDb, run: ImportRevertRunRow, scope: readonly ImportRevertItem[], held: ReadonlyMap<number, unknown>, live: readonly ImportRevertItem[], may_read_entries: boolean): Promise<string[]> {
     const out: string[] = [];
+    const all = scope.filter((i) => !held.has(i.id));
+    const together = all.map((i) => i.id);
     for (const target of new Set(live.map((i) => i.target))) {
-      const going = scope.filter((i) => i.target === target && !held.has(i.id)).map((i) => i.id);
-      if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db, may_read_entries)) ?? []));
+      const going = all.filter((i) => i.target === target).map((i) => i.id);
+      if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db, may_read_entries, together)) ?? []));
     }
     // Two targets may say the same of the books they share.
     return [...new Set(out)];
