@@ -1092,7 +1092,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
               ...tx.bookings,
               create: jest.fn((args: any) => {
                 written.push(args.data);
-                return tx.bookings.create(args);
+                return tx.bookings.create(args).then((row: any) => Object.assign(row, { status: args.data.status }));
               }),
               findMany: jest.fn().mockResolvedValue(taken),
             },
@@ -1141,8 +1141,8 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
         const ctx = buildImport();
         await ctx.service.create({ ...importedDto, date: '2099-09-01', start_time: '18:00', end_time: '19:00' }, imported);
         const keys = ctx.logs.map((l: any) => l.reminder_key);
-        expect(keys).toEqual(expect.arrayContaining(['24h', '48h', '1w']));
-        expect(keys).not.toContain('1h');
+        // The ones of 48 hours and a week were already late: nobody would send them.
+        expect(keys).toEqual(['24h']);
         expect(ctx.logs[0]).toMatchObject({ booking_id: 999, store_id: 1, channel: 'import' });
       });
 
@@ -1150,6 +1150,43 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
         const ctx = buildImport();
         await ctx.service.create({ ...importedDto, date: '2099-10-01' }, imported);
         expect(ctx.logs).toEqual([]);
+      });
+    });
+
+    it('`notify: false` solo calla una importación: cualquier otra reserva avisa como siempre', async () => {
+      const ctx = buildImport();
+      await ctx.service.create(importedDto, { notify: false });
+      expect(recordTriggerEvent).toHaveBeenCalledTimes(1);
+      expect(ctx.emits.map((e: any) => e.name)).toEqual(['booking.created']);
+      expect(ctx.logs).toEqual([]);
+    });
+
+    describe('servicio con estación', () => {
+      function buildStation(charge: () => Promise<void>) {
+        const ctx = buildImport();
+        ctx.products[0].requires_station = true;
+        const service = ctx.service as any;
+        service.allocationCoordinator = { allocateBooking: jest.fn().mockResolvedValue({ id: 1, station_id: 4 }) };
+        service.quoteBookingInTx = jest.fn().mockResolvedValue(null);
+        service.reservationDeposits = { startInTx: jest.fn().mockResolvedValue(null), announceDeposit: jest.fn(), assertChargeMet: jest.fn(charge) };
+        service.transition = jest.fn(async (id: number, status: string) => ({ id, status }));
+        return { ...ctx, service };
+      }
+
+      it('confirmada: nace pendiente, se confirma en su estación y nadie se entera', async () => {
+        const { service, written, emits } = buildStation(async () => undefined);
+        expect(await service.create(importedDto, imported)).toMatchObject({ id: 999, status: 'confirmed' });
+        expect(written[0].status).toBe('pending');
+        expect(service.transition).toHaveBeenCalledWith(999, 'confirmed');
+        expect(emits).toEqual([]);
+        expect(recordTriggerEvent).not.toHaveBeenCalled();
+      });
+
+      it('la estación pide un anticipo: queda pendiente, y la importación la recibe como creada', async () => {
+        const { service, emits } = buildStation(async () => { throw new Error('Falta el anticipo'); });
+        expect(await service.create(importedDto, imported)).toMatchObject({ id: 999, status: 'pending' });
+        expect(service.transition).not.toHaveBeenCalled();
+        expect(emits).toEqual([]);
       });
     });
 
@@ -1592,6 +1629,7 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
               : { provider: { id: 2, is_active: true } },
           ),
       },
+      booking_reminder_logs: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     const availabilityService: any = {
@@ -1647,6 +1685,23 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     expect(cash.prisma.orders.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ state: 'processing' }),
     }));
+  });
+
+  it('u6-11: mover una cita, directo o al aprobar la solicitud, le devuelve los recordatorios que la importación calló', async () => {
+    const quiet = { where: { booking_id: 7, store_id: 1, channel: 'import' } };
+    const direct = build();
+    await direct.service.reschedule(7, dto as any);
+    expect(direct.prisma.booking_reminder_logs.deleteMany.mock.calls).toEqual([[quiet]]);
+
+    const asked = build();
+    asked.prisma.booking_reschedule_requests = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 3, booking_id: 7, status: 'pending', requested_date: new Date('2099-11-03T00:00:00Z'), requested_start_time: '09:00', requested_end_time: '09:30',
+      }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    };
+    await asked.service.approveRescheduleRequest(3, { decidedByUserId: 1 });
+    expect(asked.prisma.booking_reminder_logs.deleteMany.mock.calls).toEqual([[quiet]]);
   });
 
   it('keeps the provider when dto has no provider_id', async () => {
@@ -2607,6 +2662,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })),
       },
+      booking_reminder_logs: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       product_variants: {
         findFirst: jest.fn(({ where }: any) =>
           Promise.resolve(

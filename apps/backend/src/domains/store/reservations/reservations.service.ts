@@ -80,7 +80,7 @@ import {
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 import { BOOKING_STATUS_LABELS } from './reservations-export.service';
-import { BOOKING_REMINDER_TIMES_MS } from '../../../jobs/booking-reminders.job';
+import { BOOKING_REMINDER_TIMES_MS, BOOKING_REMINDER_WINDOW_MS } from '../../../common/utils/booking-reminders.util';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
 function planLineItem<T extends { unit_price: number }>(
@@ -106,7 +106,7 @@ const RESCHEDULE_DURATION_SELECT = {
  */
 export interface ImportedBookingOptions {
   source?: 'import';
-  /** `false`: no `booking.created` (messages) nor its Flujos trigger, and no reminder on the day of the load. */
+  /** `false` (`source: 'import'` only): no `booking.created` (messages) nor its Flujos trigger, and no reminder on the day of the load. */
   notify?: boolean;
   /** Status it is born with (`source: 'import'` only): the agenda of the store already had it. */
   status?: 'pending' | 'confirmed';
@@ -287,8 +287,8 @@ export class ReservationsService {
    * refused booking leaves no guest customer behind.
    *
    * `options.source: 'import'` (u6-11): see {@link ImportedBookingOptions}. Its professional is
-   * always checked, also on a service that books freely, and one that requires a professional
-   * never enters without one.
+   * always checked, also on a service that books freely; one that requires a professional only
+   * enters without one when the store has nobody for it.
    */
   async create(
     input: CreateBookingDto,
@@ -299,7 +299,7 @@ export class ReservationsService {
     } & ImportedBookingOptions = {},
   ) {
     const imported = options.source === 'import';
-    const silent = options.notify === false;
+    const silent = imported && options.notify === false;
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) {
@@ -501,7 +501,7 @@ export class ReservationsService {
     // An import has nobody in front to pick another hour: its professional is always checked.
     const shouldSkipAvailability = !availabilityChecked && !(imported && resolvedProviderId);
     if (imported && !resolvedProviderId && product.booking_mode === booking_mode_enum.provider_required) {
-      await this.assertNoFreeProviderNeeded(store_id, dto.product_id);
+      await this.rejectWhenAllAreBusy(store_id, dto.product_id);
     }
 
     // QUI-1095: the guest customer is created only now, once the slot passed. A station
@@ -1036,9 +1036,11 @@ export class ReservationsService {
 
   /**
    * u6-11 — the reminders of a booking just loaded that the job would send on
-   * the day of the load are marked as done, so no customer hears from the
-   * store that day; the ones of the following days go out as always. Both
-   * readings of the hour count: the job takes it in the zone of the server.
+   * the day of the load, from now to midnight, are marked as done, so no
+   * customer hears from the store that day; the ones of the following days go
+   * out as always, and moving the booking takes the marks away
+   * ({@link restoreReminders}). Both readings of the hour count: the job takes
+   * it in the zone of the server.
    */
   private async skipRemindersOfToday(
     tx: Prisma.TransactionClient,
@@ -1051,9 +1053,13 @@ export class ReservationsService {
       const [hour, minute] = time.split(':').map(Number);
       return zonedWallClockToUtc(year, month, dayOfMonth, hour, minute, 0, 0, timezone).getTime();
     };
+    const now = Date.now();
     const tomorrow = at(addDaysToDateString(localDateString(new Date(), timezone), 1), '00:00');
-    const start = Math.min(at(day, booking.start_time), new Date(`${day}T${booking.start_time}:00`).getTime());
-    const due = Object.entries(BOOKING_REMINDER_TIMES_MS).filter(([, before]) => start - before < tomorrow);
+    const starts = [at(day, booking.start_time), new Date(`${day}T${booking.start_time}:00`).getTime()];
+    // The job still sends one that was due half a turn ago.
+    const due = Object.entries(BOOKING_REMINDER_TIMES_MS).filter(([, before]) =>
+      starts.some((start) => start - before >= now - BOOKING_REMINDER_WINDOW_MS && start - before < tomorrow),
+    );
     if (due.length === 0) return;
     await tx.booking_reminder_logs.createMany({
       data: due.map(([reminder_key]) => ({
@@ -1065,12 +1071,19 @@ export class ReservationsService {
     });
   }
 
+  /** u6-11 — a booking that moves has other reminders: the ones the import silenced were of the hour it had. */
+  private async restoreReminders(tx: Prisma.TransactionClient, booking: { id: number; store_id: number }): Promise<void> {
+    await tx.booking_reminder_logs.deleteMany({
+      where: { booking_id: booking.id, store_id: booking.store_id, channel: IMPORT_REMINDER_CHANNEL },
+    });
+  }
+
   /**
    * u6-11 — a service that requires a professional got none: fine when the
    * store has none for it, refused when all of them are busy (the panel lets
    * the person see it and choose; an import cannot).
    */
-  private async assertNoFreeProviderNeeded(storeId: number, productId: number): Promise<void> {
+  private async rejectWhenAllAreBusy(storeId: number, productId: number): Promise<void> {
     const offered = await this.prisma.provider_services.findMany({
       where: { product_id: productId, provider: { store_id: storeId } },
       select: { provider: { select: { is_active: true } } },
@@ -3004,6 +3017,7 @@ export class ReservationsService {
         },
         include: this.BOOKING_INCLUDE,
       });
+      await this.restoreReminders(tx, { id, store_id: booking.store_id });
       if (product?.requires_station) {
         const oldAllocation = await tx.service_allocations.findFirst({
           where: { store_id: booking.store_id, booking_id: id, state: 'cancelled' },
@@ -3255,6 +3269,7 @@ export class ReservationsService {
         data: { date: request.requested_date, start_time: request.requested_start_time, end_time: approvedEndTime, end_date: approvedEndDate ? new Date(approvedEndDate) : null, is_open_ended: false, updated_at: new Date() },
         include: this.BOOKING_INCLUDE,
       });
+      await this.restoreReminders(tx, booking);
       if (product?.requires_station) {
         const previous = await tx.service_allocations.findFirst({ where: { store_id: booking.store_id, booking_id: booking.id, state: 'cancelled' }, orderBy: { id: 'desc' }, select: { station_id: true, provider_id: true } });
         await this.allocationCoordinator!.allocateBooking(tx, {

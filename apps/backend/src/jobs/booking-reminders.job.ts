@@ -2,20 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { BOOKING_REMINDER_TIMES_MS, BOOKING_REMINDER_WINDOW_MS } from '../common/utils/booking-reminders.util';
 import { isDateOnlyBooking } from '../common/utils/service-rules.util';
 
 /** Rules closer than this make no sense for a booking without a time. */
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** Maps time_before strings to milliseconds */
-export const BOOKING_REMINDER_TIMES_MS: Record<string, number> = {
-  '30m': 30 * 60 * 1000,
-  '1h': 60 * 60 * 1000,
-  '2h': 2 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '48h': 48 * 60 * 60 * 1000,
-  '1w': 7 * 24 * 60 * 60 * 1000,
-};
 
 /** Margen al buscar qué tiendas tienen reservas: el filtro exacto va después. */
 const WINDOW_MARGIN_MS = 60 * 60 * 1000;
@@ -90,9 +81,8 @@ export class BookingRemindersJob {
 
           // Calculate target window: ±2.5 minutes around the target time
           const now = new Date();
-          const windowMs = 2.5 * 60 * 1000; // half of 5-minute cron interval
-          const targetStart = new Date(now.getTime() + ms - windowMs);
-          const targetEnd = new Date(now.getTime() + ms + windowMs);
+          const targetStart = new Date(now.getTime() + ms - BOOKING_REMINDER_WINDOW_MS);
+          const targetEnd = new Date(now.getTime() + ms + BOOKING_REMINDER_WINDOW_MS);
 
           // Find confirmed bookings within the time window for this store
           const bookings = await this.prisma.bookings.findMany({
