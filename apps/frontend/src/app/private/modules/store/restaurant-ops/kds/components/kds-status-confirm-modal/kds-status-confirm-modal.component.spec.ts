@@ -6,7 +6,7 @@ import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import type { KdsConfirmAction, KdsStatusConfirmation } from '../../utils/kds-status-confirm.util';
 import { KdsStatusConfirmModalComponent } from './kds-status-confirm-modal.component';
 
-/** QUI-1457 — revisar el ticket antes de «Iniciar» o «Listo». */
+/** QUI-1457 / QUI-1504 — revisar el ticket antes de cambiar su estado. */
 describe('KdsStatusConfirmModalComponent', () => {
   const dish = (id: number, over: Partial<KitchenTicketItem> = {}): KitchenTicketItem => ({
     id,
@@ -73,10 +73,15 @@ describe('KdsStatusConfirmModalComponent', () => {
     });
   });
 
-  async function open(action: KdsConfirmAction, current: KitchenTicket) {
+  async function open(
+    action: KdsConfirmAction,
+    current: KitchenTicket,
+    inputs: Record<string, unknown> = {},
+  ) {
     fixture = TestBed.createComponent(KdsStatusConfirmModalComponent);
     fixture.componentRef.setInput('ticket', current);
     fixture.componentRef.setInput('action', action);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
     fixture.componentInstance.confirmed.subscribe((c) => sent.push(c));
     fixture.componentInstance.dismissed.subscribe(() => (dismissed += 1));
     await fixture.whenStable();
@@ -176,34 +181,43 @@ describe('KdsStatusConfirmModalComponent', () => {
     expect(sent).toEqual([]);
   });
 
-  for (const status of ['ready', 'delivered'] as const) {
-    it(`corregir tras «Sin confirmar» no se pierde si el ticket llega en «${status}»`, async () => {
-      await open('ready', ticket('in_preparation', [dish(1), dish(2)]));
-      let edited = 0;
-      fixture.componentInstance.edited.subscribe(() => (edited += 1));
-      await tap(one('kds-confirm-all'));
-      expect(edited).toBe(0);
-      await update('problem', 'Sin confirmar');
-      await tap(all('kds-confirm-check')[0]);
-      expect(edited).toBe(1);
-
-      await update('ticket', ticket(status, [dish(1, { status }), dish(2, { status })]));
-      expect(one('kds-confirm-moved')).toBeUndefined();
-      expect(all('kds-confirm-check')[0].getAttribute('aria-checked')).toBe('false');
-      await tap(one('kds-confirm-go'));
-      expect(sent).toEqual([{ kind: 'items', changes: [{ itemId: 1, ready: false }] }]);
+  it('«Listo» de un pendiente va plato por plato: así también se inicia y sale su comanda', async () => {
+    await open('ready', ticket('pending', [dish(1, { status: 'pending' })]), {
+      initialMarks: [{ itemId: 1, ready: true }],
     });
-  }
-
-  it('la corrección se envía aunque el envío anterior todavía no haya llegado', async () => {
-    await open('ready', ticket('in_preparation', [dish(1), dish(2)]));
-    await tap(one('kds-confirm-all'));
-    await update('problem', 'Sin confirmar');
-    await tap(all('kds-confirm-check')[0]);
+    expect(all('kds-confirm-check')[0].getAttribute('aria-checked')).toBe('true');
     await tap(one('kds-confirm-go'));
-    expect(sent).toEqual([
-      { kind: 'items', changes: [{ itemId: 1, ready: false }, { itemId: 2, ready: true }] },
-    ]);
+    expect(sent).toEqual([{ kind: 'items', changes: [{ itemId: 1, ready: true }] }]);
+  });
+
+  it('«Entregar» muestra lo que falta por entregar, sin casillas, y confirma el ticket', async () => {
+    await open('deliver', ticket('ready', [dish(1, { status: 'ready' }), dish(2, { status: 'delivered' })]));
+    expect(all('kds-confirm-dish').length).toBe(1);
+    expect(all('kds-confirm-check').length).toBe(0);
+    expect(text()).toContain('Entregado');
+    expect(one('kds-confirm-go').textContent!.trim()).toBe('Entregar');
+    await tap(one('kds-confirm-go'));
+    expect(sent).toEqual([{ kind: 'ticket' }]);
+  });
+
+  it('entregar una sola línea muestra solo esa; si otra pantalla la entregó, lo avisa', async () => {
+    const beer = (status: KitchenTicketItem['status']) => dish(2, { status, is_delivery_only: true });
+    await open('deliver', ticket('in_preparation', [dish(1), beer('ready')]), { itemId: 2 });
+    expect(all('kds-confirm-dish').length).toBe(1);
+    expect(one('kds-confirm-dish').textContent).toContain('Plato 2');
+    await update('ticket', ticket('in_preparation', [dish(1), beer('delivered')]));
+    expect(one('kds-confirm-moved').textContent).toContain('Entregado');
+    expect(one('kds-confirm-go')).toBeUndefined();
+  });
+
+  it('devolver dice a qué paso vuelve; con «Entregas automáticas» un entregado vuelve a prepararse', async () => {
+    const delivered = ticket('delivered', [dish(1, { status: 'delivered' })]);
+    await open('revert', delivered);
+    expect(one('kds-confirm-go').textContent).toContain('Devolver a Listo');
+    await update('autoDelivery', true);
+    expect(one('kds-confirm-go').textContent).toContain('Devolver a En preparación');
+    await update('ticket', { ...delivered, status: 'ready' });
+    expect(one('kds-confirm-moved')).toBeDefined();
   });
 
   it('si no carga lo que le quitaron a un plato, lo dice y deja reintentar', async () => {
@@ -283,12 +297,8 @@ describe('KdsStatusConfirmModalComponent', () => {
     expect(title!.textContent).toContain('Mesa 12');
   });
 
-  it('Escape cierra sin cambiar nada, salvo mientras guarda', async () => {
+  it('Escape cierra sin cambiar nada', async () => {
     await open('start', ticket('pending', [dish(1, { status: 'pending' })]));
-    await update('saving', true);
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    expect(dismissed).toBe(0);
-    await update('saving', false);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(dismissed).toBe(1);
     expect(sent).toEqual([]);

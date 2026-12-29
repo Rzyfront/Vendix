@@ -34,6 +34,7 @@ import { KdsBoardPageComponent } from './kds-board-page.component';
  */
 describe('KdsBoardPageComponent · comanda al pasar a preparación (QUI-1301)', () => {
   const tickets = signal<KitchenTicket[]>([]);
+  const confirmStatusChange = signal(false);
   let start: jasmine.Spy;
   let setItemReady: jasmine.Spy;
   let reconcile: jasmine.Spy;
@@ -62,6 +63,7 @@ describe('KdsBoardPageComponent · comanda al pasar a preparación (QUI-1301)', 
   });
 
   beforeEach(() => {
+    confirmStatusChange.set(false);
     start = jasmine.createSpy('start');
     setItemReady = jasmine.createSpy('setItemReady');
     reconcile = jasmine.createSpy('reconcileConfirmedTicket');
@@ -81,7 +83,7 @@ describe('KdsBoardPageComponent · comanda al pasar a preparación (QUI-1301)', 
             tickets,
             closed: signal(new Map()),
             // QUI-1457 — aquí se prueba el toque directo: confirmación apagada.
-            confirmStatusChange: signal(false),
+            confirmStatusChange,
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),
@@ -183,6 +185,19 @@ describe('KdsBoardPageComponent · comanda al pasar a preparación (QUI-1301)', 
     const page = board(ticket('pending'));
     page.startTicket(ticket('pending'));
     expect(printOnPreparation).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1504: confirmada en la ventana, la comanda se imprime aunque ya se haya salido del tablero', () => {
+    confirmStatusChange.set(true);
+    const response = new Subject<KitchenTicket>();
+    start.and.returnValue(response);
+    tickets.set([ticket('pending')]);
+    const fixture = TestBed.createComponent(KdsBoardPageComponent);
+    fixture.componentInstance.startTicket(ticket('pending'));
+    fixture.componentInstance.confirmStatusChange({ kind: 'ticket' });
+    fixture.destroy();
+    response.next(ticket('in_preparation', { print_comanda: true }));
+    expect(printOnPreparation).toHaveBeenCalledOnceWith(1);
   });
 
   it('«Reimprimir comanda» del detalle imprime manualmente ese ticket', () => {
