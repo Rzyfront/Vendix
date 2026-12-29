@@ -572,16 +572,17 @@ export class KitchenPrintService {
     tasks: KitchenPrintTask[],
   ): Promise<Map<number, 'printed' | 'cancelled' | 'failed' | 'pending'>> {
     const ids = tasks.filter((t) => t.status === 'queued').flatMap((t) => t.print_job_ids);
-    const jobs = ids.length
+    type Job = { id: number; status: string; claim_id: string | null };
+    const jobs: Job[] = ids.length
       ? await this.prisma.print_jobs.findMany({
           where: { id: { in: ids } },
           select: { id: true, status: true, claim_id: true },
         })
       : [];
-    const byId = new Map(jobs.map((job): [number, (typeof jobs)[number]] => [job.id, job]));
+    const byId = new Map(jobs.map((job): [number, Job] => [job.id, job]));
     return new Map(
       tasks.map((task) => {
-        const own = task.print_job_ids.flatMap((id) => byId.get(id) ?? []);
+        const own = task.print_job_ids.flatMap<Job>((id: number) => byId.get(id) ?? []);
         if (own.some((job) => job.status === 'failed' || job.status === 'needs_review')) {
           return [task.id, 'failed'];
         }

@@ -290,7 +290,8 @@ describe('notification flow catalog', () => {
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
       // QUI-1452: + stock_transfer_shortage.
-      expect(enumTypes.length).toBe(121);
+      // QUI-1484: + kitchen_dispatch_failed.
+      expect(enumTypes.length).toBe(122);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -508,7 +509,8 @@ describe('notification flow catalog', () => {
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
-      expect(adminFlows).toHaveLength(132);
+      // plus the kitchen ticket that did not come out (QUI-1484).
+      expect(adminFlows).toHaveLength(133);
       expect(customerFlows).toHaveLength(59);
     });
   });
