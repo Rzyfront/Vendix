@@ -37,6 +37,14 @@ import { generalPrinter, routesOfAgent } from './print-documents';
 
 const ROLL_WIDTHS = [80, 58];
 
+const CONNECTION_LABELS: Record<PrintPrinter['connection'], string> = {
+  windows: 'Instalada en Windows',
+  network: 'Impresora de red',
+  bluetooth: 'Bluetooth',
+  usb: 'Cable USB',
+  browser: 'La que tenga elegida el navegador. Vendix no detecta si está apagada o sin papel',
+};
+
 /** Rollos y, si está instalada en Windows, hojas. */
 function paperOptions({ connection, paper_width_mm }: PrintPrinter) {
   const widths = [...ROLL_WIDTHS, ...(connection === 'windows' ? [SHEET_PAPER_MM] : [])];
@@ -51,11 +59,6 @@ function paperOptions({ connection, paper_width_mm }: PrintPrinter) {
     label: paperKindOf(value) === 'sheet' ? 'Hojas' : `${value} mm`,
   }));
 }
-const CONNECTION: Record<PrintPrinter['connection'], string> = {
-  windows: 'Instalada en Windows',
-  network: 'Impresora de red',
-  browser: 'La que tenga elegida el navegador. Vendix no detecta si está apagada o sin papel',
-};
 /** 0 = automática. Con la equivocada el tiquete sale cortado o con renglones partidos. */
 const RESOLUTIONS = [
   { value: 0, label: 'Resolución automática' },
@@ -432,7 +435,7 @@ export class PrintAgentCardComponent {
         label,
         tone,
         detail: [
-          CONNECTION[printer.connection],
+          CONNECTION_LABELS[printer.connection],
           !this.isBrowser() && printer.printer_key !== printer.name && printer.printer_key,
           isSheet && 'Usa el tamaño, los márgenes y la orientación de cada documento',
           printer.status_message,

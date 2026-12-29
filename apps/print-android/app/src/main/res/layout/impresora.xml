@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingTop="16dp">
+
+    <TextView
+        android:id="@+id/nombre"
+        style="@style/Texto"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/estado"
+        style="@style/Texto.Chip"
+        android:layout_marginTop="6dp" />
+
+    <TextView
+        android:id="@+id/en_vendix"
+        style="@style/Texto.Suave" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:gravity="center_vertical">
+
+        <Button
+            android:id="@+id/probar"
+            style="@style/Boton"
+            android:layout_marginEnd="8dp"
+            android:text="Imprimir prueba" />
+
+        <Button
+            android:id="@+id/ajustar"
+            style="@style/Boton"
+            android:layout_marginEnd="8dp" />
+
+        <Button
+            android:id="@+id/quitar"
+            style="@style/Boton.Enlace"
+            android:text="Quitar" />
+    </LinearLayout>
+</LinearLayout>

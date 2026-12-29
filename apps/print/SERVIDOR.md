@@ -125,7 +125,7 @@ vienen en `data`. Un `401` con el código
 | `GET /stream` | — | SSE con `{type}`: `jobs`, `config`, `ping` (25 s), `revoked` |
 | `POST /heartbeat` | `app_version?`, `os_version?` | `heartbeat_seconds` |
 | `GET /printers` | — | Impresoras como están en Vendix, con `dpi` |
-| `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
+| `PUT /printers` | `printers[]`: `key`, `name`, `connection` (`windows` o `network`; desde Android también `bluetooth` o `usb`), `paper_width_mm?`, `is_available?`, `status_message?` | Lista actualizada. Enviar siempre la lista completa |
 | `POST /jobs/claim` | `limit?` (1 a 10) | Trabajos: `id`, `claim_id`, `printer_key`, `paper_width_mm`, `dpi`, `copies`, `title`, `html`, `layout`, `page` (`width_mm`, `height_mm`, `margins`; `null` en un rollo), `created_at` |
 | `POST /jobs/:id/start` | `claim_id` | `can_print` |
 | `POST /jobs/:id/result` | `claim_id`, `result` (`printed`, `failed`, `unknown`), `error_code?`, `error_message?` | `accepted`, `status` |

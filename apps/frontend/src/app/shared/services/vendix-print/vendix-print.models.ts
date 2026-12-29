@@ -78,7 +78,7 @@ export interface PrintPrinter {
   agent_id: number;
   name: string;
   printer_key: string;
-  connection: 'windows' | 'network' | 'browser';
+  connection: 'windows' | 'network' | 'bluetooth' | 'usb' | 'browser';
   paper_width_mm: number;
   /** Puntos por pulgada del cabezal. `null` = la app decide. */
   dpi: number | null;
@@ -87,7 +87,7 @@ export interface PrintPrinter {
   status_message: string | null;
 }
 
-/** Un equipo de la tienda que imprime: con la app, o con Vendix abierto en su navegador. */
+/** Un equipo de la tienda que imprime: con la app (un PC o un Android), o con Vendix abierto en su navegador. */
 export interface PrintAgent {
   id: number;
   name: string;

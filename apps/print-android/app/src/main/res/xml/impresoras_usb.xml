@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 7: impresora. -->
+    <usb-device class="7" />
+    <!-- Epson que se anuncian como equipo del fabricante. -->
+    <usb-device vendor-id="1208" class="255" />
+</resources>

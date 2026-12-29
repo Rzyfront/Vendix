@@ -602,6 +602,21 @@ describe('VendixPrintPage', () => {
     });
   });
 
+  it('las impresoras de un Android dicen cómo están conectadas y no ofrecen «Hojas»', async () => {
+    const [base] = agent().printers;
+    const bluetooth = { ...base, id: 21, printer_key: 'Bluetooth 66:22:3C:4D:5E:6F', connection: 'bluetooth' as const };
+    const usb = { ...base, id: 22, printer_key: 'USB 0416:5011', connection: 'usb' as const };
+    api.agents.and.returnValue(of([agent({ printers: [bluetooth, usb] })]));
+    await open();
+    const card = (id: number) => fixture.debugElement.query(By.css(`[data-testid="printer-${id}"]`));
+    expect(card(21).nativeElement.textContent).toContain('Bluetooth · ');
+    expect(card(22).nativeElement.textContent).toContain('Cable USB · ');
+    for (const id of [21, 22]) {
+      const paper = card(id).query(By.directive(SelectorComponent)).componentInstance as SelectorComponent;
+      expect(paper.options().map((o) => o.label)).toEqual(['80 mm', '58 mm']);
+    }
+  });
+
   describe('qué sale y dónde', () => {
     const openOverview = async (rows: PrintOverviewRow[]) => {
       api.agents.and.returnValue(of([agent()]));

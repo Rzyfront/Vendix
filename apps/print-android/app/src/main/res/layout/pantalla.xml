@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- El contenido recibe el foco: que el teclado no salga hasta tocar el código. -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fitsSystemWindows="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:focusableInTouchMode="true"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:gravity="center_vertical">
+
+            <TextView
+                style="@style/Texto.Titulo"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/app"
+                android:textSize="20sp" />
+
+            <TextView
+                android:id="@+id/conexion"
+                style="@style/Texto.Chip" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/aviso"
+            style="@style/Texto"
+            android:layout_marginBottom="16dp"
+            android:accessibilityLiveRegion="polite"
+            android:padding="12dp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/sin_vincular"
+            style="@style/Tarjeta">
+
+            <TextView
+                style="@style/Texto.Titulo"
+                android:text="Vincular con Vendix" />
+
+            <TextView
+                style="@style/Texto.Suave"
+                android:text="En Vendix abre Configuración → Plantillas → Impresoras → «Vincular equipo» y escribe aquí el código." />
+
+            <EditText
+                android:id="@+id/codigo"
+                style="@style/Campo"
+                android:fontFamily="monospace"
+                android:hint="ABCD-2345"
+                android:imeOptions="actionDone|flagNoExtractUi"
+                android:importantForAutofill="no"
+                android:inputType="textCapCharacters|textNoSuggestions"
+                android:maxLength="12"
+                android:textSize="20sp" />
+
+            <Button
+                android:id="@+id/vincular"
+                style="@style/Boton.Principal"
+                android:layout_marginTop="12dp"
+                android:text="Vincular" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/vinculado"
+            style="@style/Tarjeta">
+
+            <TextView
+                android:id="@+id/tienda"
+                style="@style/Texto.Titulo" />
+
+            <TextView
+                android:id="@+id/equipo"
+                style="@style/Texto.Suave" />
+
+            <Button
+                android:id="@+id/desvincular"
+                style="@style/Boton.Enlace"
+                android:layout_gravity="end"
+                android:text="Quitar vínculo" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/avisos"
+            style="@style/Tarjeta">
+
+            <TextView
+                style="@style/Texto.Titulo"
+                android:text="Avisos apagados" />
+
+            <TextView
+                style="@style/Texto.Suave"
+                android:text="Sin las notificaciones no te enteras si una hoja no salió, por ejemplo por falta de papel." />
+
+            <Button
+                android:id="@+id/avisos_abrir"
+                style="@style/Boton.Principal"
+                android:layout_marginTop="12dp"
+                android:text="Permitir avisos" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/bateria"
+            style="@style/Tarjeta">
+
+            <TextView
+                style="@style/Texto.Titulo"
+                android:text="Que Android no la cierre" />
+
+            <TextView
+                android:id="@+id/bateria_texto"
+                style="@style/Texto.Suave" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp">
+
+                <Button
+                    android:id="@+id/bateria_abrir"
+                    style="@style/Boton.Principal"
+                    android:layout_marginEnd="8dp" />
+
+                <Button
+                    android:id="@+id/bateria_listo"
+                    style="@style/Boton"
+                    android:text="Ya lo hice" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout style="@style/Tarjeta">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical">
+
+                <TextView
+                    style="@style/Texto.Titulo"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:text="Impresoras" />
+
+                <Button
+                    android:id="@+id/agregar"
+                    style="@style/Boton"
+                    android:text="Agregar" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/impresoras"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/Tarjeta">
+
+            <TextView
+                style="@style/Texto.Titulo"
+                android:text="Últimas impresiones" />
+
+            <LinearLayout
+                android:id="@+id/registro"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/version"
+            style="@style/Texto.Suave"
+            android:gravity="center" />
+    </LinearLayout>
+</ScrollView>
