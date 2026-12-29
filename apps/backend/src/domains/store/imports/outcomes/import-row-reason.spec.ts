@@ -81,11 +81,17 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
     expect(reason).toMatch(/^«Vr\. venta» dice «doce mil»/);
   });
 
+  it('con dos columnas mal, dice las dos de una vez; las advertencias no cuentan', async () => {
+    const errors = [failed('invalid_type', { field: 'base_price' }), failed('invalid_enum', { field: 'state' }), failed('raro', { field: 'barcode', severity: 'warning' })];
+    const { reason } = await reasonOf(errors, 'invalid_type');
+    expect(reason).toBe('«Vr. venta» dice «doce mil». No es un valor en dinero. Escribe solo el número, sin letras: 12000. También hay que corregir «Est.».');
+  });
+
   it('un texto interno de la carga nunca se muestra', async () => {
     const { reason } = await reasonOf([failed('write_failed', { stage: 'apply', message: 'Failed to create row' })], 'write_failed');
     expect(reason).not.toContain('Failed');
     expect(reason).toMatch(/Revisa la fila/);
-    for (const message of ['Failed to create row', 'no time left in the page for this stock', 'Invalid `prisma.products.create()` invocation', 'Falta el campo base_price de la fila', 'Error en la fila\n    at Object.<anonymous>'])
+    for (const message of ['Failed to create row', 'no time left in the page for this stock', 'Invalid `prisma.products.create()` invocation', 'Falta el campo base_price de la fila', 'Error en la fila\n    at Object.<anonymous>', 'connect ECONNREFUSED 10.0.1.5:5432 en la base', 'No se pudo conectar con el servidor 10.0.0.4:5432'])
       for (const code of ['writer_failed', 'writer_rejected', 'IMPORT_ROW_INVALID']) {
         const { reason: shown } = await reasonOf([failed(code, { stage: 'apply', message })], code);
         expect(shown).not.toContain(message.slice(0, 12));
@@ -98,6 +104,10 @@ describe('motivo de una fila que no se cargó (u5-54)', () => {
     ['writer_rejected', { field: 'name' }, 'La dirección admite máximo 200 caracteres.', '«Artículo» dice «Bota». La dirección admite máximo 200 caracteres. Revisa sus datos y vuelve a cargar la fila.'],
     ['writer_rejected', { field: 'name' }, 'No se guardó el proveedor: la dirección admite máximo 200 caracteres. Corrige esa celda', '«Artículo» dice «Bota». No se guardó el proveedor: la dirección admite máximo 200 caracteres. Corrige esa celda.'],
     ['IMPORT_ROW_INVALID', {}, 'Ningún periodo abierto cubre el 31/12/2026: créalo en Contabilidad → Periodos.', 'Ningún periodo abierto cubre el 31/12/2026: créalo en Contabilidad → Periodos.'],
+    ['writer_rejected', {}, 'El SKU "CAF_01" ya está en uso', 'El SKU "CAF_01" ya está en uso. Revisa sus datos y vuelve a cargar la fila.'],
+    ['writer_rejected', {}, 'La marca "The North Face" no existe', 'La marca "The North Face" no existe. Revisa sus datos y vuelve a cargar la fila.'],
+    ['writer_rejected', {}, 'Precio debe ser mayor a cero', 'Precio debe ser mayor a cero. Revisa sus datos y vuelve a cargar la fila.'],
+    ['writer_rejected', {}, 'Stock insuficiente', 'Stock insuficiente. Revisa sus datos y vuelve a cargar la fila.'],
     ['BULK_PROD_VALIDATE_001', {}, 'La categoría «The Office» no existe en la tienda', 'La categoría «The Office» no existe en la tienda. Revisa la fila y vuelve a intentarlo.'],
   ])('%s: lo que escribió para la persona quien guarda sí se muestra (%j)', async (code, extra, message, text) => {
     expect((await reasonOf([failed(code, { stage: 'apply', message, ...extra })], code)).reason).toBe(text);

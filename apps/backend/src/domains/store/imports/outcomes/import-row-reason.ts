@@ -63,13 +63,13 @@ const GENERAL_CODES: ReadonlySet<string> = new Set(['writer_rejected', 'writer_f
 const MESSAGE_MAX_CHARS = 400;
 /** Of a program, not for a person: «Failed to create row», «Invalid `prisma.products.create()` invocation», «base_price». */
 const INTERNAL_TEXT =
-  /[\n`{}<>=]|\w_\w|\b\w+\(\)|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
-const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|por|no|su|esta?|ese|esa)(?=[\s,.:;)]|$)/i;
+  /[\n`{}<>=]|\b\d{1,3}(\.\d{1,3}){3}\b|\bE[A-Z]{6,}\b|\w_\w|\b\w+\(\)|\b(prisma|constraint|exception|stack|timeout|undefined|null|the|is|are|was|of|for|to|in|with|not|and|failed|cannot|must|found|missing|invalid|unknown|required)\b/i;
+const SPANISH = /(^|[\s(])(el|la|los|las|un|una|de|del|que|ya|es|en|se|con|para|por|no|su|esta?|ese|esa|deben?|mayor|menor|insuficiente|obligatori[oa]|v[aá]lid[oa])(?=[\s,.:;)]|$)/i;
 
 /** The message of a failed load when it is written for the person; what it quotes from the file does not count to tell. */
 function personText(message: unknown): string | null {
   if (typeof message !== 'string') return null;
-  const own = message.replace(/«[^»]*»/g, ' ').trim();
+  const own = message.replace(/«[^»]*»|"[^"\n]*"|“[^”\n]*”/g, ' ').trim();
   return message.length <= MESSAGE_MAX_CHARS && SPANISH.test(own) && !INTERNAL_TEXT.test(own) ? sentence(message) : null;
 }
 /** The text already says what to do: an order that opens a clause («…: corrígelo»), not «lo usa otro producto». */
@@ -88,6 +88,11 @@ function issueOf(errors: unknown, code: string | null, outcome: 'error' | 'exclu
   if (same && code !== POINTS_TO_REVIEW) return same;
   return failed.filter((issue) => issue.field && issue.code !== POINTS_TO_REVIEW).at(-1) ?? same ?? failed.at(-1);
 }
+
+/** The other columns with something wrong: said at once, not one per attempt. */
+const othersToFix = (errors: unknown, field: string): string[] => [
+  ...new Set(issuesOf(errors).flatMap((issue) => (issue.severity !== 'warning' && issue.stage !== 'apply' && issue.field && issue.field !== field ? [issue.field] : []))),
+];
 
 const shortened = (value: string): string => (value.length > VALUE_MAX_CHARS ? `${value.slice(0, VALUE_MAX_CHARS - 1).trimEnd()}…` : value);
 const sentence = (text: string): string => (/[.!?…]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
@@ -140,9 +145,12 @@ export function importRowReason(
   const spec = fields.find((f) => f.key === field);
   const text = explained(issue, spec);
   if (!field) return text;
-  const { header, value } = cellOf(row, table, field);
-  const column = header ?? spec?.label;
+  const nameOf = (key: string) => cellOf(row, table, key).header ?? fields.find((f) => f.key === key)?.label;
+  const { value } = cellOf(row, table, field);
+  const column = nameOf(field);
   if (!column) return text;
-  if (!value) return issue.code === 'required' ? `«${column}»: ${text}` : `«${column}» está vacío. ${text}`;
-  return `«${column}» dice «${shortened(value)}». ${text}`;
+  const more = result.outcome === 'error' ? othersToFix(row.errors, field).flatMap((key) => nameOf(key) ?? []) : [];
+  const rest = more.length ? ` También hay que corregir ${more.map((name) => `«${name}»`).join(', ')}.` : '';
+  if (!value) return issue.code === 'required' ? `«${column}»: ${text}${rest}` : `«${column}» está vacío. ${text}${rest}`;
+  return `«${column}» dice «${shortened(value)}». ${text}${rest}`;
 }
