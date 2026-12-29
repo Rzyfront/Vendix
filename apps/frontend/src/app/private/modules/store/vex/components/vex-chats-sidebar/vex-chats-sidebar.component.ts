@@ -13,13 +13,11 @@ import {
   viewChild,
 } from '@angular/core';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
-import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
 import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
 import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
-import { UserAvatarComponent } from '../../../../../../shared/components/user-avatar/user-avatar.component';
 import { VexChatStore } from '../../state/vex-chat.store';
 import {
   VEX_PURGE_RUNNING_MESSAGE,
@@ -29,14 +27,7 @@ import { groupConversationsByDate } from '../../state/vex-conversation-groups.ut
 import { VexTurnActivityService } from '../../../../../../core/services/vex-turn-activity.service';
 import { VEX_COPY } from '../../vex-copy';
 import { VexTitleEditorComponent } from '../vex-title-editor/vex-title-editor.component';
-
-interface VexSidebarUser {
-  first_name?: string | null;
-  last_name?: string | null;
-  username?: string | null;
-  email?: string | null;
-  avatar_url?: string | null;
-}
+import { VexUserMenuComponent } from '../vex-user-menu/vex-user-menu.component';
 
 @Component({
   selector: 'vendix-vex-chats-sidebar',
@@ -44,11 +35,11 @@ interface VexSidebarUser {
   imports: [
     ButtonComponent,
     IconComponent,
-    UserAvatarComponent,
     InputsearchComponent,
     SpinnerComponent,
     EmptyStateComponent,
     VexTitleEditorComponent,
+    VexUserMenuComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -266,36 +257,17 @@ interface VexSidebarUser {
             </div>
           }
         </div>
-
-        <div
-          class="shrink-0 flex items-center gap-3 px-3 py-3 border-t border-border"
-        >
-          <div
-            class="w-9 h-9 shrink-0 rounded-full bg-primary/10 text-primary flex items-center justify-center text-sm font-semibold"
-          >
-            <app-user-avatar
-              [src]="current_user()?.avatar_url"
-              [initials]="initials()"
-              [alt]="display_name()"
-            ></app-user-avatar>
-          </div>
-          <div class="min-w-0">
-            <p class="text-sm font-medium truncate">{{ display_name() }}</p>
-            @if (auth.userStoreName(); as store_name) {
-              <p class="text-xs text-text-secondary truncate">
-                {{ store_name }}
-              </p>
-            }
-          </div>
-        </div>
       }
+      <!-- One instance for both widths: opening the panel keeps it alive. -->
+      <div class="mt-auto shrink-0 p-2" [class]="collapsed() ? '' : 'border-t border-border'">
+        <vendix-vex-user-menu [collapsed]="collapsed()" />
+      </div>
     </aside>
   `,
 })
 export class VexChatsSidebarComponent {
   protected readonly copy = VEX_COPY.chats;
   readonly chat_store = inject(VexChatStore);
-  readonly auth = inject(AuthFacade);
 
   readonly collapsed = model<boolean>(false);
   readonly conversationSelected = output<void>();
@@ -337,26 +309,6 @@ export class VexChatsSidebarComponent {
       onCleanup(() => observer.disconnect());
     });
   }
-
-  protected readonly current_user = computed<VexSidebarUser | null>(
-    () => (this.auth.user() as VexSidebarUser | null) ?? null,
-  );
-
-  readonly display_name = computed(() => {
-    const user = this.current_user();
-    if (!user) return this.copy.user_fallback;
-    const full = `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim();
-    return full || user.username || user.email || this.copy.user_fallback;
-  });
-
-  readonly initials = computed(() => {
-    const user = this.current_user();
-    const first = user?.first_name?.trim().charAt(0) ?? '';
-    const last = user?.last_name?.trim().charAt(0) ?? '';
-    const letters = `${first}${last}`;
-    if (letters) return letters.toUpperCase();
-    return (this.display_name().charAt(0) || 'U').toUpperCase();
-  });
 
   /** Closing the panel also drops the search, so reopening shows the full list. */
   onClose(): void {
