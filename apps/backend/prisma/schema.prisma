@@ -8924,6 +8924,8 @@ model ai_engine_logs {
   store_id          Int?
   user_id           Int?
   model             String?  @db.VarChar(100)
+  // QUI-1474: quién atendió detrás del enrutador; NULL = no lo informó.
+  provider          String?  @db.VarChar(80)
   prompt_tokens         Int      @default(0)
   completion_tokens     Int      @default(0)
   cache_read_tokens     Int      @default(0)

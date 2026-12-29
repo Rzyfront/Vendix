@@ -122,6 +122,17 @@ describe('AICostReportService (T5, R21, R27)', () => {
     expect(report.by_store).toEqual([]);
   });
 
+  it('cuenta sin precio la voz entregada con costo cero, que nunca tiene tokens (QUI-1474)', async () => {
+    const { service, sqls } = build({});
+    await service.getReport({});
+    for (const name of ['totals', 'store', 'model', 'tool', 'agent']) {
+      const text = sqls[name].text.replace(/\s+/g, ' ');
+      expect(text).toMatch(/FILTER \(WHERE l\.cost_usd = 0 AND \(.+ > 0 OR \(l\.status = 'success'/);
+      expect(text).toContain("FROM ai_engine_configs WHERE model_type = 'speech'");
+      expect(text).toContain("FROM ai_engine_applications WHERE model_type = 'speech'");
+    }
+  });
+
   describe('costReportRange', () => {
     const now = new Date('2026-12-02T12:00:00.000Z');
 

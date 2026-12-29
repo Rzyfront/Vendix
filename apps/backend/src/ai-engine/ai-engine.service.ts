@@ -73,6 +73,7 @@ import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AILoggingService } from './ai-logging.service';
 import { failureCauseOf, withFailureCause } from './providers/provider-failure';
+import { fillTurnContext } from './context/turn-context-slot';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
@@ -116,6 +117,34 @@ export function extractCacheTokens(usage: object | undefined): {
     cache_creation_tokens: u?.cacheCreationTokens ?? 0,
   };
 }
+
+/**
+ * Token columns of the log row. `prompt_tokens` never includes the cached part
+ * (the cost report adds the four columns); a buffered call reports it inside
+ * the prompt, so here it moves to its own column. Cost and the AI pool keep
+ * reading the raw usage.
+ */
+export function logTokenColumns(usage: AIResponse['usage']): {
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+} {
+  const cache = extractCacheTokens(usage);
+  const prompt = usage?.promptTokens ?? 0;
+  const inside = cache.cache_read_tokens
+    ? 0
+    : Math.min(prompt, usage?.cachedPromptTokens ?? 0);
+  return {
+    prompt_tokens: prompt - inside,
+    completion_tokens: usage?.completionTokens ?? 0,
+    cache_read_tokens: cache.cache_read_tokens + inside,
+    cache_creation_tokens: cache.cache_creation_tokens,
+  };
+}
+
+/** Waits before asking what a voice call cost: the router settles it later. */
+const LATE_COST_WAITS_MS = [2_000, 10_000, 30_000];
 
 /**
  * Importador universal §8.2 (u1-02): the closed list of apps that may use
@@ -1267,9 +1296,8 @@ export class AIEngineService
         store_id: context?.store_id,
         user_id: context?.user_id,
         model: logResponse.model,
-        prompt_tokens: logResponse.usage?.promptTokens ?? 0,
-        completion_tokens: logResponse.usage?.completionTokens ?? 0,
-        ...cacheTokens,
+        provider: logResponse.served_by,
+        ...logTokenColumns(logResponse.usage),
         cost_usd: costUsd,
         latency_ms: latencyMs,
         status: logStatus,
@@ -1391,6 +1419,9 @@ export class AIEngineService
     let accumulatedContent = '';
     let pendingTerminal: AIStreamChunk | undefined;
     let resultUsage: AIResponse['usage'];
+    // Only for the log row: neither reaches the consumer of the stream.
+    let servedBy: string | undefined;
+    let cachedPrompt: number | undefined;
     let contextBudget: AIStreamChunk['context_budget'];
     let tools: AIRequestOptions['tools'];
     let reservedOutputTokens = 0;
@@ -1575,7 +1606,14 @@ export class AIEngineService
                   () => activeProvider.chatStream!(messages, options),
                 )
               : activeProvider.chatStream!(messages, options);
-          for await (const chunk of agentDeadlineStream(stream, deadline)) {
+          for await (const frame of agentDeadlineStream(stream, deadline)) {
+            const { served_by, ...chunk } = frame;
+            if (served_by) servedBy = served_by;
+            if (chunk.usage?.cachedPromptTokens !== undefined) {
+              const { cachedPromptTokens, ...clean } = chunk.usage;
+              cachedPrompt = cachedPromptTokens;
+              chunk.usage = clean;
+            }
             if (agentic) {
               if (pendingTerminal)
                 throw new Error('Provider emitted data after a terminal frame');
@@ -1647,6 +1685,7 @@ export class AIEngineService
             const completedCalls = validateAgentToolCalls(
               pendingTerminal.tool_calls ?? [],
               tools,
+              options?.deferredTools,
             );
             if (
               (pendingTerminal.finish_reason === 'tool_calls' &&
@@ -1789,6 +1828,10 @@ export class AIEngineService
             ? lastChunk.usage
             : undefined;
         const cacheTokens = extractCacheTokens(usage);
+        const logUsage =
+          usage && cachedPrompt
+            ? { ...usage, cachedPromptTokens: cachedPrompt }
+            : usage;
         const legacyCostUsd = this.aiLoggingService.calculateCost(
           configSettings,
           usage?.promptTokens ?? 0,
@@ -1835,9 +1878,8 @@ export class AIEngineService
           store_id: context?.store_id,
           user_id: context?.user_id,
           model: agentic ? lastChunk?.model : undefined,
-          prompt_tokens: usage?.promptTokens ?? 0,
-          completion_tokens: usage?.completionTokens ?? 0,
-          ...cacheTokens,
+          provider: servedBy,
+          ...logTokenColumns(logUsage),
           cost_usd: costUsd ?? 0,
           latency_ms: latencyMs,
           status,
@@ -2506,6 +2548,8 @@ export class AIEngineService
     };
     let resolvedConfigId: number | null = null;
     let featureCategory: string | null = null;
+    let speaker: AIProvider | undefined;
+    let characters = 0;
 
     try {
       const resolved = await this.resolveApplicationExecution(appKey);
@@ -2541,6 +2585,8 @@ export class AIEngineService
 
       const spokenText = this.buildApplicationPrompt(app, variables);
       const speech = this.buildSpeechOptions(app, speechOptions);
+      speaker = provider;
+      characters = spokenText.length;
       const response = await provider.generateSpeech(spokenText, speech);
 
       logResponse = response;
@@ -2580,15 +2626,30 @@ export class AIEngineService
       }
       throw error;
     } finally {
-      this.logApplicationRequest({
+      const spoke = logStatus === 'success';
+      const usage = spoke
+        ? this.speechUsage(resolvedConfigId, characters)
+        : undefined;
+      const logged = this.logApplicationRequest({
         appKey,
         configId: resolvedConfigId,
-        response: logResponse,
+        response: { ...logResponse, usage },
         status: logStatus,
         startTime,
         variables,
         featureCategory,
       });
+      if (
+        spoke &&
+        !usage &&
+        logResponse.generationId &&
+        speaker?.lookupGenerationCost
+      )
+        void this.completeSpeechCost(
+          speaker,
+          logResponse.generationId,
+          logged,
+        );
     }
   }
 
@@ -2756,12 +2817,17 @@ export class AIEngineService
     variables?: Record<string, string>,
     extraMessages?: AIMessage[],
   ): AIMessage[] {
+    const turn = fillTurnContext(
+      app.system_prompt,
+      variables,
+      extraMessages ?? [],
+    );
     return [
       ...(app.system_prompt
         ? [
             {
               role: 'system' as const,
-              content: this.interpolate(app.system_prompt, variables),
+              content: this.interpolate(app.system_prompt, turn.variables),
             },
           ]
         : []),
@@ -2773,7 +2839,7 @@ export class AIEngineService
             },
           ]
         : []),
-      ...(extraMessages ?? []),
+      ...turn.messages,
     ];
   }
 
@@ -3268,6 +3334,7 @@ export class AIEngineService
     configId: number | null;
     response: {
       model?: string;
+      served_by?: string;
       usage?: AIResponse['usage'];
       error?: string;
     };
@@ -3275,7 +3342,7 @@ export class AIEngineService
     startTime: number;
     variables?: Record<string, string>;
     featureCategory?: string | null;
-  }): void {
+  }): Promise<number | undefined> {
     const latencyMs = Date.now() - params.startTime;
     const context = RequestContextService.asyncLocalStorage.getStore();
     const configSettings = params.configId
@@ -3293,7 +3360,7 @@ export class AIEngineService
       usage?.cost,
     );
 
-    this.aiLoggingService.logRequest({
+    const logged = this.aiLoggingService.logRequest({
       request_id:
         RequestContextService.asyncLocalStorage.getStore()?.request_id,
       ...this.observedLogFields(usage),
@@ -3303,9 +3370,8 @@ export class AIEngineService
       store_id: context?.store_id,
       user_id: context?.user_id,
       model: params.response.model,
-      prompt_tokens: usage?.promptTokens ?? 0,
-      completion_tokens: usage?.completionTokens ?? 0,
-      ...cacheTokens,
+      provider: params.response.served_by,
+      ...logTokenColumns(usage),
       cost_usd: costUsd,
       latency_ms: latencyMs,
       status: params.status,
@@ -3329,6 +3395,61 @@ export class AIEngineService
       store_id: context?.store_id,
       feature_category: params.featureCategory,
     });
+    return Promise.resolve(logged);
+  }
+
+  /**
+   * What a synthesis cost by the operator's price list
+   * (`settings.pricing.speech_per_1k_chars`, USD), when there is one. Voice
+   * providers bill per character and none returns the cost with the audio.
+   */
+  private speechUsage(
+    configId: number | null,
+    characters: number,
+  ): AIResponse['usage'] {
+    const rate = configId
+      ? this.configSettings.get(configId)?.pricing?.speech_per_1k_chars
+      : undefined;
+    return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
+      ? {
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          cost: (characters / 1000) * rate,
+        }
+      : undefined;
+  }
+
+  /**
+   * QUI-1474: asks the router, after the audio is delivered, what the call
+   * cost. Never delays or breaks the voice; without an answer the row stays as
+   * it was (cost 0 = unpriced in the cost report).
+   */
+  private async completeSpeechCost(
+    provider: AIProvider,
+    generationId: string,
+    logged: Promise<number | undefined>,
+  ): Promise<void> {
+    try {
+      const id = await logged;
+      if (typeof id !== 'number') return;
+      for (const wait of LATE_COST_WAITS_MS) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, wait).unref?.();
+        });
+        const found = await provider
+          .lookupGenerationCost!(generationId)
+          .catch(() => null);
+        if (!found) continue;
+        await this.aiLoggingService.completeCost(id, {
+          cost_usd: found.cost,
+          provider: found.served_by,
+        });
+        return;
+      }
+    } catch {
+      this.logger.warn('Voice cost lookup failed');
+    }
   }
 
   /**

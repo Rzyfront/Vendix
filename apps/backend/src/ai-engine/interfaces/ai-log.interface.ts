@@ -25,6 +25,9 @@ export interface AILogEntry {
   store_id?: number;
   user_id?: number;
   model?: string;
+  /** Who really served behind a router (OpenRouter); absent = not reported. */
+  provider?: string;
+  /** Without the cached part, which goes in `cache_read_tokens`. */
   prompt_tokens: number;
   completion_tokens: number;
   cost_usd: number;

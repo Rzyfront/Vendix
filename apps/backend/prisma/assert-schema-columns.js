@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1474 proveedor que atendió cada llamada de IA (20270622090000) ---
+  // Se escribe en cada llamada de IA: sin la migración se pierde el registro.
+  'ai_engine_logs.provider',
   // --- QUI-1461 llave Bre-B de la cuenta (20270614100000) ---
   // Prisma la nombra en cada lectura de cuentas: sin la migración, cobrar por transferencia da 500.
   'bank_accounts.bre_b_key',

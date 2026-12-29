@@ -92,6 +92,19 @@ describe('AiPoolDetailService (QUI-1477)', () => {
     expect(m.people!.reduce((t, p) => t + p.percent, 0)).toBe(100);
   });
 
+  it('the log also counts the part of the prompt that came from the cache', async () => {
+    month!.tokens = 1_100;
+    await service.getDetail(1, { people: false }, now);
+    const { sql } = prisma.$queryRaw.mock.calls[0][0];
+    for (const column of [
+      'prompt_tokens',
+      'cache_read_tokens',
+      'cache_creation_tokens',
+      'completion_tokens',
+    ])
+      expect(sql).toContain(column);
+  });
+
   it('without a log the earlier part is told as other uses', async () => {
     month!.tokens = 1_100;
     prisma.$queryRaw.mockRejectedValue(new Error('db'));

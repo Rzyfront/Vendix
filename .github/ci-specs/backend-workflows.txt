@@ -1,9 +1,14 @@
 # «Backend Workflows Postgres», primer paso: pruebas que NO usan la base. Van en paralelo.
 # Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/ai-engine/ai-agent.definition-tokens.spec.ts
+src/ai-engine/ai-agent.discovery-stubs.spec.ts
 src/ai-engine/ai-agent.long-tasks.spec.ts
 src/ai-engine/ai-agent.no-progress.spec.ts
 src/ai-engine/ai-agent.parallel-reads.spec.ts
+src/ai-engine/ai-agent.routing-budget.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
+src/ai-engine/ai-engine.fallback.spec.ts
+src/ai-engine/ai-engine.pool-dedup.spec.ts
 src/ai-engine/ai-config-security.spec.ts
 src/ai-engine/ai-engine.pool-dedup.spec.ts
 src/ai-engine/ai-engine.pool-uses.spec.ts
@@ -20,10 +25,22 @@ src/ai-engine/provider-health/ai-provider-probe.spec.ts
 src/ai-engine/provider-health/provider-outage.spec.ts
 src/ai-engine/providers/provider-failure.spec.ts
 src/ai-engine/queue/processors/ai-embedding.processor.spec.ts
+src/ai-engine/ai-engine.service.spec.ts
+src/ai-engine/ai-engine.vex-cost-log.spec.ts
+src/ai-engine/ai-logging.app-health.spec.ts
+src/ai-engine/ai-logging.service.spec.ts
+src/ai-engine/context/conversation-compactor.service.spec.ts
+src/ai-engine/context/tool-result-compaction.spec.ts
+src/ai-engine/context/turn-context-slot.spec.ts
+src/ai-engine/providers/agent-stream-contract.spec.ts
+src/ai-engine/providers/anthropic-compatible.provider.spec.ts
+src/ai-engine/providers/openai-compatible.provider.provider-prefs.spec.ts
+src/ai-engine/providers/openai-compatible.provider.spec.ts
 src/ai-engine/classifier/classifier-client.service.spec.ts
 src/ai-engine/guardrail/agent-guardrail.service.spec.ts
 src/ai-engine/sandbox/codemode-allowlist.spec.ts
 src/ai-engine/sandbox/codemode-bridge.service.spec.ts
+src/ai-engine/system-app-keys.spec.ts
 src/ai-engine/tasks/agent-durable-session.service.spec.ts
 src/ai-engine/tasks/agent-recovery.service.spec.ts
 src/ai-engine/tasks/agent-task-memory.spec.ts
@@ -74,8 +91,11 @@ src/ai-engine/tools/read-many.spec.ts
 src/ai-engine/tools/tool-error-guide.spec.ts
 src/ai-engine/tools/tool-page.spec.ts
 src/ai-engine/tools/tool-router.agent-core.spec.ts
+src/ai-engine/tools/tool-router.lean.spec.ts
 src/ai-engine/tools/tool-router.service.spec.ts
+src/ai-engine/tools/tool-router.stubs.spec.ts
 src/ai-engine/tools/tool-sheets.spec.ts
+src/ai-engine/tools/tool-working-set.spec.ts
 src/ai-engine/vex-classifier.regression.spec.ts
 src/ai-engine/vex-classifier.service.spec.ts
 src/common/access/home-panels.parity.spec.ts
@@ -187,6 +207,7 @@ src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/addresses/addresses.customer-locations.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
+src/domains/store/ai-chat/ai-chat.conversation-title.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/analytics.controller.expenses-summary-export.spec.ts
@@ -588,11 +609,13 @@ src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
 src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
+src/domains/store/vex/services/vex-block.service.spec.ts
 src/domains/store/vex/services/plan-approval.service.spec.ts
 src/domains/store/vex/services/write-batch-executor.service.spec.ts
 src/domains/store/vex/services/write-batch.service.spec.ts
 src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
+src/domains/store/vexi/vexi-artifact-reader.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/vexi/vexi-realtime.service.spec.ts
 src/domains/store/vexi/vexi-speech.pipeline.spec.ts

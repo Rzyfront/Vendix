@@ -29,6 +29,23 @@ describe('AILoggingService cache tokens (vexR3-C)', () => {
     });
   });
 
+  it('logRequest returns the row id and stores who served the call', async () => {
+    const { service, create } = build();
+    create.mockResolvedValue({ id: 9 });
+    await expect(
+      service.logRequest({
+        app_key: 'x',
+        provider: 'Proveedor Inventado',
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        cost_usd: 0,
+        latency_ms: 1,
+        status: 'success',
+      }),
+    ).resolves.toBe(9);
+    expect(create.mock.calls[0][0].data.provider).toBe('Proveedor Inventado');
+  });
+
   it('logRequest defaults cache columns to 0 when absent', async () => {
     const { service, create } = build();
     await service.logRequest({
