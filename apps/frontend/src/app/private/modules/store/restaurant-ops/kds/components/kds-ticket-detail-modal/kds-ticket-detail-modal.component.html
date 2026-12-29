@@ -137,7 +137,7 @@
                 @if (item.status === 'delivered') {
                   <app-badge variant="success" size="xs"><app-icon name="check-circle" [size]="10" /> Entregado</app-badge>
                 } @else if (deliveryTurn(item) === 'wait') {
-                  <app-badge variant="neutral" size="xs">Espera al mesero</app-badge>
+                  <app-badge variant="neutral" size="xs">{{ deliverer() === 'mesero' ? 'Espera al mesero' : 'Espera a la caja' }}</app-badge>
                 } @else {
                   <app-badge variant="info" size="xs"><app-icon name="package-check" [size]="10" /> Por entregar</app-badge>
                 }
@@ -453,21 +453,21 @@
         <app-button variant="outline-danger" [customClasses]="actionButtonClasses" (clicked)="onCancel()" [disabled]="isMutating() || !canCancelTicket()" [attr.title]="canCancelTicket() ? null : cancelDisabledReason">
           <app-icon slot="icon" name="x" [size]="14" /> Cancelar
         </app-button>
-        <!--
-          Igual que en la tarjeta del board (takeaway-only KDS): "Entregar"
-          se habilita solo para tickets todo-para-llevar (ver `allTakeaway`).
-          Visible para señalizar el estado en el resto de casos.
-        -->
-        <app-button
-          variant="primary"
-          [customClasses]="actionButtonClasses"
-          (clicked)="onDeliver()"
-          [disabled]="isMutating() || !allTakeaway()"
-          [loading]="isMutating()"
-          [attr.title]="deliverDisabledReason()"
-        >
-          <app-icon slot="icon" name="check-circle" [size]="14" /> Entregar
-        </app-button>
+        <!-- QUI-1505 — igual que en la tarjeta. -->
+        @if (canDeliverTicket()) {
+          <app-button
+            variant="primary"
+            [customClasses]="actionButtonClasses"
+            (clicked)="onDeliver()"
+            [disabled]="isMutating()"
+            [loading]="isMutating()"
+            data-testid="kds-detail-deliver"
+          >
+            <app-icon slot="icon" name="check-circle" [size]="14" /> Entregar
+          </app-button>
+        } @else {
+          <p class="self-center text-sm font-semibold text-[var(--color-text-secondary)]" data-testid="kds-detail-delivered-elsewhere">{{ deliveredElsewhere() }}</p>
+        }
       } @else {
         <span class="text-[12px] text-[var(--color-text-secondary)] flex items-center gap-1">
           <app-icon [name]="t.status === 'delivered' ? 'check-circle' : t.status === 'expired' ? 'hourglass' : 'x-circle'" [size]="14" />

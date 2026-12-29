@@ -22,6 +22,7 @@ import {
   toClosedRef,
   toTime,
 } from '../utils/kds-closed-tickets.util';
+import type { KdsDeliverableTypes } from '../utils/kds-deliverable-types';
 import { KdsClockService } from './kds-clock.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
@@ -152,6 +153,8 @@ export class KdsSseService {
    * cambiar el estado»; `null` = aún nada, valen los ajustes ya cargados.
    */
   readonly confirmStatusChange = signal<boolean | null>(null);
+  /** QUI-1505 — lo último que dijo el servidor sobre «Qué se entrega desde cocina». */
+  readonly deliverableTypes = signal<KdsDeliverableTypes | null>(null);
 
   constructor() {
     // Reaccionar al cambio de modo arrancando/detiendo el polling.
@@ -232,11 +235,13 @@ export class KdsSseService {
       closed?: KdsClosedTicketRef[];
       server_ts?: number;
       confirm_status_change?: boolean;
+      deliverable_types?: KdsDeliverableTypes;
     } = {},
   ): void {
     if (typeof meta.confirm_status_change === 'boolean') {
       this.confirmStatusChange.set(meta.confirm_status_change);
     }
+    if (meta.deliverable_types) this.deliverableTypes.set(meta.deliverable_types);
     const next = new Map((tickets ?? []).map((t) => [t.id, t]));
     const closed = new Map(
       // Un servidor sin el índice (versión anterior) manda el día completo.
@@ -465,6 +470,7 @@ export class KdsSseService {
     }
     if (event.type === 'settings.updated') {
       this.confirmStatusChange.set(event.confirm_status_change);
+      if (event.deliverable_types) this.deliverableTypes.set(event.deliverable_types);
       return;
     }
     // Todos los `ticket.*` (created/started/ready/updated/delivered/

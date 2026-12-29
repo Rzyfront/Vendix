@@ -2448,7 +2448,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       const view = { id: 1 } as any;
       jest.spyOn(service, 'findOne').mockResolvedValue(view);
       await expect(service.markItemDelivered(1, 55)).resolves.toBe(view);
-      expect(deliver).toHaveBeenCalledWith(100, 55, { returnOrder: false });
+      expect(deliver).toHaveBeenCalledWith(100, 55, { returnOrder: false, from: 'table' });
     });
 
     it('una cuenta cerrada no entrega', async () => {

@@ -11321,7 +11321,8 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El plato cambió de estado. Actualiza cocina',
   },
-  // La entrega desde cocina solo acepta tickets enteramente para llevar.
+  // Ya no se lanza (QUI-1505): qué entrega la cocina lo decide su pantalla. Se
+  // conserva para las pantallas abiertas con una versión anterior.
   KITCHEN_TICKET_NOT_TAKEAWAY: {
     code: 'KITCHEN_TICKET_NOT_TAKEAWAY',
     httpStatus: 422,

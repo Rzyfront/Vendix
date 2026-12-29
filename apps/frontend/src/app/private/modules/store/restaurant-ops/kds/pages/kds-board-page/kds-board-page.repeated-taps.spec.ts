@@ -79,6 +79,7 @@ describe('KdsBoardPageComponent · toques repetidos con la confirmación encendi
             tickets,
             closed: signal(new Map()),
             confirmStatusChange,
+            deliverableTypes: signal(null),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),

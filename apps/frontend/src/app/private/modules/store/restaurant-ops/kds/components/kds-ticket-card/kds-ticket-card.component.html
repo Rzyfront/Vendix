@@ -9,7 +9,7 @@
   [class.kds-card--danger]="tier() === 'danger'"
   [class.kds-card--urgent]="tier() === 'warning'"
   [class.kds-card--dispatch]="canDispatch()"
-  [class.kds-card--waiting]="waitsForWaiter()"
+  [class.kds-card--waiting]="waitsForOther()"
   [class.kds-card--delivered]="ticket().status === 'delivered'"
   [class.kds-card--cancelled]="ticket().status === 'cancelled'"
   [class.kds-card--mutating]="isMutating()"
@@ -249,7 +249,7 @@
         </app-button>
       }
       <p class="text-xs text-[var(--color-text-secondary)] text-center w-full" data-testid="kds-delivery-cancel-hint">
-        @if (waitsForWaiter()) { El mesero lo entrega a la mesa. }
+        @if (waitsForOther()) { {{ deliverer() === 'mesero' ? 'El mesero lo entrega a la mesa.' : deliveredElsewhere() }} }
         Para cancelar, hazlo desde la orden o la mesa.
       </p>
     } @else if (ticket().status === 'pending') {
@@ -304,26 +304,25 @@
         Cancelar
       </app-button>
     } @else if (ticket().status === 'ready') {
-      <!--
-        Takeaway-only KDS: "Entregar" se habilita solo para tickets
-        todo-para-llevar (ver `allTakeaway`); el resto lo sigue registrando
-        el mesero o el cajero (POS / cuenta de mesa). El boton se deja
-        VISIBLE para que la cocina vea que el ticket quedo listo y a la
-        espera. El backend valida con su propia guarda.
-      -->
-      <app-button
-        variant="primary"
-        size="sm"
-        [fullWidth]="true"
-        [customClasses]="actionButtonClasses"
-        (clicked)="onDeliver()"
-        [disabled]="isMutating() || !allTakeaway()"
-        [loading]="isMutating()"
-        [attr.title]="deliverDisabledReason()"
-      >
-        <app-icon slot="icon" name="check-circle" [size]="14" />
-        Entregar
-      </app-button>
+      <!-- QUI-1505 — «Entregar» solo si la tienda deja entregar este pedido desde
+           cocina; si no, se dice quién lo entrega. -->
+      @if (canDeliverTicket()) {
+        <app-button
+          variant="primary"
+          size="sm"
+          [fullWidth]="true"
+          [customClasses]="actionButtonClasses"
+          (clicked)="onDeliver()"
+          [disabled]="isMutating()"
+          [loading]="isMutating()"
+          data-testid="kds-deliver"
+        >
+          <app-icon slot="icon" name="check-circle" [size]="14" />
+          Entregar
+        </app-button>
+      } @else {
+        <p class="kds-card__elsewhere" data-testid="kds-delivered-elsewhere">{{ deliveredElsewhere() }}</p>
+      }
       <app-button
         variant="outline-danger"
         size="sm"
@@ -379,7 +378,7 @@
               <app-icon name="check-circle" [size]="10" /> Entregado
             </app-badge>
           } @else if (deliveryTurn(item) === 'wait') {
-            <app-badge variant="neutral" size="xs" data-testid="kds-item-waiting-waiter">Espera al mesero</app-badge>
+            <app-badge variant="neutral" size="xs" data-testid="kds-item-waiting-waiter">{{ deliverer() === 'mesero' ? 'Espera al mesero' : 'Espera a la caja' }}</app-badge>
           } @else {
             <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
               <app-icon name="package-check" [size]="10" /> Por entregar
