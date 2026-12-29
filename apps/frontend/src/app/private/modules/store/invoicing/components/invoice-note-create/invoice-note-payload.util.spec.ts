@@ -99,10 +99,36 @@ describe('invoice-note-payload.util', () => {
 
     expect(estimateLine(selection)).toEqual({
       quantity: 2, unit_price: 100, discount_amount: 10,
-      tax_amount: 1.27, base: 6.67, total: 7.94,
+      // Truncado a centavos, como guarda el servidor (6.6666… ⇒ 6.66).
+      tax_amount: 1.26, base: 6.66, total: 7.92,
     });
-    expect(noteTotals([selection])).toEqual({ subtotal: 16.67, discount: 10, tax: 1.27, total: 7.94 });
+    expect(noteTotals([selection])).toEqual({ subtotal: 16.66, discount: 10, tax: 1.26, total: 7.92 });
   });
+
+  // QUI-1490 — la pantalla enseña el mismo impuesto que guarda el servidor.
+  for (const [quantity, unit_price, base, tax_amount, total] of [
+    [1, 2000, 1680.68, 319.32, 2000],
+    [4, 40000, 134453.78, 25546.22, 160000],
+    [1.3333, 45990, 51528.12, 9790.34, 61318.46],
+  ]) {
+    it(`${quantity} × $${unit_price} con IVA 19 % incluido da las cifras del servidor`, () => {
+      const selection = {
+        item: { ...source, quantity, unit_price, discount_amount: 0 },
+        quantity,
+        context: {
+          ...context,
+          quantity,
+          unit_price,
+          discount_amount: 0,
+          price_unit_quantity: 1,
+          is_inclusive: true,
+          taxes: [{ ...context.taxes[0], is_inclusive: true }],
+        },
+      };
+      expect(estimateLine(selection)).toEqual({ quantity, unit_price, discount_amount: 0, tax_amount, base, total });
+      expect(noteTotals([selection]).tax).toBe(tax_amount);
+    });
+  }
 
   it('omits all line amounts for total notes and keeps both note DTOs source-only', () => {
     const payload = buildNotePayload({

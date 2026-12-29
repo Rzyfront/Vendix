@@ -1,4 +1,11 @@
 import {
+  absorbInclusiveLine,
+  dianAmount,
+  dianLineExtension,
+  dianLineGross,
+  toDecimal,
+} from '@money-kernel/dian-money';
+import {
   CreateCreditNoteDto,
   CreateInvoiceNoteItemDto,
   Invoice,
@@ -84,34 +91,40 @@ export function estimateLine(selection: NoteLineSelection): {
   const factor = originalQty > 0 ? qty / originalQty : 0;
   const unit_price = selection.unit_price ?? num(item.unit_price);
   const priceUnitQuantity = num(context?.price_unit_quantity ?? item.price_unit_quantity) || 1;
-  // An explicit discount replaces the effective captured source allowance.
-  const discount_amount = round2(
-    selection.discount_amount ?? num(context?.discount_amount ?? item.discount_amount) * factor,
-  );
-  const lineValue = round2((qty * unit_price) / priceUnitQuantity - discount_amount);
+  // An explicit discount replaces the effective captured source allowance; the
+  // prorated one is truncated like the server does.
+  const discount_amount = Number(dianAmount(
+    selection.discount_amount ?? (originalQty > 0
+      ? toDecimal(num(context?.discount_amount ?? item.discount_amount)).times(qty).dividedBy(originalQty)
+      : 0),
+  ));
   let tax_amount: number;
   let base: number;
   let total: number;
 
   if (context) {
-    const inclusiveRate = context.taxes
-      .filter((tax) => tax.is_inclusive)
-      .reduce((sum, tax) => sum + taxFactor(num(tax.tax_rate), tax.rate_basis), 0);
-    base = context.is_inclusive && inclusiveRate > 0
-      ? round2(lineValue / (1 + inclusiveRate))
-      : lineValue;
-    tax_amount = round2(context.taxes.reduce((sum, tax) => {
-      const rate = taxFactor(num(tax.tax_rate), tax.rate_basis);
-      return sum + base * rate;
-    }, 0));
-    const exclusiveTax = round2(context.taxes
-      .filter((tax) => !tax.is_inclusive)
-      .reduce((sum, tax) => sum + base * taxFactor(num(tax.tax_rate), tax.rate_basis), 0));
-    total = round2(lineValue + exclusiveTax);
+    // Same kernel the server signs with, so the screen shows the same cents.
+    const solved = absorbInclusiveLine({
+      gross: dianLineExtension({
+        quantity: qty,
+        unit_price,
+        discount_amount,
+        price_unit_quantity: priceUnitQuantity,
+      }),
+      rates: context.taxes.map((tax) => ({
+        rate: num(tax.tax_rate),
+        rate_basis: tax.rate_basis,
+        tax_type: tax.tax_type,
+        is_inclusive: tax.is_inclusive,
+      })),
+    });
+    base = solved.base.toNumber();
+    total = solved.closed_total.toNumber();
+    tax_amount = solved.closed_total.minus(solved.base).toNumber();
   } else {
     // Legacy invoices without note context can only use their captured tax amount.
     tax_amount = round2(num(item.tax_amount) * factor);
-    base = lineValue;
+    base = round2((qty * unit_price) / priceUnitQuantity - discount_amount);
     total = round2(base + tax_amount);
   }
 
@@ -125,12 +138,6 @@ export function estimateLine(selection: NoteLineSelection): {
   };
 }
 
-function taxFactor(rate: number, basis: InvoiceNoteContextLine['taxes'][number]['rate_basis']): number {
-  if (basis === 'per_mil') return rate / 1000;
-  if (basis === 'fraction') return rate;
-  return rate / 100;
-}
-
 export function noteTotals(selections: NoteLineSelection[]): NoteTotals {
   let subtotal = 0;
   let discount = 0;
@@ -139,7 +146,11 @@ export function noteTotals(selections: NoteLineSelection[]): NoteTotals {
   for (const selection of selections) {
     const scaled = estimateLine(selection);
     const priceUnitQuantity = num(selection.context?.price_unit_quantity ?? selection.item.price_unit_quantity) || 1;
-    subtotal += (scaled.quantity * scaled.unit_price) / priceUnitQuantity;
+    subtotal += Number(dianLineGross({
+      quantity: scaled.quantity,
+      unit_price: scaled.unit_price,
+      price_unit_quantity: priceUnitQuantity,
+    }));
     discount += scaled.discount_amount;
     tax += scaled.tax_amount;
     total += scaled.total;
