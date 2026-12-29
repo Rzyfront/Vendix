@@ -1612,6 +1612,7 @@ model stores {
   payment_notice_source_stores           payment_notice_source_stores[]
   payment_validation_records             payment_validation_records[]
   payment_validation_events              payment_validation_events[]
+  payment_order_finishes                 payment_order_finishes[]
   payment_assistant_ai_usage             payment_assistant_ai_usage[]
   payment_ai_analyses                    payment_ai_analyses[]
   payment_receipt_fingerprints           payment_receipt_fingerprints[]
@@ -21998,6 +21999,8 @@ model payment_assistant_settings {
   /// pagos registrados desde ese momento.
   auto_enabled_at              DateTime?                   @db.Timestamptz(6)
   auto_enabled_by_user_id      Int?
+  /// QUI-1489: finalizar la orden sola cuando se valide su pago. Apagado de fábrica.
+  auto_finish_orders           Boolean                     @default(false)
   /// Parte local opaca `pagos-<hex32>` (sin nombre ni NIT); rotable.
   mailbox_local_part           String?                     @unique @db.VarChar(64)
   mailbox_domain               String?                     @db.VarChar(255)
@@ -22308,6 +22311,39 @@ model payment_validation_events {
 
   @@index([store_id, record_id, created_at])
   @@map("payment_validation_events")
+}
+
+/// QUI-1489 — orden cuyo pago se validó con «Finalizar la orden cuando se valide el
+/// pago» encendido. Espera aquí hasta que no falte nada; sobrevive a un reinicio.
+model payment_order_finishes {
+  id                   Int       @id @default(autoincrement())
+  store_id             Int
+  order_id             Int       @unique
+  /// Último pago validado de la orden (`order_payment:123`)
+  payment_ref          String    @db.VarChar(60)
+  /// `manual` | `assistant`
+  source               String    @db.VarChar(20)
+  /// Desde dónde la validó la persona: `vex` | `whatsapp`; nulo = pantalla
+  channel              String?   @db.VarChar(20)
+  validated_by_user_id Int?
+  validated_at         DateTime  @default(now()) @db.Timestamptz(6)
+  /// `waiting` | `finished` | `failed` | `cancelled` (se apagó la opción o la orden se cerró por otro lado)
+  status               String    @default("waiting") @db.VarChar(20)
+  attempts             Int       @default(0)
+  last_error           String?   @db.VarChar(500)
+  next_check_at        DateTime  @default(now()) @db.Timestamptz(6)
+  locked_until         DateTime? @db.Timestamptz(6)
+  finished_at          DateTime? @db.Timestamptz(6)
+  /// Cuándo se avisó que no se pudo finalizar (una sola vez).
+  notified_at          DateTime? @db.Timestamptz(6)
+  created_at           DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([status, next_check_at])
+  @@index([store_id])
+  @@map("payment_order_finishes")
 }
 
 /// Consumo de IA del asistente (lectura de comprobantes, avisos desconocidos,

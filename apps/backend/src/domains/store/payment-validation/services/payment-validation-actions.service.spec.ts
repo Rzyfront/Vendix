@@ -52,7 +52,7 @@ const orderRow = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function build(opts: { notices?: Record<number, any>; record?: any; payment?: any } = {}) {
+function build(opts: { notices?: Record<number, any>; record?: any; payment?: any; autoFinish?: any } = {}) {
   const state = {
     notices: { 1: noticeRow(), ...(opts.notices ?? {}) } as Record<number, any>,
     uses: [] as any[],
@@ -152,6 +152,7 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     audit as any,
     undefined,
     events as any,
+    opts.autoFinish,
   );
   return { service, prisma, state, orderFlow, requests, matching, audit, events };
 }
@@ -233,6 +234,25 @@ describe('PaymentValidationActionsService.validate', () => {
     failed.orderFlow.confirmPayment.mockRejectedValue(new Error('boom'));
     await expect(failed.service.validate('order_payment:10')).rejects.toThrow('boom');
     expect(failed.events.emit).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1489: encendida, anota la orden dentro del cobro; apagada, validar queda igual', async () => {
+    const autoFinish = { isOn: jest.fn().mockResolvedValue(true), remember: jest.fn().mockResolvedValue(undefined) };
+    const on = build({ autoFinish });
+    on.orderFlow.confirmPayment.mockImplementation(async (_id: number, options: any) => {
+      await options.onConfirmed('tx');
+      return { payment_confirmation_applied: true };
+    });
+    await on.service.validate('order_payment:10');
+    expect(autoFinish.remember).toHaveBeenCalledWith('tx', {
+      store_id: 100, source_type: 'order_payment', source_id: 10, source: 'manual', channel: undefined, user_id: 7,
+    });
+
+    autoFinish.isOn.mockResolvedValue(false);
+    const off = build({ autoFinish });
+    await off.service.validate('order_payment:10');
+    expect(off.orderFlow.confirmPayment).toHaveBeenCalledWith(910, { source: 'http', paymentId: 10, manualValidation: true });
+    expect(autoFinish.remember).toHaveBeenCalledTimes(1);
   });
 
   it('anticipo: confirma con PaymentRequestsService.confirm', async () => {
