@@ -99,9 +99,73 @@ describe('invoice-note-payload.util', () => {
 
     expect(estimateLine(selection)).toEqual({
       quantity: 2, unit_price: 100, discount_amount: 10,
-      tax_amount: 1.27, base: 6.67, total: 7.94,
+      // Truncado a centavos, como guarda el servidor (6.6666… ⇒ 6.66).
+      tax_amount: 1.26, base: 6.66, total: 7.92,
     });
-    expect(noteTotals([selection])).toEqual({ subtotal: 16.67, discount: 10, tax: 1.27, total: 7.94 });
+    expect(noteTotals([selection])).toEqual({ subtotal: 16.66, discount: 10, tax: 1.26, total: 7.92 });
+  });
+
+  // QUI-1490 — la pantalla enseña el mismo impuesto que guarda el servidor.
+  for (const [quantity, unit_price, base, tax_amount, total] of [
+    [1, 2000, 1680.68, 319.32, 2000],
+    [4, 40000, 134453.78, 25546.22, 160000],
+    [1.3333, 45990, 51528.12, 9790.34, 61318.46],
+  ]) {
+    it(`${quantity} × $${unit_price} con IVA 19 % incluido da las cifras del servidor`, () => {
+      const selection = {
+        item: { ...source, quantity, unit_price, discount_amount: 0 },
+        quantity,
+        context: {
+          ...context,
+          quantity,
+          unit_price,
+          discount_amount: 0,
+          price_unit_quantity: 1,
+          is_inclusive: true,
+          taxes: [{ ...context.taxes[0], is_inclusive: true }],
+        },
+      };
+      expect(estimateLine(selection)).toEqual({ quantity, unit_price, discount_amount: 0, tax_amount, base, total });
+      expect(noteTotals([selection]).tax).toBe(tax_amount);
+    });
+  }
+
+  it('la nota que cierra la línea usa el descuento restante que informa el servidor', () => {
+    const closing = {
+      ...context, quantity: 3, unit_price: 50000, discount_amount: 10000, price_unit_quantity: 1,
+      remaining_quantity: 1, closing_lines: [{ quantity: '1', discount_amount: '3333.34' }],
+      is_inclusive: true, taxes: [{ ...context.taxes[0], is_inclusive: true }],
+    };
+    const item = { ...source, quantity: 3, unit_price: 50000, discount_amount: 10000 };
+    const estimate = (extra: { unit_price?: number; discount_amount?: number } = {}) =>
+      estimateLine({ item, quantity: 1, context: closing, ...extra });
+    expect(estimate().discount_amount).toBe(3333.34);
+    expect(estimate().total).toBe(46666.66);
+    expect(estimate({ unit_price: 40000 }).discount_amount).toBe(3333.33);
+    expect(estimate({ discount_amount: 5000 }).discount_amount).toBe(5000);
+    expect(estimateLine({ item, quantity: 1, context: { ...closing, closing_lines: [] } }).total).toBe(46666.67);
+  });
+
+  it('la línea completa de una venta muestra el impuesto que copia el servidor', () => {
+    const sale = {
+      ...context, quantity: 1, unit_price: 134453.78, discount_amount: 0, price_unit_quantity: 1,
+      full_line_tax: '25546.22',
+    };
+    const item = { ...source, quantity: 1, unit_price: 134453.78, discount_amount: 0 };
+    expect(estimateLine({ item, quantity: 1, context: sale }).total).toBe(160000);
+    expect(estimateLine({ item, quantity: 1, unit_price: 100, context: sale }).tax_amount).toBe(19);
+    expect(estimateLine({ item, quantity: 1, discount_amount: 53.78, context: sale }).tax_amount).toBe(25536);
+  });
+
+  it('la última nota de una venta muestra el impuesto que queda por acreditar', () => {
+    const sale = {
+      ...context, quantity: 2, unit_price: 131932.77, discount_amount: 0, price_unit_quantity: 1,
+      remaining_quantity: 1, closing_lines: [{ quantity: '1', discount_amount: '0', tax_amount: '25067.24' }],
+    };
+    const item = { ...source, quantity: 2, unit_price: 131932.77, discount_amount: 0 };
+    expect(estimateLine({ item, quantity: 1, context: sale }).total).toBe(157000.01);
+    expect(estimateLine({ item, quantity: 1, unit_price: 100, context: sale }).tax_amount).toBe(19);
+    expect(estimateLine({ item, quantity: 1, discount_amount: 32.77, context: sale }).tax_amount).toBe(25061);
   });
 
   it('omits all line amounts for total notes and keeps both note DTOs source-only', () => {

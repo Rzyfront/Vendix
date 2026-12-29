@@ -132,8 +132,9 @@ describe('InvoiceCalculatorService · pinning de carve-outs (A.2)', () => {
     expect(line.tax_amount).toBe('222.22');
     expect(line.total_amount).toBe('3000.00');
     expect(line.absorb).toMatchObject({
-      kernel: 'inclusive-absorb-v1',
+      kernel: 'inclusive-absorb-v2',
       residual_absorbed_cents: 1,
+      settled_cents: 0,
       unclosed_residual_cents: 0,
       steps: 1,
     });
@@ -154,8 +155,9 @@ describe('InvoiceCalculatorService · pinning de carve-outs (A.2)', () => {
     expect(line.tax_amount).toBe('19000.00');
     expect(line.total_amount).toBe('119000.00');
     expect(line.absorb).toMatchObject({
-      kernel: 'inclusive-absorb-v1',
+      kernel: 'inclusive-absorb-v2',
       residual_absorbed_cents: 0,
+      settled_cents: 0,
       unclosed_residual_cents: 0,
     });
   });

@@ -23,6 +23,7 @@ import {
   dianSum,
   clearInclusiveLine,
   toDecimal,
+  describeInvalidLineInput,
 } from '../../../store/invoicing/utils/dian-money.util';
 import { create as xmlCreate } from 'xmlbuilder2';
 import {
@@ -3283,9 +3284,9 @@ export class SubscriptionFiscalService {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_VALIDATE_001,
         first.scope === 'unclosed_residual'
-          ? `Línea ${first.line_index + 1}: el valor con impuesto incluido no se puede despejar a centavos exactos; ` +
-              'ajusta el precio o captura el impuesto como adicional.'
-          : `Línea ${first.line_index + 1}: datos de cantidad, precio, descuento o tarifa inválidos (${first.detail ?? 'sin detalle'}).`,
+          ? `Línea ${first.line_index + 1}: el valor con impuesto incluido no se puede repartir con las tarifas elegidas. ` +
+              'Revisa la tarifa de cada impuesto de esa línea; no se consumió consecutivo.'
+          : `Línea ${first.line_index + 1}: ${describeInvalidLineInput(first.detail)}. No se consumió consecutivo.`,
         { divergences: blocking },
       );
     }

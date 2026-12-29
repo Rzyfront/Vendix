@@ -40,6 +40,7 @@ import {
   dianRate,
   dianSum,
   toDecimal,
+  describeInvalidLineInput,
 } from '../utils/dian-money.util';
 import type { DianClearedLineAmounts } from '../utils/dian-money.util';
 import {
@@ -763,8 +764,16 @@ export function judgeDraftLineSnapshot(
     .dividedBy(divisor)
     .minus(toDecimal(item?.discount_amount ?? 0));
 
+  // El MISMO neto que calculó el motor al guardar: truncado a centavos. Con el
+  // valor crudo el núcleo redondea, y una cantidad decimal (1,3333 × 45.990)
+  // esperaba un centavo que el motor nunca guarda (QUI-1490).
   const kernel = absorbInclusiveLine({
-    gross,
+    gross: dianLineExtension({
+      quantity: item?.quantity ?? 0,
+      unit_price: item?.unit_price ?? 0,
+      discount_amount: item?.discount_amount ?? 0,
+      price_unit_quantity: item?.price_unit_quantity,
+    }),
     quantity: item?.quantity ?? 0,
     unit_price: item?.unit_price ?? 0,
     discount_amount: item?.discount_amount ?? 0,
@@ -792,6 +801,20 @@ export function judgeDraftLineSnapshot(
   // hay evidencia de esculpido (las filas reales de `invoice_taxes` sí traen
   // `tax_amount`); con UNA sola tasa, el total del item es la cuota de esa
   // fila y sirve de fallback.
+  const snapshot_quota_total = toDecimal(item?.tax_amount ?? 0);
+  const kernel_quota_total = kernel.quotas.reduce(
+    (acc: Prisma.Decimal, quota) => acc.plus(quota.quota),
+    new Prisma.Decimal(0),
+  );
+  // QUI-1490 — línea cuyo centavo fue a la cuota: es la del motor, no una
+  // esculpida, aunque su cuota no sea `trunc(base × r)`.
+  if (
+    kernel.settled_cents > 0 &&
+    snapshot_base_for_carve.equals(kernel.base) &&
+    snapshot_quota_total.equals(kernel_quota_total)
+  ) {
+    return { kind: 'ok' };
+  }
   const looks_carved = line_taxes.some((tax, index) => {
     const mapping = rates[index] as unknown as { rate?: unknown; rate_basis?: unknown };
     const raw_rate = Number(mapping?.rate ?? 0);
@@ -853,18 +876,17 @@ export function judgeDraftLineSnapshot(
     toDecimal(item?.tax_amount ?? 0),
   );
   const base_drift = kernel.base.minus(snapshot_base).abs();
-  if (base_drift.greaterThan(new Prisma.Decimal('0.005'))) {
-    const snapshot_quota = toDecimal(item?.tax_amount ?? 0);
-    const kernel_quota = kernel.quotas.reduce(
-      (acc: Prisma.Decimal, quota) => acc.plus(quota.quota),
-      new Prisma.Decimal(0),
-    );
+  // Con el centavo en la cuota la base no cambia: un borrador corto (total un
+  // centavo por debajo del precio) sólo se delata por su cuota.
+  const short_quota =
+    kernel.settled_cents > 0 && !snapshot_quota_total.equals(kernel_quota_total);
+  if (short_quota || base_drift.greaterThan(new Prisma.Decimal('0.005'))) {
     return {
       kind: 'pre_fix_residual',
       snapshot_base,
-      snapshot_quota,
+      snapshot_quota: snapshot_quota_total,
       kernel_base: kernel.base,
-      kernel_quota,
+      kernel_quota: kernel_quota_total,
     };
   }
   return { kind: 'ok' };
@@ -2456,7 +2478,7 @@ export class InvoiceFlowService {
       if (judgment.kind === 'invalid_line_input') {
         throw new VendixHttpException(
           ErrorCodes.INVOICING_CALC_006,
-          `${label} trae una entrada inválida (${judgment.invalid_inputs.join(', ')}): corrige la línea en vez de validarla en cero.`,
+          `${label}: ${judgment.invalid_inputs.map(describeInvalidLineInput).join('; ')}. No se gastó numeración.`,
           {
             line_index,
             detail: judgment.invalid_inputs.join(', '),
@@ -2467,7 +2489,7 @@ export class InvoiceFlowService {
       if (judgment.kind === 'unclosed_residual') {
         throw new VendixHttpException(
           ErrorCodes.INVOICING_CALC_005,
-          `${label} con precio impuesto-incluido no puede cerrar al total cobrado de ${dianAmount(judgment.kernel_gross)}: base más cuotas truncadas llega a ${dianAmount(judgment.kernel_closed_total)}. Ajusta el precio o el descuento en 1 centavo y vuelve a intentarlo; validar el mismo importe quema el consecutivo en el mismo rechazo.`,
+          `${label}: el valor de ${dianAmount(judgment.kernel_gross)} con impuesto incluido no se puede repartir entre base e impuesto con las tarifas elegidas. Revisa la tarifa de cada impuesto de esa línea y vuelve a intentarlo; no se gastó numeración.`,
           {
             line_index,
             expected: dianAmount(judgment.kernel_gross),
@@ -2475,6 +2497,24 @@ export class InvoiceFlowService {
             difference: dianAmount(
               judgment.kernel_closed_total.minus(judgment.kernel_gross),
             ),
+            invoice_id: invoice.id,
+          },
+        );
+      }
+      // Borrador guardado un centavo por debajo del precio (QUI-1490): al
+      // volver a guardarlo el motor lleva ese centavo a la cuota.
+      if (judgment.snapshot_base.equals(judgment.kernel_base)) {
+        const expected = judgment.kernel_base.plus(judgment.kernel_quota);
+        const received = judgment.snapshot_base.plus(judgment.snapshot_quota);
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_CALC_005,
+          `${label} quedó guardada por ${dianAmount(received)} y su valor es ${dianAmount(expected)}. Abre el borrador y guárdalo otra vez: el total se corrige solo, sin cambiar el precio.`,
+          {
+            line_index,
+            expected: dianAmount(expected),
+            received: dianAmount(received),
+            difference: dianAmount(received.minus(expected)),
+            detail: 'pre_fix_residual',
             invoice_id: invoice.id,
           },
         );

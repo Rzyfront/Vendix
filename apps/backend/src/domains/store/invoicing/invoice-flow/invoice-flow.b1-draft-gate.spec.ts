@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
 import {
   isOrphanedDraftTaxes,
   judgeDraftLineSnapshot,
@@ -80,15 +81,41 @@ describe('invoice-flow · puerta aritmética del borrador (B.1)', () => {
       }
     });
 
-    it('bruto inalcanzable ($17/INC 8%) ⇒ unclosed_residual', () => {
+    it('borrador viejo un centavo corto (4 × $40.000 en 159999.99) ⇒ pre_fix_residual', () => {
       const judgment = judgeDraftLineSnapshot(
         line({
-          unit_price: 17,
-          tax_amount: 1.25,
-          total_amount: 16.99,
-          description: 'Inalcanzable',
+          quantity: 4,
+          unit_price: 40000,
+          tax_amount: 25546.21,
+          total_amount: 159999.99,
         }),
-        [taxRow()],
+        [taxRow({ tax_type: 'iva', tax_rate: 19, tax_amount: 25546.21 })],
+      );
+      expect(judgment.kind).toBe('pre_fix_residual');
+      if (judgment.kind === 'pre_fix_residual') {
+        expect(judgment.snapshot_quota.toString()).toBe('25546.21');
+        expect(judgment.kernel_quota.toString()).toBe('25546.22');
+      }
+    });
+
+    it('borrador guardado con el centavo en la cuota (160000.00) ⇒ ok', () => {
+      expect(
+        judgeDraftLineSnapshot(
+          line({
+            quantity: 4,
+            unit_price: 40000,
+            tax_amount: 25546.22,
+            total_amount: 160000,
+          }),
+          [taxRow({ tax_type: 'iva', tax_rate: 19, tax_amount: 25546.22 })],
+        ).kind,
+      ).toBe('ok');
+    });
+
+    it('tarifa imposible (500 %) ⇒ unclosed_residual', () => {
+      const judgment = judgeDraftLineSnapshot(
+        line({ unit_price: 17, tax_amount: 14.15, total_amount: 16.98 }),
+        [taxRow({ tax_rate: 500 })],
       );
       expect(judgment.kind).toBe('unclosed_residual');
     });
@@ -145,6 +172,74 @@ describe('invoice-flow · puerta aritmética del borrador (B.1)', () => {
         [taxRow()],
       );
       expect(pre.kind).toBe('pre_fix_residual');
+    });
+  });
+
+  /**
+   * QUI-1490 — lo que el motor guarda, la puerta lo valida. El motor trunca el
+   * valor de la línea; la puerta lo redondeaba y pedía un centavo de más.
+   */
+  describe('motor + puerta: cantidades con decimales y precio por N unidades', () => {
+    const calculator = new InvoiceCalculatorService();
+    const IVA = { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva' };
+    const INC = { tax_name: 'INC', tax_rate: 8, tax_type: 'inc' };
+    const saveAndJudge = (
+      quantity: number,
+      unit_price: number,
+      price_unit_quantity: number | null = null,
+      taxes: Array<typeof IVA> = [IVA],
+    ) => {
+      const [saved] = calculator.calculate({
+        items: [{ quantity, unit_price, price_unit_quantity, is_inclusive: true, taxes }],
+      }).lines;
+      const judgment = judgeDraftLineSnapshot(
+        line({
+          quantity: dec(quantity),
+          unit_price: dec(unit_price),
+          price_unit_quantity,
+          tax_amount: dec(saved.tax_amount),
+          total_amount: dec(saved.total_amount),
+        }),
+        saved.taxes.map((tax) =>
+          taxRow({
+            invoice_item_id: 1,
+            tax_type: tax.tax_type,
+            tax_rate: dec(tax.tax_rate),
+            tax_amount: dec(tax.tax_amount),
+          }),
+        ),
+      );
+      return { saved, judgment };
+    };
+
+    it.each<[number, number, number | null, string, string]>([
+      [1.3333, 45990, null, '61318.46', '51528.12'],
+      [0.755, 12345, null, '9320.47', '7832.33'],
+      [1, 20000, 3, '6666.66', '5602.24'],
+    ])('%s × $%s (precio por %s) se guarda y se valida', (quantity, price, per, total, base) => {
+      const { saved, judgment } = saveAndJudge(quantity, price, per);
+      expect([saved.total_amount, saved.line_extension_amount]).toEqual([total, base]);
+      expect(judgment).toEqual({ kind: 'ok' });
+    });
+
+    it('barrido de 3 y 4 decimales y de precio por 12: ninguna queda bloqueada', () => {
+      const blocked: string[] = [];
+      for (let i = 1; i <= 600; i += 1) {
+        const cases: Array<[number, number, number | null]> = [
+          [(i * 37) / 10_000, 10_000 + i * 70, null],
+          [(i * 13) / 1_000, 12_345 + i * 7, null],
+          [i % 9 || 9, 5_000 + i * 1_000, 12],
+        ];
+        for (const [quantity, price, per] of cases) {
+          for (const taxes of [[IVA], [INC], [IVA, INC]]) {
+            const { judgment } = saveAndJudge(quantity, price, per, taxes);
+            if (judgment.kind !== 'ok') {
+              blocked.push(`${quantity} x ${price} / ${per}: ${judgment.kind}`);
+            }
+          }
+        }
+      }
+      expect(blocked).toEqual([]);
     });
   });
 

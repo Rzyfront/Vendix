@@ -20,6 +20,8 @@ import {
 } from './credit-note-balance.service';
 import { recalculateNote, type RecalculatedNote } from './recalculate-note.util';
 import {
+  lineClosings,
+  resolveNoteSourceLines,
   type NoteSourceInvoiceSnapshot,
   type ResolveNoteSourceOptions,
 } from './note-source-resolver.util';
@@ -505,7 +507,12 @@ export class CreditNotesService {
     });
     if (!invoice) throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
     const { source, options } = await this.readNoteSource(invoice);
-    const note = recalculateNote(this.calculator, source, items, options);
+    const note = recalculateNote(this.calculator, source, items, {
+      ...options,
+      copy_full_line_tax: true,
+      // La devolución se puede ver antes de que la DIAN acepte la factura.
+      remaining_lines: await this.closingBalance(source, false),
+    });
     return {
       lines: note.resolved_lines.map((line, index) => ({
         description: line.item.description,
@@ -515,6 +522,22 @@ export class CreditNotesService {
       tax_amount: Number(note.tax_amount),
       total_amount: Number(note.total_amount),
     };
+  }
+
+  /**
+   * Saldo por línea para que la última nota tome los centavos del descuento y
+   * del impuesto adicional; sin ninguno de los dos no hace falta leerlo.
+   */
+  private async closingBalance(source: NoteSourceInvoiceSnapshot, require_accepted = true) {
+    const leaves_cents =
+      new Prisma.Decimal(source.discount_amount ?? 0).gt(0) ||
+      source.invoice_items.some((item) => new Prisma.Decimal(item.discount_amount ?? 0).gt(0)) ||
+      source.invoice_taxes.some(
+        (tax) => tax.is_inclusive !== true && new Prisma.Decimal(tax.tax_amount ?? 0).gt(0),
+      );
+    return leaves_cents
+      ? (await this.credit_note_balance.remaining(source.id, undefined, require_accepted))?.lines
+      : undefined;
   }
 
   /** Foto fiscal de la factura y las unidades de medida que se le declararon. */
@@ -757,10 +780,29 @@ export class CreditNotesService {
       unit_price: Number(item.unit_price),
       ...(item.unit_code && isDianUnitCode(item.unit_code.trim()) ? { unit_code: item.unit_code.trim() } : {}),
     }));
-    const recalculated = recalculateNote(this.calculator, source, selection, options);
+    const recalculated = recalculateNote(this.calculator, source, selection, {
+      ...options,
+      copy_full_line_tax: note_type === 'credit_note',
+    });
     const remaining = note_type === 'credit_note'
       ? await this.credit_note_balance.remaining(source.id)
       : null;
+    // Descuento e impuesto de la nota que cierra cada línea, con la misma regla que la crea.
+    const closingLines = (item: CreateInvoiceNoteItemDto) =>
+      lineClosings(remaining?.lines.get(item.source_invoice_item_id)).map(({ quantity }) => {
+        const [line] = resolveNoteSourceLines(
+          source,
+          [{ ...item, quantity: Number(quantity) }],
+          { ...options, remaining_lines: remaining?.lines },
+        );
+        return {
+          quantity: quantity.toString(),
+          discount_amount: line.item.discount_amount.toString(),
+          tax_amount: line.calculator_input.frozen_quotas
+            ? this.calculator.calculate({ items: [line.calculator_input] }).lines[0].tax_amount
+            : null,
+        };
+      });
     return {
       invoice_id: source.id,
       note_type,
@@ -786,6 +828,11 @@ export class CreditNotesService {
           remaining_quantity: remainingLine?.remaining_quantity.toString() ?? null,
           remaining_base: remainingLine?.remaining_base.toString() ?? null,
           remaining_total: remainingLine?.remaining_total.toString() ?? null,
+          closing_lines: closingLines(selection[index]),
+          // Cuota copiada de la factura: la pantalla muestra lo que se guardará.
+          full_line_tax: line.calculator_input.frozen_quotas
+            ? (calculatedLine?.tax_amount ?? null)
+            : null,
         };
       }),
       warnings: source.operation_type === '09'
@@ -1013,7 +1060,13 @@ export class CreditNotesService {
       this.calculator,
       source,
       refund_selection?.items ?? (dto.items as readonly CreateInvoiceNoteItemDto[] | undefined),
-      options,
+      type === 'credit_note' && dto.items !== undefined
+        ? {
+            ...options,
+            copy_full_line_tax: true,
+            remaining_lines: await this.closingBalance(source),
+          }
+        : options,
     );
     let foreignTotalAmount = related_invoice.foreign_total_amount;
     const isExactTotal = dto.items === undefined && !refund_link;
@@ -2190,7 +2243,7 @@ export function derivePartialNoteLinesViaKernel(
     if (!kernel.closed_exactly) {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_CALC_005,
-        `La línea ${index + 1}${item.description ? ` («${item.description}»)` : ''} con precio impuesto-incluido no puede cerrar al total de ${kernel.gross.toString()}: base más cuotas truncadas llega a ${kernel.closed_total.toString()}. Ajusta el precio o el descuento en 1 centavo y vuelve a intentarlo; re-guardar el mismo importe repite el mismo rechazo.`,
+        `La línea ${index + 1}${item.description ? ` («${item.description}»)` : ''}: el valor de ${kernel.gross.toString()} con impuesto incluido no se puede repartir entre base e impuesto con las tarifas elegidas. Revisa la tarifa de cada impuesto de esa línea y vuelve a intentarlo; no se gastó numeración.`,
         {
           line_index: index,
           expected: kernel.gross.toString(),

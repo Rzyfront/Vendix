@@ -4609,7 +4609,7 @@ export const ErrorCodes = {
     code: 'INVOICING_CALC_005',
     httpStatus: 422,
     devMessage:
-      'Invoice line with tax-included price cannot close to the charged total (unreachable gross); adjust the price or discount so base plus truncated quotas equal it',
+      'Invoice line with tax-included price cannot close to the charged total (unreachable gross); check the tax rates of that line',
   },
   /**
    * La línea trae entradas numéricas INVÁLIDAS (A.2, fail-closed): no finitas,

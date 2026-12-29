@@ -1508,7 +1508,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
    * requisitos, nunca solo en un sitio.
    */
   INVOICING_CALC_005:
-    'Ese importe con esos impuestos no cierra al centavo: ni moviendo la base de a 1 centavo la base más los impuestos iguala el precio cobrado, así que el documento se detuvo antes de tomar consecutivo y no se gastó numeración. Ajusta el precio, la cantidad o el descuento en 1 centavo y vuelve a intentarlo; re-guardar el mismo importe repite el mismo rechazo.',
+    'Los impuestos de una línea no se pueden repartir dentro de su valor. El documento se detuvo antes de tomar consecutivo y no se gastó numeración. Abre la línea señalada, revisa la tarifa de cada impuesto y vuelve a guardar: no hace falta cambiar el precio.',
   /**
    * Entrada inválida en la línea (A.3, hermano de `CALC_005`). El servidor
    * detuvo el documento ANTES de numerar porque un número no es utilizable

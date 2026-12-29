@@ -1,3 +1,4 @@
+import { absorbInclusiveLine, dianLineExtension } from '@money-kernel/dian-money';
 import {
   aggregatePreviewTaxBreakdown,
   aggregatePreviewTotals,
@@ -66,8 +67,9 @@ describe('invoice-line-math — price_unit_quantity (D.10)', () => {
       });
 
       expect(math.gross).toBe(1500);
-      expect(math.base).toBeCloseTo(1500 / 1.19, 10);
-      expect(math.taxInclusive).toBeCloseTo(1500 - 1500 / 1.19, 10);
+      // En centavos, como el servidor: 1260.51 + trunc(239.4969) = 1500.00.
+      expect(math.base).toBe(1260.51);
+      expect(math.taxInclusive).toBe(239.49);
       // El total no cambia por despejar: 1500 sigue siendo lo que paga el cliente.
       expect(math.total).toBeCloseTo(1500, 10);
     });
@@ -241,10 +243,10 @@ describe('invoice-line-math — preview en centavos con trunc+absorb (A.3)', () 
     });
   });
 
-  describe('residuo inalcanzable: closest-below sin colgar ni sobrecobrar', () => {
-    it('$17 con INC 8 % ⇒ 15.74 + 1.25 = 16.99 con residuo 1 (F-039/ADR-04)', () => {
-      // f(15.74) = 16.99; f(15.75) = 17.01 > 17: el bruto es INALCANZABLE.
-      // Se persiste lo mejor con f ≤ bruto y se expone el residuo. El timeout
+  describe('centavo suelto: va a la cuota de mayor tarifa (QUI-1490)', () => {
+    it('$17 con INC 8 % ⇒ 15.74 + 1.26 = 17.00 (F-039)', () => {
+      // f(15.74) = 16.99; f(15.75) = 17.01 > 17: la tarifa no lo
+      // alcanza y el centavo va a la cuota, como en el motor. El timeout
       // es la prueba de terminación: un loop de igualdad abierto colgaría acá.
       const math = computeLineMath({
         quantity: 1,
@@ -252,29 +254,82 @@ describe('invoice-line-math — preview en centavos con trunc+absorb (A.3)', () 
         taxes: [incl(8)],
       });
       expect(math.base).toBe(15.74);
-      expect(math.taxInclusive).toBe(1.25);
-      expect(math.total).toBe(16.99);
-      expect(math.total).toBeLessThanOrEqual(17);
-      expect(math.unclosedResidualCents).toBe(1);
+      expect(math.taxInclusive).toBe(1.26);
+      expect(math.total).toBe(17);
+      expect(math.settledCents).toBe(1);
+      expect(math.unclosedResidualCents).toBe(0);
     }, 10000);
 
-    it('$3.000 con IVA 19 % + INC 8 % dentro ⇒ 2362.21 + 448.81 + 188.97 = 2999.99', () => {
+    for (const [quantity, unit_price] of [[4, 40000], [2, 80000], [1, 160000]]) {
+      it(`${quantity} × $${unit_price} con IVA incluido ⇒ 134453.78 + 25546.22 = 160000`, () => {
+        const math = computeLineMath({ quantity, unit_price, taxes: [iva19Incl()] });
+        expect(math.base).toBe(134453.78);
+        expect(math.taxInclusive).toBe(25546.22);
+        expect(math.total).toBe(160000);
+      });
+    }
+
+    it('$3.000 con IVA 19 % + INC 8 % dentro ⇒ 2362.21 + 448.82 + 188.97 = 3000', () => {
       // B0 = trunc(3000/1.27) = 2362.20; f(B0) = 2998.98… en detalle:
       // 2362.20 + trunc(448.818) + trunc(188.976) = 2999.98.
       // +1¢: 2362.21 + 448.81 + 188.97 = 2999.99 ✓.
-      // +2¢ salta a 3000.01 (overshoot): multi-tasa avanza de a 1+k.
+      // +2¢ saltaría a 3000.01: el centavo va al IVA, la tarifa mayor.
       const math = computeLineMath({
         quantity: 1,
         unit_price: 3000,
         taxes: [iva19Incl(), incl(8)],
       });
       expect(math.base).toBe(2362.21);
-      expect(math.taxes[0].cents).toBe(44881);
+      expect(math.taxes[0].cents).toBe(44882);
       expect(math.taxes[1].cents).toBe(18897);
-      expect(math.total).toBe(2999.99);
-      expect(math.total).toBeLessThanOrEqual(3000);
-      expect(math.unclosedResidualCents).toBe(1);
+      expect(math.total).toBe(3000);
+      expect(math.unclosedResidualCents).toBe(0);
     });
+  });
+
+  // Esta pantalla repite la regla en centavos enteros: si cambia en el núcleo y
+  // no aquí (o al revés), se nota en esta comparación.
+  describe('paridad con el núcleo que guarda la factura (QUI-1490)', () => {
+    const cases: Array<[string, TaxSelection[]]> = [
+      ['IVA 19 %', [iva19Incl()]],
+      ['IVA 5 %', [iva19Incl({ rate: 5 })]],
+      ['INC 8 %', [incl(8)]],
+      ['IVA 19 % + INC 8 %', [incl(8), iva19Incl()]],
+      ['IVA 19 % dentro + INC 8 % fuera', [iva19Incl(), incl(8, { is_inclusive: false })]],
+    ];
+    const lines = [
+      ...Array.from({ length: 291 }, (_, i) => ({ quantity: 1, unit_price: 10000 + i * 1000 })),
+      { quantity: 4, unit_price: 40000 },
+      { quantity: 3, unit_price: 50000, discount_amount: 10000 },
+      { quantity: 1.3333, unit_price: 45990 },
+      { quantity: 0.1111, unit_price: 45990 },
+      { quantity: 5, unit_price: 18000, price_unit_quantity: 12 },
+    ];
+
+    for (const [name, taxes] of cases) {
+      it(`${name}: misma base, mismas cuotas y mismo centavo suelto`, () => {
+        const different = lines.filter((line) => {
+          const screen = computeLineMath({ ...line, taxes });
+          const saved = absorbInclusiveLine({
+            gross: dianLineExtension(line),
+            rates: taxes.map((tax) => ({
+              rate: tax.rate,
+              rate_basis: 'percent',
+              tax_type: tax.tax_type,
+              is_inclusive: tax.is_inclusive === true,
+            })),
+          });
+          return (
+            screen.baseCents !== saved.base.times(100).toNumber() ||
+            screen.settledCents !== saved.settled_cents ||
+            screen.taxes.some(
+              (tax, index) => tax.cents !== saved.quotas[index].quota.times(100).toNumber(),
+            )
+          );
+        });
+        expect(different).toEqual([]);
+      });
+    }
   });
 
   describe('mixto: primero se despeja, lo adicional suma encima', () => {

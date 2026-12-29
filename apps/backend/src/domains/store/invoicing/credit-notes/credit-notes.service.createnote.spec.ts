@@ -560,11 +560,11 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     });
   });
 
-  it('P0 — 3×1300 INC: aplica el truncamiento fiscal canónico de las cuotas', async () => {
-    // 1203.70 × 8% = 96.296; el motor fiscal trunca cada cuota a 96.29.
-    // La fuente conserva su snapshot histórico firmado (96.30 por línea);
-    // la selección parcial recalculada deriva cuotas canónicas. El payload sólo
-    // elige líneas y valores comerciales, nunca fija tax_amount/taxes.
+  it('P0 — 3×1300 INC: las líneas completas copian la cuota de la factura y la anulan exacta (QUI-1490)', async () => {
+    // 1203.70 × 8% = 96.296: truncada daría 96.29 y la nota anularía 3899.97 de
+    // 3900. Cada línea va completa y sin cambios, así que copia los 96.30 de la
+    // factura. El payload sólo elige líneas y valores comerciales, nunca fija
+    // tax_amount/taxes.
     const parent = baseParent({
       id: 7100,
       subtotal_amount: money(3611.1),
@@ -603,8 +603,8 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     } as unknown as CreateCreditNoteDto);
 
     expect(note.subtotal_amount.toString()).toBe('3611.1');
-    expect(note.tax_amount.toString()).toBe('288.87');
-    expect(note.total_amount.toString()).toBe('3899.97');
+    expect(note.tax_amount.toString()).toBe('288.9');
+    expect(note.total_amount.toString()).toBe('3900');
   });
 
   it('rejects client-supplied fiscal taxes before numbering', async () => {
@@ -884,8 +884,8 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     // `credit-notes.b1-partial-kernel.spec.ts` («NC parcial de plato +
     // Envío»); acá se prueba que el SERVICIO persiste el vínculo
     // `invoice_taxes.invoice_item_id` contra los ids NUEVOS de la nota.
-    // El snapshot fuente preserva IVA histórico 2394.96; la selección parcial
-    // recalcula la cuota canónica 2394.95 sobre la base seleccionada.
+    // El plato cambia de precio y se recalcula; el envío va completo y copia el
+    // IVA de la factura, 2394.96 (QUI-1490).
     const parent = baseParent({
       id: 7400,
       subtotal_amount: money(62605.04),
@@ -971,7 +971,7 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     expect(incRow.taxable_amount.toString()).toBe('25000');
     expect(incRow.tax_amount.toString()).toBe('2000');
     expect(ivaRow.taxable_amount.toString()).toBe('12605.04');
-    expect(ivaRow.tax_amount.toString()).toBe('2394.95');
+    expect(ivaRow.tax_amount.toString()).toBe('2394.96');
   });
 
   it('P1 — factura legada con is_inclusive=true pero unit_price ya en forma BASE: no vuelve a despejar el impuesto', async () => {
