@@ -10,6 +10,7 @@ import { PrintJob, PrintSummary } from './vendix-print.models';
 const PRINTER = { id: 7, name: 'Cocina', paper_width_mm: 80, agent_name: 'PC caja', is_available: true, is_online: true };
 const summary = (over: Partial<PrintSummary> = {}): PrintSummary => ({
   direct_formats: [],
+  this_agent: null,
   needs_attention: 0,
   waiting_offline: 0,
   printers: [],
