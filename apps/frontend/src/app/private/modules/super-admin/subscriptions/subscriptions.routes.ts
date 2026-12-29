@@ -106,6 +106,13 @@ export const SUBSCRIPTIONS_ROUTES: Routes = [
         redirectTo: '/super-admin/fiscal/invoicing',
       },
       {
+        path: 'ai-rates',
+        loadComponent: () =>
+          import('./pages/ai-rates/ai-rates.component').then(
+            (c) => c.AiRatesComponent,
+          ),
+      },
+      {
         path: 'metrics',
         loadComponent: () =>
           import(

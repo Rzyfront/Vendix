@@ -156,7 +156,13 @@ describe('AIEngineService planGate state_only (importador §8.2, u1-02)', () => 
     expect(access.canUseModule).toHaveBeenCalledWith(STORE_ID, 'imports');
     expect(pool.assertAvailable).toHaveBeenCalledWith(STORE_ID);
     expect(pool.consume).toHaveBeenCalledTimes(1);
-    expect(pool.consume).toHaveBeenCalledWith(STORE_ID, 1200, expect.stringMatching(/^req-1:.+:pool$/));
+    expect(pool.consume).toHaveBeenCalledWith(
+      STORE_ID,
+      1200,
+      expect.stringMatching(/^req-1:.+:pool$/),
+      undefined,
+      expect.objectContaining({ kind: 'document' }),
+    );
   });
 
   it('sin consumo de unidades async_queue con state_only (un Pro con 1.000 jobs no se agota por importar)', async () => {

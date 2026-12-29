@@ -118,12 +118,8 @@ import { PanelHistoryService } from '../../../../../../shared/services/panel-his
                 <div class="font-medium text-text-primary">
                   @if (!voice.enabled) {
                     No incluido en el plan
-                  } @else if (voice.cap_seconds === null) {
-                    {{ formatVoiceMinutes(voice.used_seconds) }} usados · Sin límite
                   } @else {
-                    {{ formatVoiceMinutes(voice.used_seconds) }} usados ·
-                    {{ formatVoiceMinutes(voice.remaining_seconds ?? 0) }} disponibles de
-                    {{ formatVoiceMinutes(voice.cap_seconds) }}
+                    {{ formatVoiceMinutes(voice.used_seconds) }} usados · salen del saldo de IA
                   }
                 </div>
               </div>

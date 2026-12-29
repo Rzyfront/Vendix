@@ -11,6 +11,8 @@ import { AIEntitlementsResolverService } from './services/ai-entitlements-resolv
 import { AIEntitlementsShadowService } from './services/ai-entitlements-shadow.service';
 import { AgentQuotaService } from './services/agent-quota.service';
 import { AiPoolService } from './services/ai-pool.service';
+import { AiPoolRatesService } from './services/ai-pool-rates.service';
+import { AiPoolDetailService } from './services/ai-pool-detail.service';
 import { SubscriptionStateService } from './services/subscription-state.service';
 import { SubscriptionAccessController } from './controllers/subscription-access.controller';
 import { StoreSubscriptionsController } from './controllers/store-subscriptions.controller';
@@ -88,6 +90,9 @@ import { NotificationsModule } from '../notifications/notifications.module';
     AIEntitlementsShadowService,
     AgentQuotaService,
     AiPoolService,
+    // QUI-1477 — equivalencias del saldo único y su detalle.
+    AiPoolRatesService,
+    AiPoolDetailService,
     SubscriptionStateService,
     AiAccessGuard,
     StoreOperationsGuard,
@@ -140,6 +145,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     AiTopupService,
   ],
   exports: [
+    AiPoolRatesService,
     AiTopupService,
     SubscriptionResolverService,
     SubscriptionAccessService,

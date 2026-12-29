@@ -351,7 +351,7 @@ describe('VexiRealtimeService G session authority', () => {
   let preview: jest.Mock;
   let read: jest.Mock;
   let router: ToolRouterService;
-  let subscription: { consumeAIQuota: jest.Mock };
+  let pool: { consumeUse: jest.Mock; assertAvailable: jest.Mock };
   let session: any;
   let authority: any;
   const run = <T>(fn: () => T) =>
@@ -589,12 +589,15 @@ describe('VexiRealtimeService G session authority', () => {
       executePlanningTool: jest.fn().mockResolvedValue('{"ok":true}'),
       recordResult: jest.fn().mockResolvedValue(undefined),
     };
-    subscription = { consumeAIQuota: jest.fn().mockResolvedValue(undefined) };
+    pool = {
+      consumeUse: jest.fn().mockResolvedValue(0),
+      assertAvailable: jest.fn().mockResolvedValue(undefined),
+    };
     service = new VexiRealtimeService(
       {} as any,
       {} as any,
       registry,
-      subscription as any,
+      pool as any,
       consent as any,
       authorityService as any,
       router,
@@ -963,7 +966,7 @@ describe('VexiRealtimeService G session authority', () => {
       {} as any,
       {} as any,
       registry,
-      subscription as any,
+      pool as any,
       consent as any,
       authorityService as any,
       router,
@@ -1217,7 +1220,7 @@ describe('VexiRealtimeService G session authority', () => {
       {} as any,
       {} as any,
       registry,
-      subscription as any,
+      pool as any,
       consent as any,
       authorityService as any,
       router,
@@ -1268,7 +1271,7 @@ describe('VexiRealtimeService G session authority', () => {
       {} as any,
       {} as any,
       registry,
-      subscription as any,
+      pool as any,
       consent as any,
       authorityService as any,
       router,
@@ -1302,7 +1305,7 @@ describe('VexiRealtimeService G session authority', () => {
       {} as any,
       {} as any,
       registry,
-      subscription as any,
+      pool as any,
       consent as any,
       authorityService as any,
       router,
@@ -1325,11 +1328,12 @@ describe('VexiRealtimeService G session authority', () => {
 
   it('uses a stable server session id when closing the billing loop', async () => {
     await run(() => service.closeSession(sessionId, 13));
-    expect(subscription.consumeAIQuota).toHaveBeenCalledWith(
+    expect(pool.consumeUse).toHaveBeenCalledWith(
       1,
-      'realtime_voice',
+      'voice',
       13,
       `vexi-voice-${sessionId}`,
+      expect.any(Object),
     );
     expect(consent.closeSessionForBilling).toHaveBeenCalledWith(sessionId);
     expect(consent.closeSession).not.toHaveBeenCalled();
@@ -1343,11 +1347,12 @@ describe('VexiRealtimeService G session authority', () => {
       ),
     ).rejects.toThrow('session_unavailable');
     await run(() => service.closeSession(sessionId, 300));
-    expect(subscription.consumeAIQuota).toHaveBeenCalledWith(
+    expect(pool.consumeUse).toHaveBeenCalledWith(
       1,
-      'realtime_voice',
+      'voice',
       300,
       `vexi-voice-${sessionId}`,
+      expect.any(Object),
     );
     expect(read).not.toHaveBeenCalled();
   });
@@ -1360,7 +1365,7 @@ describe('VexiRealtimeService G session authority', () => {
     await expect(
       run(() => service.closeSession(sessionId, 10)),
     ).rejects.toThrow('session_unavailable');
-    expect(subscription.consumeAIQuota).toHaveBeenCalledTimes(1);
+    expect(pool.consumeUse).toHaveBeenCalledTimes(1);
   });
 
   it('does not charge a foreign or pipeline session through the realtime close', async () => {
@@ -1373,6 +1378,6 @@ describe('VexiRealtimeService G session authority', () => {
     await expect(
       run(() => service.closeSession(sessionId, 10)),
     ).rejects.toThrow('session_unavailable');
-    expect(subscription.consumeAIQuota).not.toHaveBeenCalled();
+    expect(pool.consumeUse).not.toHaveBeenCalled();
   });
 });

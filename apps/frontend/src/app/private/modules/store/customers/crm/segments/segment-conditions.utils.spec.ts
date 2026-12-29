@@ -1,4 +1,14 @@
-import { GroupDraft, usedFieldValues, withMissingOptions } from './segments.utils';
+import {
+  GroupDraft,
+  draftFromFilter,
+  filterFromDraft,
+  offeredOptions,
+  operatorsOf,
+  fieldDef,
+  stageOptions,
+  usedFieldValues,
+  withMissingOptions,
+} from './segments.utils';
 import {
   ConditionLabels,
   SEGMENT_TEMPLATES,
@@ -6,12 +16,15 @@ import {
   draftFromTemplate,
   filterFromConditions,
   newCondition,
+  pipelineSegmentPreset,
   segmentSentence,
+  stageSegmentPreset,
 } from './segment-conditions.utils';
 
 const labels: ConditionLabels = {
   tags: new Map([['4', 'Mayorista']]),
   stages: new Map([['12', 'Negociación']]),
+  pipelines: new Map([['1', 'Ventas'], ['2', 'Postventa']]),
   ads: new Map([['7', 'Black Friday']]),
   adCampaigns: new Map([['3', 'Navidad']]),
   money: (amount) => `$${amount.toLocaleString('es-CO')}`,
@@ -100,9 +113,9 @@ describe('segment conditions (QUI-1134)', () => {
     const filter = filterFromConditions(draft)!;
     const reopened = conditionsFromFilter(filter)!;
     expect(reopened.op).toBe('or');
-    expect(reopened.conditions.map(({ kind, value }) => ({ kind, value }))).toEqual(
-      draft.conditions.map(({ kind, value }) => ({ kind, value })),
-    );
+    const shape = (items: typeof draft.conditions) =>
+      items.map(({ kind, value, values }) => ({ kind, value, values }));
+    expect(shape(reopened.conditions)).toEqual(shape(draft.conditions));
     expect(filterFromConditions(reopened)).toEqual(filter);
   });
 
@@ -132,9 +145,9 @@ describe('segment conditions (QUI-1134)', () => {
         { field: 'meta_ad_campaign', cmp: 'eq', value: 3 },
       ],
     });
-    expect(conditionsFromFilter(filter)?.conditions.map((c) => [c.kind, c.value])).toEqual([
-      ['from_ad', '7'],
-      ['from_ad_campaign', '3'],
+    expect(conditionsFromFilter(filter)?.conditions.map((c) => [c.kind, c.values])).toEqual([
+      ['from_ad', ['7']],
+      ['from_ad_campaign', ['3']],
     ]);
     expect(segmentSentence(draft, labels)).toBe(
       'Clientes que llegaron por el anuncio «Black Friday» y llegaron por la campaña «Navidad».',
@@ -171,5 +184,85 @@ describe('saved ad rules whose ad or campaign was deleted (QUI-1216)', () => {
       { value: '8', label: '(campaña eliminada)' },
     ]);
     expect(withMissingOptions(options, [], '(campaña eliminada)')).toEqual(options);
+  });
+});
+
+describe('segments by whole pipeline and several values (QUI-1480)', () => {
+  it('counts only open opportunities unless the user adds won or lost ones', () => {
+    const open = { op: 'and' as const, conditions: [newCondition('pipeline', '1')] };
+    expect(filterFromConditions(open)?.rules).toEqual([{ field: 'pipeline', cmp: 'eq', value: 1 }]);
+    expect(segmentSentence(open, labels)).toBe('Clientes que tienen una oportunidad abierta en el pipeline «Ventas».');
+
+    const won = { op: 'and' as const, conditions: [newCondition('without_pipeline', ['1', '2'], ['won', 'open'])] };
+    const filter = filterFromConditions(won);
+    expect(filter?.rules).toEqual([
+      { field: 'pipeline', cmp: 'not_in', value: [1, 2], statuses: ['open', 'won'] },
+    ]);
+    expect(segmentSentence(won, labels)).toBe(
+      'Clientes que no tienen una oportunidad abierta o ganada en ninguno de los pipelines «Ventas» o «Postventa».',
+    );
+    expect(filterFromConditions(conditionsFromFilter(filter)!)).toEqual(filter);
+  });
+
+  it('takes several values and reopens them', () => {
+    const draft = {
+      op: 'and' as const,
+      conditions: [newCondition('without_tag', ['4', '5']), newCondition('city', ['Cali', 'Pasto'])],
+    };
+    const filter = filterFromConditions(draft);
+    expect(filter?.rules).toEqual([
+      { field: 'tag', cmp: 'not_in', value: [4, 5] },
+      { field: 'city', cmp: 'in', value: ['Cali', 'Pasto'] },
+    ]);
+    expect(filterFromConditions(conditionsFromFilter(filter)!)).toEqual(filter);
+  });
+
+  it('keeps the meaning of an old «stage is not X» and never offers it for new rules', () => {
+    const old = { op: 'and' as const, rules: [{ field: 'stage', cmp: 'neq' as const, value: 12 }] };
+    expect(conditionsFromFilter(old)).toBeNull();
+    expect(filterFromDraft(draftFromFilter(old)!)).toEqual(old);
+    const stage = fieldDef('stage')!;
+    expect(operatorsOf(stage, 'neq')).toContain('neq');
+    expect(operatorsOf(stage, 'in')).not.toContain('neq');
+  });
+
+  it('opens «es» and «no es» of the other fields as lists', () => {
+    const draft = draftFromFilter({
+      op: 'and',
+      rules: [
+        { field: 'owner', cmp: 'neq', value: 8 },
+        { field: 'pipeline', cmp: 'in', value: [1], statuses: ['lost'] },
+      ],
+    })!;
+    expect(draft.rules.map((rule) => [rule.cmp, rule.multi])).toEqual([
+      ['not_in', ['8']],
+      ['in', ['1']],
+    ]);
+    expect(filterFromDraft(draft)?.rules[1]).toEqual({
+      field: 'pipeline', cmp: 'in', value: [1], statuses: ['lost'],
+    });
+  });
+
+  it('shows the pipeline of each stage; an inactive one only if the segment already uses it', () => {
+    const options = stageOptions([
+      { id: 1, name: 'Ventas', stages: [{ id: 11, name: 'Nuevo' }, { id: 12, name: 'Vieja', is_active: false }] },
+      { id: 2, name: 'Postventa', stages: [{ id: 21, name: 'Nuevo' }] },
+    ]);
+    expect(offeredOptions(options, [], '').map((option) => [option.label, option.detail])).toEqual([
+      ['Nuevo', 'Ventas'],
+      ['Nuevo', 'Postventa'],
+    ]);
+    expect(offeredOptions(options, ['12'], '').map((option) => option.chipLabel)).toContain('Ventas · Vieja');
+  });
+
+  it('suggests the name and the condition from a pipeline or a stage', () => {
+    expect(pipelineSegmentPreset({ id: 1, name: 'Ventas' })).toEqual({
+      name: 'Pipeline Ventas',
+      filter: { op: 'and', rules: [{ field: 'pipeline', cmp: 'eq', value: 1 }] },
+    });
+    expect(stageSegmentPreset({ name: 'Ventas' }, { id: 11, name: 'Nuevo' })).toEqual({
+      name: 'Ventas · Nuevo',
+      filter: { op: 'and', rules: [{ field: 'stage', cmp: 'eq', value: 11 }] },
+    });
   });
 });

@@ -22,6 +22,7 @@ import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
 import { normalizeText } from '../../utils/highlight-parts';
+import { nextActiveIndex, opensUpward, revealActiveOption } from '../../utils/list-navigation.util';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 import { AppImageDirective } from '../../directives/app-image.directive';
 
@@ -121,6 +122,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
                     type="text"
                     [ngModel]="searchTerm()"
                     (ngModelChange)="onSearch($event)"
+                    (keydown)="onSearchKeydown($event)"
                     class="w-full px-3 py-1.5 text-sm border border-border rounded-lg
                            hover:border-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-ring)] focus:border-[var(--color-primary)]
                            bg-[var(--color-surface)] text-[var(--color-text-primary)]"
@@ -133,7 +135,11 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
                       type="button"
                       [disabled]="option.disabled"
                       (click)="selectOption(option)"
-                      class="w-full px-3 py-2 text-left text-sm flex items-center gap-2 transition-colors
+                      [attr.data-active]="$index === activeIndex()"
+                      [class.ring-2]="$index === activeIndex()"
+                      [class.ring-inset]="$index === activeIndex()"
+                      [class.ring-primary]="$index === activeIndex()"
+                      class="w-full scroll-mt-14 px-3 py-2 text-left text-sm flex items-center gap-2 transition-colors
                              hover:bg-primary-50 disabled:opacity-50 disabled:cursor-not-allowed"
                       [class.bg-primary-50]="option.value == selectedValue()"
                       [class.font-semibold]="option.value == selectedValue()"
@@ -329,6 +335,8 @@ export class SelectorComponent implements ControlValueAccessor {
   // --- Searchable mode state ---
   readonly isOpen = signal<boolean>(false);
   readonly searchTerm = signal<string>('');
+  /** Opción resaltada con el teclado en el modo searchable; -1 = ninguna. */
+  readonly activeIndex = signal(-1);
   /**
    * When true the panel opens ABOVE the trigger (drop-up) so it is not
    * clipped by the viewport. Default false keeps the historic below
@@ -447,6 +455,7 @@ export class SelectorComponent implements ControlValueAccessor {
     if (!this.isOpen()) {
       this.searchTerm.set('');
       this.renderLimit.set(OPTIONS_BATCH);
+      this.activeIndex.set(-1);
       if (this.remoteSearch()) this.searchChange.emit('');
       this.dropUp.set(this.shouldOpenUpward());
     }
@@ -460,16 +469,9 @@ export class SelectorComponent implements ControlValueAccessor {
    * flips out-of-bounds tooltips.
    */
   private shouldOpenUpward(): boolean {
-    const hostEl = this.elementRef.nativeElement as HTMLElement | undefined;
-    if (!hostEl) return false;
-    const rect = hostEl.getBoundingClientRect();
-    const viewportHeight =
-      typeof window !== 'undefined' ? window.innerHeight : 0;
-    const spaceBelow = viewportHeight - rect.bottom;
-    const spaceAbove = rect.top;
-    return (
-      spaceBelow < this.panelEstimatedHeight * this.uiScale.factor() &&
-      spaceAbove > spaceBelow
+    return opensUpward(
+      this.elementRef.nativeElement as HTMLElement | undefined,
+      this.panelEstimatedHeight * this.uiScale.factor(),
     );
   }
 
@@ -486,7 +488,28 @@ export class SelectorComponent implements ControlValueAccessor {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.renderLimit.set(OPTIONS_BATCH);
+    // En búsqueda remota las opciones aún son las del texto anterior.
+    this.activeIndex.set(term?.trim() && !this.remoteSearch() ? 0 : -1);
     if (this.remoteSearch()) this.searchChange.emit(term ?? '');
+  }
+
+  /** Flechas para moverse por la lista y Enter para elegir, sin salir del buscador. */
+  onSearchKeydown(event: KeyboardEvent): void {
+    const options = this.filteredOptions();
+    if (event.key === 'Enter') {
+      const active = options[this.activeIndex()];
+      if (!active) return;
+      event.preventDefault();
+      this.selectOption(active);
+      if (!this.isOpen()) this.triggerButton()?.nativeElement.focus();
+      return;
+    }
+    const next = nextActiveIndex(event.key, this.activeIndex(), options);
+    if (next === null) return;
+    event.preventDefault();
+    this.activeIndex.set(next);
+    if (next >= this.renderLimit()) this.renderLimit.update((limit) => limit + OPTIONS_BATCH);
+    revealActiveOption(this.elementRef.nativeElement);
   }
 
   /** Marca una URL de miniatura como fallida para caer al fallback. */

@@ -94,6 +94,9 @@ import {
   weightPayload,
 } from '../utils/line-units.util';
 import {
+  cartDiscountDisplay,
+  CartDiscountDisplay,
+  CartDiscountRows,
   cartGrossTotal,
   cartLineGross,
   discountedCartTotals,
@@ -935,6 +938,23 @@ export class PosCartService {
     () => this.cartState().summary.taxAmount,
   );
   readonly cartSummary = computed<CartSummary>(() => this.cartState().summary);
+  /** QUI-1472 — IVA por línea y descuentos como se muestran: suman las cifras del resumen. */
+  readonly discountDisplay = computed<CartDiscountDisplay>(() => {
+    const { items, appliedDiscounts, summary } = this.cartState();
+    return cartDiscountDisplay(items, appliedDiscounts, summary, this.promotionRules());
+  });
+
+  /** Las mismas cifras para la confirmación, que ya no tiene el carrito. */
+  savedDiscountRows(): CartDiscountRows {
+    const { amounts } = this.discountDisplay();
+    const rows: CartDiscountRows = { promotions: {}, coupon: null };
+    for (const discount of this.cartState().appliedDiscounts) {
+      const promotionId = discount.promotion_id ?? discount.code_promotion_id;
+      if (promotionId != null) rows.promotions[promotionId] = amounts[discount.id];
+      else if (this.isCodeDiscount(discount)) rows.coupon = amounts[discount.id];
+    }
+    return rows;
+  }
   readonly cartIsEmpty = computed<boolean>(
     () => this.cartState().items.length === 0,
   );

@@ -35,6 +35,7 @@ export const CRM_SEGMENTS_DISCOVERY_QUERIES_ES: Record<string, string[]> = {
     'guarda este filtro como segmento',
     'crea un segmento manual para mis clientes especiales',
     'actualiza el segmento de clientes VIP',
+    'crea un segmento con todos los clientes de un pipeline',
   ],
   delete_crm_segment: [
     'borra el segmento de prueba',

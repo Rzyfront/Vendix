@@ -32,7 +32,7 @@ function build(opts: { allowed?: boolean; target?: boolean; app?: Record<string,
   const extraction = { extract: jest.fn() };
   const aiPool = {
     check: jest.fn().mockResolvedValue({ allowed: opts.allowed ?? true }),
-    consume: jest.fn().mockResolvedValue(undefined),
+    consumeUse: jest.fn().mockResolvedValue(undefined),
   };
   const app =
     opts.app === undefined
@@ -71,8 +71,8 @@ describe('PaymentClassifierAdapter', () => {
       path: 'primary',
       data: { verdict: 'CONSISTENT', confidence: 0.9, reason: null },
     });
-    expect(aiPool.consume).toHaveBeenCalledTimes(1);
-    expect(aiPool.consume).toHaveBeenCalledWith(3, 40, 'cls:1:decisions');
+    expect(aiPool.consumeUse).toHaveBeenCalledTimes(1);
+    expect(aiPool.consumeUse).toHaveBeenCalledWith(3, 'classification', 1, 'cls:1:decisions');
     expect(extraction.extract).not.toHaveBeenCalled();
     const call = decisions.askChoice.mock.calls[0][0];
     expect(call.timeoutMs).toBe(10000);
@@ -93,7 +93,7 @@ describe('PaymentClassifierAdapter', () => {
     });
   });
 
-  it('H4 r4: decisions ok without usage charges an estimated minimum once, with the same key', async () => {
+  it('QUI-1477: decisions ok without usage still charges one classification, with the same key', async () => {
     const { adapter, decisions, aiPool } = build();
     decisions.askChoice.mockResolvedValue({ ok: true, choice: 'CONSISTENT', confidence: 0.9, tokens: 0, cost: 0 });
     const res = await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
@@ -101,9 +101,9 @@ describe('PaymentClassifierAdapter', () => {
     const call = decisions.askChoice.mock.calls[0][0];
     const expected = estimateDecisionsTokens(call.state, call.instructions, call.criteria);
     expect(expected).toBeGreaterThan(0);
-    expect(aiPool.consume).toHaveBeenCalledTimes(1);
-    expect(aiPool.consume).toHaveBeenCalledWith(3, expected, 'cls:1:decisions');
-    // The trace carries the charged amount, so the assistant ledger and the pool agree.
+    expect(aiPool.consumeUse).toHaveBeenCalledTimes(1);
+    expect(aiPool.consumeUse).toHaveBeenCalledWith(3, 'classification', 1, 'cls:1:decisions');
+    // The trace keeps the estimated tokens of the call for the ledger.
     expect((res as { calls: Array<{ tokens: number }> }).calls[0].tokens).toBe(expected);
   });
 
@@ -112,7 +112,7 @@ describe('PaymentClassifierAdapter', () => {
     decisions.askChoice.mockResolvedValue({ ok: false, reason: 'provider_error', tokens: 0, cost: 0 });
     extraction.extract.mockRejectedValue(new Error('down'));
     await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
-    expect(aiPool.consume).not.toHaveBeenCalled();
+    expect(aiPool.consumeUse).not.toHaveBeenCalled();
   });
 
   it('decisions timeout: falls back to chat with path fallback', async () => {
@@ -134,7 +134,7 @@ describe('PaymentClassifierAdapter', () => {
     });
     const content: string = extraction.extract.mock.calls[0][0].messages[0].content;
     expect(content).toBe(`${SOURCE_BANK_GUIDANCE}\n\n${PROMPT_INJECTION_GUARD}\n\n<data>\n${JSON.stringify(DATA)}\n</data>`);
-    expect(aiPool.consume).not.toHaveBeenCalled();
+    expect(aiPool.consumeUse).not.toHaveBeenCalled();
     expect((res as { calls: Array<{ app_key: string; ok: boolean }> }).calls.map((c) => [c.app_key, c.ok])).toEqual([
       ['payment_validation_classifier', false],
       ['payment_validation_classifier_chat', true],

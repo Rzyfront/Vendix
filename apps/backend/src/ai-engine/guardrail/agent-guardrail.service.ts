@@ -756,7 +756,7 @@ export class AgentGuardrailService {
         this.classifierState(input, s),
         instructions,
       );
-      await this.chargeDecisionsToPool(outcome.tokens);
+      if (outcome.ok) await this.chargeDecisionsToPool();
       return outcome;
     }
 
@@ -801,20 +801,22 @@ export class AgentGuardrailService {
 
   /**
    * Store AI pool (R19): the Decisions call bypasses `aiEngine.run`, so it
-   * adds its tokens itself. One classification per request: the dedup id is
+   * charges itself: one answered classification (QUI-1477). One classification per request: the dedup id is
    * stable for the request, so a retried request never counts twice.
    * Best-effort; never throws nor changes the verdict.
    */
-  private async chargeDecisionsToPool(tokens: number): Promise<void> {
+  private async chargeDecisionsToPool(): Promise<void> {
     const storeId = RequestContextService.getStoreId();
-    if (!this.aiPool || !storeId || !(tokens > 0)) return;
+    if (!this.aiPool || !storeId) return;
     try {
       const base =
         RequestContextService.getRequestId() ?? `internal-${randomUUID()}`;
-      await this.aiPool.consume(
+      await this.aiPool.consumeUse(
         storeId,
-        tokens,
+        'classification',
+        1,
         `${base}:guardrail-decisions:pool`,
+        { userId: RequestContextService.getUserId() ?? null },
       );
     } catch (error) {
       this.logger.warn(

@@ -192,7 +192,7 @@ export class KdsManagePageComponent implements OnInit {
   readonly voice = inject(KdsVoiceService);
   readonly voicePreferences = inject(KdsVoicePreferencesService);
   readonly voiceKinds = KDS_VOICE_KINDS;
-  /** QUI-1297: minutos de voz del plan (compartido entre Vex, Vexi y cocina). */
+  /** QUI-1477: voz usada en el mes entre Vex, Vexi y cocina; sale del saldo de IA. */
   readonly voiceQuotaMeter = signal<AgentUsageMeter | null>(null);
 
   readonly isVirtualKitchen = computed(
@@ -330,11 +330,6 @@ export class KdsManagePageComponent implements OnInit {
     if (minutes < 1) return 'menos de 1 min';
     const shown = minutes < 10 ? Math.round(minutes * 10) / 10 : Math.round(minutes);
     return `${shown.toLocaleString('es-CO', { maximumFractionDigits: 1 })} min`;
-  }
-
-  voiceQuotaRemaining(meter: AgentUsageMeter): number {
-    if (meter.cap === null) return 0;
-    return Math.max(0, meter.cap - meter.used);
   }
 
   reload(): void {

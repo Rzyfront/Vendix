@@ -12,7 +12,7 @@ import {
   offeredCapabilityTools,
   toolCallKey,
 } from './capability-tools';
-import { AI_TOOL_EVENT, SCOPE_MISSING_ERROR } from './workflow-capability-tools.service';
+import { AI_TOOL_EVENT, RECEIVABLE_METHOD_ERROR, SCOPE_MISSING_ERROR } from './workflow-capability-tools.service';
 import { WorkflowNonRetryableError, WorkflowUnconfirmedEffectError } from '../workflow-engine.types';
 
 const EXPENSE = workflowCapability('vendix.expense.create')!;
@@ -272,6 +272,27 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     await expect(kit.capabilityTools.confirmPending(instance().id, call_key, approver())).resolves.toMatchObject({
       status: 'done',
     });
+  });
+
+  it('«Cobrar cartera» without a clear method is asked back: not run and not left for approval', async () => {
+    const cap = workflowCapability('vendix.receivable.register_payment')!;
+    const collect = (mode: 'auto' | 'ask', payment_method?: string) =>
+      kit.capabilityTools.call({
+        instance: instance(),
+        stageKey: 'inicio',
+        tool: offeredCapabilityTools({ tools: [{ capability: cap.key, mode }] }, [cap.permission])[0],
+        rawArgs: JSON.stringify({ receivable_id: 31, amount: 50000, payment_method }),
+      });
+    for (const mode of ['auto', 'ask'] as const) {
+      await expect(collect(mode)).resolves.toEqual({
+        status: 'failed',
+        error: RECEIVABLE_METHOD_ERROR,
+        refused: 'invalid_args',
+      });
+    }
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    expect(toolEvents()).toHaveLength(0);
+    await expect(collect('auto', 'transferencia')).resolves.toMatchObject({ status: 'done' });
   });
 
   it('auto: arguments that are not JSON never reach the capability', async () => {

@@ -188,6 +188,7 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
         loose({
           cartState,
           cartSummary: signal(summary),
+          discountDisplay: signal({ lineTax: {}, amounts: {} }),
           isEmpty: of(false),
           updateCartItem,
           getPromotionTierProgress: () => [],
@@ -471,6 +472,7 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
         loose({
           cartState,
           cartSummary: signal(summary),
+          discountDisplay: signal({ lineTax: {}, amounts: {} }),
           isEmpty: of(false),
           updateCartItem,
           updatePlanLinePax,
@@ -672,6 +674,7 @@ describe('PosCartComponent · editar precio (QUI-1158 pulido)', () => {
           loose({
             cartState,
             cartSummary: signal(summary),
+          discountDisplay: signal({ lineTax: {}, amounts: {} }),
             isEmpty: of(false),
             updateCartItemPrice,
             planPriceEditHints,
@@ -772,6 +775,7 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
         loose({
           cartState,
           cartSummary: signal(summary),
+          discountDisplay: signal({ lineTax: {}, amounts: {} }),
           isEmpty: of(false),
           getPromotionTierProgress: () => [],
           setActivePromotions: () => undefined,

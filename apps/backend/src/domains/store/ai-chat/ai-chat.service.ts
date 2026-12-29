@@ -1190,8 +1190,9 @@ export class AIChatService {
     await this.assertVexTurnAccess(agentKey);
     await this.assertConversationFree(conversationId);
     // Solo al crear el turno, nunca en la revalidación del attach: el turno
-    // que gastó lo último de la bolsa tiene que poder reconectarse.
-    await this.assertTurnAiPool();
+    // que gastó lo último de la bolsa tiene que poder reconectarse. La
+    // continuación automática de una tarea es el mismo mensaje: puede terminar.
+    await this.assertTurnAiPool(dto.continuation === 'resume');
 
     // Solo hilos de Vex (los únicos que se borran de verdad): el adjunto del
     // primer turno se subió sin conversación y hay que atarlo a esta.
@@ -2639,6 +2640,7 @@ export class AIChatService {
           signal?.aborted === true ||
           !(await this.streamIntents.isCurrentTurn(conversationId, streamId)),
         ...{ signal },
+        ...(intent.continuation === 'resume' ? { continues_message: true } : {}),
         ...durableArgs,
       });
 
@@ -3019,9 +3021,12 @@ export class AIChatService {
         : safeDone;
       // P2-6: el cliente ve contexto y límite, nunca costos.
       const quota = await this.turnQuota(agentKey);
-      const withBudget: AIStreamChunk = quota
-        ? { ...withContext, quota }
-        : withContext;
+      const poolNotice = await this.turnPoolNotice(execution?.error_code);
+      const withBudget: AIStreamChunk = {
+        ...withContext,
+        ...(quota ? { quota } : {}),
+        ...(poolNotice ? { ai_pool_notice: poolNotice } : {}),
+      };
       yield assistantMessage
         ? { ...withBudget, message_id: assistantMessage.id }
         : withBudget;
@@ -3363,10 +3368,31 @@ export class AIChatService {
    * libera (`AI_POOL_001`). Reemplaza los cupos viejos de mensajes por día y
    * tokens de Vex (R22). El motor vuelve a chequear en cada llamada.
    */
-  private async assertTurnAiPool(): Promise<void> {
+  private async assertTurnAiPool(finishing = false): Promise<void> {
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId || !this.aiPool) return;
-    await this.aiPool.assertAvailable(storeId);
+    if (finishing) await this.aiPool.assertAvailable(storeId, { finishing });
+    else await this.aiPool.assertAvailable(storeId);
+  }
+
+  /**
+   * QUI-1473 — aviso de la bolsa de IA al cerrar la respuesta: falta poco para
+   * un tope, o se llenó y cuándo vuelve. Nunca le cuesta el cierre al turno.
+   */
+  private async turnPoolNotice(
+    errorCode: string | undefined,
+  ): Promise<AIStreamChunk['ai_pool_notice']> {
+    const storeId = RequestContextService.getContext()?.store_id;
+    // El turno que se cortó por el tope ya lo dice en su texto.
+    if (!storeId || !this.aiPool || errorCode === 'AI_POOL_001') return;
+    try {
+      return (await this.aiPool.noticeAfterMessage(storeId)) ?? undefined;
+    } catch (err: unknown) {
+      this.logger.warn(
+        `AI pool notice unavailable store=${storeId}: ${(err as Error)?.message}`,
+      );
+      return;
+    }
   }
 
   /**

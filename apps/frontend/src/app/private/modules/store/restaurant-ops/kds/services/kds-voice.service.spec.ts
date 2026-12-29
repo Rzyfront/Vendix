@@ -441,7 +441,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       .expectOne((r) => r.url.endsWith('/store/kds/voice'))
       .flush({ error_code: 'KDS_VOICE_QUOTA_EXHAUSTED' }, { status: 429, statusText: 'x' });
     await settle();
-    expect(voice.notice()?.message).toContain('cupo');
+    expect(voice.notice()?.message).toContain('sin saldo de IA');
 
     observe([ticket(1), ticket(2), ticket(3)]);
     expect(await answer()).toBe('Nuevo pedido para la mesa 3');

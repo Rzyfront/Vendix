@@ -25,8 +25,6 @@ export const FEATURE_LABELS: Record<string, string> = {
   daily_messages_cap: 'Mensajes de chat diarios',
   retention_days: 'Días de retención de chats',
   indexed_docs_cap: 'Documentos RAG indexados',
-  monthly_jobs_cap: 'Jobs async por mes',
-  monthly_voice_seconds_cap: 'Minutos de voz al mes',
   degradation: 'Modo de degradación',
 
   // feature_matrix top-level (informational; reserved for future expansion)

@@ -25,7 +25,12 @@ export interface ResolvedSegment {
   store_id: number;
   filter: SegmentGroup;
   from: Prisma.Sql;
+  /** Conditions behind each membership; only a saved segment has them. */
+  membership?: { rule: Prisma.Sql; manual: Prisma.Sql };
 }
+
+/** How a customer belongs to a segment. */
+export type SegmentMembershipVia = 'rule' | 'manual' | 'both';
 
 /** A saved segment: its rules (when `is_dynamic`) plus its manual members. */
 export interface SavedSegmentRef {
@@ -40,6 +45,7 @@ const RULE_QUERY_CONCURRENCY = 4;
 interface LoadedCompileContext {
   tagIds: Set<number>;
   stageIds: Set<number>;
+  pipelineIds: Set<number>;
   metaFields: Map<string, MetaFieldRef>;
   rfmMembers: Map<string, number[]>;
   timezone: string;
@@ -53,6 +59,7 @@ function mergeRequirements(all: SegmentRequirements[]): SegmentRequirements {
   return {
     tag_ids: union((req) => req.tag_ids),
     stage_ids: union((req) => req.stage_ids),
+    pipeline_ids: union((req) => req.pipeline_ids),
     owner_ids: union((req) => req.owner_ids),
     meta_keys: union((req) => req.meta_keys),
     rfm_segments: union((req) => req.rfm_segments),
@@ -68,6 +75,10 @@ export interface SegmentCustomerRow {
   last_name: string;
   email: string | null;
   phone: string | null;
+  legal_name: string | null;
+  person_type: string | null;
+  /** Only on a saved segment: a preview has no manual members. */
+  via?: SegmentMembershipVia;
   orders_count: number;
   total_spent: string;
   last_order_at: Date | null;
@@ -127,16 +138,34 @@ export class CrmSegmentQueryService {
     )`;
     let filter = MANUAL_SEGMENT_FILTER;
     let condition = member;
+    let rule = Prisma.sql`FALSE`;
     if (saved.is_dynamic) {
       const compiled = await this.compile(storeId, saved.filter, now);
       filter = compiled.filter;
+      rule = compiled.condition;
       condition = Prisma.sql`(${compiled.condition} OR ${member})`;
     }
     return {
       store_id: storeId,
       filter,
       from: segmentCustomersFrom(storeId, condition, customerIds),
+      membership: { rule, manual: member },
     };
+  }
+
+  /** Every customer of the store, with the same limits as a segment. */
+  storeCustomers(): ResolvedSegment {
+    const storeId = this.storeId();
+    return {
+      store_id: storeId,
+      filter: MANUAL_SEGMENT_FILTER,
+      from: segmentCustomersFrom(storeId, Prisma.sql`TRUE`),
+    };
+  }
+
+  /** The customers of `segment` that also match a {@link segmentCustomerSearch}. */
+  narrow(segment: ResolvedSegment, search: Prisma.Sql): ResolvedSegment {
+    return { ...segment, from: Prisma.sql`${segment.from} AND ${search}` };
   }
 
   /**
@@ -213,14 +242,15 @@ export class CrmSegmentQueryService {
     req: SegmentRequirements,
     now: Date,
   ): Promise<LoadedCompileContext> {
-    const [tagIds, stageIds, metaFields, rfmMembers, timezone] = await Promise.all([
+    const [tagIds, stageIds, pipelineIds, metaFields, rfmMembers, timezone] = await Promise.all([
       this.existingTags(req.tag_ids),
       this.existingStages(req.stage_ids),
+      this.existingPipelines(req.pipeline_ids),
       this.metaFields(req.meta_keys),
       this.rfmMembers(req.rfm_segments, now),
       resolveStoreTimezone(this.prisma, storeId),
     ]);
-    return { tagIds, stageIds, metaFields, rfmMembers, timezone };
+    return { tagIds, stageIds, pipelineIds, metaFields, rfmMembers, timezone };
   }
 
   private compileWith(
@@ -244,6 +274,14 @@ export class CrmSegmentQueryService {
         ErrorCodes.CRM_SEGMENT_001,
         `La etapa ${missingStages.join(', ')} no existe en esta tienda`,
         { path: 'filter', field: 'stage' },
+      );
+    }
+    const missingPipelines = req.pipeline_ids.filter((id) => !context.pipelineIds.has(id));
+    if (missingPipelines.length) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_SEGMENT_001,
+        `El pipeline ${missingPipelines.join(', ')} no existe en esta tienda`,
+        { path: 'filter', field: 'pipeline' },
       );
     }
     try {
@@ -298,9 +336,17 @@ export class CrmSegmentQueryService {
 
   /** Newest customers first; contact data masked without `contact:read`. */
   async page(segment: ResolvedSegment, page: number, limit: number) {
+    const via = segment.membership
+      ? Prisma.sql`CASE
+          WHEN NOT ${segment.membership.manual} THEN 'rule'
+          WHEN COALESCE((${segment.membership.rule}), FALSE) THEN 'both'
+          ELSE 'manual'
+        END AS "via",`
+      : Prisma.empty;
     const rows = await this.prisma.withoutScope().$queryRaw<SegmentCustomerRow[]>(
       Prisma.sql`
         SELECT u."id", u."first_name", u."last_name", u."email", u."phone",
+               u."legal_name", u."person_type"::text AS "person_type", ${via}
                COALESCE(os."orders_count", 0)::int AS "orders_count",
                COALESCE(os."total_spent", 0)::text AS "total_spent",
                os."last_order_at"
@@ -361,6 +407,15 @@ export class CrmSegmentQueryService {
       select: { id: true },
     });
     return new Set(found.map((stage) => stage.id));
+  }
+
+  private async existingPipelines(ids: number[]): Promise<Set<number>> {
+    if (!ids.length) return new Set();
+    const found = await this.prisma.crm_pipelines.findMany({
+      where: { id: { in: ids } },
+      select: { id: true },
+    });
+    return new Set(found.map((pipeline) => pipeline.id));
   }
 
   private async metaFields(keys: string[]): Promise<Map<string, MetaFieldRef>> {

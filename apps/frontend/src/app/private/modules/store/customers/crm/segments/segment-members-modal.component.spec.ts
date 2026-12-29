@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { ImportLauncher } from '../../../../../../shared/services/import-launcher.service';
@@ -18,7 +18,7 @@ import {
   settle,
 } from '../../../../../../shared/testing/import-entry.testing';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
-import { CrmSegment } from '../shared/crm-segments.interface';
+import { CrmSegment, SegmentCustomer, SegmentCustomersPage } from '../shared/crm-segments.interface';
 import { SegmentMembersModalComponent } from './segment-members-modal.component';
 
 const segment = (is_dynamic: boolean) => ({ id: 7, name: 'VIP', is_dynamic }) as CrmSegment;
@@ -28,7 +28,7 @@ describe('SegmentMembersModalComponent — «Agregar clientes» (QUI-1289)', () 
 
   const open = async (value: CrmSegment, canManage: boolean) => {
     const api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['segmentCustomers']);
-    api.segmentCustomers.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    api.segmentCustomers.and.returnValue(of({ data: [], total: 0, segmentTotal: 0, outside: null, page: 1, totalPages: 1 }));
     await TestBed.configureTestingModule({
       imports: [SegmentMembersModalComponent],
       providers: [
@@ -88,7 +88,7 @@ describe('SegmentMembersModalComponent · Importar y Carga con plantilla (u5-19)
         ...importEntryProviders(permissions),
         {
           provide: CrmSegmentsService,
-          useValue: { segmentCustomers: () => of({ data: [], total: 0, page: 1, totalPages: 1 }) },
+          useValue: { segmentCustomers: () => of({ data: [], total: 0, segmentTotal: 0, outside: null, page: 1, totalPages: 1 }) },
         },
       ],
     });
@@ -156,4 +156,145 @@ describe('SegmentMembersModalComponent · Importar y Carga con plantilla (u5-19)
     expect(open).toHaveBeenCalledOnceWith({ target: 'crm_segment_members' });
     expect(fixture.componentInstance.isOpen()).toBeFalse();
   });
+});
+
+/**
+ * Como dueño de una tienda, quiero buscar un cliente dentro de un segmento,
+ * para confirmar rápido si quedó incluido.
+ */
+describe('SegmentMembersModalComponent · buscar en el segmento (QUI-1481)', () => {
+  let fixture: ComponentFixture<SegmentMembersModalComponent>;
+  let api: jasmine.SpyObj<CrmSegmentsService>;
+  let changed: jasmine.Spy;
+
+  const customer = (id: number, first_name: string, via?: SegmentCustomer['via']): SegmentCustomer => ({
+    id,
+    first_name,
+    last_name: 'Gil',
+    email: `${id}@shop.co`,
+    phone: null,
+    orders_count: 0,
+    total_spent: '0',
+    last_order_at: null,
+    via,
+  });
+  const page = (value: Partial<SegmentCustomersPage>): SegmentCustomersPage => ({
+    data: [],
+    total: 0,
+    segmentTotal: 5000,
+    outside: null,
+    page: 1,
+    totalPages: 1,
+    ...value,
+  });
+  const full = page({
+    data: [customer(1, 'Ana', 'rule'), customer(2, 'Beto', 'manual'), customer(3, 'Caro', 'both')],
+    total: 5000,
+    totalPages: 200,
+  });
+  const root = () => fixture.nativeElement as HTMLElement;
+  const text = (testId: string) =>
+    root().querySelector(`[data-testid="${testId}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const button = (label: string) =>
+    Array.from(root().querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+
+  const search = async (term: string) => {
+    fixture.componentInstance.onSearch(term);
+    await settle(fixture);
+  };
+
+  const open = async (is_dynamic: boolean, canManage = true) => {
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['segmentCustomers', 'addSegmentMembers']);
+    api.segmentCustomers.and.returnValue(of(full));
+    TestBed.configureTestingModule({
+      imports: [SegmentMembersModalComponent],
+      providers: [
+        ...importEntryProviders([]),
+        { provide: CrmSegmentsService, useValue: api },
+      ],
+    });
+    fixture = TestBed.createComponent(SegmentMembersModalComponent);
+    fixture.componentRef.setInput('segment', segment(is_dynamic));
+    fixture.componentRef.setInput('canManage', canManage);
+    fixture.componentRef.setInput('isOpen', true);
+    changed = jasmine.createSpy('changed');
+    fixture.componentInstance.changed.subscribe(changed);
+    await settle(fixture);
+    await settle(fixture);
+  };
+
+  it('dice cómo entró cada cliente', async () => {
+    await open(true);
+    const rows = Array.from(root().querySelectorAll('li')).map((li) => li.textContent ?? '');
+    expect(rows[0]).toContain('Por condición');
+    expect(rows[1]).toContain('Agregado a mano');
+    expect(rows[2]).toContain('Por condición y a mano');
+  });
+
+  it('busca en el servidor, deja quieto el total y al borrar vuelve la lista completa', async () => {
+    await open(true);
+    expect(text('segment-total')).toBe('5000 clientes en el segmento');
+
+    api.segmentCustomers.and.returnValue(of(page({ data: [customer(9, 'Zoe', 'rule')], total: 1 })));
+    await search('  zoe ');
+    expect(api.segmentCustomers).toHaveBeenCalledWith(7, { page: 1, limit: 25, search: 'zoe' });
+    expect(text('segment-total')).toBe('5000 clientes en el segmento · 1 coincide con «zoe»');
+    expect(root().querySelectorAll('li').length).toBe(1);
+
+    api.segmentCustomers.and.returnValue(of(full));
+    await search('');
+    expect(api.segmentCustomers.calls.mostRecent().args[1]).toEqual({ page: 1, limit: 25 });
+    expect(text('segment-total')).toBe('5000 clientes en el segmento');
+    expect(root().querySelectorAll('li').length).toBe(3);
+  });
+
+  it('una respuesta vieja no pisa la búsqueda actual', async () => {
+    await open(true);
+    const slow = new Subject<SegmentCustomersPage>();
+    api.segmentCustomers.and.returnValue(slow);
+    await search('z');
+    api.segmentCustomers.and.returnValue(of(page({ data: [customer(9, 'Zoe', 'rule')], total: 1 })));
+    await search('zoe');
+    slow.next(full);
+    slow.complete();
+    await settle(fixture);
+    expect(root().querySelectorAll('li').length).toBe(1);
+  });
+
+  it('dice claro que nadie de la tienda coincide', async () => {
+    await open(false);
+    api.segmentCustomers.and.returnValue(of(page({ outside: { total: 0, customers: [] } })));
+    await search('nadie');
+    expect(text('search-empty')).toBe('Ningún cliente de tu tienda coincide con «nadie».');
+  });
+
+  it('en un segmento manual permite agregar a quien está en la tienda pero no en el segmento', async () => {
+    await open(false);
+    api.segmentCustomers.and.returnValue(of(page({ outside: { total: 1, customers: [customer(20, 'Lucía')] } })));
+    await search('lucia');
+    expect(text('search-empty')).toContain('existe en tu tienda, pero no está en este segmento');
+
+    api.addSegmentMembers.and.returnValue(of({ added: 1, already: 0, not_found: [], total: 5001 }));
+    api.segmentCustomers.and.returnValue(
+      of(page({ data: [customer(20, 'Lucía', 'manual')], total: 1, segmentTotal: 5001 })),
+    );
+    button('Agregar al segmento')!.click();
+    await settle(fixture);
+    expect(api.addSegmentMembers).toHaveBeenCalledOnceWith(7, [20]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(text('segment-total')).toContain('5001 clientes en el segmento · 1 coincide');
+  });
+
+  for (const [name, dynamic, manage] of [
+    ['automático', true, true],
+    ['manual sin permiso de segmentos', false, false],
+  ] as const) {
+    it(`en un segmento ${name} lo dice, sin ofrecer agregarlo`, async () => {
+      await open(dynamic, manage);
+      api.segmentCustomers.and.returnValue(of(page({ outside: { total: 1, customers: [customer(20, 'Lucía')] } })));
+      await search('lucia');
+      expect(text('search-empty')).toContain('no está en este segmento');
+      expect(button('Agregar al segmento')).toBeUndefined();
+    });
+  }
 });

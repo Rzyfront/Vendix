@@ -1,6 +1,6 @@
 import {
   aiPoolLimitsFromPlan,
-  voiceMonthlyMinutesFromPlan,
+  voiceMonthlySecondsFromPlan,
 } from '../types/ai-pool';
 import {
   Body,
@@ -165,7 +165,8 @@ export class StoreSubscriptionsController {
         : [];
 
       const { ai_entitlements: _ent, ...planRow } = p;
-      const voice_monthly_minutes = voiceMonthlyMinutesFromPlan(p);
+      // QUI-1477: voice spends the same AI balance; the plan only says if it has it.
+      const includes_voice = voiceMonthlySecondsFromPlan(p) !== 0;
       const isCurrent = currentPlanId === p.id;
       const ov = overrides.find((o) => o.base_plan_id === p.id);
       if (!ov) {
@@ -178,7 +179,7 @@ export class StoreSubscriptionsController {
           is_current: isCurrent,
           // cuotas-ia-planes: AI pool tier + caps (badge and limits).
           ai_pool: aiPoolLimitsFromPlan(p),
-          voice_monthly_minutes,
+          includes_voice,
         };
       }
 
@@ -201,7 +202,7 @@ export class StoreSubscriptionsController {
         is_ai_plan: p.is_ai_plan,
         is_current: isCurrent,
         ai_pool: aiPoolLimitsFromPlan(p),
-        voice_monthly_minutes,
+        includes_voice,
       };
     });
 

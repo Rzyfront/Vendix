@@ -56,14 +56,16 @@ describe('check_payment', () => {
     expect(t.blocks.create).not.toHaveBeenCalled();
   });
 
-  it('con el asistente apagado lee el comprobante y propone registrar el pago', async () => {
-    const off = { outcome: 'needs_input', reason: 'assistant_off', check_id: null, matches: [], asked_amount: null, missing: [] };
+  it('con el asistente o su lectura con IA apagados lee el comprobante y propone registrar el pago', async () => {
+    for (const reason of ['assistant_off', 'reading_off']) {
+    const off = { outcome: 'needs_input', reason, check_id: null, matches: [], asked_amount: null, missing: [] };
     const next = async (args: Record<string, unknown>, channel: 'vex' | 'whatsapp' = 'vex') =>
       JSON.stringify(await build(off, channel).call(args));
     expect(await next({ attachment_id: 'att_4' })).toContain('ai_extract_document');
     expect(await next({ attachment_id: 'att_4' })).toContain('propón registrar el pago');
     expect(await next({ amount: 45000 })).not.toContain('ai_extract_document');
     expect(await next({ attachment_id: 'att_4' }, 'whatsapp')).not.toContain('ai_extract_document');
+    }
   });
 
   it('el pago elegido sigue la misma consulta: no abre otra sin el comprobante', async () => {

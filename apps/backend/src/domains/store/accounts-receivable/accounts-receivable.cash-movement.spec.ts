@@ -136,7 +136,7 @@ describe('RegisterArPaymentDto — payment_id no es aceptado desde HTTP (QUI-893
     }).transform(body, { type: 'body', metatype: RegisterArPaymentDto });
 
   it('rechaza con 400 un body que trae payment_id', async () => {
-    const error = await validate({ amount: 50000, payment_id: 123 }).catch((e) => e);
+    const error = await validate({ amount: 50000, payment_method: 'cash', payment_id: 123 }).catch((e) => e);
 
     expect(error).toBeInstanceOf(BadRequestException);
     expect(JSON.stringify(error.getResponse())).toContain('payment_id');

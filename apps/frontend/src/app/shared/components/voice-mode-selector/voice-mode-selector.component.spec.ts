@@ -27,7 +27,7 @@ describe('VoiceModeSelectorComponent', () => {
 
   beforeEach(async () => {
     hasSpanishVoices.set(true);
-    usage = { enabled: true, used: 600, cap: 1800 };
+    usage = { enabled: true, used: 600, balance: { tokens: 6_400_000, from: 'window', paused: null }, minuteTokens: 320_000 };
     chosen = [];
     TestBed.configureTestingModule({
       providers: [
@@ -62,8 +62,9 @@ describe('VoiceModeSelectorComponent', () => {
       await choose(mode);
       expect(chosen).toEqual([]);
       const ask = find('voice-cost-confirm')!.textContent!;
+      expect(ask).toContain('gasta 1 mensaje y medio de tu saldo de IA');
       expect(ask).toContain('medio minuto por una respuesta de Vex');
-      expect(ask).toContain('Quedan 20 min de 30 min este mes');
+      expect(ask).toContain('que alcanza para 20 min de voz');
 
       button('Activar')!.click();
       await fixture.whenStable();
@@ -81,16 +82,16 @@ describe('VoiceModeSelectorComponent', () => {
   });
 
   it('si el plan no la incluye, no deja activarla', async () => {
-    usage = { enabled: false, used: 0, cap: 0 };
+    usage = { enabled: false, used: 0, balance: { tokens: 0, from: 'window', paused: 'La IA de tu tienda vuelve en 2 h.' }, minuteTokens: 320_000 };
     await choose('vendix');
     expect(find('voice-cost-confirm')!.textContent).toContain('Tu plan no incluye la Voz de Vendix');
     expect(button('Activar')!.disabled).toBeTrue();
   });
 
   it('sin saldo no deja activar la de Vendix, pero sí la Automática', async () => {
-    usage = { enabled: true, used: 1800, cap: 1800 };
+    usage = { enabled: true, used: 1800, balance: { tokens: 0, from: 'window', paused: 'La IA de tu tienda vuelve en 2 h.' }, minuteTokens: 320_000 };
     await choose('vendix');
-    expect(find('voice-cost-confirm')!.textContent).toContain('Ya se gastó el saldo');
+    expect(find('voice-cost-confirm')!.textContent).toContain('vuelve en 2 h');
     expect(button('Activar')!.disabled).toBeTrue();
     await choose('auto');
     expect(button('Activar')!.disabled).toBeFalse();
@@ -101,10 +102,10 @@ describe('VoiceModeSelectorComponent', () => {
     await choose('vendix');
     expect(find('voice-cost-confirm')!.textContent).toContain('No pudimos ver cuánto saldo');
 
-    usage = { enabled: true, used: 1800, cap: 1800 };
+    usage = { enabled: true, used: 1800, balance: { tokens: 0, from: 'window', paused: 'La IA de tu tienda vuelve en 2 h.' }, minuteTokens: 320_000 };
     button('Reintentar')!.click();
     await fixture.whenStable();
-    expect(find('voice-cost-confirm')!.textContent).toContain('Ya se gastó el saldo');
+    expect(find('voice-cost-confirm')!.textContent).toContain('vuelve en 2 h');
     expect(button('Reintentar')).toBeUndefined();
     expect(button('Activar')!.disabled).toBeTrue();
     expect(chosen).toEqual([]);
@@ -129,7 +130,7 @@ describe('VoiceModeSelectorComponent', () => {
     button('Usar la de la tienda')!.click();
     await fixture.whenStable();
     expect(back).toBe(0);
-    expect(find('voice-cost-confirm')!.textContent).toContain('Quedan 20 min de 30 min este mes');
+    expect(find('voice-cost-confirm')!.textContent).toContain('que alcanza para 20 min de voz');
 
     button('Activar')!.click();
     await fixture.whenStable();

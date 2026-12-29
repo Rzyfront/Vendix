@@ -320,7 +320,7 @@ export const POS_CART_PROMOTIONS = `            <!-- Promotions Applied & Tier P
                       </div>
                       <div class="flex items-center gap-1 shrink-0">
                         <span class="text-[10px] font-medium text-green-700"
-                          >-{{ formatCurrency(disc.amount) }}</span
+                          >-{{ formatCurrency(getDiscountAmount(disc)) }}</span
                         >
                         @if (!disc.is_auto_applied) {
                           <button
@@ -389,6 +389,9 @@ export const POS_CART_COUPON = `                @if (!isQuotationMode() && !isLa
                     >
                       <app-icon name="ticket" [size]="11" class="text-primary shrink-0"></app-icon>
                       <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : (couponOutdated() ? 'Cupón sin recalcular: ' : 'Cupón: ') + coupon.coupon_code }}</span>
+                      @if (!couponChecking() && !couponOutdated() && getCouponDiscountAmount() > 0) {
+                        <span class="shrink-0" data-testid="cart-coupon-amount">-{{ formatCurrency(getCouponDiscountAmount()) }}</span>
+                      }
                     </button>
                   } @else {
                     <button

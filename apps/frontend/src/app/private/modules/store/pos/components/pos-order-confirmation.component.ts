@@ -73,7 +73,8 @@ import { ShippingAddressModalComponent } from '../../orders/components/shipping-
 import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { saleKitchenTicketIds } from '../utils/sale-kitchen-tickets.util';
 import { cartOptionLines } from '../models/cart.model';
-import { orderDiscountRows } from '../../orders/utils/order-discount-rows.util';
+import { orderDiscountRows, OrderDiscountRows } from '../../orders/utils/order-discount-rows.util';
+import type { CartDiscountRows } from '../utils/pos-discount-tax.util';
 import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
@@ -1258,6 +1259,9 @@ export class PosOrderConfirmationComponent {
   readonly discountRows = computed(() => {
     const d = this.orderData();
     const tax = this.derivedOrderTax();
+    const withTax = !this.printsVatBreakdown() && tax > 0;
+    const fromCart = withTax ? null : this.cartDiscountRows();
+    if (fromCart) return fromCart;
     return orderDiscountRows(
       {
         // Los de la orden: el subtotal de la factura ya trae el envío.
@@ -1267,9 +1271,27 @@ export class PosOrderConfirmationComponent {
       },
       this.derivedAppliedPromotions().map((p: any) => Number(p.discount_amount) || 0),
       this.derivedAppliedCoupons().map((c: any) => Number(c.discount_applied) || 0),
-      !this.printsVatBreakdown() && tax > 0,
+      withTax,
     );
   });
+
+  /**
+   * QUI-1472 — las cifras que el cajero ya vio en el carrito, si son las mismas
+   * promociones y cupón que guardó el servidor y suman el descuento guardado.
+   */
+  private cartDiscountRows(): OrderDiscountRows | null {
+    const shown = this.orderData()?.cart_discount_rows as CartDiscountRows | undefined;
+    if (!shown) return null;
+    const promotions: Array<number | undefined> = this.derivedAppliedPromotions().map(
+      (p: any) => shown.promotions[p.promotion_id],
+    );
+    const coupons = this.derivedAppliedCoupons().map(() => shown.coupon ?? undefined);
+    const values = [...promotions, ...coupons];
+    if (!values.length || values.some((value) => value === undefined)) return null;
+    const total = values.reduce<number>((sum, value) => sum + Number(value), 0);
+    if (Math.abs(total - this.derivedOrderDiscount()) >= 0.01) return null;
+    return { promotions: promotions as number[], coupons: coupons as number[], other: 0 };
+  }
 
   orderId: string | null = null;
   cashierName = '';
