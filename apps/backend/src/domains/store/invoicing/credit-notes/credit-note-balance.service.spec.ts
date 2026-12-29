@@ -509,6 +509,7 @@ describe('CreditNoteBalanceService', () => {
       remaining_quantity: decimal(1.5),
       remaining_base: decimal(35000),
       remaining_total: decimal(35000),
+      prior_notes: 1,
     });
   });
 
