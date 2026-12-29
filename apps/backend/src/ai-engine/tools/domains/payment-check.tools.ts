@@ -111,7 +111,7 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
                 (result.maybe_other ? ' Hay un pago igual ya usado, pero no asegures que sea este: puede ser otro que aún no llega.' : '')
               : result.outcome === 'needs_input' && result.reason === 'several_matches'
                 ? 'Repite message tal cual. Cuando la persona elija, llama otra vez solo con check_id y el notice_id de ese pago: así queda el mismo comprobante.'
-                : channel === 'vex' && given.attachment_id && result.outcome === 'needs_input' && result.reason === 'assistant_off'
+                : channel === 'vex' && given.attachment_id && result.outcome === 'needs_input' && ['assistant_off', 'reading_off'].includes(result.reason)
                   ? 'No te quedes en message: lee ahora el comprobante con ai_extract_document y el mismo attachment_id, muestra los datos y propón registrar el pago. Di que no está confirmado con el banco.'
                   : 'Repite message tal cual.',
           };

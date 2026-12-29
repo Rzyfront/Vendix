@@ -325,7 +325,7 @@ describe('VexiSpeechTurn', () => {
       source.releaseAll();
       await turn.settle();
 
-      // Paid for, but never played: a barge-in means the listener already moved
+      // Generated, but never played: a barge-in means the listener already moved
       // on, and emitting this would put stale audio ahead of the new turn.
       expect(turn.drain()).toEqual([]);
     });
@@ -697,18 +697,23 @@ describe('VexiSpeechTurn — medición de voz (T14)', () => {
     ]);
   });
 
-  it('el audio ya generado se mide aunque la persona corte la lectura', async () => {
+  it('QUI-1477: el audio que llega después de cortar la lectura no se mide ni se cobra', async () => {
     const source = new MeteredSource('manual');
     const meter = jest.fn();
     const turn = new VexiSpeechTurn(source, PARAMS, Date.now(), 'COP', meter);
 
+    const synthesize = jest.spyOn(source, 'synthesize');
     turn.push('Uno. ');
     turn.flush();
+    // The fourth argument decides the charge when the audio arrives.
+    const wanted = (synthesize.mock.calls[0] as unknown[])[3] as () => boolean;
+    expect(wanted()).toBe(true);
     turn.abort();
+    expect(wanted()).toBe(false);
     await source.runToCompletion();
     await turn.settle();
 
-    expect(meter).toHaveBeenCalledWith(0.4, 0);
+    expect(meter).not.toHaveBeenCalled();
     expect(turn.drain()).toEqual([]);
   });
 

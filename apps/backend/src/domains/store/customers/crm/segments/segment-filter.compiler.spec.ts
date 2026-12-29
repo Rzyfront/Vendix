@@ -51,7 +51,11 @@ describe('segment filter compiler', () => {
       ['tag', 'in', [4, 5, 4], 'ct."tag_id" = ANY($1::int[])', [[4, 5]]],
       ['tag', 'neq', 4, 'NOT EXISTS', [4]],
       ['source', 'in', ['pos', 'whatsapp'], 'su."crm_source" = ANY($1::text[])', [['pos', 'whatsapp']]],
-      ['stage', 'eq', 12, 'su."crm_stage_id" = $1::int', [12]],
+      ['tag', 'not_in', [4, 5], 'NOT EXISTS', [[4, 5]]],
+      ['source', 'not_in', ['pos'], '(su."crm_source" = ANY($1::text[])) IS NOT TRUE', [['pos']]],
+      ['city', 'not_in', ['Cali'], 'NOT EXISTS', [['Cali']]],
+      // QUI-1480: «no es» of older segments keeps comparing only the profile stage.
+      ['stage', 'neq', 12, 'su."crm_stage_id" IS DISTINCT FROM $1::int', [12]],
       ['owner', 'exists', false, 'su."crm_owner_user_id" IS NULL', []],
       ['orders_count', 'gte', 3, 'COALESCE(os."orders_count", 0) >= $1::int', [3]],
       ['total_spent', 'between', [100, 500.5], 'COALESCE(os."total_spent", 0) BETWEEN $1::numeric AND $2::numeric', [100, 500.5]],
@@ -131,6 +135,47 @@ describe('segment filter compiler', () => {
       );
     });
 
+    describe('QUI-1480: pipeline and stage read the real opportunities', () => {
+      const IN_PIPELINE =
+        'su."user_id" IN (SELECT op."customer_id" FROM "crm_opportunities" op WHERE op."store_id" = $1::int AND op."pipeline_id" = ANY($2::int[]) AND op."status"::text = ANY($3::text[]))';
+
+      it('counts only open opportunities of the store by default', () => {
+        const sql = compile(one('pipeline', 'in', [3, 4]));
+        expect(sql.text).toBe(`(${IN_PIPELINE})`);
+        expect(sql.values).toEqual([7, [3, 4], ['open']]);
+        expect(compile(one('pipeline', 'not_in', [3])).text).toBe(`(NOT (${IN_PIPELINE}))`);
+      });
+
+      it('adds won or lost opportunities only when the rule asks for them', () => {
+        const rule = { field: 'pipeline', cmp: 'in', value: [3], statuses: ['lost', 'open'] };
+        const parsed = parseSegmentFilter({ op: 'and', rules: [rule] });
+        expect(parsed.rules[0]).toEqual({ ...rule, statuses: ['open', 'lost'] });
+        expect(compile(parsed).values).toEqual([7, [3], ['open', 'lost']]);
+        // The default is not written in the saved rule.
+        expect(
+          parseSegmentFilter({ op: 'and', rules: [{ ...rule, statuses: ['open'] }] }).rules[0],
+        ).toEqual({ field: 'pipeline', cmp: 'in', value: [3] });
+      });
+
+      it('a stage matches by opportunity or by the stage of the profile', () => {
+        const sql = compile(one('stage', 'eq', 12));
+        expect(sql.text).toContain('COALESCE(su."crm_stage_id" = ANY($1::int[]), FALSE) OR su."user_id" IN');
+        expect(sql.text).toContain('op."store_id" = $2::int AND op."stage_id" = ANY($3::int[])');
+        expect(sql.values).toEqual([[12], 7, [12]]);
+        expect(compile(one('stage', 'not_in', [12])).text).toMatch(/^\(NOT \(COALESCE/);
+      });
+
+      it('rejects unknown statuses, and statuses outside pipeline', () => {
+        const rule = { field: 'pipeline', cmp: 'in', value: [3] };
+        rejects({ op: 'and', rules: [{ ...rule, statuses: ['archived'] }] }, /statuses/);
+        rejects({ op: 'and', rules: [{ ...rule, statuses: [] }] }, /statuses/);
+        rejects(
+          { op: 'and', rules: [{ field: 'stage', cmp: 'in', value: [3], statuses: ['won'] }] },
+          /Claves no permitidas/,
+        );
+      });
+    });
+
     it('binds RFM membership from the shared scorer as an id list', () => {
       const sql = compile(one('rfm', 'in', ['Campeones', 'En riesgo']));
       expect(sql.text).toBe('(su."user_id" = ANY($1::int[]))');
@@ -179,6 +224,7 @@ describe('segment filter compiler', () => {
           { field: 'tag', cmp: 'in', value: [1, 2] },
           { field: 'tag', cmp: 'exists', value: true },
           { field: 'stage', cmp: 'eq', value: 3 },
+          { field: 'pipeline', cmp: 'not_in', value: [6, 9] },
           { field: 'owner', cmp: 'neq', value: 8 },
           { field: 'rfm', cmp: 'eq', value: 'Leales' },
           { field: 'meta.ciudad', cmp: 'exists', value: true },
@@ -187,6 +233,7 @@ describe('segment filter compiler', () => {
       expect(collectSegmentRequirements(filter)).toEqual({
         tag_ids: [1, 2],
         stage_ids: [3],
+        pipeline_ids: [6, 9],
         owner_ids: [8],
         meta_keys: ['ciudad'],
         rfm_segments: ['Leales'],

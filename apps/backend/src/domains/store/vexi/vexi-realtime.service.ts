@@ -10,8 +10,12 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ai_engine_configs } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  type AiConfigKeySource,
+  resolveConfigApiKey,
+} from '../../../ai-engine/ai-config-security';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
-import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { CreateRealtimeSessionDto } from './dto';
@@ -36,6 +40,7 @@ import {
 } from './vexi-plan-state.service';
 import type { ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
 import { describeVoiceAction } from './voice-action';
+import { AiPoolService } from '../subscriptions/services/ai-pool.service';
 import { hasClosedToolCatalog } from '../../../ai-engine/tools/agent-tool-catalog';
 import {
   VexiVoiceConsentService,
@@ -147,7 +152,8 @@ export class VexiRealtimeService {
     private readonly prisma: GlobalPrismaService,
     private readonly configService: ConfigService,
     private readonly toolRegistry: AIToolRegistry,
-    private readonly subscriptionAccess: SubscriptionAccessService,
+    // QUI-1477: a live session spends the store's single AI balance.
+    private readonly aiPool: AiPoolService,
     @Optional() private readonly consent?: VexiVoiceConsentService,
     @Optional() private readonly authority?: VexiVoiceAuthorityService,
     @Optional() private readonly router?: ToolRouterService,
@@ -178,6 +184,9 @@ export class VexiRealtimeService {
         throw new BadRequestException(
           'Selecciona una conversación para iniciar la voz.',
         );
+      await this.aiPool.assertAvailable(
+        RequestContextService.getContext()?.store_id,
+      );
       authority = await this.authority!.prepareAuthority(
         dto.conversation_id!,
         dto.agent_key,
@@ -788,7 +797,8 @@ export class VexiRealtimeService {
   }
 
   /**
-   * Charges the store for the session after it closes.
+   * Charges the session to the store's single AI balance after it closes,
+   * at the price of a minute of voice (QUI-1477).
    *
    * Consumption is post-hoc because the duration is only known once the peer
    * connection ends — the same "never consume before success" rule the AI
@@ -801,11 +811,12 @@ export class VexiRealtimeService {
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId || durationSeconds <= 0) return;
 
-    await this.subscriptionAccess.consumeAIQuota(
+    await this.aiPool.consumeUse(
       storeId,
-      'realtime_voice',
+      'voice',
       Math.ceil(durationSeconds),
       requestId,
+      { userId: RequestContextService.getUserId() ?? null },
     );
   }
 
@@ -982,7 +993,7 @@ export class VexiRealtimeService {
   }> {
     const app = await this.prisma.ai_engine_applications.findUnique({
       where: { key: VOICE_APP_KEY },
-      include: { config: true },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
     });
 
     const activeApp = app?.is_active === true ? app : null;
@@ -999,6 +1010,7 @@ export class VexiRealtimeService {
     const config = await this.prisma.ai_engine_configs.findFirst({
       where: { model_type: 'audio', is_active: true },
       orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
+      include: AI_CONFIG_KEY_INCLUDE,
     });
 
     return { config, instructions };
@@ -1096,17 +1108,14 @@ export class VexiRealtimeService {
     return Number.isFinite(parsed) ? parsed : null;
   }
 
-  private resolveApiKey(
-    config: { provider?: string; api_key_ref?: string | null } | null,
-  ): string {
-    if (config?.api_key_ref) return config.api_key_ref;
-    const provider = (config?.provider || 'openai')
-      .toUpperCase()
-      .replace(/\s+/g, '_');
-    const envKey = `AI_${provider}_API_KEY`;
+  /** Same rule as the engine, for the address this session really calls. */
+  private resolveApiKey(config: AiConfigKeySource | null): string {
     return (
-      process.env[envKey] ||
-      this.configService.get<string>(envKey) ||
+      resolveConfigApiKey(
+        { ...config, provider: config?.provider || 'openai' },
+        (name) => process.env[name] || this.configService.get<string>(name),
+        config?.base_url?.trim() || DEFAULT_BASE_URL,
+      ) ||
       process.env.AI_OPENAI_API_KEY ||
       ''
     );

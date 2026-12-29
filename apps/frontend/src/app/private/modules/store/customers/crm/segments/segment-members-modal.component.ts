@@ -2,14 +2,17 @@ import { Component, computed, effect, inject, input, model, output, signal, untr
 import { firstValueFrom } from 'rxjs';
 import type * as XLSX from 'xlsx';
 import {
+  BadgeComponent,
   ButtonComponent,
   IconComponent,
+  InputsearchComponent,
   ModalComponent,
   SpinnerComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { customerVisibleName } from '../../../../../../shared/utils/customer-display-name.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
@@ -17,15 +20,25 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CrmSegment,
   SegmentCustomer,
+  SegmentCustomersPage,
   SegmentMembersImportResult,
+  SegmentMembershipVia,
 } from '../shared/crm-segments.interface';
 import { IMPORT_IDENTIFIERS_MAX, identifiersFromRows, rowsFromText } from './segment-members.utils';
 import { SegmentAddCustomersModalComponent } from './segment-add-customers-modal.component';
 
 const PAGE_SIZE = 25;
+/** The API accepts at most this many characters. */
+const SEARCH_MAX_LENGTH = 100;
+
+const VIA_LABEL: Record<SegmentMembershipVia, string> = {
+  rule: 'Por condición',
+  manual: 'Agregado a mano',
+  both: 'Por condición y a mano',
+};
 
 /**
- * Customers of a segment. On a manual segment the owner removes customers,
+ * Customers of a segment, with a search over all of them (QUI-1481). On a manual segment the owner removes customers,
  * picks several from a search (QUI-1289) or imports a file (emails, document
  * numbers or phones) to add them in bulk.
  */
@@ -33,11 +46,13 @@ const PAGE_SIZE = 25;
   selector: 'app-crm-segment-members-modal',
   standalone: true,
   imports: [
+    BadgeComponent,
     ButtonComponent,
     CurrencyPipe,
     IconComponent,
     ImportButtonComponent,
     ImportModuleNoticeComponent,
+    InputsearchComponent,
     ModalComponent,
     SegmentAddCustomersModalComponent,
     SpinnerComponent,
@@ -128,10 +143,78 @@ const PAGE_SIZE = 25;
             </p>
           }
 
+          @if (segmentTotal() || term()) {
+            <div class="flex flex-col gap-2">
+              <app-inputsearch
+                placeholder="Nombre, documento, teléfono o correo"
+                ariaLabel="Buscar en este segmento por nombre, documento, teléfono o correo"
+                [debounceTime]="300"
+                (searchChange)="onSearch($event)"
+              ></app-inputsearch>
+              <p class="text-sm text-text-secondary" aria-live="polite" data-testid="segment-total">
+                <strong class="text-text-primary">{{ segmentTotal() }}</strong>
+                {{ segmentTotal() === 1 ? 'cliente' : 'clientes' }} en el segmento
+                @if (shownTerm()) {
+                  · <strong class="text-text-primary">{{ total() }}</strong>
+                  {{ total() === 1 ? 'coincide' : 'coinciden' }} con «{{ shownTerm() }}»
+                }
+              </p>
+            </div>
+          }
+
           @if (error()) {
             <p class="text-sm text-error">{{ error() }}</p>
           } @else if (loading() && !customers().length) {
             <div class="flex justify-center py-8"><app-spinner></app-spinner></div>
+          } @else if (shownTerm() && !customers().length) {
+            <div class="flex flex-col gap-3 py-2" data-testid="search-empty">
+              @if (outside(); as found) {
+                <p class="text-sm text-text-primary">
+                  @if (found.total === 1) {
+                    Este cliente existe en tu tienda, pero no está en este segmento.
+                  } @else {
+                    {{ found.total }} clientes de tu tienda coinciden, pero ninguno está en este segmento.
+                  }
+                  @if (segment()?.is_dynamic) {
+                    No {{ found.total === 1 ? 'cumple' : 'cumplen' }} sus condiciones ni se
+                    {{ found.total === 1 ? 'agregó' : 'agregaron' }} a mano.
+                  }
+                </p>
+                <ul class="flex flex-col divide-y divide-border" role="list">
+                  @for (customer of found.customers; track customer.id) {
+                    <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-sm">
+                      <div class="min-w-0">
+                        <p class="break-words font-medium text-text-primary">{{ nameOf(customer) }}</p>
+                        <p class="break-words text-xs text-text-secondary">
+                          {{ customer.email || customer.phone || 'Sin contacto' }}
+                        </p>
+                      </div>
+                      @if (canAddByHand()) {
+                        <app-button
+                          variant="outline"
+                          size="sm"
+                          [loading]="adding() === customer.id"
+                          [disabled]="loading()"
+                          (clicked)="addFound(customer)"
+                        >
+                          <app-icon name="user-plus" [size]="14" slot="icon"></app-icon>
+                          Agregar al segmento
+                        </app-button>
+                      }
+                    </li>
+                  }
+                </ul>
+                @if (found.total > found.customers.length) {
+                  <p class="text-xs text-text-secondary">
+                    Se muestran {{ found.customers.length }}. Escribe más datos para encontrar a uno en particular.
+                  </p>
+                }
+              } @else {
+                <p class="py-4 text-center text-sm text-text-secondary">
+                  Ningún cliente de tu tienda coincide con «{{ shownTerm() }}».
+                </p>
+              }
+            </div>
           } @else if (!customers().length) {
             <p class="py-6 text-center text-sm text-text-secondary">
               @if (canAddByHand()) {
@@ -143,15 +226,21 @@ const PAGE_SIZE = 25;
               }
             </p>
           } @else {
-            <p class="text-sm text-text-secondary">
-              <strong class="text-text-primary">{{ total() }}</strong>
-              {{ total() === 1 ? 'cliente' : 'clientes' }}
-            </p>
-            <ul class="flex flex-col divide-y divide-border" role="list">
+            <ul
+              class="flex flex-col divide-y divide-border transition-opacity"
+              [class.opacity-50]="loading()"
+              [attr.aria-busy]="loading()"
+              role="list"
+            >
               @for (customer of customers(); track customer.id) {
                 <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-sm">
                   <div class="min-w-0">
-                    <p class="font-medium text-text-primary">{{ customer.first_name }} {{ customer.last_name }}</p>
+                    <p class="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-text-primary">
+                      <span class="min-w-0 break-words">{{ nameOf(customer) }}</span>
+                      @if (customer.via; as via) {
+                        <app-badge [variant]="via === 'rule' ? 'info' : 'neutral'" size="xs">{{ viaLabel[via] }}</app-badge>
+                      }
+                    </p>
                     <p class="text-xs text-text-secondary">
                       {{ customer.email || customer.phone || 'Sin contacto' }} · {{ customer.orders_count }} compras ·
                       {{ +customer.total_spent | currency }}
@@ -209,7 +298,16 @@ export class SegmentMembersModalComponent {
   readonly changed = output<void>();
 
   protected readonly customers = signal<SegmentCustomer[]>([]);
+  /** Customers listed: the whole segment or the matches of the search. */
   protected readonly total = signal(0);
+  protected readonly segmentTotal = signal(0);
+  /** What is typed; `shownTerm` is the search the list on screen answers. */
+  protected readonly term = signal('');
+  protected readonly shownTerm = signal('');
+  protected readonly outside = signal<SegmentCustomersPage['outside']>(null);
+  protected readonly adding = signal<number | null>(null);
+  protected readonly viaLabel = VIA_LABEL;
+  protected readonly nameOf = customerVisibleName;
   protected readonly page = signal(1);
   protected readonly totalPages = signal(1);
   protected readonly loading = signal(false);
@@ -230,25 +328,45 @@ export class SegmentMembersModalComponent {
       if (!this.isOpen() || !this.segment()) return;
       untracked(() => {
         this.importResult.set(null);
+        // The search box starts empty every time: so does its list.
+        this.term.set('');
+        this.shownTerm.set('');
+        this.customers.set([]);
+        this.segmentTotal.set(0);
         void this.load(true);
       });
     });
   }
 
+  onSearch(text: string): void {
+    const term = (text ?? '').trim().slice(0, SEARCH_MAX_LENGTH);
+    if (term === this.term()) return;
+    this.term.set(term);
+    void this.load(true);
+  }
+
   async load(reset: boolean): Promise<void> {
     const segment = this.segment();
     if (!segment) return;
+    const term = this.term();
     const request = ++this.request;
     this.loading.set(true);
     this.error.set(null);
     try {
       const page = reset ? 1 : this.page() + 1;
       const result = await firstValueFrom(
-        this.api.segmentCustomers(segment.id, { page, limit: PAGE_SIZE }),
+        this.api.segmentCustomers(segment.id, {
+          page,
+          limit: PAGE_SIZE,
+          ...(term && { search: term }),
+        }),
       );
       if (request !== this.request) return;
       this.customers.update((rows) => (reset ? result.data : [...rows, ...result.data]));
       this.total.set(result.total);
+      this.segmentTotal.set(result.segmentTotal);
+      this.outside.set(result.outside?.total ? result.outside : null);
+      this.shownTerm.set(term);
       this.page.set(result.page);
       this.totalPages.set(result.totalPages);
     } catch (error) {
@@ -267,6 +385,27 @@ export class SegmentMembersModalComponent {
   async onAdded(added: number): Promise<void> {
     if (added) this.changed.emit();
     await this.load(true);
+  }
+
+  /** Adds a customer the search found in the store but not in this segment. */
+  async addFound(customer: SegmentCustomer): Promise<void> {
+    const segment = this.segment();
+    if (!segment || this.adding()) return;
+    this.adding.set(customer.id);
+    try {
+      const result = await firstValueFrom(this.api.addSegmentMembers(segment.id, [customer.id]));
+      if (result.not_found?.length) {
+        this.toast.error('No se pudo agregar: el cliente ya no está disponible en tu tienda.');
+      } else {
+        this.toast.success('Cliente agregado al segmento');
+        this.changed.emit();
+      }
+      await this.load(true);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.adding.set(null);
+    }
   }
 
   async remove(customer: SegmentCustomer): Promise<void> {

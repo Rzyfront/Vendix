@@ -360,6 +360,7 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     line.rates.filter((rate) => bases[i] > 0 && round2(bases[i] * rate) > 0),
   ).length;
   return {
+    taxes: lines.map((line, i) => taxOf(line, bases[i])),
     discount: round2(sum(lines.map((line, i) => round2(line.base - bases[i])))),
     tax: round2(tax + (Math.sign(left) * Math.min(Math.abs(left), taxRows)) / 100),
   };
@@ -397,16 +398,17 @@ export function lineTaxBeforeDiscount(item: CartItem): number {
   return round2(gross - base);
 }
 
-/** Subtotal, descuento e IVA del carrito con descuentos, como los guarda la orden. */
-export function discountedCartTotals(
+const isPromotion = (d: CartDiscount): boolean =>
+  d.promotion_id != null || d.code_promotion_id != null;
+
+function discountLines(
   items: ReadonlyArray<CartItem>,
   discounts: ReadonlyArray<CartDiscount>,
-  rules: PromotionRules = {},
-): DiscountedCartTotals {
+  rules: PromotionRules,
+) {
   const lines = items.map(toDiscountLine);
   const gross = lines.map((line) => line.gross);
   const amountOf = (list: ReadonlyArray<CartDiscount>) => round2(sum(list.map((d) => d.amount)));
-  const isPromotion = (d: CartDiscount) => d.promotion_id != null || d.code_promotion_id != null;
   const promotions = discounts.filter(isPromotion);
   const grossTotal = round2(sum(gross));
   const promotionTotal = Math.min(grossTotal, amountOf(promotions));
@@ -416,11 +418,91 @@ export function discountedCartTotals(
   );
   const byLine = promotionsByLine(items, promotions, promotionTotal, rules);
   const result = retax(lines, grossDiscountByLine(gross, promotionTotal, byLine, restTotal));
+  return { lines, grossTotal, result };
+}
+
+/** Subtotal, descuento e IVA del carrito con descuentos, como los guarda la orden. */
+export function discountedCartTotals(
+  items: ReadonlyArray<CartItem>,
+  discounts: ReadonlyArray<CartDiscount>,
+  rules: PromotionRules = {},
+): DiscountedCartTotals {
+  const { lines, grossTotal, result } = discountLines(items, discounts, rules);
   return {
     subtotal: round2(sum(lines.map((line) => line.base))),
     discountAmount: result.discount,
     taxAmount: result.tax,
     grossBeforeDiscount: grossTotal,
+  };
+}
+
+/** Cifras del carrito para la pantalla: suman lo mismo que su resumen. */
+export interface CartDiscountDisplay {
+  /** IVA de cada línea ya con el descuento, por `CartItem.id`. */
+  lineTax: Record<string, number>;
+  /** Cada descuento sin impuesto, por `CartDiscount.id`. */
+  amounts: Record<string, number>;
+}
+
+/** Descuentos sin impuesto que mostró el carrito, por promoción, y el del cupón. */
+export interface CartDiscountRows {
+  promotions: Record<number, number>;
+  coupon: number | null;
+}
+
+/** Descuento sin impuesto de cada promoción o cupón, según la tarifa de sus líneas. */
+function netDiscountWeights(
+  items: ReadonlyArray<CartItem>,
+  discounts: ReadonlyArray<CartDiscount>,
+  rules: PromotionRules,
+  lines: ReadonlyArray<DiscountLine>,
+): number[] {
+  const gross = lines.map((line) => line.gross);
+  const shares: Array<number[] | null> = discounts.map((d) =>
+    isPromotion(d) ? promotionByLine(items, d.line_scope, d.amount, rules) : null,
+  );
+  // Al acumular, la de toda la orden no toca los ítems libres.
+  const orderWeights = rules.stacking && shares.some(Boolean) ? items.map(promotionLineTotal) : gross;
+  // Primero la promoción de toda la orden, sobre el saldo; el cupón va de último.
+  for (const promotions of [true, false]) {
+    const taken = gross.map((_, i) => sum(shares.map((share) => share?.[i] ?? 0)));
+    const balance = (promotions ? orderWeights : gross).map((w, i) => Math.max(0, w - taken[i]));
+    discounts.forEach((d, k) => {
+      if (shares[k] || isPromotion(d) !== promotions) return;
+      shares[k] = shareByWeight(balance, d.amount) ?? shareByWeight(gross, d.amount);
+    });
+  }
+  return shares.map((share) =>
+    sum(lines.map((line, i) => (line.gross > 0 ? ((share?.[i] ?? 0) * line.base) / line.gross : 0))),
+  );
+}
+
+/**
+ * Solo para mostrar: el descuento se guarda CON impuesto por promoción y SIN
+ * impuesto en el resumen, y verlos juntos parecían dos descuentos distintos.
+ * Reparte las cifras del resumen; no cambia lo que se cobra.
+ */
+export function cartDiscountDisplay(
+  items: ReadonlyArray<CartItem>,
+  discounts: ReadonlyArray<CartDiscount>,
+  summary: Pick<CartSummary, 'discountAmount' | 'taxAmount'>,
+  rules: PromotionRules = {},
+): CartDiscountDisplay {
+  const byId = (rows: ReadonlyArray<{ id: string }>, values: ReadonlyArray<number>) =>
+    Object.fromEntries(rows.map((row, i) => [row.id, values[i]]));
+  if (!(summary.discountAmount > 0)) {
+    return {
+      lineTax: byId(items, items.map((item) => item.taxAmount)),
+      amounts: byId(discounts, discounts.map((d) => d.amount)),
+    };
+  }
+  const { lines, result } = discountLines(items, discounts, rules);
+  return {
+    lineTax: byId(items, distributeAmount(summary.taxAmount, result.taxes)),
+    amounts: byId(
+      discounts,
+      distributeAmount(summary.discountAmount, netDiscountWeights(items, discounts, rules, lines)),
+    ),
   };
 }
 

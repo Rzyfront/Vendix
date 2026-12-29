@@ -3,10 +3,11 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { isStoreCustomer, resolveCrmViewer } from '../shared/crm-access';
-import { CrmSegmentQueryService, SavedSegmentRef } from './crm-segment-query.service';
-
-/** How a customer belongs to a segment. */
-export type SegmentMembershipVia = 'rule' | 'manual' | 'both';
+import {
+  CrmSegmentQueryService,
+  SavedSegmentRef,
+  SegmentMembershipVia,
+} from './crm-segment-query.service';
 
 export interface CustomerSegmentMembership {
   id: number;

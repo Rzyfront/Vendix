@@ -692,4 +692,35 @@ describe('VexClassifierService', () => {
       });
     });
   });
+
+  it('QUI-1477: charges one classification to the store only when it answered', async () => {
+    const pool = { consumeUse: jest.fn().mockResolvedValue(1600) };
+    const http = jest.fn().mockResolvedValue(choice('accept'));
+    const { prisma } = build(appRow(), http);
+    const service = new VexClassifierService(
+      prisma as any,
+      undefined,
+      http as unknown as ClassifierHttpClient,
+      pool as any,
+    );
+    const inStore = <T>(fn: () => Promise<T>) =>
+      RequestContextService.asyncLocalStorage.run(
+        { request_id: 'r-pool', store_id: 5, user_id: 2 } as any,
+        fn,
+      );
+
+    await inStore(() => service.readConfirmation('dale', '¿Aplico?'));
+    expect(pool.consumeUse).toHaveBeenCalledTimes(1);
+    expect(pool.consumeUse).toHaveBeenCalledWith(
+      5,
+      'classification',
+      1,
+      expect.stringMatching(/^r-pool:vex-classifier:/),
+      { userId: 2 },
+    );
+
+    http.mockRejectedValue(new Error('down'));
+    await inStore(() => service.readConfirmation('dale', '¿Aplico?'));
+    expect(pool.consumeUse).toHaveBeenCalledTimes(1);
+  });
 });

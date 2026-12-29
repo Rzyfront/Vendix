@@ -8,6 +8,7 @@ import {
   workflowCapability,
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { receivablePaymentMethod } from '../actions/sales.actions';
 import type { WorkflowActionResult } from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
@@ -70,6 +71,10 @@ export const SCOPE_MISSING_ERROR =
 /** Release #1900: told to the person who approves a call that is not of the chat customer. */
 export const CHAT_APPROVAL_ERROR =
   'No se hizo: no se pudo comprobar que ese dato sea del cliente de este chat. Puedes rechazar la acción.';
+
+/** The AI asks how the customer paid instead of leaving it out of the approval. */
+export const RECEIVABLE_METHOD_ERROR =
+  'Falta el medio de pago del abono o no es claro. Pregunta si fue en efectivo, por transferencia o con cheque y vuelve a intentarlo.';
 
 /** Who decides a pending call (the store owner holds every permission). */
 export interface WorkflowToolApprover {
@@ -198,6 +203,14 @@ export class WorkflowCapabilityToolsService {
       );
       if (!check.ok) return { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' };
       map = check.map;
+    }
+    if (
+      cap.key === 'vendix.receivable.register_payment' &&
+      // What the designer fixed is not the AI's to correct.
+      !tool.fixed?.['payment_method'] &&
+      !receivablePaymentMethod(map['payment_method'])
+    ) {
+      return { status: 'failed', error: RECEIVABLE_METHOD_ERROR, refused: 'invalid_args' };
     }
     const callKey = toolCallKey(instance, cap.key, map);
     if (cap.kind === 'read' && tool.mode === 'auto') {

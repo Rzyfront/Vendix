@@ -3,6 +3,7 @@ import {
   AiPoolLimitsView,
   AiTierBadgeComponent,
   approxAiMessages,
+  approxAiMessagesText,
   formatAiTokens,
 } from './ai-tier-badge.component';
 
@@ -11,8 +12,8 @@ describe('AiTierBadgeComponent', () => {
   const pool = (tier: AiPoolLimitsView['tier'], month: number): AiPoolLimitsView => ({
     tier,
     monthly_tokens: month,
-    weekly_tokens: Math.floor(month * 0.35),
-    window_tokens: Math.floor(month * 0.1),
+    weekly_tokens: Math.floor(month * 0.45),
+    window_tokens: Math.floor(month * 0.2),
     approx_monthly_messages: Math.floor(month / 200_000),
   });
 
@@ -34,8 +35,8 @@ describe('AiTierBadgeComponent', () => {
     expect(el.querySelector('app-icon')).not.toBeNull();
     const limits = el.textContent ?? '';
     expect(limits).toContain('50 M tokens al mes (~250 mensajes)');
-    expect(limits).toContain('17,5 M por semana');
-    expect(limits).toContain('5 M cada 5 horas');
+    expect(limits).toContain('22,5 M por semana');
+    expect(limits).toContain('10 M cada 5 horas');
     expect(limits.toLowerCase()).not.toContain('ilimitado');
     expect(emoji.test(limits)).toBe(false);
   });
@@ -62,6 +63,24 @@ describe('AiTierBadgeComponent', () => {
   it('plan without AI (API plan) renders nothing', () => {
     const el = render({ pool: pool(null, 0) });
     expect(el.querySelector('[data-testid="ai-tier-badge"]')).toBeNull();
+  });
+
+  it('explains the single balance; voice only when the plan has it (QUI-1477)', () => {
+    const withVoice = render({
+      pool: pool('esencial', 50_000_000),
+      showLimits: true,
+      includesVoice: true,
+    });
+    expect(withVoice.textContent).toContain('Un solo saldo para texto, imágenes y voz');
+    TestBed.resetTestingModule();
+    const without = render({ pool: pool('esencial', 50_000_000), showLimits: true });
+    expect(without.textContent).toContain('Un solo saldo para texto e imágenes');
+  });
+
+  it('says tokens as approximate messages', () => {
+    expect(approxAiMessagesText(350_000)).toBe('unos 2 mensajes');
+    expect(approxAiMessagesText(320_000)).toBe('1 mensaje y medio');
+    expect(approxAiMessagesText(6_400)).toBe('menos de medio mensaje');
   });
 
   it('formats tokens and approximate messages', () => {

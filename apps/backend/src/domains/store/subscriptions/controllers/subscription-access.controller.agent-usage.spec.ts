@@ -1,5 +1,6 @@
 import { SubscriptionAccessController } from './subscription-access.controller';
 import { RequestContextService } from '@common/context/request-context.service';
+import { AI_POOL_DEFAULT_RATES } from '../types/ai-pool-rates';
 
 /**
  * T14 (N7) — `GET store/subscriptions/usage` agrega el consumo por agente
@@ -27,7 +28,7 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
 
   function fixture(
     agentQuota?: { getAgentUsage: jest.Mock },
-    aiPool?: { check: jest.Mock },
+    aiPool?: { check: jest.Mock; rates?: jest.Mock },
   ) {
     const resolver = {
       resolveSubscription: jest.fn().mockResolvedValue({
@@ -150,6 +151,43 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
         fixture(undefined, { check: jest.fn().mockRejectedValue(new Error('x')) }),
       );
       expect(body).not.toHaveProperty('ai_pool');
+    });
+  });
+
+  it('ai-rates (QUI-1477): the equivalences alone, without reading the month', async () => {
+    const pool = { check: jest.fn(), rates: jest.fn().mockResolvedValue({ ...AI_POOL_DEFAULT_RATES }) };
+    const rates = (await fixture(undefined, pool).getAiRates()) as unknown;
+    expect(rates).toContainEqual({ kind: 'voice', unit: 'minute', tokens: 320_000, approx_messages: 1.6 });
+    expect(pool.check).not.toHaveBeenCalled();
+  });
+
+  describe('ai-detail (QUI-1477)', () => {
+    const detailFor = async (context: { roles: string[]; permissions: string[] }) => {
+      const getDetail = jest.fn().mockResolvedValue({});
+      const controller = new SubscriptionAccessController(
+        {} as never,
+        {} as never,
+        { success: (data: unknown) => data } as never,
+        undefined,
+        undefined,
+        { getDetail } as never,
+      );
+      await RequestContextService.runIsolated(
+        { is_super_admin: false, is_owner: false, store_id: 42, ...context },
+        () => controller.getAiDetail(),
+      );
+      expect(getDetail).toHaveBeenCalledTimes(1);
+      expect(getDetail.mock.calls[0][0]).toBe(42);
+      return getDetail.mock.calls[0][1].people;
+    };
+
+    it('only who manages the plan sees who spent it', async () => {
+      const permissions = ['subscriptions:read'];
+      await expect(detailFor({ roles: ['owner'], permissions })).resolves.toBe(true);
+      await expect(detailFor({ roles: ['super_admin'], permissions: [] })).resolves.toBe(true);
+      await expect(detailFor({ roles: ['owner'], permissions: [] })).resolves.toBe(false);
+      await expect(detailFor({ roles: ['admin'], permissions })).resolves.toBe(false);
+      await expect(detailFor({ roles: ['employee'], permissions: [] })).resolves.toBe(false);
     });
   });
 });

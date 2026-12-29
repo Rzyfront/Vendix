@@ -123,11 +123,14 @@ describe('PublicPlansService', () => {
       expect(plan.ai_features).toEqual({ text_generation: true });
     });
 
-    it('QUI-1297: exposes voice_monthly_minutes and realtime_voice cap when plan declares voice_readout', async () => {
+    it('QUI-1477: says the plan includes voice, without minutes or jobs of their own', async () => {
       prisma.subscription_plans.findMany.mockResolvedValue([
         planRow({
           ai_tier: 'potenciada',
-          ai_feature_flags: { text_generation: { enabled: true } },
+          ai_feature_flags: {
+            text_generation: { enabled: true },
+            async_queue: { enabled: true, monthly_jobs_cap: 40 },
+          },
           ai_entitlements: [
             { capability_key: 'voice_readout', enabled: true, cap_value: BigInt(9000) },
           ],
@@ -136,11 +139,9 @@ describe('PublicPlansService', () => {
 
       const [plan] = await service.findAll();
 
-      expect(plan.voice_monthly_minutes).toBe(150);
-      expect(plan.ai_features['realtime_voice']).toEqual({
-        enabled: true,
-        monthly_voice_seconds_cap: 9000,
-      });
+      expect(plan.includes_voice).toBe(true);
+      expect(plan.ai_features['realtime_voice']).toEqual({ enabled: true });
+      expect(plan.ai_features['async_queue']).toEqual({ enabled: true });
     });
   });
 

@@ -545,6 +545,7 @@ export class BreadcrumbService {
       parent: 'Panel Administrativo',
       icon: 'home',
     },
+    { path: '/admin/ai-usage', title: 'Uso de IA', icon: 'sparkles' },
 
     // Financial
     {

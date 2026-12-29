@@ -110,6 +110,7 @@ import {
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
+import { runAsAiPoolTurn } from '../domains/store/subscriptions/services/ai-pool-turn.context';
 import { ErrorCodes, VendixHttpException } from '../common/errors';
 import { VexiUiChannelService } from '../domains/store/vexi/vexi-ui-channel.service';
 import { PROPOSE_PLAN_TOOL } from './tools/domains/planning.tools';
@@ -319,6 +320,11 @@ export interface AgentRunParams {
    * this one, so it stops silently: no text, no error.
    */
   shouldAbort?: () => Promise<boolean>;
+  /**
+   * QUI-1473: this turn goes on with a message the store's AI pool already let
+   * in, so it may finish within the maximum overrun although a window is full.
+   */
+  continues_message?: boolean;
   /** D2 cooperative cancellation; never an approval. */
   signal?: AbortSignal;
   /**
@@ -1595,6 +1601,18 @@ export class AIAgentService {
     params: AgentRunParams,
   ): AsyncGenerator<AIStreamChunk, AgentResult> {
     if (params.reshow_plan) return yield* this.reshowLiveCard(params);
+    // QUI-1473: the whole turn is ONE message for the store's AI pool.
+    return yield* runAsAiPoolTurn(
+      this.narrateTurn(params),
+      params.continues_message
+        ? (RequestContextService.getContext()?.store_id ?? null)
+        : null,
+    );
+  }
+
+  private async *narrateTurn(
+    params: AgentRunParams,
+  ): AsyncGenerator<AIStreamChunk, AgentResult> {
     // Never adopt RequestContextService's legacy static tenant fallback for
     // telemetry. A worker must restore its authenticated ALS snapshot itself.
     const context = RequestContextService.asyncLocalStorage.getStore();
@@ -2873,7 +2891,8 @@ export class AIAgentService {
     // BEFORE the first provider call, for every agent (it replaces the old
     // per-assistant caps, R22). Outside the try on purpose: a full window is
     // a quota error the caller surfaces, not a loop failure to narrate. The
-    // engine checks it again on every provider call and adds the tokens.
+    // engine checks it again on every provider call and adds the tokens. From
+    // here on this message may finish if a window fills (QUI-1473).
     await this.aiPool?.assertAvailable(context?.store_id);
 
     // One tool-free inference that turns what the loop already gathered into

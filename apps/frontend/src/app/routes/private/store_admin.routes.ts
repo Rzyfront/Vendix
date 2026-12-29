@@ -1494,6 +1494,15 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
+      // Uso de IA: abierta a todo el personal; precios, recargas y uso por
+      // persona solo para quien administra el plan.
+      {
+        path: 'ai-usage',
+        loadComponent: () =>
+          import('../../private/modules/store/ai-usage/ai-usage-page.component').then(
+            (c) => c.AiUsagePageComponent,
+          ),
+      },
       // Subscription Routes
       {
         path: 'subscription',

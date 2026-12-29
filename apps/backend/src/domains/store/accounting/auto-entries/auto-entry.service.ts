@@ -1070,6 +1070,8 @@ export interface TransferLossBooking {
   from_store_id?: number;
   to_store_id?: number;
   user_id?: number;
+  /** Solo en el reintento: cuándo se registró, para no cambiar el asiento de mes. */
+  occurred_at?: Date;
 }
 
 /**
@@ -2793,10 +2795,32 @@ export class AutoEntryService {
   }
 
   /**
+   * Retry that keeps the day of the document. When its month was closed meanwhile it
+   * is registered today, as any late entry, instead of staying pending forever.
+   */
+  private async postLateEntry(event: AutoEntryEventData) {
+    try {
+      return await this.postAutoEntry(event);
+    } catch (error) {
+      if (
+        !event.entry_date ||
+        !(error instanceof VendixHttpException) ||
+        error.errorCode !== ErrorCodes.FISCAL_PERIOD_CLOSED.code
+      ) {
+        throw error;
+      }
+      return this.postAutoEntry({ ...event, entry_date: undefined });
+    }
+  }
+
+  /**
    * QUI-1419 — reintento de un asiento de la bandeja. Un costo devuelto entra hasta el tope
    * de ese momento; `null` si ya no queda: la fila sigue abierta y no se cambia.
    */
   async postRetriedEntry(event: AutoEntryEventData) {
+    if (['stock_transfer.lost', 'stock_transfer.recovered'].includes(event.source_type)) {
+      return this.postLateEntry(event);
+    }
     const sale = await this.returnedCostSale(event);
     if (!sale) return this.postAutoEntry(await this.inAwaitedBook(event));
     return this.withReturnableCost(
@@ -18690,8 +18714,8 @@ export class AutoEntryService {
    * sabe si entró dinero. Va a la transitoria con aviso para que el contador
    * lo clasifique (contrato §3), no a otra cuenta real.
    *
-   * Sin medio (Vexi y flujos, donde es opcional): sigue en Caja, con aviso en
-   * la bandeja. `resolveCashBankKey` solo avisa de un medio no reconocido.
+   * Sin medio (solo flujos publicados antes de exigirlo): sigue en Caja, con aviso
+   * en la bandeja. `resolveCashBankKey` solo avisa de un medio no reconocido.
    *
    * Solo se arma cuando el asiento se va a crear: los avisos del medio
    * acompañan siempre al asiento.
@@ -19171,18 +19195,51 @@ export class AutoEntryService {
 
   // ===== WALLET =====
 
+  /**
+   * Cuenta que recibe el dinero de una recarga. La que la tienda eligió para las
+   * recargas manda siempre. Con la de fábrica (Caja), lo que no entró en
+   * efectivo va a la cuenta de su medio. Sin medio: la de recargas.
+   */
+  private async walletTopUpCashKey(data: {
+    wallet_id: number;
+    organization_id: number;
+    store_id: number;
+    payment_method?: string;
+  }): Promise<string> {
+    const topup_key = 'wallet.topup.cash_bank';
+    const method = data.payment_method?.trim();
+    const canonical = this.normalizePaymentMethodCode(method);
+    if (!method || canonical === 'cash' || canonical === 'wallet') {
+      return topup_key;
+    }
+    const configured = await this.account_mapping_service.configuredMapping(
+      data.organization_id,
+      topup_key,
+      data.store_id,
+    );
+    if (configured?.origin === 'user') return topup_key;
+    return this.resolveCashBankKey(method, {
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      source_type: 'wallet.credited',
+      source_id: data.wallet_id,
+    });
+  }
+
   async onWalletCredited(data: {
     wallet_id: number;
     organization_id: number;
     store_id: number;
     amount: number;
     reference_type: string;
+    payment_method?: string;
     user_id?: number;
   }) {
+    const cash_bank_key = await this.walletTopUpCashKey(data);
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
-        'wallet.topup.cash_bank',
+        cash_bank_key,
         'Caja/Banco (recarga wallet)',
         data.amount,
         0,
@@ -19498,6 +19555,7 @@ export class AutoEntryService {
         shipped_source: lost
           ? TRANSFER_LOSS_CHARGED_SOURCE
           : TRANSFER_RECOVERY_CHARGED_SOURCE,
+        occurred_at: data.occurred_at,
       });
     }
 
@@ -19533,6 +19591,9 @@ export class AutoEntryService {
       holder == null && shared_books ? undefined : bearer;
 
     const event_data = this.transferLossEvent(data, header_store_id);
+    // Queda en el pendiente: si el asiento falla ya con sus líneas, el reintento lo
+    // deja en el día de la pérdida y no en el suyo.
+    event_data.entry_date = await this.resolveEntryDate(bearer, data.occurred_at);
 
     const post = async () => {
       if (amount <= 0) {
@@ -19623,8 +19684,9 @@ export class AutoEntryService {
         from_store_id: transfer.from_location?.store_id ?? undefined,
         to_store_id: transfer.to_location?.store_id ?? undefined,
         user_id: payload.user_id,
+        occurred_at: event.created_at,
       },
-      (event_data) => this.postAutoEntry(event_data),
+      (event_data) => this.postLateEntry(event_data),
     );
   }
 
@@ -19735,6 +19797,7 @@ export class AutoEntryService {
     from_store_id: number;
     to_store_id: number;
     shipped_source: IntercompanySource;
+    occurred_at?: Date;
   }) {
     const { from_store_id, to_store_id, organization_id, source_id } = data;
 
@@ -19763,6 +19826,7 @@ export class AutoEntryService {
       document_number: data.document_number,
       user_id: data.user_id,
       amount: data.amount,
+      occurred_at: data.occurred_at,
     };
     const shipped = await this.postIntercompanyLeg({
       ...base,
@@ -19813,6 +19877,7 @@ export class AutoEntryService {
     enabled: boolean;
     store_id: number;
     source_type: IntercompanySource;
+    occurred_at?: Date;
   }): Promise<{
     event_data: AutoEntryEventData;
     entry?: { id: number } | null;
@@ -19844,7 +19909,7 @@ export class AutoEntryService {
       try {
         // Kept in the pending row: a late retry must not move the entry to
         // another month than the other store's.
-        event_data.entry_date = await this.resolveEntryDate(store_id);
+        event_data.entry_date = await this.resolveEntryDate(store_id, leg.occurred_at);
         if (amount <= 0) {
           await this.skipTransferWithoutCost(event_data, leg.document_number);
           return { event_data, entry: null };
@@ -19871,7 +19936,12 @@ export class AutoEntryService {
           return { event_data, entry: null };
         }
 
-        return { event_data, entry: await this.createAutoEntry(event_data) };
+        return {
+          event_data,
+          entry: leg.occurred_at
+            ? await this.postLateEntry(event_data)
+            : await this.createAutoEntry(event_data),
+        };
       } catch (cause) {
         const error = cause instanceof Error ? cause : new Error(String(cause));
         if (!this.errors_in_tray.has(error)) {
@@ -20019,21 +20089,7 @@ export class AutoEntryService {
         amount,
       ),
     };
-    let entry: Awaited<ReturnType<AutoEntryService['postAutoEntry']>>;
-    try {
-      entry = await this.postAutoEntry(event_data);
-    } catch (error) {
-      // The month of the transfer was closed meanwhile: it is registered today,
-      // as any late entry, instead of staying pending forever.
-      if (
-        !payload.entry_date ||
-        !(error instanceof VendixHttpException) ||
-        error.errorCode !== ErrorCodes.FISCAL_PERIOD_CLOSED.code
-      ) {
-        throw error;
-      }
-      entry = await this.postAutoEntry({ ...event_data, entry_date: undefined });
-    }
+    const entry = await this.postLateEntry(event_data);
     if (entry) {
       await this.linkIntercompanyTransfer({
         organization_id,

@@ -3319,6 +3319,8 @@ export class AccountingEventsListener {
     organization_id: number;
     amount: number;
     reference_type: string;
+    /** Solo en una recarga: por dónde entró el dinero. */
+    payment_method?: string;
     user_id?: number;
   }) {
     try {
@@ -3336,6 +3338,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         reference_type: event.reference_type,
+        payment_method: event.payment_method,
         user_id: event.user_id,
       });
       this.logger.log(

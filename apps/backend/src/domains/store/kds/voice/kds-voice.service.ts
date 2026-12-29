@@ -109,8 +109,8 @@ export class KdsVoiceService {
 
   /**
    * Las dos compuertas de cualquier lectura en voz: suscripción + función
-   * `realtime_voice` (lo que hace `AiAccessGuard`) y el cupo mensual de
-   * segundos. Se evalúan aquí y no con el guard para responder con códigos del
+   * `realtime_voice` (lo que hace `AiAccessGuard`) y el saldo de IA
+   * de la tienda. Se evalúan aquí y no con el guard para responder con códigos del
    * KDS, que no abren el modal de planes sobre el tablero.
    */
   private async assertPlan(storeId: number): Promise<void> {

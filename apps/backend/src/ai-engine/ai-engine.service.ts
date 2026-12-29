@@ -2,6 +2,8 @@ import {
   Inject,
   Injectable,
   Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
@@ -73,7 +75,16 @@ import { AILoggingService } from './ai-logging.service';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
-import { checkAiBaseUrl, resolveConfigApiKey } from './ai-config-security';
+import { approxMessagesText } from '../domains/store/subscriptions/types/ai-pool';
+import type { AiPoolUse } from '../domains/store/subscriptions/types/ai-pool-rates';
+import { aiPoolKindOf } from '../domains/store/subscriptions/types/ai-pool-detail';
+import { estimateSpeechSeconds } from '../domains/store/vexi/vexi-speech.duration';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  AI_CONFIGURATIONS_RELOADED,
+  checkAiBaseUrl,
+  resolveConfigApiKey,
+} from './ai-config-security';
 import {
   DECISIONS_PATH,
   OPENROUTER_ORIGIN,
@@ -139,6 +150,24 @@ export function importSafeValidationError(verdict: string): string {
   return 'invalid_output';
 }
 
+/**
+ * Length of the dictated audio (QUI-1477): what the provider measured, or the
+ * bytes of the recording when it says so, or an estimate from the text.
+ */
+export function transcribedSeconds(
+  response: Pick<AITranscriptionResponse, 'text' | 'usage'>,
+  options: Pick<AITranscriptionRequestOptions, 'inputAudio'>,
+): number {
+  const measured = response.usage?.seconds;
+  if (typeof measured === 'number' && Number.isFinite(measured) && measured > 0)
+    return measured;
+  return estimateSpeechSeconds(
+    options.inputAudio?.data ?? '',
+    options.inputAudio?.format ?? '',
+    response.text ?? '',
+  );
+}
+
 /** §3.4 regla 13: `error_message` of an `import_*` app is a code, never text. */
 export function importSafeErrorCode(
   response: Pick<AIResponse, 'error_code' | 'failure_reason'>,
@@ -153,8 +182,13 @@ export function importSafeErrorCode(
 /** Timeout corto para la prueba de conexión de modelos de decisiones (OpenRouter). */
 export const DECISIONS_TEST_TIMEOUT_MS = 8_000;
 
+/** Redis channel that tells the other processes to re-read the models. */
+export const AI_CONFIGURATIONS_CHANNEL = 'vendix:ai:configurations';
+
 @Injectable()
-export class AIEngineService implements OnModuleInit {
+export class AIEngineService
+  implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(AIEngineService.name);
   /** Sobrescribible solo en specs. */
   protected decisionsTestTimeoutMs = DECISIONS_TEST_TIMEOUT_MS;
@@ -166,6 +200,10 @@ export class AIEngineService implements OnModuleInit {
   private readonly providerObserver?: ProviderAttemptObserver;
   /** Runtime evidence overrides a configured capability until configurations reload. */
   private readonly degradedAgentStreamConfigs = new Set<number>();
+  /** Identifies this process in `AI_CONFIGURATIONS_CHANNEL`. */
+  private readonly processId = randomUUID();
+  private reloadSubscriber: Redis | null = null;
+  private loading: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -192,18 +230,65 @@ export class AIEngineService implements OnModuleInit {
     await this.loadConfigurations();
   }
 
-  private async loadConfigurations() {
-    this.degradedAgentStreamConfigs.clear();
-    this.providers.clear();
-    this.configSettings.clear();
-    this.configModelTypes.clear();
-    this.configFingerprints.clear();
-    this.defaultConfigId = null;
+  /**
+   * API and worker keep their providers in memory, each with its key. A change
+   * made in one is announced on Redis so the others re-read at once. Every
+   * (re)connection also re-reads: it covers what was announced while the
+   * connection was down, and secrets that were not in the environment yet when
+   * `onModuleInit` ran.
+   */
+  onApplicationBootstrap(): void {
+    // `autoResubscribe: false`: see SseBusService; `ready` subscribes instead.
+    const subscriber = this.redis.duplicate({ autoResubscribe: false });
+    this.reloadSubscriber = subscriber;
+    subscriber.on('error', (error: Error) =>
+      this.logger.debug(`AI configuration channel error: ${error.message}`),
+    );
+    subscriber.on('message', (_channel: string, origin: string) => {
+      if (origin !== this.processId) void this.reloadLocalConfigurations();
+    });
+    subscriber.on('ready', () => {
+      subscriber
+        .subscribe(AI_CONFIGURATIONS_CHANNEL)
+        .then(() => this.reloadLocalConfigurations())
+        .catch((error: Error) => {
+          this.logger.warn(
+            `AI configuration channel not subscribed, reconnecting: ${error.message}`,
+          );
+          if (this.reloadSubscriber === subscriber) subscriber.disconnect(true);
+        });
+    });
+  }
 
+  onModuleDestroy(): void {
+    const subscriber = this.reloadSubscriber;
+    this.reloadSubscriber = null;
+    if (!subscriber) return;
+    subscriber.removeAllListeners();
+    subscriber.on('error', () => undefined);
+    subscriber.disconnect();
+  }
+
+  /** One read at a time, so an older read never overwrites a newer one. */
+  private loadConfigurations(): Promise<void> {
+    this.loading = this.loading.then(() => this.readConfigurations());
+    return this.loading;
+  }
+
+  private async readConfigurations(): Promise<void> {
     try {
+      // Read first and swap after: calls in flight never find an empty engine,
+      // and a failed read keeps the models that were working.
       const configs = await this.prisma.ai_engine_configs.findMany({
         where: { is_active: true },
+        include: AI_CONFIG_KEY_INCLUDE,
       });
+      this.degradedAgentStreamConfigs.clear();
+      this.providers.clear();
+      this.configSettings.clear();
+      this.configModelTypes.clear();
+      this.configFingerprints.clear();
+      this.defaultConfigId = null;
 
       for (const config of configs) {
         this.initializeProvider(config);
@@ -326,10 +411,11 @@ export class AIEngineService implements OnModuleInit {
     return error?.message || 'Provider initialization failed';
   }
 
-  private resolveApiKey(config: any): string {
+  private resolveApiKey(config: any, destination?: string): string {
     return resolveConfigApiKey(
       config,
       (envKey) => process.env[envKey] || this.configService.get<string>(envKey),
+      destination,
     );
   }
 
@@ -518,12 +604,16 @@ export class AIEngineService implements OnModuleInit {
   ): Promise<{ success: boolean; message: string }> {
     const config = await this.prisma.ai_engine_configs.findUnique({
       where: { id: configId },
+      include: AI_CONFIG_KEY_INCLUDE,
     });
     if (!config) {
       throw new VendixHttpException(ErrorCodes.AI_CONFIG_001);
     }
 
     const result = await this.runProviderTest(configId, config);
+    // Some providers repeat the key they received in their error.
+    const key = this.resolveTestedApiKey(config);
+    if (key) result.message = result.message?.split(key).join('••••');
 
     // Recorded for every outcome, including the ones that never reach the
     // provider. A configuration the operator just tested and that failed must
@@ -539,6 +629,15 @@ export class AIEngineService implements OnModuleInit {
     return result;
   }
 
+  /** Key the connection test uses: decisions models default to OpenRouter. */
+  private resolveTestedApiKey(config: any): string {
+    const decisions = supportsDecisions(String(config.model_id ?? '').trim());
+    return this.resolveApiKey(
+      config,
+      decisions ? config.base_url?.trim() || OPENROUTER_ORIGIN : undefined,
+    ).trim();
+  }
+
   private async runProviderTest(
     configId: number,
     config: any,
@@ -548,13 +647,13 @@ export class AIEngineService implements OnModuleInit {
     // and `transcribeAudio` use raw `fetch`, so the request goes out with an
     // empty `Bearer` and the operator gets the provider's own 401: a paragraph
     // about Authorization headers for a secret that was simply never entered.
-    const apiKey = this.resolveApiKey(config).trim();
+    const modelId =
+      typeof config.model_id === 'string' ? config.model_id.trim() : '';
+    const apiKey = this.resolveTestedApiKey(config);
     if (!apiKey) {
       return { success: false, message: this.missingApiKeyMessage(config) };
     }
 
-    const modelId =
-      typeof config.model_id === 'string' ? config.model_id.trim() : '';
     if (modelId && supportsDecisions(modelId)) {
       return this.testDecisionsConnection(config, modelId, apiKey);
     }
@@ -756,8 +855,21 @@ export class AIEngineService implements OnModuleInit {
     return `This configuration has no API key. Add it to the configuration, or expose ${envKey} in the environment.`;
   }
 
+  /** Re-reads the models here and tells the other processes to do the same. */
   async reloadConfigurations(): Promise<void> {
+    await this.reloadLocalConfigurations();
+    try {
+      await this.redis.publish(AI_CONFIGURATIONS_CHANNEL, this.processId);
+    } catch (error: any) {
+      this.logger.error(
+        `AI configuration change not announced to the other processes: ${error?.message}`,
+      );
+    }
+  }
+
+  private async reloadLocalConfigurations(): Promise<void> {
     await this.loadConfigurations();
+    this.eventEmitter?.emit(AI_CONFIGURATIONS_RELOADED);
   }
 
   isConfigured(): boolean {
@@ -1028,6 +1140,7 @@ export class AIEngineService implements OnModuleInit {
                   (lastResponse.usage?.promptTokens ?? 0) +
                     (lastResponse.usage?.completionTokens ?? 0),
                 poolCallId: callId,
+                poolMessageId: optionsOverride?.quotaKey,
                 poolDedupId,
                 // §8.2: tokens to the pool only, no plan units.
                 skipPlanUnits: stateOnly,
@@ -1727,10 +1840,25 @@ export class AIEngineService implements OnModuleInit {
     }
   }
 
+  /** What one image takes from the store's balance, in approximate messages. */
+  async imageCostText(): Promise<string | null> {
+    if (!this.aiPool || !RequestContextService.getStoreId()) return null;
+    return approxMessagesText((await this.aiPool.rates()).image);
+  }
+
   async runImage(
     appKey: string,
     variables?: Record<string, string>,
     imageOptions?: AIImageRequestOptions,
+    /**
+     * QUI-1477 — an image is charged once it is delivered: `deliver` saves it
+     * (when it throws, nothing is charged) and `chargeId` is a server-made id
+     * that makes the retries of one job charge a single image.
+     */
+    delivery: {
+      deliver?: (response: AIImageResponse) => Promise<void>;
+      chargeId?: string;
+    } = {},
   ): Promise<AIImageResponse> {
     const startTime = Date.now();
     const callId = randomUUID();
@@ -1754,7 +1882,9 @@ export class AIEngineService implements OnModuleInit {
         throw new VendixHttpException(ErrorCodes.AI_APP_003);
       }
 
-      await this.runSubscriptionGate(appKey, app.ai_feature_category);
+      await this.runSubscriptionGate(appKey, app.ai_feature_category, {
+        images: 1,
+      });
       await this.checkRateLimit(app);
 
       const { provider, configId } = this.resolveProviderForApp(app);
@@ -1778,15 +1908,23 @@ export class AIEngineService implements OnModuleInit {
       noteProviderOutcome(response, appKey);
       if (response.success) {
         logStatus = 'success';
-        await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
-          appKey: app.key ?? appKey,
-          callId,
-        });
+        if (response.imageBase64) {
+          await delivery.deliver?.(response);
+          await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
+            appKey: app.key ?? appKey,
+            callId,
+            poolUse: { use: 'image', amount: 1 },
+            poolDedupId: delivery.chargeId,
+          });
+        }
       }
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      // The provider answered: its usage stays in the log even if the image
+      // could not be saved afterwards.
+      if (logStatus !== 'success')
+        logResponse = { success: false, error: error.message };
       throw error;
     } finally {
       const latencyMs = Date.now() - startTime;
@@ -1868,7 +2006,9 @@ export class AIEngineService implements OnModuleInit {
       featureCategory = app.ai_feature_category;
 
       try {
-        await this.runSubscriptionGate(appKey, app.ai_feature_category);
+        await this.runSubscriptionGate(appKey, app.ai_feature_category, {
+          images: 1,
+        });
       } catch (err: any) {
         lastChunk = {
           type: 'error',
@@ -1895,6 +2035,20 @@ export class AIEngineService implements OnModuleInit {
       const prompt = this.buildImagePrompt(app, variables);
       const options = this.buildImageOptions(app, imageOptions);
 
+      // QUI-1477 — runs when the consumer asks for the next chunk, i.e. once it
+      // saved the image. If saving failed it never comes back and nothing is
+      // charged. After `done` consumers stop reading, so it cannot wait.
+      let charged = false;
+      const chargeDelivered = async (chunk: AIImageStreamChunk) => {
+        if (charged || !chunk.imageBase64) return;
+        charged = true;
+        await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
+          appKey: app.key ?? appKey,
+          callId,
+          poolUse: { use: 'image', amount: 1 },
+        });
+      };
+
       if (provider.generateImageStream) {
         for await (const chunk of provider.generateImageStream(
           prompt,
@@ -1905,6 +2059,7 @@ export class AIEngineService implements OnModuleInit {
             completedChunk = chunk;
           }
           yield chunk;
+          if (chunk.type === 'completed') await chargeDelivered(chunk);
           if (chunk.type === 'error') return;
         }
       } else if (provider.generateImage) {
@@ -1931,6 +2086,7 @@ export class AIEngineService implements OnModuleInit {
         };
         lastChunk = completedChunk;
         yield completedChunk;
+        await chargeDelivered(completedChunk);
         lastChunk = {
           type: 'done',
           usage: response.usage,
@@ -1944,13 +2100,6 @@ export class AIEngineService implements OnModuleInit {
         };
         yield lastChunk;
         return;
-      }
-
-      if (completedChunk) {
-        await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
-          appKey: app.key ?? appKey,
-          callId,
-        });
       }
     } catch (error: any) {
       lastChunk = { type: 'error', error: error.message };
@@ -2244,7 +2393,19 @@ export class AIEngineService implements OnModuleInit {
      * owns the gate, the rate limit and the log; only the provider that
      * synthesizes changes. Absent = the app's config, as before.
      */
-    execution?: { configId?: number },
+    execution?: {
+      configId?: number;
+      /** Shared audio of the platform (voice fillers): no store pays it. */
+      platformAudio?: boolean;
+      /**
+       * QUI-1477 — the audio is charged once it is delivered: `deliver` saves
+       * it. When it throws, or answers `false` because nobody is listening any
+       * more, nothing is charged.
+       */
+      deliver?: (response: AISpeechResponse) => Promise<void> | boolean;
+      /** Server-made id: the retries of one job charge a single audio. */
+      chargeId?: string;
+    },
   ): Promise<AISpeechResponse> {
     const startTime = Date.now();
     const callId = randomUUID();
@@ -2285,23 +2446,41 @@ export class AIEngineService implements OnModuleInit {
         return logResponse;
       }
 
-      const response = await provider.generateSpeech(
-        this.buildApplicationPrompt(app, variables),
-        this.buildSpeechOptions(app, speechOptions),
-      );
+      const spokenText = this.buildApplicationPrompt(app, variables);
+      const speech = this.buildSpeechOptions(app, speechOptions);
+      const response = await provider.generateSpeech(spokenText, speech);
 
       logResponse = response;
       if (response.success) {
         logStatus = 'success';
-        await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
-          appKey: app.key ?? appKey,
-          callId,
-        });
+        if (
+          response.audioBase64 &&
+          (await execution?.deliver?.(response)) !== false &&
+          !execution?.platformAudio
+        ) {
+          await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
+            appKey: app.key ?? appKey,
+            callId,
+            poolUse: {
+              use: 'voice',
+              amount: estimateSpeechSeconds(
+                response.audioBase64,
+                response.contentType ?? '',
+                spokenText,
+                speech.speed,
+              ),
+            },
+            poolDedupId: execution?.chargeId,
+          });
+        }
       }
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      // The provider answered: its usage stays in the log even if the audio
+      // could not be saved afterwards.
+      if (logStatus !== 'success')
+        logResponse = { success: false, error: error.message };
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2320,6 +2499,8 @@ export class AIEngineService implements OnModuleInit {
     appKey: string,
     options: AITranscriptionRequestOptions,
     variables?: Record<string, string>,
+    /** QUI-1477 — server-made id: the retries of one job charge once. */
+    chargeId?: string,
   ): Promise<AITranscriptionResponse> {
     const startTime = Date.now();
     const callId = randomUUID();
@@ -2350,15 +2531,22 @@ export class AIEngineService implements OnModuleInit {
       logResponse = response;
       if (response.success) {
         logStatus = 'success';
-        await this.consumeSubscriptionQuota(
-          app.ai_feature_category,
-          response.usage?.totalTokens ?? 1,
-          {
-            appKey: app.key ?? appKey,
-            callId,
-            poolTokens: response.usage?.totalTokens ?? 0,
-          },
-        );
+        // Heard nothing = delivered nothing: silence is not charged.
+        if (response.text?.trim()) {
+          await this.consumeSubscriptionQuota(
+            app.ai_feature_category,
+            response.usage?.totalTokens ?? 1,
+            {
+              appKey: app.key ?? appKey,
+              callId,
+              poolUse: {
+                use: 'dictation',
+                amount: transcribedSeconds(response, options),
+              },
+              poolDedupId: chargeId,
+            },
+          );
+        }
       }
 
       return response;
@@ -3146,14 +3334,14 @@ export class AIEngineService implements OnModuleInit {
   private async runSubscriptionGate(
     appKey: string,
     featureCategory: string | null,
-    opts: { stateOnly?: boolean } = {},
+    opts: { stateOnly?: boolean; images?: number } = {},
   ): Promise<void> {
     // §8.2 (u1-02): `state_only` (already restricted to the closed list)
     // replaces the plan feature gate by the subscription state gate. The
     // pool gate is the same for everyone.
     if (opts.stateOnly) await this.runStateGate(appKey);
     else await this.runPlanGate(appKey, featureCategory);
-    await this.runAiPoolGate(featureCategory);
+    await this.runAiPoolGate(featureCategory, opts.images);
   }
 
   /**
@@ -3213,11 +3401,16 @@ export class AIEngineService implements OnModuleInit {
    * `AI_POOL_001` (429) naming the window and when it is back. Embeddings
    * stay outside (platform indexing, decision 2026-11-24).
    */
-  private async runAiPoolGate(featureCategory: string | null): Promise<void> {
+  private async runAiPoolGate(
+    featureCategory: string | null,
+    images?: number,
+  ): Promise<void> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId || !this.aiPool) return;
     if (featureCategory === 'rag_embeddings') return;
-    await this.aiPool.assertAvailable(storeId);
+    // QUI-1477: an image has to fit in what is left before it is created.
+    if (images) await this.aiPool.assertAvailable(storeId, { images });
+    else await this.aiPool.assertAvailable(storeId);
   }
 
   private async runPlanGate(
@@ -3306,6 +3499,10 @@ export class AIEngineService implements OnModuleInit {
       callId?: string;
       /** Real tokens of the call, for the store's AI pool (cuotas-ia-planes). */
       poolTokens?: number;
+      /** A use with an equivalence instead of tokens (QUI-1477). */
+      poolUse?: { use: AiPoolUse; amount: number };
+      /** Message or file the call belongs to (defaults to the request). */
+      poolMessageId?: string;
       /** Per-provider-call dedup id of the pool (defaults to `callId`). */
       poolCallId?: string;
       /** Stable, exact pool dedup id (`AIRequestOptions.poolDedupId`). */
@@ -3324,12 +3521,7 @@ export class AIEngineService implements OnModuleInit {
 
     // cuotas-ia-planes (S1): every token of the store goes to ONE pool,
     // whatever the app (Vex, Vexi, workflows, tools, editors).
-    await this.consumeAiPool(
-      storeId,
-      opts.poolTokens,
-      opts.poolCallId ?? opts.callId,
-      opts.poolDedupId,
-    );
+    await this.consumeAiPool(storeId, featureCategory, opts);
     if (opts.skipPlanUnits) return;
 
     // Quota unit policy:
@@ -3397,21 +3589,43 @@ export class AIEngineService implements OnModuleInit {
   /** cuotas-ia-planes — best-effort; never throws nor blocks the call. */
   private async consumeAiPool(
     storeId: number,
-    tokens: number | undefined,
-    callId?: string,
-    exactDedupId?: string,
+    featureCategory: string,
+    opts: {
+      appKey?: string | null;
+      callId?: string;
+      poolTokens?: number;
+      poolUse?: { use: AiPoolUse; amount: number };
+      poolMessageId?: string;
+      poolCallId?: string;
+      poolDedupId?: string;
+    },
   ): Promise<void> {
-    const amount = Math.max(0, Math.floor(tokens ?? 0));
-    if (!this.aiPool || !(amount > 0)) return;
+    const amount = Math.max(0, Math.floor(opts.poolTokens ?? 0));
+    if (!this.aiPool || !(opts.poolUse || amount > 0)) return;
     try {
       const base =
         RequestContextService.getRequestId() ?? `internal-${randomUUID()}`;
       // QUI-1197 F4 (H5): a caller-owned stable id charges its unit of work
       // once across job retries; otherwise one charge per provider call.
-      const dedupId = exactDedupId?.trim()
-        ? exactDedupId.trim()
-        : `${base}:${callId ?? randomUUID()}:pool`;
-      await this.aiPool.consume(storeId, amount, dedupId);
+      const callId = opts.poolCallId ?? opts.callId ?? randomUUID();
+      const dedupId = opts.poolDedupId?.trim() || `${base}:${callId}:pool`;
+      const userId = RequestContextService.getUserId() ?? null;
+      if (opts.poolUse) {
+        await this.aiPool.consumeUse(
+          storeId,
+          opts.poolUse.use,
+          opts.poolUse.amount,
+          dedupId,
+          { userId },
+        );
+        return;
+      }
+      await this.aiPool.consume(storeId, amount, dedupId, undefined, {
+        kind: aiPoolKindOf(opts.appKey, featureCategory),
+        // One message (or file) may take many calls: it counts once.
+        messageId: opts.poolMessageId ?? base,
+        userId,
+      });
     } catch {
       // consume already logs Redis failures; defensive.
     }

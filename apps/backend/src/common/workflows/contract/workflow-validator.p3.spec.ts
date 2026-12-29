@@ -360,3 +360,28 @@ describe('QUI-1225 (F6, batch 2) validator — Alegra, Envía, Mercado Pago', ()
     ).toEqual([]);
   });
 });
+
+describe('«Cobrar cartera» validator — the fixed payment method is one of the screen', () => {
+  const collect = (payment_method: string) =>
+    codes(
+      flow(
+        {},
+        {
+          on_enter: [
+            {
+              action: 'vendix.receivable.register_payment',
+              map: { receivable_id: '31', amount: '50000', payment_method },
+            },
+          ],
+        },
+      ),
+    );
+
+  it.each(['Efectivo', 'transferencia', 'cheque', 'bank_transfer', '{{fields.nombre}}'])('«%s» is published', (method) => {
+    expect(collect(method)).toEqual([]);
+  });
+
+  it.each(['', 'caja', 'Nequi'])('«%s» is not', (method) => {
+    expect(collect(method)).toContain('MAP_INVALID');
+  });
+});

@@ -30,7 +30,7 @@ import { VexiActivityService } from '../vexi/vexi-activity.service';
 import { VexiConfirmationService } from '../vexi/vexi-confirmation.service';
 import type { PaymentCheckResult } from '../payment-validation/contracts/payment-check.contract';
 import { describeChange, isApprovable, readAmount, toCents } from './approval-changes';
-import { NotApprovable, withKnownMethod } from './approval-details';
+import { NotApprovable, withKnownMethod, withScreenMethod } from './approval-details';
 import { FixedQueriesService } from './fixed-queries.service';
 import { HIDDEN, isHidden, safeReply } from './safe-reply';
 
@@ -130,7 +130,10 @@ export class VendixWhatsappApprovalsService {
     }
     let change: PreparedChange;
     try {
-      change = await this.engine.prepare(proposal.tool, known);
+      change = await this.engine.prepare(
+        proposal.tool,
+        proposal.tool === 'collect_receivable' ? withScreenMethod(known) : known,
+      );
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       return done(

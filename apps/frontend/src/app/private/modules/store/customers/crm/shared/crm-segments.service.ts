@@ -50,6 +50,11 @@ interface PageMeta {
   totalPages?: number;
 }
 
+interface SegmentCustomersMeta {
+  segment_total?: number;
+  outside?: SegmentCustomersPage['outside'];
+}
+
 function toParams(query: object): HttpParams {
   let params = new HttpParams();
   for (const [key, value] of Object.entries(query)) {
@@ -121,13 +126,23 @@ export class CrmSegmentsService {
 
   segmentCustomers(
     id: number,
-    query: { page?: number; limit?: number },
+    query: { page?: number; limit?: number; search?: string },
   ): Observable<SegmentCustomersPage> {
     return this.http
       .get<ApiResponse<SegmentCustomer[]>>(`${this.segmentsUrl}/${id}/customers`, {
         params: toParams(query),
       })
-      .pipe(map(toPage));
+      .pipe(
+        map((r) => {
+          const page = toPage(r);
+          const meta = (r.meta ?? {}) as SegmentCustomersMeta;
+          return {
+            ...page,
+            segmentTotal: meta.segment_total ?? page.total,
+            outside: meta.outside ?? null,
+          };
+        }),
+      );
   }
 
   /** Adds customers by hand (at most 500 per call). */

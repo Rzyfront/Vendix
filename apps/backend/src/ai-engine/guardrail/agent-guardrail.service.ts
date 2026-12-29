@@ -5,7 +5,13 @@ import { REDIS_CLIENT } from '../../common/redis/redis.module';
 import { RequestContextService } from '../../common/context/request-context.service';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { AIEngineService } from '../ai-engine.service';
-import { checkAiBaseUrl, resolveConfigApiKey } from '../ai-config-security';
+import { OnEvent } from '@nestjs/event-emitter';
+import {
+  AI_CONFIG_KEY_INCLUDE,
+  AI_CONFIGURATIONS_RELOADED,
+  checkAiBaseUrl,
+  resolveConfigApiKey,
+} from '../ai-config-security';
 import type { AIMessage, AIResponse } from '../interfaces/ai-provider.interface';
 import type {
   ClassifierHttpClient,
@@ -446,6 +452,8 @@ function parseDecisionsUsage(body: unknown): {
 export class AgentGuardrailService {
   private readonly logger = new Logger(AgentGuardrailService.name);
   private cached: { value: Resolved; expiresAt: number } | null = null;
+  /** Avoids caching a read that started before the last reload. */
+  private configRevision = 0;
   private vexScopeCache: {
     key: string;
     scope: string;
@@ -483,6 +491,13 @@ export class AgentGuardrailService {
           status: res.status,
           json: () => res.json() as Promise<unknown>,
         })));
+  }
+
+  /** A model or a saved key changed (here or in another process). */
+  @OnEvent(AI_CONFIGURATIONS_RELOADED)
+  onConfigurationsReloaded(): void {
+    this.configRevision += 1;
+    this.cached = null;
   }
 
   /** Drop the cached rows so the next turn re-reads them. */
@@ -741,7 +756,7 @@ export class AgentGuardrailService {
         this.classifierState(input, s),
         instructions,
       );
-      await this.chargeDecisionsToPool(outcome.tokens);
+      if (outcome.ok) await this.chargeDecisionsToPool();
       return outcome;
     }
 
@@ -786,20 +801,22 @@ export class AgentGuardrailService {
 
   /**
    * Store AI pool (R19): the Decisions call bypasses `aiEngine.run`, so it
-   * adds its tokens itself. One classification per request: the dedup id is
+   * charges itself: one answered classification (QUI-1477). One classification per request: the dedup id is
    * stable for the request, so a retried request never counts twice.
    * Best-effort; never throws nor changes the verdict.
    */
-  private async chargeDecisionsToPool(tokens: number): Promise<void> {
+  private async chargeDecisionsToPool(): Promise<void> {
     const storeId = RequestContextService.getStoreId();
-    if (!this.aiPool || !storeId || !(tokens > 0)) return;
+    if (!this.aiPool || !storeId) return;
     try {
       const base =
         RequestContextService.getRequestId() ?? `internal-${randomUUID()}`;
-      await this.aiPool.consume(
+      await this.aiPool.consumeUse(
         storeId,
-        tokens,
+        'classification',
+        1,
         `${base}:guardrail-decisions:pool`,
+        { userId: RequestContextService.getUserId() ?? null },
       );
     } catch (error) {
       this.logger.warn(
@@ -1154,13 +1171,15 @@ export class AgentGuardrailService {
   private async resolve(): Promise<Resolved> {
     const now = Date.now();
     if (this.cached && this.cached.expiresAt > now) return this.cached.value;
+    const revision = this.configRevision;
     let value: Resolved;
     try {
       value = await this.load();
     } catch {
       value = { ok: false, reason: 'config_error' };
     }
-    this.cached = { value, expiresAt: now + SETTINGS_TTL_MS };
+    if (revision === this.configRevision)
+      this.cached = { value, expiresAt: now + SETTINGS_TTL_MS };
     return value;
   }
 
@@ -1169,7 +1188,7 @@ export class AgentGuardrailService {
       where: {
         key: { in: [AGENT_GUARDRAIL_APP_KEY, AGENT_GUARDRAIL_RESPONDER_APP_KEY] },
       },
-      include: { config: true },
+      include: { config: { include: AI_CONFIG_KEY_INCLUDE } },
     });
     const classifier = rows.find((r) => r.key === AGENT_GUARDRAIL_APP_KEY);
     if (!classifier) return { ok: false, reason: 'not_configured' };
@@ -1182,6 +1201,7 @@ export class AgentGuardrailService {
       const apiKey = resolveConfigApiKey(
         classifier.config!,
         (name) => process.env[name],
+        classifier.config!.base_url?.trim() || OPENROUTER_ORIGIN,
       ).trim();
       if (!apiKey) return { ok: false, reason: 'config_error', model: modelId };
       let origin = OPENROUTER_ORIGIN;

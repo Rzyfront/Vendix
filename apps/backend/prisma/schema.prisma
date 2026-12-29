@@ -8757,6 +8757,8 @@ model ai_engine_configs {
   model_id       String             @db.VarChar(100)
   base_url       String?            @db.VarChar(500)
   api_key_ref    String?            @db.VarChar(500)
+  /// QUI-1479: clave guardada que usa este modelo. Con valor, manda sobre `api_key_ref`.
+  api_key_id     Int?
   is_default     Boolean            @default(false)
   is_active      Boolean            @default(true)
   model_type     ai_model_type_enum @default(text)
@@ -8771,9 +8773,31 @@ model ai_engine_configs {
   fallback_applications ai_engine_applications[] @relation("ai_engine_application_fallback_config")
   logs         ai_engine_logs[]
   voice_profiles        ai_voice_profiles[]
+  saved_key             ai_api_keys?             @relation(fields: [api_key_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([provider, model_id])
   @@index([model_type])
+  @@index([api_key_id])
+}
+
+/// QUI-1479: claves del motor de IA guardadas una vez y asignadas a varios modelos.
+/// `value_encrypted` NULL = clave vacía: el modelo sigue con la suya.
+/// La migración crea además un índice único parcial: una sola `is_default` por proveedor.
+model ai_api_keys {
+  id               Int       @id @default(autoincrement())
+  name             String    @unique @db.VarChar(100)
+  provider         String    @db.VarChar(100)
+  value_encrypted  String?   @db.Text
+  last4            String?   @db.VarChar(4)
+  is_default       Boolean   @default(false)
+  expires_at       DateTime? @db.Date
+  last_tested_at   DateTime? @db.Timestamp(6)
+  last_test_ok     Boolean?
+  value_updated_at DateTime? @db.Timestamp(6)
+  created_at       DateTime  @default(now()) @db.Timestamp(6)
+  updated_at       DateTime  @default(now()) @db.Timestamp(6)
+
+  configs ai_engine_configs[]
 }
 
 model ai_engine_applications {
@@ -15501,7 +15525,7 @@ model subscription_plans {
   max_concurrent_sessions Int?
   /// AI pool (cuotas-ia-planes F1): one AI token allowance per store shared
   /// by every AI use of the store. Tier = badge ('esencial' | 'potenciada' |
-  /// 'turbo'); tokens per billing month. Week (35 %) and 5 h (10 %) are
+  /// 'turbo'); tokens per billing month. Week (45 %) and 5 h (20 %) are
   /// derived in code, rounded down. Defaults = Esencial. 0 = no AI.
   ai_tier                 String                          @default("esencial") @db.VarChar(16)
   ai_monthly_tokens       Int                             @default(50000000)

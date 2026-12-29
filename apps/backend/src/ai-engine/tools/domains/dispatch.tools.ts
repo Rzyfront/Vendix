@@ -15,6 +15,10 @@ import { DispatchNotesService } from '../../../domains/store/dispatch-notes/disp
 import { VehiclesService } from '../../../domains/store/dispatch-routes/vehicles.service';
 import { DispatchRouteQueryDto } from '../../../domains/store/dispatch-routes/dto/dispatch-route-query.dto';
 import { SettleStopDto } from '../../../domains/store/dispatch-routes/dto/settle-stop.dto';
+import {
+  STOP_PAYMENT_METHODS,
+  type StopPaymentMethod,
+} from '../../../domains/store/dispatch-routes/utils/stop-payment-breakdown';
 import { ReleaseStopDto } from '../../../domains/store/dispatch-routes/dto/release-stop.dto';
 import { CloseDispatchRouteDto } from '../../../domains/store/dispatch-routes/dto/close-dispatch-route.dto';
 import { VoidDispatchRouteDto } from '../../../domains/store/dispatch-routes/dto/void-dispatch-route.dto';
@@ -41,6 +45,29 @@ const ROUTE_STATUSES = Object.values(dispatch_route_status_enum);
 // existe como lectura histórica; ninguna liquidación puede producirlo.
 const TERMINAL_STOP_STATUSES = ['delivered', 'rejected', 'released'];
 const SETTLE_RESULTS = ['delivered', 'rejected'];
+/** Los medios de «Liquidar parada», con el nombre que ve la persona. */
+const STOP_METHOD_LABELS: Record<StopPaymentMethod, string> = {
+  cash: 'Efectivo',
+  transfer: 'Transferencia',
+  card: 'Tarjeta',
+};
+const STOP_METHOD_MISSING =
+  'Falta el medio de pago: pregúntale a la persona si el cliente pagó en efectivo (cash), por transferencia (transfer) o con tarjeta (card). No lo supongas.';
+
+/** Dinero recibido en una entrega: exige uno de los tres medios. */
+function stopMethod(args: Record<string, unknown>): {
+  label?: string;
+  missing: boolean;
+} {
+  const money =
+    Number(args.collected_amount || 0) + Number(args.anticipo_amount || 0);
+  if (args.result !== 'delivered' || !(money > 0)) return { missing: false };
+  const method = STOP_PAYMENT_METHODS.find((m) => m === args.payment_method);
+  return method
+    ? { label: STOP_METHOD_LABELS[method], missing: false }
+    : { missing: true };
+}
+
 const TRANSITION_ACTIONS = [
   'dispatch',
   'start',
@@ -924,7 +951,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           },
           collected_amount: {
             type: 'number',
-            description: 'Efectivo cobrado en la parada (settle).',
+            description: 'Dinero cobrado en la parada, por cualquier medio (settle).',
           },
           anticipo_amount: {
             type: 'number',
@@ -952,7 +979,9 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
           },
           payment_method: {
             type: 'string',
-            description: 'cash (por defecto), transfer o card (settle).',
+            enum: [...STOP_PAYMENT_METHODS],
+            description:
+              'Por dónde entró el dinero: cash (efectivo), transfer (transferencia, Nequi, Daviplata o Bre-B) o card (tarjeta). Obligatorio en settle si se cobró algo. Pregúntalo, no lo supongas.',
           },
           notes: { type: 'string', description: 'Notas (settle/close/void).' },
           reason: {
@@ -1125,6 +1154,13 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   `result "${result || '—'}" inválido: usa delivered (pago total) o rejected.`,
                 );
               }
+              const method = stopMethod(args);
+              if (method.missing) {
+                return previewError(
+                  `${subject}${stopSubject}`,
+                  STOP_METHOD_MISSING,
+                );
+              }
               const validated = toValidatedDto(SettleStopDto, {
                 result,
                 ...(args.collected_amount !== undefined
@@ -1172,6 +1208,16 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                   from: Number(stop.collected_amount ?? 0),
                   to: collected,
                 },
+                ...(method.label
+                  ? [
+                      {
+                        field: 'payment_method',
+                        label: 'Medio de pago',
+                        from: null,
+                        to: method.label,
+                      },
+                    ]
+                  : []),
               ];
               if (result === 'delivered' && grandTotal !== null) {
                 const covered = collected + anticipo + withholding;
@@ -1459,6 +1505,12 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 return toolError(
                   `result "${result || '—'}" inválido: usa delivered o rejected.`,
                   'Vuelve a proponer settle con uno de esos dos.',
+                );
+              }
+              if (stopMethod(args).missing) {
+                return toolError(
+                  'Falta el medio de pago del recaudo.',
+                  STOP_METHOD_MISSING,
                 );
               }
               const validated = toValidatedDto(SettleStopDto, {

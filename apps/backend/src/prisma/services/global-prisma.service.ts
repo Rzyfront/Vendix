@@ -547,6 +547,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.ai_engine_configs;
   }
 
+  get ai_api_keys() {
+    return this.baseClient.ai_api_keys;
+  }
+
   get ai_engine_applications() {
     return this.baseClient.ai_engine_applications;
   }

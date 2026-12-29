@@ -29,10 +29,11 @@ const EXEMPT_SEGMENTS = new Set(['', '**', 'no-access', 'onboarding']);
 /**
  * Rutas del panel de TIENDA abiertas a todo el personal: no pertenecen a un
  * módulo de `panel_ui`, así que no tienen key a propósito (el guard las deja
- * pasar al no resolver ninguna). Hoy ninguna: «Mis notificaciones» pasó a
- * «Mi perfil» y su ruta vieja es solo un redirect.
+ * pasar al no resolver ninguna). «Uso de IA» (QUI-1476) la abre quien use la IA
+ * de la tienda. «Mis notificaciones» pasó a «Mi perfil» y su ruta vieja es solo
+ * un redirect.
  */
-const OPEN_STAFF_URLS = new Set<string>();
+const OPEN_STAFF_URLS = new Set<string>(['/admin/ai-usage']);
 
 function collectUrls(routes: Routes, prefix: string, out: string[]): string[] {
   for (const route of routes as Route[]) {
