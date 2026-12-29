@@ -121,7 +121,7 @@ export class LearningRouteDesignerService {
       take: MAX_VIDEOS,
       select: { id: true, title: true, summary: true, duration_seconds: true },
     });
-    const published = new Set(videos.map((video) => video.id));
+    const published = new Map(videos.map((video) => [video.id, video]));
     const messages: AIMessage[] = [
       ...request.history.map((turn) => ({ role: turn.role, content: turn.text })),
       {

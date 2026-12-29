@@ -24,6 +24,7 @@ import {
   type LearningSlideKind,
   type LearningTheme,
 } from '../../../../common/learning-routes/learning-routes.contract';
+import { slideSeconds } from '../../../video-library/learning-routes/learning-route-content';
 
 /** Lo que responde el modelo. Un campo ausente significa «déjalo como está». */
 export interface DesignerAnswer {
@@ -138,6 +139,18 @@ export const DESIGNER_SCHEMA: ExtractionSchema = {
   },
 };
 
+export interface ProposalVideo {
+  title: string;
+  duration_seconds: number;
+}
+
+/** Al proponer todavía no hay voz: el tiempo sale de lo que toma leer cada una. */
+const NO_AUDIO = {
+  audio_key: null,
+  audio_script_hash: null,
+  audio_seconds: null,
+};
+
 const refOf = (index: number) => `s${index + 1}`;
 
 /** Lo que el modelo lee: la ruta de la pantalla, los videos que existen y el pedido. */
@@ -215,7 +228,7 @@ export function buildProposal(
   draft: LearningRouteDraftInput,
   slideKey: string | null,
   answer: DesignerAnswer,
-  published: ReadonlySet<number>,
+  published: ReadonlyMap<number, ProposalVideo>,
 ): { ok: true; proposal: LearningAiProposal } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const byRef = new Map(draft.slides.map((slide, index) => [refOf(index), slide]));
@@ -319,19 +332,29 @@ export function buildProposal(
 
   // Lo que la IA tocó tiene que quedar listo para publicar; lo que ya estaba así, no es suyo.
   const touched = { ...next, exam: examChanged ? next.exam : { enabled: false, questions: [] } };
-  for (const issue of learningPublishIssues(touched, new Set([...published, ...known])))
+  for (const issue of learningPublishIssues(touched, new Set([...published.keys(), ...known])))
     if (issue.slide_key ? changed.has(issue.slide_key) : !slideKey) errors.push(issue.message);
   if (errors.length) return { ok: false, errors };
 
+  const video_ids = [
+    ...new Set(next.slides.filter((slide) => changed.has(slide.key)).flatMap(videosOf)),
+  ];
+  const seconds = new Map([...published].map(([id, video]) => [id, video.duration_seconds]));
   return {
     ok: true,
     proposal: {
       message: answer.message.trim().slice(0, 1000),
       draft: next,
       changed_slides: next.slides.map((s) => s.key).filter((key) => changed.has(key)),
-      video_ids: [
-        ...new Set(next.slides.filter((slide) => changed.has(slide.key)).flatMap(videosOf)),
-      ],
+      video_ids,
+      videos: video_ids.flatMap((id) => {
+        const video = published.get(id);
+        return video ? [{ id, title: video.title }] : [];
+      }),
+      duration_seconds: next.slides.reduce(
+        (sum, slide) => sum + slideSeconds({ ...slide, ...NO_AUDIO }, seconds),
+        0,
+      ),
       image_prompts,
     },
   };

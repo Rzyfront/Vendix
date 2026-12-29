@@ -510,6 +510,10 @@ export interface LearningAiProposal {
   draft: LearningRouteDraftInput;
   changed_slides: string[];
   video_ids: number[];
+  /** Los de `video_ids`, con lo que hace falta para mostrarlos antes de aplicar. */
+  videos: { id: number; title: string }[];
+  /** Tiempo aproximado de toda la ruta, con sus videos. */
+  duration_seconds: number;
   /** Imágenes por crear después de aplicar. */
   image_prompts: { slide_key: string; prompt: string }[];
 }

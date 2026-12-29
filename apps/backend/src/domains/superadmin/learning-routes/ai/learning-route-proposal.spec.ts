@@ -50,7 +50,10 @@ const question = (n: number) => ({
   correct: n % 3,
   explanation: 'Porque así se hace.',
 });
-const PUBLISHED = new Set([10, 11]);
+const PUBLISHED = new Map([
+  [10, { title: 'Tomar un pedido', duration_seconds: 120 }],
+  [11, { title: 'Cobrar', duration_seconds: 60 }],
+]);
 
 const ok = (result: ReturnType<typeof buildProposal>) => {
   if (!result.ok) throw new Error(result.errors.join('\n'));
@@ -85,6 +88,9 @@ describe('Propuesta de Vex para una ruta (QUI-1503)', () => {
     expect(proposal.changed_slides).toEqual([hello.key, video.key, recap.key]);
     expect(video).toMatchObject({ kind: 'video', video_id: 10 });
     expect(proposal.video_ids).toEqual([10]);
+    expect(proposal.videos).toEqual([{ id: 10, title: 'Tomar un pedido' }]);
+    // Leer las dos de texto toma 5 s cada una; el video dura 120.
+    expect(proposal.duration_seconds).toBe(130);
     expect(proposal.image_prompts).toEqual([{ slide_key: hello.key, prompt: 'Un mesero sonriendo' }]);
     // Sin imagen pedida no queda un hueco en el diseño.
     expect(recap.layout).toBe('text_only');
