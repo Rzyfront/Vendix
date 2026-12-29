@@ -104,6 +104,13 @@ describe('groupDocuments · el NIT escrito y el del comprador (u5-50)', () => {
     expect(groups([...FE, ['NIT', A], ['NIT cliente', B]], [...FE, ['NIT', B]])).toEqual([[1, 2]]);
     expect(groups([...FE, ['NIT', B]], [...FE, ['NIT', A], ['NIT del adquiriente', B]])).toEqual([[1, 2]]);
     expect(groups([...FE, ['NIT', A], ['NIT/CC cliente', B]], [...FE], [...FE, ['NIT', B]])).toEqual([[1, 2, 3]]);
+    // Otras formas de rotular a quien compra (u5-55).
+    for (const buyer of ['Identificación cliente', 'Identificación del cliente', 'Cliente NIT/CC', 'Cliente NIT', 'Cliente identificación', 'Identificación del adquiriente']) {
+      expect([buyer, groups([...FE, ['NIT', A], [buyer, B]], [...FE, ['NIT', B]])]).toEqual([buyer, [[1, 2]]]);
+      // Ese rótulo tampoco abre otra factura cuando va solo.
+      expect([buyer, groups([...FE, ['NIT', A]], [...FE, [buyer, B]])]).toEqual([buyer, [[1, 2]]]);
+    }
+    expect(groups([...FE, ['NIT', A], ['Identificación proveedor', B]], [...FE, ['NIT', B]])).toEqual([[1], [2]]);
     // Quien emite la factura electrónica por el proveedor, solo si la página lo dice.
     expect(groups([...FE, ['NIT', A], ['NIT proveedor tecnológico', B]], [...FE, ['NIT', B]])).toEqual([[1, 2]]);
     // La primera imprime los dos y la otra repite uno.
@@ -319,6 +326,21 @@ describe('una sola base para las líneas y su IVA (u5-50)', () => {
     const totals = check(pairs, lines);
     expect(totals.map((t) => t.balanced)).toEqual([right]);
     if (!right) expect(Math.abs(totals[0].difference)).toBeGreaterThan(1);
+  });
+
+  it.each<[string, Pairs, boolean]>([
+    ['no resta el general', [['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '10.615']], false],
+    ['no resta el general, con el subtotal', [['Subtotal', '10.000'], ['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '10.615']], false],
+    ['resta el general', [['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+    ['resta el general, con el subtotal', [['Subtotal', '10.000'], ['Descuento', '1.500'], ['IVA', '1.615'], ['Total', '10.115']], true],
+    ['el descuento es solo el de la línea', [['Descuento', '1.000'], ['IVA', '1.710'], ['Total', '10.710']], true],
+    ['con el IVA de las líneas no se sabe si es informativo', [['Descuento', '1.500'], ['IVA', '1.710'], ['Total', '10.710']], true],
+  ])('la línea ya neta y un «Descuento» que junta los dos: el total %s (u5-55)', (_label, pairs, right) => {
+    const totals = check(pairs, [line({ 'Valor total': '9.000' })]);
+    expect(totals.map((t) => t.balanced)).toEqual([right]);
+    // Lo que falta restar es justo el descuento general.
+    if (!right) expect(totals[0]).toMatchObject({ printed: 10615, expected: 10115 });
+    if (!right) expect(Math.abs(totals[0].difference)).toBe(500);
   });
 
   it.each<[string, boolean]>([['9.550', false], ['8.550', true], ['8.500', true], ['9.500', true]])('10 %% por línea y «Descuento: 5 %%» sin IVA, total %s', (total, right) => {

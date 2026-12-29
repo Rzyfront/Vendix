@@ -1153,6 +1153,25 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
     expect(t.column_map).toContainEqual(expect.objectContaining({ column: 'Talla (2)', column_index: null, split_of: 0 }));
   });
 
+  it('«INC» salida de una división no toma la tarifa junto a «Valor IVA» (u5-55)', () => {
+    const spec = {
+      key: 'purchase_orders',
+      fields: [{ key: 'tax_rate', label: 'IVA', type: 'number', required: false, synonyms: ['iva', 'inc'] }],
+      required_groups: [],
+      movements: [],
+      impact: defaultMovementImpact,
+    } as unknown as CascadeTargetSpec;
+    const split = (...others: string[]) => {
+      const map = ['Producto', ...others].map((column, column_index) => ({ column, column_index, field: null, confidence: null, decided_by: 'user' as const }));
+      const op = { op: 'split' as const, column: 'Producto', column_index: 0, pattern: ' inc ', into: ['Producto', 'INC'] };
+      (harness().service as unknown as { addSplitColumn(...args: unknown[]): void }).addSplitColumn(map, op, spec, false, []);
+      return map.find((c) => c.column === 'INC');
+    };
+    expect(split('Valor IVA')).toMatchObject({ field: null, decided_by: 'user' });
+    // Sin una columna del IVA sigue siendo la tarifa.
+    expect(split('Cantidad')).toMatchObject({ field: 'tax_rate', decided_by: 'rule' });
+  });
+
   it('con tope 0 no hay llamada y la misma partición elegida a mano da la misma op', async () => {
     const h = harness({ paused: true });
     const input = sheet('s1', SHIRTS);

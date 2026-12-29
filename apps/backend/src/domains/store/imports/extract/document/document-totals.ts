@@ -92,7 +92,7 @@ function readNit(value: string | undefined): PrintedNit | null {
  * the company that issues the electronic invoice for the supplier.
  */
 const OTHER_NIT =
-  /^((cc |cedula )?nit( o cc| cc| cedula)?( (del |de la )?(cliente|comprador|adquir?iente|adquirente|receptor|(proveedor|empresa) (tecnologic[oa]|de software)|fabricante( de| del)? software))|(cliente|comprador|adquir?iente|adquirente|receptor|(proveedor|empresa) (tecnologic[oa]|de software)|fabricante( de| del)? software) nit)$/;
+  /^((cc |cedula )?nit( o cc| cc| cedula)?( (del |de la )?(cliente|comprador|adquir?iente|adquirente|receptor|(proveedor|empresa) (tecnologic[oa]|de software)|fabricante( de| del)? software))|(cliente|comprador|adquir?iente|adquirente|receptor|(proveedor|empresa) (tecnologic[oa]|de software)|fabricante( de| del)? software) nit|identificacion (del |de la )?(cliente|comprador|adquir?iente|adquirente|receptor)|(cliente|comprador|adquir?iente|adquirente|receptor) (nit( o)? cc|cc( o)? nit|identificacion))$/;
 
 /** «NIT proveedor»: the page says who sells, not just «NIT». */
 const NAMED_SUPPLIER_NIT = /^nit (del )?(proveedor|emisor|vendedor)$/;
@@ -654,6 +654,27 @@ function hasTaxOfLines(reading: LinesReading, used: readonly Adjustment[]): bool
   return !own || !said || [own, lowered].some((tax) => Math.abs(tax - said) <= Math.max(1, reading.count * 0.5));
 }
 
+/**
+ * «Descuento 1.500» of lines that already took 1.000 off leaves 500, and the
+ * printed tax is the one of the lines lowered by those 500 («IVA 1.615» of
+ * 9.000 at 19 %): a total that does not take them off is wrong by just that
+ * much (10.615 and not 10.115). With a tax that is not the lowered one nobody
+ * can tell, and of several printed totals one may be the one before it.
+ */
+function leavesRestIn(first: LinesReading, printed: PrintedFigures, joint: PrintedFigures | null): (used: readonly Adjustment[]) => boolean {
+  const rests = joint ? printed.general.filter((amount) => !printed.apart.includes(amount) && -amount - first.taken > 1).map((amount) => round(-amount - first.taken)) : [];
+  const own = first.charges.find((c) => c.kind === 'tax')?.amount ?? 0;
+  if (rests.length !== 1 || !own || printed.totals.length > 1) return () => false;
+  const [rest] = rests;
+  const margin = Math.max(1, first.count * 0.5);
+  const lowered = own * (1 - rest / first.sum);
+  return (used) => {
+    const tax = used.reduce((sum, a) => sum + (a.kind === 'tax' ? a.amount : 0), 0);
+    if (Math.abs(tax - own) <= margin || Math.abs(tax - lowered) > margin) return false;
+    return !used.some((a) => a.kind === 'discount' && (Math.abs(-a.amount - rest) <= 1 || printed.general.includes(a.amount)));
+  };
+}
+
 /** VAT and INC a tax without a rate in the lines may be of. */
 const KNOWN_RATES: readonly number[] = [0.19, 0.05, 0.08];
 
@@ -762,10 +783,12 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   };
   const marginOf = (reading: LinesReading, total: number): number =>
     reading.computed ? Math.max(tolerance(total), Math.min(reading.count * 0.5, Math.abs(total) * 0.001)) : tolerance(total);
-  const oneBase = sameBase(readings, printed);
   const joint = withoutTaken(printed, readings[0]);
+  const leavesRest = leavesRestIn(readings[0], printed, joint);
+  const isOneBase = sameBase(readings, printed);
+  const oneBase: typeof isOneBase = (reading, used) => isOneBase(reading, used) && !leavesRest(used);
   const isOneJointBase = joint && sameBase(readings, joint);
-  const jointBase = isOneJointBase && ((reading: LinesReading, used: readonly Adjustment[]) => hasTaxOfLines(reading, used) && isOneJointBase(reading, used));
+  const jointBase = isOneJointBase && ((reading: LinesReading, used: readonly Adjustment[]) => hasTaxOfLines(reading, used) && !leavesRest(used) && isOneJointBase(reading, used));
   const balance = (total: number): ImportDocumentTotalCheck | null =>
     balanceWith(total, printed, oneBase) ?? (joint && jointBase && balanceWith(total, joint, jointBase));
   const balanceWith = (total: number, said: PrintedFigures, isOneBase: ReturnType<typeof sameBase>): ImportDocumentTotalCheck | null => {
@@ -829,6 +852,10 @@ function compare(tables: readonly DocumentTables[], printed: PrintedFigures | nu
   const pending = whole.length || printed.unnamed ? whole : unmatched;
   const main = finalOf(contested.length ? contested : pending);
   if (!main) return null;
+  // Only the rest of a joint discount is missing: that is the difference.
+  const jointCharges = joint && jointBase ? mainCharges(joint.adjustments) : [];
+  const isMissingRest = jointBase && leavesRest(jointCharges.filter((c) => c.kind === 'tax')) && jointBase(readings[0], jointCharges);
+  if (isMissingRest) return result(totalCheck(against, main.amount, readings[0], jointCharges, false, several), pending);
   // Nothing explains it: the difference is told by the closest reading, never by one already ruled out.
   const total = readings
     .flatMap((reading) => [[], mainCharges(known(reading))].filter((charges) => oneBase(reading, charges)).map((charges) => totalCheck(against, main.amount, reading, charges, false, several)))
