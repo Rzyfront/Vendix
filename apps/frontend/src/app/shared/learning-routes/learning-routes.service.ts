@@ -33,9 +33,16 @@ export class LearningRoutesService {
       .pipe(map((response) => response.data));
   }
 
-  saveProgress(id: number, progress: LearningProgressInput): Observable<LearningProgress> {
+  /** `leaving`: la página se está cerrando y el envío debe terminar sin ella. */
+  saveProgress(
+    id: number,
+    progress: LearningProgressInput,
+    leaving = false,
+  ): Observable<LearningProgress> {
     return this.http
-      .put<ApiResponse<LearningProgress>>(`${this.url}/${id}/progress`, progress)
+      .put<ApiResponse<LearningProgress>>(`${this.url}/${id}/progress`, progress, {
+        keepalive: leaving,
+      })
       .pipe(map((response) => response.data));
   }
 
