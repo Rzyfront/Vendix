@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Put, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Put, Req } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ResponseService } from '@common/responses/response.service';
+import { LearningRouteExamDto } from './dto/learning-route-exam.dto';
 import { LearningRouteProgressDto } from './dto/learning-route-progress.dto';
 import { LearnerService, type LearningSessionUser } from './learner.service';
 import { LearningRoutesService } from './learning-routes.service';
@@ -46,5 +47,17 @@ export class LearningRoutesController {
   ) {
     const session = await this.learners.session(req.user);
     return this.responses.success(await this.routes.saveProgress(session, id, dto));
+  }
+
+  @Post(':id/exam')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Grade my answers so far; with all of them, keep my result' })
+  async answerExam(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: LearningRouteExamDto,
+  ) {
+    const session = await this.learners.session(req.user);
+    return this.responses.success(await this.routes.answerExam(session, id, dto));
   }
 }

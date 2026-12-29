@@ -13,8 +13,10 @@ import {
 } from '../../../testing/destructive-e2e.guard';
 import { SaveLearningRouteDto } from '../../superadmin/learning-routes/dto/learning-route.dto';
 import { LearningRoutesAdminService } from '../../superadmin/learning-routes/learning-routes-admin.service';
+import { VideoLibraryAdminService } from '../../superadmin/video-library/video-library-admin.service';
 import { VideoSeriesService } from '../../superadmin/video-library/series/video-series.service';
 import { LearningPathsService } from '../series/learning-paths.service';
+import { LearningRouteExamDto } from './dto/learning-route-exam.dto';
 import { LearningRouteProgressDto } from './dto/learning-route-progress.dto';
 import { LearnerService, type LearningSessionUser } from './learner.service';
 import { LearningRouteMediaService } from './learning-route-media.service';
@@ -54,6 +56,7 @@ describeDestructiveE2E('Rutas de aprendizaje contra Postgres real (QUI-1503)', (
   let beto: number;
   let publishedVideo: number;
   let draftVideo: number;
+  let newVideo: (title: string, status: 'PUBLISHED' | 'DRAFT') => Promise<number>;
 
   const systemRole = (name: string) => ({
     roles: { name, is_system_role: true, organization_id: null },
@@ -158,7 +161,7 @@ describeDestructiveE2E('Rutas de aprendizaje contra Postgres real (QUI-1503)', (
     const category = await prisma.video_categories.create({
       data: { name: `Cat ${run}`, slug: `cat-${run}` },
     });
-    const video = async (title: string, status: 'PUBLISHED' | 'DRAFT') =>
+    newVideo = async (title, status) =>
       (
         await prisma.videos.create({
           data: {
@@ -172,8 +175,8 @@ describeDestructiveE2E('Rutas de aprendizaje contra Postgres real (QUI-1503)', (
           },
         })
       ).id;
-    publishedVideo = await video('mesas', 'PUBLISHED');
-    draftVideo = await video('borrador', 'DRAFT');
+    publishedVideo = await newVideo('mesas', 'PUBLISHED');
+    draftVideo = await newVideo('borrador', 'DRAFT');
   });
 
   afterAll(async () => {
@@ -297,6 +300,146 @@ describeDestructiveE2E('Rutas de aprendizaje contra Postgres real (QUI-1503)', (
     expect(states(twin)).toEqual(['current', 'current', 'current']);
     expect(twin).toMatchObject({ status: 'draft', published_version: null });
     expect(twin.slides.map((s) => s.key)).not.toContain(one.key);
+  });
+
+  it('una voz atrasada no reemplaza a la vigente, y copiar una copia conserva la voz', async () => {
+    const one = slide('Uno', { script: 'Guion nuevo' });
+    let draft = await newRoute([one]);
+    const attach = (name: string, script: string) =>
+      admin.attachAudio(draft.id, one.key, {
+        audio_key: `global/learning-routes/audio/${name}.mp3`,
+        script_hash: learningScriptHash(script),
+        seconds: 9,
+        voice: 'voz-de-prueba',
+      });
+    // Sin una vigente se guarda aunque ya no coincida.
+    await attach('vieja', 'Guion viejo');
+    expect((await admin.findOne(draft.id)).slides[0].audio_state).toBe('outdated');
+    await attach('nueva', 'Guion nuevo');
+    await attach('atrasada', 'Guion viejo');
+    const [seen] = (await admin.findOne(draft.id)).slides;
+    expect(seen.audio_state).toBe('current');
+    expect(seen.audio_url).toContain('nueva.mp3');
+
+    const copy = { ...one, key: randomUUID(), copy_audio_from: one.key };
+    const second = { ...one, key: randomUUID(), copy_audio_from: copy.key };
+    draft = await save(draft.id, draft.revision, [one, copy, second]);
+    expect(draft.slides.map((s) => s.audio_state)).toEqual(['current', 'current', 'current']);
+  });
+
+  it('un video puesto como bloque cuenta en el tiempo y no se borra mientras un borrador lo usa', async () => {
+    const library = new VideoLibraryAdminService(prisma, s3 as never);
+    const video = await newVideo('bloque', 'PUBLISHED');
+    const base = slide('Uno');
+    const withVideo = {
+      ...base,
+      content: {
+        ...base.content,
+        blocks: [...base.content.blocks, { id: 'v', type: 'video' as const, video_id: video }],
+      },
+    };
+    const route = await published([withVideo]);
+    expect(route.duration_seconds).toBe(205);
+    expect((await store.getOne(as(ana, restaurant), route.id)).data.duration_seconds).toBe(205);
+    await expect(library.deleteVideo(video)).rejects.toMatchObject({ errorCode: 'SYS_IN_USE_001' });
+
+    // Fuera del borrador se puede borrar, y restaurar la versión que lo tenía deja guardar.
+    const without = await save(route.id, route.revision, [base]);
+    await library.deleteVideo(video);
+    const restored = await admin.restore(route.id, 1, without.revision);
+    expect(restored.slides[0].content.blocks.map((block) => block.id)).toEqual(['t']);
+    await expect(save(route.id, restored.revision, [base])).resolves.toMatchObject({
+      id: route.id,
+    });
+  });
+
+  it('el examen no trae las respuestas, se califica al contestar y guarda el último resultado', async () => {
+    const exam = {
+      enabled: true,
+      questions: ['a', 'b', 'c'].map((id) => ({
+        id,
+        question: `Pregunta ${id}`,
+        options: ['Una', 'Otra'],
+        correct: 1,
+        explanation: `Explicación ${id}`,
+      })),
+    };
+    const slides = [slide('Uno'), slide('Dos')];
+    const over = { industries: [], roles: [], exam } as unknown as Partial<SaveLearningRouteDto>;
+    const route = await published(slides, over);
+    const anaHere = as(ana, restaurant);
+    const seen = async (req = anaHere) => (await store.getOne(req, route.id)).data;
+    const answer = async (picks: Record<string, number>, version = 1, req = anaHere) => {
+      const dto: LearningRouteExamDto = await pipe.transform(
+        {
+          version,
+          answers: Object.entries(picks).map(([question_id, option]) => ({ question_id, option })),
+        },
+        { type: 'body', metatype: LearningRouteExamDto },
+      );
+      return (await store.answerExam(req, route.id, dto)).data;
+    };
+
+    const before = await seen();
+    expect(before.exam?.questions[0]).toEqual({
+      id: 'a',
+      question: 'Pregunta a',
+      options: ['Una', 'Otra'],
+    });
+    expect(before.exam_result).toBeNull();
+    const sent = JSON.stringify([before, await store.list(anaHere)]);
+    for (const secret of ['Explicación', '"correct"', '"explanation"'])
+      expect(sent).not.toContain(secret);
+
+    // A medias responde pregunta por pregunta y no guarda.
+    expect(await answer({ a: 0 })).toEqual({
+      answers: [
+        { question_id: 'a', is_correct: false, correct_option: 1, explanation: 'Explicación a' },
+      ],
+      result: null,
+    });
+    expect((await seen()).exam_result).toBeNull();
+
+    await progress(anaHere, route.id, slides[0].key, 3);
+    const { progress: kept } = await seen();
+    expect((await answer({ a: 0, b: 1, c: 1 })).result).toMatchObject({ correct: 2, total: 3 });
+    expect(await seen()).toMatchObject({
+      exam_result: { version: 1, correct: 2, total: 3 },
+      progress: kept,
+    });
+
+    // De cada persona en cada tienda, y repetir deja el último.
+    expect((await seen(as(ana, shop))).exam_result).toBeNull();
+    expect((await seen(as(beto, shop))).exam_result).toBeNull();
+    await answer({ a: 0, b: 0, c: 0 }, 1, as(beto, shop));
+    await answer({ a: 1, b: 1, c: 1 });
+    expect((await seen()).exam_result).toMatchObject({ correct: 3, total: 3 });
+    expect((await seen(as(beto, shop))).exam_result).toMatchObject({ correct: 0, total: 3 });
+
+    for (const bad of [{ x: 0 }, { a: 2 }])
+      await expect(answer(bad)).rejects.toMatchObject({ errorCode: 'SYS_VALIDATION_001' });
+    await expect(answer({ a: 1 }, 9)).rejects.toMatchObject({ errorCode: 'SYS_NOT_FOUND_001' });
+    await expect(
+      pipe.transform(
+        { version: 1, answers: [{ question_id: 'a', option: 1 }], user_id: beto },
+        { type: 'body', metatype: LearningRouteExamDto },
+      ),
+    ).rejects.toThrow();
+
+    // Quien tenía la versión anterior abierta termina con esa.
+    const edited = await save(route.id, route.revision, slides, {
+      ...over,
+      exam: {
+        enabled: true,
+        questions: exam.questions.map((item) => ({ ...item, correct: 0 })),
+      },
+    });
+    await admin.publish(author, route.id, { revision: edited.revision });
+    expect((await answer({ a: 1, b: 1, c: 1 }, 1)).result).toMatchObject({ version: 1, correct: 3 });
+    expect((await answer({ a: 1, b: 1, c: 1 }, 2)).result).toMatchObject({ version: 2, correct: 0 });
+
+    await admin.unpublish(route.id);
+    await expect(answer({ a: 1 }, 2)).rejects.toMatchObject({ errorCode: 'SYS_NOT_FOUND_001' });
   });
 
   it('el avance es de cada persona en cada tienda', async () => {

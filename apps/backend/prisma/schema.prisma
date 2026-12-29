@@ -9765,6 +9765,7 @@ model video_series {
   slides            learning_route_slides[]
   versions          learning_route_versions[]  @relation("learning_route_versions")
   progress          learning_route_progress[]
+  exam_results      learning_route_exam_results[]
   ratings           learning_route_ratings[]
   comments          learning_route_comments[]
   questions         learning_route_questions[]
@@ -9837,6 +9838,7 @@ model learning_route_versions {
 
   route        video_series  @relation("learning_route_versions", fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   published_of video_series? @relation("learning_route_published")
+  exam_results learning_route_exam_results[]
   created_by   users?        @relation("learning_route_version_author", fields: [created_by_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([route_id, version])
@@ -9877,6 +9879,7 @@ model learning_learners {
   user      users?                     @relation(fields: [user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   store     stores?                    @relation(fields: [store_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   progress  learning_route_progress[]
+  exam_results learning_route_exam_results[]
   ratings   learning_route_ratings[]
   comments  learning_route_comments[]
   questions learning_route_questions[]
@@ -9903,6 +9906,28 @@ model learning_route_progress {
 
   @@unique([route_id, learner_id])
   @@index([learner_id])
+}
+
+/// QUI-1503: el último examen completo por ruta, persona y tienda. Repetirlo lo
+/// reemplaza y no toca el avance. CHECK en SQL: 0 <= correct <= total.
+model learning_route_exam_results {
+  id           Int      @id @default(autoincrement())
+  route_id     Int
+  learner_id   Int
+  /// Versión publicada que contestó.
+  version_id   Int
+  correct      Int      @db.SmallInt
+  total        Int      @db.SmallInt
+  completed_at DateTime @db.Timestamp(6)
+  created_at   DateTime @default(now()) @db.Timestamp(6)
+
+  route   video_series            @relation(fields: [route_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  learner learning_learners       @relation(fields: [learner_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  version learning_route_versions @relation(fields: [version_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([route_id, learner_id])
+  @@index([learner_id])
+  @@index([version_id])
 }
 
 /// QUI-1503: una calificación por ruta, persona y tienda (1 a 5, CHECK en SQL).

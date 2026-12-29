@@ -131,6 +131,10 @@ describe('Contrato de rutas de aprendizaje (QUI-1503)', () => {
     ).toEqual([]);
     const full = { enabled: true, questions: ['1', '2', '3'].map(question) };
     expect(learningPublishIssues({ ...route, exam: full }, new Set())).toEqual([]);
+    const unexplained = ['1', '2', '3'].map((id) => ({ ...question(id), explanation: ' ' }));
+    expect(
+      learningPublishIssues({ ...route, exam: { enabled: true, questions: unexplained } }, new Set()),
+    ).toHaveLength(3);
     const tooMany = Array.from({ length: LEARNING_LIMITS.exam_max_questions + 1 }, (_, i) => question(`${i}`));
     expect(readLearningExam({ enabled: true, questions: tooMany }).ok).toBe(false);
     expect(readLearningExam({ enabled: true, questions: [{ ...question('1'), correct: 2 }] }).ok).toBe(false);

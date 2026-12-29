@@ -1,10 +1,11 @@
 -- QUI-1503 — Rutas de aprendizaje por diapositivas (odd/tasks/rutas-aprendizaje.md).
 --
 -- DATA IMPACT:
---   Tables affected: video_series (columnas nuevas con valor fijo o vacías) y ocho
+--   Tables affected: video_series (columnas nuevas con valor fijo o vacías) y nueve
 --     tablas nuevas y vacías: learning_route_slides, learning_route_versions,
 --     learning_route_media, learning_learners, learning_route_progress,
---     learning_route_ratings, learning_route_comments, learning_route_questions.
+--     learning_route_exam_results, learning_route_ratings, learning_route_comments,
+--     learning_route_questions.
 --   Expected row changes: ninguna. Las series que ya existen quedan con
 --     kind = 'videos' y siguen igual; user_learning_progress no se toca.
 --   Destructive operations: ninguna.
@@ -129,6 +130,22 @@ CREATE TABLE IF NOT EXISTS "learning_route_progress" (
 CREATE UNIQUE INDEX IF NOT EXISTS "learning_route_progress_route_id_learner_id_key" ON "learning_route_progress" ("route_id", "learner_id");
 CREATE INDEX IF NOT EXISTS "learning_route_progress_learner_id_idx" ON "learning_route_progress" ("learner_id");
 
+-- ── Examen: el último completo por ruta y aprendiz; no toca el avance ───────
+CREATE TABLE IF NOT EXISTS "learning_route_exam_results" (
+  "id" SERIAL NOT NULL,
+  "route_id" INTEGER NOT NULL,
+  "learner_id" INTEGER NOT NULL,
+  "version_id" INTEGER NOT NULL,
+  "correct" SMALLINT NOT NULL,
+  "total" SMALLINT NOT NULL,
+  "completed_at" TIMESTAMP(6) NOT NULL,
+  "created_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "learning_route_exam_results_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "learning_route_exam_results_route_id_learner_id_key" ON "learning_route_exam_results" ("route_id", "learner_id");
+CREATE INDEX IF NOT EXISTS "learning_route_exam_results_learner_id_idx" ON "learning_route_exam_results" ("learner_id");
+CREATE INDEX IF NOT EXISTS "learning_route_exam_results_version_id_idx" ON "learning_route_exam_results" ("version_id");
+
 -- ── Comunidad ───────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS "learning_route_ratings" (
   "id" SERIAL NOT NULL,
@@ -195,6 +212,7 @@ BEGIN
       ('learning_route_slides', 'learning_route_slides_kind_check', 'CHECK ("kind" IN (''text'', ''video''))'),
       ('learning_route_media', 'learning_route_media_kind_check', 'CHECK ("kind" IN (''audio'', ''image''))'),
       ('learning_route_media', 'learning_route_media_status_check', 'CHECK ("status" IN (''pending'', ''ready'', ''failed''))'),
+      ('learning_route_exam_results', 'learning_route_exam_results_score_check', 'CHECK ("total" > 0 AND "correct" BETWEEN 0 AND "total")'),
       ('learning_route_ratings', 'learning_route_ratings_stars_check', 'CHECK ("stars" BETWEEN 1 AND 5)'),
       ('learning_route_comments', 'learning_route_comments_status_check', 'CHECK ("status" IN (''visible'', ''hidden'', ''deleted''))'),
       ('learning_route_questions', 'learning_route_questions_status_check', 'CHECK ("status" IN (''pending'', ''answered'', ''hidden''))'),
@@ -207,6 +225,9 @@ BEGIN
       ('learning_learners', 'learning_learners_store_id_fkey', 'FOREIGN KEY ("store_id") REFERENCES "stores"("id") ON DELETE SET NULL ON UPDATE NO ACTION'),
       ('learning_route_progress', 'learning_route_progress_route_id_fkey', 'FOREIGN KEY ("route_id") REFERENCES "video_series"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
       ('learning_route_progress', 'learning_route_progress_learner_id_fkey', 'FOREIGN KEY ("learner_id") REFERENCES "learning_learners"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
+      ('learning_route_exam_results', 'learning_route_exam_results_route_id_fkey', 'FOREIGN KEY ("route_id") REFERENCES "video_series"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
+      ('learning_route_exam_results', 'learning_route_exam_results_learner_id_fkey', 'FOREIGN KEY ("learner_id") REFERENCES "learning_learners"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
+      ('learning_route_exam_results', 'learning_route_exam_results_version_id_fkey', 'FOREIGN KEY ("version_id") REFERENCES "learning_route_versions"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
       ('learning_route_ratings', 'learning_route_ratings_route_id_fkey', 'FOREIGN KEY ("route_id") REFERENCES "video_series"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
       ('learning_route_ratings', 'learning_route_ratings_learner_id_fkey', 'FOREIGN KEY ("learner_id") REFERENCES "learning_learners"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),
       ('learning_route_comments', 'learning_route_comments_route_id_fkey', 'FOREIGN KEY ("route_id") REFERENCES "video_series"("id") ON DELETE RESTRICT ON UPDATE NO ACTION'),

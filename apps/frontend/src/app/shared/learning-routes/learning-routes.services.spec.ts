@@ -31,6 +31,15 @@ describe('Servicios de rutas de aprendizaje (QUI-1503)', () => {
     request.flush({ data: {} });
   });
 
+  it('manda las respuestas del examen con la versión que se está viendo', () => {
+    const exam = { version: 2, answers: [{ question_id: 'a', option: 1 }] };
+    TestBed.inject(LearningRoutesService).answerExam(7, exam).subscribe();
+    const request = http.expectOne((r) => r.url.endsWith('/store/help/learning-routes/7/exam'));
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual(exam);
+    request.flush({ data: { answers: [], result: null } });
+  });
+
   it('lista en Súper Admin solo con los filtros puestos', () => {
     let total = 0;
     TestBed.inject(LearningRoutesAdminService)

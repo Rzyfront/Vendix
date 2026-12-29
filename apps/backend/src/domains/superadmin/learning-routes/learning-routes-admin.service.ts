@@ -22,6 +22,7 @@ import {
   type LearningSlideContent,
   type LearningSlideKind,
 } from '../../../common/learning-routes/learning-routes.contract';
+import { learningScriptHash } from '../../../common/learning-routes/script-hash';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
   audioState,
@@ -56,7 +57,7 @@ const LIVE_SLIDES = {
 } satisfies Prisma.video_series$slidesArgs;
 const VERSION_REF = { select: { version: true, created_at: true } } as const;
 const DRAFT_INCLUDE = {
-  slides: { ...LIVE_SLIDES, include: { video: { select: { duration_seconds: true } } } },
+  slides: LIVE_SLIDES,
   published_version: VERSION_REF,
 } satisfies Prisma.video_seriesInclude;
 
@@ -118,10 +119,13 @@ export class LearningRoutesAdminService {
       }),
       this.prisma.video_series.count({ where }),
     ]);
-    const ratings = await this.media.ratings(rows.map((row) => row.id));
+    const [ratings, durations] = await Promise.all([
+      this.media.ratings(rows.map((row) => row.id)),
+      this.videoDurations(this.prisma, rows.flatMap((row) => row.slides.map(toFields))),
+    ]);
     const data = await Promise.all(
       rows.map(async (row): Promise<LearningRouteListItem> => ({
-        ...(await this.head(row)),
+        ...(await this.head(row, durations)),
         slide_count: row.slides.length,
         rating: ratings.get(row.id) ?? NO_RATINGS,
       })),
@@ -135,9 +139,13 @@ export class LearningRoutesAdminService {
       include: DRAFT_INCLUDE,
     });
     if (!row) this.notFound();
-    const videos = await this.media.publishedVideos(row.slides.map(toFields).flatMap(slideVideoIds));
+    const all = row.slides.map(toFields);
+    const [videos, durations] = await Promise.all([
+      this.media.publishedVideos(all.flatMap(slideVideoIds)),
+      this.videoDurations(this.prisma, all),
+    ]);
     return {
-      ...(await this.head(row)),
+      ...(await this.head(row, durations)),
       revision: row.draft_revision,
       description: row.description ?? '',
       thumbnail_key: row.thumbnail_url,
@@ -159,7 +167,7 @@ export class LearningRoutesAdminService {
             audio_url,
             audio_seconds: slide.audio_seconds,
             audio_voice: slide.audio_voice,
-            duration_seconds: slideSeconds({ ...slide, ...fields }, slide.video?.duration_seconds),
+            duration_seconds: slideSeconds({ ...slide, ...fields }, durations),
           };
         }),
       ),
@@ -225,7 +233,11 @@ export class LearningRoutesAdminService {
       });
       await this.assertVideosExist(tx, slides);
       await this.writeSlides(tx, id, slides, (key, rows) => {
-        const source = rows.get(copies.get(key) ?? '');
+        // La original puede ser otra copia que tampoco se ha guardado.
+        let from = copies.get(key);
+        for (let hops = copies.size; from && !rows.has(from) && hops > 0; hops -= 1)
+          from = copies.get(from);
+        const source = rows.get(from ?? '');
         return source ? audioOf(source) : null;
       });
     }, TX);
@@ -279,11 +291,12 @@ export class LearningRoutesAdminService {
       const fields = row.slides.map(toFields);
       const videos = await tx.videos.findMany({
         where: { id: { in: fields.flatMap(slideVideoIds) }, status: 'PUBLISHED' },
-        select: { id: true },
+        select: { id: true, duration_seconds: true },
       });
+      const durations = new Map(videos.map((video) => [video.id, video.duration_seconds]));
       const issues = learningPublishIssues(
         { title: row.title, slides: fields, exam },
-        new Set(videos.map((video) => video.id)),
+        new Set(durations.keys()),
       );
       if (issues.length)
         throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, issues[0].message, {
@@ -301,7 +314,7 @@ export class LearningRoutesAdminService {
         };
         return {
           ...frozen,
-          duration_seconds: slideSeconds(frozen, slide.video?.duration_seconds),
+          duration_seconds: slideSeconds(frozen, durations),
         };
       });
       const outline: OutlineItem[] = slides.map((slide) => ({
@@ -410,7 +423,7 @@ export class LearningRoutesAdminService {
         exam: json(exam),
       });
       // Un video borrado de la biblioteca deja la diapositiva por completar.
-      const found = await this.existingVideos(tx, slides);
+      const found = await this.videoDurations(tx, slides);
       const byKey = new Map(slides.map((slide) => [slide.key, slide]));
       await this.writeSlides(
         tx,
@@ -418,6 +431,12 @@ export class LearningRoutesAdminService {
         slides.map((slide) => ({
           ...slide,
           video_id: slide.video_id && found.has(slide.video_id) ? slide.video_id : null,
+          content: {
+            ...slide.content,
+            blocks: slide.content.blocks.filter(
+              (block) => block.type !== 'video' || found.has(block.video_id),
+            ),
+          },
         })),
         (key) => {
           // Publicada sin voz: si el borrador ya tiene una, se conserva.
@@ -432,7 +451,8 @@ export class LearningRoutesAdminService {
 
   /**
    * Guarda la voz recién generada. No cambia la revisión, para no chocar con quien
-   * edita: si el guion cambió mientras tanto, se lee como «desactualizada».
+   * edita: si el guion cambió mientras tanto, se lee como «desactualizada». Una voz
+   * atrasada no reemplaza a la que ya dice el guion de hoy.
    */
   async attachAudio(id: number, slideKey: string, audio: LearningAudioResult): Promise<void> {
     if (!audio.audio_key.startsWith(`${LEARNING_AUDIO_PATH}/`) || audio.audio_key.includes('..'))
@@ -443,8 +463,14 @@ export class LearningRoutesAdminService {
         where: { id, kind: 'slides' },
         data: { updated_at: new Date() },
       });
-      const slide = await tx.learning_route_slides.updateMany({
+      const slide = await tx.learning_route_slides.findFirst({
         where: { route_id: id, key: slideKey },
+      });
+      if (!route.count || !slide) this.notFound('No se encontró esa diapositiva.');
+      if (audioState(slide) === 'current' && audio.script_hash !== learningScriptHash(slide.script))
+        return;
+      await tx.learning_route_slides.update({
+        where: { id: slide.id },
         data: {
           audio_key: audio.audio_key,
           audio_script_hash: audio.script_hash,
@@ -453,7 +479,6 @@ export class LearningRoutesAdminService {
           updated_at: new Date(),
         },
       });
-      if (!route.count || !slide.count) this.notFound('No se encontró esa diapositiva.');
       await this.markChanged(tx, id);
     }, TX);
   }
@@ -472,6 +497,7 @@ export class LearningRoutesAdminService {
 
   private async head(
     row: DraftRow,
+    durations: ReadonlyMap<number, number>,
   ): Promise<Omit<LearningRouteListItem, 'slide_count' | 'rating'>> {
     return {
       id: row.id,
@@ -486,8 +512,7 @@ export class LearningRoutesAdminService {
       industries: row.industries,
       roles: row.roles as LearningRole[],
       duration_seconds: row.slides.reduce(
-        (sum, slide) =>
-          sum + slideSeconds({ ...slide, ...toFields(slide) }, slide.video?.duration_seconds),
+        (sum, slide) => sum + slideSeconds({ ...slide, ...toFields(slide) }, durations),
         0,
       ),
       updated_at: row.updated_at.toISOString(),
@@ -573,18 +598,22 @@ export class LearningRoutesAdminService {
     });
   }
 
-  private async existingVideos(
-    tx: Tx,
+  /** Los videos que siguen en la biblioteca, publicados o no, con lo que duran. */
+  private async videoDurations(
+    db: Pick<Tx, 'videos'>,
     slides: Pick<SlideFields, 'video_id' | 'content'>[],
-  ): Promise<Set<number>> {
+  ): Promise<Map<number, number>> {
     const ids = [...new Set(slides.flatMap(slideVideoIds))];
-    if (!ids.length) return new Set();
-    const rows = await tx.videos.findMany({ where: { id: { in: ids } }, select: { id: true } });
-    return new Set(rows.map((row) => row.id));
+    if (!ids.length) return new Map();
+    const rows = await db.videos.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, duration_seconds: true },
+    });
+    return new Map(rows.map((row) => [row.id, row.duration_seconds]));
   }
 
   private async assertVideosExist(tx: Tx, slides: SlideFields[]): Promise<void> {
-    const found = await this.existingVideos(tx, slides);
+    const found = await this.videoDurations(tx, slides);
     const index = slides.findIndex((slide) => slideVideoIds(slide).some((id) => !found.has(id)));
     if (index >= 0)
       throw new VendixHttpException(

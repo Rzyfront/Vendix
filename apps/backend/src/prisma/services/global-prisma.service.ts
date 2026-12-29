@@ -669,6 +669,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.learning_route_progress;
   }
 
+  get learning_route_exam_results() {
+    return this.baseClient.learning_route_exam_results;
+  }
+
   get learning_route_ratings() {
     return this.baseClient.learning_route_ratings;
   }

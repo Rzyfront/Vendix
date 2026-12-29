@@ -5,6 +5,8 @@ import {
   type LearningAudioState,
   type LearningEffect,
   type LearningExam,
+  type LearningExamAnswer,
+  type LearningExamReply,
   type LearningLayout,
   type LearningProgress,
   type LearningSlideContent,
@@ -51,13 +53,41 @@ export function audioState(slide: AudioFields): LearningAudioState {
   return slide.audio_script_hash === learningScriptHash(slide.script) ? 'current' : 'outdated';
 }
 
+/**
+ * Voz vigente más todos los videos que se reproducen, el propio y los puestos como
+ * bloque. Sin voz cuenta lo que toma leerla, salvo que la diapositiva sea el video.
+ */
 export function slideSeconds(
-  slide: AudioFields & Pick<FrozenSlide, 'kind' | 'content' | 'audio_seconds'>,
-  videoSeconds: number | null | undefined,
+  slide: AudioFields & Pick<FrozenSlide, 'kind' | 'content' | 'audio_seconds' | 'video_id'>,
+  videoSeconds: ReadonlyMap<number, number>,
 ): number {
-  if (slide.kind === 'video' && videoSeconds) return videoSeconds;
-  if (audioState(slide) === 'current' && slide.audio_seconds) return slide.audio_seconds;
-  return learningReadingSeconds(slide.script || learningContentText(slide.content));
+  const ids = slide.content.blocks.flatMap((block) =>
+    block.type === 'video' ? [block.video_id] : [],
+  );
+  if (slide.kind === 'video' && slide.video_id) ids.push(slide.video_id);
+  const videos = [...new Set(ids)].reduce((sum, id) => sum + (videoSeconds.get(id) ?? 0), 0);
+  if (audioState(slide) === 'current' && slide.audio_seconds) return slide.audio_seconds + videos;
+  if (slide.kind === 'video' && videos) return videos;
+  return learningReadingSeconds(slide.script || learningContentText(slide.content)) + videos;
+}
+
+/** Califica lo contestado; `null` si una respuesta no es de este examen. */
+export function gradeExam(
+  exam: LearningExam,
+  answers: LearningExamAnswer[],
+): LearningExamReply['answers'] | null {
+  const graded: LearningExamReply['answers'] = [];
+  for (const { question_id, option } of answers) {
+    const question = exam.questions.find((item) => item.id === question_id);
+    if (!question || option >= question.options.length) return null;
+    graded.push({
+      question_id,
+      is_correct: option === question.correct,
+      correct_option: question.correct,
+      explanation: question.explanation,
+    });
+  }
+  return graded;
 }
 
 export const totalSeconds = (outline: OutlineItem[]): number =>

@@ -241,10 +241,11 @@ describe('VideoLibraryAdminService — help index (T26)', () => {
         findUnique: jest.fn().mockResolvedValue({ id: 9, ...video }),
         delete: jest.fn().mockResolvedValue({}),
       },
+      learning_route_slides: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const events = { emit: jest.fn() };
     const s3 = { signUrl: jest.fn(), sanitizeForStorage: jest.fn((u: string) => u) };
-    return { events, service: new VideoLibraryAdminService(prisma, s3 as any, events as any) };
+    return { prisma, events, service: new VideoLibraryAdminService(prisma, s3 as any, events as any) };
   };
 
   it('flags a title-only video as having insufficient search text', async () => {
@@ -265,5 +266,12 @@ describe('VideoLibraryAdminService — help index (T26)', () => {
     const { service, events } = build({ title: 't', summary: 's' });
     await service.deleteVideo(9);
     expect(events.emit).toHaveBeenCalledWith('help.video.changed', { id: 9 });
+  });
+
+  it('no borra un video que un borrador de ruta usa, y dice cuál (QUI-1503)', async () => {
+    const { service, prisma } = build({ title: 't', summary: 's' });
+    prisma.learning_route_slides.findFirst.mockResolvedValue({ route: { title: 'Meseros' } });
+    await expect(service.deleteVideo(9)).rejects.toMatchObject({ errorCode: 'SYS_IN_USE_001' });
+    expect(prisma.videos.delete).not.toHaveBeenCalled();
   });
 });

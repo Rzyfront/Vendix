@@ -897,6 +897,8 @@ const NOT_BULK: Record<string, string> = {
     MEDIA_OR_ATTACHMENT,
   'upload/upload.controller.ts#UploadController.uploadFile':
     MEDIA_OR_ATTACHMENT,
+  'domains/video-library/learning-routes/learning-routes.controller.ts#LearningRoutesController.answerExam':
+    SINGLE_RECORD,
 };
 
 // ---------------------------------------------------------------------------

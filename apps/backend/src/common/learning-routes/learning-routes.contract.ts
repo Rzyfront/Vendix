@@ -167,7 +167,10 @@ export interface LearningExamQuestion {
   explanation: string;
 }
 
-/** Hacerlo, saltarlo o fallarlo no cambia el avance, y no se guarda el resultado. */
+/**
+ * SOLO Súper Admin e IA: trae las respuestas. A la tienda le llega `LearningExamView`.
+ * Hacerlo, saltarlo o fallarlo no cambia el avance.
+ */
 export interface LearningExam {
   enabled: boolean;
   questions: LearningExamQuestion[];
@@ -359,7 +362,52 @@ export interface LearningRouteView extends LearningRouteCard {
   description: string;
   version: number;
   slides: LearningSlideView[];
-  exam: LearningExam | null;
+  /** `null` si la ruta no tiene examen. */
+  exam: LearningExamView | null;
+  /** `null` si no lo ha completado. */
+  exam_result: LearningExamResult | null;
+}
+
+/** Lo que la tienda ve antes de contestar: sin la respuesta ni la explicación. */
+export interface LearningExamView {
+  questions: Pick<LearningExamQuestion, 'id' | 'question' | 'options'>[];
+}
+
+export interface LearningExamAnswer {
+  question_id: string;
+  /** Posición de la respuesta escogida en `options`. */
+  option: number;
+}
+
+/**
+ * Las respuestas que lleva la persona, no solo la última: con todas se guarda el
+ * resultado. La persona y la tienda NUNCA van aquí: salen de la sesión.
+ */
+export interface LearningExamInput {
+  /** `version` de la ruta que se está viendo: con esa se califica. */
+  version: number;
+  answers: LearningExamAnswer[];
+}
+
+/** El último examen completo de esta persona en esta tienda. Repetirlo lo reemplaza. */
+export interface LearningExamResult {
+  /** Versión de la ruta que contestó. */
+  version: number;
+  correct: number;
+  total: number;
+  completed_at: string;
+}
+
+export interface LearningExamReply {
+  /** Una por cada respuesta enviada, en el mismo orden. */
+  answers: {
+    question_id: string;
+    is_correct: boolean;
+    correct_option: number;
+    explanation: string;
+  }[];
+  /** `null` mientras falten preguntas por contestar. */
+  result: LearningExamResult | null;
 }
 
 /** La persona y la tienda NUNCA van aquí: salen de la sesión. */
@@ -388,6 +436,11 @@ export interface LearningComment {
   created_at: string;
   /** Es mío: puedo borrarlo. */
   mine: boolean;
+}
+
+/** SOLO Súper Admin: el que borró su autor no se lista. */
+export interface LearningCommentAdminItem extends Omit<LearningComment, 'mine'> {
+  status: 'visible' | 'hidden';
 }
 
 export interface LearningQuestion {
@@ -701,6 +754,11 @@ export function learningPublishIssues(
         issues.push({
           slide_key: null,
           message: `Examen, pregunta ${index + 1}: escribe la pregunta y al menos dos respuestas distintas.`,
+        });
+      else if (!item.explanation.trim())
+        issues.push({
+          slide_key: null,
+          message: `Examen, pregunta ${index + 1}: escribe una explicación corta.`,
         });
     });
   }

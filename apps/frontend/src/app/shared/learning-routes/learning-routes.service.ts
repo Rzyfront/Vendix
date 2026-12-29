@@ -3,6 +3,8 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
+  LearningExamInput,
+  LearningExamReply,
   LearningProgress,
   LearningProgressInput,
   LearningRouteList,
@@ -34,6 +36,13 @@ export class LearningRoutesService {
   saveProgress(id: number, progress: LearningProgressInput): Observable<LearningProgress> {
     return this.http
       .put<ApiResponse<LearningProgress>>(`${this.url}/${id}/progress`, progress)
+      .pipe(map((response) => response.data));
+  }
+
+  /** Manda todas las respuestas que lleva; con la última se guarda el resultado. */
+  answerExam(id: number, exam: LearningExamInput): Observable<LearningExamReply> {
+    return this.http
+      .post<ApiResponse<LearningExamReply>>(`${this.url}/${id}/exam`, exam)
       .pipe(map((response) => response.data));
   }
 }

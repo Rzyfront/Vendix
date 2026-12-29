@@ -11,7 +11,7 @@
 - El avance es de cada persona en cada tienda. Entre tiendas solo se comparte alias, texto, estrellas y fecha.
 - Comentarios al instante, con filtro; Súper Admin puede ocultarlos. Las respuestas a preguntas las ven todos en la ruta, con alias, y además se le avisa a quien preguntó.
 - Súper Admin ve alias, industria, rol, nombre y tienda de quien pregunta. Las tiendas, solo el alias.
-- Examen opcional de 3 a 5 preguntas: hacerlo, saltarlo o fallarlo no cambia el avance.
+- Examen opcional de 3 a 5 preguntas, cada una con explicación corta: hacerlo, saltarlo o fallarlo no cambia el avance. Se guarda el último resultado de cada persona en cada tienda; repetirlo lo reemplaza. Las respuestas correctas no salen hacia la tienda antes de contestar.
 - La voz se genera una vez y se guarda. Si cambia el guion, solo esa diapositiva queda desactualizada.
 
 **Partes.** `rutas-base` (esta) → `rutas-editor`, `rutas-ia`, `rutas-visor`, `rutas-comunidad` en paralelo → `rutas-cierre`.
@@ -33,8 +33,9 @@ Para cambiar el contrato: edita el de `libs`, cópialo sobre los otros dos y cor
 - **La ruta es una fila de `video_series` con `kind = 'slides'`.** Su `status` se queda en `DRAFT` a propósito: está publicada cuando `published_version_id` tiene valor. Así Vex, el buscador de ayuda y la lista anterior, que leen `status = PUBLISHED`, nunca la confunden con una serie de solo video.
 - `learning_route_slides`: el borrador. `key` (UUID) es la identidad de la diapositiva y no cambia nunca: de ella cuelgan voz, avance y preguntas. Quitar una pone `removed_at`; si vuelve, recupera su voz.
 - `learning_route_versions`: lo publicado, congelado. Solo se insertan filas. `outline` alcanza para la lista y el avance.
-- `learning_learners`: una persona EN una tienda, con alias al azar. **Es la única tabla con `user_id` y `store_id`.** Avance, estrellas, comentarios y preguntas usan `learner_id`. Al borrar la persona o la tienda queda solo el alias.
+- `learning_learners`: una persona EN una tienda, con alias al azar. **Es la única tabla con `user_id` y `store_id`.** Avance, examen, estrellas, comentarios y preguntas usan `learner_id`. Al borrar la persona o la tienda queda solo el alias.
 - `learning_route_progress`, `learning_route_ratings` (una fila por ruta y aprendiz, las dos), `learning_route_comments`, `learning_route_questions`: hacia afuera solo sale `public_id`, nunca `id` ni `learner_id`.
+- `learning_route_exam_results`: el último examen completo por ruta y aprendiz, con la versión que contestó, aciertos, total y fecha.
 - `learning_route_media`: voces e imágenes generadas, únicas por `(kind, fingerprint)`.
 - Ningún `ON DELETE CASCADE`.
 
@@ -69,11 +70,13 @@ Respuestas `{ success, message, data }`. Los tipos son los del contrato.
 | GET | `/` | | `LearningRouteList` |
 | GET | `/:id` | | `LearningRouteView` |
 | PUT | `/:id/progress` | `LearningProgressInput` | `LearningProgress` |
+| POST | `/:id/exam` | `LearningExamInput` | `LearningExamReply` |
 
 - Cada ruta sale en un solo grupo: `for_you`, `your_industry` u `others`. «Todas» son los tres juntos.
 - Ruta sin industrias: sirve para todas. Ruta sin roles: va en `your_industry`. Los roles propios de una tienda cuentan como «sin rol conocido», aunque se llamen igual a uno de Vendix.
 - `progress.resume` ya viene ajustado: si la diapositiva guardada no está en la versión publicada, cae en la que ocupa ese lugar. «Empezar desde el principio» es guardar la primera con `seconds: 0`.
 - `video: null` significa que el video dejó de estar publicado: se muestra el texto y se sigue.
+- Examen: `LearningRouteView.exam` es `LearningExamView`, sin respuesta ni explicación; `null` si no hay. Una pregunta por pantalla: tras cada respuesta, el visor manda **todas las que lleva** con la `version` que está viendo y recibe si acertó y la explicación de cada una. Al mandar la última se guarda el resultado (`result`); repetir es empezar de nuevo con una sola. `exam_result` trae el último, y su `version` puede ser anterior a la publicada.
 - Los enlaces firmados duran 24 horas.
 - Las series de solo video siguen en `/api/store/help/learning-paths`, con su avance de siempre.
 
@@ -89,7 +92,7 @@ En `/api/superadmin/learning-routes/:id/ai`, con el mismo guard de Súper Admin.
 
 - Una propuesta no guarda nada. «Aplicar» usa `PUT /:id/draft`, que valida todo otra vez. No existe un camino de la IA a publicar.
 - Antes de devolverla: `readLearningContent` en cada diapositiva, `readLearningExam` en el examen y cada video contra los publicados (`LearningRouteMediaService.publishedVideos`).
-- Voz: aparta la fila de `learning_route_media` con `kind = 'audio'` y la huella de texto y voz; el índice único frena el doble clic. Al terminar: `LearningRoutesAdminService.attachAudio` con `learningScriptHash` del guion que se leyó. No cambia la `revision`, así que no choca con quien edita.
+- Voz: aparta la fila de `learning_route_media` con `kind = 'audio'` y la huella de texto y voz; el índice único frena el doble clic. Al terminar: `LearningRoutesAdminService.attachAudio` con `learningScriptHash` del guion que se leyó. No cambia la `revision`, así que no choca con quien edita. Una voz atrasada no reemplaza a la que ya coincide con el guion: la llamada termina sin error y sin cambios.
 - Archivos de voz en `global/learning-routes/audio/`; imágenes en `global/learning-routes/images/`.
 - Reproducir nunca genera: el visor solo lee `audio_url`.
 
@@ -112,7 +115,7 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 | GET | `/questions` | `status?, route_id?, page?` | `LearningQuestionInboxItem[]` + `meta` |
 | POST | `/questions/:publicId/answer` | `{ answer }` | `LearningQuestionInboxItem` |
 | POST | `/questions/:publicId/hide` | | |
-| GET | `/:id/comments` | `page?` | `LearningComment[]` + `meta` |
+| GET | `/:id/comments` | `page?` | `LearningCommentAdminItem[]` + `meta` |
 | POST | `/comments/:publicId/hide` y `/show` | | |
 
 - `/questions` va en un controlador registrado antes que `/:id`, o Nest lo lee como un id.
@@ -130,4 +133,5 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.

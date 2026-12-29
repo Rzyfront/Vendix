@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import type {
+  LearningExamInput,
+  LearningExamReply,
+  LearningExamResult,
   LearningProgress,
   LearningProgressInput,
   LearningRatingSummary,
@@ -14,6 +17,7 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { LearnerService, type LearningSession } from './learner.service';
 import {
   audioState,
+  gradeExam,
   readProgress,
   type FrozenContent,
   type FrozenSlide,
@@ -99,10 +103,11 @@ export class LearningRoutesService {
     const version = route?.published_version;
     if (!route || !version) this.notFound();
     const { slides, exam } = version.content as unknown as FrozenContent;
-    const [ratings, progress, videos] = await Promise.all([
+    const [ratings, progress, videos, exam_result] = await Promise.all([
       this.media.ratings([id]),
       this.progressRows(session, [id]),
       this.media.publishedVideos(slides.flatMap(slideVideoIds)),
+      this.examResult(session, id),
     ]);
     return {
       ...(await this.card(
@@ -114,7 +119,69 @@ export class LearningRoutesService {
       description: version.description ?? '',
       version: version.version,
       slides: await Promise.all(slides.map((slide, index) => this.slide(slide, index, videos))),
-      exam: exam.enabled ? exam : null,
+      // Sin la respuesta correcta ni la explicación: llegan al contestar.
+      exam: exam.enabled
+        ? {
+            questions: exam.questions.map(({ id: key, question, options }) => ({
+              id: key,
+              question,
+              options,
+            })),
+          }
+        : null,
+      exam_result,
+    };
+  }
+
+  /**
+   * Califica con la versión que la persona tiene abierta, aunque ya haya otra. El
+   * resultado se guarda al contestar todas; repetir lo reemplaza. No toca el avance.
+   */
+  async answerExam(
+    session: LearningSession,
+    routeId: number,
+    dto: LearningExamInput,
+  ): Promise<LearningExamReply> {
+    const version = await this.prisma.learning_route_versions.findFirst({
+      where: {
+        route_id: routeId,
+        version: dto.version,
+        has_exam: true,
+        route: { kind: 'slides', published_version_id: { not: null } },
+      },
+      select: { id: true, content: true },
+    });
+    if (!version) this.notFound();
+    const { exam } = version.content as unknown as FrozenContent;
+    const answers = gradeExam(exam, dto.answers);
+    if (!answers)
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        'Esa respuesta no es de este examen.',
+      );
+    if (answers.length < exam.questions.length) return { answers, result: null };
+
+    const learner = await this.learners.ensure(session);
+    const key = { route_id: routeId, learner_id: learner.id };
+    const data = {
+      version_id: version.id,
+      correct: answers.filter((answer) => answer.is_correct).length,
+      total: answers.length,
+      completed_at: new Date(),
+    };
+    await this.prisma.learning_route_exam_results.upsert({
+      where: { route_id_learner_id: key },
+      create: { ...key, ...data },
+      update: data,
+    });
+    return {
+      answers,
+      result: {
+        version: dto.version,
+        correct: data.correct,
+        total: data.total,
+        completed_at: data.completed_at.toISOString(),
+      },
     };
   }
 
@@ -190,6 +257,31 @@ export class LearningRoutesService {
       select: { route_id: true, ...PROGRESS_SELECT },
     });
     return new Map(rows.map((row) => [row.route_id, row]));
+  }
+
+  private async examResult(
+    session: LearningSession,
+    routeId: number,
+  ): Promise<LearningExamResult | null> {
+    const learner = await this.learners.find(session);
+    if (!learner) return null;
+    const row = await this.prisma.learning_route_exam_results.findFirst({
+      where: { route_id: routeId, learner_id: learner.id },
+      select: {
+        correct: true,
+        total: true,
+        completed_at: true,
+        version: { select: { version: true } },
+      },
+    });
+    return (
+      row && {
+        version: row.version.version,
+        correct: row.correct,
+        total: row.total,
+        completed_at: row.completed_at.toISOString(),
+      }
+    );
   }
 
   /**
