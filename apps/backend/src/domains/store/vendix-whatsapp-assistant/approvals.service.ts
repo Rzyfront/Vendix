@@ -188,7 +188,7 @@ export class VendixWhatsappApprovalsService {
 
   /** «Aplicar a la Mesa 12» sobre un pago que ya entró. */
   async proposePaymentCheck(who: Approver, store: AssistantStore, check_id: number, payment_ref: string): Promise<ApprovalReply> {
-    if (!(await this.isOn(store.id))) return done('Aplícalo en Vendix, en Pagos › Por validar.', store.id);
+    if (!(await this.isOn(store.id))) return done('Aplícalo en Vendix, en Pagos › Por verificar.', store.id);
     if (!RequestContextService.getContext()?.permissions?.includes(VALIDATE_PERMISSION)) {
       return done(`No tienes permiso para validar pagos en *${store.name}*. Pídeselo a quien los valida.`, store.id);
     }
@@ -572,7 +572,7 @@ export class VendixWhatsappApprovalsService {
         changes: [
           ...(payer ? [{ field: 'payer', label: 'Pagó', from: null, to: payer }] : []),
           { field: 'bank', label: 'Banco', from: null, to: visible(result.bank_notice.bank) },
-          { field: 'status', label: 'Estado', from: 'por validar', to: 'validado' },
+          { field: 'status', label: 'Estado', from: 'por verificar', to: 'verificado' },
         ],
         // Otro aviso u otro valor es otro pago.
         approvedState: { notice_id: result.bank_notice.notice_id, amount: sale.amount, payment_ref },

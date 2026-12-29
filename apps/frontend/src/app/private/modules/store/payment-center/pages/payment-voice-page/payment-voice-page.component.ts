@@ -18,7 +18,7 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
 import { StoreSettingsService } from '../../../settings/general/services/store-settings.service';
 
 type Detail = NonNullable<PaymentVoiceSettings['detail']>;
-type Switch = 'enabled' | 'announce_confirmed' | 'announce_repeated' | 'announce_review';
+type Switch = 'enabled' | 'announce_confirmed' | 'announce_unverified' | 'announce_repeated' | 'announce_review';
 
 /** Los avisos de pago repetido y por revisar los detecta QUI-1462, ya unido: suenan y se pueden apagar. */
 const REVIEW_ANNOUNCEMENTS_READY: boolean = true;
@@ -53,13 +53,15 @@ export class PaymentVoicePageComponent {
   private readonly pending = signal<PaymentVoiceSettings | null>(null);
   readonly saving = computed(() => this.pending() !== null);
 
-  /** Ausente: apagada, solo el valor, y con los tres avisos encendidos. */
+  /** Ausente: apagada, solo el valor, y con todos los avisos encendidos. */
   readonly store = computed(() => {
     const saved = { ...this.storeSettings.settings()?.payment_voice, ...this.pending() };
     return {
       enabled: saved.enabled === true,
       detail: saved.detail ?? ('amount' as Detail),
       announce_confirmed: saved.announce_confirmed !== false,
+      // Sin elegir: lo mismo que la tienda tenía para los pagos confirmados.
+      announce_unverified: saved.announce_unverified ?? saved.announce_confirmed !== false,
       announce_repeated: saved.announce_repeated !== false,
       announce_review: saved.announce_review !== false,
     };

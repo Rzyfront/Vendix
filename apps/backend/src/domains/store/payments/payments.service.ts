@@ -4023,6 +4023,12 @@ export class PaymentsService {
       // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la
       // venta. En mesas y estaciones solo lo que esperaba confirmación (QR). Un
       // borrador no es una venta: no entrega ni descuenta.
+      const awaitedPayment = committedAwaitingTransfer
+        ? result._leg_payments?.find((leg) => leg.status === 'pending')
+        : null;
+      if (awaitedPayment?.id) {
+        this.eventEmitter.emit('payment.awaiting_transfer', { store_id: ctxStoreId, payment_id: awaitedPayment.id });
+      }
       // Esperando una transferencia no se entrega: lo pide quien la verifique.
       if (result.success && result.order?.id && !createPosPaymentDto.is_draft && !committedAwaitingTransfer) {
         requestAutoDelivery(this.eventEmitter, {

@@ -46,6 +46,12 @@ export class PaymentVoiceListener {
     this.received(store_id, `order_payment:${payment_id}`);
   }
 
+  /** QUI-1488: la venta espera a que su transferencia llegue al banco. */
+  @OnEvent('payment.awaiting_transfer')
+  onAwaitingTransfer(event: { store_id: number; payment_id: number }): void {
+    this.received(event.store_id, `order_payment:${event.payment_id}`);
+  }
+
   /** Solicitudes de pago y anticipos, por transferencia confirmada o en línea. */
   @OnEvent('payment_request.paid')
   onRequestPaid(event: PaymentRequestPaidEvent): void {

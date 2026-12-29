@@ -720,6 +720,8 @@ export interface PayTableSessionResult {
     status?: string;
     payment_status?: string;
     total_amount?: number;
+    /** QUI-1488 — la cuenta queda pendiente hasta verificar la transferencia. */
+    awaiting_transfer?: boolean;
   };
   payment?: {
     id: number;

@@ -1611,9 +1611,12 @@ export class PosPaymentStepComponent implements OnInit {
             const ticketPayments = this.resolveTicketPayments(response, submit);
             this.paymentCompleted.emit({
               success: true,
-              order: ticketPayments
-                ? { ...response.order, payments: ticketPayments }
-                : response.order,
+              order: {
+                ...response.order,
+                ...(ticketPayments ? { payments: ticketPayments } : {}),
+                // Al cobrar una orden guardada la señal viene fuera de la orden (QUI-1488).
+                ...((response as { awaiting_transfer?: boolean }).awaiting_transfer ? { awaiting_transfer: true } : {}),
+              },
               payment: response.payment,
               // QUI-576 — retención sufrida: explica Total vs lo cobrado.
               withholding: response.withholding,

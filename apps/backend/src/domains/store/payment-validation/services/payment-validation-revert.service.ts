@@ -50,7 +50,11 @@ export class PaymentValidationRevertService {
     private readonly audit: AuditService,
   ) {}
 
-  async revert(ref: string, input: { reason: string }, cancelledBy: string) {
+  async revert(
+    ref: string,
+    input: { reason: string },
+    cancelledBy: string,
+  ): Promise<{ ref: string; order_id: number | null; released_notice_id: number | null; warning?: string }> {
     const reason = cleanReason(input?.reason);
     const parsed = parseValidatableRef(ref);
     const storeId = RequestContextService.getStoreId();

@@ -3977,6 +3977,7 @@ export class OrderFlowService {
       paymentPersisted = true;
       paymentCompensated = false;
       if (legPayments.length) await this.emitLegPaymentReceivedEvents(orderId, order, legPayments);
+      this.eventEmitter.emit('payment.awaiting_transfer', { store_id: order.store_id, payment_id: pendingPayment.id });
       this.logger.log(`Order #${orderId} waits for the bank to confirm payment #${pendingPayment.id}`);
       return {
         order: await this.getOrder(orderId),

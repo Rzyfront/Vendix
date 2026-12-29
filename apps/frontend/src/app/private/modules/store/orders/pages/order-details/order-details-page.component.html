@@ -4021,6 +4021,9 @@
                         }}</span>
                       </p>
                     }
+                    @if (payment.store_payment_method?.system_payment_method?.type === 'bank_transfer') {
+                      <app-transfer-mark [order]="orderData" [paymentId]="+payment.id" />
+                    }
                     <!-- Plan 1060 (paso 4) — motivo humanizado del pago
                          cancelado (`gateway_response.cancellation_reason`).
                          Sin motivo, solo el badge de arriba (intacto). -->

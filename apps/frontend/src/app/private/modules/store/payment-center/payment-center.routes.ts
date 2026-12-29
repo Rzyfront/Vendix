@@ -16,8 +16,8 @@ export const PAYMENT_CENTER_TABS: ModuleTab[] = [
   },
   {
     id: 'queue',
-    label: 'Por validar',
-    description: 'Transferencias pendientes de confirmar, las más antiguas primero',
+    label: 'Por verificar',
+    description: 'Transferencias que falta ver en el banco',
     icon: 'list-checks',
     route: '/admin/payments/queue',
     permission: PAYMENTS_VIEW_PERMISSION,

@@ -449,7 +449,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   admin(
     'payment_auto_validated',
     'payments',
-    'Pago validado por el asistente',
+    'Pago verificado por el asistente',
     'Cuando la validación automática de pagos, que está en pruebas, confirma sola una transferencia, para que la revises.',
     {
       keywords: ['pago', 'transferencia', 'validado', 'automática', 'asistente', 'aviso del banco'],

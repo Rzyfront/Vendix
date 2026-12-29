@@ -184,13 +184,13 @@ async function previewApply(
     }
     if (result.applied_to) return refuse(`Ese pago ya se aplicó a ${result.applied_to.order_label}.`);
     const sale = result.sale_options.find((option) => option.payment_ref === args.payment_ref);
-    if (!sale) return refuse('Esa venta ya no está por validar con ese valor. Consulta el pago otra vez.');
+    if (!sale) return refuse('Esa venta ya no está por verificar con ese valor. Consulta el pago otra vez.');
     return {
       status: 'ok',
       target: `Aplicar el pago a ${sale.order_label}`,
       changes: [
         { field: 'amount', label: 'Valor', from: null, to: sale.amount },
-        { field: 'payment_status', label: 'Estado del pago', from: 'Por validar', to: 'Validado' },
+        { field: 'payment_status', label: 'Estado del pago', from: 'Por verificar', to: 'Verificado' },
       ],
       message: `${sale.receipt_warning ? `⚠️ ${sale.receipt_warning}. ` : ''}Queda cobrada con el aviso del banco.`,
       domain: 'payments',

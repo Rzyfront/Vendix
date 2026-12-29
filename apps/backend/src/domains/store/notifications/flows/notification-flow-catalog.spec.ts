@@ -291,7 +291,8 @@ describe('notification flow catalog', () => {
       // QUI-1385: + mcp_change_approval.
       // QUI-1452: + stock_transfer_shortage.
       // QUI-1482: + crm_campaign_finished.
-      expect(enumTypes.length).toBe(122);
+      // QUI-1488: + payment_not_seen.
+      expect(enumTypes.length).toBe(123);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -489,7 +490,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 132 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 133 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -509,7 +510,8 @@ describe('notification flow catalog', () => {
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
       // plus the end of a campaign send (QUI-1482).
-      expect(adminFlows).toHaveLength(132);
+      // plus the transfer that the bank has not announced (QUI-1488).
+      expect(adminFlows).toHaveLength(133);
       expect(customerFlows).toHaveLength(59);
     });
   });

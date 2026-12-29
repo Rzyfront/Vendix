@@ -92,7 +92,7 @@ const MAX_CANDIDATE_PAYMENTS = 10;
         } @else if (error(); as message) {
           <app-empty-state mode="error" size="sm" title="No pudimos cargar los pagos pendientes" [description]="message" [showActionButton]="false" [showRefreshButton]="true" (refreshClick)="load()" />
         } @else if (!options().length) {
-          <app-empty-state size="sm" icon="search-x" title="Sin pagos pendientes" description="No hay transferencias por validar que coincidan con la búsqueda." [showActionButton]="false" />
+          <app-empty-state size="sm" icon="search-x" title="Sin pagos pendientes" description="No hay transferencias por verificar que coincidan con la búsqueda." [showActionButton]="false" />
         } @else {
           @if (candidates().length) {
             <app-payment-disclaimer variant="short" />

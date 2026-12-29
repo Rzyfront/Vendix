@@ -12,7 +12,7 @@
       [loading]="summaryLoading()"
     />
     <app-stats
-      title="Por validar"
+      title="Por verificar"
       [value]="summary() ? summary()!.pending_validation.count : '—'"
       [smallText]="summary() ? money(summary()!.pending_validation.amount) + ' en espera' : 'Transferencias por confirmar'"
       iconName="clock"
@@ -23,7 +23,7 @@
       (click)="goToQueue()"
     />
     <app-stats
-      title="Validados hoy"
+      title="Verificados hoy"
       [value]="summary() ? summary()!.validated_today.count : '—'"
       [smallText]="summary() ? money(summary()!.validated_today.amount) : 'Confirmados hoy'"
       iconName="check-circle"
@@ -32,7 +32,7 @@
       [loading]="summaryLoading()"
     />
     <app-stats
-      title="Rechazados"
+      title="No llegó o rechazado"
       [value]="summary() ? summary()!.rejected.count : '—'"
       [smallText]="periodText()"
       iconName="x-circle"
@@ -112,7 +112,7 @@
           [emptyDescription]="
             hasActiveFilters()
               ? 'Ningún pago coincide con la búsqueda o los filtros.'
-              : 'Aquí verás los pagos de tus órdenes, anticipos, plan separe y reservas.'
+              : 'Aquí verás los pagos de tus órdenes, anticipos, separados, reservas, cartera y rutas.'
           "
           [showEmptyClearFilters]="hasActiveFilters()"
           (rowClick)="open($event)"

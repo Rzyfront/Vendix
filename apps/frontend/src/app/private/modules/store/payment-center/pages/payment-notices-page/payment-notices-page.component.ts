@@ -36,6 +36,8 @@ import {
   NOTICE_STATUS_LABELS,
   NoticeFilters,
   PAYMENTS_VALIDATE_PERMISSION,
+  PaymentListSource,
+  SOURCE_LABELS,
   bankLabel,
   NEEDS_REVIEW_LABEL,
   isNoticeLinkable,
@@ -361,5 +363,8 @@ export class PaymentNoticesPageComponent implements OnInit {
 export function refLabel(ref: string): string {
   const [source, id] = ref.split(':');
   if (source === 'payment_request') return `anticipo #${id}`;
+  if (source !== 'order_payment' && source in SOURCE_LABELS) {
+    return `${SOURCE_LABELS[source as PaymentListSource].toLowerCase()} #${id}`;
+  }
   return `#${id ?? ref}${source === 'order_payment' ? ' de una orden' : ''}`;
 }

@@ -30,6 +30,7 @@ import {
   VALIDATION_VARIANTS,
   bankLabel,
   historyLabel,
+  isVerifiable,
   originLabel,
   orderStateLabel,
   originRoute,
@@ -79,7 +80,7 @@ export function isRevertible(paymentState: string, orderState: string | null | u
 /**
  * Detalle de un pago (QUI-1197, ticket 7-8): datos, cliente, origen enlazado,
  * comprobante con zoom, historial, avisos candidatos con puntaje y banda, y
- * las acciones Validar, Rechazar y Revertir validación.
+ * las acciones Verificar, Rechazar y Revertir validación.
  */
 
 @Component({
@@ -134,29 +135,36 @@ export class PaymentDetailPageComponent implements OnInit {
 
   readonly isPending = computed(() => this.detail()?.validation_state === 'pending');
   /**
-   * QUI-1197: subir/reemplazar el comprobante — permiso de validar y solo
+   * QUI-1197: subir/reemplazar el comprobante — permiso de verificar y solo
    * pagos de orden no anulados (los cobros por enlace los sube el cliente).
    */
   readonly canUploadReceipt = computed(() => {
     const d = this.detail();
     return !!d && this.canValidate() && d.source_type === 'order_payment' && !['cancelled', 'failed'].includes(d.state);
   });
-  /** Validable desde Pagos: solo órdenes y anticipos (D2 del PR1). */
+  /** Órdenes, anticipos y cualquier transferencia ya cobrada (QUI-1488). */
   readonly isValidatableSource = computed(() => {
-    const source = this.detail()?.source_type;
-    return source === 'order_payment' || source === 'payment_request';
+    const d = this.detail();
+    return !!d && isVerifiable(d);
   });
-  /** Revertir (E6): pago de orden validado desde Pagos, solo administradores. */
+  /** Solo las órdenes y los anticipos guardan comprobante. */
+  readonly hasReceiptFlow = computed(() => ['order_payment', 'payment_request'].includes(this.detail()?.source_type ?? ''));
+  /** Cobrado, y la tienda marcó que el dinero no está en el banco. */
+  readonly notArrived = computed(() => {
+    const d = this.detail();
+    return !!d?.collected && d.validation_state === 'rejected';
+  });
+  /** Revertir (E6): lo verificado desde Pagos, solo administradores. Si anula el pago, solo órdenes. */
   readonly canRevert = computed(() => {
     const d = this.detail();
     return (
       !!d &&
       this.isAdmin() &&
       this.canValidate() &&
-      d.source_type === 'order_payment' &&
       d.validation_state === 'validated' &&
       !!d.validation.validated_at &&
-      isRevertible(d.state, d.order_state)
+      (d.revert_voids_payment === false ||
+        (d.source_type === 'order_payment' && isRevertible(d.state, d.order_state)))
     );
   });
 
@@ -185,9 +193,9 @@ export class PaymentDetailPageComponent implements OnInit {
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     const pendingActions = this.isPending() && this.canValidate() && this.isValidatableSource();
     return [
-      { id: 'reject', label: 'Rechazar', variant: 'outline-danger', icon: 'x-circle', visible: pendingActions, disabled: this.working() },
-      { id: 'validate', label: 'Validar', variant: 'primary', icon: 'check-circle', visible: pendingActions, loading: this.working(), disabled: this.working() },
-      { id: 'revert', label: 'Revertir validación', variant: 'outline-danger', icon: 'undo-2', visible: this.canRevert(), loading: this.working(), disabled: this.working() },
+      { id: 'reject', label: this.detail()?.collected ? 'No llegó' : 'Rechazar', variant: 'outline-danger', icon: 'x-circle', visible: pendingActions, disabled: this.working() },
+      { id: 'validate', label: 'Verificar', variant: 'primary', icon: 'check-circle', visible: pendingActions || (this.notArrived() && this.canValidate()), loading: this.working(), disabled: this.working() },
+      { id: 'revert', label: 'Revertir verificación', variant: 'outline-danger', icon: 'undo-2', visible: this.canRevert(), loading: this.working(), disabled: this.working() },
     ];
   });
 

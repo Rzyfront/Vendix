@@ -84,7 +84,7 @@ interface ChargeDetails {
   payment_type?: string;
   /** Cuenta dividida. */
   financial_request?: object;
-  metadata?: { is_pos_payment?: boolean };
+  metadata?: { is_pos_payment?: boolean; awaiting_bank?: boolean };
   service_rental?: { payment_request_id?: number; in_person?: boolean };
   /** Anticipo aplicado a una cuenta, o retenido porque el cliente no llegó. */
   service_deposit?: object;
@@ -423,7 +423,8 @@ export class PaymentVoiceService {
       customer:
         order.customer_alias ?? [order.users?.first_name, order.users?.last_name].filter(Boolean).join(' '),
       saved: {
-        received: RECEIVED_STATES.includes(payment.state),
+        // La que espera al banco se registró y suena «por verificar» (QUI-1488).
+        received: RECEIVED_STATES.includes(payment.state) || (payment.state === 'pending' && !!details.metadata?.awaiting_bank),
         // El cobro que nace de una solicitud pagada ya se anunció con ella.
         announced:
           ANNOUNCED_METHODS.includes(type) && !alreadyHeld && !details.service_rental?.payment_request_id,

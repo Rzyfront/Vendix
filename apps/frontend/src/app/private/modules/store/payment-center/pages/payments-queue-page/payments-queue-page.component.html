@@ -1,7 +1,7 @@
 <div class="w-full">
   <div class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent">
     <app-stats
-      title="Por validar"
+      title="Por verificar"
       [value]="loading() ? '—' : total()"
       smallText="Transferencias pendientes"
       iconName="clock"
@@ -18,9 +18,9 @@
     />
     @if (assistantOn()) {
       <app-stats
-        title="Verificados"
+        title="Con aviso"
         [value]="loading() ? '—' : verified().length"
-        smallText="Listos para validar en lote"
+        smallText="Con un aviso seguro del banco"
         iconName="shield-check"
         iconBgColor="bg-success/10"
         iconColor="text-success"
@@ -29,7 +29,7 @@
       <app-stats
         title="Asistente"
         value="Apagado"
-        smallText="Valida con el comprobante y tu banco"
+        smallText="Verifica con el comprobante y tu banco"
         iconName="sparkles"
         iconBgColor="bg-gray-100"
         iconColor="text-gray-500"
@@ -52,9 +52,9 @@
   <app-card [responsive]="true" [padding]="false">
     <app-list-search-bar
       offset="header-tabs"
-      label="Pagos por validar"
+      label="Pagos por verificar"
       placeholder="Cliente, orden, referencia o valor"
-      searchLabel="Buscar pagos por validar"
+      searchLabel="Buscar pagos por verificar"
       [searchValue]="initialSearch"
       [debounceTime]="500"
       (searchChange)="onSearch($event)"
@@ -67,14 +67,14 @@
           class="shrink-0"
           customClasses="!h-10 sm:!h-11"
           [loading]="working()"
-          ariaLabel="Validar en lote los pagos verificados por el asistente"
+          ariaLabel="Verificar en lote los pagos con un aviso seguro del banco"
           (clicked)="validateVerified()"
         >
           <app-icon slot="icon" name="shield-check" [size]="16" />
-          Validar verificados ({{ verified().length }})
+          Verificar con aviso ({{ verified().length }})
         </app-button>
       }
-      <p barBelow class="mt-1.5 hidden text-xs text-text-secondary md:block">Primero los más antiguos. Validar produce los mismos efectos que confirmar el pago desde la orden.</p>
+      <p barBelow class="mt-1.5 hidden text-xs text-text-secondary md:block">Primero las ventas que esperan el pago, y de cada grupo las más antiguas.</p>
     </app-list-search-bar>
 
     <div class="px-2 pb-2 pt-3 md:p-4">
@@ -82,7 +82,7 @@
         <app-empty-state
           mode="error"
           icon="alert-circle"
-          title="No pudimos cargar los pagos por validar"
+          title="No pudimos cargar los pagos por verificar"
           [description]="message"
           [showActionButton]="false"
           [showRefreshButton]="true"
@@ -102,7 +102,7 @@
           rowIdKey="ref"
           [emptyIcon]="hasSearch() ? 'search' : 'check-circle'"
           [emptyTitle]="hasSearch() ? 'Sin resultados' : 'Todo al día'"
-          [emptyDescription]="hasSearch() ? 'Ningún pago pendiente coincide con la búsqueda.' : 'No hay transferencias pendientes de validar.'"
+          [emptyDescription]="hasSearch() ? 'Ningún pago pendiente coincide con la búsqueda.' : 'No hay transferencias pendientes de verificar.'"
           (rowClick)="open($event)"
         />
         @if (totalPages() > 1) {

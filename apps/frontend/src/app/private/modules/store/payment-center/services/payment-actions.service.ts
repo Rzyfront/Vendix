@@ -43,7 +43,7 @@ export function acknowledgementPrompt(code: string | null | undefined, details: 
   const texts = pending.map((r) => RISKS[r].text);
   const title =
     acks.acknowledge_untrusted && acks.acknowledge_warnings
-      ? 'Confirma el aviso antes de validar'
+      ? 'Confirma el aviso antes de verificar'
       : acks.acknowledge_untrusted
         ? 'Aviso no confiable'
         : 'Aviso fuera de lo esperado';
@@ -54,8 +54,11 @@ export function acknowledgementPrompt(code: string | null | undefined, details: 
   };
 }
 
-/** Efecto posterior al cobro que falló: el pago SÍ quedó validado (D16 del PR1). */
-const WARNING_TEXT = 'El pago quedó validado, pero un efecto posterior no se completó. Revisa la orden.';
+/** Lo cobrado ya está en la caja, la factura y la contabilidad. */
+const COLLECTED_TEXT = 'La venta, la caja y la factura no cambian.';
+
+/** Efecto posterior al cobro que falló: el pago SÍ quedó verificado (D16 del PR1). */
+const WARNING_TEXT = 'El pago quedó verificado, pero un efecto posterior no se completó. Revisa la orden.';
 
 /**
  * Acciones del módulo Pagos con su diálogo, su motivo obligatorio y su toast.
@@ -74,17 +77,17 @@ export class PaymentActionsService {
    *   shown in the confirmation so nobody consumes a notice blindly.
    */
   async validate(
-    item: Pick<PaymentCenterItem, 'ref' | 'amount'>,
+    item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'collected'>,
     noticeId?: number,
     noticeLabel?: string,
   ): Promise<boolean> {
     const noticeText = noticeLabel ? `el aviso del banco sugerido (${noticeLabel})` : 'el aviso del banco seleccionado';
     const ok = await this.dialog.confirm({
-      title: 'Validar pago',
+      title: 'Verificar pago',
       message: noticeId
-        ? `Vas a validar el pago de ${this.money(item.amount)} con ${noticeText}. El aviso queda usado por este pago. La orden avanza igual que al confirmar el pago desde ella.`
-        : `Vas a validar el pago de ${this.money(item.amount)} sin aviso del banco. Hazlo solo si ya viste la transferencia en tu banco.`,
-      confirmText: 'Validar pago',
+        ? `Vas a verificar el pago de ${this.money(item.amount)} con ${noticeText}. El aviso queda usado por este pago. ${item.collected ? COLLECTED_TEXT : 'La orden avanza igual que al confirmar el pago desde ella.'}`
+        : `Vas a verificar el pago de ${this.money(item.amount)} sin aviso del banco. Hazlo solo si ya viste la transferencia en tu banco.${item.collected ? ` ${COLLECTED_TEXT}` : ''}`,
+      confirmText: 'Verificar pago',
     });
     if (!ok) return false;
     return this.runValidate(() => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
@@ -93,16 +96,17 @@ export class PaymentActionsService {
 
   async linkNotice(notice: BankNotice, payment: Pick<PaymentCenterItem, 'ref' | 'amount'>): Promise<boolean> {
     const ok = await this.dialog.confirm({
-      title: 'Enlazar aviso y validar',
-      message: `El aviso de ${this.money(notice.amount ?? 0)} quedará usado por este pago de ${this.money(payment.amount)} y el pago queda validado. Un aviso solo se puede usar una vez.`,
-      confirmText: 'Enlazar y validar',
+      title: 'Enlazar aviso y verificar',
+      message: `El aviso de ${this.money(notice.amount ?? 0)} quedará usado por este pago de ${this.money(payment.amount)} y el pago queda verificado. Un aviso solo se puede usar una vez.`,
+      confirmText: 'Enlazar y verificar',
     });
     if (!ok) return false;
     return this.runValidate(() => this.api.linkNotice(notice.id, payment.ref),
       (acks) => this.api.linkNotice(notice.id, payment.ref, acks));
   }
 
-  async reject(item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'source_type'>): Promise<boolean> {
+  async reject(item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'source_type' | 'collected'>): Promise<boolean> {
+    if (item.collected) return this.markNotArrived(item);
     const reason = await this.askReason({
       title: 'Rechazar pago',
       message:
@@ -124,26 +128,50 @@ export class PaymentActionsService {
     }
   }
 
-  async revert(item: Pick<PaymentCenterDetail, 'ref' | 'amount' | 'revert_removes_tip'>): Promise<boolean> {
+  /** QUI-1488 · The money is not in the bank. The sale stays as it is: voiding or returning is up to the person. */
+  private async markNotArrived(item: Pick<PaymentCenterItem, 'ref' | 'amount'>): Promise<boolean> {
+    const reason = await this.askReason({
+      title: 'Marcar que no llegó',
+      message: `La transferencia de ${this.money(item.amount)} queda como «No llegó». La venta no cambia: después puedes anular el pago o hacer la devolución desde ella.`,
+      label: 'Qué pasó',
+      placeholder: 'Ej. Revisé la cuenta y no aparece',
+      confirmText: 'Marcar «No llegó»',
+    });
+    if (reason === null) return false;
+    try {
+      await firstValueFrom(this.api.reject(item.ref, reason));
+      this.toast.success('Quedó marcado como «No llegó»');
+      return true;
+    } catch (error) {
+      this.toast.error(extractApiErrorMessage(error) || 'No fue posible marcar el pago.');
+      return false;
+    }
+  }
+
+  async revert(
+    item: Pick<PaymentCenterDetail, 'ref' | 'amount' | 'revert_removes_tip' | 'revert_voids_payment'>,
+  ): Promise<boolean> {
     const tip = item.revert_removes_tip ? ' También se quita la propina.' : '';
     const reason = await this.askReason({
-      title: 'Revertir validación',
-      message: `Se anula el pago de ${this.money(item.amount)}: la orden vuelve a quedar sin pago, se revierte su registro contable y el aviso del banco queda libre para enlazarlo al pago correcto.${tip} No se puede deshacer.`,
+      title: 'Revertir verificación',
+      message: item.revert_voids_payment === false
+        ? `El pago de ${this.money(item.amount)} vuelve a quedar por verificar y el aviso del banco queda libre. La venta no cambia.`
+        : `Se anula el pago de ${this.money(item.amount)}: la orden vuelve a quedar sin pago, se revierte su registro contable y el aviso del banco queda libre para enlazarlo al pago correcto.${tip} No se puede deshacer.`,
       label: 'Motivo de la reversión',
       placeholder: 'Ej. El aviso del banco correspondía a otro pedido',
-      confirmText: 'Revertir validación',
+      confirmText: 'Revertir verificación',
     });
     if (reason === null) return false;
     try {
       const result = await firstValueFrom(this.api.revert(item.ref, reason));
       if (result?.warning) {
-        this.toast.warning('El pago quedó anulado, pero el aviso del banco sigue retenido. Vuelve a pulsar «Revertir validación» para terminar de liberarlo.');
+        this.toast.warning('El pago quedó anulado, pero el aviso del banco sigue retenido. Vuelve a pulsar «Revertir verificación» para terminar de liberarlo.');
       } else {
-        this.toast.success('Validación revertida');
+        this.toast.success('Verificación revertida');
       }
       return true;
     } catch (error) {
-      this.toast.error(extractApiErrorMessage(error) || 'No fue posible revertir la validación.');
+      this.toast.error(extractApiErrorMessage(error) || 'No fue posible revertir la verificación.');
       return false;
     }
   }
@@ -151,7 +179,7 @@ export class PaymentActionsService {
   async discardNotice(notice: BankNotice): Promise<boolean> {
     const reason = await this.askReason({
       title: 'Descartar aviso',
-      message: 'El aviso deja de aparecer como candidato y no podrá validar ningún pago.',
+      message: 'El aviso deja de aparecer como candidato y no podrá verificar ningún pago.',
       label: 'Motivo',
       placeholder: 'Ej. Es un aviso de otra cuenta',
       confirmText: 'Descartar aviso',
@@ -184,13 +212,13 @@ export class PaymentActionsService {
         const parsed = parseApiError(error);
         const prompt = round < 2 ? acknowledgementPrompt(parsed.errorCode, parsed.details) : null;
         if (!prompt) {
-          this.toast.error(extractApiErrorMessage(error) || 'No fue posible validar el pago.');
+          this.toast.error(extractApiErrorMessage(error) || 'No fue posible verificar el pago.');
           return false;
         }
         const confirmed = await this.dialog.confirm({
           title: prompt.title,
           message: prompt.message,
-          confirmText: 'Ya lo verifiqué, validar',
+          confirmText: 'Ya lo revisé, verificar',
           confirmVariant: 'danger',
         });
         if (!confirmed) return false;
@@ -202,7 +230,7 @@ export class PaymentActionsService {
 
   private notifyValidated(result: ValidateResult | null | undefined): void {
     if (result?.warning) this.toast.warning(WARNING_TEXT);
-    else this.toast.success('Pago validado');
+    else this.toast.success('Pago verificado');
   }
 
   /** Pide un motivo de 3 a 500 caracteres; `null` si la persona cancela. */

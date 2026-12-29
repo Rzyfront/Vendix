@@ -302,8 +302,11 @@ export class CashSessionReportPrintService {
           ? section(
               'Transferencias',
               table(
-                row(`Confirmadas (${r.transfers.confirmed.count})`, fmt(r.transfers.confirmed.total)) +
-                  row(`Faltan por confirmar (${r.transfers.missing.count})`, fmt(r.transfers.missing.total)),
+                row(`Verificadas (${r.transfers.confirmed.count})`, fmt(r.transfers.confirmed.total)) +
+                  row(`Por verificar (${r.transfers.missing.count})`, fmt(r.transfers.missing.total)) +
+                  (r.transfers.not_arrived?.count
+                    ? row(`No llegó (${r.transfers.not_arrived.count})`, fmt(r.transfers.not_arrived.total))
+                    : ''),
               ) + '<div class="notes">Así estaban al generar este reporte. Solo ventas de este turno.</div>',
             )
           : '') +

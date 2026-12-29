@@ -3,8 +3,10 @@ import {
   BAND_LABELS,
   CHANNEL_LABELS,
   METHOD_TYPE_LABELS,
+  NOT_ARRIVED_LABEL,
   PaymentCenterItem,
   STATE_LABELS,
+  UNCONNECTED_LABEL,
   VALIDATED_BY_ASSISTANT_LABEL,
   VALIDATION_LABELS,
   VALIDATION_VARIANTS,
@@ -58,8 +60,12 @@ export function bankAccountLabel(item: Pick<PaymentCenterItem, 'bank_account'>):
   return account.last4 ? `${account.name} ···${account.last4}` : account.name;
 }
 
-export function validationLabel(item: Pick<PaymentCenterItem, 'validation_state' | 'validation_source'>): string {
+export function validationLabel(
+  item: Pick<PaymentCenterItem, 'validation_state' | 'validation_source' | 'collected' | 'bank_connected'>,
+): string {
   if (item.validation_state === 'validated' && item.validation_source === 'assistant') return VALIDATED_BY_ASSISTANT_LABEL;
+  if (item.validation_state === 'pending' && item.bank_connected === false) return UNCONNECTED_LABEL;
+  if (item.validation_state === 'rejected') return item.collected ? NOT_ARRIVED_LABEL : 'Rechazado';
   return VALIDATION_LABELS[item.validation_state] ?? item.validation_state;
 }
 

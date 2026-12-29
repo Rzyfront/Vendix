@@ -10,7 +10,15 @@ export const PAYMENTS_VALIDATE_PERMISSION = 'store:payments:validate';
 /** Any of them creates bank accounts (`POST store/payments/bank-accounts`). */
 export const BANK_ACCOUNT_CREATE_PERMISSIONS = ['store:settings:write', 'store:payment_methods:manage'] as const;
 
-export type PaymentListSource = 'order_payment' | 'payment_request' | 'layaway_payment' | 'lodging_payment';
+export type PaymentListSource =
+  | 'order_payment'
+  | 'payment_request'
+  | 'layaway_payment'
+  | 'lodging_payment'
+  | 'lodging_deposit'
+  | 'service_deposit'
+  | 'ar_payment'
+  | 'route_stop';
 export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';
 export type PaymentValidator = 'manual' | 'assistant';
 export type MatchBand = 'verified' | 'review' | 'no_match' | 'alert';
@@ -77,11 +85,15 @@ export interface PaymentCenterItem {
   validation_state: PaymentValidationState;
   /** Who validated it: a person or the assistant (QUI-1449). */
   validation_source?: PaymentValidator | null;
+  /** QUI-1488 · The money was already charged: verifying it does not move it. */
+  collected?: boolean;
+  /** The store receives notices from its bank; without them the mark reads «Sin verificar». */
+  bank_connected?: boolean;
   has_receipt: boolean;
   channel: string | null;
   created_at: string | null;
   paid_at: string | null;
-  /** Solo en la cola «Por validar». */
+  /** Solo en la cola «Por verificar». */
   registered_at?: string | null;
   /** Mejor candidato (cola con el asistente activo). */
   match?: NoticeCandidate | null;
@@ -110,6 +122,8 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
   order_state: string | null;
   /** Revertir la validación también quita la propina de la orden. */
   revert_removes_tip?: boolean;
+  /** `false`: reverting only leaves the payment «Por verificar» again (QUI-1488). */
+  revert_voids_payment?: boolean;
   description: string | null;
   receipt: {
     available: boolean;
@@ -269,7 +283,7 @@ export interface StoreBankAccount {
 
 export interface RevertResult {
   ref: string;
-  order_id: number;
+  order_id: number | null;
   released_notice_id: number | null;
   warning?: string;
 }
@@ -281,7 +295,20 @@ export const SOURCE_LABELS: Record<PaymentListSource, string> = {
   payment_request: 'Anticipo',
   layaway_payment: 'Plan separe',
   lodging_payment: 'Reserva',
+  lodging_deposit: 'Depósito de reserva',
+  service_deposit: 'Anticipo de reserva',
+  ar_payment: 'Abono de cartera',
+  route_stop: 'Cobro en ruta',
 };
+
+/** Mark of a transfer inside its order (`orders/:id/verification`). */
+export interface TransferMark {
+  payment_id: number;
+  ref: string;
+  validation_state: PaymentValidationState;
+  collected: boolean;
+  bank_connected: boolean;
+}
 
 export const STATE_LABELS: Record<string, string> = {
   pending: 'Pendiente',
@@ -296,14 +323,19 @@ export const STATE_LABELS: Record<string, string> = {
 
 export const VALIDATION_LABELS: Record<PaymentValidationState, string> = {
   not_required: 'No requiere',
-  pending: 'Por validar',
-  validated: 'Validado',
-  rejected: 'Rechazado',
+  pending: 'Por verificar',
+  validated: 'Verificado',
+  rejected: 'Rechazado o no llegó',
 };
 
-export const VALIDATED_BY_ASSISTANT_LABEL = 'Validado por el asistente';
+/** Collected money that never reached the bank. */
+export const NOT_ARRIVED_LABEL = 'No llegó';
+/** Nobody can say «no ha llegado» without notices from the bank. */
+export const UNCONNECTED_LABEL = 'Sin verificar';
 
-/** Filter «Validado por» of the list. */
+export const VALIDATED_BY_ASSISTANT_LABEL = 'Verificado por el asistente';
+
+/** Filter «Verificado por» of the list. */
 export const VALIDATOR_LABELS: Record<PaymentValidator, string> = {
   assistant: 'El asistente',
   manual: 'Una persona',
@@ -377,10 +409,11 @@ export const HISTORY_LABELS: Record<string, string> = {
   created: 'Solicitud creada',
   receipt_submitted: 'Comprobante enviado',
   confirmed: 'Pago confirmado',
-  validated: 'Pago validado',
+  validated: 'Pago verificado',
   auto_validated: VALIDATED_BY_ASSISTANT_LABEL,
   rejected: 'Pago rechazado',
-  validation_reverted: 'Validación revertida',
+  not_arrived: 'Marcado como «No llegó»',
+  validation_reverted: 'Verificación revertida',
   notice_linked: 'Aviso del banco enlazado',
   notice_released: 'Aviso del banco liberado',
   payment_registered: 'Pago registrado',
@@ -456,6 +489,11 @@ export function originLabel(item: Pick<PaymentCenterItem, 'source_type' | 'origi
   return number ? `${base} ${number.startsWith('#') ? number : `#${number}`}` : base;
 }
 
+/** Sources whose money can be marked verified; the others only once it was collected. */
+export function isVerifiable(item: Pick<PaymentCenterItem, 'source_type' | 'collected'>): boolean {
+  return !!item.collected || item.source_type === 'order_payment' || item.source_type === 'payment_request';
+}
+
 /** Ruta del admin del origen enlazado; `null` si no tiene pantalla propia. */
 export function originRoute(item: Pick<PaymentCenterItem, 'source_type' | 'origin'>): string[] | null {
   const origin = item.origin;
@@ -467,7 +505,14 @@ export function originRoute(item: Pick<PaymentCenterItem, 'source_type' | 'origi
     case 'payment_request':
       return ['/admin/reservations/payment-requests'];
     case 'lodging_payment':
+    case 'lodging_deposit':
       return ['/admin/hospitality/front-desk'];
+    case 'service_deposit':
+      return ['/admin/reservations'];
+    case 'ar_payment':
+      return ['/admin/cartera/receivables'];
+    case 'route_stop':
+      return origin?.id ? ['/admin/orders/rutas', String(origin.id)] : ['/admin/orders/rutas'];
     default:
       return null;
   }

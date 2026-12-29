@@ -1434,6 +1434,8 @@ export interface PayOrderResponse {
   online_payment?: OnlineAbonoPayment;
   /** `false` si aún no entra dinero: abono solo en línea o contra entrega. */
   payment_recorded?: boolean;
+  /** QUI-1488 — la venta queda pendiente hasta verificar la transferencia. */
+  awaiting_transfer?: boolean;
 }
 
 export interface OnlineAbonoPayment {

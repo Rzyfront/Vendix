@@ -222,8 +222,8 @@ export class PaymentsListPageComponent implements OnInit {
     const configs: FilterConfig[] = [
       { key: 'sort', label: 'Ordenar por', type: 'select', options: options(Object.fromEntries(Object.entries(SORTS).map(([k, v]) => [k, v.label]))), defaultValue: 'recent', countsAsActive: false },
       { key: 'date', label: 'Fecha', type: 'date-range', calendar: true, withTime: true, emptyWhenUnset: true, startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
-      { key: 'validation_state', label: 'Estado de validación', type: 'multi-select', options: options(VALIDATION_LABELS), placeholder: 'Todos' },
-      { key: 'validation_source', label: 'Validado por', type: 'multi-select', options: options(VALIDATOR_LABELS), placeholder: 'Todos' },
+      { key: 'validation_state', label: 'Verificación', type: 'multi-select', options: options(VALIDATION_LABELS), placeholder: 'Todos' },
+      { key: 'validation_source', label: 'Verificado por', type: 'multi-select', options: options(VALIDATOR_LABELS), placeholder: 'Todos' },
       { key: 'state', label: 'Estado del pago', type: 'multi-select', options: options(this.stateOptions()), placeholder: 'Todos' },
       { key: 'source', label: 'Origen', type: 'multi-select', options: options(SOURCE_LABELS), placeholder: 'Todos' },
       { key: 'method_type', label: 'Método', type: 'multi-select', options: options(METHOD_TYPE_LABELS), placeholder: 'Todos' },
@@ -261,7 +261,7 @@ export class PaymentsListPageComponent implements OnInit {
     },
     {
       key: 'validation_state',
-      label: 'Validación',
+      label: 'Verificación',
       badge: true,
       badgeConfig: { type: 'custom', colorFn: (_v, item: PaymentCenterItem) => validationColor(item) },
       transform: (_v, item: PaymentCenterItem) => validationLabel(item),

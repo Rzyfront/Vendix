@@ -143,7 +143,7 @@ export async function hasTransferOutsideOrders(
     ...lodgings.map(({ id }) => ({ source_type: 'lodging_payment', source_id: id })),
     ...lodgingDeposits.map(({ id }) => ({ source_type: 'lodging_deposit', source_id: id })),
     ...serviceDeposits.map(({ id }) => ({ source_type: 'service_deposit', source_id: id })),
-  ].filter((row) => row.source_type !== self?.source_type || row.source_id !== self.source_id);
+  ].filter((row) => row.source_type !== self?.source_type || row.source_id !== self?.source_id);
   if (!found.length) return false;
   const uses = await db.bank_payment_notice_uses.findMany({
     where: { store_id: storeId, OR: found },
