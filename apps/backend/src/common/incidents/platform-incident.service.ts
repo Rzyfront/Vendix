@@ -8,8 +8,10 @@ import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { EmailService } from '../../email/email.service';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import {
+  PLATFORM_INCIDENT_RECOVERED_EVENT,
   PLATFORM_INCIDENT_REPORTED_EVENT,
   type PlatformIncidentInput,
+  type PlatformIncidentRecoveredEvent,
   type PlatformIncidentResult,
 } from './platform-incident.types';
 
@@ -69,6 +71,25 @@ export class PlatformIncidentService {
       );
     }
     return result;
+  }
+
+  /**
+   * The failure is over: forgets the key, so the next one is reported again, and
+   * lets the bot close its alert. The ticket is left to whoever attends it.
+   * Repeating it is harmless. Never throws; if Redis fails nothing is announced,
+   * because a closed alert with a remembered key would hide the next failure.
+   */
+  async recover(incident: PlatformIncidentRecoveredEvent): Promise<void> {
+    try {
+      await this.redis.del(
+        `${INCIDENT_DEDUPE_KEY_PREFIX}${incident.dedupeKey}`,
+      );
+      this.events?.emit(PLATFORM_INCIDENT_RECOVERED_EVENT, incident);
+    } catch (error) {
+      this.logger.error(
+        `Incident ${incident.dedupeKey} not closed: ${(error as Error)?.message}`,
+      );
+    }
   }
 
   /**

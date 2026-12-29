@@ -4,6 +4,7 @@ import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { colombiaDay, daysLeft, expiryStage, longColombiaDay } from './issuer-expiry';
 import { IssuerHealthService, type StoredIssuer } from './issuer-health.service';
 import { safeReason } from './pass-platform';
+import { PassSyncJob } from './pass-sync.job';
 
 /** Desde aquí el aviso sale como urgente. */
 const URGENT_DAYS = 7;
@@ -20,6 +21,7 @@ export class IssuerWatchJob {
   constructor(
     private readonly settings: LoyaltySettingsService,
     private readonly health: IssuerHealthService,
+    private readonly queue: PassSyncJob,
   ) {}
 
   @Cron('0 8 * * *', { timeZone: 'America/Bogota' })
@@ -38,6 +40,7 @@ export class IssuerWatchJob {
       await this.each(issuer, async () => {
         await this.warnExpiry(issuer, now);
         await this.checkKey(issuer);
+        await this.queue.closeRecovered(issuer.id);
       });
     }
     // Si el aviso del rechazo no salió ese día, sale hoy; si salió, no se repite.
@@ -76,12 +79,13 @@ export class IssuerWatchJob {
   }
 
   private async checkKey(issuer: StoredIssuer): Promise<void> {
+    const dedupeKey = `loyalty-issuer-check:${issuer.id}`;
     const result = await this.health.check(issuer);
+    if (result.ok) return this.health.recovered(dedupeKey);
     // El rechazo de la billetera ya avisó al detener el emisor.
-    if (result.ok || result.revoked) return;
+    if (result.revoked) return;
     await this.health.report(issuer, {
-      dedupeKey: `loyalty-issuer-check:${issuer.id}`,
-      dedupeTtlSeconds: 7 * 24 * 60 * 60,
+      dedupeKey,
       severity: 'warning',
       title: `Falló la prueba diaria de Google Wallet: «${issuer.label}»`,
       summary: 'Revisa el emisor en Sistema › Tarjeta de fidelidad.',

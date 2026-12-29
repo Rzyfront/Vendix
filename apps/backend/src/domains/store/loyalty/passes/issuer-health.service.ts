@@ -15,6 +15,7 @@ import {
   type WalletPlatform,
 } from './pass-platform';
 
+const INCIDENT_SOURCE = 'loyalty_wallet';
 const CHECK_TIMEOUT_MS = 15_000;
 /** Más que los 30 días entre el primer aviso de vencimiento y el siguiente. */
 const INCIDENT_DEDUPE_SECONDS = 90 * 24 * 60 * 60;
@@ -160,19 +161,23 @@ export class IssuerHealthService {
       title: string;
       summary: string;
       reason?: string;
-      dedupeTtlSeconds?: number;
     },
   ): Promise<void> {
     const { reason, ...input } = incident;
     const organization = await this.platform_org.getPlatformOrganizationId().catch(() => null);
     await this.incidents.report({
-      dedupeTtlSeconds: INCIDENT_DEDUPE_SECONDS,
       ...input,
-      source: 'loyalty_wallet',
+      dedupeTtlSeconds: INCIDENT_DEDUPE_SECONDS,
+      source: INCIDENT_SOURCE,
       details: { Emisor: issuer.label, 'Emisor (id)': issuer.id, Motivo: reason },
       tags: ['loyalty'],
       organizationId: organization ?? 0,
     });
+  }
+
+  /** La falla pasó: se cierra su aviso, y si vuelve se avisa otra vez. */
+  recovered(dedupeKey: string): Promise<void> {
+    return this.incidents.recover({ source: INCIDENT_SOURCE, dedupeKey });
   }
 
   /** Solo si la clave sigue siendo la que se probó. */

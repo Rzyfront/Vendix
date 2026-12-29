@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { Client } from 'pg';
-import { type PlatformIncidentInput, PlatformIncidentService } from '@common/incidents';
+import {
+  PLATFORM_INCIDENT_RECOVERED_EVENT,
+  type PlatformIncidentInput,
+  PlatformIncidentService,
+} from '@common/incidents';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
@@ -48,11 +52,12 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
 
   const wire = (
     platforms: FakePassPlatform[],
-    reporter: Pick<PlatformIncidentService, 'report'> = {
+    reporter: Pick<PlatformIncidentService, 'report' | 'recover'> = {
       report: async (input) => {
         incidents.push(input);
         return { ticketNumber: null, created: true, emailed: 0 };
       },
+      recover: async () => undefined,
     },
   ) => {
     health = new IssuerHealthService(
@@ -63,7 +68,7 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       platforms,
     );
     issuers = new IssuersService(prisma, secrets, health, audit as never);
-    watch = new IssuerWatchJob(settings, health);
+    watch = new IssuerWatchJob(settings, health, new PassSyncJob(prisma, settings, health));
   };
 
   /** Nada de esto lleva la clave, ni en claro ni cifrada. */
@@ -234,6 +239,24 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       expect(await issuers.test(id)).toMatchObject({ scope: 'signature' });
     });
 
+    it('si la prueba siguiente falla, deja de decir «Probado»', async () => {
+      const { id } = await newIssuer();
+      await issuers.test(id);
+      google.onCheck = () => {
+        throw new PassPlatformError('Google no responde');
+      };
+      await expect(issuers.test(id)).rejects.toMatchObject({ errorCode: 'LOYALTY_ISSUER_CHECK_FAILED' });
+      expect((await issuers.list())[0]).toMatchObject({ status: 'draft', last_error: 'Google no responde' });
+      // Uno activo sigue activo: solo lo detiene el rechazo de la billetera.
+      google.onCheck = () => undefined;
+      await issuers.activate(id, 5);
+      google.onCheck = () => {
+        throw new PassPlatformError('Google no responde');
+      };
+      await expect(issuers.test(id)).rejects.toMatchObject({ errorCode: 'LOYALTY_ISSUER_CHECK_FAILED' });
+      expect((await issuers.list())[0].status).toBe('active');
+    });
+
     it('no activa uno que falla, y guarda el motivo sin el texto del error', async () => {
       const { id } = await newIssuer();
       google.onCheck = ({ private_key }) => {
@@ -302,7 +325,10 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
       await expect(issuers.update(id, { issuer_id: second }, 5)).rejects.toMatchObject({
         errorCode: 'LOYALTY_ISSUER_CHECK_FAILED',
       });
-      expect(await issuers.update(id, { issuer_id: third }, 5)).toMatchObject({ issuer_id: third, status: 'active' });
+      await prisma.loyalty_wallet_issuers.update({ where: { id }, data: { last_error: 'Google no lo conoce' } });
+      expect(await issuers.update(id, { issuer_id: third }, 5)).toMatchObject({
+        issuer_id: third, status: 'active', last_error: null,
+      });
       await newPass(id);
       await expect(issuers.update(id, { issuer_id: first }, 5)).rejects.toMatchObject({
         errorCode: 'LOYALTY_ISSUER_HAS_PASSES',
@@ -498,6 +524,7 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
     /** Incidentes y bot reales; de mentira solo Redis, el correo y Telegram. */
     describe('con el bot de monitoreo', () => {
       const messages: string[] = [];
+      let announced: unknown[] = [];
       let bot: PlatformAlertService;
 
       const fakeRedis = () => {
@@ -541,7 +568,14 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
           { sendEmail: async () => ({ success: true }) } as never,
           config as never,
           redis,
-          { emit: (_: string, payload: never) => bot.onIncidentReported(payload) } as never,
+          {
+            emit: (event: string, payload: never) =>
+              announced.push(
+                event === PLATFORM_INCIDENT_RECOVERED_EVENT
+                  ? bot.onIncidentRecovered(payload)
+                  : bot.onIncidentReported(payload),
+              ),
+          } as never,
         );
         bot = new PlatformAlertService(
           prisma,
@@ -577,12 +611,14 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
           const at = start + day * 86_400_000;
           jest.setSystemTime(at);
           await watch.run(new Date());
+          await Promise.all(announced.splice(0));
           await bot.sweepOpenAlerts();
           jest.setSystemTime(at + 40 * 60_000);
           await bot.sweepOpenAlerts();
           await afterDay?.();
         }
       };
+      const openAlerts = () => prisma.platform_alerts.count({ where: { error_type: 'loyalty_wallet', status: 'open' } });
       const tickets = () => prisma.support_tickets.count({ where: { source_channel: 'loyalty_wallet' } });
 
       it('75 días hasta vencer: seis mensajes con la fecha a la vista, aunque se cierre un ticket', async () => {
@@ -617,6 +653,52 @@ describeDestructiveE2E('Emisores y cola de pases contra Postgres real (QUI-1492)
         expect(messages.join()).toMatch(/rechazó la clave de «Propio a»/);
         expect(messages.join()).toMatch(/prueba diaria de Google Wallet: «Propio b»/);
         expect(messages.join()).not.toMatch(/RESUELTA/i);
+        expect(await tickets()).toBe(2);
+      });
+
+      it('una prueba que falla, se arregla y vuelve a fallar avisa cada vez, con su ticket', async () => {
+        await activeIssuer();
+        const down = () => {
+          throw new PassPlatformError('Google no responde');
+        };
+        google.onCheck = down;
+        await live('2027-04-20', 2);
+        google.onCheck = () => undefined;
+        await live('2027-04-22', 1);
+        expect(await openAlerts()).toBe(0);
+        google.onCheck = down;
+        await live('2027-04-23', 2);
+        expect(messages.map((text) => text.slice(0, 10))).toEqual(['2027-04-20', '2027-04-23']);
+        expect(await openAlerts()).toBe(1);
+        expect(await tickets()).toBe(2);
+      });
+
+      it('las tarjetas atascadas avisan una vez, y otra solo si se ponen al día y vuelven a fallar', async () => {
+        const { id } = await activeIssuer();
+        const pass = await newPass(id);
+        const queue = new PassSyncJob(prisma, settings, health);
+        const down = () => {
+          throw new PassPlatformError('Google no responde');
+        };
+        const work = async (attempts: number) => {
+          await prisma.loyalty_passes.update({ where: { id: pass.id }, data: { attempts, next_attempt_at: null } });
+          await queue.runBatch();
+        };
+        google.onSync = down;
+        await work(PASS_SYNC_BACKOFF_MINUTES.length - 1);
+        await live('2027-04-20', 2);
+        expect([messages.length, await openAlerts(), await tickets()]).toEqual([1, 1, 1]);
+
+        google.onSync = () => undefined;
+        await work(PASS_SYNC_BACKOFF_MINUTES.length);
+        await live('2027-04-22', 1);
+        expect(await openAlerts()).toBe(0);
+
+        google.onSync = down;
+        await prisma.loyalty_passes.update({ where: { id: pass.id }, data: { content_version: 2 } });
+        await work(PASS_SYNC_BACKOFF_MINUTES.length - 1);
+        await live('2027-04-23', 1);
+        expect([messages.length, await openAlerts(), await tickets()]).toEqual([2, 1, 2]);
       });
     });
 

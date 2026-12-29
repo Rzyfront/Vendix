@@ -16,8 +16,10 @@ import { RequestContextService } from '../context/request-context.service';
 import { currentRequestUserId } from '../queue/job-origin';
 import { PlatformIncidentService } from '../incidents/platform-incident.service';
 import {
+  PLATFORM_INCIDENT_RECOVERED_EVENT,
   PLATFORM_INCIDENT_REPORTED_EVENT,
   type PlatformIncidentInput,
+  type PlatformIncidentRecoveredEvent,
   type PlatformIncidentReportedEvent,
 } from '../incidents/platform-incident.types';
 import { PROVIDER_OUTAGE_KEY } from '../queue/provider-hold';
@@ -100,10 +102,12 @@ const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider', 'ai_topup'];
 const RESENT_SOURCES = ['ai_provider', 'ai_topup'];
 /**
  * Incidentes de una revisión diaria (QUI-1492): se avisan una vez por `dedupeKey`, no
- * cada día, y siguen abiertos hasta que alguien los cierre o cierre su ticket. Su
- * `error_type` es el mismo origen.
+ * cada día, y siguen abiertos hasta que la revisión los dé por superados o alguien los
+ * cierre, a mano o con su ticket. Su `error_type` es el mismo origen.
  */
 const ONCE_INCIDENT_SOURCES = ['loyalty_wallet'];
+const onceIncidentGroupKey = ({ source, dedupeKey }: PlatformIncidentRecoveredEvent): string =>
+  ['incident', source, dedupeKey].join('|');
 /** Espera antes de reenviar uno de esos avisos. */
 const RESEND_AFTER_MS = 2 * 60_000;
 
@@ -411,15 +415,26 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         module: described?.module ?? null,
         action: described?.action ?? null,
       },
-      groupKey: [
-        'incident',
-        input.source,
-        input.errorCode ?? '',
-        once ? input.dedupeKey : input.title,
-      ].join('|'),
+      groupKey: once
+        ? onceIncidentGroupKey(input)
+        : ['incident', input.source, input.errorCode ?? '', input.title].join('|'),
       incidentHandled: true,
       ticketNumber: payload.result?.ticketNumber ?? null,
     });
+  }
+
+  /** QUI-1492: la revisión diaria vio que la falla pasó; una nueva abre otra alerta. */
+  @OnEvent(PLATFORM_INCIDENT_RECOVERED_EVENT)
+  async onIncidentRecovered(incident: PlatformIncidentRecoveredEvent): Promise<void> {
+    if (!ONCE_INCIDENT_SOURCES.includes(incident.source)) return;
+    try {
+      await this.flush();
+      await this.resolveGroup(onceIncidentGroupKey(incident), 'recovered');
+    } catch (error) {
+      this.logger.error(
+        `Alerta ${incident.dedupeKey} no cerrada: ${(error as Error)?.message}`,
+      );
+    }
   }
 
   /** Vacía el búfer en la base. Un vaciado a la vez; nunca lanza. */

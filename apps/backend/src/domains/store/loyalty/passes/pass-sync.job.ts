@@ -22,6 +22,8 @@ export const PASS_SYNC_BACKOFF_MINUTES = [1, 5, 30, 120, 360];
 const ATTEMPTS_TO_REPORT = PASS_SYNC_BACKOFF_MINUTES.length;
 const CYCLE_BUDGET_MS = 50_000;
 
+const stuckKey = (issuer_id: number) => `loyalty-pass-sync:${issuer_id}`;
+
 /** El emisor de un lote; sin `credentials`, dejó de estar activo y sus pases esperan. */
 interface BatchIssuer {
   issuer: StoredIssuer | null;
@@ -81,6 +83,15 @@ export class PassSyncJob {
       }
     }
     return passes.length;
+  }
+
+  /** Cierra el aviso del emisor si ya no le quedan pases atascados. */
+  async closeRecovered(issuer_id: number): Promise<void> {
+    // Un pase que se pone al día vuelve a cero intentos.
+    const stuck = await this.prisma.loyalty_passes.count({
+      where: { issuer_id, status: { not: 'removed' }, attempts: { gte: ATTEMPTS_TO_REPORT } },
+    });
+    if (!stuck) await this.health.recovered(stuckKey(issuer_id));
   }
 
   private claim(platforms: WalletPlatform[]): Promise<PassToSync[]> {
@@ -156,8 +167,7 @@ export class PassSyncJob {
       const issuer = await this.health.find(pass.issuer_id);
       if (!issuer) return;
       await this.health.report(issuer, {
-        dedupeKey: `loyalty-pass-sync:${issuer.id}`,
-        dedupeTtlSeconds: 7 * 24 * 60 * 60,
+        dedupeKey: stuckKey(issuer.id),
         severity: 'warning',
         title: `Hay tarjetas que no se actualizan en Google Wallet: «${issuer.label}»`,
         summary: 'Se sigue intentando. Las ventas, los sellos y la tarjeta por enlace siguen igual.',

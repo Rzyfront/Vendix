@@ -110,6 +110,7 @@ export class IssuersService {
     if (moved) {
       if (active && !dto.service_account_secret) {
         await this.probe(issuer.platform, () => this.health.credentials({ ...issuer, issuer_id }));
+        Object.assign(data, { last_error: null, last_check_at: new Date() });
       }
       data.issuer_id = issuer_id;
       // Lo probado era el número anterior.
@@ -198,6 +199,11 @@ export class IssuersService {
     assertNotExpired(issuer.cert_expires_at);
     const result = await this.health.check(issuer);
     if (result.ok) return result.scope;
+    // Ya no está «Probado».
+    await this.prisma.loyalty_wallet_issuers.updateMany({
+      where: { id: issuer.id, status: 'testing', key_enc: issuer.key_enc },
+      data: { status: 'draft' },
+    });
     if (result.revoked) throw new VendixHttpException(ErrorCodes.LOYALTY_ISSUER_REVOKED);
     throw checkFailed(result.reason);
   }
