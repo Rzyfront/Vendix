@@ -477,6 +477,7 @@ describe('Mesa que espera una transferencia: quitar un producto', () => {
         refunds: [],
         payments: [{
           id: 40, state: 'pending', amount, withheld_amount: 0, receipt_uploaded_at: null,
+          store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'ONLINE' } },
           gateway_response: { table_session_id: 7, metadata: { awaiting_bank: true, ...metadata } },
         }],
       },

@@ -8634,7 +8634,10 @@ export class OrderFlowService {
       if (allowPartialPayment && !result.alreadyCancelled) {
         await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId, result.partial != null);
       }
-      if (!result.alreadyCancelled) await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+      // Sin un pago de la mesa pendiente no hay nada que esperar: no se vuelve a leer.
+      if (!result.alreadyCancelled && (order.payments ?? []).some(isPendingTablePayment)) {
+        await this.assertAwaitedTransfersStillFitInTx(tx, orderId);
+      }
       return result;
     }), { timeout: 20_000, maxWait: 5_000 });
 
