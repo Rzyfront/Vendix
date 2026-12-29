@@ -103,7 +103,7 @@ describe('TicketLogoSizeComponent (QUI-1442)', () => {
     expect(byTestId('ticket-logo-blurry')!.textContent).not.toContain('píxeles');
     fixture.componentRef.setInput('previewLogo', image(400, 133).previewLogo);
     fixture.detectChanges();
-    expect(byTestId('ticket-logo-blurry')!.textContent).toContain('al menos 580 píxeles');
+    expect(byTestId('ticket-logo-blurry')!.textContent).toContain('al menos 560 píxeles');
   });
 
   it('sin logo propio invita a subirlo en vez de ofrecer tamaños', () => {

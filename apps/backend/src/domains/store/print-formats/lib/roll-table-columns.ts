@@ -6,7 +6,8 @@
  * su contenido lo parte por letras. Aquí se mide el contenido: si todo cabe,
  * los anchos configurados quedan intactos; si no, la descripción cede lo justo
  * y, solo cuando no alcanza (58 mm con muchas columnas), baja la letra de la
- * tabla: primero los títulos, después los números.
+ * tabla: primero los títulos, después los números y, de último, los títulos
+ * otra vez hasta `MIN_TITLE_PT`.
  */
 export interface RollTableColumn {
   width_percent: number;
@@ -25,6 +26,8 @@ export interface RollTableFit {
 const PT_TO_MM = 0.3528;
 /** Letra más pequeña que admite el editor de formatos. */
 const MIN_PT = 6;
+/** Último recurso para no partir un título; es lo que ya mide con la letra base en 6 pt. */
+const MIN_TITLE_PT = 5;
 const STEP_PT = 0.5;
 /** La descripción conserva al menos esta parte de la tabla (o lo suyo, si es menos). */
 const MIN_DESCRIPTION_SHARE = 0.3;
@@ -105,9 +108,10 @@ export function fitRollTableColumns(
           Math.min(widths[descriptionIndex], total * MIN_DESCRIPTION_SHARE),
         )
       : 0;
-  while (sumOthers(needs) + descriptionFloor() > total && (title_pt > MIN_PT || body_pt > MIN_PT)) {
+  while (sumOthers(needs) + descriptionFloor() > total && (title_pt > MIN_TITLE_PT || body_pt > MIN_PT)) {
     if (title_pt > MIN_PT) title_pt = Math.max(MIN_PT, title_pt - STEP_PT);
-    else body_pt = Math.max(MIN_PT, body_pt - STEP_PT);
+    else if (body_pt > MIN_PT) body_pt = Math.max(MIN_PT, body_pt - STEP_PT);
+    else title_pt = Math.max(MIN_TITLE_PT, title_pt - STEP_PT);
     needs = needsAt(title_pt, body_pt);
   }
 
