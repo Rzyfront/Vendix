@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { AiTopupInvoicingService } from './ai-topup-invoicing.service';
 
 /**
@@ -8,6 +9,7 @@ import { AiTopupInvoicingService } from './ai-topup-invoicing.service';
 
 type Doc = {
   id: number;
+  organization_id: number;
   source_type: string;
   document_type: string;
   document_number: string;
@@ -26,7 +28,9 @@ const REJECTED = {
 };
 const FUTURE = new Date('2999-01-01T00:00:00Z');
 
-function setup(opts: { answers?: Answer[]; live?: boolean; vat?: string; state?: string } = {}) {
+function setup(
+  opts: { answers?: Answer[]; live?: boolean; vat?: string | null; state?: string; enabled?: boolean } = {},
+) {
   const answers = [...(opts.answers ?? [])];
   const docs: Doc[] = [];
   const topup = {
@@ -35,12 +39,14 @@ function setup(opts: { answers?: Answer[]; live?: boolean; vat?: string; state?:
     reference: 'vendix_aitopup_1_x',
     state: 'paid',
     purchased_at: new Date('2026-12-29T15:00:00Z'),
+    metadata: { reversal: { reversed_at: '2027-01-05T02:00:00Z' } },
     store: { id: 1, name: 'Tienda de prueba', organization_id: 10 },
   };
   const row: any = {
     id: 1,
     topup_id: 7,
     state: opts.state ?? 'pending',
+    vat: opts.vat ?? 'excluded',
     emission: 1,
     transmission_id: null,
     credit_note_id: null,
@@ -67,6 +73,7 @@ function setup(opts: { answers?: Answer[]; live?: boolean; vat?: string; state?:
   const add = (data: Partial<Doc>) => {
     const doc = {
       id: 500 + docs.length,
+      organization_id: 99,
       document_number: `D${docs.length + 1}`,
       idempotency_key: null,
       related_transmission_id: null,
@@ -109,12 +116,14 @@ function setup(opts: { answers?: Answer[]; live?: boolean; vat?: string; state?:
       findMany: jest.fn(async () => notesDocs().slice().reverse()),
     },
   };
+  const settings = { enabled: opts.enabled ?? true, vat: opts.vat ?? 'excluded' };
   const queue = {
-    getSettings: jest.fn(async () => ({ enabled: true, vat: opts.vat ?? 'excluded' })),
+    getSettings: jest.fn(async () => ({ ...settings })),
     announce: jest.fn(),
   };
   const customer = { legal_name: 'Comercial Ejemplo S.A.S.', tax_id: '900123456', tax_id_dv: '8' };
   const fiscal = {
+    platformIsVatResponsible: jest.fn(async () => true),
     organizationAsCustomer: jest.fn(async (): Promise<any> => ({ customer, missing: [] })),
     createPlatformInvoice: jest.fn(async (_dto: any, { idempotencyKey }: any) => {
       if (docs.some((d) => d.idempotency_key === idempotencyKey)) throw new Error('duplicada');
@@ -142,7 +151,8 @@ function setup(opts: { answers?: Answer[]; live?: boolean; vat?: string; state?:
   };
   const payments = {
     listPayments: jest.fn(async () => []),
-    registerPayment: jest.fn(async () => undefined),
+    registerPayment: jest.fn(async (..._args: any[]): Promise<void> => undefined),
+    registerRefund: jest.fn(async (..._args: any[]): Promise<void> => undefined),
   };
   const delivery = { deliverInvoice: jest.fn(async () => undefined) };
   const alerts = { capture: jest.fn() };
@@ -165,7 +175,7 @@ function setup(opts: { answers?: Answer[]; live?: boolean; vat?: string; state?:
   };
   /** What `AiTopupInvoiceQueueService.returned` writes. */
   const giveBack = () => apply({ state: 'credit_pending', attempts: 0, next_attempt_at: new Date(0) });
-  return { service, row, docs, invoices, notesDocs, fiscal, notes, payments, delivery, alerts, queue, run, giveBack };
+  return { service, row, docs, invoices, notesDocs, fiscal, notes, payments, delivery, alerts, queue, settings, run, giveBack };
 }
 
 describe('AiTopupInvoicingService (QUI-1502)', () => {
@@ -177,14 +187,18 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
 
     expect(t.invoices()).toHaveLength(1);
     const [dto, options] = t.fiscal.createPlatformInvoice.mock.calls[0];
-    expect(options).toEqual({ idempotencyKey: 'ai_topup:7' });
+    expect(options).toEqual({
+      idempotencyKey: 'ai_topup:7',
+      revenueMappingKey: 'saas_revenue.revenue',
+    });
     expect(dto.items).toEqual([expect.objectContaining({ quantity: 1, unit_price: 25_000, taxes: [] })]);
     expect(dto.notes).toContain('excluido');
     expect(t.payments.registerPayment).toHaveBeenCalledTimes(1);
     expect(t.payments.registerPayment).toHaveBeenCalledWith(
       500,
-      expect.objectContaining({ amount: 25_000, paid_at: '2026-12-29' }),
+      expect.objectContaining({ amount: 25_000, paid_at: '2026-12-29', payment_method: 'wompi' }),
       null,
+      { bookInOpenMonth: true },
     );
     expect(t.delivery.deliverInvoice).toHaveBeenCalledTimes(1);
     expect(t.row).toMatchObject({ state: 'issued', transmission_id: 500, next_attempt_at: null });
@@ -231,7 +245,9 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
 
     await t.service.retry(7, 1);
     await t.run();
-    expect(t.fiscal.createPlatformInvoice.mock.calls[1][1]).toEqual({ idempotencyKey: 'ai_topup:7:2' });
+    expect(t.fiscal.createPlatformInvoice.mock.calls[1][1]).toMatchObject({
+      idempotencyKey: 'ai_topup:7:2',
+    });
     expect(t.row.state).toBe('issued');
   });
 
@@ -264,6 +280,73 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
     expect(t.notes.createCreditNote).toHaveBeenCalledTimes(1);
     expect(t.notes.createCreditNote.mock.calls[0][0]).toMatchObject({ note_concept_code: '2' });
     expect(t.row).toMatchObject({ state: 'credited', next_attempt_at: null });
+  });
+
+  it('a returned payment leaves the bank on the day it was returned, as Vendix', async () => {
+    const t = setup();
+    await t.run();
+    let tenant: number | undefined;
+    t.payments.registerRefund.mockImplementation(async () => {
+      tenant = RequestContextService.getOrganizationId();
+    });
+    t.giveBack();
+    await t.run();
+    // 5 Jan 02:00 UTC is still the 4th in Bogotá.
+    expect(t.payments.registerRefund).toHaveBeenCalledWith(500, 'vendix_aitopup_1_x', '2027-01-04', null);
+    expect(tenant).toBe(99);
+    expect(t.row.state).toBe('credited');
+  });
+
+  it('with the switch off no new invoice goes out, but an issued one is still credited', async () => {
+    const t = setup();
+    await t.run();
+    t.settings.enabled = false;
+    t.giveBack();
+    await t.run();
+    expect(t.notesDocs()).toHaveLength(1);
+    expect(t.row.state).toBe('credited');
+
+    const off = setup({ enabled: false });
+    await off.run();
+    await off.service.onDue({ topupId: 7 });
+    expect(off.docs).toHaveLength(0);
+    expect(off.row.attempts).toBe(0);
+    await expect(off.service.retry(7, 1)).rejects.toThrow('apagada');
+  });
+
+  it('a payment that cannot be booked does not hold the email back, and can be retried', async () => {
+    const t = setup();
+    t.payments.registerPayment.mockRejectedValue(new Error('sin cuenta'));
+    for (let i = 0; i < 6; i += 1) await t.run();
+    expect(t.delivery.deliverInvoice).toHaveBeenCalledTimes(1);
+    expect(t.row).toMatchObject({ state: 'issued', next_attempt_at: null, last_error: 'sin cuenta' });
+
+    t.payments.registerPayment.mockResolvedValue(undefined);
+    await t.service.retry(7, 1);
+    await t.run();
+    expect(t.row).toMatchObject({ state: 'issued', next_attempt_at: null, last_error: null });
+    expect(t.delivery.deliverInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the VAT of the sale when the setting changes later', async () => {
+    const t = setup({ vat: 'included_19' });
+    t.settings.vat = 'excluded';
+    await t.run();
+    expect(t.fiscal.createPlatformInvoice.mock.calls[0][0].items[0].taxes).toHaveLength(1);
+  });
+
+  it('does not charge VAT once Vendix is not responsible for it', async () => {
+    const t = setup({ vat: 'included_19' });
+    t.fiscal.platformIsVatResponsible.mockResolvedValue(false);
+    await t.run();
+    expect(t.fiscal.createPlatformInvoice).not.toHaveBeenCalled();
+    expect(t.row.last_error).toContain('responsable de IVA');
+
+    t.settings.vat = 'excluded';
+    await t.service.retry(7, 1);
+    await t.run();
+    expect(t.fiscal.createPlatformInvoice.mock.calls[0][0].items[0].taxes).toEqual([]);
+    expect(t.row.state).toBe('issued');
   });
 
   it('returned before any invoice: none is issued', async () => {

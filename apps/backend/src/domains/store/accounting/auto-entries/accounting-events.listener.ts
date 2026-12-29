@@ -142,6 +142,8 @@ export class AccountingEventsListener {
     customer?: { id: number; name?: string; tax_id?: string };
     /** Platform document: `invoice_id` is a `fiscal_transmissions.id`. */
     platform_transmission?: boolean;
+    /** Income of this sale when it is not the one of any invoice. */
+    revenue_mapping_key?: string;
     /** The emitter already books this document elsewhere (reason code). */
     skip_auto_entry?: string;
   }) {
@@ -201,6 +203,7 @@ export class AccountingEventsListener {
         user_id: event.user_id,
         customer: event.customer,
         platform_transmission: event.platform_transmission,
+        revenue_mapping_key: event.revenue_mapping_key,
       });
       this.logger.log(
         `Auto-entry created for invoice.accepted #${event.invoice_id}`,
@@ -435,6 +438,55 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for platform_invoice.payment_received #${event.evidence_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /**
+   * platform_invoice.payment_refunded — el dinero de ese cobro volvió al
+   * cliente (DR 1305, CR caja/bancos). Mismo contrato que el cobro.
+   */
+  @OnEvent('platform_invoice.payment_refunded')
+  async handlePlatformInvoicePaymentRefunded(event: {
+    organization_id: number;
+    accounting_entity_id: number;
+    evidence_id: number;
+    transmission_id?: number;
+    document_number: string;
+    amount: number;
+    payment_method: string;
+    paid_at: string;
+    reference?: string | null;
+    user_id?: number | null;
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          undefined,
+          'payments',
+          event.organization_id,
+        ))
+      )
+        return;
+      await this.auto_entry_service.onPlatformInvoicePaymentRefunded({
+        organization_id: event.organization_id,
+        accounting_entity_id: event.accounting_entity_id,
+        evidence_id: event.evidence_id,
+        transmission_id: event.transmission_id,
+        document_number: event.document_number,
+        amount: Number(event.amount),
+        payment_method: event.payment_method,
+        paid_at: event.paid_at,
+        reference: event.reference,
+        user_id: event.user_id,
+      });
+      this.logger.log(
+        `Auto-entry created for platform_invoice.payment_refunded #${event.evidence_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for platform_invoice.payment_refunded #${event.evidence_id}: ${error.message}`,
         error.stack,
       );
     }

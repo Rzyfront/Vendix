@@ -328,7 +328,7 @@ function setup() {
   const planAdvice = { forOffers: jest.fn(async () => ({})) };
   const alerts = { capture: jest.fn() };
   const invoices = {
-    isOn: jest.fn(async () => false),
+    vatOfSale: jest.fn(async (): Promise<string | null> => null),
     owe: jest.fn(async () => undefined),
     returned: jest.fn(async () => false),
     announce: jest.fn(),
@@ -1547,7 +1547,7 @@ describe('AiTopupService.listHistory (QUI-1475)', () => {
 describe('AiTopupService — the invoice of each top-up (QUI-1502)', () => {
   it('notes one invoice with the credit, and none for the same news again', async () => {
     const { service, invoices, wompiProcessor, client, rows } = setup();
-    invoices.isOn.mockResolvedValue(true);
+    invoices.vatOfSale.mockResolvedValue('excluded');
     wompiProcessor.processPayment.mockResolvedValue({ success: true, status: 'pending' });
     await service.purchase(1, buy('key-invoice-1'), T0);
     client.getTransactionsByReference.mockResolvedValue({
@@ -1565,6 +1565,7 @@ describe('AiTopupService — the invoice of each top-up (QUI-1502)', () => {
 
     expect(rows[0].state).toBe('paid');
     expect(invoices.owe).toHaveBeenCalledTimes(1);
+    expect(invoices.owe).toHaveBeenCalledWith(expect.anything(), rows[0].id, 'excluded', expect.any(Date));
     expect(invoices.announce).toHaveBeenCalledTimes(1);
   });
 
@@ -1576,7 +1577,7 @@ describe('AiTopupService — the invoice of each top-up (QUI-1502)', () => {
     expect(off.invoices.owe).not.toHaveBeenCalled();
 
     const rejected = setup();
-    rejected.invoices.isOn.mockResolvedValue(true);
+    rejected.invoices.vatOfSale.mockResolvedValue('excluded');
     rejected.wompiProcessor.processPayment.mockResolvedValue({
       success: false,
       status: 'failed',

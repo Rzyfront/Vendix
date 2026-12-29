@@ -35,6 +35,8 @@ const STATE_LABELS: Record<AiTopupInvoiceState, string> = {
   skipped: 'Se decidió no facturar',
 };
 
+const UNFINISHED_LABEL = 'Facturada, pero falta registrar el pago o enviar el correo';
+
 const RETRYABLE: readonly (AiTopupInvoiceState | null)[] = [
   'pending',
   'attention',
@@ -185,7 +187,7 @@ const RETRYABLE: readonly (AiTopupInvoiceState | null)[] = [
                   variant="outline"
                   size="sm"
                   [loading]="workingId() === row.topup_id"
-                  [disabled]="!canSend() || workingId() !== null"
+                  [disabled]="!canRetryNow(row) || workingId() !== null"
                   (clicked)="retry(row)"
                 >
                   Reintentar
@@ -348,10 +350,21 @@ export class AiTopupInvoicingComponent {
   }
 
   canRetry(row: AiTopupInvoiceRow): boolean {
-    return RETRYABLE.includes(row.state);
+    return RETRYABLE.includes(row.state) || this.isUnfinished(row);
+  }
+
+  /** The switch only holds back new invoices, not what was already issued. */
+  canRetryNow(row: AiTopupInvoiceRow): boolean {
+    const isNewInvoice = row.state === 'pending' || row.state === 'attention';
+    return isNewInvoice ? this.canSend() : !!this.settings()?.live;
+  }
+
+  private isUnfinished(row: AiTopupInvoiceRow): boolean {
+    return row.state === 'issued' && !!row.last_error;
   }
 
   stateLabel(row: AiTopupInvoiceRow): string {
+    if (this.isUnfinished(row)) return UNFINISHED_LABEL;
     return row.state ? STATE_LABELS[row.state] : 'Pagada, sin factura';
   }
 

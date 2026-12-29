@@ -194,10 +194,13 @@ import {
 // candidato que el builder rechaza después, ya dentro del camino que gasta el
 // consecutivo—.
 import {
-  AcquirerAddressCandidate,
   ResolvedAcquirerAddress,
   resolveAcquirerAddress,
 } from '../../../store/invoicing/providers/dian-direct/acquirer-address.resolver';
+import {
+  acquirerAddressCandidates,
+  missingAcquirerData,
+} from '../../../store/subscriptions/types/acquirer-fiscal-data';
 import {
   DianAddressFields,
   DianDocumentExtras,
@@ -3730,6 +3733,8 @@ export class SubscriptionFiscalService {
     options: {
       /** Identity of a sale the server knows. Without it, the content is the identity. */
       idempotencyKey?: string;
+      /** Mapping key of the income of this sale. Without it, the one of any invoice. */
+      revenueMappingKey?: string;
     } = {},
   ): Promise<{
     invoice_id: number;
@@ -4144,6 +4149,9 @@ export class SubscriptionFiscalService {
             content_hash: idempotencyKey,
             metadata: {
               kind: 'platform_invoice_snapshot',
+              ...(options.revenueMappingKey && {
+                revenue_mapping_key: options.revenueMappingKey,
+              }),
               customer: dto.customer,
               items: snapshotItems,
               totals: {
@@ -6618,58 +6626,11 @@ export class SubscriptionFiscalService {
     };
   }
 
-  /**
-   * Fields DIAN needs from the adquiriente that Vendix cannot invent. Returns
-   * the list of what is missing (empty = complete) so the caller can name them
-   * to whoever has to fix them, instead of failing with an opaque rejection
-   * hours later.
-   *
-   * `person_type` and `document_type` are NOT required: the UBL builder derives
-   * both from the NIT when absent, and that derivation is correct for the only
-   * two shapes a paying organization can take.
-   */
+  /** What the DIAN needs from the adquiriente and is not on file. */
   private missingCustomerFiscalData(
     invoice: SubscriptionInvoiceForFiscal,
   ): string[] {
-    return this.missingAcquirerData(invoice.store_subscription.store.organizations);
-  }
-
-  private missingAcquirerData(org: AcquirerOrganization | null): string[] {
-    const missing: string[] = [];
-    if (!org) return ['organization'];
-
-    const { number, dv } = this.splitCustomerNit(org);
-    if (!number) missing.push('tax_id');
-    // A NIT without its DV cannot fill CompanyID/@schemeID. Other document
-    // types (CC, CE) legitimately have no DV, so only demand it for NIT.
-    // `dv` covers the persisted column, the inline `900123456-8` form, and the
-    // derived checksum — all three are equally valid sources.
-    const documentType = org.document_type ?? (org.tax_id ? '31' : null);
-    if (documentType === '31' && !dv) {
-      missing.push('verification_digit');
-    }
-    if (!org.legal_name?.trim()) missing.push('legal_name');
-    if (!org.email?.trim()) missing.push('email');
-
-    // LA MISMA cascada que va a emitir. Se pregunta acá, ANTES de asignar el
-    // consecutivo, porque un documento sin dirección de adquiriente lo quema
-    // igual: la DIAN lo rechaza para un adquiriente con NIT.
-    //
-    // La cascada exige que la dirección sea EMITIBLE (`canEmitAddress`), y para
-    // una dirección colombiana eso significa municipio de la lista DANE. No se
-    // relaja: emitir es estricto —el papel se va con el cliente y no se
-    // retracta—, al contrario de la LECTURA del perfil de checkout, que sí
-    // devuelve la fila cruda para que el tenant complete lo que falta.
-    if ((org.addresses?.length ?? 0) === 0) {
-      missing.push('billing_address');
-    } else if (!this.resolveCustomerAddress(org)) {
-      // Hay direcciones, pero NINGUNA es emitible. Para una dirección
-      // colombiana la única causa es el municipio DANE, que es también lo único
-      // que el tenant puede corregir.
-      missing.push('billing_address.municipality_code');
-    }
-
-    return missing;
+    return missingAcquirerData(invoice.store_subscription.store.organizations);
   }
 
   /**
@@ -6685,7 +6646,7 @@ export class SubscriptionFiscalService {
       where: { id: organizationId },
       select: ACQUIRER_ORGANIZATION_SELECT,
     })) as unknown as AcquirerOrganization | null;
-    const missing = this.missingAcquirerData(org);
+    const missing = missingAcquirerData(org);
     if (!org || missing.length > 0) return { customer: null, missing };
 
     const { number, dv } = this.splitCustomerNit(org);
@@ -6752,25 +6713,10 @@ export class SubscriptionFiscalService {
     const rows = org?.addresses ?? [];
     if (rows.length === 0) return null;
 
-    const candidates: AcquirerAddressCandidate[] = rows.map((row) => ({
-      type: row.type,
-      address_line: [row.address_line1, row.address_line2]
-        .filter(Boolean)
-        .join(' '),
-      city_code: row.municipality_code ?? undefined,
-      city_name: row.city,
-      // El departamento se DERIVA del municipio, que es su prefijo Divipola.
-      // Resolverlo por nombre descartaría una fila con código bueno y
-      // departamento mal escrito.
-      department_code: row.municipality_code
-        ? row.municipality_code.slice(0, 2)
-        : undefined,
-      department_name: row.state_province ?? undefined,
-      country_code: row.country_code,
-      postal_code: row.postal_code ?? undefined,
-    }));
-
-    return resolveAcquirerAddress({ candidates, store_address: null });
+    return resolveAcquirerAddress({
+      candidates: acquirerAddressCandidates(rows),
+      store_address: null,
+    });
   }
 
   /**
@@ -7583,6 +7529,9 @@ export class SubscriptionFiscalService {
         customer: snapshot.customer as { id: number; name?: string; tax_id?: string } | undefined,
         // Regla de precedencia: cuenta del operador > mapeo automático.
         counterpart_account_code,
+        ...(snapshot.revenue_mapping_key && {
+          revenue_mapping_key: snapshot.revenue_mapping_key,
+        }),
         // Lista de cuentas de ingreso declaradas por línea (para asientos
         // multi-crédito). Vacío hoy = cae a `invoice.validated.revenue`.
         item_account_codes,

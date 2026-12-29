@@ -3,6 +3,7 @@ import {
   PlatformInvoicePaymentsService,
   computeCollectionStatus,
   derivePlatformInvoiceState,
+  platformToday,
 } from './platform-invoice-payments.service';
 
 function build(opts: {
@@ -34,7 +35,12 @@ function build(opts: {
   };
   const client: any = {
     $queryRaw: jest.fn().mockResolvedValue([]),
-    fiscal_transmissions: { findFirst: jest.fn().mockResolvedValue(transmission) },
+    fiscal_transmissions: {
+      findFirst: jest.fn().mockResolvedValue(transmission),
+      findUniqueOrThrow: jest.fn().mockResolvedValue(transmission),
+    },
+    fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+    fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     fiscal_evidences: {
       findFirst: jest.fn().mockResolvedValue(snapshot),
       findMany: jest.fn(async () => [...evidences].reverse()),
@@ -43,7 +49,9 @@ function build(opts: {
         evidences.push(row);
         return row;
       }),
-      update: jest.fn().mockResolvedValue({}),
+      update: jest.fn(async ({ where, data }: any) =>
+        Object.assign(evidences.find((e) => e.id === where.id), data),
+      ),
     },
     accounting_entries: { findFirst: jest.fn().mockResolvedValue({ id: 900 }) },
   };
@@ -130,6 +138,45 @@ describe('PlatformInvoicePaymentsService', () => {
     await expect(service.registerPayment(7, dto(10), 3)).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  it('a returned payment is announced once, for its amount and method', async () => {
+    const { service, emitter, evidences } = build({ total: 25_000 });
+    await service.registerPayment(
+      7,
+      { ...dto(25_000), payment_method: 'wompi', reference: 'REF-1' },
+      null,
+    );
+    await service.registerRefund(7, 'REF-1', '2026-10-05', null);
+    await service.registerRefund(7, 'REF-1', '2026-10-05', null);
+
+    expect(emitter.emitAsync).toHaveBeenCalledTimes(2);
+    expect(emitter.emitAsync).toHaveBeenLastCalledWith(
+      'platform_invoice.payment_refunded',
+      expect.objectContaining({
+        evidence_id: evidences[0].id,
+        amount: 25_000,
+        payment_method: 'wompi',
+        paid_at: '2026-10-05',
+      }),
+    );
+    expect(evidences[0].metadata).toMatchObject({
+      refunded_at: '2026-10-05',
+      refund_journal_entry_id: 900,
+    });
+    await expect(service.registerRefund(7, 'OTRA', '2026-10-05', null)).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it('an old payment of a closed month is booked today, keeping its real date', async () => {
+    const { service, emitter, client, evidences } = build({ total: 1000 });
+    client.fiscal_periods.findFirst.mockResolvedValue({ id: 1, name: '2026-10' });
+    await service.registerPayment(7, dto(400), 3);
+    expect(emitter.emitAsync.mock.calls[0][1].paid_at).toBe('2026-10-01');
+    await service.registerPayment(7, dto(600), null, { bookInOpenMonth: true });
+    expect(emitter.emitAsync.mock.calls[1][1].paid_at).toBe(platformToday());
+    expect(evidences[1].metadata.paid_at).toBe('2026-10-01');
   });
 
   it('computeCollectionStatus: overdue when due_date < today and balance > 0', () => {

@@ -242,6 +242,8 @@ export function paymentMethodLabel(method?: string | null): string {
       return 'Efectivo';
     case 'bank_transfer':
       return 'Transferencia';
+    case 'wompi':
+      return 'Wompi';
     case 'card':
       return 'Tarjeta';
     case 'other':

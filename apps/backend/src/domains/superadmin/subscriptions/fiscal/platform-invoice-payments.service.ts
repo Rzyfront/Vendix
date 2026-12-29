@@ -4,6 +4,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
 import { localDateString } from '../../../../common/utils/store-timezone.util';
+import { findClosedPeriodCovering } from '../../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import {
   PlatformInvoicePaymentMethod,
   RegisterPlatformInvoicePaymentDto,
@@ -11,6 +12,11 @@ import {
 
 export const PLATFORM_INVOICE_PAYMENT_KIND = 'platform_invoice_payment';
 export const PLATFORM_INVOICE_PAYMENT_EVENT = 'platform_invoice.payment_received';
+/** The money of a registered payment went back to who paid it. */
+export const PLATFORM_INVOICE_REFUND_EVENT = 'platform_invoice.payment_refunded';
+
+/** `wompi` is written only by the system: it is not an option of the form. */
+export type PlatformInvoiceCollectionMethod = PlatformInvoicePaymentMethod | 'wompi';
 
 export type PlatformInvoiceState = 'accepted' | 'rejected' | 'pending' | 'error';
 export type PlatformCollectionStatus = 'paid' | 'partial' | 'pending' | 'overdue';
@@ -19,7 +25,7 @@ export interface PlatformInvoicePayment {
   id: number;
   amount: string;
   paid_at: string;
-  payment_method: PlatformInvoicePaymentMethod;
+  payment_method: PlatformInvoiceCollectionMethod;
   reference: string | null;
   notes: string | null;
   journal_entry_id: number | null;
@@ -33,7 +39,8 @@ export interface PlatformInvoicePaymentReceivedEvent {
   transmission_id: number;
   document_number: string;
   amount: number;
-  payment_method: PlatformInvoicePaymentMethod;
+  payment_method: PlatformInvoiceCollectionMethod;
+  /** Civil day the movement is booked on (YYYY-MM-DD). */
   paid_at: string;
   reference?: string | null;
   user_id?: number | null;
@@ -263,8 +270,14 @@ export class PlatformInvoicePaymentsService {
    */
   async registerPayment(
     transmissionId: number,
-    dto: RegisterPlatformInvoicePaymentDto,
+    dto: Omit<RegisterPlatformInvoicePaymentDto, 'payment_method'> & {
+      payment_method: PlatformInvoiceCollectionMethod;
+    },
     userId: number | null,
+    options: {
+      /** The system books an old payment: if its month is closed, it goes in today's. */
+      bookInOpenMonth?: boolean;
+    } = {},
   ): Promise<PlatformInvoicePayment> {
     this.assertCivilDate(dto.paid_at);
     const amountCents = toCents(dto.amount);
@@ -362,24 +375,13 @@ export class PlatformInvoicePaymentsService {
       document_number: transmission.document_number,
       amount: Number(centsToString(amountCents)),
       payment_method: dto.payment_method,
-      paid_at: dto.paid_at,
+      paid_at: options.bookInOpenMonth
+        ? await this.openBookingDay(transmission, dto.paid_at)
+        : dto.paid_at,
       reference: dto.reference ?? null,
       user_id: userId,
     };
-    try {
-      await this.eventEmitter.emitAsync(PLATFORM_INVOICE_PAYMENT_EVENT, event);
-    } catch (error: any) {
-      this.logger.error(
-        `${PLATFORM_INVOICE_PAYMENT_EVENT} failed for evidence #${evidence.id}: ${error?.message ?? error}`,
-        error?.stack,
-      );
-    }
-
-    const entry = await this.waitForAutoEntry(
-      transmission.organization_id,
-      PLATFORM_INVOICE_PAYMENT_EVENT,
-      evidence.id,
-    );
+    const entry = await this.book(PLATFORM_INVOICE_PAYMENT_EVENT, event);
 
     let journalEntryId: number | null = null;
     if (entry) {
@@ -390,16 +392,107 @@ export class PlatformInvoicePaymentsService {
           metadata: { ...(evidence.metadata as object), journal_entry_id: entry.id },
         },
       });
-    } else {
-      this.logger.warn(
-        `Platform invoice payment evidence #${evidence.id} registered but no accounting entry found for ${PLATFORM_INVOICE_PAYMENT_EVENT}; listener may have skipped (fiscal gate disabled or mapping missing).`,
-      );
     }
 
     return this.mapPayment({
       ...evidence,
       metadata: { ...(evidence.metadata as object), journal_entry_id: journalEntryId },
     });
+  }
+
+  /**
+   * The money of a payment already registered was returned: takes it out of the
+   * bank and leaves the receivable open again, for the credit note to close. It
+   * does not touch the income: the note does. Once per payment, because the
+   * entry belongs to the evidence of the payment.
+   */
+  async registerRefund(
+    transmissionId: number,
+    reference: string,
+    refundedAt: string,
+    userId: number | null,
+  ): Promise<void> {
+    this.assertCivilDate(refundedAt);
+    const db = this.prisma.withoutScope();
+    const rows = await db.fiscal_evidences.findMany({
+      where: { fiscal_transmission_id: transmissionId, evidence_type: 'payment_receipt' },
+      orderBy: { id: 'desc' },
+    });
+    const evidence = (rows as any[]).find(
+      (r) =>
+        r?.metadata?.kind === PLATFORM_INVOICE_PAYMENT_KIND &&
+        r.metadata.reference === reference,
+    );
+    if (!evidence) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_NOT_FOUND_001,
+        'El pago devuelto no está registrado en la factura.',
+      );
+    }
+    const paid = evidence.metadata as Record<string, any>;
+    if (paid.refunded_at) return;
+    const transmission = await db.fiscal_transmissions.findUniqueOrThrow({
+      where: { id: transmissionId },
+      select: { organization_id: true, accounting_entity_id: true, document_number: true },
+    });
+
+    const entry = await this.book(PLATFORM_INVOICE_REFUND_EVENT, {
+      organization_id: transmission.organization_id,
+      accounting_entity_id: transmission.accounting_entity_id,
+      evidence_id: evidence.id,
+      transmission_id: transmissionId,
+      document_number: transmission.document_number,
+      amount: Number(centsToString(toCents(paid.amount))),
+      payment_method: paid.payment_method,
+      paid_at: await this.openBookingDay(transmission, refundedAt),
+      reference,
+      user_id: userId,
+    });
+    await db.fiscal_evidences.update({
+      where: { id: evidence.id },
+      data: {
+        metadata: {
+          ...paid,
+          refunded_at: refundedAt,
+          refund_journal_entry_id: entry?.id ?? null,
+        },
+      },
+    });
+  }
+
+  /** That day, or today when accounting already closed its month or year. */
+  private async openBookingDay(
+    transmission: { organization_id: number; accounting_entity_id: number },
+    day: string,
+  ): Promise<string> {
+    const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
+      organization_id: transmission.organization_id,
+      accounting_entity_id: transmission.accounting_entity_id,
+      date: new Date(`${day}T00:00:00.000Z`),
+    });
+    return closed ? platformToday() : day;
+  }
+
+  /** Announces the movement and waits for its entry. A failure stays in the tray. */
+  private async book(
+    name: string,
+    event: PlatformInvoicePaymentReceivedEvent,
+  ): Promise<{ id: number } | null> {
+    try {
+      await this.eventEmitter.emitAsync(name, event);
+    } catch (error: any) {
+      this.logger.error(
+        `${name} failed for evidence #${event.evidence_id}: ${error?.message ?? error}`,
+        error?.stack,
+      );
+    }
+    const entry = await this.waitForAutoEntry(event.organization_id, name, event.evidence_id);
+    if (!entry) {
+      this.logger.warn(
+        `Evidence #${event.evidence_id} registered but no accounting entry found for ${name}; listener may have skipped (fiscal gate disabled or mapping missing).`,
+      );
+    }
+    return entry;
   }
 
   private assertCivilDate(value: string): void {

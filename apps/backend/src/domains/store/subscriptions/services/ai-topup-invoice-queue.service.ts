@@ -10,6 +10,7 @@ import {
   AiTopupVatTreatment,
 } from '../config/ai-topup.config';
 import type { BillingProfileDto } from '../dto/billing-profile.dto';
+import { ACQUIRER_DATA_LABELS } from '../types/acquirer-fiscal-data';
 import { SubscriptionBillingProfileService } from './subscription-billing-profile.service';
 
 export interface AiTopupInvoicingSettings {
@@ -56,25 +57,39 @@ export class AiTopupInvoiceQueueService {
     return { enabled: value.enabled === true && vat !== null, vat };
   }
 
-  /**
-   * Whether a top-up credited now gets its invoice by itself. If it cannot be
-   * read the payment goes on: the top-up shows up in the list to decide.
-   */
   async isOn(): Promise<boolean> {
+    return (await this.vatOfSale()) !== null;
+  }
+
+  /**
+   * VAT of a top-up credited now, or null if it does not get its invoice by
+   * itself. If it cannot be read the payment goes on: the top-up shows up in
+   * the list to decide.
+   */
+  async vatOfSale(): Promise<AiTopupVatTreatment | null> {
     try {
-      return (await this.getSettings()).enabled;
+      const { enabled, vat } = await this.getSettings();
+      return enabled ? vat : null;
     } catch (error) {
       this.logger.error(
         `AI_TOPUP_INVOICE_SWITCH_UNREADABLE ${error instanceof Error ? error.message : error}`,
       );
-      return false;
+      return null;
     }
   }
 
-  /** Same transaction as the credit. The unique index keeps it at one row. */
-  async owe(tx: Prisma.TransactionClient, topupId: number, now: Date): Promise<void> {
+  /**
+   * Same transaction as the credit. The unique index keeps it at one row. The
+   * VAT is the one of the sale: changing it later does not touch this invoice.
+   */
+  async owe(
+    tx: Prisma.TransactionClient,
+    topupId: number,
+    vat: AiTopupVatTreatment,
+    now: Date,
+  ): Promise<void> {
     await tx.ai_topup_invoices.createMany({
-      data: [{ topup_id: topupId, state: 'pending', next_attempt_at: now }],
+      data: [{ topup_id: topupId, state: 'pending', vat, next_attempt_at: now }],
       skipDuplicates: true,
     });
   }
@@ -138,11 +153,18 @@ export class AiTopupInvoiceQueueService {
   }
 
   private async missingData(organizationId: number): Promise<string[]> {
-    const { blockers, warnings } =
-      await this.billingProfile.evaluateEmitReadiness(organizationId);
-    return [...blockers, ...warnings.filter((w) => REQUIRED_DATA_WARNINGS.has(w.code))].map(
-      (finding) => finding.problem,
-    );
+    const [{ blockers, warnings }, missing] = await Promise.all([
+      this.billingProfile.evaluateEmitReadiness(organizationId),
+      this.billingProfile.missingForEmission(organizationId),
+    ]);
+    return [
+      ...[...blockers, ...warnings.filter((w) => REQUIRED_DATA_WARNINGS.has(w.code))].map(
+        (finding) => finding.problem,
+      ),
+      // What the emission refuses to go without: nobody pays for an invoice
+      // that cannot come out.
+      ...missing.map((field) => `Falta ${ACQUIRER_DATA_LABELS[field] ?? field}.`),
+    ];
   }
 
   private async organizationOf(storeId: number): Promise<number> {

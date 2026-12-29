@@ -3,7 +3,9 @@ import { AiTopupInvoiceQueueService } from './ai-topup-invoice-queue.service';
 
 const EMAIL_MISSING = { code: 'EMAIL_MISSING', problem: 'No tiene correo.' };
 
-function setup(opts: { value?: any; live?: boolean; blockers?: any[]; warnings?: any[] } = {}) {
+function setup(
+  opts: { value?: any; live?: boolean; blockers?: any[]; warnings?: any[]; missing?: string[] } = {},
+) {
   const prisma: any = {
     platform_settings: {
       findUnique: jest.fn(async () =>
@@ -18,6 +20,7 @@ function setup(opts: { value?: any; live?: boolean; blockers?: any[]; warnings?:
   const billing = {
     platformInvoicingLive: jest.fn(async () => opts.live ?? true),
     evaluateEmitReadiness: jest.fn(async () => readiness),
+    missingForEmission: jest.fn(async () => opts.missing ?? []),
     ensureCaptured: jest.fn(async () => undefined),
   };
   const service = new AiTopupInvoiceQueueService(prisma, billing as any, { emit: jest.fn() } as any);
@@ -49,6 +52,23 @@ describe('AiTopupInvoiceQueueService (QUI-1502)', () => {
     });
     await expect(service.requireBillingData(1, {} as any)).resolves.toBeUndefined();
     expect(billing.ensureCaptured).toHaveBeenCalledWith(10, {}, { required: true });
+  });
+
+  it('asks for what the emission will demand, even if the validator is happy', async () => {
+    const { service } = setup({ missing: ['legal_name'] });
+    await expect(service.needsBillingData(1)).resolves.toBe(true);
+    await expect(service.requireBillingData(1)).rejects.toThrow('la razón social');
+  });
+
+  it('keeps the VAT of the sale in the row it owes', async () => {
+    const { service } = setup({ value: { value: { enabled: true, vat: 'included_19' } } });
+    await expect(service.vatOfSale()).resolves.toBe('included_19');
+    const tx = { ai_topup_invoices: { createMany: jest.fn() } };
+    await service.owe(tx as any, 7, 'included_19', new Date(0));
+    expect(tx.ai_topup_invoices.createMany.mock.calls[0][0]).toMatchObject({
+      data: [{ topup_id: 7, state: 'pending', vat: 'included_19' }],
+      skipDuplicates: true,
+    });
   });
 
   it('asks for nothing when no invoice will come out', async () => {

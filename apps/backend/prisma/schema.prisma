@@ -16021,6 +16021,8 @@ model ai_topup_invoices {
   topup_id              Int       @unique
   /// pending | issued | attention | credit_pending | credited | credit_attention | cancelled | skipped
   state                 String    @default("pending") @db.VarChar(20)
+  /// VAT of the sale (`AI_TOPUP_VAT_TREATMENTS`): kept from the day it was owed.
+  vat                   String?   @db.VarChar(20)
   /// Grows only when a REJECTED invoice is issued again with current data.
   emission              Int       @default(1)
   /// `fiscal_transmissions.id` of the invoice and of its credit note.

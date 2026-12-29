@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS "ai_topup_invoices" (
   "id" SERIAL PRIMARY KEY,
   "topup_id" INTEGER NOT NULL,
   "state" VARCHAR(20) NOT NULL DEFAULT 'pending',
+  "vat" VARCHAR(20),
   "emission" INTEGER NOT NULL DEFAULT 1,
   "transmission_id" INTEGER,
   "credit_note_id" INTEGER,

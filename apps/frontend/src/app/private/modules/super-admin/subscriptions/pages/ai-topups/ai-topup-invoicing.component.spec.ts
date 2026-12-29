@@ -143,6 +143,19 @@ describe('AiTopupInvoicingComponent (QUI-1502)', () => {
     expect(api.retry).toHaveBeenCalledOnceWith(7);
   });
 
+  it('off, it still lets an issued invoice be finished or credited, but not a new one', () => {
+    settings = { ...settings, vat: 'excluded' };
+    const { page } = create();
+    expect(page.canRetryNow(row({ state: 'pending' }))).toBeFalse();
+    expect(page.canRetryNow(row({ state: 'credit_attention' }))).toBeTrue();
+
+    const unfinished = row({ state: 'issued', last_error: 'sin cuenta' });
+    expect(page.canRetry(unfinished)).toBeTrue();
+    expect(page.canRetryNow(unfinished)).toBeTrue();
+    expect(page.stateLabel(unfinished)).toContain('falta registrar el pago');
+    expect(page.canRetry(row({ state: 'issued' }))).toBeFalse();
+  });
+
   it('says so when Vendix is not invoicing in production', () => {
     settings = { ...settings, live: false, vat_responsible: false };
     const { text } = create();

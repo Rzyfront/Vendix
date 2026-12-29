@@ -1381,7 +1381,7 @@ export class AiTopupService {
         // R28: the days sold run from the moment Wompi took the money, not from
         // when we happened to notice it. Clamped to [row creation, now].
         const paidAt = this.clampPaidAt(outcome.paidAt, row.created_at, now);
-        const invoiced = await this.invoices.isOn();
+        const invoiceVat = await this.invoices.vatOfSale();
         const credited = await this.prisma.$transaction(
           async (tx: Prisma.TransactionClient) => {
             const result = await tx.store_ai_topups.updateMany({
@@ -1398,12 +1398,14 @@ export class AiTopupService {
                 updated_at: now,
               },
             });
-            if (result.count > 0 && invoiced) await this.invoices.owe(tx, row.id, now);
+            if (result.count > 0 && invoiceVat) {
+              await this.invoices.owe(tx, row.id, invoiceVat, now);
+            }
             return result;
           },
         );
         if (credited.count > 0) {
-          if (invoiced) this.invoices.announce(row.id);
+          if (invoiceVat) this.invoices.announce(row.id);
           this.logger.log(
             `AI_TOPUP_CREDITED topupId=${row.id} storeId=${row.store_id} tokens=${row.tokens_purchased} txn=${outcome.transactionId}`,
           );

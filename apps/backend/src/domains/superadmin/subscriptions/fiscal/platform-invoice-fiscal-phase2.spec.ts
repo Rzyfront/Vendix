@@ -377,6 +377,7 @@ describe('Plataforma fase 2 — 4) asiento contable por tipo de impuesto', () =>
         items: [],
         totals: snapshotTotals,
         withholdings: (metadata as any).withholdings ?? [],
+        revenue_mapping_key: (metadata as any).revenue_mapping_key ?? null,
       }),
     };
     return { service, emit };
@@ -416,6 +417,19 @@ describe('Plataforma fase 2 — 4) asiento contable por tipo de impuesto', () =>
     await (service as any).emitInvoiceAccepted({ ...tx, source_type: 'platform_invoice' });
     expect(emit.mock.calls[0][1]).toMatchObject({ invoice_id: 501, platform_transmission: true });
     expect(emit.mock.calls[0][1]).not.toHaveProperty('skip_auto_entry');
+  });
+
+  it('la cuenta de ingreso propia de la venta viaja con el evento; sin ella no hay campo', async () => {
+    const totals = { subtotal: 25000, tax_amount: 0, total: 25000 };
+    const own = setupEmit(
+      { kind: 'platform_invoice_snapshot', revenue_mapping_key: 'saas_revenue.revenue' },
+      totals,
+    );
+    await (own.service as any).emitInvoiceAccepted({ ...tx, source_type: 'platform_invoice' });
+    expect(own.emit.mock.calls[0][1].revenue_mapping_key).toBe('saas_revenue.revenue');
+    const manual = setupEmit({ kind: 'platform_invoice_snapshot' }, totals);
+    await (manual.service as any).emitInvoiceAccepted({ ...tx, source_type: 'platform_invoice' });
+    expect(manual.emit.mock.calls[0][1]).not.toHaveProperty('revenue_mapping_key');
   });
 
   it('factura de suscripción: no contabiliza aquí (ya se contabiliza al cobro)', async () => {

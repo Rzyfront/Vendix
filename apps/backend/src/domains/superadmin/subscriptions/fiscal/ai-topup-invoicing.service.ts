@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import type { Prisma, ai_topup_invoices } from '@prisma/client';
 
 import { AuditService } from '@common/audit/audit.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import { PLATFORM_TIMEZONE } from '@common/constants/platform-fiscal.constants';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
@@ -12,10 +13,12 @@ import { DIAN_CREDIT_NOTE_CONCEPTS } from '../../../store/invoicing/providers/di
 import {
   AI_TOPUP_INVOICE_DUE_EVENT,
   AI_TOPUP_INVOICING_SETTINGS_KEY,
+  AI_TOPUP_VAT_TREATMENTS,
   AiTopupVatTreatment,
 } from '../../../store/subscriptions/config/ai-topup.config';
 import { AiTopupInvoiceQueueService } from '../../../store/subscriptions/services/ai-topup-invoice-queue.service';
 import { SubscriptionBillingProfileService } from '../../../store/subscriptions/services/subscription-billing-profile.service';
+import { ACQUIRER_DATA_LABELS } from '../../../store/subscriptions/types/acquirer-fiscal-data';
 import {
   SUBSCRIPTION_VAT_EXCLUSION_NOTE,
   resolveSubscriptionPaymentMeans,
@@ -40,18 +43,9 @@ const FOLLOW_UP_ATTEMPTS = 5;
 /** Actor of what the system does by itself. */
 const SYSTEM_ACTOR = 0;
 
-const MISSING_DATA_LABELS: Record<string, string> = {
-  organization: 'la organización',
-  tax_id: 'el NIT o documento',
-  verification_digit: 'el dígito de verificación',
-  legal_name: 'la razón social',
-  email: 'el correo',
-  billing_address: 'la dirección',
-  'billing_address.municipality_code': 'el municipio de la dirección',
-};
-
 type Transmission = {
   id: number;
+  organization_id: number;
   document_number: string;
   transmission_status: string;
   dian_status: string;
@@ -73,6 +67,7 @@ const TOPUP_SELECT = {
   reference: true,
   state: true,
   purchased_at: true,
+  metadata: true,
   store: { select: { id: true, name: true, organization_id: true } },
 } satisfies Prisma.store_ai_topupsSelect;
 type Topup = Prisma.store_ai_topupsGetPayload<{ select: typeof TOPUP_SELECT }>;
@@ -85,8 +80,9 @@ type Topup = Prisma.store_ai_topupsGetPayload<{ select: typeof TOPUP_SELECT }>;
  *    and the document carries the key `ai_topup:<id>`, unique at the platform.
  *  - A DIAN failure never touches the top-up. The same number is resent, each
  *    time later, until the DIAN answers. Only a real rejection stops it.
- *  - Nothing is sent unless the switch is on AND the platform invoices in
- *    production: development and tests never reach the DIAN.
+ *  - Nothing is sent unless the platform invoices in production: development
+ *    and tests never reach the DIAN. The switch holds back new invoices; what
+ *    was already invoiced is still booked, emailed and credited without it.
  */
 @Injectable()
 export class AiTopupInvoicingService {
@@ -110,7 +106,6 @@ export class AiTopupInvoicingService {
   @OnEvent(AI_TOPUP_INVOICE_DUE_EVENT, { async: true })
   async onDue({ topupId }: { topupId: number }): Promise<void> {
     try {
-      if (!(await this.canSend())) return;
       const row = await this.prisma.ai_topup_invoices.findUnique({
         where: { topup_id: topupId },
       });
@@ -123,9 +118,10 @@ export class AiTopupInvoicingService {
 
   /** Cron entry point. Returns how many rows it worked on. */
   async processDue(now: Date = new Date()): Promise<number> {
-    if (!(await this.canSend())) return 0;
+    const states = await this.workableStates();
+    if (states.length === 0) return 0;
     const due = await this.prisma.ai_topup_invoices.findMany({
-      where: this.claimable(now),
+      where: this.claimable(now, states),
       orderBy: { next_attempt_at: 'asc' },
       take: BATCH,
       select: { id: true },
@@ -137,25 +133,27 @@ export class AiTopupInvoicingService {
     return worked;
   }
 
-  private async canSend(): Promise<boolean> {
-    return (
-      (await this.queue.getSettings()).enabled &&
-      (await this.billingProfile.platformInvoicingLive())
-    );
+  /** A new invoice needs the switch; undoing or finishing an issued one does not. */
+  private async workableStates(): Promise<string[]> {
+    if (!(await this.billingProfile.platformInvoicingLive())) return [];
+    const { enabled } = await this.queue.getSettings();
+    return enabled ? ['pending', 'issued', 'credit_pending'] : ['issued', 'credit_pending'];
   }
 
-  private claimable(now: Date): Prisma.ai_topup_invoicesWhereInput {
+  private claimable(now: Date, states: string[]): Prisma.ai_topup_invoicesWhereInput {
     return {
-      state: { in: ['pending', 'issued', 'credit_pending'] },
+      state: { in: states },
       next_attempt_at: { lte: now },
       OR: [{ locked_until: null }, { locked_until: { lt: now } }],
     };
   }
 
   async process(id: number): Promise<boolean> {
+    const states = await this.workableStates();
+    if (states.length === 0) return false;
     const now = new Date();
     const claimed = await this.prisma.ai_topup_invoices.updateMany({
-      where: { id, ...this.claimable(now) },
+      where: { id, ...this.claimable(now, states) },
       data: {
         locked_until: new Date(now.getTime() + LEASE_MS),
         attempts: { increment: 1 },
@@ -199,16 +197,27 @@ export class AiTopupInvoicingService {
   private async followUp(row: ai_topup_invoices, topup: Topup): Promise<void> {
     const invoice = await this.findInvoice(row);
     if (!invoice) throw new Error('No se encontró la factura emitida.');
-    await this.registerPayment(row, topup, invoice);
-    if (!row.delivered_at) {
-      const org = await this.prisma.organizations.findUnique({
-        where: { id: topup.store.organization_id },
-        select: { email: true },
-      });
-      await this.delivery.deliverInvoice(invoice.id, org?.email, SYSTEM_ACTOR);
-      await this.save(row.id, { delivered_at: new Date() });
+    // Neither waits for the other: a failed entry must not hold the email back.
+    const failures: unknown[] = [];
+    for (const step of [this.registerPayment, this.deliver]) {
+      await step.call(this, row, topup, invoice).catch((error) => failures.push(error));
     }
+    if (failures.length > 0) throw failures[0];
     await this.move(row, 'issued', null);
+  }
+
+  private async deliver(
+    row: ai_topup_invoices,
+    topup: Topup,
+    invoice: Transmission,
+  ): Promise<void> {
+    if (row.delivered_at) return;
+    const org = await this.prisma.organizations.findUnique({
+      where: { id: topup.store.organization_id },
+      select: { email: true },
+    });
+    await this.delivery.deliverInvoice(invoice.id, org?.email, SYSTEM_ACTOR);
+    await this.save(row.id, { delivered_at: new Date() });
   }
 
   private async credit(row: ai_topup_invoices, topup: Topup): Promise<void> {
@@ -224,6 +233,10 @@ export class AiTopupInvoicingService {
     }
     await this.save(row.id, { transmission_id: invoice.id });
     await this.registerPayment(row, topup, invoice);
+    // The money is already back with the store, whatever the DIAN says of the note.
+    await this.inPlatform(invoice, () =>
+      this.payments.registerRefund(invoice.id, topup.reference, this.returnedOn(topup), null),
+    );
 
     const noteId = await this.creditNote(topup, invoice);
     await this.save(row.id, { credit_note_id: noteId });
@@ -261,14 +274,21 @@ export class AiTopupInvoicingService {
       topup.store.organization_id,
     );
     if (!customer) {
-      const names = missing.map((m) => MISSING_DATA_LABELS[m] ?? m).join(', ');
+      const names = missing.map((m) => ACQUIRER_DATA_LABELS[m] ?? m).join(', ');
       throw new Error(`Faltan datos de facturación de la tienda: ${names}.`);
     }
-    const { vat } = await this.queue.getSettings();
+    const vat = AI_TOPUP_VAT_TREATMENTS.find((v) => v === row.vat);
     if (!vat) throw new Error('Falta escoger el IVA de las recargas.');
+    if (!(await this.canCharge(vat))) {
+      throw new Error(
+        'Vendix ya no figura como responsable de IVA, así que esta factura no puede salir con IVA del 19 %. Cambia el IVA de las recargas y pulsa «Reintentar».',
+      );
+    }
     try {
       await this.fiscal.createPlatformInvoice(this.invoiceOf(topup, customer, vat), {
         idempotencyKey: this.keyOf(row),
+        // Software sold as a service: same income account as the plans.
+        revenueMappingKey: 'saas_revenue.revenue',
       });
     } catch (error) {
       // With a number already taken, what counts is what the DIAN may have.
@@ -279,6 +299,10 @@ export class AiTopupInvoicingService {
     const created = await this.findInvoice(row);
     if (!created) throw new Error('No se encontró la factura recién creada.');
     return created;
+  }
+
+  private async canCharge(vat: string): Promise<boolean> {
+    return vat !== 'included_19' || (await this.fiscal.platformIsVatResponsible());
   }
 
   private invoiceOf(
@@ -385,19 +409,49 @@ export class AiTopupInvoicingService {
     if (row.payment_registered_at) return;
     const known = await this.payments.listPayments(invoice.id);
     if (!known.some((p) => p.reference === topup.reference)) {
-      await this.payments.registerPayment(
-        invoice.id,
-        {
-          amount: Number(topup.amount),
-          paid_at: localDateString(topup.purchased_at ?? new Date(), PLATFORM_TIMEZONE),
-          payment_method: 'other',
-          reference: topup.reference,
-          notes: 'Pago por Wompi de una recarga de IA',
-        },
-        null,
+      await this.inPlatform(invoice, () =>
+        this.payments.registerPayment(
+          invoice.id,
+          {
+            amount: Number(topup.amount),
+            paid_at: localDateString(topup.purchased_at ?? new Date(), PLATFORM_TIMEZONE),
+            payment_method: 'wompi',
+            reference: topup.reference,
+            notes: 'Pago por Wompi de una recarga de IA',
+          },
+          null,
+          { bookInOpenMonth: true },
+        ),
       );
     }
     await this.save(row.id, { payment_registered_at: new Date() });
+  }
+
+  /** Civil day the payment was returned, as `AiTopupService.reverse` noted it. */
+  private returnedOn(topup: Topup): string {
+    const metadata = topup.metadata as { reversal?: { reversed_at?: string } } | null;
+    const at = new Date(metadata?.reversal?.reversed_at ?? NaN);
+    return localDateString(Number.isNaN(at.getTime()) ? new Date() : at, PLATFORM_TIMEZONE);
+  }
+
+  /**
+   * With Vendix as the tenant: this runs inside the request of the store that
+   * buys, or of nobody, and accounting looks its accounts up by that context.
+   */
+  private inPlatform<T>(invoice: Transmission, work: () => Promise<T>): Promise<T> {
+    return RequestContextService.runIsolated(
+      {
+        organization_id: invoice.organization_id,
+        store_id: undefined,
+        user_id: RequestContextService.getUserId(),
+        is_super_admin: true,
+        is_owner: false,
+        roles: ['super_admin'],
+        permissions: [],
+        app_type: 'VENDIX_ADMIN',
+      },
+      work,
+    );
   }
 
   // ── Row ───────────────────────────────────────────────────────────
@@ -500,7 +554,7 @@ export class AiTopupInvoicingService {
         'Escoge si las recargas llevan IVA antes de encender la facturación.',
       );
     }
-    if (input.enabled && vat === 'included_19' && !(await this.fiscal.platformIsVatResponsible())) {
+    if (input.enabled && vat && !(await this.canCharge(vat))) {
       throw new VendixHttpException(
         ErrorCodes.AI_TOPUP_011,
         'Vendix no figura como responsable de IVA en su identidad fiscal, así que no puede facturar con IVA del 19 %.',
@@ -521,7 +575,22 @@ export class AiTopupInvoicingService {
       view === 'undecided'
         ? { state: 'paid', invoice: { is: null } }
         : view === 'attention'
-          ? { invoice: { is: { state: { in: ['attention', 'credit_attention'] } } } }
+          ? {
+              invoice: {
+                is: {
+                  OR: [
+                    { state: { in: ['attention', 'credit_attention'] } },
+                    // Given up: the invoice is out, its payment or email is not.
+                    { state: 'issued', next_attempt_at: null, last_error: { not: null } },
+                    // Still retried, but long enough for a person to know.
+                    {
+                      state: { in: ['pending', 'credit_pending'] },
+                      attempts: { gte: ALERT_AT_ATTEMPT },
+                    },
+                  ],
+                },
+              },
+            }
           : { invoice: { isNot: null } };
     const [rows, total] = await Promise.all([
       this.prisma.store_ai_topups.findMany({
@@ -554,10 +623,12 @@ export class AiTopupInvoicingService {
     userId: number | null,
   ): Promise<void> {
     if (decision === 'invoice') await this.requireOn();
+    const vat = decision === 'invoice' ? (await this.queue.getSettings()).vat : null;
     const now = new Date();
     const state = decision === 'invoice' ? 'pending' : 'skipped';
     const data = {
       state,
+      vat,
       next_attempt_at: decision === 'invoice' ? now : null,
       decided_by_user_id: userId,
       decided_at: now,
@@ -589,19 +660,27 @@ export class AiTopupInvoicingService {
 
   /**
    * Tries again now. A rejected invoice is issued anew, with the current data
-   * of the store: the rejected number never became an invoice.
+   * of the store: the rejected number never became an invoice. The VAT stays
+   * the one of the sale, unless Vendix can no longer charge it.
    */
   async retry(topupId: number, userId: number | null): Promise<void> {
-    await this.requireOn();
     const row = await this.prisma.ai_topup_invoices.findUnique({ where: { topup_id: topupId } });
+    const isNewInvoice = row?.state === 'pending' || row?.state === 'attention';
+    await this.requireOn(isNewInvoice);
     const now = new Date();
-    const next = { attempts: 0, next_attempt_at: now, updated_at: now };
+    const newVat =
+      isNewInvoice && row?.vat && !(await this.canCharge(row.vat))
+        ? { vat: (await this.queue.getSettings()).vat }
+        : {};
+    const next = { ...newVat, attempts: 0, next_attempt_at: now, updated_at: now };
     const change: Prisma.ai_topup_invoicesUpdateManyMutationInput | null =
       row?.state === 'attention'
         ? { ...next, state: 'pending', emission: { increment: 1 }, last_error: null }
         : row?.state === 'credit_attention'
           ? { ...next, state: 'credit_pending', last_error: null }
-          : row?.state === 'pending' || row?.state === 'credit_pending'
+          : row?.state === 'pending' ||
+              row?.state === 'credit_pending' ||
+              (row?.state === 'issued' && row.last_error)
             ? next
             : null;
     const { count } =
@@ -617,15 +696,18 @@ export class AiTopupInvoicingService {
         'Esta factura ya no está pendiente. Actualiza la lista.',
       );
     }
-    await this.log(userId, 'ai_topup_invoices', topupId, { state: row!.state }, { retry: true });
+    await this.log(userId, 'ai_topup_invoices', topupId, { state: row!.state }, { retry: true, ...newVat });
     this.queue.announce(topupId);
   }
 
-  private async requireOn(): Promise<void> {
-    if (await this.canSend()) return;
+  private async requireOn(isNewInvoice = true): Promise<void> {
+    const states = await this.workableStates();
+    if (states.includes(isNewInvoice ? 'pending' : 'credit_pending')) return;
     throw new VendixHttpException(
       ErrorCodes.AI_TOPUP_011,
-      'La facturación de recargas está apagada, o la de Vendix no está en producción.',
+      isNewInvoice
+        ? 'La facturación de recargas está apagada, o la de Vendix no está en producción.'
+        : 'La facturación de Vendix no está en producción.',
     );
   }
 
