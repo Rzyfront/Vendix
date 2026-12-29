@@ -27,6 +27,7 @@ src/domains/store/dispatch-routes/undelivered-returns/undelivered-returns.postgr
 src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
 src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
+src/domains/store/loyalty/ledger/loyalty-ledger.postgres.integration.spec.ts
 src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts

@@ -23,6 +23,15 @@
 - Cada tienda solo lee lo suyo; un programa compartido lo leen las sedes activas en él.
 - Los enlaces y teléfonos se guardan cifrados con `LOYALTY_ENCRYPTION_KEY`, una clave propia.
 
+**Sellos** (`loyalty/rules/`, sin base de datos; `LoyaltyLedgerService`, único que escribe en el libro)
+- No se suma «por evento»: se mira la venta, se calcula cuántos sellos le corresponden hoy y se escribe la diferencia. Repetirlo o cambiar el orden da lo mismo.
+- La venta se lee con la tarjeta ya bloqueada. Orden de los bloqueos: orden → tarjeta → premio → saldo.
+- La espera solo mira ventas anteriores; si una cambia, las siguientes se vuelven a medir en orden.
+- Una venta conserva las reglas con que se midió (`loyalty_evaluations.version`; 0 = sin medir). La tarjeta empezada conserva las suyas hasta completarla.
+- El cliente es el que estaba al pagar, según el historial de la orden.
+- Un premio se anula solo si faltan sellos y nadie lo ha usado ni apartado. Si no, la tarjeta queda en negativo.
+- Devolver una compra cuyos sellos ya vencieron no deja debiendo.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -36,7 +45,8 @@
 ## Tasks
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
 - [ ] T2 Configurar el programa (`fidelidad-config`)
-- [ ] T3 Sellos por compra, anulaciones y devoluciones
+- [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
+- [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [ ] T4 Tarjeta del cliente y caja
 - [ ] T5 Premios
 - [ ] T6 Google Wallet, avisos y campañas
@@ -44,3 +54,7 @@
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
 - 2026-12-29 · Sin Apple Wallet no se crean las tablas de sus dispositivos; los datos del emisor quedan listos para agregarlo.
+- 2026-12-29 · T3a. Nada llama todavía a `LoyaltyLedgerService`: `fidelidad-sellos` lo conecta. Métodos: `evaluate(venta)`, `welcome(tarjeta)` y `expire(tarjeta)`.
+- 2026-12-29 · `payments.customer_id` casi nunca se guarda: quién estaba al pagar sale de `order_events` (`customer_changed`).
+- 2026-12-29 · El premio en saldo a favor nace `available`; `fidelidad-saldo` lo acredita y lo pasa a `credited`.
+- 2026-12-29 · Al soltar un premio (`fidelidad-premio`), volver a evaluar la compra que lo ganó.
