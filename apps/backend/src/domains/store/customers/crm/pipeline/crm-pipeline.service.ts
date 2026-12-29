@@ -492,7 +492,8 @@ export class CrmPipelineService {
     return { moved: true, reason: null, stage: target };
   }
 
-  async create(dto: CreateCrmOpportunityDto) {
+  /** `notifyOwner: false`: the caller sends one notice for several opportunities (QUI-1482). */
+  async create(dto: CreateCrmOpportunityDto, options: { notifyOwner?: boolean } = {}) {
     const viewer = this.viewer();
     if (!(await isStoreCustomer(this.prisma, dto.customer_id))) {
       throw new VendixHttpException(ErrorCodes.CRM_CUSTOMER_001);
@@ -549,7 +550,10 @@ export class CrmPipelineService {
     await this.syncCustomerStage(dto.customer_id, stage.id);
     await this.applyStageSegmentRule(dto.customer_id, stage, created.id);
     const result = await this.detail({ ...viewer, can_see_all: true }, created.id);
-    await this.notifyAssigned(viewer, result, [owner, ...assigneeIds]);
+    await this.notifyAssigned(viewer, result, [
+      options.notifyOwner === false ? null : owner,
+      ...assigneeIds,
+    ]);
     return result;
   }
 

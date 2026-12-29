@@ -283,7 +283,8 @@ export class CrmTasksService {
     return rows.map((row) => row.user);
   }
 
-  async create(dto: CreateCrmTaskDto) {
+  /** `notifyAssignee: false`: the caller sends one notice for several tasks (QUI-1482). */
+  async create(dto: CreateCrmTaskDto, options: { notifyAssignee?: boolean } = {}) {
     const viewer = this.viewer();
     const assignee =
       dto.assigned_user_id === undefined ? viewer.user_id : dto.assigned_user_id;
@@ -326,7 +327,7 @@ export class CrmTasksService {
       },
       include: TASK_INCLUDE,
     });
-    await this.notifyAssigned(viewer, created);
+    if (options.notifyAssignee !== false) await this.notifyAssigned(viewer, created);
     await this.notifySupporters(viewer, created, supporters);
     await this.syncReminders(created);
     return this.toTask(created, new Date());

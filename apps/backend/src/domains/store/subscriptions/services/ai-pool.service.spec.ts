@@ -361,6 +361,19 @@ describe('AiPoolService', () => {
       expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
     });
 
+    it('a store already past 80 % when the notice starts on gets it once, whatever the process (QUI-1485)', async () => {
+      const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: true })) };
+      const process = () =>
+        new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
+      store[monthKey] = '45000000';
+      await process().consume(STORE, 1_000, 'req-1', now);
+      await flush();
+      await process().consume(STORE, 1_000, 'req-2', now);
+      await flush();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
+    });
+
     it('once the month notice went out, later consumes neither read the flow nor try the mark again', async () => {
       const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: true })) };
       const service = new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);

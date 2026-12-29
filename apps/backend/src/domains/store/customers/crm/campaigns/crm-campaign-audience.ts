@@ -51,6 +51,8 @@ export interface CampaignRecipient {
   address: string;
   first_name: string;
   last_name: string;
+  /** Receives it without a recorded answer about the channel (decision 7C). */
+  unknown_consent?: boolean;
 }
 
 export interface CampaignAudience {
@@ -113,9 +115,15 @@ export function buildAudience(
       address,
       first_name: row.first_name,
       last_name: row.last_name,
+      unknown_consent: consent !== 'opted_in',
     });
   }
   return audience;
+}
+
+/** Recipients without a recorded permission; the summary tells how many before confirming (QUI-1482). */
+export function unknownConsentCount(recipients: CampaignRecipient[]): number {
+  return recipients.filter((recipient) => recipient.unknown_consent).length;
 }
 
 /**

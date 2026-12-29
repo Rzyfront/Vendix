@@ -66,7 +66,8 @@ interface TransferShortageEvent {
  *
  * Every notice goes through `NotificationsService.createAndBroadcast`, which
  * resolves the store flow first: these flows start off, so nothing is written
- * until the store turns one on. Handlers never throw; a failed notice is
+ * until the store turns one on. The AI balance is the exception: it starts on
+ * and goes to the administrators (QUI-1485). Handlers never throw; a failed notice is
  * logged and the business flow that emitted the event is unaffected.
  *
  * Events that already had a listener for their own flow (`credit.completed`,
@@ -836,22 +837,39 @@ export class OperationalNoticesListener {
     resets_at?: string | null;
   }): Promise<void> {
     await this.safely('ai_pool.threshold_reached', async () => {
+      if (!event.store_id) return;
       const spent = event.threshold >= 100;
-      await this.notify(
+      const renews = await this.renewalDate(event.store_id, event.resets_at);
+      // Same rounding as «Uso de IA», which shows the used share rounded down.
+      const left = 100 - Math.min(100, Math.floor((event.tokens_used / event.tokens_cap) * 100));
+      await this.notifications.createForStoreAdmins(
         event.store_id,
         'ai_balance_low',
         spent ? 'Saldo de IA agotado' : 'Saldo de IA bajo',
         spent
-          ? 'Consumiste el 100 % del saldo de IA de tu plan en este periodo. La IA queda en pausa hasta que se renueve o recargues saldo.'
-          : 'Consumiste el 80 % del saldo de IA de tu plan en este periodo.',
+          ? `Se acabó el saldo de IA de tu plan.${renews ? ` Se renueva el ${renews}.` : ''} Hasta entonces la IA solo sigue si tienes una recarga.`
+          : `Te queda el ${left} % del saldo de IA de tu plan.${renews ? ` Se renueva el ${renews}.` : ''} Puedes recargar o cambiar de plan.`,
         {
           threshold: event.threshold,
           tokens_used: event.tokens_used,
           tokens_cap: event.tokens_cap,
           resets_at: event.resets_at ?? null,
-          route: '/admin/subscription',
+          route: '/admin/ai-usage',
         },
       );
     });
+  }
+
+  /**
+   * Renewal day in the store time zone; `null` when unknown. The month's
+   * notice is already claimed here, so a failed read never loses it.
+   */
+  private async renewalDate(store_id: number, resets_at?: string | null): Promise<string | null> {
+    const date = resets_at ? new Date(resets_at) : null;
+    if (!date || Number.isNaN(date.getTime())) return null;
+    const store = await this.global_prisma.stores
+      .findUnique({ where: { id: store_id }, select: { timezone: true } })
+      .catch(() => null);
+    return formatStoreDate(date, resolveTimezoneCascade(store?.timezone));
   }
 }

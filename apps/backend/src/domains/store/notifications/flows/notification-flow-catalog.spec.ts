@@ -290,7 +290,8 @@ describe('notification flow catalog', () => {
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
       // QUI-1452: + stock_transfer_shortage.
-      expect(enumTypes.length).toBe(121);
+      // QUI-1482: + crm_campaign_finished.
+      expect(enumTypes.length).toBe(122);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -488,7 +489,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 131 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 132 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -507,7 +508,8 @@ describe('notification flow catalog', () => {
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
       // plus the rise of stopped payments in a store (QUI-1463).
-      expect(adminFlows).toHaveLength(131);
+      // plus the end of a campaign send (QUI-1482).
+      expect(adminFlows).toHaveLength(132);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -743,8 +745,12 @@ describe('notification flow catalog', () => {
      * email nor padlock.
      */
     const ON_BY_PLAN = ['import_needs_review', 'import_completed', 'import_undo_expiring'];
-    /** QUI-1463 asks for this notice to reach the owner without turning it on first. */
-    const ON_BY_TICKET = ['payment_attempts_rising'];
+    /**
+     * QUI-1463 and QUI-1485 ask for these notices to reach the owner without
+     * turning them on first; QUI-1482, for the end of a send to reach who
+     * confirmed it.
+     */
+    const ON_BY_TICKET = ['payment_attempts_rising', 'ai_balance_low', 'crm_campaign_finished'];
     const isNew = (key: string) => ![...STAFF_SENT_TODAY, ...ON_BY_PLAN, ...ON_BY_TICKET].includes(key);
 
     it('the rise of stopped payments starts on in the bell, without email nor WhatsApp (QUI-1463)', () => {
@@ -753,6 +759,27 @@ describe('notification flow catalog', () => {
       expect(flow.lock).toBeNull();
       for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
         expect(computeEffectiveNotificationFlow(flow, undefined, settings).enabled).toBe(true);
+      }
+    });
+
+    it('the low AI balance starts on for the administrators, and a store that switched it off keeps it off (QUI-1485)', () => {
+      const flow = adminFlows.find((f) => f.key === 'ai_balance_low')!;
+      expect(flow.defaults).toEqual({ enabled: true, in_app: true, email: false, whatsapp: false });
+      expect([flow.lock, flow.delivery, flow.default_recipients]).toEqual([null, 'targeted', 'store_admins']);
+      const saved = (enabled: boolean | null) => ({
+        enabled,
+        in_app: null,
+        sound: null,
+        email_enabled: null,
+        whatsapp_enabled: null,
+        recipients: null,
+        needs_attention: false,
+      });
+      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
+        expect(computeEffectiveNotificationFlow(flow, undefined, settings).enabled).toBe(true);
+        // A row that only changed something else (its sound) never chose on or off.
+        expect(computeEffectiveNotificationFlow(flow, saved(null), settings).enabled).toBe(true);
+        expect(computeEffectiveNotificationFlow(flow, saved(false), settings).enabled).toBe(false);
       }
     });
 

@@ -144,6 +144,11 @@ export class TemplateAssignmentComponent {
   readonly label = input<string>('');
   readonly description = input<string>('');
   readonly disabled = input(false);
+  /**
+   * Deferred mode (no `scopeRef`): choice shown at first, e.g. the one of a
+   * campaign being edited (QUI-1482). Later changes of this input are ignored.
+   */
+  readonly initial = input<TemplateAssignmentValue[]>([]);
 
   /** Every change (also in deferred mode). */
   readonly valueChange = output<TemplateAssignmentValue[]>();
@@ -272,14 +277,15 @@ export class TemplateAssignmentComponent {
       available.map((channel) => {
         const source = this.service.source(channel)!;
         const kept = current.find((row) => row.channel === channel);
+        const start = kept ?? this.initial().find((value) => value.channel === channel);
         return {
           channel,
           toggleLabel: source.toggleLabel,
           selectorLabel: source.selectorLabel,
           manageRoute: source.manageRoute,
           options: kept?.options ?? [],
-          template_id: kept?.template_id ?? null,
-          enabled: kept?.enabled ?? false,
+          template_id: start?.template_id ?? null,
+          enabled: start?.enabled ?? false,
           saving: false,
         };
       }),

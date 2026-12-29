@@ -4,6 +4,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmAutomaticBadgeComponent } from '../../shared/crm-automatic-badge.component';
+import { MessageCampaignComponent } from './message-campaign.component';
 import { CrmEmailsService } from '../crm-emails.service';
 import { CrmEmailAttachment, CrmMessage } from '../crm-inbox.interface';
 import {
@@ -26,7 +27,7 @@ import {
 @Component({
   selector: 'app-crm-email-message-card',
   standalone: true,
-  imports: [IconComponent, CrmAutomaticBadgeComponent],
+  imports: [IconComponent, CrmAutomaticBadgeComponent, MessageCampaignComponent],
   template: `
     @let m = message();
     <article
@@ -38,7 +39,7 @@ import {
         @if (m.is_automatic) {
           <app-crm-automatic-badge></app-crm-automatic-badge>
         }
-        @if (originLabel()) {
+        @if (originLabel() && !m.campaign) {
           <span
             class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary-on-tint"
           >
@@ -55,6 +56,10 @@ import {
           </span>
         }
       </div>
+
+      @if (m.campaign; as campaign) {
+        <app-crm-message-campaign class="mt-1" [campaign]="campaign"></app-crm-message-campaign>
+      }
 
       <p
         class="mt-1 flex items-start gap-1 break-words text-sm font-semibold text-text-primary"
@@ -182,7 +187,7 @@ import {
           </button>
         }
         <span class="ml-auto inline-flex flex-wrap items-center justify-end gap-1">
-          @if (m.direction === 'outbound' && m.sent_by) {
+          @if (m.direction === 'outbound' && m.sent_by && !m.campaign) {
             <span class="truncate">{{ author() }} ·</span>
           }
           <span>{{ time() }}</span>
