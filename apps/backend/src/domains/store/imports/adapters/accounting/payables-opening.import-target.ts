@@ -12,6 +12,7 @@ import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { query, storedDigitsWanted, type Db, type Tenant } from './accounting-table-reader';
 import { ChartOfAccountsImportTarget } from './chart-of-accounts.import-target';
+import { JournalEntriesImportTarget } from './journal-entries.import-target';
 import { OpeningBalancesImportTarget, PAYABLES_KEY } from './opening-balances.import-target';
 import {
   OpeningPortfolioImportTarget,
@@ -43,6 +44,8 @@ export class PayablesOpeningImportTarget extends OpeningPortfolioImportTarget {
         documents: 'accounts_payable',
         party_target: 'suppliers',
         party_type: 'supplier',
+        party_document: 'tax_id',
+        upsert_updates_party: true,
         receipt_key: 'ap_id',
         source_type: 'import_opening_payable',
         mapping_key: PAYABLES_KEY,
@@ -122,6 +125,10 @@ export class OpeningPortfolioImportTargetsRegistrar implements OnModuleInit {
       chart: () => {
         const chart = this.registry.get('chart_of_accounts');
         return chart instanceof ChartOfAccountsImportTarget ? chart : null;
+      },
+      history: () => {
+        const entries = this.registry.get('journal_entries');
+        return entries instanceof JournalEntriesImportTarget ? entries : null;
       },
       opening: () => {
         const opening = this.registry.get('opening_balances');

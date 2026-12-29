@@ -125,21 +125,40 @@ const BOMB_MESSAGE = 'Este archivo comprimido declara un contenido mucho mayor d
 /** The XML at «at» opens a row, and not «<rowBreaks>». */
 const isRowTag = (xml, at) => /^<row[\s\/>]/.test(xml.toString('latin1', at, at + 5));
 
-/** Last row any sheet of the ZIP writes, whatever size it declares; 0 when it cannot be told. */
+/** Last row a sheet of the ZIP writes, whatever size it declares; 0 when it cannot be told. */
+function lastRowOf(entry) {
+  const xml = inflateEntry(entry);
+  let at = xml.lastIndexOf('<row');
+  while (at > 0 && !isRowTag(xml, at)) at = xml.lastIndexOf('<row', at - 1);
+  if (at < 0) return 0;
+  const given = /\sr\s*=\s*["'](\d+)["']/.exec(xml.toString('latin1', at, xml.indexOf('>', at) + 1));
+  if (given) return Number(given[1]);
+  // Without numbers the rows are consecutive.
+  let last = 0;
+  for (let i = xml.indexOf('<row'); i >= 0; i = xml.indexOf('<row', i + 4)) if (isRowTag(xml, i)) last++;
+  return last;
+}
+/**
+ * The highest row a sheet writes. The last one written does not say it when
+ * they are out of order, nor can it be found with a prefix or in UTF-16.
+ */
+function highestRowOf(entry) {
+  let row = 0;
+  let highest = 0;
+  for (const text of xmlSlices(inflateEntry(entry))) {
+    for (const [, close, attrs] of text.matchAll(ROW_TAG)) {
+      if (close) continue;
+      const given = /\sr\s*=\s*["'](\d+)["']/.exec(attrs);
+      row = given ? Number(given[1]) : row + 1;
+      if (row > highest) highest = row;
+    }
+  }
+  return highest;
+}
+/** The last row of any sheet of the ZIP. */
 function lastRowWritten() {
   let max = 0;
-  for (const entry of isZip() ? zipEntries() : []) {
-    if (!SHEET_PART.test(entry.entryName)) continue;
-    const xml = inflateEntry(entry);
-    let at = xml.lastIndexOf('<row');
-    while (at > 0 && !isRowTag(xml, at)) at = xml.lastIndexOf('<row', at - 1);
-    if (at < 0) continue;
-    const given = /\sr\s*=\s*["'](\d+)["']/.exec(xml.toString('latin1', at, xml.indexOf('>', at) + 1));
-    let last = given ? Number(given[1]) : 0;
-    // Without numbers the rows are consecutive.
-    if (!given) for (let i = xml.indexOf('<row'); i >= 0; i = xml.indexOf('<row', i + 4)) if (isRowTag(xml, i)) last++;
-    max = Math.max(max, last);
-  }
+  for (const entry of isZip() ? zipEntries() : []) if (SHEET_PART.test(entry.entryName)) max = Math.max(max, lastRowOf(entry));
   return max;
 }
 
@@ -208,12 +227,16 @@ function readWorkbook(XLSX, sheetRows) {
 }
 
 function cellHasValue(cell) {
-  return !!cell && cell.v != null && !blank(cell.w != null ? cell.w : cell.v);
+  if (!cell || cell.v == null) return false;
+  // A format like «;;;» shows nothing of a number that is there.
+  if (opts.whole && cell.t === 'n') return true;
+  return !blank(cell.w != null ? cell.w : cell.v);
 }
 
 function rangeOf(XLSX, ws, locator) {
   if (!ws || !ws['!ref']) return null;
   const range = XLSX.utils.decode_range(ws['!ref']);
+  range.s.c = Math.max(0, range.s.c);
   // The size a sheet declares may be smaller than what it has: the rows and
   // columns outside it would be lost without a word.
   (ws['!data'] || []).forEach((row, r) => {
@@ -324,7 +347,7 @@ function countWorkbook(XLSX, wb) {
     const range = rangeOf(XLSX, s.ws, s.name);
     const counted = range ? countSheet(XLSX, s.ws, range) : { n: 0, last: -1 };
     const goesOn = (s.ws && s.ws['!fullref']) || writtenPast;
-    if (opts.sheetRows && goesOn && counted.last < opts.sheetRows - 1) beyond.push(s.index);
+    if (opts.sheetRows && goesOn && counted.last < opts.sheetRows - 1) beyond.push({ name: s.name, index: s.index, hidden: s.hidden });
     const nonBlank = counted.n;
     // Cut by sheetRows only when the LAST row read still has a value: more
     // rows may follow and the count is a lower bound. The declared size
@@ -340,9 +363,10 @@ function countWorkbook(XLSX, wb) {
 }
 
 /** Some of these sheets has a value past the read window. */
-function hasRowsBeyond(XLSX, indexes) {
-  for (const index of indexes) {
-    const ws = longSheet(XLSX, index);
+function hasRowsBeyond(XLSX, sheets) {
+  for (const s of sheets) {
+    const ws = longSheet(XLSX, s.index);
+    if (!ws) sheetsUnread([s]);
     const range = ws && ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
     if (!range) continue;
     (ws['!data'] || []).forEach((row, r) => {
@@ -422,6 +446,34 @@ function showWholeNumbers(XLSX, ws, range, from, to) {
   }
 }
 
+/** A text shows a number whole: its format only adds a sign of money, thousands, zeros or «%». */
+function showsNumber(value, shown) {
+  if (shown === String(value)) return true;
+  const figures = shown.replace(/,/g, '').match(/\d+(?:\.\d+)?(?:E[+-]?\d+)?/gi);
+  if (!figures || figures.length !== 1) return false;
+  if (value < 0 !== /[-(]/.test(shown)) return false;
+  const figure = shown.includes('%') ? Number(figures[0]) / 100 : Number(figures[0]);
+  // 15 digits, the precision of a spreadsheet.
+  return Number(figure.toPrecision(15)) === Number(Math.abs(value).toPrecision(15));
+}
+/** The numbers of some rows that their texts do not have whole, by row and column; null without any. */
+function rawNumbers(ws, range, from, rows) {
+  const data = ws['!data'];
+  let raw = null;
+  rows.forEach((row, i) => {
+    const cells = data ? data[from + i] : null;
+    for (let c = range.s.c; cells && c <= range.e.c && c < cells.length; c++) {
+      const cell = cells[c];
+      if (!cell || cell.t !== 'n' || typeof cell.v !== 'number') continue;
+      const at = c - range.s.c;
+      if (showsNumber(cell.v, String(row[at] == null ? '' : row[at]).trim())) continue;
+      raw = raw || {};
+      (raw[i] || (raw[i] = {}))[at] = String(cell.v);
+    }
+  });
+  return raw;
+}
+
 /**
  * Columns whose only «d.ddd» figures are numbers of the workbook: «1.250» is
  * 1.25 there, whatever separator the system that wrote it uses. A typed
@@ -460,11 +512,13 @@ async function emitRows(XLSX, s, ws, range, from, to, closing, first) {
       header: 1, raw: false, defval: '', blankrows: true,
       range: { s: { r, c: range.s.c }, e: { r: end, c: range.e.c } },
     });
+    const raw = opts.whole ? rawNumbers(ws, range, r, rows) : null;
     // A blank row keeps its number as [].
     for (let i = 0; i < rows.length; i++) if (isBlankRow(rows[i])) rows[i] = [];
     const chunk = { table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: !!closing && end >= to };
     if (r === from) Object.assign(chunk, first);
     if (s.hidden) chunk.hidden = true;
+    if (raw) chunk.raw_numbers = raw;
     if (chunk.done) chunk.value_rows = closing.value_rows;
     await emit(chunk);
   }
@@ -474,6 +528,168 @@ async function emitRows(XLSX, s, ws, range, from, to, closing, first) {
 const SHEET_MAX_ROWS = 1048576;
 const SHEET_PART = /(^|\/)worksheets\/[^\/]+\.xml$/i;
 
+/** The XML of a sheet in strings of about 1 MB, never cut inside a tag. */
+function* xmlSlices(xml) {
+  // UTF-16: its tags are ASCII.
+  if ((xml[0] === 0xff && xml[1] === 0xfe) || (xml[0] === 0xfe && xml[1] === 0xff)) xml = xml.filter((byte) => byte !== 0);
+  for (let at = 0; at < xml.length;) {
+    let end = at + 1024 * 1024 < xml.length ? xml.lastIndexOf(0x3c, at + 1024 * 1024) : xml.length;
+    if (end <= at) end = xml.indexOf(0x3c, at + 1);
+    if (end < 0) end = xml.length;
+    yield xml.toString('latin1', at, end);
+    at = end;
+  }
+}
+
+/** A sheet writes some value: a cell only with its format has none. */
+const VALUE = /<(?:\w+:)?[vt]\b[^<>]*(?<!\/)>\s*(?:[^<\s]|<!\[CDATA\[)/;
+function writesValue(xml) {
+  for (const text of xmlSlices(xml)) if (VALUE.test(text)) return true;
+  return false;
+}
+
+const ROW_TAG = /<(\/?)(?:\w+:)?row\b([^<>]*)>/g;
+const ROW_NUMBER = /\sr\s*=\s*["'](\d+)["']/;
+const ROW_OR_TEXT = /<!--|-->|<!\[CDATA\[|\]\]>|<(\/?)(?:\w+:)?row\b([^<>]*)>/g;
+/**
+ * A row starts before the end of the one above. SheetJS takes both for one: it
+ * loses nothing when every cell says where it goes, and otherwise writes one
+ * over the other. A row in a comment is none, but SheetJS takes what is before
+ * a row for its tag: only if it gives another number do the cells need theirs.
+ */
+function nestsRows(xml) {
+  let open = false;
+  let last = 0;
+  let quoted = '';
+  let ghost = null;
+  for (const text of xmlSlices(xml)) {
+    for (const [token, close, attrs] of text.matchAll(ROW_OR_TEXT)) {
+      if (quoted) {
+        if (token === quoted) {
+          if (quoted === '-->' && !open && ghost === null) ghost = '';
+          quoted = '';
+        } else if (quoted === '-->' && attrs !== undefined && !close && !open && ghost === null && !attrs.endsWith('/')) ghost = attrs;
+        continue;
+      }
+      if (token === '<!--') { quoted = '-->'; continue; }
+      if (token === '<![CDATA[') { quoted = ']]>'; continue; }
+      if (attrs === undefined || (!close && attrs.endsWith('/'))) continue;
+      if (!close) {
+        if (open) return true;
+        const numberIn = (tag) => { const given = ROW_NUMBER.exec(tag); return given ? Number(given[1]) : last + 1; };
+        const row = numberIn(attrs);
+        if (ghost !== null && numberIn(ghost) !== row) return true;
+        ghost = null;
+        last = row;
+      }
+      open = !close;
+    }
+  }
+  return false;
+}
+/** A cell; a comment that writes no value goes by whole, with the ones it names. */
+const WRITTEN_CELL = /<!--(?:(?!-->|<(?:\w+:)?(?:v|is|f)\b)[\s\S]){0,4096}-->|<(?:\w+:)?c(?=[\s\/>])([^<>]*)>/g;
+const CELL_REF = /\sr\s*=\s*["']([A-Za-z]+)(\d+)["']/;
+/** Two cells of a sheet go to the same place, or one does not say which is its own. */
+function repeatsCells(xml) {
+  let last = -1;
+  let inOrder = true;
+  const places = [];
+  for (const text of xmlSlices(xml)) {
+    for (const [, attrs] of text.matchAll(WRITTEN_CELL)) {
+      // Without anything inside it writes nothing.
+      if (attrs === undefined || attrs.endsWith('/')) continue;
+      const ref = CELL_REF.exec(attrs);
+      if (!ref) return true;
+      let col = 0;
+      for (const letter of ref[1].toUpperCase()) col = col * 26 + letter.charCodeAt(0) - 64;
+      const place = Number(ref[2]) * 16384 + col - 1;
+      if (place === last) return true;
+      if (place < last) inOrder = false;
+      last = place;
+      places.push(place);
+    }
+  }
+  if (inOrder) return false;
+  const sorted = Float64Array.from(places).sort();
+  return sorted.some((place, i) => i > 0 && place === sorted[i - 1]);
+}
+const mixesRows = (xml) => nestsRows(xml) && repeatsCells(xml);
+/** SheetJS took the number of a row for the place of a cell that does not say its own, and left it in no column. */
+const losesCells = (ws) => ws['!data'].some((row) => row && row[-1]);
+
+/** A cell with an error SheetJS has no number for (#SPILL!, #CALC!) was read too. */
+const hasReadCell = (ws) => !!ws && (ws['!data'] || []).some((row) => row && row.some((cell) => cell && (cell.v != null || cell.t === 'e')));
+
+/** The part of the ZIP each sheet of an xlsx read whole comes from, in their order. */
+function sheetPartsOf(XLSX, wb) {
+  if (!isZip() || !wb.Directory) return [];
+  const listed = new Set((wb.Directory.sheets || []).map(partName));
+  const entries = zipEntries();
+  const parts = entries.filter((e) => !e.isDirectory && /\.xml$/i.test(e.entryName) && (SHEET_PART.test(e.entryName) || listed.has(e.entryName.toLowerCase())));
+  // Without any there is nothing to mark, and the workbook would be read whole again.
+  if (!parts.length) return [];
+  const marked = markedBook(XLSX, entries, parts).wb;
+  return wb.SheetNames.map((name) => markedPart(marked.Sheets[name], parts));
+}
+
+/**
+ * SheetJS drops a damaged sheet without a word, and it would look empty. The
+ * person is told which ones; a file read whole (opts.whole) goes on with the
+ * others and says what it left out.
+ */
+function sheetsUnread(sheets) {
+  const nameOf = (s) => (s.hidden ? 'oculta ' : '') + '«' + s.name + '»';
+  const messageOf = (some) => some.length === 1
+    ? 'No pudimos leer la hoja ' + nameOf(some[0]) + ' porque está dañada. Abre el archivo en Excel, guárdalo de nuevo y vuelve a subirlo.'
+    : 'No pudimos leer las hojas ' + some.map(nameOf).join(', ') + ' porque están dañadas. Abre el archivo en Excel, guárdalo de nuevo y vuelve a subirlo.';
+  if (!opts.whole) throw readableError('unreadable', messageOf(sheets));
+  for (const s of sheets) warn({ code: 'sheet_unreadable', locator: s.name, message: messageOf([s]) });
+}
+
+/** What the workbook says each of its sheets is («worksheet», «chartsheet»…), in their order; [] when it is not an xlsx. */
+function sheetKinds() {
+  const entries = isZip() ? zipEntries() : [];
+  const book = entries.find((e) => /(^|\/)workbook\.xml$/i.test(e.entryName));
+  if (!book) return [];
+  const rels = entries.find((e) => e.entryName.toLowerCase() === book.entryName.toLowerCase().replace(/([^\/]*)$/, '_rels/$1.rels'));
+  const kinds = new Map();
+  for (const [tag] of (rels ? inflateEntry(rels).toString('latin1') : '').matchAll(/<(?:\w+:)?Relationship\b[^<>]*>/g)) {
+    const id = /\sId\s*=\s*["']([^"']*)["']/.exec(tag);
+    const type = /\sType\s*=\s*["'][^"']*\/([^"'\/]*)["']/.exec(tag);
+    if (id && type) kinds.set(id[1], type[1]);
+  }
+  return [...inflateEntry(book).toString('latin1').matchAll(/<(?:\w+:)?sheet\s[^<>]*>/g)].map(([tag]) => {
+    const id = /\s\w+:id\s*=\s*["']([^"']*)["']/.exec(tag);
+    // Without a link SheetJS looks for it as a sheet with rows.
+    return (id && kinds.get(id[1])) || 'worksheet';
+  });
+}
+
+/** The part of a sheet is one, whatever it has inside. */
+function isSheetXml(xml) {
+  const [start] = xmlSlices(xml);
+  return /<(?:\w+:)?(?:work|chart|dialog|macro)sheet\b/.test(start || '');
+}
+
+/** Checks that SheetJS handed over the sheets of an xlsx that write rows; answers the part of each one. */
+function checkSheetsRead(XLSX, wb, wanted) {
+  const parts = sheetPartsOf(XLSX, wb);
+  const kinds = sheetKinds();
+  const unread = sheetsOf(XLSX, wb).filter((s) => {
+    if (!wanted(s)) return false;
+    // The workbook names it and its part is not in the ZIP.
+    if (!parts[s.index]) return !s.ws && kinds[s.index] === 'worksheet';
+    const xml = inflateEntry(parts[s.index]);
+    if (hasReadCell(s.ws)) return losesCells(s.ws) || mixesRows(xml);
+    if (!writesValue(xml)) return !isSheetXml(xml);
+    // Its first value may come after the read window.
+    return !s.ws || !hasReadCell(longSheet(XLSX, s.index)) || mixesRows(xml);
+  });
+  if (unread.length) sheetsUnread(unread);
+  return parts;
+}
+
 /** One sheet whole, past the read window. */
 function longSheet(XLSX, index) {
   // Formulas and rich text are not used, and they take a third of the memory.
@@ -481,17 +697,28 @@ function longSheet(XLSX, index) {
   return wb.Sheets[wb.SheetNames[index]];
 }
 
+/**
+ * First column of a sheet read past the window: the one the analysis gave it, so
+ * its columns have the same names. A hidden one always starts at A there.
+ */
+const firstColumnOf = (s, range) => (opts.whole && !s.hidden && range ? range.s.c : 0);
+
 /** Every row of a sheet longer than the read window; false when it goes on past what a sheet can have. */
 async function emitLongSheet(XLSX, s) {
   const ws = longSheet(XLSX, s.index);
+  if (!ws) sheetsUnread([s]);
   const range = rangeOf(XLSX, ws, s.name);
   if (!range) return true;
-  range.s.c = 0;
+  range.s.c = s.first_col;
+  // Nothing that is only past the read window stays out.
+  for (const row of ws['!data'] || []) {
+    for (let c = 0; row && c < range.s.c && c < row.length; c++) if (cellHasValue(row[c])) range.s.c = c;
+  }
   range.e.c = Math.min(range.e.c, opts.maxColumns - 1);
   const { last } = countSheet(XLSX, ws, range);
   if (last >= SHEET_MAX_ROWS) return false;
   if (last < 0) return true;
-  const merges = mergesOf(ws, { s: { r: 0, c: 0 }, e: { r: SHEET_MAX_ROWS - 1, c: opts.maxColumns - 1 } });
+  const merges = mergesOf(ws, { s: { r: 0, c: range.s.c }, e: { r: SHEET_MAX_ROWS - 1, c: opts.maxColumns - 1 } });
   await emitRows(XLSX, s, ws, range, 0, last, { value_rows: countValueRows(XLSX, ws, range) }, merges.length ? { merges } : {});
   return true;
 }
@@ -501,11 +728,15 @@ ${XLSX_STREAM_SOURCE}
 async function xlsxExtract() {
   if (await failOnBomb()) return;
   const XLSX = require(paths.xlsx);
-  const book = await readStreamed(XLSX, (s) => !(s.hidden && opts.skipHidden), true);
+  const wanted = (s) => !(s.hidden && opts.skipHidden);
+  const book = await readStreamed(XLSX, wanted, true);
   if (book) return extractStreamed(XLSX, book);
   let wb = readWorkbook(XLSX, opts.sheetRows);
   if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
   sampleHeap();
+  const parts = checkSheetsRead(XLSX, wb, wanted);
+  // SheetJS says that a sheet goes on only when the sheet says its size.
+  const writesPast = (s) => (parts[s.index] ? highestRowOf(parts[s.index]) : s.ws['!type'] ? 0 : lastRowWritten()) > opts.sheetRows;
   const counted = opts.whole ? { tables: [], total: 0, beyond: [] } : countWorkbook(XLSX, wb);
   if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total, counted.truncated);
   if (counted.beyond.length) {
@@ -518,11 +749,11 @@ async function xlsxExtract() {
   // is read apart, once the memory of the others is free.
   const long = [];
   for (const s of sheetsOf(XLSX, wb)) {
-    if (s.hidden && opts.skipHidden) continue;
+    if (!wanted(s)) continue;
     const range = rangeOf(XLSX, s.ws, s.name);
     const seen = range ? countSheet(XLSX, s.ws, range) : { n: 0, last: -1 };
-    if ((s.hidden || opts.whole) && opts.sheetRows && s.ws && (s.ws['!fullref'] || seen.last >= opts.sheetRows - 1)) {
-      long.push({ name: s.name, table_key: s.table_key, index: s.index, hidden: s.hidden });
+    if ((s.hidden || opts.whole) && opts.sheetRows && s.ws && (s.ws['!fullref'] || seen.last >= opts.sheetRows - 1 || writesPast(s))) {
+      long.push({ name: s.name, table_key: s.table_key, index: s.index, hidden: s.hidden, first_col: firstColumnOf(s, range) });
       continue;
     }
     if (seen.n === 0) continue;
@@ -552,6 +783,7 @@ async function countBook(XLSX) {
     return {};
   }
   sampleHeap();
+  checkSheetsRead(XLSX, wb, () => true);
   const counted = countWorkbook(XLSX, wb);
   const hidden = countHiddenSheets(XLSX, wb);
   wb = null;

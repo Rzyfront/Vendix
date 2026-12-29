@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { isPickedInitialStock, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
+import { isTypedPortfolioChoice } from '../accounting/portfolio-overlap';
+import { isPickedInitialStock, isRepeatedAgain, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
   checkImportRunTransition,
@@ -83,6 +84,11 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   result_accounts: ['load_december'],
   puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
+  // Its value says which ones.
+  journal_repeated: [],
+  // Its value carries the amount: whichever it is, the inventory of the books stays different.
+  stock_difference: [],
+  portfolio_overlap: [],
 };
 
 /** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
@@ -91,18 +97,28 @@ const REPLACE_BESIDE = /^replace:\d+\+/;
 const isTypedConfirmation = (kind: string, value: string): boolean =>
   !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
   (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
-  (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value));
+  (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
+  kind === 'stock_difference' ||
+  (kind === 'journal_repeated' && isRepeatedAgain(value)) ||
+  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value));
 
 /** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */
 export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
   options.some((o) => o.value === value) || (kind === 'auto_entries_overlap' && isPickedInitialStock(value, options, details));
 
+/** «No cargarlos» of these cards covers the ones it listed; with more it asks again, with fewer it holds. */
+const LISTED_KINDS: readonly string[] = ['journal_repeated', 'portfolio_overlap'] satisfies ImportDecisionKind[];
+
 /** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
-function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
+function listsMore(kind: string, suggested: unknown, details: Record<string, unknown> | undefined): boolean {
   const before = fieldOf<Record<string, unknown> | null>(suggested, 'details');
   const listed = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-  const known = new Set(listed(before?.accounts));
-  return listed(details?.accounts).some((a) => !known.has(a)) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
+  // The portfolio lists each account with its figures, which go in its answer.
+  const nameOf = (item: unknown): unknown => (item && typeof item === 'object' ? fieldOf<string>(item, 'account') : item);
+  const known = new Set(listed(before?.accounts).map(nameOf));
+  // With more repeated entries than fit in the list, fewer of them show others: only their count tells.
+  const cut = kind === 'journal_repeated' && Number(before?.count ?? 0) > known.size;
+  return (!cut && listed(details?.accounts).some((a) => !known.has(nameOf(a)))) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
 }
 
 /**
@@ -186,7 +202,7 @@ export class ImportStagingDecisionsService {
         // Only what the card lists now: picked groups come back as an option with their own figures.
         draft.options.some((o) => o.value === chosen) &&
         (draft.subject === undefined || fieldOf<string>(existing.suggested, 'subject') === draft.subject) &&
-        !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
+        !((this.requiresTypedConfirmation(draft.kind, chosen) || LISTED_KINDS.includes(draft.kind)) && listsMore(draft.kind, existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({
         where: { id: existing.id, run_id: run.id },
         data: {

@@ -19,7 +19,9 @@ import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
             [class]="
               pill.id === active()
                 ? 'border-primary/25 bg-primary/15 text-primary-on-tint'
-                : 'border-border bg-surface text-text-secondary hover:bg-primary/10'
+                : pill.id === 'error'
+                  ? 'border-error/25 bg-error/5 text-error hover:bg-error/10'
+                  : 'border-border bg-surface text-text-secondary hover:bg-primary/10'
             "
             [attr.aria-pressed]="pill.id === active()"
             [attr.data-filter]="pill.id"

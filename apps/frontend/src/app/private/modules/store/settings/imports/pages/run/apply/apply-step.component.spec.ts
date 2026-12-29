@@ -173,9 +173,53 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((b) => clean(b).includes(label));
   const solids = (): string[] =>
     Array.from(el().querySelectorAll('app-button[variant="primary"]')).map((node) => clean(node));
-  const stats = (): string[] => Array.from(el().querySelectorAll('app-stats')).map(clean);
+  const stats = (): string[] => Array.from(el().querySelectorAll('[data-testid="stat"]')).map((stat) => clean(stat).replace(/^(\D+) (?=\d)/, '$1'));
 
   // ─── Listo ────────────────────────────────────────────────────────────────
+
+  // Como dueño, quiero leer en el resultado que falta inventario en mi
+  // contabilidad y qué hacer, para no enterarme al cerrar el mes.
+  describe('Inventario que falta o que espera (u5-33)', () => {
+    const missing = 'Faltan $300 de inventario: no podrás cerrar ese mes. Usa «Reintentar filas con error»';
+    const waiting = 'Falta 1 carga de inventario inicial por volver a contar: su periodo está cerrado';
+    const sheet = (table_id: string, said: Record<string, string>) =>
+      importTableFixture({
+        table_id,
+        notices: Object.entries(said).map(([key, message]) => ({ key: `imports.notice.${key}`, params: { message } })),
+      });
+    const told = (): string[] => Array.from(el().querySelectorAll('[data-testid="stock-notice"]')).map(clean);
+
+    for (const status of ['partial', 'completed', 'partially_reverted', 'reverted'] as const) {
+      it(`${status}: dice cada aviso con el texto del servidor, una vez aunque venga en dos hojas`, async () => {
+        await open(
+          done({
+            status,
+            tables: [
+              sheet('10', { initial_stock_missing: missing, journal_entries: 'Se cargan 3 asientos' }),
+              sheet('11', { initial_stock_missing: missing, initial_stock_waiting: waiting }),
+            ],
+          }),
+        );
+        expect(told()).toEqual([missing, waiting]);
+      });
+    }
+
+    it('después de deshacer, desaparece cuando el servidor lo quita', async () => {
+      await open(done({ status: 'partially_reverted', tables: [sheet('10', { initial_stock_waiting: waiting })] }));
+      expect(told()).toEqual([waiting]);
+      const again = store.load('imp_test_1');
+      http.expectOne(RUN).flush(ok(done({ status: 'reverted', tables: [sheet('10', {})] })));
+      await again;
+      fixture.detectChanges();
+      await answerRows();
+      expect(told()).toEqual([]);
+    });
+
+    it('sin aviso no pinta nada', async () => {
+      await open(done());
+      expect(told()).toEqual([]);
+    });
+  });
 
   describe('Listo', () => {
     it('412 filas: 369 creados, 40 que ya existían y 3 por corregir; la suma da 412 y las 3 se descargan', async () => {
@@ -234,9 +278,11 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('si el recuento no cuadra, lo dice; no lo arregla', async () => {
       await open(done({ tally: tallyOf(tableTally(412, { created: 369, existing: 40, error: 2 })) }));
-      expect(clean(el().querySelector('[data-testid="count"] [role="alert"]'))).toContain(
-        'El recuento no cuadra: tu archivo trajo 412 filas y aquí suman 411',
-      );
+      const alert = el().querySelector('[data-testid="mismatch"][role="alert"]')!;
+      expect(clean(alert)).toContain('El recuento no cuadra: tu archivo trajo 412 filas y aquí suman 411');
+      // Up, before the rest of the detail: nobody has to scroll to know it.
+      expect(alert.previousElementSibling!.querySelector('h1')).not.toBeNull();
+      expect(part('count')).not.toContain('no cuadra');
     });
 
     it('una tabla sin recuento muestra el aviso del servidor', async () => {
@@ -723,6 +769,16 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       button('Ver historial')!.click();
       expect(navigate).toHaveBeenCalledWith(['/admin/settings/imports/history'], undefined);
     });
+
+    it('sin lista de origen, la primaria lleva a lo que se cargó cuando es un solo módulo (u5-53)', async () => {
+      const navigate = spyOn(router, 'navigateByUrl').and.resolveTo(true);
+      const navigateTo = spyOn(router, 'navigate').and.resolveTo(true);
+      await open(done());
+      expect(solids()).toEqual(['Ver mis productos']);
+      expect(button('Ver historial')).toBeDefined();
+      button('Ver mis productos')!.click();
+      expect([...navigate.calls.allArgs(), ...navigateTo.calls.allArgs()].flat(2)).toContain('/admin/products');
+    });
   });
 
   // ─── Cargando ─────────────────────────────────────────────────────────────
@@ -792,7 +848,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         { target: 'customers', state: 'waiting', written: 0, errors: 0, ...customers },
       ];
       const lines = (): string[] =>
-        Array.from(el().querySelectorAll('[data-state]')).map((li) => Array.from(li.querySelectorAll(':scope > span')).map(clean).join(' '));
+        Array.from(el().querySelectorAll('[data-state]')).map((li) => Array.from(li.querySelectorAll('.min-w-0, [data-testid="table-rows"]')).map(clean).join(' '));
       const said = (): string => clean(el().querySelector('p.sr-only[aria-live]'));
 
       it('en orden de carga, y al terminar uno se anuncia una sola vez', async () => {
@@ -820,6 +876,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
       it('en otra pestaña, con Productos ya terminado: nunca «en espera», también sin conexión en vivo', async () => {
         await open(loading({ tables, load_modules: modules({ state: 'done', written: 409 }, { state: 'loading', written: 50 }) }));
+        // Without a live connection, the bar follows what the server counted: 459 of 639, not «0 %» (u5-53).
+        expect(el().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('71');
         expect(lines()).toEqual(['Productos, cargado 409 de 409', 'Clientes, cargando 50 de 230']);
         // El sondeo de respaldo relee la importación.
         const reading = store.refresh();
@@ -924,7 +982,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         await open(waiting());
         const node = el().querySelector('[data-testid="exclude"]')!;
         expect(clean(node)).toBe('Excluir ajustes y seguir');
-        expect([node.getAttribute('variant'), node.getAttribute('size')]).toEqual(['outline', 'sm']);
+        expect(node.getAttribute('variant')).toBe('outline');
         expect(solids()).toEqual(['Revisar aprobaciones']);
       });
 
@@ -1496,6 +1554,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(IMPORT_APPLY_COPY.stopText).toBe('Lo ya cargado se queda: podrás deshacerlo o continuar después');
       await open(loaded({ status: 'partial', can_continue_until: '2099-12-31T09:00:00.000Z' }));
       expect(part('undo-until')).toBe('Lo que cargues ahora también se podrá deshacer hasta el 31 dic. 2099');
+      // Said once: the section of the undo already tells it.
+      expect(part('continue-undo')).toBe('');
       expect(solids()).toEqual(['Continuar']);
     });
 

@@ -240,6 +240,13 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     (await db().import_row_outcomes.findMany({ where: { run_id: run.id }, orderBy: [{ table_key: 'asc' }, { row_number: 'asc' }] })).map((r: any) => [
       r.table_key, r.row_number, r.outcome, r.failure_code,
     ]);
+  /** Entries of the inventory of a store, once the listeners of its events are done; one beat more shows a repeated one. */
+  async function stockEntriesOf(store: SpecStore, expected: number): Promise<any[]> {
+    const read = () => db().accounting_entries.findMany({ where: { organization_id: store.organization_id, source_type: 'inventory.adjusted' }, orderBy: { id: 'asc' } });
+    for (let i = 0; i < 100 && (await read()).length < expected; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return read();
+  }
   const gatesOf = (store: SpecStore): Promise<any[]> => db().workflow_approval_gates.findMany({ where: { store_id: store.store_id }, orderBy: { id: 'asc' } });
   /** The worker opens the request of every gate. */
   const start = async (store: SpecStore, gates: any[]) => {
@@ -310,7 +317,10 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     const [priced, counted] = [await product(owner), await product(owner)];
     const fresh = [newRow(), newRow()];
     const run = await preview(owner, [
-      { ...PRODUCTS, rows: [...fresh, [priced.sku, priced.name, 1_500, 12], [counted.sku, counted.name, 1_000, 3]] },
+      {
+        ...PRODUCTS, fields: [...PRODUCTS.fields, 'cost_price'],
+        rows: [...fresh.map((row) => [...row, 400]), [priced.sku, priced.name, 1_500, 12, 400], [counted.sku, counted.name, 1_000, 3, 400]],
+      },
     ]);
     expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
     expect(await db().products.count({ where: { store_id: owner.store_id } })).toBe(2);
@@ -337,6 +347,11 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
       const created = await db().products.findFirstOrThrow({ where: { store_id: owner.store_id, sku } });
       expect(await stockOf(created.id)).toBe(5);
     }
+    // PERLA-U540: the books have one initial load per new product with stock, and nothing for the counts left out.
+    const booked = await stockEntriesOf(owner, 2);
+    expect(booked.map((e) => [e.status, Number(e.total_debit)])).toEqual([['posted', 2_000], ['posted', 2_000]]);
+    const sources = await db().inventory_adjustments.findMany({ where: { id: { in: booked.map((e) => e.source_id) } }, include: { products: true } });
+    expect(sources.map((a: any) => [a.adjustment_type, a.products.sku]).sort()).toEqual(fresh.map(([sku]) => ['initial_load', sku]).sort());
     expect(Number((await db().products.findUnique({ where: { id: priced.id } })).base_price)).toBe(1_500);
     expect([await stockOf(priced.id), await stockOf(counted.id), await written(owner)]).toEqual([7, 7, 0]);
     expect((await gatesOf(owner)).map((g) => [g.status, g.consumed_at])).toEqual([['cancelled', null], ['cancelled', null]]);

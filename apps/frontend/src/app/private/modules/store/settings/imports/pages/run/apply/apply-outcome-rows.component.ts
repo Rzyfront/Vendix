@@ -36,16 +36,16 @@ const ORDER: readonly ImportRowOutcome[] = ['error', 'pending', 'existing', 'exc
   template: `
     @if (options().length > 0) {
       <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4">
-        <h2 class="text-sm font-bold text-text-primary">{{ copy.rowsTitle }}</h2>
+        <h2 class="text-base font-bold text-text-primary">{{ copy.rowsTitle }}</h2>
         <div class="flex flex-wrap gap-2" role="group" [attr.aria-label]="copy.rowsFilterLabel">
           @for (option of options(); track option.outcome) {
             <button
               type="button"
-              class="rounded-full border px-3 py-1 text-xs transition-colors"
+              class="min-h-8 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
               [class]="
                 option.outcome === outcome()
-                  ? 'border-primary bg-primary/10 font-medium text-text-primary'
-                  : 'border-border text-text-secondary'
+                  ? 'border-primary/25 bg-primary/15 text-primary-on-tint'
+                  : 'border-border bg-surface text-text-secondary hover:bg-primary/10'
               "
               [attr.aria-pressed]="option.outcome === outcome()"
               [attr.data-outcome]="option.outcome"
@@ -58,8 +58,8 @@ const ORDER: readonly ImportRowOutcome[] = ['error', 'pending', 'existing', 'exc
         @if (rows().length > 0) {
           <ul class="flex flex-col divide-y divide-border text-sm">
             @for (row of rows(); track $index) {
-              <li class="flex flex-col gap-0.5 py-2">
-                <span class="text-xs text-text-secondary">{{ copy.row(row.locator || row.file_name, row.row_number) }}</span>
+              <li class="flex flex-col gap-0.5 py-2.5 md:flex-row md:items-baseline md:gap-4">
+                <span class="shrink-0 text-xs font-semibold text-text-secondary md:w-48">{{ copy.row(row.locator || row.file_name, row.row_number) }}</span>
                 @if (row.reason) {
                   <span class="text-text-primary" data-testid="reason">{{ row.reason }}</span>
                 }

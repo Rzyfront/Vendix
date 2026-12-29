@@ -20,15 +20,12 @@ import { ButtonComponent } from '../../../../../../../../shared/components/butto
 import { ConfirmationModalComponent } from '../../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { EmptyStateComponent } from '../../../../../../../../shared/components/empty-state/empty-state.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
-import {
-  StepsLineComponent,
-  type StepsLineItem,
-} from '../../../../../../../../shared/components/steps-line/steps-line.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import type { ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { ImportConfirmModalComponent } from '../../../components/import-confirm-modal/import-confirm-modal.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { ImportVexBannerComponent } from '../../../components/import-vex-banner/import-vex-banner.component';
+import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -46,6 +43,7 @@ import { ReviewStepComponent } from '../review/review-step.component';
 /** Closure of `failed`, `cancelled` and `expired` (§14.6). */
 interface ImportClosure {
   icon: string;
+  pose: ImportVexPose;
   title: string;
   description: string | null;
   primary: 'upload_again' | 'history';
@@ -55,10 +53,10 @@ interface ImportClosure {
 const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', needs_input_reason: null });
 
 /**
- * Skeleton of every screen of an import (ODD §14.1, §14.3, §14.11): steps
- * line, the `@switch` state → screen (no route per step), «Descartar
- * importación», the line of someone else's import, the connection notice and
- * the closures of §14.6. Route `new` paints «Subir» before the import exists;
+ * Skeleton of every screen of an import (ODD §14.1, §14.3, §14.11): the
+ * `@switch` state → screen (no route per step; the steps are in the header of
+ * the importer), «Descartar importación», the line of someone else's import,
+ * the connection notice and the closures of §14.6. Route `new` paints «Subir» before the import exists;
  * `:public_id` rebuilds any state from `GET store/imports/:public_id`.
  */
 @Component({
@@ -73,7 +71,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
     ImportConfirmModalComponent,
     ImportOriginalFileComponent,
     ImportVexBannerComponent,
-    StepsLineComponent,
+    ImportVexComponent,
     NewImportComponent,
     AnalyzeStepComponent,
     ReviewStepComponent,
@@ -85,29 +83,41 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
     @switch (pageState()) {
       @case ('loading') {
         <div class="flex flex-col gap-3 motion-safe:animate-pulse" role="status" [attr.aria-label]="copy.loading">
-          <div class="h-6 w-full rounded-xl bg-text-secondary/10"></div>
-          <div class="h-7 w-48 rounded-xl bg-text-secondary/10"></div>
-          <div class="h-40 w-full rounded-2xl bg-text-secondary/10"></div>
+          <div class="h-8 w-64 max-w-full rounded-xl bg-text-secondary/10"></div>
+          <div class="grid gap-4 xl:grid-cols-4">
+            <div class="h-96 rounded-2xl bg-text-secondary/10 xl:col-span-3"></div>
+            <div class="flex flex-col gap-4">
+              <div class="h-24 rounded-2xl bg-text-secondary/10"></div>
+              <div class="h-40 rounded-2xl bg-text-secondary/10"></div>
+            </div>
+          </div>
         </div>
       }
       @case ('not_found') {
         <h1 tabindex="-1" class="sr-only">{{ copy.notFoundTitle }}</h1>
-        <app-empty-state
-          icon="alert-circle"
-          [title]="copy.notFoundTitle"
-          [actionButtonText]="copy.notFoundAction"
-          actionButtonIcon="history"
-          (actionClick)="goToHistory()"
-        />
+        <div class="closure mx-auto max-w-2xl rounded-2xl border border-border bg-surface pt-6">
+          <app-import-vex pose="sorry" class="flex h-40 justify-center md:h-48" />
+          <app-empty-state
+            icon="alert-circle"
+            [title]="copy.notFoundTitle"
+            [description]="copy.notFoundDescription"
+            [actionButtonText]="copy.notFoundAction"
+            actionButtonIcon="history"
+            (actionClick)="goToHistory()"
+          />
+        </div>
       }
       @case ('error') {
         <h1 tabindex="-1" class="sr-only">{{ copy.networkErrorTitle }}</h1>
-        <app-empty-state
-          mode="error"
-          [title]="copy.networkErrorTitle"
-          [description]="copy.networkErrorDescription"
-          (retry)="reload()"
-        />
+        <div class="closure mx-auto max-w-2xl rounded-2xl border border-border bg-surface pt-6">
+          <app-import-vex pose="sorry" class="flex h-40 justify-center md:h-48" />
+          <app-empty-state
+            mode="error"
+            [title]="copy.networkErrorTitle"
+            [description]="copy.networkErrorDescription"
+            (retry)="reload()"
+          />
+        </div>
       }
       @default {
         <app-import-vex-banner
@@ -124,28 +134,26 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
 
         @if (closure(); as end) {
           <h1 tabindex="-1" class="sr-only">{{ end.title }}</h1>
-          <app-empty-state
-            [icon]="end.icon"
-            [title]="end.title"
-            [description]="end.description"
-            [actionButtonText]="end.primary === 'upload_again' ? copy.uploadAgain : copy.seeHistory"
-            [actionButtonIcon]="end.primary === 'upload_again' ? 'upload-cloud' : 'history'"
-            [secondaryActionText]="end.secondary ? copy.seeHistory : ''"
-            (actionClick)="onClosurePrimary(end)"
-            (secondaryActionClick)="goToHistory()"
-          />
+          <div class="closure mx-auto max-w-2xl rounded-2xl border border-border bg-surface pt-6">
+            <app-import-vex [pose]="end.pose" class="flex h-40 justify-center md:h-48" />
+            <app-empty-state
+              [icon]="end.icon"
+              [title]="end.title"
+              [description]="end.description"
+              [actionButtonText]="end.primary === 'upload_again' ? copy.uploadAgain : copy.seeHistory"
+              [actionButtonIcon]="end.primary === 'upload_again' ? 'upload-cloud' : 'history'"
+              [secondaryActionText]="end.secondary ? copy.seeHistory : ''"
+              (actionClick)="onClosurePrimary(end)"
+              (secondaryActionClick)="goToHistory()"
+            />
+          </div>
           @if (keptFiles(); as kept) {
-            <section class="mx-auto mt-4 flex max-w-xl flex-col gap-3 rounded-2xl border border-border bg-surface p-4">
+            <section class="mx-auto mt-4 flex max-w-2xl flex-col gap-3 rounded-2xl border border-border bg-surface p-4">
               <app-import-original-file [publicId]="kept.public_id" [sources]="kept.sources" />
             </section>
           }
         } @else {
           <div class="flex flex-col gap-3 md:gap-4">
-            <nav [attr.aria-label]="copy.stepsAriaLabel">
-              <app-steps-line class="md:hidden" size="sm" [steps]="steps()" [currentStep]="screen().step ?? 0" />
-              <app-steps-line class="hidden md:block" size="md" [steps]="steps()" [currentStep]="screen().step ?? 0" />
-            </nav>
-
             @if (foreign(); as name) {
               <p role="status" class="flex items-center gap-1.5 text-xs text-text-secondary">
                 <app-icon name="lock" [size]="14" aria-hidden="true" />
@@ -168,7 +176,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
               }
             }
 
-            @if (canDiscard()) {
+            @if (canDiscard() && screen().screen !== 'review') {
               <div class="flex justify-end">
                 <app-button variant="ghost" size="sm" (clicked)="store.discardOpen.set(true)">
                   <app-icon slot="icon" name="trash-2" [size]="14" />
@@ -203,6 +211,16 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
         (confirm)="discard()"
         (cancel)="store.discardOpen.set(false)"
       />
+    }
+  `,
+  styles: `
+    /* Vex takes the place of the icon of the shared empty state. */
+    .closure ::ng-deep .empty-state-icon {
+      display: none;
+    }
+
+    .closure ::ng-deep .empty-state-container {
+      padding: 1.25rem 1.5rem 2rem;
     }
   `,
 })
@@ -241,14 +259,6 @@ export class RunShellComponent {
     return view ? importScreenFor(view) : UPLOAD_SCREEN;
   });
 
-  readonly steps = computed<StepsLineItem[]>(() => {
-    const info = this.screen();
-    return this.copy.steps.map((label, index) => ({
-      label,
-      pending: info.pending && index === info.step,
-    }));
-  });
-
   readonly closure = computed<ImportClosure | null>(() => {
     const view = this.view();
     if (!view) return null;
@@ -258,6 +268,7 @@ export class RunShellComponent {
         const primary = failure?.action ?? 'upload_again';
         return {
           icon: 'x-circle',
+          pose: 'sorry',
           title: this.copy.closureFailedTitle,
           description: failure?.text ?? null,
           primary,
@@ -265,9 +276,9 @@ export class RunShellComponent {
         };
       }
       case 'cancelled':
-        return { icon: 'ban', title: this.copy.closureCancelledTitle, description: null, primary: 'upload_again', secondary: true };
+        return { icon: 'ban', pose: 'hello', title: this.copy.closureCancelledTitle, description: null, primary: 'upload_again', secondary: true };
       case 'expired':
-        return { icon: 'clock', title: this.copy.closureExpiredTitle, description: null, primary: 'upload_again', secondary: true };
+        return { icon: 'clock', pose: 'hello', title: this.copy.closureExpiredTitle, description: null, primary: 'upload_again', secondary: true };
       default:
         return null;
     }

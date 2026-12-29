@@ -418,7 +418,7 @@ export class ImportTableAnalysisService {
     const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[]; hidden?: true }>();
     for await (const chunk of extractor.extract(
       { ...meta, buffer },
-      { store_id: run.store_id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning, ...(importSplitAsked(run) ? { maxRows: IMPORT_SPLIT_MAX_ROWS } : {}) },
+      { store_id: run.store_id, run_id: run.id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning, ...(importSplitAsked(run) ? { maxRows: IMPORT_SPLIT_MAX_ROWS } : {}) },
     )) {
       // Free text inside a Word or a ZIP: only the AI lane reads it.
       if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;

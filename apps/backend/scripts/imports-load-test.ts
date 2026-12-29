@@ -83,14 +83,16 @@ let enMarcha: WorkerMedido | undefined;
 let aMedias: (() => Record<string, unknown>) | undefined;
 /** Las fases que existen, para rechazar un nombre mal escrito en vez de no correr nada y salir en verde. */
 const CONOCIDAS: string[] = [];
+/** Miden solo el hilo lector, en contenedores sueltos. */
+const SIN_WORKER = ['anchos', 'hilo-solo'];
 let murioEn = '';
 /** Si el worker muere a mitad de una fase, lo anota con su última memoria y la fase falla ahí; las que siguen no corren. */
 const fase = (id: string, fn: () => Promise<void>): void => {
   CONOCIDAS.push(id);
   if (!FASES.includes(id)) return;
   it(id, async () => {
-    // `anchos` no usa el worker: ahí no hay muerte que vigilar.
-    const worker = id === 'anchos' ? undefined : enMarcha;
+    // Sin worker no hay muerte que vigilar.
+    const worker = SIN_WORKER.includes(id) ? undefined : enMarcha;
     // Sin línea en la evidencia: esta fase no midió nada.
     if (worker && murioEn) throw new Error(`No corrió: el worker murió en la fase «${murioEn}»`);
     aMedias = undefined;
@@ -369,14 +371,20 @@ class WorkerMedido {
         transacciones: { n: ms.length, p50: ms[Math.floor(ms.length / 2)], p95: ms[Math.floor(ms.length * 0.95)], max: ms.at(-1), con_error: tx.filter((x) => x.error).map((x) => x.error) },
         node_mib: {
           en_uso_tras_limpiar: mayor('limpieza', 'heap'),
+          // Lo que sigue ocupado fuera del heap justo después de limpiar: archivos retenidos, no basura.
+          fuera_tras_limpiar: mayor('limpieza', 'fuera'),
           heap: mayor('memoria', 'heap'),
           fuera_del_heap: mayor('memoria', 'fuera'),
           limpiezas: eventos.filter((x) => x.t === 'limpieza').length,
         },
         pasos: this.pasos(eventos),
+        // Límite de una lectura: 120 s (`xlsxParseTimeoutMs`).
+        lectura_mas_larga_s: eventos.some((x) => x.t === 'lectura') ? seg(mayor('lectura', 'ms')!) : null,
         lecturas: eventos.filter((x) => x.t === 'hilo' || x.t === 'lectura').map(({ en: _en, ...x }) => x),
         ...this.limites(),
         avisos: this.registro.slice(r).slice(0, 8),
+        // Si un producto queda sin inventario por algo distinto del tiempo, aquí queda el error.
+        avisos_inventario: this.registro.slice(r).filter((x) => /stock/i.test(x) && !x.includes('no time left')).slice(0, 8),
       };
     };
   }
@@ -559,7 +567,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     for (const c of [PG, REDIS]) if (docker('ps', '-q', '-f', `name=^${c}$`) === '') throw new Error(`No está corriendo ${c}: prepara el entorno con preparar.sh y las mismas variables B1_PG y B1_REDIS`);
     try { docker('network', 'create', RED); } catch { /* ya estaba */ }
     for (const c of [PG, REDIS]) try { docker('network', 'connect', RED, c); } catch { /* ya estaba */ }
-    if (FASES.every((f) => f === 'anchos')) return; // solo el hilo, sin API ni worker
+    if (FASES.every((f) => SIN_WORKER.includes(f))) return; // solo el hilo, sin API ni worker
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     require(path.join(DIR, precarga))((p: string) => require(p));
     await modelo.abrir();
@@ -707,6 +715,38 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       anotar('anchos', { filas: n(filas), columnas, una_vacia_de_cada: huecos, archivo_mb: +(a.contenido.length / MIB).toFixed(1), descomprimido_mb: Math.round(descomprimido), pasos });
       fs.rmSync(ruta);
     }
+  });
+
+  // Lo que agrega el hilo lector por sí solo: la memoria anónima del contenedor sobre la que había antes de leer,
+  // con el libro ya en memoria. Incluye las librerías que carga el hilo. Para comparar compartido y copiado se suma la
+  // partida: el compartido ya trae su copia, y la del copiado se hace al empezar a leer.
+  fase('hilo-solo', async () => {
+    const leer = publicar('hilo-solo.cjs', `
+      const fs = require('fs');
+      const T = require('src/domains/store/imports/extract/tabular/tabular-worker');
+      const anon = () => Number(/^anon (\\d+)/m.exec(fs.readFileSync('/sys/fs/cgroup/memory.stat', 'utf8'))[1]) / 1048576;
+      (async () => {
+        const [archivo, modo, tamano] = process.argv.slice(2);
+        for (let i = 0; i < 60 && fs.statSync(archivo, { throwIfNoEntry: false })?.size !== +tamano; i++) await new Promise((r) => setTimeout(r, 250));
+        const leido = fs.readFileSync(archivo);
+        const bytes = modo === 'compartido' ? T.sharedBytes(leido) : leido;
+        await new Promise((r) => setTimeout(r, 1000));
+        const partida = anon(); let pico = partida; const reloj = setInterval(() => (pico = Math.max(pico, anon())), 50);
+        const inicio = Date.now(); const o = { archivo: modo, filas: 0 };
+        for await (const t of T.runTabularWorker({ mode: 'xlsx_extract', bytes, heapMb: 512, timeoutMs: 600000, options: { sheetRows: 100002, maxRows: 100000, skipHidden: false } }, (r) => (o.hilo_heap_mib = Math.round(r.peak_heap_bytes / 1048576)))) o.filas += t.rows.length;
+        clearInterval(reloj);
+        console.log('@@' + JSON.stringify({ ...o, partida_mib: Math.round(partida), anon_extra_mib: Math.round(pico - partida), segundos: (Date.now() - inicio) / 1000 }));
+        process.exit(0);
+      })();`);
+    const a = await ancho(n(100_000), 'HILO', 40, 8);
+    const libroAncho = publicar('hilo.xlsx', a.contenido);
+    for (let i = 0; i < Number(process.env.U515_VECES ?? 3); i++) {
+      for (const modo of ['compartido', 'copiado']) {
+        const { stdout } = await promisify(execFile)('docker', ['run', '--rm', ...MONTAJES(dist), '-e', 'U515_SUELTO=1', 'node:20-alpine', 'node', '-r', `/u515/${precarga}`, `/u515/${leer}`, `/u515/${libroAncho}`, modo, String(a.contenido.length)], { maxBuffer: 32 * MIB });
+        anotar('hilo-solo', { columnas: 40, ...JSON.parse(stdout.split('\n').find((l) => l.startsWith('@@'))!.slice(2)) });
+      }
+    }
+    fs.rmSync(path.join(DIR, libroAncho));
   });
 
   // ── F2: 10.000 de principio a fin ──

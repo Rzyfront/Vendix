@@ -17,8 +17,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
 import { getQueueToken } from '@nestjs/bullmq';
-import { Global, Module } from '@nestjs/common';
+import { Global, Logger, Module } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
+import * as AdmZip from 'adm-zip';
 import * as XLSX from 'xlsx';
 import { ClassifierClientService } from '../../../../ai-engine/classifier/classifier-client.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -492,11 +493,42 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await rowsOf(run)).toHaveLength(3);
     // Once for the columns and once for the rows.
     const given = extract.mock.calls.map(([input]) => input.buffer!);
+    extract.mockRestore();
     expect(given.length).toBeGreaterThanOrEqual(2);
     for (const bytes of given) {
       expect(bytes.buffer).toBeInstanceOf(SharedArrayBuffer);
       expect(bytes.equals(file)).toBe(true);
     }
+  });
+
+  it('un .xlsx con una hoja dañada dice cuál no se pudo leer, no que está vacía, y el aviso trae la importación (u5-52)', async () => {
+    const zip = new AdmZip(xlsx({ Productos: [PRODUCT_HEADERS, ...products(20)], Notas: [['a'], ['b']] }));
+    const part = 'xl/worksheets/sheet1.xml';
+    // A shared string that does not exist.
+    zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<c r="A6"[^>]*>.*?<\/c>/s, '<c r="A6" t="s"><v>999999</v></c>')));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const run = await analyzed(a, { 'productos.xlsx': zip.toBuffer(), 'clientes.csv': csv(customers(3)) });
+    const message = 'No pudimos leer la hoja «Productos» porque está dañada. Abre el archivo en Excel, guárdalo de nuevo y vuelve a subirlo.';
+    const damaged = (await sourcesOf(run)).find((s) => s.file_name === 'productos.xlsx')!;
+    expect((await runOf(run)).error_detail.sources).toEqual([{ source_id: damaged.id, code: 'file_unreadable', message }]);
+    const said = warn.mock.calls.map(([text]) => String(text)).filter((text) => text.includes('leído entero'));
+    expect(said.length).toBeGreaterThan(0);
+    for (const text of said) expect(text).toContain(`importación ${run.id})`);
+    // The other file goes on.
+    expect((await tablesOf(run)).map((t) => [t.target_key, t.row_count])).toEqual([['customers', 3]]);
+  });
+
+  it('un .xlsx poco usual que sí se lee: el aviso de las dos lecturas trae la importación (u5-52)', async () => {
+    const zip = new AdmZip(xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] }));
+    const part = 'xl/worksheets/sheet1.xml';
+    // The last row without its end.
+    zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<\/row>(?=<\/sheetData>)/, '')));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const run = await analyzed(a, { 'productos.xlsx': zip.toBuffer() });
+    expect(await rowsOf(run)).toHaveLength(3);
+    const said = warn.mock.calls.map(([text]) => String(text)).filter((text) => text.includes('leído entero'));
+    expect(said.filter((text) => text.includes(`(xlsx_count, importación ${run.id})`))).toHaveLength(1);
+    expect(said.filter((text) => text.includes(`(xlsx_extract, importación ${run.id})`)).length).toBeGreaterThanOrEqual(2);
   });
 
   it('una tabla que nadie reconoce se guarda para consulta; con «Cambiar destino» llega con todas sus filas y se mapea a mano (u6-03)', async () => {

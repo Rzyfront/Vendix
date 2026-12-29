@@ -146,6 +146,7 @@ const EXPECTED_BY_ROLE: Record<string, string[]> = {
     'store:imports:revert',
     'store:imports:archive:read',
     'store:imports:archive:delete',
+    'store:imports:archive:export',
   ],
   owner: [
     'store:imports:use',
@@ -153,12 +154,14 @@ const EXPECTED_BY_ROLE: Record<string, string[]> = {
     'store:imports:revert',
     'store:imports:archive:read',
     'store:imports:archive:delete',
+    'store:imports:archive:export',
   ],
   admin: [
     'store:imports:use',
     'store:imports:read',
     'store:imports:revert',
     'store:imports:archive:read',
+    'store:imports:archive:export',
   ],
   manager: ['store:imports:use', 'store:imports:read', 'store:imports:revert'],
   supervisor: [],
@@ -184,7 +187,7 @@ describe('Importador · permisos store:imports:* y panel_ui settings_imports (T0
   });
   afterEach(() => logSpy.mockRestore());
 
-  it('siembra los cinco permisos con su ruta y método, sin chocar con otra fila', async () => {
+  it('siembra los seis permisos con su ruta y método, sin chocar con otra fila', async () => {
     const fake = fakeSeedClient();
     await seedPermissionsAndRoles(fake.client as any);
 
@@ -207,6 +210,7 @@ describe('Importador · permisos store:imports:* y panel_ui settings_imports (T0
         '/api/store/imports/:public_id/sources/:source_id/original',
         false,
       ],
+      ['store:imports:archive:export', 'POST', '/api/store/imports/archive/:archive_id/export', false],
     ]);
   });
 

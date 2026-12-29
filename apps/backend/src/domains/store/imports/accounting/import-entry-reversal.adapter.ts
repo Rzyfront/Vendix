@@ -63,6 +63,12 @@ export interface ImportEntryReversalInput {
    * closed month of the current year is reversed with today's date (P-FQ6.2 B).
    */
   open_period_only?: boolean;
+  /**
+   * PERLA-U311 N1: the reversal goes to the period and the date of the
+   * ORIGINAL, whatever month its chain went through, and that month has to be
+   * open (`undoPlaces` says when it is this and when the last one's).
+   */
+  at_original?: boolean;
 }
 
 /** Decision of the read-only check (also the preview of u3-13). */
@@ -406,7 +412,7 @@ async function copyReversedLines(
     importScopedSql`INSERT INTO accounting_entry_lines (entry_id, account_id, description, debit_amount, credit_amount,
         third_party_id, third_party_type, third_party_name, third_party_tax_id, third_party_dv, third_party_document_type,
         store_id, cost_center_id, created_at)
-      SELECT r.id, l.account_id, btrim('Reversal: ' || COALESCE(l.description, ''), ${JS_WHITESPACE}::text), l.credit_amount, l.debit_amount,
+      SELECT r.id, l.account_id, left(btrim('Reversal: ' || COALESCE(l.description, ''), ${JS_WHITESPACE}::text), 500), l.credit_amount, l.debit_amount,
         l.third_party_id, l.third_party_type, l.third_party_name, l.third_party_tax_id, l.third_party_dv, l.third_party_document_type,
         COALESCE(l.store_id, e.store_id), l.cost_center_id, (now() AT TIME ZONE 'UTC')
       FROM accounting_entries e
@@ -620,9 +626,12 @@ export class ImportEntryReversalAdapter {
     if ((chain.kind === 'live') !== (goal === 'revert')) {
       return { kind: 'already_reverted', reversal_entry_id: chain.last_id };
     }
-    const entry =
-      chain.last_id === original.id ? original : await this.loadEntry({ ...input, entry_id: chain.last_id }, tx);
-    return entry ? { entry } : { kind: 'not_found' };
+    if (chain.last_id === original.id) return { entry: original };
+    const last_entry = await this.loadEntry({ ...input, entry_id: chain.last_id }, tx);
+    if (!last_entry) return { kind: 'not_found' };
+    // The one to void is the last; when and where, and what is checked of that month, are of the original.
+    const { entry_date, fiscal_period_id, fiscal_period } = original;
+    return { entry: input.at_original ? { ...last_entry, entry_date, fiscal_period_id, fiscal_period } : last_entry };
   }
 
   private async loadEntry(
@@ -715,7 +724,7 @@ export class ImportEntryReversalAdapter {
       };
     }
 
-    if (input.open_period_only) {
+    if (input.open_period_only || input.at_original) {
       return {
         kind: 'blocked',
         reason: 'period_closed',

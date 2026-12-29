@@ -8,9 +8,10 @@ import { IMPORT_SKIP_CHOICE } from '../classify/cascade/target-labels';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { documentTablePage } from '../extract/document/document-check.types';
 import type { NormalizedColumn, NormalizedTable } from '../normalize/normalize.types';
+import { positionalHeader } from '../normalize/layout-detection';
 import { NORMALIZER_DEFAULT_LOCALE, NORMALIZER_SAMPLE_ROWS, TableNormalizer } from '../normalize/table-normalizer';
 import { toImportRunContext } from '../runs/import-run.view';
-import { isStructuralOp, readLayoutOps, readRaw } from '../staging/staging-layout';
+import { isStructuralOp, readColumnMap, readLayoutOps, readRaw } from '../staging/staging-layout';
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
@@ -46,7 +47,8 @@ const choiceOf = (t: AiTable): string => JSON.stringify([isIgnored(t) ? t.status
  * It does not classify: it hands ONE page of each group (`ai-table-groups.ts`)
  * to the same cascade the spreadsheets use, with rows of all of its pages as
  * the sample, and gives its answer to the rest. A page read later follows what
- * its group already is. The group ends with its module, or with one open card.
+ * its group already is, unless it has a question of its own: that one is for
+ * the person. The group ends with its module, or with one open card.
  *
  * Every step can be repeated (a job that died, a resume): a table already
  * classified is not sent again, a call paid twice has the same charge id, and
@@ -76,17 +78,21 @@ export class ImportAiTablesService {
     const tables = await this.tablesOf(run.id);
     if (!tables.some(isAiTable)) return;
     const sources = new Map((await this.sourcesOf(run.id)).map((s) => [s.id, s]));
-    const waits = (t: AiTable) => (sources.get(t.source_id)?.pages_pending ?? []).includes(documentTablePage(t) ?? 0);
+    const waits = waitsForAi(sources);
     /** Half read: its rows leave if the person does not read it again. */
     const loose = (t: AiTable) => waits(t) || failedPages(sources.get(t.source_id)?.pages_failed_ai).includes(documentTablePage(t) ?? 0);
     const skip = new Set(reading ? tables.filter(waits).map((t) => t.id) : []);
+    await this.countColumns(run, tables.filter((t) => !skip.has(t.id)));
 
     let previous: Pick<CascadeRunResult, 'k_bad_answers' | 'k_stopped'> = {};
     for (const group of aiTableGroups(tables)) {
-      const pages = group.filter((t) => !skip.has(t.id));
-      const fresh = pages
-        .filter((t) => isUndecided(t) && !isClassified(t))
+      const unclassified = group
+        .filter((t) => !skip.has(t.id) && isUndecided(t) && !isClassified(t))
         .sort((x, y) => Number(loose(x)) - Number(loose(y)) || (x.id < y.id ? -1 : 1));
+      if (!unclassified.length) continue;
+      const asking = await this.cards.asked(run.id, group.filter(isUndecided).map((t) => t.id), 'target');
+      // A page with its own question is answered by the person, not by its siblings.
+      const fresh = unclassified.filter((t) => !asking.has(t.id));
       if (!fresh.length) continue;
       await checkpoint?.();
       const known = group.filter((t) => isClassified(t) && !isLeftOutByPerson(t));
@@ -98,7 +104,7 @@ export class ImportAiTablesService {
         continue;
       }
       // The person left out the ones there were, or is already being asked.
-      if (group.some(isLeftOutByPerson) || (await this.cards.asked(run.id, group.filter(isUndecided).map((t) => t.id), 'target')).size) continue;
+      if (group.some(isLeftOutByPerson) || asking.size) continue;
       const [first, ...rest] = fresh;
       try {
         const { k_bad_answers, k_stopped } = await this.runCascade(run, first, fresh, sources.get(first.source_id), previous);
@@ -137,6 +143,41 @@ export class ImportAiTablesService {
     if (!run) return;
     await this.classifyStopped(run);
     await this.staging.checkDocuments(run);
+  }
+
+  /**
+   * The run went back to the person without the rows of a page half read: the
+   * tables that lost some and the totals of each document are checked again
+   * with what stays (u5-46).
+   */
+  async recheckStopped(runId: number): Promise<void> {
+    const run = (await this.prisma.import_runs.findFirst({ where: { id: runId, status: 'needs_input' } })) as StagingRunRecord | null;
+    if (!run) return;
+    const waits = waitsForAi(new Map((await this.sourcesOf(run.id)).map((s) => [s.id, s])));
+    await this.validate(run, new Set((await this.tablesOf(run.id)).filter(waits).map((t) => t.id)));
+    await this.staging.checkDocuments(run);
+  }
+
+  /**
+   * How many columns a table without names has, when the reader did not say it
+   * (no titles, or fewer than its cells): pages are one question only with the
+   * same number of them.
+   */
+  private async countColumns(run: StagingRunRecord, tables: readonly AiTable[]): Promise<void> {
+    for (const table of tables) {
+      if (!isAiTable(table) || !isUndecided(table) || isClassified(table) || hasNamedColumns(table)) continue;
+      const rows = await this.cellsOf(run, table.id, NORMALIZER_SAMPLE_ROWS);
+      const width = Math.max(0, ...rows.map((cells) => cells.length));
+      const known = readColumnMap(table.column_map);
+      const missing = Array.from({ length: width }, (_, i) => i).filter((i) => !known.some((c) => c.column_index === i));
+      if (!missing.length) continue;
+      const column_map = [...known, ...missing.map((i) => ({ column_index: i, header: positionalHeader(i), field: null, decided_by: 'llm' }))];
+      await this.prisma.import_tables.updateMany({
+        where: { id: table.id, run_id: run.id, target_key: null, run: { is: { status: 'analyzing', revision: run.revision } } },
+        data: { column_map: json(column_map) },
+      });
+      table.column_map = column_map as unknown as AiTable['column_map'];
+    }
   }
 
   /** The same cascade of the spreadsheets, over one table that speaks for its group. */
@@ -190,13 +231,7 @@ export class ImportAiTablesService {
     const rows: string[][] = [];
     for (const { id } of group) {
       if (rows.length >= NORMALIZER_SAMPLE_ROWS) break;
-      const read = (await this.prisma.import_staging_rows.findMany({
-        where: { run_id: run.id, table_id: id },
-        orderBy: { row_number: 'asc' },
-        take: NORMALIZER_SAMPLE_ROWS - rows.length,
-        select: { raw: true },
-      })) as { raw: unknown }[];
-      rows.push(...read.map((row) => readRaw(row.raw).cells.map((cell) => String(cell ?? ''))));
+      rows.push(...(await this.cellsOf(run, id, NORMALIZER_SAMPLE_ROWS - rows.length)));
     }
     const named = aiTableHeaders(table);
     const width = Math.max(named.length, ...rows.map((cells) => cells.length));
@@ -222,6 +257,16 @@ export class ImportAiTablesService {
         cells: headers.map((_, i) => row.cells[at.get(i)?.index ?? -1] ?? { raw: '', value: null }),
       })),
     };
+  }
+
+  private async cellsOf(run: StagingRunRecord, tableId: bigint, take: number): Promise<string[][]> {
+    const read = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: tableId },
+      orderBy: { row_number: 'asc' },
+      take,
+      select: { raw: true },
+    })) as { raw: unknown }[];
+    return read.map((row) => readRaw(row.raw).cells.map((cell) => String(cell ?? '')));
   }
 
   /**
@@ -319,6 +364,12 @@ export class ImportAiTablesService {
     })) as unknown as AiSource[];
   }
 }
+
+/** Its page still waits for the AI. */
+const waitsForAi =
+  (sources: ReadonlyMap<number, AiSource>) =>
+  (t: AiTable): boolean =>
+    (sources.get(t.source_id)?.pages_pending ?? []).includes(documentTablePage(t) ?? 0);
 
 const failedPages = (value: unknown): number[] =>
   (Array.isArray(value) ? value : []).flatMap((f) => (isRecord(f) && typeof f.page === 'number' ? [f.page] : []));

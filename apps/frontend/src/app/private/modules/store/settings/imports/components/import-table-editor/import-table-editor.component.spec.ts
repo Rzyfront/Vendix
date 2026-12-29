@@ -195,8 +195,8 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
         ],
       }),
     ]);
-    expect(cell(1, 3).querySelector('.line-through')!.textContent).toBe('45000');
-    expect(cell(1, 3).textContent).toContain('48000');
+    expect(cell(1, 3).querySelector('.line-through')!.textContent).toBe('$45.000');
+    expect(cell(1, 3).textContent).toContain('$48.000');
   });
 
   it('excluir, incluir y Alt+↓', async () => {

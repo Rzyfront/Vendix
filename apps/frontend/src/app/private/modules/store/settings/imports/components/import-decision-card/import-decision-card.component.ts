@@ -54,9 +54,6 @@ const plugCode = (value: string | null): string | null => PLUG_VALUE.exec(value 
 const PREFIXES_MAX = 20;
 const PREFIX_LENGTHS = [10, 4, 2, 1];
 
-/** How the server says, in the card, that this person cannot revert any load (`journal-entries.plan.ts`). */
-const MAY_NOT_VOID = 'No tienes permiso para anular asientos';
-
 const MAPPING_ROUTE = '/admin/accounting/account-mappings';
 
 let nextId = 0;
@@ -84,7 +81,7 @@ let nextId = 0;
   host: { class: 'block' },
   template: `
     <section
-      class="flex flex-col gap-3 rounded-2xl border bg-surface p-3 md:p-4"
+      class="flex flex-col gap-3 rounded-2xl border bg-surface p-4"
       [class]="high() ? 'border-warning/25' : 'border-border'"
       [attr.aria-labelledby]="titleId"
       [attr.data-kind]="decision().kind"
@@ -136,10 +133,17 @@ let nextId = 0;
           [attr.aria-invalid]="missing() ? 'true' : null"
         >
           @for (option of radios(); track option.value) {
-            <label class="flex min-h-8 cursor-pointer items-start gap-2 text-sm text-text-primary">
+            <label
+              class="flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 text-sm text-text-primary transition-colors focus-within:ring-2 focus-within:ring-primary/20"
+              [class]="
+                selected() === option.value
+                  ? 'border-primary/25 bg-primary/10'
+                  : 'border-border hover:bg-primary/5'
+              "
+            >
               <input
                 type="radio"
-                class="mt-1 accent-primary"
+                class="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                 [name]="groupName"
                 [value]="option.value"
                 [checked]="selected() === option.value"
@@ -389,7 +393,8 @@ export class ImportDecisionCardComponent {
   );
   /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick, nor does not being allowed to revert. */
   readonly stockLoads = computed(() => {
-    if (String(this.decision().details?.['message'] ?? '').includes(MAY_NOT_VOID)) return [];
+    // Whether this person may void entries (`journal-entries.plan.ts`); a card saved before it was sent does not say.
+    if (this.decision().details?.['can_void'] === false) return [];
     if (this.decision().kind !== 'auto_entries_overlap' || !this.options().some((option) => importAutoEntriesAnswer(option.value)?.stock)) return [];
     const loads = this.listOf('groups') as ImportStockLoad[];
     return loads.length > 1 || loads.some((load) => !load.selected) ? loads : [];

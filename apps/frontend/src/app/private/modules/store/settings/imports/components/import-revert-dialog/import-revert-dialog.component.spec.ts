@@ -14,6 +14,7 @@ import { importReviewProviders, importTableFixture } from '../../pages/run/revie
 import type { ImportRevertRetry } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
 import { ImportRevertDialogComponent } from './import-revert-dialog.component';
+import { canUndoImport } from './import-revert-model';
 import { importRevertBlockedFixture, importRevertPreviewFixture, importRevertRecordsFixture } from './import-revert.testing';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -845,5 +846,15 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
     for (const icon of ['lock', 'shield-alert', 'rotate-ccw', 'check-circle', 'info', 'alert-triangle', 'alert-circle', 'refresh-cw', 'loader-2', 'landmark']) {
       expect(Object.keys(ICON_REGISTRY)).toContain(icon);
     }
+  });
+});
+
+describe('«Deshacer» en una importación ya deshecha (u5-33)', () => {
+  const offered = (patch: Partial<ImportRunView>): boolean => canUndoImport(productsRun({ status: 'reverted', ...patch }), () => true);
+
+  it('solo si algo de ella volvió a contar, y dentro del plazo', () => {
+    expect(offered({})).toBe(false);
+    expect(offered({ counts_again: true })).toBe(true);
+    expect(offered({ counts_again: true, undo_until: '2020-01-01T00:00:00.000Z' })).toBe(false);
   });
 });

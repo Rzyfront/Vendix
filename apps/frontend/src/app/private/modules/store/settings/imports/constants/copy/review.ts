@@ -31,8 +31,56 @@ const HEADER_NAMES: Readonly<Record<string, string>> = {
 /** Stock of several stores posts to the accounts of each one: together, or with one side in common, there is no pair to name. */
 const entryAccounts = (debit: string, credit: string): string => (debit && credit ? `: ${debit} contra ${credit}` : '');
 
+/** What the title counts when everything goes to one module. */
+const FOUND_NAMES: Readonly<Record<string, readonly [string, string]>> = {
+  products: ['producto', 'productos'],
+  customers: ['cliente', 'clientes'],
+  suppliers: ['proveedor', 'proveedores'],
+};
+
+const listOf = (names: readonly string[]): string => {
+  const shown = names.slice(0, 3).map((name) => `«${name}»`);
+  const more = names.length - shown.length;
+  if (more > 0) return `${shown.join(', ')} y ${more} más`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} y ${shown[shown.length - 1]}` : shown[0];
+};
+
+/** «El valor de «Cantidad» no es un número entero.» → «Usa un número entero»: the cell already says which data it is. */
+export function importCellError(message: string): string {
+  const type = /^El valor de «.+» no es (.+)\.$/.exec(message)?.[1];
+  if (!type) return message;
+  if (type === 'un número entero') return 'Usa un número entero';
+  if (type === 'un número' || type === 'un valor monetario') return 'Escribe solo números';
+  return type === 'válido' ? 'Este dato no es válido' : `Escribe ${type}`;
+}
+
+/** The same words of the cell, with the data they are about: «Cantidad»: usa un número entero. */
+export function importGroupError(message: string): string {
+  const field = /^El valor de («.+») no es .+\.$/.exec(message)?.[1];
+  if (!field) return message;
+  const text = importCellError(message);
+  return `${field}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+}
+
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',
+  found: (rows: number, target: ImportTargetKey | null): string => {
+    const [one, many] = FOUND_NAMES[target ?? ''] ?? ['registro', 'registros'];
+    return `Encontré ${plural(rows, one, many)}`;
+  },
+  foundIn: (modules: number): string => `Encontré ${plural(modules, 'módulo', 'módulos')}`,
+  foundInHint: (files: number, rows: number): string =>
+    `${plural(files, 'archivo', 'archivos')} · ${plural(rows, 'registro', 'registros')}. Toca cualquiera para revisarlo`,
+  /** Before any table, with several modules. */
+  panorama: {
+    loads: 'Queda funcionando en Vendix',
+    kept: 'Queda guardado o aún no se carga',
+    records: (n: number): string => plural(n, 'registro', 'registros'),
+    ready: 'Listo',
+    toFix: (n: number): string => `${importThousands(n)} por corregir`,
+    toAnswer: 'Por responder',
+    back: 'Todos los módulos',
+  },
 
   // Draft
   savedUntil: (when: string): string => `Borrador guardado hasta el ${when}`,
@@ -62,6 +110,7 @@ export const IMPORT_REVIEW_COPY = {
     `Trajiste ${module.toLowerCase()} en más de un archivo: los que se llaman igual se avisan dentro de un mismo archivo, no entre archivos`,
 
   // Summary
+  changeColumns: 'Cambiar columnas',
   summaryLabel: 'Resumen de lo que encontramos',
   summary: {
     create: 'Se crean',
@@ -145,9 +194,22 @@ export const IMPORT_REVIEW_COPY = {
   useTemplate: 'Usar Carga con plantilla',
 
   // Decisions
-  decisionsTitle: (n: number): string => (n === 1 ? 'Necesitamos 1 decisión' : `Necesitamos ${n} decisiones`),
-  decidedTitle: (n: number, allByVendix: boolean): string =>
-    `${plural(n, 'decisión tomada', 'decisiones tomadas')}${allByVendix ? ' por Vendix' : ''}`,
+  questionOf: (n: number, total: number, module: string): string =>
+    `Pregunta ${n} de ${total}${module ? ` · ${module}` : ''}`,
+  answeredAll: (n: number): string => `Ver las ${importThousands(n)}`,
+  questionPrevious: 'Pregunta anterior',
+  questionNext: 'Pregunta siguiente',
+  questionsHint: 'Lo demás ya lo reconocí.',
+  fixTitle: 'Casi listo',
+  errorsHint: 'Corrige lo que está en rojo o déjalo por fuera.',
+  thenErrorsHint: 'Después corrige lo que está en rojo o déjalo por fuera.',
+  blockedHint: 'Falta resolver lo que ves en los avisos.',
+  readyTitle: 'Todo en orden',
+  readyHint: 'Dale una mirada a la tabla y carga cuando quieras.',
+  saveHint: 'Guarda el archivo para conservarlo completo.',
+  answeredTitle: 'Ya respondiste',
+  recognizedTitle: 'Lo que ya reconocí',
+  decisionsTitle: (n: number): string => (n === 1 ? 'Te hago una pregunta' : `Te hago ${n} preguntas`),
   change: 'Cambiar',
   changeOf: (what: string): string => `Cambiar ${what}`,
   saveDecision: 'Guardar decisión',
@@ -246,8 +308,11 @@ export const IMPORT_REVIEW_COPY = {
   doubtfulFormat: 'Hay columnas con un formato dudoso: revísalas en Columnas',
 
   // Columns
-  columnsModalTitle: 'Columnas',
-  columnsModalSubtitle: 'Elige a qué dato corresponde cada columna de tu archivo',
+  columnsModalTitle: 'Así entendí tu archivo',
+  columnsModalSubtitle: (known: number, total: number): string =>
+    `Reconocí ${known} de ${plural(total, 'columna', 'columnas')}. Cambia la que no esté bien`,
+  columnsHead: { file: 'En tu archivo', sample: 'Ejemplo', field: 'En Vendix' },
+  columnState: { used: 'Se importa', out: 'No se importa', open: 'Falta elegir' },
   columnSamples: (samples: readonly string[]): string => (samples.length ? samples.join(' · ') : 'Sin datos en las primeras filas'),
   columnSelect: (header: string): string => `Dato de la columna «${header}»`,
   columnPlaceholder: 'Elige un dato',
@@ -260,7 +325,7 @@ export const IMPORT_REVIEW_COPY = {
   filtersLabel: 'Filtrar filas',
   filters: {
     all: 'Todas',
-    error: 'Con errores',
+    error: 'Por corregir',
     warning: 'Con dudas',
     repeated: 'Repetidos en el archivo',
     create: 'Nuevos',
@@ -279,6 +344,15 @@ export const IMPORT_REVIEW_COPY = {
   rowActions: 'Acciones',
   noRows: 'No hay filas con este filtro',
   noRowsAtAll: 'Esta tabla no tiene filas',
+  /** Categories and brands the load creates, once for all the rows on screen. */
+  creates: (groups: readonly { noun: string; names: readonly string[] }[], everything: boolean): string => {
+    const parts = groups.map(({ noun, names }) =>
+      names.length === 1 ? `la ${noun} ${listOf(names)}` : `las ${noun}s ${listOf(names)}`,
+    );
+    const all = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}` : parts[0];
+    const verb = groups.length === 1 && groups[0].names.length === 1 ? 'se crea' : 'se crean';
+    return everything ? `También ${verb} ${all}` : `En estas filas también ${verb} ${all}`;
+  },
   ignoredColumns: (n: number): string =>
     `${plural(n, 'columna no se importa', 'columnas no se importan')}: ${n === 1 ? 'la ves' : 'las ves'} en Columnas`,
   undecidedColumn: 'Elige qué es',
@@ -523,6 +597,9 @@ export const IMPORT_REVIEW_COPY = {
   // Relations
   relations: {
     title: 'Lo que encontramos',
+    /** Beside the modules, which already have their own cards. */
+    linksTitle: 'Cómo se relaciona',
+    linksSummary: (n: number): string => plural(n, 'relación', 'relaciones'),
     summary: (n: number): string => plural(n, 'módulo', 'módulos'),
     records: (n: number): string => plural(n, 'registro', 'registros'),
     edge: (from: string, to: string): string => `${from} usa ${to}`,
@@ -587,10 +664,20 @@ export const IMPORT_REVIEW_COPY = {
 
   // Bar
   barLabel: 'Pendientes y carga',
-  errorsCount: (n: number): string => plural(n, 'error', 'errores'),
-  decisionsCount: (n: number): string => plural(n, 'decisión', 'decisiones'),
+  counters: (errors: number, decisions: number): string =>
+    [
+      decisions && plural(decisions, 'pregunta por responder', 'preguntas por responder'),
+      errors && plural(errors, 'fila con error quedará por fuera', 'filas con error quedarán por fuera'),
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Sin pendientes',
   nextPending: 'Siguiente pendiente',
-  load: (n: number): string => (n > 0 ? `Cargar ${plural(n, 'registro', 'registros')}` : 'Cargar registros'),
+  nextWord: 'Siguiente',
+  pendingWord: 'pendiente',
+  load: (n: number, target: ImportTargetKey | null = null): string => {
+    const [one, many] = FOUND_NAMES[target ?? ''] ?? ['registro', 'registros'];
+    return n > 0 ? `Cargar ${plural(n, one, many)}` : 'Cargar registros';
+  },
   saveFile: 'Guardar archivo',
 } as const;
 
@@ -733,6 +820,15 @@ const MESSAGE_CARDS: Readonly<Partial<Record<ImportDecisionView['kind'], ImportD
     title: 'Vendix ya contabilizó asientos automáticos en esos periodos',
     name: 'Asientos automáticos',
   },
+  journal_repeated: { title: 'Hay asientos que ya cargaste con otra importación', name: 'Asientos repetidos' },
+  stock_difference: {
+    title: 'Tus asientos no traen completo el inventario inicial que reemplazaron',
+    name: 'Diferencia de inventario',
+  },
+  portfolio_overlap: {
+    title: 'Tu cartera de apertura y tus asientos históricos mueven la misma cuenta: contaría dos veces',
+    name: 'Cartera y asientos históricos',
+  },
   puc_seed: {
     title: 'Tu tienda no tiene plan de cuentas: sembraremos el PUC colombiano y lo completaremos con tu archivo. La siembra no se deshace',
     name: 'Plan de cuentas',
@@ -855,12 +951,28 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
   opening_exists: 'Los saldos iniciales quedarán dos veces',
   opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
+  journal_repeated: 'Esos asientos quedarán contados dos veces',
+  stock_difference: 'El inventario quedará con esa diferencia, que ajusta tu contador, y podrás cerrar el mes',
+  portfolio_overlap: 'Esa cuenta de cartera quedará con los dos valores sumados',
   puc_leaf_with_entries: 'La cuenta tiene movimientos y pasará a agrupar subcuentas',
   puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
 };
 
+/** Answers of `portfolio_overlap` that carry amounts, read like the server does (`accounting/portfolio-overlap.ts`). */
+const PORTFOLIO_INCLUDED = /^included:(-?\d+\.\d{2}):(\d+\.\d{2})$/;
+const PORTFOLIO_POST = /^post:(-?\d+\.\d{2})$/;
+function needsTypedPortfolio(value: string): boolean {
+  if (value.startsWith('load:')) return true;
+  const [, entries, documents] = PORTFOLIO_INCLUDED.exec(value) ?? [];
+  if (entries !== undefined) return entries !== documents;
+  return Number(PORTFOLIO_POST.exec(value)?.[1] ?? 0) > 0;
+}
+
 export function importTypedConsequence(decision: Pick<ImportDecisionView, 'kind' | 'details'>, value: string | null = null): string {
   if (repeatsDocuments(decision)) return 'Esos documentos quedarán dos veces en Cartera';
+  if (decision.kind === 'portfolio_overlap' && PORTFOLIO_INCLUDED.test(value ?? '')) {
+    return 'La cartera se carga sin asiento y la cuenta quedará con esa diferencia, que ajusta tu contador';
+  }
   if (decision.kind !== 'auto_entries_overlap') return TYPED_CONSEQUENCE[decision.kind] ?? '';
   const answer = importAutoEntriesAnswer(value);
   return [
@@ -921,6 +1033,12 @@ export function importNeedsTyped(
     case 'opening_double_count':
     case 'opening_overlap':
       return value === 'load_anyway';
+    case 'journal_repeated':
+      return value.startsWith('load_anyway:');
+    case 'stock_difference':
+      return true;
+    case 'portfolio_overlap':
+      return needsTypedPortfolio(value);
     case 'result_accounts':
       return value === 'load_december';
     case 'auto_entries_overlap': {

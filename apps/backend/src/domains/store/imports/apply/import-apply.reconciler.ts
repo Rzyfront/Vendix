@@ -15,7 +15,7 @@ import {
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
 import { importCancelAsked } from '../common/import-cancel-signal';
-import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
@@ -25,7 +25,8 @@ import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './
 import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
 import { importTablesToWithdraw } from '../adapters/import-approval-marks';
 import type { ImportApplyHandler } from './import-apply.types';
-import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from './import-archive-job';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE, IMPORT_ARCHIVE_ORIGINAL_KEY } from '../archive/import-archive.repository';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey, readArchiveTries, writeArchiveTries } from './import-archive-job';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -710,11 +711,29 @@ export class ImportApplyReconciler {
     if (run.archive_status === 'pending') return this.archives!.enqueue(run);
     const wait = importArchiveGuardKey(run.public_id);
     if (await this.redis.get(wait).catch(() => null)) return false;
-    const tries = Number(await this.redis.get(importArchiveTriesKey(run.public_id)).catch(() => null)) || 0;
-    // `writing` without a job: its worker died. With one, nothing is asked nor counted.
-    if (!(await this.archives!.enqueue(run, run.archive_status === 'writing' ? tries + 1 : 0))) return false;
-    await this.redis.set(wait, '1', 'EX', importArchiveBackoffSeconds(tries)).catch(() => null);
-    await this.redis.set(importArchiveTriesKey(run.public_id), String(tries + 1), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
+    if (run.archive_status === 'failed') {
+      // Nobody can read its original: it waits, however long, until the import changes (`pending`).
+      const unreadable = await this.tx.base().import_archives.findMany({
+        where: tenantWhere(
+          { store_id: run.store_id },
+          { run_id: run.id, table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, status: 'failed', row_count: { gt: 0 } },
+        ),
+        select: { row_count: true, source: { select: { archive_deleted_at: true } } },
+      });
+      // Once its owner deletes it there is nothing left to read, and the next attempt closes the archive.
+      const stopped = unreadable.every((a) => a.row_count >= IMPORT_ARCHIVE_MAX_UNREADABLE && a.source.archive_deleted_at === null);
+      if (unreadable.length > 0 && stopped) {
+        await this.redis.set(wait, '1', 'EX', ARCHIVE_BACKOFF_MAX_SECONDS).catch(() => null);
+        return false;
+      }
+    }
+    const before = readArchiveTries(await this.redis.get(importArchiveTriesKey(run.public_id)).catch(() => null));
+    // `writing` without a job: its worker died. `failed` ended with its word, so the cuts in a row start again.
+    const after = { tries: before.tries + 1, cuts: run.archive_status === 'writing' ? before.cuts + 1 : 0 };
+    // With a job alive, nothing is asked nor counted.
+    if (!(await this.archives!.enqueue(run, after.cuts))) return false;
+    await this.redis.set(wait, '1', 'EX', importArchiveBackoffSeconds(before.tries)).catch(() => null);
+    await this.redis.set(importArchiveTriesKey(run.public_id), writeArchiveTries(after), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
     return true;
   }
 

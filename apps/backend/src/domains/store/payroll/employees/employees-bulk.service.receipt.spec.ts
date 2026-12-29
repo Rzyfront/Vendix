@@ -414,7 +414,24 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
    */
   describe('writer → adaptador → recibo del deshacer', () => {
     const applyCtx = {
-      tx: { $queryRaw: jest.fn(async () => []) },
+      tx: {
+        $queryRaw: jest.fn(async () => []),
+        // The accounts the organization already had, which the adapter reads
+        // before the writer touches them.
+        users: {
+          findMany: jest.fn(async () =>
+            existingUser
+              ? [{
+                  id: existingUser.id,
+                  main_store_id: userDefaults.main_store_id,
+                  user_settings: userDefaults.app_type === null ? null : { app_type: userDefaults.app_type },
+                  user_roles: [],
+                  store_users: storeUserExists ? [{ id: 1 }] : [],
+                }]
+              : [],
+          ),
+        },
+      },
       snapshot: {
         run_id: 1, public_id: 'p', store_id: STORE_ID, organization_id: ORG_ID, user_id: 11,
         roles: [], permissions: [], request_id: 'r',
@@ -429,7 +446,9 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       },
     };
     const load = async () => {
-      const target = new EmployeesImportTarget({} as never, service);
+      // The page mark is kept outside `ctx.tx`; this page was never cut.
+      const marks = { withoutScope: () => ({ $queryRaw: async () => [] }) };
+      const target = new EmployeesImportTarget(marks as never, service);
       const [result] = await RequestContextService.runIsolated(
         { store_id: STORE_ID, organization_id: ORG_ID, user_id: 11 } as never,
         () => target.applyPage([stagingRow] as never, applyCtx as never),

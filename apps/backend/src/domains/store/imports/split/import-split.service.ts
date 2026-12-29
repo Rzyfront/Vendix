@@ -780,7 +780,7 @@ export class ImportSplitService implements ImportSplitStage {
       if (NOT_COUNTED.test(source.file_name)) continue;
       try {
         const buffer = await downloadSource(this.s3, source);
-        const rows = countedImportRows(await verifyImportSource({ buffer, file_name: source.file_name, mime: source.mime }, { signal }));
+        const rows = countedImportRows(await verifyImportSource({ buffer, file_name: source.file_name, mime: source.mime }, { signal, run_id: run.id }));
         if (rows === null) continue;
         await this.prisma.import_sources.updateMany({
           where: { id: source.id, row_count_estimate: null, run: { is: { status: 'uploaded' } } },

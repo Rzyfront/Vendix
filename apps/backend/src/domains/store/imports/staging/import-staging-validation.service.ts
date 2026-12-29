@@ -210,8 +210,8 @@ const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPEN
 
 /** Opening receivables and payables (u3-12), and what each one looks at in the other tables of the run. */
 const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
-  receivables_opening: ['chart_of_accounts', OPENING_TARGET, 'customers'],
-  payables_opening: ['chart_of_accounts', OPENING_TARGET, 'suppliers'],
+  receivables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
+  payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers'],
 };
 const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 
@@ -643,13 +643,14 @@ export class ImportStagingValidationService {
       await this.validateTable(run, sheet.id, checkpoint);
     }
     if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
+    // Before the portfolio, which asks about what they leave in its account.
+    if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
+    else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
     await this.revalidateSheets(run, checkpoint, (sheet) => {
       if (from && sheet.id === from.id) return false;
       return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
     }, PORTFOLIO_TARGETS);
     if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
-    if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
-    else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
   }
 
   /** Validates again the sheets of `targets` that `depends` picks. */
@@ -755,7 +756,7 @@ export class ImportStagingValidationService {
       : new Set(
           (
             await this.prisma.import_decisions.findMany({
-              where: { run_id: run.id, kind: 'auto_entries_overlap', status: { not: 'obsolete' }, table_id: { not: changed } },
+              where: { run_id: run.id, kind: { in: ['auto_entries_overlap', 'stock_difference'] }, status: { not: 'obsolete' }, table_id: { not: changed } },
               select: { table_id: true },
             })
           ).map((d: { table_id: bigint | null }) => String(d.table_id)),

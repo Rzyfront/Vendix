@@ -80,7 +80,25 @@ export interface ArchiveEntry extends ArchiveRowIndex {
   reason: string | null;
 }
 
+/** The stretch of states that follows. */
+export interface ArchiveCursor {
+  archive_id: number;
+  row: number;
+}
+
 type RunRef = Pick<ArchiveRun, 'id' | 'store_id'>;
+
+/** The store or the import was deleted meanwhile: there is nothing to archive. */
+export class ImportArchiveGoneError extends Error {}
+
+/**
+ * Times in a row an original is read without success before nobody tries
+ * again by itself: a damaged file does not get better. S3 or the database
+ * down never count.
+ */
+export const IMPORT_ARCHIVE_MAX_UNREADABLE = 5;
+/** The entry of an original nobody could read: while it is there, `row_count` is how many times in a row. */
+const UNREADABLE = { table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, status: 'failed' } as const;
 
 const TABLE_SELECT = {
   source_id: true,
@@ -141,6 +159,23 @@ export class ImportArchiveRepository {
         WHERE "id" = ${ref.id} AND ${tenantSql({ store_id: ref.store_id })} AND "archive_status" = ANY(${[...from]}::text[])`,
     );
     return moved > 0;
+  }
+
+  /**
+   * Starts to write the archive of a run; answers the version its row is left
+   * in, or `null` when it is not due. With `version`, only if nobody touched the
+   * row since: whoever changes a result of the load asks for its archive there.
+   */
+  async begin(ref: RunRef, version?: string): Promise<string | null> {
+    const [begun] = await importScopedQueryRaw<{ version: string }[]>(
+      this.db,
+      importScopedSql`UPDATE "import_runs" SET "archive_status" = 'writing'
+        WHERE "id" = ${ref.id} AND ${tenantSql({ store_id: ref.store_id })}
+          AND CASE WHEN ${version ?? null}::text IS NULL THEN "archive_status" IN ('pending', 'writing', 'failed')
+            ELSE "archive_status" = 'writing' AND xmin::text = ${version ?? null}::text END
+        RETURNING xmin::text AS version`,
+    );
+    return begun?.version ?? null;
   }
 
   sources(run: RunRef): Promise<ArchiveSource[]> {
@@ -224,6 +259,7 @@ export class ImportArchiveRepository {
         ON CONFLICT ("run_id", "source_id", "table_key") DO UPDATE SET "status" = 'writing', "updated_at" = now()
         RETURNING a."id"`,
     );
+    if (!archive) throw new ImportArchiveGoneError();
     const chunks = await importScopedQueryRaw<{ chunk: number }[]>(
       this.db,
       importScopedSql`SELECT DISTINCT e."chunk" FROM "import_archive_entries" e
@@ -232,10 +268,10 @@ export class ImportArchiveRepository {
     return { id: archive.id, chunks: new Set(chunks.map((c) => c.chunk)) };
   }
 
-  /** The rows of one chunk, in one statement: they are all there or none. */
-  async insertEntries(run: ArchiveRun, archiveId: number, entries: readonly ArchiveEntry[]): Promise<void> {
-    if (entries.length === 0) return;
-    await importScopedExecuteRaw(
+  /** The rows of one chunk, in one statement: they are all there or none. Answers how many it wrote. */
+  async insertEntries(run: ArchiveRun, archiveId: number, entries: readonly ArchiveEntry[]): Promise<number> {
+    if (entries.length === 0) return 0;
+    return importScopedExecuteRaw(
       this.db,
       importScopedSql`INSERT INTO "import_archive_entries"
           ("archive_id", "store_id", "organization_id", "row_number", "chunk", "entry_date", "document_number", "document_hmac", "total", "reason")
@@ -273,6 +309,58 @@ export class ImportArchiveRepository {
     );
   }
 
+  /** Tables of a file that no attempt finished. */
+  unfinished(run: RunRef, sourceId: number): Promise<{ id: number; table_key: string }[]> {
+    return this.db.import_archives.findMany({
+      where: tenantWhere({ store_id: run.store_id }, { run_id: run.id, source_id: sourceId, status: { not: 'complete' } }),
+      select: { id: true, table_key: true },
+    });
+  }
+
+  /** Takes an unfinished table out of the archive, with its rows. */
+  async drop(run: RunRef, archiveId: number): Promise<void> {
+    const store = { store_id: run.store_id };
+    await this.db.import_archive_entries.deleteMany({
+      where: tenantWhere(store, { archive_id: archiveId, archive: { run_id: run.id, status: { not: 'complete' } } }),
+    });
+    await this.db.import_archives.deleteMany({ where: tenantWhere(store, { id: archiveId, run_id: run.id, status: { not: 'complete' } }) });
+  }
+
+  // ─── An original nobody can read ────────────────────────────────────────
+
+  /** Leaves in the archive why the original could not be read; answers how many times in a row. */
+  async noteUnreadable(run: ArchiveRun, sourceId: number, name: string, reason: string): Promise<number> {
+    return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const [archive] = await importScopedQueryRaw<{ id: number; times: number }[]>(
+        tx,
+        importScopedSql`INSERT INTO "import_archives" AS a
+            ("run_id", "store_id", "organization_id", "source_id", "table_key", "kind", "name", "row_count", "status")
+          SELECT r."id", r."store_id", r."organization_id", ${sourceId}, ${UNREADABLE.table_key}, 'document', ${name}, 1, ${UNREADABLE.status}
+          FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')}
+          ON CONFLICT ("run_id", "source_id", "table_key") DO UPDATE
+            SET "row_count" = a."row_count" + 1, "status" = EXCLUDED."status", "updated_at" = now()
+          RETURNING a."id", a."row_count" AS times`,
+      );
+      if (!archive) throw new ImportArchiveGoneError();
+      await importScopedExecuteRaw(
+        tx,
+        importScopedSql`INSERT INTO "import_archive_entries" ("archive_id", "store_id", "organization_id", "row_number", "reason")
+          SELECT a."id", a."store_id", a."organization_id", 1, ${reason}
+          FROM "import_archives" a WHERE a."id" = ${archive.id} AND ${tenantSql({ store_id: run.store_id }, 'a')}
+          ON CONFLICT ("archive_id", "row_number") DO UPDATE SET "reason" = EXCLUDED."reason", "updated_at" = now()`,
+      );
+      return Number(archive.times);
+    }, SYNC_TX);
+  }
+
+  /** The import changed, its original was read after all or its owner deleted it: the count starts again. */
+  async forgetUnreadable(run: RunRef, sourceId?: number): Promise<void> {
+    const store = { store_id: run.store_id };
+    const mine = { ...UNREADABLE, run_id: run.id, ...(sourceId === undefined ? {} : { source_id: sourceId }) };
+    await this.db.import_archive_entries.deleteMany({ where: tenantWhere(store, { archive: mine }) });
+    await this.db.import_archives.deleteMany({ where: tenantWhere(store, mine) });
+  }
+
   // ─── State of the rows ──────────────────────────────────────────────────
 
   /**
@@ -284,16 +372,21 @@ export class ImportArchiveRepository {
    * `loaded`: some try loaded it and it is still there; `reverted`: it was
    * loaded and undone («Carga deshecha»); `archive_only`: the rest, with its
    * reason. A record that was already gone when it was undone
-   * (`not_applicable`) is undone too. A row whose personal data was erased
-   * (u6-14) keeps saying so.
+   * (`not_applicable`) is undone too, and so is every line of a document this
+   * import created: its other lines say `unchanged`, which of a record that was
+   * there before the import means that it still is. A row whose personal data
+   * was erased (u6-14) keeps saying so.
    *
    * What a row left are the items of its record and the ones of its table with
    * its `row_ref`: the stock of a product is an `inventory_adjustments` of its
    * own, and any of them still there keeps the row `loaded`. The `row_ref` is
    * in the staging, which is purged: without it, the one of a sheet is made of
    * its table and number, and a row already `reverted` stays that way.
+   *
+   * `stop` is asked between two stretches, so every call writes at least one.
+   * Answers where to go on (`from`), or `null` at the end.
    */
-  async syncStates(run: RunRef): Promise<void> {
+  async syncStates(run: RunRef, stop: () => boolean = () => false, from: ArchiveCursor | null = null): Promise<ArchiveCursor | null> {
     const store = { store_id: run.store_id };
     const archives = await importScopedQueryRaw<{ id: number; first: number | null; last: number | null }[]>(
       this.db,
@@ -308,12 +401,16 @@ export class ImportArchiveRepository {
         WHERE a."run_id" IN (SELECT "id" FROM above) AND ${tenantSql(store, 'a')}
         GROUP BY a."id" ORDER BY a."id"`,
     );
-    for (const archive of archives) {
-      if (archive.first === null || archive.last === null) continue;
-      for (let from = archive.first; from <= archive.last; from += STATE_STRETCH_ROWS) {
-        await this.syncStretch(run.store_id, archive.id, from, Math.min(from + STATE_STRETCH_ROWS - 1, archive.last));
+    let written = false;
+    for (const { id, first, last } of archives) {
+      if (first === null || last === null || (from && id < from.archive_id)) continue;
+      for (let row = from?.archive_id === id ? from.row : first; row <= last; row += STATE_STRETCH_ROWS) {
+        if (written && stop()) return { archive_id: id, row };
+        await this.syncStretch(run.store_id, id, row, Math.min(row + STATE_STRETCH_ROWS - 1, last));
+        written = true;
       }
     }
+    return null;
   }
 
   /**
@@ -381,7 +478,7 @@ export class ImportArchiveRepository {
             LEFT JOIN row_items ri ON ri."table_id" = y.table_id
               AND ri.ref = COALESCE(SUBSTR(s."row_ref", STRPOS(s."row_ref", ':') + 1), o."table_key" || ':' || o."row_number")
             LEFT JOIN LATERAL (
-              SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted' OR (m."revert_status" = 'not_applicable' AND o."outcome" <> 'unchanged')), false) AS reverted,
+              SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted' OR (m."revert_status" = 'not_applicable' AND (o."outcome" <> 'unchanged' OR m."action" = 'created'))), false) AS reverted,
                 COALESCE(BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')), false) AS live
               FROM "import_run_items" m
               WHERE m."run_id" = o."run_id" AND m."entity" = o."entity" AND m."entity_id" = o."entity_id" AND ${tenantSql(store, 'm')}

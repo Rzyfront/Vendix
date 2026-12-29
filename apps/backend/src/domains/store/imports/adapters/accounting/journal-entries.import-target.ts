@@ -22,14 +22,20 @@ import {
   InitialStockBlockedError,
   InitialStockEntries,
   factsProblem,
+  type DisplacedEntry,
   type EntityScope,
+  type EntryFacts,
   type InitialStockLoad,
   type InitialStockRegister,
   type InitialStockRun,
+  type InitialStockSheet,
 } from '../../accounting/initial-stock-entries';
+import { EntryPeriodClosedError, holdEntryPeriods } from '../../accounting/entry-periods';
+import { INITIAL_STOCK_WAY_OUT, initialStockGap, initialStockWayOut, undoPlaces } from '../../accounting/initial-stock-period';
 import { readAutoEntriesChoice } from '../../accounting/auto-entries-choice';
 import { ImportEntryReversalAdapter, withEntryReversalRetry, type EntryReversalAttempt } from '../../accounting/import-entry-reversal.adapter';
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
+import { livePortfolio, portfolioInsideHistory, type PortfolioHistory } from '../../accounting/portfolio-overlap';
 import { VOID_ENTRIES, mayInBooks, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import {
   ImportTableError,
@@ -62,6 +68,7 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
+import { IMPORT_REVERT_ENTRY_KEYS, importRevertStockKey } from '../../revert/import-revert-words';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { IMPORT_TARGET_NOTICES, STAGING_IGNORED_TABLE_STATUSES, type ImportValidationPass } from '../../staging/staging.types';
 import {
@@ -69,6 +76,7 @@ import {
   isoDay,
   mayCreatePeriod,
   numberConflict,
+  periodClosedMeanwhile,
   provisionalPrefix,
   query,
   record,
@@ -86,18 +94,24 @@ import { CHART_DECISION_VALUES, normalizeChartCode } from './chart-of-accounts.i
 import {
   JOURNAL_DECISION_KINDS,
   JOURNAL_ENTRIES_IMPORT_FIELDS,
+  VOUCHER_PART,
+  acceptedStockDifference,
+  elsewhereNotice,
+  journalCandidates,
   journalGroupKey,
   planJournalEntries,
   type DatedAmount,
+  type ImportedEntry,
   type InitialStockGroup,
   type InitialStockInput,
   type JournalCard,
   type JournalEntryPlan,
   type JournalPlan,
   type JournalPlanInput,
+  type StockElsewhere,
 } from './journal-entries.plan';
-import { formatDay } from './opening-balances.plan';
-import type { OpeningBalancesImportTarget } from './opening-balances.import-target';
+import { formatAmount, formatDay } from './opening-balances.plan';
+import { lockOpenings, type OpeningBalancesImportTarget } from './opening-balances.import-target';
 import { groupedEvents } from './receivables-opening.import-target';
 
 /**
@@ -149,6 +163,12 @@ interface Evaluation {
   to_take_out: InitialStockLoad[];
   /** The person may void entries in these books (§5.5). */
   may_void: boolean;
+  /** Initial loads out of the inventory account: they stay as they are (PERLA-U311 Q3). */
+  elsewhere: StockElsewhere | null;
+  /** Inventory that every sheet of the import brings. */
+  brings: Prisma.Decimal;
+  /** What this import and the ones it comes from have out as the table is decided (N2). */
+  counted: InitialStockRegister[];
 }
 
 /** What the pages of one transaction share: the table is decided once, before its first entry. */
@@ -161,6 +181,8 @@ interface Loading extends Evaluation {
   parties: Awaited<ReturnType<AccountingTableReader['partiesOf']>>;
   /** Pages written: the provisional numbers of each one start again. */
   pages: number;
+  /** Entries written: {@link JournalEntriesImportTarget.finishTable} holds their months. */
+  written: number[];
 }
 
 const RUN_SELECT = { id: true, public_id: true, number: true, store_id: true, organization_id: true, user_id: true } as const;
@@ -399,11 +421,11 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   /**
    * What the other sheets of entries of this import leave in inventory
    * (§6.5.1 point 1.1 compares the file, not one sheet): the ones already
-   * loaded, from the books; the rest, as they would load now.
+   * loaded, from the books, also with the import this one retries (N2); the
+   * rest, as they would load now.
    */
-  private async siblingsOf(db: Db, tenant: Tenant, info: TableInfo, table_id: string, prefix: string, base: JournalPlanInput, loading: boolean) {
+  private async siblingsOf(db: Db, tenant: Tenant, entity_id: number | null, info: TableInfo, table_id: string, prefix: string, base: JournalPlanInput, loading: boolean) {
     const out = { loaded: [] as DatedAmount[], coming: [] as DatedAmount[], last: null as string | null };
-    if (info.siblings.length === 0) return out;
     const live = await this.stock.historical(db, { id: info.run_id, organization_id: tenant.organization_id }, prefix);
     const posted = live.filter((e) => e.table_id !== table_id).map((e) => e.entry_id);
     if (posted.length > 0) out.loaded = await this.netOf(db, tenant, prefix, posted);
@@ -411,9 +433,11 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     for (const { id, status } of info.siblings) {
       // The ones after this one may be tried again by the same load.
       if (status === 'applied' || (status === 'failed' && !(loading && BigInt(id) > BigInt(table_id)))) continue;
+      const rows = await this.reader.tableRows(db, tenant.store_id, id);
       const plan = planJournalEntries({
         ...base,
-        rows: await this.reader.tableRows(db, tenant.store_id, id),
+        rows,
+        repeated: await this.repeatedOf(db, tenant, entity_id, info.run_id, { ...base, rows }),
         decisions: await this.reader.answersOf(db, tenant.store_id, info.run_id, id),
         stock: { prefix, groups: [], books: [], opening: [] },
         kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, id) : undefined,
@@ -460,23 +484,42 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       opening_cutoff: opening.cutoff,
       autos: await this.autosOf(db, tenant, entity_id),
       stock: null,
+      portfolio: entity_id === null ? [] : await livePortfolio(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id }),
     };
     let loads: InitialStockLoad[] = [];
     let stock: InitialStockInput = { prefix, groups: [], books: [], opening: [] };
-    if (moves_inventory && entity_id !== null) {
+    let elsewhere: StockElsewhere | null = null;
+    let gap: JournalPlanInput['gap'] = null;
+    let counts_stock = false;
+    let counted: InitialStockRegister[] = [];
+    let siblings: Awaited<ReturnType<JournalEntriesImportTarget['siblingsOf']>> | null = null;
+    if (entity_id !== null) {
+      const scope = { organization_id: tenant.organization_id, accounting_entity_id: entity_id };
+      const run = { id: info.run_id, ...tenant };
+      counted = await this.stock.outstanding(db, run);
       // What any sheet of this import took out was there when the person compared.
-      const registers = await this.stock.registers(db, { id: info.run_id, store_id: tenant.store_id }, { outstanding: true });
+      const registers = await this.stock.registers(db, run, { outstanding: true });
       const taken = new Set(registers.flatMap((r) => r.loads).filter((l) => l.restored_by === null).map((l) => l.entry_id));
-      loads = await this.stock.live(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id }, prefix, taken);
-      const groups = this.describeGroups(this.groupsOf(loads), tenant.store_id, info.run_id);
-      if (!loading) groups.push(...(await this.comingGroups(db, tenant, info.run_id, shared)));
-      if (groups.length > 0) {
+      const found = await this.stock.live(db, scope, prefix, taken);
+      loads = found.filter((l) => !l.elsewhere);
+      const out = found.filter((l) => l.elsewhere).map((l) => l.entry_id);
+      if (out.length > 0) elsewhere = { count: out.length, accounts: await this.stock.accountsOf(db, scope, out) };
+      const coming_stock = loading ? [] : await this.comingGroups(db, tenant, info.run_id, shared);
+      counts_stock = found.length + coming_stock.length > 0;
+      const groups = moves_inventory ? [...this.describeGroups(this.groupsOf(loads), tenant.store_id, info.run_id), ...coming_stock] : [];
+      const last_sheet = info.siblings.every((s) => s.status === 'applied' || BigInt(s.id) < BigInt(table_id));
+      const owed = last_sheet && counted.some((r) => r.prefix === prefix) ? await initialStockGap(db, run, prefix) : null;
+      if (groups.length > 0 || owed) siblings = await this.siblingsOf(db, tenant, entity_id, info, table_id, prefix, base, loading);
+      if (owed && siblings) {
+        const number = await this.numberOfRegister(db, tenant, counted, prefix);
+        gap = { missing: owed.missing, run_number: number, siblings: siblings.coming.reduce((total, a) => total.plus(a.net), new Prisma.Decimal(0)) };
+      }
+      if (groups.length > 0 && siblings) {
         const opened = opening.entry_ids.length > 0 ? await this.booksOf(db, tenant, entity_id, prefix, opening.entry_ids) : [];
         const coming = opening.coming;
         const brought = coming
           ? coming.lines.filter((l) => l.account_code.startsWith(prefix)).map((l) => ({ date: coming.date, net: l.debit.minus(l.credit) }))
           : [];
-        const siblings = await this.siblingsOf(db, tenant, info, table_id, prefix, base, loading);
         stock = {
           prefix,
           groups,
@@ -496,6 +539,10 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const input: JournalPlanInput = {
       ...base,
       stock,
+      elsewhere,
+      counted_prefix: counts_stock ? prefix : null,
+      repeated: await this.repeatedOf(db, tenant, entity_id, info.run_id, base),
+      gap,
       ...(loading
         ? { answered: await this.answeredOf(db, tenant.store_id, info.run_id, table_id), kept_out: await this.reader.leftOutRows(db, tenant.store_id, table_id) }
         : {
@@ -515,7 +562,79 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       prefix,
       to_take_out: loads.filter((l) => !l.out && chosen.has(this.groupKey(l))),
       may_void,
+      elsewhere,
+      brings: [...plan.entries.map((e) => e.inventory), ...(siblings ? [...siblings.loaded, ...siblings.coming] : []).map((a) => a.net)].reduce(
+        (total, net) => total.plus(net),
+        new Prisma.Decimal(0),
+      ),
+      counted,
     };
+  }
+
+  /** Net the sheets of entries of a run will leave in the accounts of `prefix` up to `until`, as they would load now (PERLA-CARTERA Q4). */
+  async comingNet(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, prefix: string, until: string): Promise<PortfolioHistory | null> {
+    const sheets = await query<{ id: string }>(
+      db,
+      importScopedSql`SELECT t."id"::text AS id FROM "import_tables" t
+        WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 't')} AND t."target_key" = ${this.key}
+          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'applied', 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+        ORDER BY t."id"`,
+    );
+    if (sheets.length === 0) return null;
+    const person = await this.reader.personOf(tenant.store_id);
+    let net = new Prisma.Decimal(0);
+    const accounts = new Set<string>();
+    for (const { id } of sheets) {
+      const rows = await this.reader.tableRows(db, tenant.store_id, id);
+      const answers = await this.reader.answersOf(db, tenant.store_id, run_id, id);
+      const { plan } = await this.evaluate(db, tenant, entity_id, id, rows, answers, person, false);
+      for (const line of plan.entries.filter((e) => e.date <= until).flatMap((e) => e.lines)) {
+        if (!line.account_code.startsWith(prefix)) continue;
+        net = net.plus(line.debit).minus(line.credit);
+        accounts.add(line.account_code);
+      }
+    }
+    return accounts.size === 0 ? null : { net, accounts: [...accounts].sort() };
+  }
+
+  /** Import that took out the initial stock whose place these entries take. */
+  private async numberOfRegister(db: Db, tenant: Tenant, registers: readonly InitialStockRegister[], prefix: string): Promise<number> {
+    const [found] = await query<{ number: number }>(
+      db,
+      importScopedSql`SELECT r."number" FROM "import_run_items" i JOIN "import_runs" r ON r."id" = i."run_id"
+        WHERE i."id" = ANY(${registers.filter((r) => r.prefix === prefix).map((r) => r.item_id)}::bigint[]) AND ${tenantSql({ store_id: tenant.store_id }, 'i')}
+        ORDER BY i."id" DESC LIMIT 1`,
+    );
+    return Number(found?.number ?? 0);
+  }
+
+  /**
+   * Entries of the file that another import already loaded and still count:
+   * same voucher, date and total (PERLA-U311 N4). A second file with January
+   * to December brings again the January to June of the first one.
+   */
+  private async repeatedOf(db: Db, tenant: Tenant, entity_id: number | null, run_id: number, input: JournalPlanInput): Promise<Map<string, ImportedEntry>> {
+    const out = new Map<string, ImportedEntry>();
+    const wanted = entity_id === null ? [] : journalCandidates(input);
+    if (entity_id === null || wanted.length === 0) return out;
+    const found = await query<{ id: string; entry_id: number; entry_number: string; run_number: number }>(
+      db,
+      importScopedSql`SELECT v.id, e."id" AS entry_id, e."entry_number", r."number" AS run_number
+        FROM jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS v(id text, voucher text, date date, total numeric)
+        JOIN "accounting_entries" e ON e."entry_date" >= v.date AND e."entry_date" < v.date + 1 AND e."total_debit" = v.total
+          AND e."source_type" = ${JOURNAL_SOURCE_TYPE} AND e."status"::text IN ('posted', 'voided')
+        JOIN "import_run_items" i ON i."id" = e."source_id" AND i."entity_id" = e."id" AND i."entity" = ${this.key}
+          AND i."run_id" <> ${run_id} AND regexp_replace(i."group_key", ${VOUCHER_PART}, '') = v.voucher
+        JOIN "import_runs" r ON r."id" = i."run_id"
+        WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')}
+          AND e."accounting_entity_id" = ${entity_id}
+        ORDER BY e."id"`,
+    );
+    const chains = await readEntryChains(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id }, found.map((f) => Number(f.entry_id)));
+    for (const f of found) {
+      if (chains.get(Number(f.entry_id))?.kind === 'live') out.set(f.id, { entry_number: f.entry_number, run_number: Number(f.run_number) });
+    }
+    return out;
   }
 
   private async comingGroups(db: Db, tenant: Tenant, run_id: number, shared: number | null): Promise<InitialStockGroup[]> {
@@ -678,7 +797,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       try {
         await this.serializable(async (tx, attempt) => {
           await control.assertOwner(tx);
-          await this.stock.takeOut(tx, run, scope, control.table_id, prefix, page, amounts, attempt);
+          await this.stock.takeOut(tx, run, scope, control.table_id, prefix, page, amounts, found.brings, attempt);
         });
       } catch (error) {
         if (!(error instanceof InitialStockBlockedError)) throw error;
@@ -728,6 +847,9 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const tenant = { organization_id: snapshot.organization_id, store_id: snapshot.store_id };
     const table_id = String(rows[0].table_id);
     const { id: entity_id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ ...tenant, tx });
+    // A portfolio or a balance that loads meanwhile waits: it asks about these entries, and these about it.
+    // Same order as theirs: openings, then years and months, then the numbering.
+    await lockOpenings(tx, tenant.organization_id, entity_id);
     const run = await this.runOf(tx, { public_id: ctx.run_public_id, store_id: tenant.store_id });
     const all = await this.reader.tableRows(tx, tenant.store_id, table_id);
     const found = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
@@ -761,6 +883,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       by_row: new Map(plan.entries.flatMap((e) => e.row_ids.map((id) => [id, e] as const))),
       parties: await this.reader.partiesOf(tx, tenant, plan.entries.flatMap((e) => e.lines)),
       pages: 0,
+      written: [],
     };
     this.loading.set(tx, loading);
     return loading;
@@ -777,6 +900,16 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
         const n = arrived.reduce((total, p) => total + Number(p.count), 0);
         const where = arrived.map((p) => String(p.name)).join(', ');
         return `Después de que revisaste, Vendix contabilizó ${n === 1 ? '1 asiento automático' : `${n} asientos automáticos`} en ${where} (por ejemplo, con otra hoja de esta misma importación). Tus asientos de ${arrived.length === 1 ? 'ese periodo' : 'esos periodos'} quedarían dos veces, así que esta hoja no se cargó. ${again}: te preguntará si los excluyes o los importas igual`;
+      }
+    }
+    if (card.kind === 'auto_entries_overlap' || card.kind === 'stock_difference') {
+      const [failed] = await query<{ name: string | null }>(
+        db,
+        importScopedSql`SELECT t."locator" AS name FROM "import_tables" t WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id }, 't')}
+          AND t."target_key" = ${this.key} AND t."status" = 'failed' AND t."id" < ${BigInt(table_id)} ORDER BY t."id" LIMIT 1`,
+      );
+      if (failed) {
+        return `Esta hoja no se cargó porque antes falló otra hoja de asientos de esta importación${failed.name ? ` («${failed.name}»)` : ''}: sin ella, el inventario ya no es el que revisaste. Corrige lo que dice esa hoja y usa «Reintentar filas con error» para cargar las dos`;
       }
     }
     return `${card.message}. ${again}`;
@@ -830,6 +963,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
           provisional_number_prefix: `${provisionalPrefix(ctx.run_public_id)}${table.pages}-`,
         },
       );
+      for (const { entry_id } of written) table.written.push(entry_id);
       await importScopedExecuteRaw(
         tx,
         importScopedSql`UPDATE "import_run_items" i SET "entity_id" = v.entry_id
@@ -881,8 +1015,9 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   }
 
   /**
-   * Last steps before the commit (§6.1, §6.5.1 point 1.3): the initial stock
-   * goes out, then the final numbers. Both take the numbering lock, so they
+   * Last steps before the commit (§6.1, §6.5.1 point 1.3): the months of the
+   * entries and of the initial stock held, in one call; the initial stock goes
+   * out; then the final numbers. The last two take the numbering lock, so they
    * wait until every entry is written.
    */
   async finishTable(ctx: ApplyCtx): Promise<void> {
@@ -891,13 +1026,19 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const table = this.loading.get(tx);
     this.loading.delete(tx);
     try {
-      if (table && table.plan.revert_groups.length > 0) await this.takeOutInTable(tx, table);
       const { id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx });
+      if (table) await this.holdMonths(tx, table);
+      if (table?.plan.entries.some((e) => e.moves_inventory) && !(await this.stock.claim(tx, table.run, table.counted))) {
+        throw new ImportTableError('IMPORT_TABLE_INITIAL_STOCK_BLOCKED', 'El inventario inicial que reemplazan estos asientos volvió a contar mientras cargabas: no entró ningún asiento. Vuelve a cargar');
+      }
+      if (table && table.plan.revert_groups.length > 0) await this.takeOutInTable(tx, table);
       if (table && table.plan.entries.length > 0) {
         const events = groupedEvents(tx);
         await this.entries.renumberProvisionalEntries(events.tx, id, provisionalPrefix(ctx.run_public_id));
         await events.save();
       }
+      await this.acceptDifference(ctx as ImportApplyPageCtx, table);
+      if (table?.elsewhere && table.plan.entries.length > 0) await this.tell(tx, table.run, table.table_id, IMPORT_TARGET_NOTICES.initialStockElsewhere, [elsewhereNotice(table.elsewhere)]);
     } catch (error) {
       if (isEntryNumberConflict(error)) throw numberConflict();
       if (error instanceof InitialStockBlockedError) {
@@ -907,13 +1048,44 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     }
   }
 
+  /**
+   * What the entries of the import do not bring of the initial stock it took
+   * out, accepted by typing CARGAR (PERLA-U311 Q2): the month may close. Also
+   * with every row left out, where the table has nothing to write.
+   */
+  private async acceptDifference({ tx, snapshot, options }: ImportApplyPageCtx, table: Loading | undefined): Promise<void> {
+    const difference = acceptedStockDifference(options?.decisions?.stock_difference);
+    if (!difference) return;
+    const run = table?.run ?? (await this.runOf(tx, { id: snapshot.run_id, store_id: snapshot.store_id }));
+    const registers = await this.stock.outstanding(tx, run);
+    for (const prefix of new Set(registers.map((r) => r.prefix))) await this.stock.acceptGap(tx, run, prefix, difference);
+  }
+
+  /** Every month this transaction touches, in one call (PERLA-U311 Q1). */
+  private async holdMonths(tx: Db, table: Loading): Promise<void> {
+    const { run, scope, plan, to_take_out, written } = table;
+    const loads = plan.revert_groups.length === 0 ? [] : [...to_take_out.map((l) => l.entry_id), ...(await this.takenOut(tx, run))];
+    try {
+      await holdEntryPeriods(tx, scope, [...written, ...loads]);
+    } catch (error) {
+      if (!(error instanceof EntryPeriodClosedError)) throw error;
+      if (plan.entries.some((e) => e.period_id === error.period.id)) throw periodClosedMeanwhile(error, 'no entró ningún asiento');
+      throw new InitialStockBlockedError('period_closed', error.entry_id, `${error.message}. No entró ningún asiento: reábrelo en Contabilidad → Periodos y vuelve a cargar`);
+    }
+  }
+
+  /** Loads that this import, with any of its sheets, already took out. */
+  private async takenOut(tx: Db, run: InitialStockRun): Promise<number[]> {
+    const registers = await this.stock.registers(tx, run, { outstanding: true });
+    return registers.flatMap((r) => r.loads).filter((l) => l.restored_by === null && !l.stock_undone).map((l) => l.entry_id);
+  }
+
   private async takeOutInTable(tx: Db, table: Loading): Promise<void> {
     const { run, scope, table_id, prefix, to_take_out } = table;
     const amounts = new Map(to_take_out.map((l) => [l.entry_id, l.amount]));
-    await this.stock.takeOut(tx, run, scope, table_id, prefix, to_take_out.map((l) => l.entry_id), amounts);
+    await this.stock.takeOut(tx, run, scope, table_id, prefix, to_take_out.map((l) => l.entry_id), amounts, table.brings);
     // The ones that went out by pages, or with another sheet: still out, and in open periods.
-    const ids = (await this.stock.registers(tx, run, { outstanding: true })).flatMap((r) => r.loads).filter((l) => l.restored_by === null && !l.stock_undone).map((l) => l.entry_id);
-    await this.stock.holdPeriods(tx, scope, ids);
+    const ids = await this.takenOut(tx, run);
     const chains = await readEntryChains(tx, scope, ids);
     const facts = await this.stock.facts(tx, scope, ids);
     for (const id of ids) {
@@ -933,30 +1105,85 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const db = this.base();
     const found = await this.runOf(db, { id: run.id, store_id: run.store_id });
     let pages = 0;
-    const sheets = await this.stock.settle(db, found, async (fn) => {
-      if (goOn && pages > 0 && !(await goOn())) throw new InitialStockLeftError();
-      pages += 1;
-      return this.serializable(fn);
-    });
-    for (const { table_id, waiting } of sheets) await this.tellWaiting(db, found, table_id, waiting);
+    const sheets: InitialStockSheet[] = [];
+    // The initial stock may be out in the import this one retries, or in a retry of it (N2).
+    for (const member of await this.stock.family(db, found)) {
+      const own = member.id === found.id ? found : await this.runOf(db, member);
+      const settled = await this.stock.settle(db, own, async (fn) => {
+        if (goOn && pages > 0 && !(await goOn())) throw new InitialStockLeftError();
+        pages += 1;
+        return this.serializable(fn);
+      });
+      for (const sheet of settled) await this.tellWaiting(db, own, sheet);
+      sheets.push(...settled);
+    }
+    await this.tellMissing(db, found);
     return { restored: sheets.reduce((n, s) => n + s.restored, 0), waiting: sheets.reduce((n, s) => n + s.waiting, 0) };
   }
 
   /** The person reads in the sheet that part of the initial stock is still out, until it is back. */
-  private async tellWaiting(db: Db, run: InitialStockRun, table_id: bigint, waiting: number): Promise<void> {
+  private async tellWaiting(db: Db, run: InitialStockRun, { table_id, waiting, displaced }: InitialStockSheet): Promise<void> {
     const key = IMPORT_TARGET_NOTICES.initialStockWaiting;
     const loads = `${waiting === 1 ? 'Falta 1 carga' : `Faltan ${waiting} cargas`} de inventario inicial por volver a contar`;
-    const notice: ImportTableNotice[] = waiting === 0
-      ? []
-      : [{ key, params: { loads: String(waiting), message: `${loads}: su periodo está cerrado o declarado, o están en una conciliación. Pide el ajuste a tu contador` } }];
+    const why = displaced ? displacedText(displaced) : 'su periodo está cerrado o declarado, o están en una conciliación. Pide el ajuste a tu contador';
+    const general = `${loads}. Pide el detalle a quien pueda ver los asientos de tu contabilidad`;
+    await this.tell(db, run, table_id, key, waiting === 0 ? [] : [{ key, params: { loads: String(waiting), message: `${loads}: ${why}`, general } }]);
+  }
+
+  /**
+   * The sheets of the import that did not load say how much inventory is
+   * missing and how to go on (PERLA-U311 Q2); if all of them loaded, the ones
+   * that took the initial stock out do. It goes away with the difference.
+   */
+  private async tellMissing(db: Db, run: InitialStockRun): Promise<void> {
+    const key = IMPORT_TARGET_NOTICES.initialStockMissing;
+    const family = await this.stock.family(db, run);
+    const registers = await this.stock.outstanding(db, run);
+    const gaps: { prefix: string; missing: Prisma.Decimal }[] = [];
+    for (const prefix of new Set(registers.map((r) => r.prefix))) {
+      const gap = await initialStockGap(db, run, prefix);
+      if (!gap?.open || (await this.stock.historical(db, run, prefix, { any: true })).length === 0) continue;
+      gaps.push({ prefix, missing: gap.missing });
+    }
+    const way_out = gaps.length > 0 ? INITIAL_STOCK_WAY_OUT[await initialStockWayOut(db, run)] : '';
+    const notices = gaps.map(({ prefix, missing }): ImportTableNotice => {
+      const less = !missing.isNegative();
+      const account = gaps.length > 1 ? ` en la cuenta ${prefix}` : '';
+      const why = `la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. No podrás cerrar ese mes. ${way_out}`;
+      return {
+        key,
+        params: {
+          amount: missing.toFixed(2),
+          message: `${less ? 'Faltan' : 'Sobran'} $${formatAmount(missing.abs())} de inventario${account}: ${why}`,
+          general: `${less ? 'Falta' : 'Sobra'} inventario en tu contabilidad: ${why}`,
+        },
+      };
+    });
+    const sheets = await query<{ id: bigint; run_id: number; status: string; told: boolean }>(
+      db,
+      importScopedSql`SELECT t."id", t."run_id", t."status", (t."decided_by" -> 'notices') @> ${JSON.stringify([{ key }])}::jsonb AS told FROM "import_tables" t
+        WHERE t."run_id" = ANY(${family.map((f) => f.id)}::int[]) AND ${tenantSql({ store_id: run.store_id }, 't')} AND t."target_key" = ${this.key}
+        ORDER BY t."id"`,
+    );
+    const failed = sheets.filter((t) => t.status === 'failed');
+    const takers = new Set(registers.map((r) => r.table_id));
+    const shown = new Set((failed.length > 0 ? failed : sheets.filter((t) => takers.has(BigInt(t.id)))).map((t) => t.id));
+    for (const t of sheets) {
+      const own = shown.has(t.id) ? notices : [];
+      if (own.length > 0 || t.told) await this.tell(db, { store_id: run.store_id }, BigInt(t.id), key, own);
+    }
+  }
+
+  /** Leaves `notices` as the only ones of their key in the sheet; none takes them out. */
+  private async tell(db: Db, run: Pick<InitialStockRun, 'store_id'>, table_id: bigint, key: string, notices: readonly ImportTableNotice[]): Promise<void> {
     const said = Prisma.sql`CASE WHEN jsonb_typeof(t."decided_by" -> 'notices') = 'array' THEN t."decided_by" -> 'notices' ELSE '[]'::jsonb END`;
     await importScopedExecuteRaw(
       db,
       importScopedSql`UPDATE "import_tables" t SET "decided_by" = jsonb_set(
           CASE WHEN jsonb_typeof(t."decided_by") = 'object' THEN t."decided_by" ELSE '{}'::jsonb END, '{notices}',
-          (SELECT COALESCE(jsonb_agg(n), '[]'::jsonb) FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' <> ${key}) || ${JSON.stringify(notice)}::jsonb)
+          (SELECT COALESCE(jsonb_agg(n), '[]'::jsonb) FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' <> ${key}) || ${JSON.stringify(notices)}::jsonb)
         WHERE t."id" = ${table_id} AND ${tenantSql({ store_id: run.store_id }, 't')}
-          AND (${waiting > 0} OR EXISTS (SELECT 1 FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' = ${key}))`,
+          AND (${notices.length > 0} OR EXISTS (SELECT 1 FROM jsonb_array_elements(${said}) n WHERE n ->> 'key' = ${key}))`,
     );
   }
 
@@ -983,11 +1210,15 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     try {
       const probe = await PosteriorActivityProbe.open(items, ctx);
       if (!probe) return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+      // Already voided: the adapter follows its chain and says so.
+      const posted = (await probe.postedEntries(items)).filter((found) => found.reason !== 'already_reverted');
+      const closed = new Set(posted.filter((found) => found.reason === 'period_closed').map((found) => found.item_id));
       return mergeLaterActivity(
         probe.outOfRun(items),
         probe.windowExpired(items),
-        // Already voided: the adapter follows its chain and says so.
-        (await probe.postedEntries(items)).filter((found) => found.reason !== 'already_reverted'),
+        // Of a closed month: the one that moves inventory says which month to open again (PERLA-U311 Q5).
+        await this.scopeActivity(items.filter((item) => closed.has(item.id)), ctx),
+        posted,
       );
     } catch (error) {
       this.logger.warn(`journal import undo ${ctx.revert_public_id}: probe failed: ${(error as Error).message}`);
@@ -996,28 +1227,103 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   }
 
   /**
-   * Undoing the last entries that move inventory makes the initial loads count
-   * again, each in its own date (point 1.4): if one does not fit, those entries
-   * stay. Asked once, with everything the undo takes: no page of the probe
-   * sees them all.
+   * What the undo could not do with everything it takes; asked once, because
+   * no page of the probe sees them all:
+   * - an entry that has to go out in its own month finds it closed
+   *   ({@link turnOf}), or was voided with the date of another one;
+   * - the last ones make the initial loads count again, each in its own date
+   *   (point 1.4): if one does not fit, those entries stay.
    */
-  async scopeActivity(items: readonly Pick<ImportRunItem, 'id' | 'run_id' | 'store_id'>[], { tx }: Pick<RevertCtx, 'tx'>): Promise<LaterActivity[]> {
+  async scopeActivity(items: readonly Pick<ImportRunItem, 'id' | 'run_id' | 'store_id' | 'entity_id'>[], { tx }: Pick<RevertCtx, 'tx'>): Promise<LaterActivity[]> {
     if (items.length === 0) return [];
-    const where = { id: items[0].run_id, store_id: items[0].store_id };
-    const registers = await this.stock.registers(tx, where, { outstanding: true });
-    if (registers.length === 0) return [];
-    const run = await this.runOf(tx, where);
-    const going = new Set(items.map((i) => i.id));
+    const run = await this.runOf(tx, { id: items[0].run_id, store_id: items[0].store_id });
+    const registers = await this.stock.outstanding(tx, run);
+    const { scope: books, own_month, displaced } = await this.turnOf(tx, run, registers, items);
     const out = new Map<number, LaterActivity>();
+    const facts = books ? await this.stock.facts(tx, books, [...own_month.values()]) : new Map<number, EntryFacts>();
+    for (const { id: item_id, entity_id } of items) {
+      const place = own_month.get(Number(entity_id));
+      const ref = { ref_table: 'accounting_entries', ref_id: place ?? Number(entity_id) };
+      if (displaced.has(Number(entity_id))) out.set(item_id, { item_id, reason: 'changed_after_import', message_key: IMPORT_REVERT_ENTRY_KEYS.displaced, ref });
+      else if (place !== undefined && facts.get(place)?.period_open === false) out.set(item_id, { item_id, reason: 'period_closed', message_key: IMPORT_REVERT_ENTRY_KEYS.own_month, ref });
+    }
+    // With one voided out of its month nothing comes back yet.
+    if (displaced.size > 0) return [...out.values()];
+    const going = new Set(items.map((i) => i.id));
     for (const register of registers) {
       const live = await this.stock.historical(tx, run, register.prefix);
-      if (live.length === 0 || !live.every((e) => going.has(e.item_id))) continue;
+      if (live.length === 0 || !live.every((e) => going.has(e.item_id) && !out.has(e.item_id))) continue;
       const scope = await this.stock.scopeOf(tx, run, register);
       const [held] = scope ? (await this.stock.toRestore(tx, scope, register)).held : [];
       if (!held) continue;
-      for (const { item_id } of live) out.set(item_id, { item_id, reason: held.reason, ref: { ref_table: 'accounting_entries', ref_id: held.entry_id } });
+      for (const { item_id } of live) {
+        out.set(item_id, { item_id, reason: held.reason, message_key: importRevertStockKey(held.reason), ref: { ref_table: 'accounting_entries', ref_id: held.entry_id } });
+      }
     }
     return [...out.values()];
+  }
+
+  /**
+   * Of the entries of `items` that move inventory (PERLA-U311 N1):
+   * - `own_month`: the ones that only go out in their own month, open, and
+   *   with their own date, with the entry of the chain that has them
+   *   ({@link undoPlaces}). Every one while the import has initial stock out,
+   *   and after that the ones somebody already voided and brought back: with
+   *   another date, the inventory would be twice in between;
+   * - `displaced`: the ones somebody voided with the date of another month,
+   *   when voiding that is enough to undo them well.
+   */
+  private async turnOf(
+    db: Db,
+    run: InitialStockRun,
+    outstanding: readonly InitialStockRegister[],
+    items: readonly Pick<ImportRunItem, 'entity_id'>[],
+  ): Promise<{ scope: EntityScope | null; own_month: Map<number, number>; displaced: Set<number> }> {
+    const own_month = new Map<number, number>();
+    const displaced = new Set<number>();
+    const found = await query<{ id: number; entity_id: number | null; voided: boolean }>(
+      db,
+      importScopedSql`SELECT e."id", e."accounting_entity_id" AS entity_id, (e."status"::text = 'voided') AS voided FROM "accounting_entries" e
+        WHERE e."id" = ANY(${items.flatMap((i) => (i.entity_id === null ? [] : [Number(i.entity_id)]))}::int[]) AND ${tenantSql({ organization_id: run.organization_id }, 'e')}`,
+    );
+    const voided = found.filter((e) => e.voided).map((e) => Number(e.id));
+    const entity_id = found.find((e) => e.entity_id !== null)?.entity_id;
+    if (!entity_id || (outstanding.length === 0 && voided.length === 0)) return { scope: null, own_month, displaced };
+    const scope = { organization_id: run.organization_id, accounting_entity_id: Number(entity_id) };
+    const out = new Set(outstanding.map((r) => r.prefix));
+    const prefixes = new Set(out);
+    if (voided.length > 0) for (const member of await this.stock.family(db, run)) for (const { prefix } of await this.stock.heads(db, member)) prefixes.add(prefix);
+    const chains = await readEntryChains(db, scope, voided);
+    for (const prefix of prefixes) {
+      const moving = await this.stock.moving(db, run, prefix, out.has(prefix) ? found.map((e) => Number(e.id)) : voided);
+      const gone = new Set(voided);
+      for (const id of moving) if (!gone.has(id) || chains.get(id)?.kind === 'live') own_month.set(id, id);
+      if (!out.has(prefix)) continue;
+      for (const entry of await this.stock.displaced(db, run, prefix, voided.filter((id) => moving.has(id)))) if (entry.fixable) displaced.add(entry.entry_id);
+    }
+    const back = [...own_month.keys()].filter((id) => chains.has(id));
+    for (const [id, place] of await undoPlaces(db, run.organization_id, back)) own_month.set(id, place);
+    return { scope, own_month, displaced };
+  }
+
+  /**
+   * Entries of an undone import that count again: somebody voided their
+   * reversal in Contabilidad. They can be undone once more, and only them.
+   */
+  async countsAgain(run: { id: number; store_id: number }, db: Db): Promise<number[]> {
+    const found = await query<{ item_id: bigint; entry_id: number; organization_id: number; entity_id: number }>(
+      db,
+      importScopedSql`SELECT i."id" AS item_id, e."id" AS entry_id, e."organization_id", e."accounting_entity_id" AS entity_id
+        FROM "import_run_items" i JOIN "accounting_entries" e ON e."id" = i."entity_id" AND e."organization_id" = i."organization_id"
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" = ${this.key} AND i."action" = 'posted'
+          AND i."revert_status" = 'reverted' AND e."status"::text = 'voided' AND e."accounting_entity_id" IS NOT NULL
+          AND EXISTS (SELECT 1 FROM "accounting_entries" x WHERE x."reversal_of_entry_id" = e."id" AND x."organization_id" = e."organization_id" AND x."status"::text = 'voided')
+        ORDER BY i."id"`,
+    );
+    if (found.length === 0) return [];
+    const [{ organization_id, entity_id }] = found;
+    const chains = await readEntryChains(db, { organization_id: Number(organization_id), accounting_entity_id: Number(entity_id) }, found.map((f) => Number(f.entry_id)));
+    return found.filter((f) => chains.get(Number(f.entry_id))?.kind === 'live').map((f) => Number(f.item_id));
   }
 
   /** Undoing entries of the organization, and the initial stock that comes back with them (§5.5, §6.6). */
@@ -1026,13 +1332,20 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   }
 
   /** «El inventario inicial sigue revertido porque quedan N asientos que lo incluyen» (point 1.4). */
-  async revertNotices(where: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+  async revertNotices(where: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+    /** Values of the books, only for who can open them. */
+    const worth = (amount: Prisma.Decimal, written: (value: string) => string): string => (may_read ? written(`$${formatAmount(amount)}`) : '');
     const out = new Set(await sharedRevertNotices(db, where, undoing));
-    const registers = (await this.stock.registers(db, where, { outstanding: true })).filter((r) => r.loads.some((l) => l.restored_by === null && !l.stock_undone));
-    if (registers.length === 0) return [...out];
     const run = await this.runOf(db, { id: where.id, store_id: where.store_id });
+    const registers = await this.stock.outstanding(db, run);
+    const inside = await portfolioInsideHistory(db, { organization_id: run.organization_id }, { moved_by: undoing });
+    if (inside.documents > 0) {
+      out.add(`Cargaste cartera${worth(inside.amount, (v) => ` por ${v}`)} sin asiento porque tus asientos históricos ya la traían: si los deshaces, contabilidad no la tendrá.`);
+    }
+    if (registers.length === 0) return [...out];
     const gone = new Set(undoing);
-    for (const { prefix } of registers) {
+    for (const register of registers) {
+      const { prefix } = register;
       const live = await this.stock.historical(db, run, prefix);
       if (live.length === 0) continue;
       const left = live.filter((e) => !gone.has(e.item_id)).length;
@@ -1041,53 +1354,67 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
           ? 'El inventario inicial que revirtió esta importación vuelve a contar.'
           : `El inventario inicial sigue revertido porque ${left === 1 ? 'queda 1 asiento que lo incluye' : `quedan ${left} asientos que lo incluyen`}.`,
       );
+      const scope = left === 0 ? await this.stock.scopeOf(db, run, register) : null;
+      for (const other of scope ? await this.stock.others(db, run, scope, prefix) : []) {
+        out.add(
+          `La importación #${other.run_number} también trae inventario en sus asientos${worth(other.amount, (v) => ` (${v})`)}: si es la misma mercancía, quedará contada dos veces. Revísala antes de deshacer esta.`,
+        );
+      }
     }
     return [...out];
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx & { attempt?: EntryReversalAttempt }): Promise<RevertOutcome[]> {
-    const back = await this.stockToBringBack(items, ctx.tx);
-    // Before the numbering lock of the first reversal (order of the locks in `holdPeriods`).
-    for (const { scope, entry_ids } of back) await this.stock.holdPeriods(ctx.tx, scope, entry_ids);
+    const { back, turn } = await this.stockOf(items, ctx.tx);
+    // Every month this transaction touches, in one call and before the numbering lock of the first reversal (`holdEntryPeriods`).
+    if (turn.scope) await this.stock.holdPeriods(ctx.tx, turn.scope, back.flatMap((r) => r.entry_ids), [...turn.own_month.values()]);
     const out: RevertOutcome[] = [];
-    for (const item of items) out.push(await this.revertItem(item, ctx));
+    for (const item of items) out.push(await this.revertItem(item, ctx, turn));
     for (const { run, scope, register, entry_ids } of back) {
       if (out.some((o) => o.status !== 'reverted') && (await this.stock.historical(ctx.tx, run, register.prefix, { any: true })).length > 0) continue;
+      // One voided by hand with the date of another month: the loads wait, and the end of the undo says so (N1).
+      if ((await this.stock.displaced(ctx.tx, run, register.prefix)).length > 0) continue;
       if (entry_ids.length > 0) await this.stock.bringBack(ctx.tx, run, scope, register, entry_ids, ctx.attempt);
     }
     return out;
   }
 
   /**
-   * What counts again with the last entries that move inventory, in their same
-   * transaction; above the cap, by pages when the undo ends. A load that does
-   * not fit throws its typed reason: the entry stays and nothing is written.
+   * The initial stock of the import against what is undone now. `turn`: how
+   * the ones that move inventory go out ({@link turnOf}). `back`: what counts
+   * again with the last of them, in their same transaction; above the cap, by
+   * pages when the undo ends. A load that does not fit throws its typed
+   * reason: the entry stays and nothing is written.
    */
-  private async stockToBringBack(items: readonly ImportRunItem[], tx: Db) {
-    if (items.length === 0) return [];
-    const where = { id: items[0].run_id, store_id: items[0].store_id };
-    const heads = await this.stock.heads(tx, where, { outstanding: true });
-    if (heads.length === 0) return [];
-    const found = await this.runOf(tx, where);
-    const run = { ...found, user_id: RequestContextService.getUserId() ?? found.user_id };
-    const out: { run: InitialStockRun; scope: EntityScope; register: InitialStockRegister; entry_ids: number[] }[] = [];
-    for (const head of heads) {
-      const but = items.map((i) => i.id);
-      if ((await this.stock.historical(tx, run, head.prefix, { but, any: true })).length > 0) continue;
+  private async stockOf(items: readonly ImportRunItem[], tx: Db) {
+    const back: { run: InitialStockRun; scope: EntityScope; register: InitialStockRegister; entry_ids: number[] }[] = [];
+    if (items.length === 0) return { back, turn: { scope: null, own_month: new Map<number, number>(), displaced: new Set<number>() } };
+    const found = await this.runOf(tx, { id: items[0].run_id, store_id: items[0].store_id });
+    const registers = await this.stock.outstanding(tx, found);
+    const turn = await this.turnOf(tx, found, registers, items);
+    const user_id = RequestContextService.getUserId() ?? found.user_id;
+    const but = items.map((i) => i.id);
+    for (const register of registers) {
+      if ((await this.stock.historical(tx, found, register.prefix, { but, any: true })).length > 0) continue;
       // Gone before this one: the last step of the undo has what is left.
-      if ((await this.stock.historical(tx, run, head.prefix, { any: true })).length === 0) continue;
-      const register = await this.stock.register(tx, run, head.table_id);
-      const scope = register && (await this.stock.scopeOf(tx, run, register));
-      if (!register || !scope) continue;
+      if ((await this.stock.historical(tx, found, register.prefix, { any: true })).length === 0) continue;
+      const scope = await this.stock.scopeOf(tx, found, register);
+      if (!scope) continue;
       const { entry_ids, held: [held] } = await this.stock.toRestore(tx, scope, register);
       if (held) throw new InitialStockBlockedError(held.reason, held.entry_id, `la carga inicial no puede volver a contar: ${held.message}`);
-      out.push({ run, scope, register, entry_ids });
+      // It writes in the register of the import that took them out, which may be the one this retries (N2).
+      const owner = await this.stock.runOfRegister(tx, found, register);
+      back.push({ run: { ...owner, user_id }, scope, register, entry_ids });
     }
-    return out.reduce((n, r) => n + r.entry_ids.length, 0) > INITIAL_STOCK_IN_TABLE_MAX ? [] : out;
+    return { back: back.reduce((n, r) => n + r.entry_ids.length, 0) > INITIAL_STOCK_IN_TABLE_MAX ? [] : back, turn };
   }
 
-  private async revertItem(item: ImportRunItem, ctx: RevertCtx & { attempt?: EntryReversalAttempt }): Promise<RevertOutcome> {
+  private async revertItem(item: ImportRunItem, ctx: RevertCtx & { attempt?: EntryReversalAttempt }, turn: { own_month: ReadonlyMap<number, number>; displaced: ReadonlySet<number> }): Promise<RevertOutcome> {
     if (item.revert_status === 'reverted') return { item_id: item.id, status: 'reverted', reason: 'already_reverted' };
+    const own = { ref_table: 'accounting_entries', ref_id: Number(item.entity_id) };
+    const place = turn.own_month.get(own.ref_id);
+    // Not undone yet: «Deshacer» has to be there once the person voids that voiding.
+    if (turn.displaced.has(own.ref_id)) return { ...blocked(item, 'changed_after_import', own), message_key: IMPORT_REVERT_ENTRY_KEYS.displaced };
     const store = { store_id: item.store_id };
     const [entry] = await query<{ organization_id: number; accounting_entity_id: number | null; number: number }>(
       ctx.tx,
@@ -1106,13 +1433,19 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
             accounting_entity_id: Number(entry.accounting_entity_id),
             user_id: RequestContextService.getUserId() ?? null,
             run_number: Number(entry.number),
+            ...(place === undefined ? {} : place === own.ref_id ? { at_original: true } : { open_period_only: true }),
           },
           { ...ctx, attempt },
         ),
       { delays_ms: [] },
     );
     if (done.status === 'not_applicable') return { item_id: item.id, status: 'not_applicable', reason: 'not_found' };
-    if (done.status === 'blocked') return blocked(item, done.reason, done.ref);
+    if (done.status === 'blocked') {
+      if (place !== undefined && done.reason === 'period_closed') {
+        return { ...blocked(item, done.reason, { ...own, ref_id: place }), message_key: IMPORT_REVERT_ENTRY_KEYS.own_month };
+      }
+      return blocked(item, done.reason, done.ref);
+    }
     await importScopedExecuteRaw(
       ctx.tx,
       importScopedSql`UPDATE "import_run_effects" SET "compensated_by_ref_id" = ${done.compensation.ref_id}
@@ -1130,3 +1463,13 @@ const blocked = (item: ImportRunItem, reason: RevertBlockReason, ref?: RevertOut
   message_key: `imports.revert.blocked.${reason}`,
   ...(ref ? { ref } : {}),
 });
+
+/** Why the initial stock waits, and a way out that ends well (PERLA-U311 N1). */
+function displacedText({ entry_number, month, reversal, fixable }: DisplacedEntry): string {
+  if (!reversal) return `el asiento ${entry_number}, de ${month}, está anulado sin su reversión. ${ACCOUNTANT}`;
+  const other = reversal.month === month ? '' : ` (${reversal.month})`;
+  const said = `el asiento ${entry_number}, de ${month}, se anuló en Contabilidad con fecha ${formatDay(reversal.day)}${other}, y entre los dos meses el inventario contaría dos veces`;
+  if (!fixable) return `${said}. ${ACCOUNTANT}`;
+  return `${said}. Reabre ${month}${reversal.month === month ? '' : ` y ${reversal.month}`} si no están abiertos, anula en Contabilidad esa anulación (asiento ${reversal.entry_number}) y deshaz la importación. Hazlo este mismo mes y antes de que venzan los 7 días para deshacer; después, pide el ajuste a tu contador`;
+}
+const ACCOUNTANT = 'Pide a tu contador el ajuste de esos meses y, cuando lo haga, anula en Contabilidad la reversión de la carga inicial para que vuelva a contar';

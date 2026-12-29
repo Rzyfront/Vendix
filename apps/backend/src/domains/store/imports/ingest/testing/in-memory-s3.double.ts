@@ -90,7 +90,9 @@ export class InMemoryS3Double {
     this.sent.push({ name: (command as object).constructor.name, input });
 
     if (command instanceof PutObjectCommand) {
-      const body = input.Body as Buffer;
+      // A file sent as it is read (`putFileEncrypted`).
+      const body =
+        input.Body instanceof Readable ? Buffer.concat(await input.Body.toArray()) : (input.Body as Buffer);
       if (input.ContentLength !== undefined && input.ContentLength !== body.length) {
         throw new Error('ContentLength does not match the body');
       }
