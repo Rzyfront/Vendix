@@ -116,6 +116,14 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
     expect(render().root.querySelector('app-payment-voice-device')).toBeNull();
   });
 
+  it('QUI-1488: «por verificar» follows the confirmed payments until the store chooses', () => {
+    saved.set({ payment_voice: { enabled: true, announce_confirmed: false } });
+    const { page } = render();
+    expect(page.store().announce_unverified).toBeFalse();
+    page.toggle('announce_unverified', true);
+    expect(save).toHaveBeenCalledOnceWith({ payment_voice: { announce_unverified: true } });
+  });
+
   it('volume and "announce everything" are saved on this device', () => {
     render();
     const preferences = TestBed.inject(PaymentVoicePreferencesService);

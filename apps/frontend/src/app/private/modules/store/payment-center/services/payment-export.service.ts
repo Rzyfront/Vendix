@@ -62,7 +62,7 @@ export class PaymentExportService {
       Valor: Number(item.amount) || 0,
       Moneda: item.currency ?? '',
       Estado: stateLabel(item.state),
-      Validación: validationLabel(item),
+      Verificación: validationLabel(item),
       Comprobante: item.has_receipt ? 'Sí' : 'No',
       Referencia: item.ref,
     }));

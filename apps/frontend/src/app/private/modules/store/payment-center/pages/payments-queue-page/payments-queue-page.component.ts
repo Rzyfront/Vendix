@@ -51,9 +51,9 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
 }
 
 /**
- * Pestaña «Por validar» (QUI-1197, ticket 10): transferencias pendientes, las
+ * Pestaña «Por verificar» (QUI-1197, ticket 10): transferencias pendientes, las
  * más antiguas primero, con su mejor aviso candidato si el asistente está
- * activo. Validar y rechazar desde la fila; validación en lote solo para las
+ * activo. Verificar y rechazar desde la fila; validación en lote solo para las
  * que el asistente marcó en verde.
  */
 @Component({
@@ -149,7 +149,7 @@ export class PaymentsQueuePageComponent implements OnInit {
 
   readonly actions: TableAction[] = [
     {
-      label: (item: PaymentCenterItem) => (rowNoticeId(item.match) ? 'Validar con aviso' : 'Validar'),
+      label: (item: PaymentCenterItem) => (rowNoticeId(item.match) ? 'Verificar con aviso' : 'Verificar'),
       icon: 'check-circle',
       variant: 'success',
       show: () => this.canValidate(),
@@ -157,7 +157,7 @@ export class PaymentsQueuePageComponent implements OnInit {
       action: (item: PaymentCenterItem) => void this.validate(item),
     },
     {
-      label: 'Rechazar',
+      label: (item: PaymentCenterItem) => (item.collected ? 'No llegó' : 'Rechazar'),
       icon: 'x-circle',
       variant: 'danger',
       show: () => this.canValidate(),
@@ -243,9 +243,9 @@ export class PaymentsQueuePageComponent implements OnInit {
     if (!items.length || this.working()) return;
     const total = items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
     const ok = await this.dialog.confirm({
-      title: 'Validar verificados',
-      message: `Vas a validar ${items.length} ${items.length === 1 ? 'pago' : 'pagos'} por ${this.money(total)}, cada uno con el aviso del banco que el asistente marcó como Verificado.`,
-      confirmText: 'Validar todos',
+      title: 'Verificar con aviso',
+      message: `Vas a verificar ${items.length} ${items.length === 1 ? 'pago' : 'pagos'} por ${this.money(total)}, cada uno con el aviso del banco que el asistente marcó como Verificado.`,
+      confirmText: 'Verificar todos',
     });
     if (!ok) return;
     this.working.set(true);
@@ -258,17 +258,17 @@ export class PaymentsQueuePageComponent implements OnInit {
         validated += 1;
         if (result?.warning) withWarning += 1;
       } catch (error) {
-        failures.push(`${originLabel(item)}: ${extractApiErrorMessage(error) || 'no se pudo validar'}`);
+        failures.push(`${originLabel(item)}: ${extractApiErrorMessage(error) || 'no se pudo verificar'}`);
       }
     }
     this.working.set(false);
-    if (validated) this.toast.success(`${validated} ${validated === 1 ? 'pago validado' : 'pagos validados'}`);
+    if (validated) this.toast.success(`${validated} ${validated === 1 ? 'pago verificado' : 'pagos verificados'}`);
     if (withWarning) {
       this.toast.warning(
-        `${withWarning} ${withWarning === 1 ? 'pago quedó validado' : 'pagos quedaron validados'}, pero un efecto posterior no se completó. Revisa sus órdenes.`,
+        `${withWarning} ${withWarning === 1 ? 'pago quedó verificado' : 'pagos quedaron verificados'}, pero un efecto posterior no se completó. Revisa sus órdenes.`,
       );
     }
-    if (failures.length) this.toast.error(failures.slice(0, 3).join(' · '), 'Algunos pagos no se validaron', 6000);
+    if (failures.length) this.toast.error(failures.slice(0, 3).join(' · '), 'Algunos pagos no se verificaron', 6000);
     this.load();
   }
 
@@ -315,7 +315,7 @@ export class PaymentsQueuePageComponent implements OnInit {
           this.rows.set([]);
           this.total.set(0);
           this.loading.set(false);
-          this.loadError.set(extractApiErrorMessage(error) || 'No fue posible cargar los pagos por validar.');
+          this.loadError.set(extractApiErrorMessage(error) || 'No fue posible cargar los pagos por verificar.');
         },
       });
   }

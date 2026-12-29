@@ -1063,6 +1063,8 @@ export class PosPaymentResponseDto {
     is_partial?: boolean;
     /** S7: amount paid now by the abono (`total_paid` after a single charge). */
     amount_paid?: number;
+    /** QUI-1488: the sale stays pending until its transfer is verified in Pagos. */
+    awaiting_transfer?: boolean;
   };
   payment?: {
     id: number;

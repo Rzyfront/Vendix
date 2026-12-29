@@ -484,6 +484,7 @@ src/domains/store/payment-validation/services/payment-receipt-upload.service.spe
 src/domains/store/payment-validation/services/payment-scoring.spec.ts
 src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
 src/domains/store/payment-validation/sources/payment-notice-sources.service.spec.ts
+src/domains/store/payment-validation/transfer-verification.settings.spec.ts
 src/domains/store/payment-voice/payment-voice-phrase.util.spec.ts
 src/domains/store/payment-voice/payment-voice.service.spec.ts
 src/domains/store/payments/connectors/payment-connectors.service.spec.ts

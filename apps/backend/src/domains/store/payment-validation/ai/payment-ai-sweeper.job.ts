@@ -113,7 +113,10 @@ export class PaymentAiSweeperJob {
     let queued = 0;
     const poolMemo: { allowed?: boolean } = {};
 
-    const pending = await this.matching.loadPendingPayments();
+    // También las ya cobradas que traen comprobante (QUI-1488), con la misma antigüedad.
+    const pending = await this.matching.loadPendingPayments({
+      from: new Date(Date.now() - PAYMENT_AI_LIMITS.auto_receipt_max_age_days * 24 * 3600_000),
+    });
     const receipts = await this.receipts.loadMany(pending.map((p) => ({ source_type: p.source_type, source_id: p.source_id })));
     // H6 r3: el barrido automático solo lee comprobantes recientes. Encender la IA
     // no gasta el saldo en pendientes viejos; esos se analizan a mano.

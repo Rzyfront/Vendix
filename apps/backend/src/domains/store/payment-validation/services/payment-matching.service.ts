@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -13,6 +14,8 @@ import {
   neverSendsAccount,
   NoticeCandidate,
   parseValidatableRef,
+  PaymentSourceType,
+  PaymentValidationState,
   ReceiptReading,
   ResolvedAssistantSettings,
 } from '../payment-validation.types';
@@ -32,7 +35,9 @@ import {
   scoreCandidate,
   withinWindow,
 } from './payment-scoring';
+import { isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
+import { paymentSourceSql } from './payment-source.sql';
 import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
 import { sourceAccounts, storeSources } from '../sources/notice-source.store';
 import { findAccountBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
@@ -49,7 +54,22 @@ export interface LoadedPayment extends ScorablePayment {
   pending_basis: boolean;
   /** Último comprobante subido (para detectar re-subida tras un rechazo). */
   resubmitted_at: Date | null;
+  /** QUI-1488: transferencia ya cobrada. Verificarla no mueve el dinero. */
+  collected?: boolean;
+  /** Estado derivado de una transferencia ya cobrada (`payment-source.sql.ts`). */
+  collected_state?: PaymentValidationState;
+  currency?: string | null;
+  /** QUI-1488: transferencia que cobró la tienda con «Esperar la confirmación». */
+  awaiting_bank?: boolean;
 }
+
+/** Cuándo se registraron las transferencias ya cobradas que interesan. */
+export interface CollectedRange {
+  from: Date;
+  to?: Date;
+}
+
+const COLLECTED_STATES = ['succeeded', 'captured', 'partially_refunded'];
 
 /** Cuenta de la tienda que recibe pagos: últimos dígitos y banco escrito por la tienda. */
 interface DestinationAccount {
@@ -190,18 +210,67 @@ export class PaymentMatchingService {
         include: ORDER_PAYMENT_INCLUDE,
       });
       if (!payment) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
-      return this.toLoadedOrderPayment(payment);
+      const loaded = this.toLoadedOrderPayment(payment);
+      return COLLECTED_STATES.includes(String(payment.state)) ? this.withCollected(loaded) : loaded;
     }
-    const request = await this.prisma.payment_requests.findFirst({
-      where: { id: parsed.source_id },
+    if (parsed.source_type === 'payment_request') {
+      const request = await this.prisma.payment_requests.findFirst({
+        where: { id: parsed.source_id },
+      });
+      if (!request) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
+      const loaded = this.toLoadedRequest(request);
+      return request.status === 'paid' ? this.withCollected(loaded) : loaded;
+    }
+    const [row] = await this.sourceRows(
+      Prisma.sql`u.source_type = ${parsed.source_type} AND u.source_id = ${parsed.source_id}`,
+    );
+    if (!row) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
+    return row;
+  }
+
+  /** Agrega si ese pago ya cobrado se verifica y en qué va. */
+  private async withCollected(payment: LoadedPayment): Promise<LoadedPayment> {
+    const [row] = await this.sourceRows(
+      Prisma.sql`u.source_type = ${payment.source_type} AND u.source_id = ${payment.source_id} AND u.collected`,
+    );
+    return row
+      ? { ...payment, collected: true, collected_state: row.collected_state, currency: row.currency }
+      : payment;
+  }
+
+  /** Pagos de la fuente única (`payment-source.sql.ts`), también dentro de una transacción. */
+  private async sourceRows(where: Prisma.Sql): Promise<LoadedPayment[]> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return [];
+    const rows = (await this.prisma.withoutScope().$queryRaw(
+      Prisma.sql`${paymentSourceSql(storeId)} SELECT u.* FROM u WHERE ${where}`,
+    )) as any[];
+    return rows.map((row) => {
+      const source = { source_type: row.source_type as PaymentSourceType, source_id: Number(row.source_id) };
+      return {
+        ...source,
+        ref: formatPaymentRef(source),
+        amount: Number(row.amount),
+        registered_at: new Date(row.registered_at),
+        channel: row.channel ?? null,
+        customer_name: row.customer_name ?? null,
+        bank_account_id: row.bank_account_id != null ? Number(row.bank_account_id) : null,
+        receipt_reference: source.source_type === 'ar_payment' ? (row.reference ?? null) : null,
+        order_id: row.order_id != null ? Number(row.order_id) : null,
+        pending_basis: false,
+        resubmitted_at: row.receipt_uploaded_at ?? null,
+        receipt_key: row.receipt_s3_key ?? null,
+        collected: !!row.collected,
+        collected_state: row.validation_state,
+        currency: row.currency ?? null,
+      };
     });
-    if (!request) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
-    return this.toLoadedRequest(request);
   }
 
   /** Regla D3 para un solo pago: base «por validar» y registro de validación (mismo criterio que las acciones). */
   async isPendingValidation(ref: string): Promise<boolean> {
     const payment = await this.loadMatchablePayment(ref);
+    if (payment.collected) return payment.collected_state === 'pending';
     if (!payment.pending_basis) return false;
     const record = await this.prisma.payment_validation_records.findFirst({
       where: { source_type: payment.source_type, source_id: payment.source_id },
@@ -228,7 +297,7 @@ export class PaymentMatchingService {
     const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
-    const pending = await this.loadPendingPayments();
+    const pending = await this.loadPendingPayments(this.salesNear(matching, settings));
     const aiState = await this.loadAiState(settings, [payment]);
     const candidates = matching.map((notice) => {
       const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
@@ -272,7 +341,7 @@ export class PaymentMatchingService {
       return { assistant_enabled: true, candidates: [] };
     }
 
-    const pending = await this.loadPendingPayments();
+    const pending = await this.loadPendingPayments(this.salesNear([notice], settings));
     const matching = pending.filter((payment) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
@@ -312,7 +381,7 @@ export class PaymentMatchingService {
 
     const notices = await this.eligibleNotices(accounts, this.windowRange(payments, settings), settings);
     if (!notices.length) return result;
-    const pending = await this.loadPendingPayments();
+    const pending = await this.loadPendingPayments(this.salesNear(notices, settings));
     const aiState = await this.loadAiState(settings, payments);
 
     for (const payment of payments) {
@@ -333,8 +402,33 @@ export class PaymentMatchingService {
     return result;
   }
 
-  /** Pagos validables hoy pendientes de validación en la tienda (regla D3). */
-  async loadPendingPayments(): Promise<LoadedPayment[]> {
+  /** Cuándo pudo registrarse una venta a la que le sirvan esos avisos (la ventana de T154, al revés). */
+  salesNear(notices: Array<{ occurred_at: Date | string | null }>, settings: ResolvedAssistantSettings): CollectedRange {
+    const times = notices.flatMap((notice) => (notice.occurred_at ? [new Date(notice.occurred_at).getTime()] : []));
+    const before = Math.max(settings.window_before_minutes, settings.pos_window_minutes) * 60_000;
+    const after = Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000;
+    return times.length
+      ? { from: new Date(Math.min(...times) - after), to: new Date(Math.max(...times) + before) }
+      : { from: new Date() };
+  }
+
+  /**
+   * Pagos por verificar de la tienda: los que esperan confirmación (regla D3) y,
+   * si se pide un rango, las transferencias ya cobradas en él (QUI-1488). El rango
+   * es obligatorio para lo cobrado: una tienda puede tener miles sin verificar.
+   */
+  async loadPendingPayments(collected?: CollectedRange): Promise<LoadedPayment[]> {
+    const [waiting, charged] = await Promise.all([
+      this.loadWaitingPayments(),
+      collected
+        ? this.sourceRows(Prisma.sql`u.collected AND u.validation_state = 'pending' AND u.registered_at >= ${collected.from}
+            AND u.registered_at <= ${collected.to ?? new Date()}`)
+        : [],
+    ]);
+    return [...waiting, ...charged];
+  }
+
+  private async loadWaitingPayments(): Promise<LoadedPayment[]> {
     const storeId = RequestContextService.getStoreId();
     const [orderRows, requestRows]: [any[], any[]] = await Promise.all([
       this.prisma.payments.findMany({
@@ -388,6 +482,7 @@ export class PaymentMatchingService {
       pending_basis: order?.state === 'pending_payment' && isValidatableTransfer(payment),
       resubmitted_at: payment.receipt_uploaded_at ?? null,
       receipt_key: payment.receipt_s3_key ?? null,
+      awaiting_bank: isAwaitingBank(payment),
     };
   }
 

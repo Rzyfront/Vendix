@@ -292,7 +292,8 @@ describe('notification flow catalog', () => {
       // QUI-1452: + stock_transfer_shortage.
       // QUI-1484: + kitchen_dispatch_failed.
       // QUI-1482: + crm_campaign_finished.
-      expect(enumTypes.length).toBe(123);
+      // QUI-1488: + payment_not_seen.
+      expect(enumTypes.length).toBe(124);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -490,7 +491,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 132 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 134 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -511,7 +512,8 @@ describe('notification flow catalog', () => {
       // plus the rise of stopped payments in a store (QUI-1463).
       // plus the kitchen ticket that did not come out (QUI-1484).
       // plus the end of a campaign send (QUI-1482).
-      expect(adminFlows).toHaveLength(133);
+      // plus the transfer that the bank has not announced (QUI-1488).
+      expect(adminFlows).toHaveLength(134);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -704,7 +706,9 @@ describe('notification flow catalog', () => {
       // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.
       'payment_receipt_suspicious',
       // QUI-1449: it only exists in stores that turned the automatic validation on.
-      'payment_auto_validated', 'kitchen_ticket_ready',
+      'payment_auto_validated',
+      // QUI-1488: it only exists in stores that connected the bank notices.
+      'payment_not_seen', 'kitchen_ticket_ready',
       'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
       'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
       'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',

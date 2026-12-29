@@ -2571,6 +2571,7 @@ model payments {
   @@index([collected_by_user_id])
   @@index([gateway_reference])
   @@index([order_id])
+  @@index([created_at])
 }
 
 model product_categories {
@@ -6497,6 +6498,7 @@ enum notification_type_enum {
   vendix_whatsapp_limit_reached
   /// QUI-1449 — el asistente validó un pago solo (validación automática, en pruebas).
   payment_auto_validated
+  payment_not_seen
   /// QUI-1482 — terminó (o no pudo salir) un envío de campaña: a quien lo confirmó.
   crm_campaign_finished
 }
@@ -22252,10 +22254,14 @@ model payment_notice_holds {
 model payment_validation_records {
   id                   Int                            @id @default(autoincrement())
   store_id             Int
-  /// `order_payment` | `payment_request`
+  /// Orígenes en `PAYMENT_SOURCES` (payment-validation.types.ts)
   source_type          String                         @db.VarChar(30)
   source_id            Int
   status               payment_validation_status_enum @default(pending)
+  /// QUI-1488: el dinero ya estaba cobrado; verificar o revertir no lo mueve.
+  collected            Boolean                        @default(false)
+  /// QUI-1488: cuándo se avisó que no apareció en el banco (una sola vez).
+  alerted_at           DateTime?                      @db.Timestamptz(6)
   /// `manual` | `assistant` (validación automática, QUI-1449)
   validation_source    String?                        @db.VarChar(20)
   notice_id            Int?
@@ -22275,6 +22281,14 @@ model payment_validation_records {
   @@unique([store_id, source_type, source_id])
   @@index([store_id, status])
   @@map("payment_validation_records")
+}
+
+/// QUI-1488 — una fila: desde cuándo las transferencias cobradas se verifican.
+model transfer_verification_rollout {
+  id         Int      @id @default(1)
+  started_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("transfer_verification_rollout")
 }
 
 /// Historial de validación de un pago (registró, validó, rechazó, aviso…).

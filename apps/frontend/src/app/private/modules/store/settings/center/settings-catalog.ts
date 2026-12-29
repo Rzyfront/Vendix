@@ -658,6 +658,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        id: 'transferencias',
+        label: 'Transferencias',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/pagos/transferencias`,
+        settings: [
+          {
+            id: 'cobro-transferencia', name: 'Al cobrar por transferencia', hint: 'Cerrar la venta o esperar al banco',
+            keywords: 'verificar confirmar esperar',
+          },
+          {
+            id: 'alerta-transferencia', name: 'Alerta si no llega', hint: 'Minutos sin verla en el banco',
+            keywords: 'tiempo aviso verificar',
+          },
+        ],
+      },
+      {
         id: 'validacion-pagos',
         label: 'Validación de pagos',
         hosted: true,

@@ -707,6 +707,8 @@ export class NotificationsService {
       'payment_receipt_suspicious',
       // QUI-1449 — cada pago que el asistente valida solo.
       'payment_auto_validated',
+      // QUI-1488 — una transferencia cobrada no aparece en el banco.
+      'payment_not_seen',
       'layaway_payment_received',
       'layaway_payment_reminder',
       'layaway_overdue',

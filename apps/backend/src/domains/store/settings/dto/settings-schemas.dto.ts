@@ -2944,6 +2944,25 @@ export class BankReconciliationSettingsDto {
   allow_reopen?: boolean;
 }
 
+/** Espejo de `store_settings.settings.transfer_verification` (QUI-1488). */
+export class TransferVerificationSettingsDto {
+  @ApiProperty({
+    enum: ['close', 'wait'],
+    required: false,
+    description: 'Cerrar la venta y verificar después (por defecto) o esperar la confirmación.',
+  })
+  @IsOptional()
+  @IsIn(['close', 'wait'])
+  on_charge?: 'close' | 'wait';
+
+  @ApiProperty({ example: 10, required: false, description: 'Minutos sin aviso del banco para alertar.' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  alert_minutes?: number;
+}
+
 /** Espejo de `store_settings.settings.payment_voice` (QUI-1465). */
 export class PaymentVoiceSettingsDto {
   @ApiProperty({
@@ -2968,6 +2987,11 @@ export class PaymentVoiceSettingsDto {
   @IsOptional()
   @IsBoolean()
   announce_confirmed?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Anuncia las transferencias por verificar.' })
+  @IsOptional()
+  @IsBoolean()
+  announce_unverified?: boolean;
 
   @ApiProperty({ example: true, required: false, description: 'Avisa cuando un pago está repetido.' })
   @IsOptional()
