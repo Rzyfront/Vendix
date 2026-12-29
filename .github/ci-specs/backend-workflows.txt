@@ -152,6 +152,7 @@ src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
 src/domains/organization/payroll/org-payroll.service.spec.ts
+src/domains/organization/reports/inventory/org-inventory-reports.service.spec.ts
 src/domains/organization/settings/fiscal-scope-events.listener.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts

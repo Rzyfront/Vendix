@@ -1,5 +1,5 @@
 import { lockStockLevel } from '../helpers/stock-lock.helper';
-import { costLayerUnits } from '../helpers/cost-layer-units.helper';
+import { costLayerUnits, isUnknownCostLayer } from '../helpers/cost-layer-units.helper';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, product_state_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -707,7 +707,8 @@ export class CostingService {
       onHand - layers.reduce((sum, l) => sum + l.quantity_remaining, 0);
     if (uncovered <= 0) return;
 
-    // Mismo costo que `consumeCostLayers` cobra por una unidad sin capa.
+    // Mismo costo que `consumeCostLayers` cobra por una unidad sin capa. Si es
+    // 0, la capa queda como de costo desconocido (`isUnknownCostLayer`).
     const unitCost =
       Number(level.cost_per_unit) ||
       Number(level.product_variants?.cost_price) ||
@@ -834,6 +835,7 @@ export class CostingService {
     });
 
     let remainingToConsume = params.quantity;
+    let unitsWithoutCost = 0;
     let totalCogs = 0;
 
     for (const layer of layers) {
@@ -844,7 +846,8 @@ export class CostingService {
         layer.quantity_remaining,
       );
 
-      totalCogs += consumeFromLayer * Number(layer.unit_cost);
+      if (isUnknownCostLayer(layer)) unitsWithoutCost += consumeFromLayer;
+      else totalCogs += consumeFromLayer * Number(layer.unit_cost);
       remainingToConsume -= consumeFromLayer;
 
       await prisma.inventory_cost_layers.update({
@@ -855,7 +858,8 @@ export class CostingService {
       });
     }
 
-    if (remainingToConsume > 0) {
+    unitsWithoutCost += remainingToConsume;
+    if (unitsWithoutCost > 0) {
       // Mismo fallback canónico que la rama CPP de arriba, y por la misma razón.
       // Sin él, las unidades sin capa costaban CERO y la venta salía con margen
       // 100 %: un `logger.warn` en el servidor y una cifra sana en pantalla.
@@ -867,7 +871,8 @@ export class CostingService {
       // ajuste a FIFO el inventario existente queda sin respaldo y el COGS se
       // desploma a 0 sin que nada falle. Cobrar las unidades faltantes al costo
       // canónico deja FIFO exacto donde hay capas y aproximado —no nulo— donde
-      // no las hay.
+      // no las hay. Una capa de costo desconocido (QUI-1497) cuenta como si no
+      // la hubiera.
       const fallbackStockLevel = await prisma.stock_levels.findFirst({
         where: {
           product_id: params.product_id,
@@ -887,11 +892,11 @@ export class CostingService {
 
       this.logger.warn(
         `Insufficient cost layers for product ${params.product_id}. ` +
-          `${remainingToConsume} units consumed without layer data; ` +
+          `${unitsWithoutCost} units consumed without a known layer cost; ` +
           `costed at fallback unit cost ${fallbackCostPerUnit}.`,
       );
 
-      totalCogs += remainingToConsume * fallbackCostPerUnit;
+      totalCogs += unitsWithoutCost * fallbackCostPerUnit;
     }
 
     return totalCogs;

@@ -1739,6 +1739,64 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
       },
     );
 
+    it.each([
+      ['promedio', undefined, 150_000, 150_000],
+      ['PEPS', fifo, 200_000, 100_000],
+    ] as const)(
+      'con %s: trasladar la mitad a una bodega vacía no cambia el total de Valoración',
+      async (_name, settings, stays, moves) => {
+        const shop = await openShop(settings as any);
+        const second = await addLocation(shop.storeId);
+        // Dos compras: 100 a $1.000 y 100 a $2.000.
+        const product_id = await stock(shop, {
+          quantity: 200,
+          cost: 1_500,
+          layers: [
+            [100, 1_000],
+            [100, 2_000],
+          ],
+        });
+
+        await move('tienda', 'recepción', shop, second, product_id, 100);
+
+        const analytics = new InventoryAnalyticsService(
+          prisma,
+          {} as any,
+          new CostingMethodResolverService(global),
+        );
+        const { rows } = await inContext(shop.storeId, () =>
+          analytics.getInventoryValuation({} as any),
+        );
+        expect(
+          Object.fromEntries(rows.map((r) => [r.location_id, r.total_value])),
+        ).toEqual({ [shop.locationId]: stays, [second]: moves });
+      },
+    );
+
+    it('con PEPS, lo que no tiene costo sigue avisado después de una entrada', async () => {
+      const shop = await openShop(fifo);
+      const second = await addLocation(shop.storeId);
+      const product_id = await stock(shop, { quantity: 1, cost: 2_000 });
+      await db.products.update({
+        where: { id: product_id },
+        data: { cost_price: 0 },
+      });
+      await onHand(product_id, second, 100, 0);
+
+      await move('tienda', 'recepción', shop, second, product_id, 1);
+
+      const analytics = new InventoryAnalyticsService(
+        prisma,
+        {} as any,
+        new CostingMethodResolverService(global),
+      );
+      const { totals, coverage } = await inContext(shop.storeId, () =>
+        analytics.getInventoryValuation({ location_id: second } as any),
+      );
+      expect(totals.total_value).toBe(2_000);
+      expect(coverage.units_without_cost).toBe(100);
+    });
+
     it('entre tiendas manda el método de la que recibe', async () => {
       const north = await openShop();
       const south = await openShop(fifo);

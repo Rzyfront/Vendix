@@ -621,6 +621,30 @@ describe('CostingService', () => {
       });
     });
 
+    // QUI-1497 — una bonificación comprada a $0 sí costó $0; el saldo inicial
+    // sin costo no: se cobra como si no tuviera capa.
+    it.each([
+      ['del saldo inicial', null, 8 * 12500],
+      ['de una compra', 77, 0],
+    ])('FIFO: capa a $0 %s', async (_name, purchase_order_id, expected) => {
+      (prismaService as any).inventory_cost_layers.findMany.mockResolvedValue([
+        { ...twoLayers[0], unit_cost: new Prisma.Decimal(0), purchase_order_id },
+      ]);
+
+      const cogs = await service.consumeCostLayers({
+        product_id: 1,
+        location_id: 100,
+        quantity: 8,
+        costing_method: 'fifo',
+      });
+
+      expect(cogs).toBe(expected);
+      expect(prismaService.inventory_cost_layers.update).toHaveBeenCalledWith({
+        where: { id: 508 },
+        data: { quantity_remaining: 2 },
+      });
+    });
+
     it('FIFO: sin capas ni costo canónico el COGS es 0, pero por dato ausente', async () => {
       (prismaService as any).inventory_cost_layers.findMany.mockResolvedValue([]);
       (prismaService as any).stock_levels.findFirst.mockResolvedValue({

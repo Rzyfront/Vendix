@@ -16,3 +16,15 @@ export function costLayerUnits(
   if (onHandAfter == null) return received;
   return Math.max(0, Math.min(received, onHandAfter));
 }
+
+/**
+ * QUI-1497 — una capa a $0 que no viene de una compra (saldo inicial, ajuste o
+ * devolución de mercancía sin costo) guarda unidades de costo desconocido. En
+ * una compra, $0 sí es el costo: una bonificación.
+ */
+export function isUnknownCostLayer(layer: {
+  unit_cost: unknown;
+  purchase_order_id?: number | null;
+}): boolean {
+  return !Number(layer.unit_cost) && !layer.purchase_order_id;
+}

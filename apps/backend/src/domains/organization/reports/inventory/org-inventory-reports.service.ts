@@ -17,6 +17,7 @@ import {
   ACTIVE_PRODUCT_RELATION_FILTER,
   ARCHIVED_PRODUCT_STATE,
 } from '../../../store/inventory/shared/services/costing.service';
+import { isUnknownCostLayer } from '../../../store/inventory/shared/helpers/cost-layer-units.helper';
 
 /**
  * El COMPLEMENTO EXACTO de {@link ACTIVE_PRODUCT_RELATION_FILTER}: lo que el
@@ -394,7 +395,7 @@ export class OrgInventoryReportsService {
           ...archived,
           note: fullyCovered
             ? 'Valuación FIFO autoritativa sobre inventory_cost_layers (quantity_remaining * unit_cost).'
-            : `Valuación FIFO PARCIAL: las capas de costo vivas cubren ${Math.round(fifoResult.coverage.coverage_ratio * 100)}% del stock físico (${fifoResult.coverage.units_without_cost} de ${fifoResult.coverage.units_total} unidades sin capa). El valor está SUBESTIMADO.`,
+            : `Valuación FIFO PARCIAL: las capas de costo vivas cubren ${Math.round(fifoResult.coverage.coverage_ratio * 100)}% del stock físico (${fifoResult.coverage.units_without_cost} de ${fifoResult.coverage.units_total} unidades sin costo conocido). El valor está SUBESTIMADO.`,
         };
       }
 
@@ -656,6 +657,7 @@ export class OrgInventoryReportsService {
       select: {
         quantity_remaining: true,
         unit_cost: true,
+        purchase_order_id: true,
         inventory_locations: { select: { store_id: true } },
       },
     });
@@ -677,7 +679,9 @@ export class OrgInventoryReportsService {
     for (const layer of layers) {
       const value = layer.unit_cost.mul(layer.quantity_remaining);
       total = total.add(value);
-      coveredUnits += Number(layer.quantity_remaining ?? 0);
+      if (!isUnknownCostLayer(layer)) {
+        coveredUnits += Number(layer.quantity_remaining ?? 0);
+      }
       const key: number | 'org' = layer.inventory_locations?.store_id ?? 'org';
       totalsByStore.set(
         key,

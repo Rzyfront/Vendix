@@ -7,6 +7,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
+import { isUnknownCostLayer } from '../../inventory/shared/helpers/cost-layer-units.helper';
 import {
   InventoryAnalyticsQueryDto,
   Granularity,
@@ -398,7 +399,7 @@ interface ValuedStockRow {
   /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
   unit_cost: number | null;
   value: number;
-  /** Units with no cost layer and no unit cost: entered the value at 0. */
+  /** Units with no known cost: entered the value at 0. */
   units_without_cost: number;
 }
 
@@ -688,13 +689,14 @@ export class InventoryAnalyticsService {
           location_id: true,
           quantity_remaining: true,
           unit_cost: true,
+          purchase_order_id: true,
         },
       }),
     ]);
 
     const layersByStockKey = new Map<
       string,
-      { value: number; units: number }
+      { value: number; units: number; unitsWithoutCost: number }
     >();
     for (const layer of layers) {
       const key = this.getStockKey(
@@ -703,9 +705,14 @@ export class InventoryAnalyticsService {
         layer.product_variant_id,
       );
       const units = Number(layer.quantity_remaining || 0);
-      const entry = layersByStockKey.get(key) ?? { value: 0, units: 0 };
+      const entry = layersByStockKey.get(key) ?? {
+        value: 0,
+        units: 0,
+        unitsWithoutCost: 0,
+      };
       entry.value += units * Number(layer.unit_cost || 0);
       entry.units += units;
+      if (isUnknownCostLayer(layer)) entry.unitsWithoutCost += units;
       layersByStockKey.set(key, entry);
     }
 
@@ -719,6 +726,7 @@ export class InventoryAnalyticsService {
         quantity,
         layerValue: rowLayers?.value,
         layerUnits: rowLayers?.units ?? 0,
+        layerUnitsWithoutCost: rowLayers?.unitsWithoutCost ?? 0,
         unitCost,
         costingMethod,
       });
