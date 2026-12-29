@@ -42,10 +42,11 @@ export interface ImportTargetCard {
 
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
- * also asks one card per account, so there it carries which one (§6.4).
+ * and `opening_includes_advances` ask one card per account, so there it
+ * carries which one (§6.4, §18.6.1).
  */
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  kind === 'opening_double_count' && column ? `${kind}:${column}` : kind;
+  column && (kind === 'opening_double_count' || kind === 'opening_includes_advances') ? `${kind}:${column}` : kind;
 
 /** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
 export const IMPORT_TARGET_NOTICES = {
@@ -65,6 +66,8 @@ export const IMPORT_TARGET_NOTICES = {
   initialStockElsewhere: 'imports.notice.initial_stock_elsewhere',
   /** Entries that move inventory in accounts the initial stock does not use (PERLA-U311 N3). */
   inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
+  /** Using a wallet books nothing in this store: the opening advances would stay open (PERLA-O6 e.9). */
+  walletFlowOff: 'imports.notice.wallet_flow_off',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);

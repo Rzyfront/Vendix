@@ -21,6 +21,7 @@ src/domains/store/imports/adapters/rooms/rooms.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/product-images-zip.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/serial-numbers.import-target.spec.ts
 src/domains/store/imports/adapters/serials-images/serials-images.postgres.spec.ts
+src/domains/store/imports/adapters/wallets/wallets-opening.runner.postgres.spec.ts
 src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
 src/domains/store/imports/analysis/import-ai-tables.postgres.spec.ts
 src/domains/store/imports/analysis/import-reread.postgres.spec.ts

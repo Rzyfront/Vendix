@@ -1158,22 +1158,31 @@ export function importRevertNotices(
   openingHeld = false,
 ): { direction: ImportRevertPreview['soft_dependencies'][number]['direction']; text: string }[] {
   const portfolio = withoutEntry.has('receivables_opening') || withoutEntry.has('payables_opening');
+  const wallets = withoutEntry.has('wallets_opening');
   const directions = new Set(soft.map((s) => s.direction));
   const out: ReturnType<typeof importRevertNotices> = [];
   if (directions.has('opening_only')) {
+    const left = soft.filter((s) => s.direction === 'opening_only');
+    const balances = left.filter((s) => s.target === 'wallets_opening').reduce((sum, s) => sum + s.count, 0);
+    // The customer balances are counted (§18.6.1): they are not part of the stock nor of the portfolio.
+    const named = balances === 1 ? '1 saldo a favor de un cliente' : `${balances.toLocaleString('es-CO')} saldos a favor de clientes`;
+    const others = left.some((s) => s.target !== 'wallets_opening');
+    const what = balances === 0 ? 'Tu stock y tu cartera' : others ? `Tu stock, tu cartera y ${named}` : named;
+    const one = balances === 1 && !others;
     out.push({
       direction: 'opening_only',
-      text: 'Tu stock y tu cartera se cargaron sin asiento porque el balance los incluía; si deshaces solo el balance, contabilidad no los tendrá.',
+      text: `${what} ${one ? 'se cargó' : 'se cargaron'} sin asiento porque el balance ${one ? 'lo' : 'los'} incluía; si deshaces solo el balance, contabilidad no ${one ? 'lo' : 'los'} tendrá.`,
     });
   }
   const labels = [
     ...(withoutEntry.has('inventory_adjustments') || withoutEntry.has('org_inventory_adjustments') ? ['este inventario'] : []),
     ...(portfolio ? ['esta cartera'] : []),
+    ...(wallets ? ['estos saldos a favor de clientes'] : []),
   ];
   if (labels.length > 0 && (openingHeld || directions.has('subledger_only'))) {
     out.push({
       direction: 'subledger_only',
-      text: `El balance seguirá mostrando ${labels.join(' y ')}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${labels.length > 1 ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
+      text: `El balance seguirá mostrando ${labels.length < 3 ? labels.join(' y ') : `${labels[0]}, ${labels[1]} y ${labels[2]}`}${value > 0 ? ` por ${formatMoney(value)}` : ''} aunque ${labels.length > 1 || wallets ? 'los' : portfolio ? 'la' : 'lo'} deshagas: ` +
         (openingHeld ? 'ajústalo con un asiento.' : 'ajústalo con un asiento o deshaz también Saldos iniciales.'),
     });
   }
@@ -3723,7 +3732,7 @@ function toEffect(row: Record<string, unknown>): ImportRunEffect {
 }
 
 /** Nodes whose items are accounting entries (their lines point to accounts). */
-const ENTRY_NODES = ['opening_balances', 'journal_entries', 'receivables_opening', 'payables_opening'];
+const ENTRY_NODES = ['opening_balances', 'journal_entries', 'receivables_opening', 'payables_opening', 'wallets_opening'];
 
 /** `jsonb_to_recordset` input of `markItems`. */
 const marksJson = (marks: readonly ImportRevertItemMark[]): string =>

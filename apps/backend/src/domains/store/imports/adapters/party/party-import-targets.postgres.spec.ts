@@ -589,6 +589,32 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
       });
     });
 
+    it('the opening balance its own import gave goes first (u6-09): only one that stays, or a later movement, is a use', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const otherRun = await h.createRun(h.a);
+        /** A customer of this import with an opening balance of 50.000, as `status` left it. */
+        const opened = async (status: string, { run, balance = '50000.00', held = '0.00', undone = false }: { run?: typeof otherRun; balance?: string; held?: string; undone?: boolean } = {}) => {
+          const customer = await w.customer();
+          const wallet_id = (await h.insert('wallets', { store_id: h.a.store_id, organization_id: h.a.organization_id, customer_id: customer, balance, held_balance: held })) as number;
+          const credit = (await h.insert('wallet_transactions', { wallet_id, type: 'credit', amount: '50000.00', reference_type: 'import_opening' })) as number;
+          if (undone) await h.insert('wallet_transactions', { wallet_id, type: 'debit', amount: '50000.00', reference_type: 'import_opening', reference_id: credit });
+          const item = await w.item({ entity: 'customers', entity_id: customer, ...captured(CUSTOMER_AFTER) });
+          await w.item({ entity: 'wallets_opening', entity_id: credit, revert_status: status } as never, run);
+          return { item, wallet_id };
+        };
+        const free = [await opened('pending'), await opened('reverted', { balance: '0.00', undone: true })];
+        const used = [
+          await opened('blocked'),
+          await opened('pending', { run: otherRun }),
+          await opened('pending', { balance: '20000.00' }),
+          await opened('pending', { held: '1000.00' }),
+        ];
+        const found = await w.as(REVERT_ALL, () => w.customers.laterActivity([...free, ...used].map((o) => o.item), w.revertCtx()));
+        expect(found).toEqual(used.map(({ item, wallet_id }) => ({ item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'wallets', ref_id: wallet_id } })));
+      });
+    });
+
     it('a customer edited after the import is changed_after_import; one of another store is not_found', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);

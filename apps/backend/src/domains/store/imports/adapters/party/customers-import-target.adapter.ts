@@ -133,6 +133,13 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'smart_ads_consent', label: 'Publicidad inteligente', type: 'boolean', required: false, synonyms: syn('smart_ads_consent'), examples: ['Sí', 'No'], description: 'El cliente acepta que sistemas inteligentes personalicen la publicidad que recibe.' },
 ];
 
+/** Credit `wt` an opening balance (`wi`) wrote in wallet `d` (u6-09). */
+const OPENING_CREDIT = `wi."store_id" = d."store_id" AND wi."entity" = 'wallets_opening' AND wi."entity_id" = wt."id"
+  AND wt."type"::text = 'credit' AND wt."reference_type" = 'import_opening'`;
+/** Its import created the customer too, and nobody has decided it yet: the undo takes it out first (§9.5). */
+const CREDIT_STILL_TO_FALL = `wi."revert_status" = 'pending' AND EXISTS (SELECT 1 FROM "import_run_items" ci
+  WHERE ci."run_id" = wi."run_id" AND ci."store_id" = wi."store_id" AND ci."entity" = 'customers' AND ci."action" = 'created' AND ci."entity_id" = d."customer_id")`;
+
 /**
  * Dependents of a created customer for the v2 probe (§9.3, u3-01): sales
  * and documents, receivables, bookings, CRM records, active memberships…, with
@@ -175,12 +182,21 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
     { table: 'order_financial_accounts', column: 'customer_id', tenant: 'store_id' },
     { table: 'membership_access_logs', column: 'customer_id', tenant: 'store_id' },
     // An empty wallet is created on first view (`getOrCreateWallet`): only a
-    // balance or a movement is a use.
+    // balance or a movement is a use. Not the opening balance the import that
+    // created the customer gave them, still to be undone or undone already
+    // (u6-09): it goes first. One that stays counts.
     {
       table: 'wallets',
       column: 'customer_id',
       tenant: 'organization_id',
-      where: `(d."balance" <> 0 OR d."held_balance" <> 0 OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id"))`,
+      where: `(d."held_balance" <> 0
+        OR d."balance" <> COALESCE((SELECT SUM(wt."amount") FROM "wallet_transactions" wt JOIN "import_run_items" wi ON ${OPENING_CREDIT}
+          WHERE wt."wallet_id" = d."id" AND ${CREDIT_STILL_TO_FALL}), 0)
+        OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id" AND NOT EXISTS (
+          SELECT 1 FROM "wallet_transactions" wc JOIN "import_run_items" wi ON ${OPENING_CREDIT.replace(/wt\./g, 'wc.')}
+          WHERE wc."wallet_id" = d."id" AND wt."reference_type" = 'import_opening'
+            AND ((wt."id" = wc."id" AND (wi."revert_status" = 'reverted' OR ${CREDIT_STILL_TO_FALL}))
+              OR (wt."type"::text = 'debit' AND wt."reference_id" = wc."id" AND wi."revert_status" = 'reverted')))))`,
     },
     { table: 'withholding_calculations', column: 'customer_id', tenant: 'organization_id' },
     // The segments this same import put the customer in are undone before the

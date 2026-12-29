@@ -1046,11 +1046,15 @@ function portfolioCard(drafts: readonly Draft[], portfolio: readonly LivePortfol
   const count = drafts.filter(touches).length;
   const accounts = both(found.map((p) => `${p.label} (${p.prefix})`));
   const load = portfolioLoadValue(found);
+  const what = both([
+    ...(found.some((p) => !p.advances) ? ['cartera de apertura'] : []),
+    ...(found.some((p) => p.advances) ? ['saldos a favor de clientes'] : []),
+  ]);
   const card: Omit<JournalCard, 'impact'> = {
     kind: PORTFOLIO_OVERLAP_KIND,
     message:
-      `Ya cargaste cartera de apertura con su asiento y ${plural(count, 'asiento de tu archivo mueve', 'asientos de tu archivo mueven')} la misma cuenta: contaría dos veces. ` +
-      found.map((p) => `${p.label} (${p.prefix}) al ${formatDay(p.until)}: $${formatAmount(p.amount)} de tu cartera y $${formatAmount(p.net)} de estos asientos${p.others && `. ${p.others}`}`).join('. '),
+      `Ya cargaste ${what} con su asiento y ${plural(count, 'asiento de tu archivo mueve', 'asientos de tu archivo mueven')} la misma cuenta: contaría dos veces. ` +
+      found.map((p) => `${p.label} (${p.prefix}) al ${formatDay(p.until)}: $${formatAmount(p.amount)} de ${p.advances ? 'tus saldos a favor' : 'tu cartera'} y $${formatAmount(p.net)} de estos asientos${p.others && `. ${p.others}`}`).join('. '),
     options: [
       { value: JOURNAL_VALUES.exclude, label: count === 1 ? 'No cargar ese asiento' : 'No cargar esos asientos', description: `Recomendada: ${accounts} se queda como está. Se dejan por fuera completos, también sus otras cuentas.` },
       { value: load, label: count === 1 ? 'Cargarlo' : 'Cargarlos', description: `Entiendo que ${accounts} suma los dos valores.` },

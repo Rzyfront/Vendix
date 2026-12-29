@@ -41,6 +41,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
+import { ADVANCES_KIND } from '../adapters/wallets/advances';
 import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
@@ -198,7 +199,7 @@ export class ImportStagingService {
     try {
       const run = await this.access.authored(publicId);
       if (!this.access.isEditable(run) || stagingEditLease(run)) return;
-      const whole = (await this.view.tables(run.id)).filter((t) => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? ''));
+      const whole = (await this.view.tables(run.id)).filter((t) => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '') || this.validation.loadsWhole(t));
       const rows = (await this.prisma.import_staging_rows.findMany({
         where: {
           run_id: run.id,
@@ -1157,7 +1158,7 @@ export class ImportStagingService {
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
     if (!isDecisionAnswer(card.kind, options, record(card.suggested).details, body.value)) throw invalid('Esa opción no está en la tarjeta.');
-    if (this.decisions.requiresTypedConfirmation(card.kind, body.value) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {
+    if (this.decisions.requiresTypedConfirmation(card.kind, body.value, record(card.suggested).details) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {
       throw invalid('Escribe CARGAR para confirmar.');
     }
     const table = card.table_id !== null ? await this.view.table(run.id, card.table_id) : null;
@@ -1213,6 +1214,8 @@ export class ImportStagingService {
       } else if (card.kind === IMPORT_SUBLEDGERS_KIND) {
         // D17 is of the whole run: its stock, its portfolio and its entries read it.
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
+      } else if (card.kind === ADVANCES_KIND) {
+        await this.validation.revalidateAdvances(bumped);
       }
       await this.settle(bumped);
       return { revision: bumped.revision };
