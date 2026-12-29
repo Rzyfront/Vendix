@@ -436,9 +436,10 @@ describe('VendixPrintPage', () => {
       expect(api.saveRoute).not.toHaveBeenCalled();
     });
 
-    it('si otro equipo ya lo imprime pregunta: solo aquí, en los dos o nada', async () => {
-      const routes = [route({ format_type: 'cash_session_close', printer_id: 20 })];
-      await openChoices(NONE, routes, [agent(), BODEGA]);
+    const inBodega = () => [route({ format_type: 'cash_session_close', printer_id: 20 })];
+
+    it('si otro equipo ya lo imprime pregunta, y cerrar la pregunta no cambia nada', async () => {
+      await openChoices(NONE, inBodega(), [agent(), BODEGA]);
       const key = 'cash_session_close-all';
       expect(line(key).text).toContain('Hoy sale en «PC bodega».');
 
@@ -447,18 +448,22 @@ describe('VendixPrintPage', () => {
       await settle();
       expect(api.saveRoute).not.toHaveBeenCalled();
       expect(line(key).toggle.getAttribute('aria-pressed')).toBe('false');
-
-      dialog.confirmChoice.and.resolveTo('confirm');
-      line(key).toggle.click();
-      await settle();
-      dialog.confirmChoice.and.resolveTo('cancel');
-      line(key).toggle.click();
-      await settle();
-      expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
-        { format_type: 'cash_session_close', printer_id: 7 },
-        { format_type: 'cash_session_close', printer_id: 7, copy: true },
-      ]);
     });
+
+    for (const [answer, label, extra] of [
+      ['confirm', 'solo aquí', {}],
+      ['cancel', 'en los dos', { copy: true }],
+    ] as const) {
+      it(`si otro equipo ya lo imprime se puede elegir «${label}»`, async () => {
+        await openChoices(NONE, inBodega(), [agent(), BODEGA]);
+        dialog.confirmChoice.and.resolveTo(answer);
+        line('cash_session_close-all').toggle.click();
+        await settle();
+        expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+          { format_type: 'cash_session_close', printer_id: 7, ...extra },
+        ]);
+      });
+    }
 
     it('«en los dos» con el que imprime todo le deja a él su copia', async () => {
       await openChoices(NONE, [], [agent(), { ...BODEGA, prints_all: true }]);

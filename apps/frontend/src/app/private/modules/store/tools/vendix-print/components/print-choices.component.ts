@@ -115,12 +115,14 @@ const COPIES = [
               <p class="text-xs text-text-secondary">{{ text }}</p>
             }
           </div>
-          <app-toggle
-            [checked]="line.on"
-            [disabled]="!canManage() || saving() || (line.blocked && !line.on)"
-            [ariaLabel]="line.label + ' en ' + agent().name"
-            (toggled)="$event ? choose(line) : release(line)"
-          />
+          @for (key of [line.key]; track key) {
+            <app-toggle
+              [checked]="line.on"
+              [disabled]="!canManage() || saving() || (line.blocked && !line.on)"
+              [ariaLabel]="line.label + ' en ' + agent().name"
+              (toggled)="$event ? choose(line) : release(line)"
+            />
+          }
         </div>
         @if (line.on) {
           <div class="flex flex-wrap gap-2 md:w-80 md:flex-nowrap md:justify-end">

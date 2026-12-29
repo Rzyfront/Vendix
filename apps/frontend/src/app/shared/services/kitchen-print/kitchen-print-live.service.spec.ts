@@ -99,6 +99,10 @@ describe('KitchenPrintLiveService', () => {
     http
       .expectOne((r) => r.url.endsWith('/tasks/3/take'))
       .flush({ data: { id: 3, claim_id: 'c2', document_id: '90' } });
+    // El motor de impresión se baja en ese momento.
+    for (let i = 0; i < 50 && !printGatewayBatch.calls.any(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     await settle();
     const finish = http.expectOne((r) => r.url.endsWith('/tasks/3/finish'));
     expect(finish.request.body.ok).toBeFalse();
