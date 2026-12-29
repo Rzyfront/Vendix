@@ -4,6 +4,7 @@ import {
   loadKitchenPaperView,
   pendingPaperOf,
 } from './kitchen-paper.util';
+import { correctPaperLineInTx } from './kitchen-auto-fire.util';
 
 /**
  * QUI-1507 — Como dueño de un restaurante con comandas impresas, quiero que el
@@ -85,6 +86,66 @@ describe('comanda física con lo que no se prepara (QUI-1507)', () => {
   it('cancelar una parte y volver a pedirla vuelve a salir', async () => {
     const cancel = { event_type: 'item_cancelled', order_item_id: 1, payload: { quantity_after: 1 } };
     expect(await pending({ lines: [line(1)], events: [sent(90, 1, 2), cancel] })).toEqual([[1, 1]]);
+  });
+
+  it('bajar la cantidad en «Modificar productos» y volver a subirla vuelve a salir', async () => {
+    const lowered = { event_type: 'item_updated', order_item_id: 1, payload: { quantity: 1 } };
+    const raised = { event_type: 'item_updated', order_item_id: 1, payload: { quantity: 3 } };
+    const lines = [line(1, { quantity: 3 })];
+    expect(await pending({ lines, events: [sent(90, 1, 3), lowered] })).toEqual([[1, 2]]);
+    expect(await pending({ lines, events: [sent(90, 1, 3), lowered, sent(91, 1, 2), raised] })).toEqual([]);
+  });
+
+  describe('corregir lo que ya salió en papel', () => {
+    const correct = async (events: unknown[], quantity: number, keep: number, tasks: unknown[] = []) => {
+      const rows = tasks as { kitchen_ticket_id: number }[];
+      const tx = {
+        kitchen_print_tasks: {
+          findMany: jest.fn().mockResolvedValue(rows),
+          findFirst: jest.fn(async ({ where }: any) =>
+            rows.find((row) => row.kitchen_ticket_id === where.kitchen_ticket_id) ?? null),
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+      const paper = await loadKitchenPaper(client({ lines: [line(1, { quantity })], events }), 1, 7);
+      const result = await correctPaperLineInTx(tx as any, {
+        store_id: 1, order_id: 7, paper, order_item_id: 1, keep,
+      });
+      return { result, queued: tx.kitchen_print_tasks.createMany.mock.calls.map(([a]) => a.data[0].document_id) };
+    };
+    const task = (kitchen_ticket_id: number, status: string) => ({
+      kitchen_ticket_id, status, error_code: null, claim_id: null,
+    });
+
+    it('la imprimió una pantalla: de 3 a 1 devuelve la corrección para esa pantalla', async () => {
+      expect(await correct([sent(90, 1, 3)], 3, 1)).toEqual({
+        result: { document_id: '90:correction:-1:2:3', central: false }, queued: [],
+      });
+    });
+
+    it('la imprimió el servidor: la corrección queda en su cola', async () => {
+      expect(await correct([sent(90, 1, 3)], 3, 1, [task(90, 'printed')])).toEqual({
+        result: { document_id: '90:correction:-1:2:3', central: true }, queued: ['90:correction:-1:2:3'],
+      });
+    });
+
+    it('lo que sigue en cola saldrá bien: solo se corrige lo que ya está en papel', async () => {
+      const events = [sent(90, 1, 3), sent(91, 1, 1)];
+      const tasks = [task(90, 'printed'), task(91, 'pending')];
+      expect((await correct(events, 4, 3, tasks)).result).toBeNull();
+      expect((await correct(events, 4, 1, tasks)).queued).toEqual(['90:correction:-1:2:3']);
+    });
+
+    it('bajar, subir y volver a bajar saca otra hoja, no una repetida', async () => {
+      const lowered = { event_type: 'item_updated', order_item_id: 1, payload: { quantity: 1 } };
+      const events = [sent(90, 1, 3), lowered, sent(91, 1, 2)];
+      const tasks = [task(90, 'printed'), task(91, 'printed')];
+      expect((await correct(events, 3, 1, tasks)).queued).toEqual(['91:correction:-1:2:3']);
+    });
+
+    it('sin haber salido no hay nada que corregir', async () => {
+      expect((await correct([], 3, 1)).result).toBeNull();
+    });
   });
 
   it('editar la orden recrea las líneas: el mismo producto no sale otra vez', async () => {

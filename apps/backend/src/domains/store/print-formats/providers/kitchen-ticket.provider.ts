@@ -13,7 +13,7 @@ import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../lib/kitchen
 import { KitchenSheetInfo, KitchenSheetMark, TO_DELIVER, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
-import { kitchenPaperItems, loadKitchenPaper, paperItemsOfTicket } from '../../kitchen-fire/kitchen-paper.util';
+import { kitchenPaperItems, loadKitchenPaper, paperItemOfLine, paperItemsOfTicket } from '../../kitchen-fire/kitchen-paper.util';
 import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
 import { startEarly } from '../lib/early-read.util';
 import { parseKitchenCancelledDocumentId } from '../../kitchen-fire/kitchen-auto-fire.util';
@@ -294,12 +294,14 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       });
       sheetItems = siblings.flatMap((t) => t.items || []);
     }
-    if (paper && !cancelledSheet) {
+    if (correction) {
+      sheetItems = [...sheetItems, ...paperItemOfLine(paper, -correction.kitchenTicketItemId)];
+    } else if (paper && !cancelledSheet) {
       // De otros envíos, solo lo que falta por entregar: igual que los platos.
       const sent = paper.sends.filter(
         (send) =>
           !send.line.cancelled_at &&
-          (send.ticket_id === ticket.id || (!only_round && !correction && !send.line.delivered_at)),
+          (send.ticket_id === ticket.id || (!only_round && !send.line.delivered_at)),
       );
       sheetItems = [...sheetItems, ...kitchenPaperItems(sent)];
     }

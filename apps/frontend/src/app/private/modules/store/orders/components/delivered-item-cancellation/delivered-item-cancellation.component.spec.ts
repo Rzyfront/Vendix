@@ -2,6 +2,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ToastService } from '../../../../../../shared/components/index';
 import { DeliveredItemCancellationComponent } from './delivered-item-cancellation.component';
 import { MONEY_REFUND_ISSUE_TEXT } from '../order-money-refund-modal/money-refund-notice.util';
@@ -13,10 +14,12 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
   let component: DeliveredItemCancellationComponent;
   let http: HttpTestingController;
   let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'warning'>>;
+  let printCorrection: jasmine.Spy;
   const events: string[] = [];
 
   beforeEach(async () => {
     events.length = 0;
+    printCorrection = jasmine.createSpy('printCorrection');
     toast = jasmine.createSpyObj('ToastService', ['success', 'warning']);
     await TestBed.configureTestingModule({
       imports: [DeliveredItemCancellationComponent],
@@ -25,6 +28,7 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: ToastService, useValue: toast },
+        { provide: KitchenTicketPrintService, useValue: { printCorrection } },
       ],
     })
       .overrideComponent(DeliveredItemCancellationComponent, { set: { template: '', imports: [] } })
@@ -62,6 +66,12 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
     req.flush({ data: {} });
     expect(toast.success).toHaveBeenCalledOnceWith('1 de 3 canceladas; quedan 2');
     expect(events).toEqual(['changed', 'closed']);
+  });
+
+  it('QUI-1507: si la comanda en papel dice de más, imprime la corrección', () => {
+    component.submit(result);
+    request().flush({ data: { kitchen_correction_document_ids: ['90:correction:-5:1:3'] } });
+    expect(printCorrection).toHaveBeenCalledOnceWith(['90:correction:-5:1:3']);
   });
 
   it('con sobrante pregunta, y solo reenvía con la decisión y el monto que se vio', () => {

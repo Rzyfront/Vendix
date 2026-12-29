@@ -224,6 +224,7 @@ import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
   autoFireSourceOf,
   autoFiresSource,
+  correctPaperLineInTx,
   queueCorrectionInTx,
   requestKitchenAutoFire,
   requestKitchenPrint,
@@ -231,7 +232,7 @@ import {
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
-import { loadKitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
+import { loadKitchenPaper, type KitchenPaper } from '../../kitchen-fire/kitchen-paper.util';
 import {
   PARTIAL_DISPOSITION_ACTION,
   proportionalPartialLeaves,
@@ -9441,6 +9442,8 @@ export class OrderFlowService {
       });
     }
 
+    // QUI-1507 — lo que ya salió en papel, antes de bajar la cantidad.
+    const paper = kti ? null : await loadKitchenPaper(tx, order.store_id, orderId);
     await this.writeReducedLineInTx(tx, orderItemId, split);
 
     const event = await this.orderHistoryService?.record(tx, {
@@ -9516,7 +9519,7 @@ export class OrderFlowService {
         else effects.correctionDocumentIds = [documentId];
       }
     } else if (!kti) {
-      await this.correctPaperLineInTx(tx, order, orderItemId, units, line.quantity, effects);
+      await this.correctPaperLine(tx, order, paper, orderItemId, split.keepUnits, effects);
     }
     return effects;
   }
@@ -9525,27 +9528,25 @@ export class OrderFlowService {
    * QUI-1507 — cocina física: la línea no pasa por cocina pero ya salió en una
    * hoja. La corrección usa su id en negativo (`kitchen-paper.util.ts`).
    */
-  private async correctPaperLineInTx(
+  private async correctPaperLine(
     tx: Prisma.TransactionClient,
     order: { id: number; store_id: number },
+    paper: KitchenPaper | null,
     orderItemId: number,
-    units: number,
-    unitsBefore: number,
-    effects: OrderItemCancelEffects,
+    keep: number,
+    effects: Pick<OrderItemCancelEffects, 'correctionDocumentIds' | 'printsCentrally'>,
   ): Promise<void> {
-    const paper = await loadKitchenPaper(tx, order.store_id, order.id);
-    const send = paper?.sends.filter((s) => s.line.id === orderItemId && s.quantity > 0).pop();
-    if (!send) return;
-    const documentId = kitchenCorrectionDocumentId(send.ticket_id, -orderItemId, units, unitsBefore);
-    const central = await queueCorrectionInTx(tx, {
+    const correction = await correctPaperLineInTx(tx, {
       store_id: order.store_id,
       order_id: order.id,
-      ticket_id: send.ticket_id,
-      document_id: documentId,
+      paper,
+      order_item_id: orderItemId,
+      keep,
       requested_by: RequestContextService.getUserId(),
     });
-    if (central) effects.printsCentrally = true;
-    else effects.correctionDocumentIds = [documentId];
+    if (!correction) return;
+    if (correction.central) effects.printsCentrally = true;
+    else effects.correctionDocumentIds = [correction.document_id];
   }
 
   /**
@@ -10671,6 +10672,8 @@ export class OrderFlowService {
     let restockEventId: number | null = null;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
     let kdsReducedTickets: number[] = [];
+    /** QUI-1507 — hoja de corrección de una bebida que «Entregas automáticas» ya entregó. */
+    let paperEffects: Pick<OrderItemCancelEffects, 'correctionDocumentIds' | 'printsCentrally'> = {};
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
       // Con sobrante corre dos veces: la primera se deshace completa.
@@ -10678,6 +10681,7 @@ export class OrderFlowService {
       restockedExits.length = 0;
       restockEventId = null;
       closesSale = false;
+      paperEffects = {};
       const lockedOrder = await this.assertUnsplitOrderAfterLock(tx, orderId, order.store_id);
       if (['cancelled', 'refunded', 'finished'].includes(lockedOrder.state)) {
         throw new VendixHttpException(
@@ -10926,7 +10930,18 @@ export class OrderFlowService {
       if (partial) {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
         // los reportes toman las unidades de este evento, como toda parcial.
+        const paper =
+          ticketId == null && storeIsRestaurant((order as any).stores?.industries)
+            ? await loadKitchenPaper(tx, order.store_id, orderId)
+            : null;
         await this.writeReducedLineInTx(tx, orderItemId, partial.split);
+        // Entregada a mano ya la tiene el cliente: no hay papel que corregir.
+        if (paper?.autoDelivery) {
+          await this.correctPaperLine(
+            tx, { id: orderId, store_id: order.store_id }, paper, orderItemId,
+            partial.split.keepUnits, paperEffects,
+          );
+        }
         // QUI-1458 — lo que la venta aún no asentó deja de ser suyo; lo asentado va en `exits`.
         const pendingCost = roundMoney2(returnedCost - returnedTotal(restockedExits));
         const event = await this.orderHistoryService?.record(tx, {
@@ -11123,6 +11138,9 @@ export class OrderFlowService {
         cancelled_on_paper: true,
       });
     }
+    if (paperEffects.printsCentrally) {
+      requestKitchenPrint(this.eventEmitter, { store_id: order.store_id, order_id: orderId });
+    }
     if (closesSale) await this.closeMarkedSale(orderId);
 
     return {
@@ -11131,6 +11149,9 @@ export class OrderFlowService {
       // Lo ya asentado no se pudo comparar: quien cancela se entera, no solo el registro.
       ...(correction === 'unknown' && Number(order.tax_amount ?? 0) > 0
         ? { tax_review_needed: true as const }
+        : {}),
+      ...(paperEffects.correctionDocumentIds?.length
+        ? { kitchen_correction_document_ids: paperEffects.correctionDocumentIds }
         : {}),
     };
   }

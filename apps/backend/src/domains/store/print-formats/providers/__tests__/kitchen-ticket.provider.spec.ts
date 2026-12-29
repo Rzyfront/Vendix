@@ -692,6 +692,15 @@ describe('KitchenTicketDataProvider', () => {
       expect(sheet.kitchen).toMatchObject({ mark: 'CANCELADO' });
     });
 
+    it('la corrección cuenta la bebida aunque su último envío se haya quitado entero', async () => {
+      const lines = [soda({ quantity: 1 })];
+      const data = await paper({ lines, events: [fire(2, 1), fire(1, 2)] })
+        .provider.fetchDocumentData(3, '1:correction:-50:2:3');
+      expect(data.items).toMatchObject([
+        { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 2, before: 3, left: 1 } } },
+      ]);
+    });
+
     it('cancelar una parte dice cuántas quedan', async () => {
       const data = await paper({ lines: [soda({ quantity: 1 })] })
         .provider.fetchDocumentData(3, '1:correction:-50:1:2');

@@ -105,7 +105,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     ]);
     ordersService.previewItemChanges.and.returnValue(of(previewOf()));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
-    ticketPrint = jasmine.createSpyObj('KitchenTicketPrintService', ['printAfterFire']);
+    ticketPrint = jasmine.createSpyObj('KitchenTicketPrintService', ['printAfterFire', 'printCorrection']);
     await TestBed.configureTestingModule({
       imports: [OrderItemsEditModalComponent],
       providers: [
@@ -371,6 +371,21 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     component.save();
     expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([8, 9], jasmine.any(Function), 77);
     expect(order).toEqual(['print', 'saved']);
+  });
+
+  it('QUI-1507: bajar una bebida que ya salió en papel imprime su corrección', async () => {
+    ordersService.applyItemChanges.and.returnValue(
+      of({
+        order: { id: 77 } as Order,
+        summary: previewOf(),
+        kitchen: { kitchen_ticket_ids: [], correction_document_ids: ['90:correction:-1:2:3'] },
+      }),
+    );
+    const { fixture, component } = create();
+    component.increment(component.draft()[0]);
+    await settle(fixture);
+    component.save();
+    expect(ticketPrint.printCorrection).toHaveBeenCalledOnceWith(['90:correction:-1:2:3']);
   });
 
   it('a print failure is only a warning, not a save error', async () => {

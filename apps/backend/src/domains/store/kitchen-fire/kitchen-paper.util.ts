@@ -108,10 +108,14 @@ export function readKitchenPaper(
       ticket_ids?: unknown;
       paper_items?: unknown;
       quantity_after?: unknown;
+      quantity?: unknown;
     };
-    if (event.event_type === 'item_cancelled') {
-      // Se canceló una parte: lo que se agregue después vuelve a ser nuevo.
-      const left = Number(payload.quantity_after);
+    if (event.event_type === 'item_cancelled' || event.event_type === 'item_updated') {
+      // Se canceló una parte o se bajó la cantidad: lo que se agregue después
+      // vuelve a ser nuevo.
+      const left = Number(
+        event.event_type === 'item_updated' ? payload.quantity : payload.quantity_after,
+      );
       if (event.order_item_id != null && left > 0) cap(sends, event.order_item_id, left);
       continue;
     }
@@ -196,7 +200,7 @@ export async function loadKitchenPaper(
       where: {
         store_id: storeId,
         order_id: orderId,
-        event_type: { in: ['kitchen_fired', 'item_cancelled'] },
+        event_type: { in: ['kitchen_fired', 'item_cancelled', 'item_updated'] },
       },
       orderBy: { id: 'asc' },
       select: { event_type: true, order_item_id: true, payload: true },
@@ -290,6 +294,10 @@ export function kitchenPaperItems(sends: readonly KitchenPaperSend[]): any[] {
   }
   return [...items.values()];
 }
+
+/** La línea en todos sus envíos: la corrección dice «quedan» sobre el total. */
+export const paperItemOfLine = (paper: KitchenPaper | null, orderItemId: number): any[] =>
+  paper ? kitchenPaperItems(paper.sends.filter((send) => send.line.id === orderItemId)) : [];
 
 /** Lo que salió (o va a salir) en la hoja de ese envío, vivo o cancelado. */
 export const paperItemsOfTicket = (paper: KitchenPaper | null, ticketId: number): any[] =>

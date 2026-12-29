@@ -3718,7 +3718,7 @@ export class PosComponent {
         (paymentData as any)?.kitchen_fire;
       if (fireInfo && Number(fireInfo.fired_count) > 0) {
         this.toastService.success(
-          `${fireInfo.fired_count} plato(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
+          `${fireInfo.fired_count} producto(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
         );
         this.kitchenTicketPrint.printAfterFire(
           fireInfo.kitchen_ticket_ids ??
@@ -4810,7 +4810,7 @@ export class PosComponent {
         (shippingData as any)?.kitchen_fire;
       if (fireInfo && Number(fireInfo.fired_count) > 0) {
         this.toastService.success(
-          `${fireInfo.fired_count} plato(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
+          `${fireInfo.fired_count} producto(s) enviados a cocina (ticket #${fireInfo.kitchen_ticket_id})`,
         );
         this.kitchenTicketPrint.printAfterFire(
           fireInfo.kitchen_ticket_ids ??

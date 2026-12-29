@@ -6,7 +6,7 @@ import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-cor
 import {
   kitchenPaperItems,
   loadKitchenPaper,
-  paperItemsOfTicket,
+  paperItemOfLine,
 } from '../../kitchen-fire/kitchen-paper.util';
 import {
   DEAD_KITCHEN_ITEM_STATES,
@@ -439,8 +439,9 @@ export class PrintDestinationsService {
     } else if (!separates) {
       sheets = [{ document_id, kds_id: ticket.kds_id }];
     } else if (correction) {
-      const item = [...ticket.items, ...paperItemsOfTicket(paper, ticket.id)].find(
-        (i) => i.id === correction.kitchenTicketItemId,
+      const { kitchenTicketItemId } = correction;
+      const item = [...ticket.items, ...paperItemOfLine(paper, -kitchenTicketItemId)].find(
+        (i) => i.id === kitchenTicketItemId,
       );
       sheets = [{ document_id, kds_id: kitchenItemStationId(item ?? {}, ticket.kds_id) }];
     } else {

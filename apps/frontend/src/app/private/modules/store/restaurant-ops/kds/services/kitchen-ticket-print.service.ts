@@ -129,7 +129,7 @@ export class KitchenTicketPrintService {
    * QUI-1507 — con productos que no se preparan en la comanda, cada envío imprime
    * solo lo nuevo. Con «No», la hoja de la orden completa de siempre.
    */
-  private readonly printsOnlyNew = computed(
+  readonly printsOnlyNew = computed(
     () =>
       this.isPhysicalKitchen() &&
       ['selected', 'all'].includes(

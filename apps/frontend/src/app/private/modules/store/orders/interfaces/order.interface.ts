@@ -2284,6 +2284,8 @@ export interface ItemChangesApplyResult {
   /** Efectos de cocina del apply (misma forma que `POST /store/kitchen-fire`). */
   kitchen?: {
     kitchen_ticket_ids?: number[];
+    /** QUI-1507 — hojas de corrección de lo que bajó de cantidad y ya salió en papel. */
+    correction_document_ids?: string[];
     stock_warnings?: InsufficientStockItem[];
   };
   /** Algunas respuestas lo traen a nivel raíz; se toleran ambos. */

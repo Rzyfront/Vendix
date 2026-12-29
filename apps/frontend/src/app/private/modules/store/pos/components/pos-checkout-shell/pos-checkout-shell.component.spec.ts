@@ -4646,13 +4646,13 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       ...extra,
     });
 
-    function save(items: object[], order_items: object[]): jasmine.Spy {
+    function save(items: object[], order_items: object[], order: object = {}): jasmine.Spy {
       restaurantMode.set(true);
       component.entregaChoice.set('mesa');
       fixture.componentRef.setInput('cartState', { items } as any);
       fixture.detectChanges();
       const fire = jasmine.createSpy('maybeFireKitchen').and.returnValue(of(null));
-      (integrationMock as any).addItemsToTableSession = () => of({ order: { id: 21, order_items } });
+      (integrationMock as any).addItemsToTableSession = () => of({ order: { id: 21, order_items, ...order } });
       (integrationMock as any).maybeFireKitchen = fire;
       (component as any).toastService = { success: () => {}, warning: () => {}, error: () => {} };
       (component as any).cartService = { clearCart: () => of({}) };
@@ -4666,6 +4666,19 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         [orderLine(101, 1, 1), orderLine(102, 2, 1, { item_type: 'physical' })],
       );
       expect(fire).toHaveBeenCalledOnceWith(21, [101]);
+    });
+
+    it('QUI-1507: una mesa con solo una gaseosa elegida también saca su comanda; el agua no', () => {
+      const fire = save(
+        [cartLine(2, 1), cartLine(3, 1)],
+        [
+          orderLine(90, 2, 1, { item_type: 'physical' }),
+          orderLine(102, 2, 1, { item_type: 'physical' }),
+          orderLine(103, 3, 1, { item_type: 'physical' }),
+        ],
+        { kitchen_paper_pending_item_ids: [90, 102] },
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [102]);
     });
 
     it('no reenvía la misma línea de una ronda anterior, enviada o sin enviar', () => {
