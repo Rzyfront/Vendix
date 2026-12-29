@@ -112,6 +112,7 @@ src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
 src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
 src/domains/store/invoicing/support-documents/support-document-adjustment.util.spec.ts
 src/domains/store/invoicing/support-documents/support-documents.service.spec.ts
+src/domains/store/invoicing/utils/inclusive-cent.qui1490.spec.ts
 src/domains/store/mcp/catalog/mcp-catalog.spec.ts
 src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
@@ -183,6 +184,7 @@ src/domains/superadmin/monitoring/interceptors/performance.interceptor.spec.ts
 src/domains/superadmin/organizations/organizations.service.identity.spec.ts
 src/domains/superadmin/stores/stores-settings-event.spec.ts
 src/domains/superadmin/stores/stores.service.identity.spec.ts
+src/domains/superadmin/subscriptions/fiscal/platform-invoice-kernel.spec.ts
 src/domains/superadmin/subscriptions/fiscal/platform-invoicing.service.spec.ts
 src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts

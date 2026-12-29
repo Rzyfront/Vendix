@@ -845,6 +845,7 @@
 **/store/invoicing/components/invoice-note-create/invoice-note-create.component.spec.ts
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
+**/store/invoicing/utils/invoice-line-math.spec.ts
 **/store/list-return-filters.spec.ts
 **/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
