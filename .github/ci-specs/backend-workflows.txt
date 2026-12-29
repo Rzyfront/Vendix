@@ -235,6 +235,7 @@ src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.t
 src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
+src/domains/store/coupons/coupon-by-line.sites.spec.ts
 src/domains/store/coupons/coupon-usage.util.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
@@ -376,6 +377,8 @@ src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
+src/domains/store/loyalty/loyalty-secrets.service.spec.ts
+src/domains/store/loyalty/settings/loyalty-settings.service.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
 src/domains/store/memberships/member-bulk-scanner.controller.spec.ts

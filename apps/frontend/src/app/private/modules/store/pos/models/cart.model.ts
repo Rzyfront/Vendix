@@ -258,6 +258,11 @@ export interface CartDiscount {
    * lo que AGREGA a la automática, que puede ser menos.
    */
   full_amount?: number;
+  /**
+   * Cupón que va a su producto: lo que descuenta en cada línea, por
+   * `CartItem.id`. Ausente (todos los cupones de hoy) = se reparte entre todas.
+   */
+  coupon_by_line?: Readonly<Record<string, number>>;
 }
 
 export interface CartSummary {

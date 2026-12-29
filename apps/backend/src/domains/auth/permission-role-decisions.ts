@@ -31,6 +31,23 @@ const IMPORTS_PENDING_DECISION: readonly string[] = [
 ];
 
 /**
+ * Tarjeta de fidelidad (QUI-1492): decidido en el plan (§12), no pendiente.
+ * Regalar o quitar sellos vale dinero y configurarla fija los premios: el mostrador
+ * no hace ninguna de las dos.
+ */
+const LOYALTY_NOT_AT_COUNTER: readonly string[] = [
+  'store:loyalty:adjust',
+  'store:loyalty:manage',
+];
+/** Roles que no atienden el cobro: ven datos de clientes sin necesitarlos. */
+const LOYALTY_NONE: readonly string[] = [
+  'store:loyalty:read',
+  'store:loyalty:enroll',
+  'store:loyalty:redeem',
+  ...LOYALTY_NOT_AT_COUNTER,
+];
+
+/**
  * «Para decidir»: permisos que un rol base NO recibe todavía porque tocan
  * dinero, precio, configuración, fiscal, datos personales o porque la «lectura»
  * escribe o exporta. Clave = rol de sistema; un comentario encima de cada
@@ -47,6 +64,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:price-tiers:read',
     'store:layaway:create',
     ...IMPORTS_PENDING_DECISION,
+    ...LOYALTY_NOT_AT_COUNTER,
   ],
   supervisor: [
     'store:pos:access',
@@ -57,6 +75,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // Abre los métodos de pago, el listado de pagos y las cuentas bancarias.
     'store:settings:read',
     ...IMPORTS_PENDING_DECISION,
+    'store:loyalty:manage',
   ],
   employee: [
     'store:pos:access',
@@ -68,6 +87,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // Abre los métodos de pago, el listado de pagos y las cuentas bancarias.
     'store:settings:read',
     ...IMPORTS_PENDING_DECISION,
+    ...LOYALTY_NONE,
   ],
   waiter: [
     'store:kds_sessions:create',
@@ -80,12 +100,14 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // formularios de recolección con datos personales.
     'store:reservations:read',
     ...IMPORTS_PENDING_DECISION,
+    ...LOYALTY_NOT_AT_COUNTER,
   ],
   receptionist: [
     'store:coupons:validate',
     'store:price-tiers:read',
     'store:settings:read',
     ...IMPORTS_PENDING_DECISION,
+    ...LOYALTY_NONE,
   ],
   fiscal_supervisor: [
     'invoicing:write',
@@ -125,6 +147,7 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // Exporta la bitácora fiscal de Vex (store/vex-fiscal-log/export).
     'store:accounting:reports:read',
     ...IMPORTS_PENDING_DECISION,
+    ...LOYALTY_NONE,
   ],
   // C5 (Parte C): rol `accountant` (Contador). Lo que NO recibe a propósito
   // (la lista completa de grupos excluidos está en ACCOUNTANT_PERMISSIONS, seed).
@@ -176,13 +199,14 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // y efecto sobre otras tiendas: queda para Rafael.
     'store:accounting:consolidation:write',
     ...IMPORTS_PENDING_DECISION,
+    ...LOYALTY_NONE,
   ],
-  kitchen: [...IMPORTS_PENDING_DECISION],
-  housekeeper: [...IMPORTS_PENDING_DECISION],
-  carrier: [...IMPORTS_PENDING_DECISION],
-  plant_manager: [...IMPORTS_PENDING_DECISION],
-  production_planner: [...IMPORTS_PENDING_DECISION],
-  production_operator: [...IMPORTS_PENDING_DECISION],
+  kitchen: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
+  housekeeper: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
+  carrier: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
+  plant_manager: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
+  production_planner: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
+  production_operator: [...IMPORTS_PENDING_DECISION, ...LOYALTY_NONE],
 };
 
 /**
@@ -529,6 +553,10 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
   },
   'superadmin:invoicing:received:events:verify': {
     since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:loyalty:manage': {
+    since: '2026-12-29',
     reason: R.SUPERADMIN_PLATFORM,
   },
   'superadmin:messaging:prices:read': {

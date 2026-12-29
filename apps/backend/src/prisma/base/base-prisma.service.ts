@@ -22,7 +22,12 @@ export abstract class BasePrismaService implements OnModuleInit {
       log: ['error', 'warn'],
       // Columnas internas: no viajan en ninguna respuesta. Quien la necesita la
       // pide con `omit: { ai_summary_fingerprint: false }`.
-      omit: { cash_register_sessions: { ai_summary_fingerprint: true } },
+      omit: {
+        cash_register_sessions: { ai_summary_fingerprint: true },
+        // QUI-1492: cupones y campañas responden igual que antes de fidelidad.
+        coupons: { loyalty_reward_id: true, max_units: true },
+        crm_campaigns: { loyalty_program_id: true },
+      },
     });
   }
 

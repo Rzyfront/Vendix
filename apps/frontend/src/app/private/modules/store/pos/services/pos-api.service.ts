@@ -16,6 +16,8 @@ export interface DiscountCodeRequest {
     product_id: number;
     category_ids: number[];
     line_total: number;
+    /** Promoción que `line_total` aún no trae restada: al cupón le queda la diferencia. */
+    promotion_discount?: number;
     /** Si el código es de una promoción, el motor necesita cantidad, precio y caja. */
     quantity: number;
     unit_price: number;

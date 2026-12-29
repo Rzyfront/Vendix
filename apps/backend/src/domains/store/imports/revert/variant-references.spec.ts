@@ -33,8 +33,8 @@ const SUPPLIER_PRODUCT_ID = 424242;
 describe('VARIANT_REFERENCING_TABLES · shape (H22)', () => {
   const fks = VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'fk');
 
-  it('lists the 28 models (26 by product_variant_id + variant_id + component_variant_id), the implicit table and the 2 relation-less columns', () => {
-    expect(fks).toHaveLength(28);
+  it('lists the 31 models (26 by product_variant_id + variant_id + component_variant_id + 3 of the loyalty card), the implicit table and the 2 relation-less columns', () => {
+    expect(fks).toHaveLength(31);
     expect(fks.filter((r) => r.column === 'product_variant_id')).toHaveLength(
       26,
     );
@@ -42,6 +42,9 @@ describe('VARIANT_REFERENCING_TABLES · shape (H22)', () => {
       expect.arrayContaining([
         'product_price_tier_overrides.variant_id',
         'product_options.component_variant_id',
+        'loyalty_program_store_items.variant_id',
+        'loyalty_program_versions.reward_variant_id',
+        'loyalty_rewards.variant_id',
       ]),
     );
     expect(

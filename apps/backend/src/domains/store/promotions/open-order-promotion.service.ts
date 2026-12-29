@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { VendixHttpException } from 'src/common/errors';
+import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
 import { CouponsService } from '../coupons/coupons.service';
+import { resolveGrossPromotionByLine } from '../taxes/utils/order-discount-tax.util';
 import { PromotionEngineService } from './promotion-engine/promotion-engine.service';
 import type {
   PromotionQuoteItemInput,
@@ -41,6 +43,8 @@ export interface KeptCouponResult {
   code: string;
   /** Descuento bruto del cupón sobre lo que queda. */
   discount: number;
+  /** Lo que descuenta en cada línea viva; ausente = entre toda la cuenta. */
+  by_line?: number[];
   /** Ya no cumple sus condiciones: código y mensaje de la regla del cupón. */
   lost: { error_code: string; message: string } | null;
 }
@@ -115,7 +119,13 @@ export class OpenOrderPromotionService {
     const coupon = keepCoupon
       ? await this.quoteCoupon(tx, orderId, order?.customer_id ?? null, lines, quote, keepCoupon)
       : undefined;
-    const retax = await this.retax(tx, lines, quote, coupon?.discount ?? 0);
+    const retax = await this.retax(
+      tx,
+      lines,
+      quote,
+      coupon?.discount ?? 0,
+      coupon?.by_line ?? null,
+    );
 
     const subtotal = roundMoney(
       lines.reduce(
@@ -147,17 +157,23 @@ export class OpenOrderPromotionService {
     lines: any[],
     quote: PromotionQuoteResult | null,
     couponTotal: number,
+    couponByLine: number[] | null = null,
   ) {
     const promotionTotal = roundMoney(Number(quote?.total_discount) || 0);
     return retaxOpenOrderLines(client, lines, [], roundMoney(promotionTotal + couponTotal), {
       promotionTotal,
       couponTotal,
-      promotionByLine: promotionDiscountByLine(quote, lines.length, (lineId) => {
-        const index = Number(lineId);
-        return Number.isInteger(index) && index >= 0 && index < lines.length
-          ? index
-          : null;
-      }),
+      couponByLine,
+      promotionByLine: this.promotionByLine(lines, quote),
+    });
+  }
+
+  private promotionByLine(lines: any[], quote: PromotionQuoteResult | null) {
+    return promotionDiscountByLine(quote, lines.length, (lineId) => {
+      const index = Number(lineId);
+      return Number.isInteger(index) && index >= 0 && index < lines.length
+        ? index
+        : null;
     });
   }
 
@@ -194,22 +210,26 @@ export class OpenOrderPromotionService {
       ),
     );
     if (remaining <= 0) return none;
+    const linePromotion = resolveGrossPromotionByLine(gross, {
+      promotionTotal: Number(quote?.total_discount) || 0,
+      promotionByLine: this.promotionByLine(lines, quote),
+    });
+    const couponLines = lines.flatMap((line, index) =>
+      line.product_id ? [{ line, index }] : [],
+    );
     try {
-      const { discount_amount } = await this.coupons.validate(
+      const { discount_amount, discount_by_line } = await this.coupons.validate(
         {
           code: kept.code,
           cart_subtotal: remaining,
           customer_id: customerId ?? undefined,
-          items: lines.flatMap((line, index) =>
-            line.product_id
-              ? [{
-                  product_id: Number(line.product_id),
-                  category_id: null,
-                  category_ids: categoryIds.get(Number(line.product_id)) ?? null,
-                  line_total: gross[index],
-                }]
-              : [],
-          ),
+          items: couponLines.map(({ line, index }) => ({
+            product_id: Number(line.product_id),
+            category_id: null,
+            category_ids: categoryIds.get(Number(line.product_id)) ?? null,
+            line_total: gross[index],
+            promotion_discount: linePromotion[index],
+          })),
         } as any,
         {
           excludeOrderId: orderId,
@@ -218,7 +238,16 @@ export class OpenOrderPromotionService {
           keepInactiveUsedByOrder: true,
         },
       );
-      return { ...none, discount: roundMoney(Math.min(discount_amount || 0, remaining)) };
+      const by_line = couponDiscountByLine(
+        discount_by_line,
+        lines.length,
+        (itemIndex) => couponLines[itemIndex]?.index,
+      );
+      return {
+        ...none,
+        discount: roundMoney(Math.min(discount_amount || 0, remaining)),
+        ...(by_line ? { by_line } : {}),
+      };
     } catch (error) {
       if (!(error instanceof VendixHttpException) || !error.errorCode?.startsWith('CPN_')) throw error;
       return { ...none, lost: { error_code: error.errorCode, message: error.message } };

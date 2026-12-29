@@ -36,6 +36,7 @@ export const IMAGE_REFERENCE_COLUMNS = [
   'system_payment_methods.logo_url',
   'store_payment_methods.custom_config',
   'bank_accounts.image_s3_key',
+  'loyalty_programs.logo_s3_key',
   'payment_links.image_url',
   'marketing_ad_creatives.image_url',
   'marketing_ad_creatives.thumb_url',
