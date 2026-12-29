@@ -71,6 +71,7 @@ function build() {
     payment_requests: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     payment_validation_records: { findMany: jest.fn().mockResolvedValue([]) },
     store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
+    withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
   };
   return { prisma, service: new PaymentMatchingService(prisma) };
 }

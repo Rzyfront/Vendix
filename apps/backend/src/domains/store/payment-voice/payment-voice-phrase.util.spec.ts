@@ -18,7 +18,7 @@ describe('payment voice phrases (QUI-1465)', () => {
   });
 
   it('una transferencia que nadie comparó con el banco no se da por confirmada', () => {
-    expect(confirmedPhrase(payment, 'bank', true)).toBe('Pago registrado: cuarenta y cinco mil pesos, por Nequi');
+    expect(confirmedPhrase(payment, 'bank', true)).toBe('Transferencia por verificar: cuarenta y cinco mil pesos, por Nequi');
   });
 
   it('sin banco, mesa o cliente la frase sigue completa; una mesa «12» se dice «Mesa 12»', () => {
@@ -31,9 +31,12 @@ describe('payment voice phrases (QUI-1465)', () => {
       enabled: false,
       detail: 'amount',
       announce_confirmed: true,
+      announce_unverified: true,
       announce_repeated: true,
       announce_review: true,
     });
     expect(resolvePaymentVoice({ enabled: true, detail: 'otra' }).detail).toBe('amount');
+    // Quien ya había callado los cobros no empieza a oír «por verificar».
+    expect(resolvePaymentVoice({ enabled: true, announce_confirmed: false }).announce_unverified).toBe(false);
   });
 });

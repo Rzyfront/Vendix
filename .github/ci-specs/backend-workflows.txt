@@ -709,3 +709,4 @@ src/jobs/booking-reminders.job.spec.ts
 src/jobs/membership-aforo.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts
+src/domains/store/payment-validation/transfer-verification.settings.spec.ts
