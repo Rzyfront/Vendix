@@ -44,6 +44,7 @@ function build(
     },
     bank_payment_notices: { findFirst: jest.fn(async () => ({ bank: 'nequi' })) },
     bank_payment_notice_uses: { findFirst: jest.fn(async (): Promise<{ notice_id: number } | null> => null) },
+    payment_validation_records: { findFirst: jest.fn(async (): Promise<{ status: string } | null> => null) },
     payment_requests: {
       findFirst: jest.fn(async () => ({
         created_by_user_id: 3,
@@ -269,16 +270,45 @@ describe('PaymentVoiceService (QUI-1465)', () => {
 describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => {
   const REF = 'order_payment:10';
   const EVENT = `confirmed:${REF}:received`;
+  /** La transferencia que nadie ha comparado con el banco (QUI-1488). */
+  const REGISTERED = `registered:${REF}:received`;
   const pos = { gateway_response: { metadata: { is_pos_payment: true } } };
 
   it('una transferencia cobrada en la caja se anuncia', async () => {
     const t = build({ payment: pos });
     await t.service.publishReceived(STORE, REF);
     expect(t.sse.push).toHaveBeenCalledTimes(1);
-    expect(await t.claim('origin', { event_id: EVENT })).toMatchObject({
+    expect(await t.claim('origin', { event_id: REGISTERED })).toMatchObject({
       play: true,
-      text: 'Pago registrado: cuarenta y cinco mil pesos, por Transferencia. Mesa 12. De Andrea',
+      text: 'Transferencia por verificar: cuarenta y cinco mil pesos, por Transferencia. Mesa 12. De Andrea',
     });
+  });
+
+  it('QUI-1488: primero «por verificar» y, al llegar al banco, «confirmado» una sola vez', async () => {
+    const t = build({ payment: pos });
+    await t.service.publishReceived(STORE, REF);
+    await t.service.publishReceived(STORE, REF);
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+    t.prisma.payment_validation_records.findFirst.mockResolvedValue({ status: 'validated' });
+    await t.service.publishConfirmed(event());
+    await t.service.publishConfirmed(event());
+    await t.service.publishReceived(STORE, REF);
+    expect(t.sse.push).toHaveBeenCalledTimes(2);
+    expect((await t.claim('origin')).text).toContain('Pago confirmado');
+  });
+
+  it('QUI-1488: la tienda calla «por verificar» y sigue oyendo «confirmado»', async () => {
+    const t = build({ payment: pos, voice: { announce_unverified: false } });
+    await t.service.publishReceived(STORE, REF);
+    expect(t.sse.push).not.toHaveBeenCalled();
+    await t.service.publishConfirmed(event());
+    expect(t.sse.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1488: la venta que espera al banco suena «por verificar» aunque siga pendiente', async () => {
+    const t = build({ payment: { state: 'pending', paid_at: null, gateway_response: { metadata: { is_pos_payment: true, awaiting_bank: true } } } });
+    await t.service.publishReceived(STORE, REF);
+    expect((await t.claim('origin', { event_id: REGISTERED, at: Date.now() })).text).toContain('Transferencia por verificar');
   });
 
   it('la que se cobró en la caja y ya tiene su aviso del banco sí se da por confirmada', async () => {
@@ -336,18 +366,18 @@ describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => 
     ['una reserva cobrada en persona', { service_rental: { booking_id: 4, in_person: true } }],
     ['lo recaudado en una ruta', { payment_type: 'dispatch_route', stop_id: 2 }],
     ['lo recaudado con una remisión', { payment_type: 'dispatch_note', stop_id: null }],
-  ])('%s dice «registrado» y suena en la caja de quien cobró', async (_name, gateway_response) => {
+  ])('%s dice «por verificar» y suena en la caja de quien cobró', async (_name, gateway_response) => {
     const t = build({ channel: 'ecommerce', cashSession: null, payment: { gateway_response } });
     t.open.push({ id: 6, opened_by: 8 }, { id: 9, opened_by: 9 });
     await t.service.publishReceived(STORE, REF);
-    expect(await t.claim('open_register', { user: 9, event_id: EVENT })).toEqual(SILENT);
-    const said = await t.claim('open_register', { user: 8, event_id: EVENT });
+    expect(await t.claim('open_register', { user: 9, event_id: REGISTERED })).toEqual(SILENT);
+    const said = await t.claim('open_register', { user: 8, event_id: REGISTERED });
     expect(said.play).toBe(true);
-    expect(said.text).toContain('Pago registrado');
+    expect(said.text).toContain('Transferencia por verificar');
   });
 
   it('la reserva que el cliente pagó en línea sigue diciendo «confirmado»', async () => {
-    const t = build({ payment: { gateway_response: { service_rental: { booking_id: 4 } } } });
+    const t = build({ payment: { gateway_response: { service_rental: { booking_id: 4 } }, store_payment_method: { display_name: 'Wompi', system_payment_method: { display_name: 'Wompi', type: 'wompi' } } } });
     await t.service.publishReceived(STORE, REF);
     expect((await t.claim('origin', { event_id: EVENT })).text).toContain('Pago confirmado');
   });
@@ -378,28 +408,29 @@ describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => 
     const t = build({ payment: pos });
     t.open.push({ id: 5, opened_by: 3 }, { id: 6, opened_by: 8 });
     await t.service.publishReceived(STORE, REF);
-    expect(await t.claim('open_register', { user: 3, event_id: EVENT })).toEqual(SILENT);
-    expect((await t.claim('open_register', { user: 8, event_id: EVENT })).play).toBe(true);
+    expect(await t.claim('open_register', { user: 3, event_id: REGISTERED })).toEqual(SILENT);
+    expect((await t.claim('open_register', { user: 8, event_id: REGISTERED })).play).toBe(true);
   });
 
   it('lo que pidió un comensal suena en la caja de quien lo confirmó en la mesa', async () => {
     const t = build({ channel: 'ecommerce', cashSession: null });
     t.open.push({ id: 6, opened_by: 8 }, { id: 9, opened_by: 9 });
     await t.service.publishReceived(STORE, REF);
-    expect(await t.claim('open_register', { user: 9, event_id: EVENT })).toEqual(SILENT);
-    expect((await t.claim('open_register', { user: 8, event_id: EVENT })).play).toBe(true);
+    expect(await t.claim('open_register', { user: 9, event_id: REGISTERED })).toEqual(SILENT);
+    expect((await t.claim('open_register', { user: 8, event_id: REGISTERED })).play).toBe(true);
   });
 
   it.each([
-    ['Wompi', { status: 'paid', wompi_link_id: 'abc123' }, ', por Wompi'],
-    ['Addi', { status: 'paid', wompi_link_id: 'addi_abc123' }, ', por Addi'],
-    ['transferencia, con el enlace sin pagar', { status: 'active', wompi_link_id: 'abc123' }, ''],
-  ])('una solicitud pagada por %s dice por dónde entró', async (_name, payment_link, said) => {
+    ['Wompi', { status: 'paid', wompi_link_id: 'abc123' }, 'confirmed', 'Pago confirmado: ochenta mil pesos, por Wompi'],
+    ['Addi', { status: 'paid', wompi_link_id: 'addi_abc123' }, 'confirmed', 'Pago confirmado: ochenta mil pesos, por Addi'],
+    [
+      'transferencia, con el enlace sin pagar', { status: 'active', wompi_link_id: 'abc123' },
+      'registered', 'Transferencia por verificar: ochenta mil pesos',
+    ],
+  ])('una solicitud pagada por %s dice por dónde entró', async (_name, payment_link, kind, said) => {
     const t = build({ request: { payment_link } });
     await t.service.publishReceived(STORE, 'payment_request:7');
-    expect((await t.claim('origin', { event_id: 'confirmed:payment_request:7:received' })).text).toBe(
-      `Pago confirmado: ochenta mil pesos${said}`,
-    );
+    expect((await t.claim('origin', { event_id: `${kind}:payment_request:7:received` })).text).toBe(said);
   });
 
   it('una solicitud pagada se anuncia una vez, sin repetir el cobro que crea en la orden', async () => {
