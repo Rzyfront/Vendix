@@ -55,7 +55,7 @@ export class LayawayRemindersJob {
       // archivo no le escribe a nadie.
       const loaded_today = await layawaysLoadedToday(
         this.prisma,
-        [...new Set(upcoming_installments.map((i) => i.layaway_plan_id))],
+        upcoming_installments.map((i) => i.layaway_plan),
         now,
       );
       const to_remind = upcoming_installments.filter(

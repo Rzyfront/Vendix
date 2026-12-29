@@ -16,7 +16,7 @@ const input = (extra: Partial<OpeningLayaway> = {}): OpeningLayaway => ({
   store_id: 10, customer_id: 3, total_amount: D(300_000), paid_amount: D(120_000),
   items: [{ product_id: 100, product_variant_id: null, product_name: 'Televisor', variant_name: null, sku: 'TV', quantity: 2, unit_price: D(150_000), subtotal: D(300_000) }],
   installments: [{ amount: D(100_000), due_date: day(-3) }, { amount: D(80_000), due_date: day(30) }],
-  started_at: day(-60), currency: null, notes: 'Plan S-1 del sistema anterior', internal_notes: 'Número original: S-1', created_by_user_id: 9,
+  today: day(0).toISOString().slice(0, 10), started_at: day(-60), currency: null, notes: 'Plan S-1 del sistema anterior', internal_notes: 'Número original: S-1', created_by_user_id: 9,
   ...extra,
 });
 
@@ -65,6 +65,13 @@ describe('LayawayService · apertura', () => {
     expect(tx.layaway_plans.create.mock.calls.map(([{ data }]) => data.state)).toEqual(['overdue', 'active']);
   });
 
+  it('la que vence hoy entra pendiente; la de ayer, vencida', async () => {
+    const { service, tx } = build();
+    const due = (date: string) => ({ amount: D(90_000), due_date: new Date(date) });
+    await service.createOpening(tx as never, input({ today: '2027-01-10', installments: [due('2027-01-09'), due('2027-01-10')] }));
+    expect(tx.layaway_installments.createMany.mock.calls[0][0].data.map((i: { state: string }) => i.state)).toEqual(['overdue', 'pending']);
+  });
+
   it.each([
     ['abonado más que el total', { paid_amount: D(300_001) }, 'LAY_PAYMENT_001'],
     ['cuotas que no suman lo que debe', { installments: [{ amount: D(1), due_date: day(1) }] }, 'LAY_INSTALLMENT_001'],
@@ -110,18 +117,18 @@ describe('trabajos de separados · planes que cargó el importador', () => {
   afterEach(() => jest.useRealTimers());
 
   /** Plan 1 was loaded at `applied_at`; plan 2 is of Vendix. */
-  function world(applied_at: string, timezone: string | null = 'America/Bogota') {
+  function world(applied_at: string, timezone: string | null = 'America/Bogota', general: object = {}) {
     const installments = [1, 2].map((id) => ({
       id, layaway_plan_id: id, installment_number: 1, amount: D(10), due_date: NOW, layaway_plan: { id, store_id: 10, plan_number: `LAY-${id}`, customer_id: 3 },
     }));
     const events = { emit: jest.fn() };
     const prisma = {
-      layaway_installments: { findMany: jest.fn().mockResolvedValue(installments), updateMany: jest.fn(), update: jest.fn(), count: jest.fn(async ({ where }) => (where.state === 'overdue' ? 1 : 0)) },
-      layaway_plans: { update: jest.fn() },
+      layaway_installments: { findMany: jest.fn().mockResolvedValue(installments), updateMany: jest.fn(async ({ where }) => ({ count: where.id.in.length })), update: jest.fn(), count: jest.fn(async ({ where }) => (where.state === 'overdue' ? 1 : 0)) },
+      layaway_plans: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       import_run_items: {
-        findMany: jest.fn(async ({ where }) => [{ entity_id: 1, store_id: 10, applied_at: new Date(applied_at) }].filter((i) => where.entity === 'layaway_opening' && i.applied_at >= where.applied_at.gte)),
+        findMany: jest.fn(async ({ where }) => [{ entity_id: 1, store_id: 10, applied_at: new Date(applied_at) }].filter((i) => where.entity === 'layaway_opening' && where.store_id.in.includes(i.store_id) && i.applied_at >= where.applied_at.gte)),
       },
-      stores: { findMany: jest.fn().mockResolvedValue([{ id: 10, timezone }]) },
+      stores: { findMany: jest.fn().mockResolvedValue([{ id: 10, timezone, store_settings: { settings: { general } } }]) },
     };
     const told = () => events.emit.mock.calls.map(([name, event]) => [name, event.plan_id]);
     return { prisma, events, told };
@@ -135,12 +142,27 @@ describe('trabajos de separados · planes que cargó el importador', () => {
     const overdue = world(applied_at);
     await new LayawayOverdueJob(overdue.prisma as never, overdue.events as never).handleOverdueDetection();
     expect(overdue.told()).toEqual(plans.map((id) => ['layaway.overdue', id]));
-    // Marked all the same: the plan shows what it owes.
-    expect(overdue.prisma.layaway_plans.update).toHaveBeenCalledTimes(2);
+    // The one loaded today is not touched: tomorrow it is marked and told, once.
+    expect(overdue.prisma.layaway_installments.updateMany.mock.calls[0][0].where).toEqual({ id: { in: plans }, state: 'pending' });
+    expect(overdue.prisma.layaway_plans.updateMany.mock.calls.map(([{ where }]) => where)).toEqual(plans.map((id) => ({ id, state: 'active' })));
 
     const reminders = world(applied_at);
     await new LayawayRemindersJob(reminders.prisma as never, reminders.events as never).handlePaymentReminders();
     expect(reminders.told()).toEqual(plans.map((id) => ['layaway.payment_reminder', id]));
     expect(reminders.prisma.layaway_installments.update).toHaveBeenCalledTimes(plans.length);
+  });
+
+  it('un plan que dejó de estar activo mientras corría no avisa', async () => {
+    const { prisma, events, told } = world('2027-01-10T15:00:00Z');
+    prisma.layaway_plans.updateMany.mockResolvedValueOnce({ count: 0 });
+    await new LayawayOverdueJob(prisma as never, events as never).handleOverdueDetection();
+    expect(told()).toEqual([['layaway.overdue', 2]]);
+  });
+
+  it('la zona guardada solo en la configuración de la tienda también cuenta', async () => {
+    // 23:30 of the 14th in Bogotá, already the 15th in Madrid.
+    const { prisma, events, told } = world('2027-01-15T04:30:00Z', null, { timezone: 'Europe/Madrid' });
+    await new LayawayOverdueJob(prisma as never, events as never).handleOverdueDetection();
+    expect(told()).toEqual([['layaway.overdue', 2]]);
   });
 });

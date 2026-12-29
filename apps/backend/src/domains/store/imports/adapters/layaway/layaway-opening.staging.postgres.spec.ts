@@ -83,6 +83,25 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
     expect([left?.quantity_on_hand ?? 0, left?.quantity_reserved ?? 0]).toEqual([0, 0]);
   });
 
+  it.each([
+    ['un conteo de 1 sobre 5', 'stock_count', 1, ['layaway_stock']],
+    ['un conteo de 5 sobre 5', 'stock_count', 5, []],
+    ['una salida de 4', 'stock_adjustment', -4, ['layaway_stock']],
+    ['una entrada de 1', 'stock_adjustment', 1, []],
+  ] as const)('%s en el mismo archivo: el plan de 2 unidades ve lo que quedará', async (_what, movement, quantity, asked) => {
+    const store = await booked();
+    const juan = await w.customer(store);
+    const tv = await w.product(store, { track_inventory: true });
+    const { id: location_id } = await w.db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+    await w.db().stock_levels.create({ data: { product_id: tv.id, location_id, quantity_on_hand: 5, quantity_available: 5, quantity_reserved: 0 } });
+    const run = await w.preview(store, [
+      { target: 'inventory_adjustments', movement, rows: [{ sku: tv.sku, quantity }] },
+      plans({ party_tax_id: juan.document_number, product_sku: tv.sku, quantity: 2 }),
+    ]);
+    const cards = await w.db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: 'layaway_stock' } });
+    expect(cards.map((c: any) => c.kind)).toEqual(asked);
+  });
+
   describe('el inventario que aparta un plan del mismo archivo', () => {
     async function loaded() {
       const store = await booked();

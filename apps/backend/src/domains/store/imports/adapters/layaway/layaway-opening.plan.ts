@@ -67,6 +67,8 @@ export interface LayawayTwin {
   number: string | null;
   total: Decimal;
   paid: Decimal;
+  /** {@link LayawayProduct.key} of what it sets aside: without a number, another product is another plan. */
+  products: readonly string[];
   /** «LAY-00012, de la importación #3». */
   label: string;
 }
@@ -153,7 +155,8 @@ export interface LayawayPlanInput {
   /** Load only: rows the preview left out. */
   kept_out?: ReadonlySet<number>;
   answered_repeats?: AnsweredRepeats;
-  now: Date;
+  /** Day of the store, `AAAA-MM-DD`: an installment is overdue from the day after. */
+  today: string;
 }
 
 const text = (value: unknown): string | null => {
@@ -515,10 +518,14 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
   const missing = new Map<string, { label: string; rows: number[] }>();
   for (const whole of plans.values()) {
     const ids = whole.map((l) => l.row.id);
+    // An installment with no status beside another that has it: the status is of that row, not of the plan.
+    const partOf = ({ part }: Line): string => `${part.number ?? ''}|${part.date ?? ''}|${part.amount ?? ''}`;
+    const stated = new Set(whole.filter((l) => l.status).map(partOf));
+    const by_row = whole.some((l) => !l.status && (l.part.date || l.part.amount) && !stated.has(partOf(l)));
     const states = whole.map((l) => l.status).filter(Boolean);
     const name = whole[0].number ? `«${whole[0].number}»` : 'de esta fila';
-    if (states.length > 0 && states.every((s) => CANCELLED.test(s))) {
-      const owes = whole.some((l) => l.pending?.gt(0) || (l.total && l.paid && l.total.gt(l.paid)));
+    const owes = whole.some((l) => l.pending?.gt(0) || (l.total && l.paid && l.total.gt(l.paid)));
+    if (states.length > 0 && states.every((s) => CANCELLED.test(s)) && !(by_row && owes)) {
       leaveOut(ids, 'plan_cancelled', `No se carga: el plan está ${/^anulad/.test(states[0]) ? 'anulado' : 'cancelado'}${owes ? ', aunque traiga saldo' : ''}. Solo entran los planes vigentes.`, 'status');
       continue;
     }
@@ -546,7 +553,7 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     pending ??= total ? total.minus(paid) : ZERO;
 
     // Delivered or finished: it goes to the archive, unless it still owes.
-    if (states.length > 0 && states.every((s) => OVER.test(s))) {
+    if (states.length > 0 && states.every((s) => OVER.test(s)) && !(by_row && pending.gt(0))) {
       if (!failed(lines) && pending.isZero()) {
         leaveOut(own, 'plan_ended', 'No se carga: el plan ya terminó. Solo entran los planes vigentes.', 'status');
         continue;
@@ -588,7 +595,7 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
       });
     }
     if (wrong) continue;
-    const late = installments.filter((i) => new Date(i.date) < input.now).length;
+    const late = installments.filter((i) => i.date < input.today).length;
     if (late > 0) head.issues.push(issue('installment_date', 'installments_overdue', `${late === 1 ? '1 cuota ya venció: entra vencida' : `${late} cuotas ya vencieron: entran vencidas`}, sin avisarle al cliente.`, 'warning'));
     if (pending.isZero()) head.issues.push(issue('pending', 'plan_paid', 'El plan ya está pagado y falta entregarlo: termínalo con «Completar» en Planes separe.', 'warning'));
     if (found.length === 0) {
@@ -639,11 +646,14 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
   return finish();
 }
 
+const keysOf = (draft: LayawayDraft): string[] => draft.items.map((i) => i.product.key);
+const sameKeys = (a: readonly string[], b: readonly string[]): boolean => new Set(a).size === new Set([...a, ...b]).size && new Set(b).size === new Set(a).size;
+
 /** Plans the store already has, or two of the file: only a typed answer loads them again. */
 function loadedBefore(input: LayawayPlanInput, drafts: readonly LayawayDraft[], cards: ImportTargetCard[], leaveOut: (ids: readonly number[], code: string, message: string) => void, mark: (card: ImportTargetCard) => void): void {
   const twins: LayawayTwin[] = [
     ...input.twins,
-    ...(input.ahead ?? []).map((d) => ({ ...d, label: 'viene en otra hoja de esta importación' })),
+    ...(input.ahead ?? []).map((d) => ({ ...d, products: keysOf(d), label: 'viene en otra hoja de esta importación' })),
   ];
   const again: { draft: LayawayDraft; twin: string }[] = [];
   const own: LayawayTwin[] = [];
@@ -652,10 +662,10 @@ function loadedBefore(input: LayawayPlanInput, drafts: readonly LayawayDraft[], 
       const customer = t.customer_id !== null && draft.customer_id !== null ? t.customer_id === draft.customer_id : t.customer_ref === draft.customer_ref;
       if (!customer) return false;
       if (t.number && draft.number) return partyNameKey(t.number) === partyNameKey(draft.number);
-      return t.total.eq(draft.total) && t.paid.eq(draft.paid);
+      return t.total.eq(draft.total) && t.paid.eq(draft.paid) && sameKeys(t.products, keysOf(draft));
     });
     if (same) again.push({ draft, twin: same.label });
-    own.push({ ...draft, label: 'viene en otra fila del archivo' });
+    own.push({ ...draft, products: keysOf(draft), label: 'viene en otra fila del archivo' });
   }
   if (again.length === 0) return;
   // As the file writes them: the customer of the preview may not exist yet, and has their id at the load.

@@ -29,7 +29,7 @@ const plan = (rows: ImportStagingRow[], extra: Partial<LayawayPlanInput> = {}) =
     posts: true,
     not_ready: [],
     broken_accounts: [],
-    now: new Date('2027-01-10T12:00:00Z'),
+    today: '2027-01-10',
     ...extra,
   });
 type Plan = ReturnType<typeof plan>;
@@ -114,6 +114,10 @@ describe('u6-10 · plan de los planes separe', () => {
       const found = plan([row(1, { installment_date: '05/01/2027' })]);
       expect([said(found), words(found)]).toEqual([['create', ['installments_overdue']], expect.stringContaining('sin avisarle al cliente')]);
     });
+
+    it('la que vence hoy no está vencida: solo la de un día anterior', () => {
+      expect(['09/01/2027', '10/01/2027', '11/01/2027'].map((installment_date) => said(plan([row(1, { installment_date })]))[1])).toEqual([['installments_overdue'], [], []]);
+    });
   });
 
   describe('solo los vigentes', () => {
@@ -126,6 +130,21 @@ describe('u6-10 · plan de los planes separe', () => {
     it('terminado y sin deuda va al archivo; terminado que debe es error', () => {
       const found = plan([row(1, { status: 'Entregado', paid: '300.000' }), row(2, { plan_number: 'S-2', status: 'Entregado' })]);
       expect([said(found), said(found, 2)]).toEqual([['skip', ['plan_ended']], ['error', ['plan_ended_owing']]]);
+    });
+
+    it('«Cancelada» solo en una cuota es de esa fila; si las cuotas no explican lo que debe, no entra', () => {
+      const parts = (paid: string) => [
+        row(1, { paid, status: 'Cancelada', installment_number: 1, installment_date: '30/12/2026', installment_amount: '100.000' }),
+        row(2, { paid, installment_number: 2, installment_date: '30/01/2027', installment_amount: '100.000' }),
+        row(3, { paid, installment_number: 3, installment_date: '28/02/2027', installment_amount: '100.000' }),
+      ];
+      expect(due(plan(parts('100.000')))).toEqual([['2027-01-30', 100_000], ['2027-02-28', 100_000]]);
+      expect(said(plan(parts('0')))).toEqual(['error', ['installments_total']]);
+      // The same installment beside another product: the plan is cancelled.
+      const same = plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1' })]);
+      expect([said(same)[1], same.drafts]).toEqual([['plan_cancelled'], []]);
+      // Finished and paid: still finished.
+      expect(said(plan(parts('300.000').map((r, i) => ({ ...r, data: { ...r.data, status: i === 0 ? 'Entregado' : null } }))))[1]).toEqual(['plan_ended']);
     });
   });
 
@@ -185,13 +204,18 @@ describe('u6-10 · plan de los planes separe', () => {
   });
 
   it('el mismo plan otra vez pregunta; «No cargar» lo deja fuera y «Cargar igual» lo repite', () => {
-    const twins = [{ customer_id: 7, customer_ref: null, number: 's-1', total: D(300_000), paid: D(120_000), label: 'ya está como LAY-00001' }];
+    const twins = [{ customer_id: 7, customer_ref: null, number: 's-1', total: D(300_000), paid: D(120_000), products: ['p:1'], label: 'ya está como LAY-00001' }];
     const asked = plan([row(1, {})], { twins });
     expect([asked.pending?.kind, asked.cards[0].message.includes('LAY-00001')]).toEqual(['opening_double_count', true]);
     expect(said(plan([row(1, {})], { twins, decisions: { opening_double_count: 'exclude' } }))).toEqual(['skip', ['excluded_by_decision']]);
     expect(plan([row(1, {})], { twins, decisions: { opening_double_count: 'load_anyway' } })).toMatchObject({ pending: null, drafts: [{ number: 'S-1' }] });
     // Another number of the same customer is another plan.
     expect(plan([row(1, { plan_number: 'S-9' })], { twins }).cards).toEqual([]);
+    // Without a number, the same figures of another product are another plan.
+    const loose = { plan_number: null };
+    expect(plan([row(1, loose)], { twins }).pending?.kind).toBe('opening_double_count');
+    expect(plan([row(1, { ...loose, product_sku: 'RA-1' })], { twins }).cards).toEqual([]);
+    expect(plan([row(1, loose), row(2, { ...loose, product_sku: 'RA-1' })]).cards).toEqual([]);
   });
 
   it('una cuenta mal configurada bloquea la tabla también sin asiento o sin nada abonado; el periodo, solo con asiento', () => {

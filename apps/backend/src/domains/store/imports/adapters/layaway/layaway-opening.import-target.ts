@@ -5,6 +5,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { FiscalGateService } from '../../../../../common/services/fiscal-gate.service';
 import { FiscalProcessReadinessService } from '../../../../../common/services/fiscal-process-readiness.service';
 import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
+import { localDateString, resolveStoreTimezoneOrDefault } from '../../../../../common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
 import { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-periods.service';
@@ -70,6 +71,7 @@ import { discountedByOpening } from '../accounting/opening-discount';
 import { formatDay, isIsoDay, monthPeriodOf, type OpeningCutoff } from '../accounting/opening-balances.plan';
 import { OPENING_CUSTOMERS, answeredRepeats, groupedEvents, portfolioCutoff, portfolioParties, partyNameKey } from '../accounting/receivables-opening.import-target';
 import { ImportRunStockPreview } from '../import-run-stock.preview';
+import { looseKey } from '../inventory-adjustments.import-target';
 import { advancesColumn, includesLayaway, type AdvancesCard } from '../wallets/advances';
 import { AdvancesLedger, type AdvancesLedgerDeps, type AdvancesTexts, type BringsAdvances, type RunAdvances } from '../wallets/advances-ledger';
 import { advancesLeftNotice } from '../wallets/advances-notices';
@@ -183,6 +185,8 @@ interface Evaluation {
   answer: string | undefined;
   shared: number | null;
   advance: Account | null;
+  /** Day of the store, `AAAA-MM-DD`. */
+  today: string;
   accounts: { advance: number | null; equity: number | null };
   run_id: number;
 }
@@ -303,32 +307,83 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
       products.push(product);
       bySku.set(sku, product);
     }
-    const sheets = await query<{ sku: string; quantity: string }>(
+    // Which location the column goes to is decided there: the load looks at the real one again.
+    const add = (levels: number[], units: number): number[] => {
+      const [first = 0, ...others] = [...levels].sort((a, b) => b - a);
+      return [first + units, ...others];
+    };
+    for (const { sku, quantity } of coming.column) {
+      const product = bySku.get(textKey(sku) ?? '');
+      if (product && Number.isInteger(quantity) && quantity > 0) stock.set(product.key, add(stock.get(product.key) ?? [], quantity));
+    }
+    await this.addSheets(db, tenant, run_id, bySku, stock, add);
+  }
+
+  /** The stock sheets of this import, with the rule of their movement: a count SETS the units, the others add or take them. */
+  private async addSheets(db: Db, tenant: Tenant, run_id: number, bySku: ReadonlyMap<string, LayawayProduct>, stock: Map<string, number[]>, add: (levels: number[], units: number) => number[]): Promise<void> {
+    const store = { store_id: tenant.store_id };
+    const rows = await query<{ table_id: string; movement: string | null; sku: string; quantity: string; location: string | null }>(
       db,
-      importScopedSql`SELECT r."data" ->> 'sku' AS sku, r."data" ->> 'quantity' AS quantity FROM "import_staging_rows" r
-        JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
-        WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND t."target_key" = 'inventory_adjustments'
+      importScopedSql`SELECT t."id"::text AS table_id, t."movement", r."data" ->> 'sku' AS sku, r."data" ->> 'quantity' AS quantity, r."data" ->> 'location' AS location
+        FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+        WHERE r."run_id" = ${run_id} AND ${tenantSql(store, 'r')} AND t."target_key" = 'inventory_adjustments'
           AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed', 'applied']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
           AND r."excluded" = false AND r."status" NOT IN ('excluded', 'error') AND r."action" NOT IN ('skip', 'error')
-          AND r."data" ->> 'sku' IS NOT NULL AND r."data" ->> 'quantity' IS NOT NULL`,
+          AND r."data" ->> 'sku' IS NOT NULL AND r."data" ->> 'quantity' IS NOT NULL
+        ORDER BY t."id", r."row_number"`,
     );
-    for (const { sku, quantity } of [...coming.column.map((c) => ({ sku: c.sku, quantity: String(c.quantity) })), ...sheets]) {
+    if (rows.length === 0) return;
+    const locations = await db.inventory_locations.findMany({ where: { ...store, is_active: true }, select: { id: true, code: true, name: true }, orderBy: { id: 'asc' } });
+    const sells = new Set((await db.inventory_locations.findMany({ where: sellableLocationsWhere(tenant.store_id), select: { id: true } })).map((l) => l.id));
+    const chosen = new Map<string, string | undefined>();
+    for (const { table_id } of rows) {
+      if (!chosen.has(table_id)) chosen.set(table_id, (await this.reader.answersOf(db, tenant.store_id, run_id, table_id)).location);
+    }
+    /** As that sheet resolves it; `null` = it is still asked there. */
+    const locationOf = (written: string | null, table_id: string): number | null => {
+      const key = looseKey(written ?? '');
+      if (key) return (locations.find((l) => looseKey(l.code) === key) ?? locations.find((l) => looseKey(l.name) === key))?.id ?? null;
+      const decided = chosen.get(table_id);
+      if (decided) return locations.find((l) => String(l.id) === decided)?.id ?? null;
+      return locations.length === 1 ? locations[0].id : null;
+    };
+    const found = await db.stock_levels.findMany({
+      where: { product_id: { in: [...new Set([...bySku.values()].flatMap((p) => p.product_id ?? []))] }, inventory_locations: store },
+      select: { product_id: true, product_variant_id: true, location_id: true, quantity_on_hand: true, quantity_available: true },
+    });
+    const levels = new Map(found.map((l) => [`${stockKey(l.product_id, l.product_variant_id)}@${l.location_id}`, { on_hand: l.quantity_on_hand, available: l.quantity_available }]));
+    for (const { table_id, movement, sku, quantity, location } of rows) {
       const product = bySku.get(textKey(sku) ?? '');
-      const units = parseNumberCell(quantity) ?? 0;
-      if (!product || !Number.isInteger(units) || units <= 0) continue;
-      // Which location it goes to is decided there: the load looks at the real one again.
-      const [first = 0, ...others] = [...(stock.get(product.key) ?? [])].sort((a, b) => b - a);
-      stock.set(product.key, [first + units, ...others]);
+      const units = parseNumberCell(quantity);
+      if (!product || units === null || !Number.isInteger(units)) continue;
+      const at = locationOf(location, table_id);
+      if (at === null) {
+        // Not known yet: what comes in counts, what a count or an exit changes is not guessed.
+        if (movement !== 'stock_count' && units > 0) stock.set(product.key, add(stock.get(product.key) ?? [], units));
+        continue;
+      }
+      const key = `${product.key}@${at}`;
+      const level = levels.get(key) ?? { on_hand: 0, available: 0 };
+      const change = movement === 'stock_count' ? units - level.on_hand : units;
+      levels.set(key, { on_hand: level.on_hand + change, available: level.available + change });
+      if (!sells.has(at)) continue;
+      // The list only knows figures: the one of this location goes out and comes back changed.
+      const left = [...(stock.get(product.key) ?? [])];
+      const was = left.indexOf(level.available);
+      if (was >= 0) left.splice(was, 1);
+      stock.set(product.key, [...left, Math.max(level.available + change, 0)]);
     }
   }
 
   /** Plans of these customers that are still there, imported or not. */
   private async twinsOf(db: Db, tenant: Tenant, customers: readonly number[]): Promise<LayawayTwin[]> {
     if (customers.length === 0) return [];
-    const found = await query<{ customer_id: number; plan_number: string; notes: string | null; total: string; paid: string; run_number: number | null }>(
+    const found = await query<{ customer_id: number; plan_number: string; notes: string | null; total: string; paid: string; run_number: number | null; variants: number[]; products: number[] }>(
       db,
       importScopedSql`SELECT p."customer_id", p."plan_number", p."internal_notes" AS notes, p."total_amount"::text AS total,
-          CASE WHEN r."id" IS NULL THEN p."paid_amount" ELSE p."down_payment_amount" END::text AS paid, r."number" AS run_number
+          CASE WHEN r."id" IS NULL THEN p."paid_amount" ELSE p."down_payment_amount" END::text AS paid, r."number" AS run_number,
+          ARRAY(SELECT l."product_variant_id" FROM "layaway_items" l WHERE l."layaway_plan_id" = p."id" AND l."product_variant_id" IS NOT NULL) AS variants,
+          ARRAY(SELECT l."product_id" FROM "layaway_items" l WHERE l."layaway_plan_id" = p."id" AND l."product_variant_id" IS NULL) AS products
         FROM "layaway_plans" p
         LEFT JOIN "import_run_items" i ON i."entity" = ${KEY} AND i."entity_id" = p."id" AND i."store_id" = p."store_id"
         LEFT JOIN "import_runs" r ON r."id" = i."run_id"
@@ -341,6 +396,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
       number: ORIGINAL_NUMBER.exec(p.notes ?? '')?.[1] ?? null,
       total: D(p.total),
       paid: D(p.paid),
+      products: [...p.products.map((id) => stockKey(Number(id), null)), ...p.variants.map((id) => stockKey(0, Number(id)))],
       label: `ya está como ${p.plan_number}${p.run_number === null ? '' : `, de la importación #${p.run_number}`}`,
     }));
   }
@@ -378,13 +434,13 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
       ],
       kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
       answered_repeats: loading ? await answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
-      now: new Date(),
+      today: localDateString(new Date(), await resolveStoreTimezoneOrDefault(db as unknown as StorePrismaService, tenant.store_id)),
     };
     let plan = planLayaways(input);
     // The period it lacks is one nobody created because another card asks again: that card is the reason.
     if (loading && asksSomethingElse(plan) && lacksOnlyPeriod(input.not_ready)) plan = planLayaways({ ...input, not_ready: [] });
     const idOf = (account: Account | null) => (account ? accounts.get(account.code)?.id ?? null : null);
-    return { plan, cutoff, posts, answer, shared, advance: own.account, accounts: { advance: idOf(own.account), equity: idOf(equity.account) }, run_id: info.run_id };
+    return { plan, cutoff, posts, answer, shared, today: input.today, advance: own.account, accounts: { advance: idOf(own.account), equity: idOf(equity.account) }, run_id: info.run_id };
   }
 
   /** What the sheets of this import that still have to load add to the account of the advances. */
@@ -608,6 +664,7 @@ export class LayawayOpeningImportTarget implements ImportTargetHandler, ImportAp
           subtotal,
         })),
         installments: draft.installments.map(({ amount, date }) => ({ amount, due_date: new Date(date) })),
+        today: found.today,
         started_at: new Date(draft.start_date),
         currency: null,
         notes: draft.number ? `Plan ${draft.number} del sistema anterior` : 'Plan del sistema anterior',

@@ -439,7 +439,7 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
     }
   }
   const sessionWaits = async (): Promise<boolean> =>
-    (await db().$queryRawUnsafe(`SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%layaway_plans%'`))[0].n > 0;
+    (await db().$queryRawUnsafe(`SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%layaway_%'`))[0].n > 0;
   async function untilWaits(): Promise<void> {
     for (let i = 0; i < 100 && !(await sessionWaits()); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
     expect(await sessionWaits()).toBe(true);
@@ -814,6 +814,16 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
       await undo(store, job);
       expect([(await plansOf(store))[0].state, await owed(store), await unitsOf(tv)]).toEqual(['cancelled', 120_000, [5, 0, 5]]);
     });
+
+    it('si el balance ya se deshizo, deshacer los planes no manda a deshacerlo otra vez', async () => {
+      const { store, juan, tv } = await ready();
+      const opening = await load(store, [await balance(store, 120_000)]);
+      const job = await load(store, [plans(of(juan, tv))], { value: 'layaway' });
+      await undo(store, opening);
+      const said = (await noticesOf(store, job)).join(' ');
+      expect(said).toContain('ya no está');
+      expect(said).not.toMatch(/seguirá mostrando|deshaz también/);
+    });
   });
 
   // ── Deshacer ─────────────────────────────────────────────────────────────
@@ -877,6 +887,7 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
     it.each([
       ['un abono', (store: SpecStore, id: number) => pay(store, id, 10_000)],
       ['la cancelación', (store: SpecStore, id: number) => inStore(store, () => layaways().cancel(id, { cancellation_reason: 'x', refund_method: 'cash' } as never))],
+      ['«Completar»', (store: SpecStore, id: number) => inStore(store, () => layaways().complete(id))],
       ['un cambio de cuotas', (store: SpecStore, id: number) => inStore(store, () => layaways().modifyInstallments(id, { installments: [{ amount: 180_000, due_date: inDays(90) }] }))],
     ])('%s llega mientras se deshace: espera, encuentra el plan cancelado y se rechaza', async (_what, use) => {
       const { store, juan, tv } = await ready();
@@ -926,15 +937,35 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
       const job = await load(store, [plans(of(juan, tv, { installment_date: inDays(-20) }), of(juan, tv, { installment_date: inDays(2) }), of(juan, tv))]);
       expect((await plansOf(store)).map((p) => [p.state, p.layaway_installments[0].state])).toEqual([['overdue', 'overdue'], ['active', 'pending'], ['active', 'pending']]);
       expect(await run(store)).toEqual([]);
-      // One that falls due that same day is marked, without a word.
+      // One that falls due that same day waits for tomorrow: marked and told once.
       const [, , third] = await plansOf(store);
       await db().layaway_installments.updateMany({ where: { layaway_plan_id: third.id }, data: { due_date: new Date(Date.now() - 1_000) } });
-      expect([await run(store), (await plansOf(store))[2].state]).toEqual([[], 'overdue']);
+      expect([await run(store), (await plansOf(store))[2].state]).toEqual([[], 'active']);
 
       await db().import_run_items.updateMany({ where: { run_id: job.run_id }, data: { applied_at: new Date(Date.now() - 2 * 86_400_000) } });
-      await db().layaway_plans.update({ where: { id: third.id }, data: { state: 'active' } });
-      await db().layaway_installments.updateMany({ where: { layaway_plan_id: third.id }, data: { state: 'pending' } });
-      expect(await run(store)).toEqual(['layaway.overdue', 'layaway.payment_reminder']);
+      expect([await run(store), (await plansOf(store))[2].state]).toEqual([['layaway.overdue', 'layaway.payment_reminder'], 'overdue']);
+      expect(await run(store)).toEqual([]);
+    });
+
+    it('se deshace mientras corre el trabajo de vencidas: no revive el plan ni avisa', async () => {
+      const { store, juan, tv } = await ready();
+      const job = await load(store, [plans(of(juan, tv))]);
+      const [{ id }] = await plansOf(store);
+      await db().import_run_items.updateMany({ where: { run_id: job.run_id }, data: { applied_at: new Date(Date.now() - 2 * 86_400_000) } });
+      await db().layaway_installments.updateMany({ where: { layaway_plan_id: id }, data: { due_date: new Date(Date.now() - 1_000) } });
+      events.emit.mockClear();
+      const [holds, undoingGate] = [gate(), gate()];
+      const real = layaways().revertOpening.bind(layaways());
+      jest.spyOn(layaways(), 'revertOpening').mockImplementation(async (...args) => { await real(...args); holds.open(); await undoingGate.opened; });
+      const undoing = undo(store, job);
+      await holds.opened;
+      // It read the installment as pending; its write waits for the undo.
+      const marking = jobs().overdue.handleOverdueDetection();
+      await untilWaits();
+      undoingGate.open();
+      await Promise.all([undoing, marking]);
+      const [plan] = await plansOf(store);
+      expect([plan.state, plan.layaway_installments.map((i: any) => i.state), emitted(store).filter((n) => n === 'layaway.overdue'), await unitsOf(tv)]).toEqual(['cancelled', ['cancelled'], [], [5, 0, 5]]);
     });
   });
 

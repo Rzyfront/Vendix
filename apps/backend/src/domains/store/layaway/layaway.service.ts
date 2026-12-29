@@ -67,6 +67,8 @@ export interface OpeningLayaway {
   }[];
   /** What is still owed. A partly paid one, for what is left of it. */
   installments: readonly { amount: Prisma.Decimal; due_date: Date }[];
+  /** Día de la tienda, `AAAA-MM-DD`: vencida es la de un día anterior. */
+  today: string;
   started_at: Date;
   currency: string | null;
   notes: string;
@@ -155,7 +157,9 @@ export class LayawayService {
     tx: Prisma.TransactionClient,
     plan_id: number,
   ): Promise<void> {
-    await tx.$queryRaw`SELECT "id" FROM "layaway_plans" WHERE "id" = ${plan_id} FOR UPDATE`;
+    // La lectura que sigue tiene el alcance de la tienda; el bloqueo también.
+    const store_id = RequestContextService.getStoreId() ?? null;
+    await tx.$queryRaw`SELECT "id" FROM "layaway_plans" WHERE "id" = ${plan_id} AND "store_id" = ${store_id}::int FOR UPDATE`;
   }
 
   // ===== CREATE =====
@@ -453,11 +457,13 @@ export class LayawayService {
     }
 
     const plan_number = await this.nextPlanNumber(tx, store_id);
-    const now = new Date();
     // Las vencidas entran vencidas y el plan en su estado final: el barrido de
     // cada hora no tiene nada que marcar, y por eso tampoco nada que avisar.
+    // La que vence hoy todavía se puede pagar a tiempo.
     const states = input.installments.map((i) =>
-      i.due_date < now ? ('overdue' as const) : ('pending' as const),
+      i.due_date.toISOString().slice(0, 10) < input.today
+        ? ('overdue' as const)
+        : ('pending' as const),
     );
     const plan = await tx.layaway_plans.create({
       data: {
