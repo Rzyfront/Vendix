@@ -199,6 +199,39 @@ describe('LearningCommunityPanelComponent (QUI-1503)', () => {
     expect(text()).toContain('Esa pregunta ya no está en la ruta.');
   });
 
+  it('si el aviso llega con el panel abierto, trae la respuesta y conserva lo escrito', async () => {
+    community.questions = [question()];
+    await show({ tab: 'ask' });
+    expect(text()).toContain('Esperando respuesta.');
+    type('Otra duda');
+    await fixture.whenStable();
+
+    const reply = new Subject<LearningCommunity>();
+    api.get.and.returnValue(reply);
+    fixture.componentRef.setInput('focusQuestion', 'q1');
+    await fixture.whenStable();
+    reply.next({ ...community, questions: [question({ answer: 'Toca «Mover».' })] });
+    reply.complete();
+    await fixture.whenStable();
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('Toca «Mover».');
+    expect(text()).not.toContain('Esperando respuesta.');
+    expect(el().querySelector('textarea')!.value).toBe('Otra duda');
+  });
+
+  it('mientras busca la pregunta del aviso no dice que ya no está', async () => {
+    await show({ tab: 'ask' });
+    const reply = new Subject<LearningCommunity>();
+    api.get.and.returnValue(reply);
+    fixture.componentRef.setInput('focusQuestion', 'q1');
+    await fixture.whenStable();
+    expect(text()).not.toContain('Esa pregunta ya no está en la ruta.');
+    reply.next(community);
+    reply.complete();
+    await fixture.whenStable();
+    expect(text()).toContain('Esa pregunta ya no está en la ruta.');
+  });
+
   it('un fallo al cargar se puede reintentar', async () => {
     api.get.and.returnValue(
       throwError(() => ({ error: { message: 'Esta ruta de aprendizaje ya no está disponible.' } })),

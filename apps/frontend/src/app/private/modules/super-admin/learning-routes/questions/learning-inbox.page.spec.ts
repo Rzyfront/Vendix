@@ -159,6 +159,20 @@ describe('LearningInboxPage (QUI-1503)', () => {
     expect(text()).not.toContain('Llegaron preguntas nuevas.');
   });
 
+  it('tocar la pestaña abierta conserva la lista y lo escrito', async () => {
+    await open();
+    type('Escribiendo');
+    await fixture.whenStable();
+    const tab = [...el().querySelectorAll('app-sticky-header button')].find((node) =>
+      node.textContent?.includes('Nuevas'),
+    ) as HTMLButtonElement;
+    tab.click();
+    await fixture.whenStable();
+    expect(text()).toContain('¿Cómo muevo la mesa?');
+    expect(text()).not.toContain('No hay preguntas nuevas.');
+    expect(area().value).toBe('Escribiendo');
+  });
+
   it('el aviso abre solo esa pregunta, esté como esté', async () => {
     api.questions.and.returnValue(
       of({ data: [item({ status: 'answered', answer: 'Sí' })], total: 1 }),

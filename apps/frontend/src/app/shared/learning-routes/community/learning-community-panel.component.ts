@@ -90,6 +90,7 @@ export class LearningCommunityPanelComponent {
   protected readonly questionError = signal<string | null>(null);
   protected readonly asking = signal(false);
   protected readonly asked = signal(false);
+  private readonly refreshing = signal(false);
 
   protected readonly average = computed(() => {
     const rating = this.data()?.rating;
@@ -104,10 +105,13 @@ export class LearningCommunityPanelComponent {
   protected readonly missingQuestion = computed(() => {
     const id = this.focusQuestion();
     const data = this.data();
-    return !!id && !!data && !data.questions.some((item) => item.id === id);
+    return (
+      !!id && !!data && !this.refreshing() && !data.questions.some((item) => item.id === id)
+    );
   });
 
   private loading?: Subscription;
+  private refresh?: Subscription;
 
   constructor() {
     effect(() => {
@@ -115,16 +119,24 @@ export class LearningCommunityPanelComponent {
       untracked(() => this.load());
     });
     effect(() => {
-      if (this.focusQuestion()) untracked(() => this.tab.set('ask'));
+      const id = this.focusQuestion();
+      if (!id) return;
+      untracked(() => {
+        this.tab.set('ask');
+        this.refreshQuestion(id);
+      });
     });
     effect(() => {
       const id = this.focusQuestion();
-      if (id && this.data()) untracked(() => this.revealQuestion(id));
+      if (id && this.data()?.questions.some((item) => item.id === id)) {
+        untracked(() => this.revealQuestion(id));
+      }
     });
   }
 
   protected load(): void {
     this.loading?.unsubscribe();
+    this.refresh?.unsubscribe();
     this.data.set(null);
     this.loadError.set(null);
     this.loading = this.api
@@ -133,6 +145,28 @@ export class LearningCommunityPanelComponent {
       .subscribe({
         next: (data) => this.data.set(data),
         error: (error) => this.loadError.set(parseApiError(error).userMessage),
+      });
+  }
+
+  /**
+   * El aviso llegó con el panel ya abierto: trae las preguntas si falta esa o su respuesta,
+   * sin tocar los comentarios ni lo que se está escribiendo.
+   */
+  private refreshQuestion(id: string): void {
+    const data = this.data();
+    if (!data || data.questions.some((item) => item.id === id && item.answer)) return;
+    const routeId = this.routeId();
+    this.refresh?.unsubscribe();
+    this.refreshing.set(true);
+    this.refresh = this.api
+      .get(routeId)
+      .pipe(
+        finalize(() => this.refreshing.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ questions }) => this.patch(routeId, () => ({ questions })),
+        error: (error) => this.toast.error(parseApiError(error).userMessage),
       });
   }
 

@@ -58,14 +58,20 @@ const EMAIL = [
   /[([]\s*(at|arroba)\s*[)\]]/,
   /\barroba\s+[\w-]+\s*(\.|\bpunto\b|\bdot\b)\s*[a-z]{2,}/,
 ];
+/**
+ * Alcance: las terminaciones corrientes en la región, no todas las que existen. Lo que se
+ * escape se pinta como texto que no se puede tocar, y Súper Admin puede ocultarlo.
+ */
 const LINK = [
   /\b(https?|ftp)\s*:\s*\/\//,
   /\bwww\s*\./,
-  /[a-z0-9-]\.(com|co|net|org|edu|gov|info|biz|online|store|shop|site|io|app|dev|xyz|ly|link|tv|club|be|page)(?![a-z0-9])/,
-  // «me», «la» y «es» también empiezan frase cuando falta el espacio («Fácil.Me gustó»):
+  /[a-z0-9-]\.(com|co|net|org|edu|gov|info|biz|online|store|shop|site|io|app|dev|xyz|ly|link|tv|club|be|page|ai|ar|bo|br|cl|cr|ec|mx|pe|us|uy)(?![a-z0-9])/,
+  // Con espacios alrededor del punto: «example . com».
+  /[a-z0-9-]\s{0,3}\.\s{0,3}(com|co|net|org)(?![a-z0-9])/,
+  // «me», «la», «es» y «menú» también empiezan frase cuando falta el espacio («Fácil.Me gustó»):
   // son enlace si no sigue otra palabra o si antes se invita a entrar.
-  /[a-z0-9-]\.(me|la|es)(?![a-z0-9])(?![^\S\n]+["«“¿¡(]*[a-z0-9])/,
-  /\b(sigue(me|nos) en|entra (a|en)|visita(me|nos)?|mira|pagina|web|link|enlace)[\s:]+[a-z0-9-]+\.(me|la|es)(?![a-z0-9])/,
+  /[a-z0-9-]\.(me|la|es|menu)(?![a-z0-9])(?![^\S\n]+["«“¿¡(]*[a-z0-9])/,
+  /\b(sigue(me|nos) en|entra (a|en)|(compra|pide|busca)(me|nos)? en|visita(me|nos)?|mira|(mi|nuestra|nuestro) (pagina|web|tienda|link|enlace) (es|esta en)|pagina|web|link|enlace)[\s:]+[a-z0-9-]+\.(me|la|es|menu)(?![a-z0-9])/,
   /[a-z0-9-]\.[a-z]{2,}\/[a-z0-9]/,
   /\b(punto|dot)\s+(com|net|org|co)\b/,
 ];

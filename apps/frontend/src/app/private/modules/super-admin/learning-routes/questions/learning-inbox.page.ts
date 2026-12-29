@@ -123,6 +123,8 @@ export class LearningInboxPage {
   }
 
   protected selectTab(id: string): void {
+    // La pestaña abierta también avisa el toque: no hay nada que cambiar ni que borrar.
+    if (id === this.tab() && !this.only()) return;
     this.page.set(1);
     this.questions.set([]);
     this.comments.set([]);
