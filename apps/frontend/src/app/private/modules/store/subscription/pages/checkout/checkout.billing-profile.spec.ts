@@ -601,16 +601,27 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
     );
   });
 
-  it('QUI-1483: una empresa guardada con el dígito pegado al NIT abre el formulario y no paga así', async () => {
-    await setup({ ...PROFILE, tax_id: '9001234568' }, true);
-    expect(field('NIT')!.value).toBe('9001234568');
+  for (const person_type of ['1', null]) {
+    it(`QUI-1483: una empresa guardada (tipo de persona ${person_type}) con el dígito pegado al NIT abre el formulario y no paga así`, async () => {
+      await setup({ ...PROFILE, person_type, tax_id: '9001234568' }, true);
+      expect(field('NIT')!.value).toBe('9001234568');
 
-    await pay();
-    expect(service.checkoutCommit).not.toHaveBeenCalled();
+      await pay();
+      expect(service.checkoutCommit).not.toHaveBeenCalled();
 
-    await type(field('NIT') as HTMLInputElement, '900123456');
+      await type(field('NIT') as HTMLInputElement, '900123456');
+      await pay();
+      expect(sentProfile()).toEqual(
+        jasmine.objectContaining({ tax_id: '900123456', document_type: '31', person_type: '1' }),
+      );
+    });
+  }
+
+  it('QUI-1483: sin tipo de persona guardado, un NIT válido sigue pagando desde la tarjeta', async () => {
+    await setup({ ...PROFILE, person_type: null }, true);
+    expect(el('app-address-form-fields')).toBeNull();
     await pay();
-    expect(sentProfile()?.tax_id).toBe('900123456');
+    expect(service.checkoutCommit).toHaveBeenCalledTimes(1);
   });
 
   it('QUI-1483: un NIT guardado de 10 dígitos sin ser empresa sigue pagando desde la tarjeta', async () => {

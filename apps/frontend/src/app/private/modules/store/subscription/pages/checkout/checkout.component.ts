@@ -1297,7 +1297,6 @@ export class CheckoutComponent implements OnInit {
       BILLING_DOCUMENT_LABELS[this.billingDocumentType()] ?? 'Documento',
   );
 
-  /** Solo el NIT lleva DV; una cédula no tiene checksum que mostrar. */
   readonly billingDocumentIsNit = computed(
     () => this.billingDocumentType() === BILLING_DOCUMENT_TYPE_NIT,
   );
@@ -1616,11 +1615,12 @@ export class CheckoutComponent implements OnInit {
           this.applyBillingProfile(status.profile);
           this.billingProfileEnabled.set(status.enabled);
           // Una empresa guardada con un NIT que el formulario rechaza no se
-          // confirma en la tarjeta: se abre el formulario para corregirlo.
+          // confirma en la tarjeta: se abre el formulario para corregirlo. Sin
+          // tipo de persona guardado también es empresa: así saldría la factura.
           this.billingProfileComplete.set(
             status.complete &&
               (status.locked ||
-                status.profile?.person_type !== BILLING_PERSON_COMPANY ||
+                !this.billingIsCompany() ||
                 this.billingTaxIdProblem() === null),
           );
           this.billingProfileLocked.set(status.locked);
