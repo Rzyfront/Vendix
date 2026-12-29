@@ -73,9 +73,14 @@ const chargePos = async (test: Case, orderId?: number): Promise<Result> => {
     refunds: { findFirst: jest.fn().mockResolvedValue(null) },
     bookings: { updateMany: jest.fn() },
     // En otro orden que `dto.items`: cada descuento tiene que hallar su línea.
-    order_items: { findMany: jest.fn().mockResolvedValue([...stored].reverse()), update: jest.fn() },
+    order_items: {
+      findMany: jest.fn().mockResolvedValue([...stored].reverse()),
+      update: jest.fn(),
+      createManyAndReturn: jest.fn(async ({ data }: any) => data.map((_: unknown, i: number) => ({ id: 70 + i }))),
+    },
     order_item_options: { count: jest.fn().mockResolvedValue(0) },
     order_item_taxes: {
+      createMany: jest.fn(),
       update: jest.fn(async ({ where, data }: any) => {
         stored.flatMap((l) => l.order_item_taxes).find((t) => t.id === where.id)!.tax_amount = data.tax_amount;
       }),

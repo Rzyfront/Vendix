@@ -539,10 +539,14 @@ describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
   });
 
   it('6.000 ventas con cupón por línea: cierra al centavo, ninguna línea pasa su valor y las demás no se tocan', () => {
+    let checked = 0;
     for (const { n, lines, gross, promotionTotal, promotionByLine, next } of sales(6000)) {
       const promo = resolveGrossPromotionByLine(gross, { promotionTotal, promotionByLine });
       const target = next(gross.length);
       const wanted = gross.map((g, i) => (i === target || next(4) === 0 ? round((g * next(131)) / 100) : 0));
+      // Sin nada para ningún producto no hay cupón por línea: es el caso de arriba.
+      if (!wanted.some((w) => w > 0)) continue;
+      checked++;
       const capped = wanted.map((w, i) => round(Math.min(w, Math.max(0, gross[i] - promo[i]))));
       const couponTotal = round(sum(capped));
       const byLine = resolveGrossDiscountByLine(gross, { promotionTotal, promotionByLine, couponTotal, couponByLine: wanted });
@@ -555,7 +559,7 @@ describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
       if (gross.some((g, i) => cents(byLine[i]) > cents(g))) errors.push('pasa su valor');
       if (cents(sum(byLine)) !== cents(promotionTotal) + cents(couponTotal)) errors.push('no cierra');
       const { totalBase, totalTax, lines: after } = applyGrossDiscountRetax(lines, byLine, {
-        keepUntouchedTax: couponTotal > 0 || wanted.some((w) => w > 0),
+        keepUntouchedTax: true,
       });
       after.forEach((line, i) => {
         const rows = round(sum(line.taxes.map((t) => t.amount)));
@@ -566,6 +570,7 @@ describe('couponByLine — el cupón que va a su producto (QUI-1492)', () => {
       if (cents(totalBase + totalTax) !== cents(sum(gross)) - cents(sum(byLine))) errors.push('impuesto');
       if (errors.length) throw new Error(`venta ${n}: ${errors.join(', ')} ${JSON.stringify({ gross, promo, wanted, byLine })}`);
     }
+    expect(checked).toBeGreaterThan(5000);
   });
 
   const burger = { base: 20370.37, grossOriginal: 22000, taxRows: [{ rate: 0.08, tax_type: 'inc' }] };
