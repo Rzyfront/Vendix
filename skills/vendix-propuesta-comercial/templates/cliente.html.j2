@@ -1,5 +1,5 @@
 {#- Propuesta para un cliente que YA tiene plan: qué tiene hoy, cómo funciona la
-    asistencia personalizada y qué plan le sigue. Cinco hojas. -#}
+    asistencia personalizada, qué plan le sigue y ejemplos de lo nuevo. Seis hojas. -#}
 {% extends "_base.html.j2" %}
 {% import "_base.html.j2" as ui with context %}
 {% set label = "Propuesta comercial · " ~ d.cliente.empresa_corta %}
@@ -23,11 +23,49 @@ table.t th{background:var(--dark);color:#fff;font-family:"Urbanist";font-size:8.
 table.t td{border:1px solid var(--line);padding:9px 10px;vertical-align:middle}
 table.t td:first-child{font-weight:600;width:33%}
 table.t .hi{background:var(--soft)}
-.cond{background:#f7faf8;border:1px solid var(--line);border-left:3px solid var(--green);padding:13px 17px;margin-top:15px;font-size:9.8pt}
+.cond{background:#f7faf8;border:1px solid var(--line);border-left:3px solid var(--green);padding:12px 17px;margin-top:10px;font-size:9.8pt}
+.close{margin:10px 0;padding:13px 24px}
+.sign-title{margin-top:10px}
+.logo-sign{}
 .cond h3{font-size:11.5pt;margin-bottom:5px}
 .cond ul{margin:0;padding-left:16px}.cond li{margin-bottom:5px}
 .cond.or{border-left-color:var(--orange);background:#fff}
-.legal{font-style:italic;color:var(--muted);font-size:8.8pt;margin-top:12px}
+.legal{font-style:italic;color:var(--muted);font-size:8.8pt;margin-top:8px}
+.pitch{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 12px}
+.pitch .card{background:#eefaf2;border-left-color:var(--green2)}
+.pitch .card b.n{font-family:"Urbanist";font-weight:700;font-size:8pt;color:var(--green2);letter-spacing:.05em;text-transform:uppercase}
+.ejemplos{display:grid;grid-template-columns:84mm 1fr;gap:14px;align-items:start;margin-top:4px}
+.ej-cap{font-family:"Urbanist";font-weight:700;font-size:10.5pt;color:var(--ink);margin-bottom:6px}
+.ej-cap small{display:block;font-weight:400;font-size:8.4pt;color:var(--muted);line-height:1.35}
+.wa{border:1px solid #ccd6d0;border-radius:12px;overflow:hidden;background:#efeae2;font-size:8.4pt;line-height:1.32}
+.wa-top{background:#008069;color:#fff;display:flex;align-items:center;gap:7px;padding:7px 9px}
+.wa-avatar{width:22px;height:22px;border-radius:50%;background:#fff;color:#008069;font-family:"Urbanist";font-weight:800;font-size:10pt;display:flex;align-items:center;justify-content:center}
+.wa-name{flex:1;min-width:0}.wa-name b{display:block;font-size:9.2pt;line-height:1.2}.wa-name i{display:block;font-size:7.2pt;opacity:.9;font-style:normal}
+.wa-dots{font-size:12pt;line-height:1}
+.wa-body{padding:8px 7px 4px;display:flex;flex-direction:column;gap:5px}
+.wa-day{text-align:center;font-size:6.8pt;color:#5f6a66;background:#fff;border-radius:6px;padding:1px 8px;margin:0 auto}
+.wa-row{display:flex}.wa-row.in{justify-content:flex-start}.wa-row.out{justify-content:flex-end}
+.wa-bub{max-width:88%;background:#fff;padding:4px 7px 3px;border-radius:8px;box-shadow:0 1px 0 rgba(0,0,0,.08);white-space:pre-line;color:#111b21}
+.wa-row.out .wa-bub{background:#d9fdd3}
+.wa-time{display:block;text-align:right;font-size:6.6pt;color:#667781;margin-top:1px}
+.wa-time em{font-style:normal;color:#53bdeb}
+.wa-input{border-top:1px solid #d7d3cb;background:#f0f2f5;color:#8696a0;font-size:7.6pt;padding:5px 9px;border-radius:14px;margin:4px 7px 7px}
+.pv{border:1px solid var(--line);border-radius:12px;background:#fff;font-size:8.6pt;overflow:hidden}
+.pv-head{background:var(--dark);color:#fff;padding:8px 11px;font-size:9.5pt;display:flex;align-items:center;gap:6px}
+.pv-spark{color:var(--green)}
+.pv-ai{margin-left:auto;font-size:6.8pt;background:var(--green2);color:#fff;border-radius:20px;padding:1px 7px;font-weight:700;letter-spacing:.03em}
+.pv-main{display:flex;justify-content:space-between;gap:8px;padding:10px 11px 2px}
+.pv-info i{display:block;font-size:7.4pt;color:var(--muted);font-style:normal}
+.pv-info b{display:block;font-family:"Urbanist";font-size:12.5pt}
+.pv-info span{font-size:7.8pt;color:var(--muted)}
+.pv-score{text-align:right;font-family:"Urbanist"}
+.pv-score b{font-size:16pt;color:var(--green2)}
+.pv-score small{font-size:8pt;color:var(--muted)}
+.pv-badge{display:block;font-size:7pt;font-weight:700;color:#12683a;background:#dff5e7;border-radius:20px;padding:1px 7px;margin-top:2px}
+.pv-checks{list-style:none;margin:6px 11px;padding:0;font-size:8pt;color:var(--ink)}
+.pv-checks li{padding:2px 0;border-top:1px solid var(--line)}
+.pv-btn{margin:8px 11px 0;background:var(--green2);color:#fff;font-weight:700;font-size:8.6pt;text-align:center;border-radius:8px;padding:6px 8px}
+.pv-pie{padding:6px 11px 10px;font-size:7.6pt;color:var(--muted);font-style:italic}
 {% endblock %}
 {% block pages %}
 <section class="page"><div class="page-body">
@@ -38,11 +76,11 @@ table.t .hi{background:var(--soft)}
 <section class="page"><div class="page-body">
   <div class="eyebrow">Sección 01 · Tu servicio hoy</div>
   <h2>Gracias por elegir Vendix</h2>
-  <p class="intro">Este documento resume lo que ya tiene {{ d.cliente.empresa_corta }}, aclara cómo funciona la asistencia personalizada y presenta el siguiente nivel para cuando quieran darlo.</p>
+  <p class="intro">Lo que ya tienes funciona y te acompaña. Lo demás de este documento es lo que suma el plan {{ d.plan_sugerido.nombre }}.</p>
   <div class="summary"><small class="h">Tu plan actual</small>
     <div class="row"><div><b>{{ d.plan_actual.nombre }} · {{ d.plan_actual.ciclo }}</b><i>{% if d.plan_actual.periodo is defined %}Periodo pagado: {{ d.plan_actual.periodo }} · {% endif %}IVA 0 %</i></div><div class="v">{{ d.plan_actual.precio|cop }} COP / {{ por[d.plan_actual.ciclo] }}</div></div>
   </div>
-  <h3 class="sub">Lo que puedes usar desde hoy</h3>
+  <h3 class="sub">Lo que ya tienes funcionando</h3>
   <div class="grid2">
     {% for c in d.capacidades %}<div class="card"><h3>{{ c.titulo }}</h3>{{ c.texto }}</div>{% endfor %}
   </div>
@@ -82,6 +120,9 @@ table.t .hi{background:var(--soft)}
   <div class="eyebrow">Sección 03 · El siguiente nivel</div>
   <h2>Plan {{ d.plan_sugerido.nombre }}</h2>
   <p class="intro">{{ d.plan_sugerido.intro }} Es opcional: puedes seguir con tu plan actual el tiempo que quieras.</p>
+  {% if d.plan_sugerido.puntos is defined %}<div class="pitch">
+    {% for p in d.plan_sugerido.puntos %}<div class="card"><b class="n">{{ p.etiqueta|default("Lo nuevo") }}</b><h3>{{ p.titulo }}</h3>{{ p.texto }}</div>{% endfor %}
+  </div>{% endif %}
   <table class="t">
     <tr><th></th><th>{{ d.plan_actual.nombre }} (actual)</th><th>{{ d.plan_sugerido.nombre }}</th></tr>
     {% for f in d.plan_sugerido.comparacion %}<tr><td>{{ f.tema }}</td><td>{{ f.actual }}</td><td class="hi"><b>{{ f.sugerido }}</b>{% if f.nota is defined %}<br>{{ f.nota }}{% endif %}</td></tr>{% endfor %}
@@ -90,26 +131,44 @@ table.t .hi{background:var(--soft)}
   <div class="summary" style="padding-top:6px">
     <div class="row"><div><b>Mensual</b><i>Pagas mes a mes</i></div><div class="v">{{ d.plan_sugerido.mensual|cop }} COP / mes</div></div>
     <div class="row"><div><b>Anual · {{ (100 - d.plan_sugerido.anual * 100 / (d.plan_sugerido.mensual * 12))|round|int }} % de descuento</b><i>Equivale a {{ (d.plan_sugerido.anual / 12)|cop }} al mes · Ahorras {{ (d.plan_sugerido.mensual * 12 - d.plan_sugerido.anual)|cop }} frente a pagar mes a mes</i></div><div class="v">{{ d.plan_sugerido.anual|cop }} COP / año</div></div>
+    <div class="row"><div><b>Pagas hoy el cambio</b><i>Ya pagaste tu año de {{ d.plan_actual.nombre }}: saldo a favor de {{ d.cambio.saldo|cop }} por {{ d.cambio.dias }} días.</i></div><div class="v">{{ d.cambio.paga|cop }} COP</div></div>
   </div>
+</div>{{ ui.foot(label, 4) }}</section>
+
+{% if d.ejemplo_whatsapp is defined or d.ejemplo_validacion is defined %}<section class="page"><div class="page-body">
+  <div class="eyebrow">Sección 04 · Ejemplos</div>
+  <h2>Ejemplos de cómo funcionaría lo nuevo</h2>
+  <p class="intro">Dos ejemplos con datos de muestra: la IA atiende el pedido por WhatsApp y valida un pago recibido por transferencia.</p>
+  <div class="ejemplos">
+    <div>
+      <div class="ej-cap">Pedido por WhatsApp, creado solo<small>La IA responde, arma el pedido y lo crea en Vendix. Si el cliente pide hablar con una persona, lo pasa.</small></div>
+      {% include "_mock_whatsapp.html.j2" %}
+    </div>
+    <div>
+      <div class="ej-cap">Validación automática de un pago<small>Con el aviso del banco y el comprobante, la IA confirma que el pago coincide y lo valida.</small></div>
+      {% include "_mock_validacion.html.j2" %}
+    </div>
+  </div>
+  <p class="legal">Ejemplos ilustrativos con datos de muestra.</p>
+</div>{{ ui.foot(label, 5) }}</section>{% endif %}
+
+<section class="page"><div class="page-body">
+  <div class="eyebrow">Sección 05 · Inversión y condiciones</div>
+  <h2>Inversión y condiciones</h2>
   <div class="cond"><h3>Condiciones del plan</h3><ul>
     <li>Suscripción en la nube con IVA del 0 %. No incluye equipos.</li>
     {% for x in d.plan_sugerido.condiciones|default([]) %}<li>{{ x }}</li>{% endfor %}
-    {% if d.plan_sugerido.incluye_fe %}<li><b>Facturar electrónicamente es opcional:</b> tú decides si activas esa función. Solo en ese caso necesitas la resolución de numeración de la DIAN y un certificado de firma digital, incluido en el plan anual; con el mensual cuesta $200.000 COP, IVA incluido.</li>{% endif %}
+    {% if d.plan_sugerido.incluye_fe %}<li><b>Facturar electrónicamente es opcional:</b> tú decides si la activas. Solo entonces necesitas la resolución de numeración de la DIAN y un certificado de firma digital: incluido en el plan anual; con el mensual, $200.000 COP IVA incluido.</li>{% endif %}
   </ul></div>
-</div>{{ ui.foot(label, 4) }}</section>
-
-<section class="page"><div class="page-body">
-  <div class="eyebrow">Sección 04 · Condiciones y cierre</div>
-  <h2>Condiciones generales</h2>
-  <div class="cond" style="margin-top:8px"><ul>
-    <li><b>Renovación:</b> el plan se renueva automáticamente al terminar cada periodo, hasta que lo canceles.</li>
-    <li><b>Cancelación:</b> puedes cancelar cuando quieras y conservas el acceso hasta el final del periodo pagado.</li>
-    <li><b>Reembolsos:</b> los pagos no son reembolsables, salvo un cobro originado en un error de Vendix.</li>
+  <div class="cond" style="margin-top:12px"><h3>Condiciones generales</h3><ul>
+    <li><b>Renovación:</b> se renueva automáticamente al terminar cada periodo, hasta que lo canceles.</li>
+    <li><b>Cancelación:</b> cancelas cuando quieras y conservas el acceso hasta el final del periodo pagado.</li>
+    <li><b>Reembolsos:</b> no hay reembolsos, salvo un cobro originado en un error de Vendix.</li>
     <li><b>Cambios de precio:</b> se avisan con al menos 30 días y aplican desde la siguiente renovación.</li>
     <li><b>Vigencia de esta propuesta:</b> {{ d.vigencia|default("30 días desde la fecha de emisión") }}.</li>
   </ul></div>
   <p class="legal">Los términos completos están en vendix.online/legal/terminos. Esta propuesta los resume y no los reemplaza.</p>
   <div class="close"><img src="{{ assets }}/icono.png" alt="">Queremos que {{ d.cliente.empresa_corta }} aproveche Vendix al máximo, con acuerdos claros y un equipo cerca cuando lo necesite.<small>{{ emisor.lema }}</small></div>
   {{ ui.signature(d, "Responsable de la propuesta", "Esta propuesta es validada y emitida por:") }}
-</div>{{ ui.foot(label, 5) }}</section>
+</div>{{ ui.foot(label, 5 if (d.ejemplo_whatsapp is not defined and d.ejemplo_validacion is not defined) else 6) }}</section>
 {% endblock %}
