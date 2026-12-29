@@ -647,7 +647,7 @@ function toFields(row: Omit<SlideRow, 'id'>): SlideFields {
     effect: row.effect as LearningEffect,
     advance: row.advance as LearningAdvance,
     image_key: row.image_key,
-    image_alt: row.image_alt,
+    image_alt: row.alt_text,
     video_id: row.video_id,
     script: row.script,
   };
@@ -665,7 +665,7 @@ function toRow(slide: SlideFields, index: number) {
     effect: slide.effect,
     advance: slide.advance,
     image_key: slide.image_key,
-    image_alt: slide.image_alt,
+    alt_text: slide.image_alt,
     video_id: slide.video_id,
     script: slide.script,
   };

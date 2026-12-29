@@ -9749,7 +9749,7 @@ model learning_route_slides {
   /// auto | manual
   advance           String    @default("auto") @db.VarChar(10)
   image_key         String?   @db.Text
-  image_alt         String    @default("") @db.VarChar(240)
+  alt_text          String    @default("") @db.VarChar(240)
   video_id          Int?
   script            String    @default("") @db.Text
   audio_key         String?   @db.Text

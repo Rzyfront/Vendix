@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS "learning_route_slides" (
   "effect" VARCHAR(20) NOT NULL,
   "advance" VARCHAR(10) NOT NULL DEFAULT 'auto',
   "image_key" TEXT,
-  "image_alt" VARCHAR(240) NOT NULL DEFAULT '',
+  "alt_text" VARCHAR(240) NOT NULL DEFAULT '',
   "video_id" INTEGER,
   "script" TEXT NOT NULL DEFAULT '',
   "audio_key" TEXT,
