@@ -404,8 +404,8 @@ export class ImportStagingRepository {
       importScopedSql`
       SELECT s.id FROM import_staging_rows s
       WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId} AND s.excluded = false
-        AND s.match_key IN (SELECT unnest(${keys}::text[]))
-        AND s.id NOT IN (SELECT unnest(${without.map(String)}::bigint[]))
+        AND s.match_key = ANY(${keys}::text[])
+        AND s.id <> ALL(${without.map(String)}::bigint[])
       ORDER BY s.match_key, s.row_number`,
     );
     return rows.map((row) => BigInt(row.id));
