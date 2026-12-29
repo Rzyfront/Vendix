@@ -120,6 +120,21 @@ describe('groupDocuments · el NIT escrito y el del comprador (u5-50)', () => {
     // Sin el mismo número, el rótulo no alcanza.
     expect(groups([['NIT', A], ['NIT cliente', B]], [['NIT', B]])).toEqual([[1], [2]]);
   });
+
+  it('el NIT que se repite puede ser el del comprador: con otro nombre de proveedor son dos facturas', () => {
+    const SUR: Pairs = [['Proveedor', 'Ferretería Sur'], ['NIT', A], ['NIT', B]];
+    const NORTE: Pairs = [['Proveedor', 'Textiles Norte'], ['NIT', B]];
+    for (const [first, second] of [[SUR, NORTE], [NORTE, SUR]]) {
+      expect(groups([...FE, ...first], [...FE, ...second])).toEqual([[1], [2]]);
+      expect(groups(first, second)).toEqual([[1], [2]]);
+      expect(groups([...first, ['Total', '100']], [...second, ['Total', '60']])).toEqual([[1], [2]]);
+    }
+    // El mismo nombre escrito de otra forma, o el que se leyó mal y la persona corrigió, sigue en su factura.
+    expect(groups([...FE, ...SUR], [...FE, ['Proveedor', 'FERRETERIA SUR S.A.S.'], ['NIT', B]])).toEqual([[1, 2]]);
+    const corrected = { detected: read([...FE, ...SUR]), assigned: { supplier: { value: 'Distribuidora Andina' } } };
+    expect(groups(corrected, [...FE, ['Proveedor', 'Ferretería Sur'], ['NIT', B]])).toEqual([[1, 2]]);
+    expect(groups(corrected, [...FE, ...NORTE])).toEqual([[1], [2]]);
+  });
 });
 
 describe('groupDocuments · el dígito de verificación mal leído (u5-50)', () => {
@@ -220,6 +235,33 @@ describe('una sola base para las líneas y su IVA (u5-50)', () => {
     const totals = check(pairs, [said]);
     expect(totals.map((t) => t.balanced)).toEqual([right]);
     if (!right) expect(Math.abs(totals[0].difference)).toBeGreaterThan(1);
+  });
+
+  it.each<[string, Line[], Pairs, boolean]>([
+    [
+      'el IVA con el general coincide con el de otro descuento de la línea',
+      [line({ 'Valor total': '9.000' }), line({ Producto: 'Sal', 'Descuento %': '30', 'IVA %': '0', 'Valor total': '7.000' })],
+      [['Descuento general', '1.600'], ['IVA', '1.539'], ['Total', '15.939']],
+      true,
+    ],
+    [
+      'ese total sin restar el general',
+      [line({ 'Valor total': '9.000' }), line({ Producto: 'Sal', 'Descuento %': '30', 'IVA %': '0', 'Valor total': '7.000' })],
+      [['Descuento general', '1.600'], ['IVA', '1.539'], ['Total', '17.539']],
+      false,
+    ],
+    [
+      'tres tarifas y descuentos',
+      [
+        line({ Cantidad: '2', 'Valor unitario': '49.650', 'Descuento %': '0', 'IVA %': '5', 'Valor total': '99.300' }),
+        line({ Cantidad: '12', 'Valor unitario': '20.300', 'Descuento %': '19', 'IVA %': '5', 'Valor total': '197.316' }),
+        line({ Cantidad: '6', 'Valor unitario': '39.950', 'Descuento %': '0', 'IVA %': '19', 'Valor total': '239.700' }),
+      ],
+      [['Subtotal', '582.600'], ['Total descuentos', '46.284'], ['Descuento general', '16.089'], ['IVA', '58.563'], ['Total a pagar', '578.790']],
+      true,
+    ],
+  ])('las líneas ya netas y un descuento general: %s', (_label, lines, pairs, right) => {
+    expect(balanced(pairs, lines)).toEqual([right]);
   });
 
   it.each<[string, boolean]>([['9.550', false], ['8.550', true], ['8.500', true], ['9.500', true]])('10 %% por línea y «Descuento: 5 %%» sin IVA, total %s', (total, right) => {

@@ -236,7 +236,7 @@ export const PURCHASE_ORDER_IMPORT_FIELDS: readonly FieldSpec[] = [
     type: 'percent',
     required: false,
     // The title says which tax it is ({@link taxNamed}): «INC» never travels as VAT.
-    synonyms: ['iva', '% iva', 'iva %', 'tarifa iva', 'porcentaje iva', 'impuesto', 'tax', 'tax rate', 'inc', '% inc', 'inc %', 'tarifa inc', 'impoconsumo', '% impoconsumo', 'impoconsumo %', 'tarifa impoconsumo'],
+    synonyms: ['iva', '% iva', 'iva %', 'tarifa iva', 'porcentaje iva', 'impuesto', 'tax', 'tax rate', 'inc', '% inc', 'inc %', 'tarifa inc', 'impoconsumo', '% impoconsumo', 'impoconsumo %', 'tarifa impoconsumo', 'impo consumo', 'imp. consumo'],
     examples: ['19'],
   },
   {
@@ -416,7 +416,8 @@ function samePurchase(first: PurchaseHeader, next: PurchaseHeader): boolean {
   const same_number = numbered && invoiceKey(first.invoice_number!.value) === invoiceKey(next.invoice_number!.value);
   const nit = first.seller && next.seller ? compareSupplierNit(first.seller, next.seller, same_number) : null;
   // Two suppliers may use the same number: another NIT is always another invoice.
-  if (nit === 'other') return false;
+  // So may be the ones of a NIT that both print and may be the one of the buyer.
+  if (nit === 'other' || nit === 'unsure') return false;
   if (numbered) {
     return same_number && (nit === 'same' || compared(first.supplier, next.supplier, (a, b) => !differentNames(a, b)) !== 'other');
   }
@@ -996,9 +997,14 @@ function writtenCell(rowRef: string, raw: unknown, at: CellPlace): unknown {
   return whole ? fileCells(stored, at.layout)[Number(at.ref)] : layoutRow(rowRef, stored, at.layout)?.[at.ref];
 }
 
-/** «Impoconsumo: 500» next to «IVA: 19», or the other way: the line takes one tax and says the one it leaves out. */
-function unreadTaxes(row: Pick<ImportStagingRow, 'row_ref'>, raw: unknown, { unread_taxes = [] }: PurchaseTable): ImportRowIssue[] {
+/**
+ * «Impoconsumo: 500» next to «IVA: 19», or the other way: the line takes one tax
+ * and says the one it leaves out. «Valor INC» next to «INC %» leaves none.
+ */
+function unreadTaxes(row: Pick<ImportStagingRow, 'row_ref'>, raw: unknown, { unread_taxes = [] }: PurchaseTable, line: PurchaseLine): ImportRowIssue[] {
+  const loadsInc = line.tax_type === 'inc' && !!line.tax_rate;
   return unread_taxes.flatMap((at) => {
+    if (loadsInc && isTaxColumn(at.title, 'inc')) return [];
     const said = text(writtenCell(row.row_ref, raw, at));
     if (!said || !/[1-9]/.test(said)) return [];
     return [issue(undefined, 'tax_left_out', `La factura trae «${said}» en «${at.title}» y esa columna no se carga en la orden: revísalo en Compras`, 'warning')];
@@ -1629,7 +1635,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     const missing = new Map<string, string[]>();
     rows.forEach((row, index) => {
       const table = tables.get(row.table_id) as PurchaseTable;
-      (out.issues.get(row.id) as ImportRowIssue[]).push(...lines[index].issues, ...products[index].issues, ...unreadTaxes(row, document.raws.get(row.id), table));
+      (out.issues.get(row.id) as ImportRowIssue[]).push(...lines[index].issues, ...products[index].issues, ...unreadTaxes(row, document.raws.get(row.id), table, lines[index]));
       if (products[index].status === 'missing') missing.set(row.table_id, [...(missing.get(row.table_id) ?? []), String(row.id)]);
     });
     for (const [tableId, ids] of missing) {

@@ -113,8 +113,8 @@ export interface SupplierNit {
   others: string[];
   /** `own` is written, or its label says it is of the supplier. */
   named: boolean;
-  /** Name of the supplier, as the first page that prints it. */
-  name: string | null;
+  /** Name of the supplier in the first page that says it: the one the person wrote and the one printed. */
+  names: string[];
 }
 
 /** The labels a purchase reads the name of the supplier from. */
@@ -126,6 +126,10 @@ export function differentNames(a: string, b: string): boolean {
   const [left, right] = [words(a), new Set(words(b))];
   return left.length > 0 && right.size > 0 && !left.some((word) => right.has(word));
 }
+
+/** Two pages that name their supplier, and it is not the same one. */
+const saysOtherName = (one: SupplierNit, other: SupplierNit): boolean =>
+  one.names.length > 0 && other.names.length > 0 && one.names.every((a) => other.names.every((b) => differentNames(a, b)));
 
 /** NIT of the supplier in a stored header (`import_tables.document_header`). */
 export function readSupplierNit(stored: unknown): SupplierNit {
@@ -147,16 +151,19 @@ function supplierNitOf(header: DocumentHeader): SupplierNit {
     all: numbers([...(written ? [written] : []), ...read]),
     others: numbers(nits(OTHER_NIT)),
     named: written !== null || nits(NAMED_SUPPLIER_NIT).some((n) => n.number === own?.number),
-    name: header.assigned.get('supplier') ?? header.pairs.find((p) => SUPPLIER_NAME.test(headerKey(p.key)))?.value ?? null,
+    names: [header.assigned.get('supplier'), header.pairs.find((p) => SUPPLIER_NAME.test(headerKey(p.key)))?.value].filter((name): name is string => !!name),
   };
 }
 
 const saysNit = (nits: readonly string[], number: string): boolean => nits.some((n) => sameDocument({ number: n, type: 'NIT' }, { number, type: 'NIT' }));
 
-/** Both give the same NIT as theirs, a corrected one also as it was read; or one only repeats NIT that the other prints. */
-function sharesNit(current: SupplierNit, next: SupplierNit): boolean {
+/** Both give the same NIT as theirs, a corrected one also as it was read. */
+const sameHead = (current: SupplierNit, next: SupplierNit): boolean => current.heads.some((n) => saysNit(next.heads, n));
+
+/** One only repeats NIT that the other prints: it may be the one of the buyer, which two suppliers share. */
+function repeatsNit(current: SupplierNit, next: SupplierNit): boolean {
   const within = (some: SupplierNit, every: SupplierNit): boolean => some.all.every((n) => saysNit(every.all, n));
-  return current.heads.some((n) => saysNit(next.heads, n)) || within(next, current) || within(current, next);
+  return within(next, current) || within(current, next);
 }
 
 /**
@@ -166,21 +173,23 @@ function sharesNit(current: SupplierNit, next: SupplierNit): boolean {
  */
 function isOthersNit(one: SupplierNit, other: SupplierNit): boolean {
   if (one.named || !one.all.every((n) => saysNit([...one.others, ...other.others], n))) return false;
-  if (one.name && other.name && differentNames(one.name, other.name)) return false;
+  if (saysOtherName(one, other)) return false;
   return !one.others.length || !other.others.length || one.others.some((n) => saysNit(other.others, n));
 }
 
 /**
  * What the NIT of two pages say of their supplier; `null` = one does not say
- * it. The check of the total and the purchases ask the same here, so that both
- * put together the same pages (u5-50). A page whose «NIT» is the one another
+ * it, `unsure` = one only repeats a NIT the other prints, and no invoice number
+ * tells that they are the same. The check of the total and the purchases ask
+ * the same here, so that both put together the same pages (u5-50). A page whose «NIT» is the one another
  * page calls «NIT cliente» is of the same invoice only when both print the
  * same invoice number (`same_number`; two suppliers may use one number), or
  * when its verification digit is wrong: it names nobody.
  */
-export function compareSupplierNit(current: SupplierNit, next: SupplierNit, same_number: boolean): 'same' | 'other' | null {
+export function compareSupplierNit(current: SupplierNit, next: SupplierNit, same_number: boolean): 'same' | 'other' | 'unsure' | null {
   if (!current.own || !next.own) return null;
-  if (sharesNit(current, next)) return 'same';
+  if (sameHead(current, next)) return 'same';
+  if (repeatsNit(current, next)) return saysOtherName(current, next) ? 'other' : same_number ? 'same' : 'unsure';
   const ofOther = (one: SupplierNit, other: SupplierNit): boolean => (same_number || one.misread) && isOthersNit(one, other);
   return ofOther(next, current) || ofOther(current, next) ? null : 'other';
 }
@@ -188,7 +197,7 @@ export function compareSupplierNit(current: SupplierNit, next: SupplierNit, same
 /** The NIT of the pages put together so far, with one more. */
 export function joinSupplierNit(current: SupplierNit, next: SupplierNit): SupplierNit {
   const wins = givesSupplierNit(current, next);
-  const agrees = !current.own || current.heads.some((n) => saysNit(next.heads, n));
+  const agrees = !current.own || sameHead(current, next);
   return {
     own: wins ? next.own : current.own,
     assigned: current.assigned || next.assigned,
@@ -197,14 +206,14 @@ export function joinSupplierNit(current: SupplierNit, next: SupplierNit): Suppli
     all: [...new Set([...current.all, ...next.all])],
     others: [...new Set([...current.others, ...next.others])],
     named: wins ? next.named : current.named,
-    name: current.name ?? next.name,
+    names: current.names.length ? current.names : next.names,
   };
 }
 
 /** The NIT of the document is the one of `next`: nobody said it before, the person wrote it, or the one before was of the buyer. */
 export function givesSupplierNit(current: SupplierNit, next: SupplierNit): boolean {
   if (!next.own || current.assigned) return false;
-  return !current.own || next.assigned || (!sharesNit(current, next) && isOthersNit(current, next) && !isOthersNit(next, current));
+  return !current.own || next.assigned || (!sameHead(current, next) && !repeatsNit(current, next) && isOthersNit(current, next) && !isOthersNit(next, current));
 }
 
 /**
@@ -623,6 +632,11 @@ function sameBase(readings: readonly LinesReading[], printed: PrintedFigures): (
   const isAfter = (a: Adjustment, used: readonly Adjustment[]): boolean => {
     if (a.kind !== 'tax') return false;
     const byRate = Math.abs(after - before) > 1;
+    const own = Math.max(1, net.count * 0.5);
+    // The value of the lines may already have their discount off, and this is
+    // their tax with the general one that is taken off next to it.
+    const less = net.gross ? 0 : sumOf(used.filter(isDiscount).map((d) => d.amount));
+    if (byRate && less > 0 && Math.abs(a.amount - before * (1 - less / net.sum)) <= own) return false;
     if (byRate && Math.abs(a.amount - after) <= near) return true;
     // A line that may already have its discount off says nothing of the base of the tax.
     if (!net.gross) return false;
@@ -632,7 +646,6 @@ function sameBase(readings: readonly LinesReading[], printed: PrintedFigures): (
         ? [{ early: before * (1 - g / net.sum), late: after * (1 - g / (net.sum - net.off)), margin: near }]
         : KNOWN_RATES.map((rate) => ({ early: (net.sum - g) * rate, late: (net.sum - net.off - g) * rate, margin: Math.max(1, slack * rate) })),
     );
-    const own = Math.max(1, net.count * 0.5);
     return !taxes.some((t) => Math.abs(a.amount - t.early) <= own) && taxes.some((t) => Math.abs(a.amount - t.late) <= t.margin);
   };
   const isDiscount = ({ kind, amount }: Adjustment): boolean =>

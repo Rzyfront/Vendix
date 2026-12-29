@@ -232,6 +232,38 @@ describe('purchase header', () => {
   });
 });
 
+describe('un NIT que las dos páginas imprimen y puede ser el del comprador (u5-50)', () => {
+  const [A, B] = ['900123456', '901999888'];
+  type Pairs = [string, string][];
+  const both = (pages: Pairs[]): number[][][] => {
+    const stored = pages.map((pairs, i) => ({ page: i + 1, header: pairs.map(([key, value]) => ({ key, value })) }));
+    const tables = stored.map(({ page, header: pairs }) => ({ id: String(page), table_key: `ai-p${page}`, header: readPurchaseHeader(pairs) }));
+    return [groupDocuments(stored).map((g) => g.map((t) => t.page)), groupPurchaseDocuments(tables).map((g) => g.map((t) => Number(t.id)))];
+  };
+  const FE: Pairs = [['Factura No.', 'FE-1']];
+  const SUR: Pairs = [['Proveedor', 'Ferretería Sur'], ['NIT', A], ['NIT', B]];
+  const NORTE: Pairs = [['Proveedor', 'Textiles Norte'], ['NIT', B]];
+
+  it('con otro nombre de proveedor son dos facturas, con o sin número y totales', () => {
+    for (const pages of [
+      [[...FE, ...SUR], [...FE, ...NORTE]],
+      [[...FE, ...NORTE], [...FE, ...SUR]],
+      [SUR, NORTE],
+      [[...SUR, ['Total', '100']], [...NORTE, ['Total', '60']]],
+    ] as Pairs[][]) {
+      expect(both(pages)).toEqual([[[1], [2]], [[1], [2]]]);
+    }
+  });
+
+  it('con el mismo número y el mismo nombre, o sin él, es una; sin número no basta para juntarlas en una orden', () => {
+    expect(both([[...FE, ...SUR], [...FE, ['Proveedor', 'Ferretería Sur SAS'], ['NIT', B]]])).toEqual([[[1, 2]], [[1, 2]]]);
+    expect(both([[...FE, ['NIT', A], ['NIT', B]], [...FE, ['NIT', B]]])).toEqual([[[1, 2]], [[1, 2]]]);
+    expect(both([[['NIT', A], ['NIT', B], ['Total', '100']], [['NIT', B], ['Total', '60']]])).toEqual([[[1], [2]], [[1], [2]]]);
+    // Sin totales no hay nada que cotejar: solo importa que la carga no las sume.
+    expect(both([[['NIT', A], ['NIT', B]], [['NIT', B]]])[1]).toEqual([[1], [2]]);
+  });
+});
+
 describe('la columna del impuesto (u5-50)', () => {
   const rate = (titles: string[]): string[][] => {
     const spec = { ...new RegistryCascadeTargetCatalog(new ImportTargetRegistry()).get('suppliers')!, key: 'purchase_orders' as const, fields: pure().fields };
@@ -273,6 +305,13 @@ describe('la columna del impuesto (u5-50)', () => {
     for (const title of ['Total inc. impuestos', 'Vlr total inc. imp.', 'Precio inc. imp.', 'Valor INC', 'Base INC', 'INC ($)']) expect(rate([title])).toEqual([[], []]);
     // Un título que no es de un impuesto de la línea no le quita la tarifa al INC.
     for (const title of ['Tipo de impuesto', 'Total sin impuestos', 'Referencia']) expect(rate([title, 'INC'])).toEqual([['INC'], ['INC']]);
+  });
+
+  it('«Impo consumo» e «Imp. consumo» también toman la tarifa, y ceden ante el IVA', () => {
+    for (const title of ['Impo consumo', 'Imp. consumo']) {
+      expect(rate([title])).toEqual([[title], [title]]);
+      expect(rate([title, 'IVA'])).toEqual([['IVA'], ['IVA']]);
+    }
   });
 
   it('un impoconsumo en pesos no es una tarifa: la línea va sin él y lo dice; lo que eligió la persona sigue siendo una tarifa', () => {
@@ -1878,6 +1917,15 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
       expect(await db().purchase_order_item_taxes.count({ where: { purchase_order_item_id: order.purchase_order_items[0].id } })).toBe(0);
     });
 
+    it('«INC %» y «Valor INC»: solo avisa la línea que no lleva su INC', async () => {
+      const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['tax_rate', 'INC %'], ['', 'Valor INC']] as const;
+      const w = await invoice((tax) => [{ columns, header: head(tax), lines: [['CAM-1', 1, '1.000', '8', '80'], ['PAN-1', 1, '500', '', '40']] }]);
+      expect((await w.codes()).map((c) => c.includes('tax_left_out'))).toEqual([false, true]);
+      expect(await said(w)).toContain('«40» en «Valor INC»');
+      await w.load();
+      expect((await w.orders()).map((o) => Number(o.total_amount))).toEqual([1580]);
+    });
+
     it('una columna de INC en pesos lo es entera: el 8 y el 80 al lado de un 8.000 tampoco son tarifas', async () => {
       const columns = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['tax_rate', 'Impoconsumo']] as const;
       const w = await invoice((tax) => [
@@ -2069,6 +2117,29 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
       // La segunda es de otro proveedor, que la tienda no tiene: se pregunta.
       expect(await kinds(two)).toEqual(expect.arrayContaining(['document_total']));
       expect((await two.codes())[1]).toEqual(expect.arrayContaining(['error', 'supplier_not_found']));
+    });
+  });
+
+  describe('dos proveedores que imprimen el NIT de la tienda, sin decir de quién es', () => {
+    it.each<[string, Record<string, string>, [string, string] | null]>([
+      ['con el mismo número FE-1', { Factura: 'FE-1' }, null],
+      ['sin número', {}, null],
+      ['sin número y con totales', {}, ['100', '60']],
+    ])('%s: nunca una sola orden de 160', async (_label, more, totals) => {
+      await catalogue(shop);
+      const [sur, norte, buyer] = [nit(), nit(), nit()];
+      const seller = await supplier(shop, 'Ferretería Sur', sur);
+      await supplier(shop, 'Textiles Norte', norte);
+      const w = await review(shop, [
+        [
+          { header: { Proveedor: 'Ferretería Sur', NIT: sur, 'N.I.T.': buyer, Fecha: '2026-12-01', ...more, ...(totals ? { Total: totals[0] } : {}) }, lines: [CAM('100')] },
+          { header: { Proveedor: 'Textiles Norte', NIT: buyer, Fecha: '2026-12-01', ...more, ...(totals ? { Total: totals[1] } : {}) }, lines: [PAN('60')] },
+        ],
+      ]);
+      // La segunda trae solo el NIT de la tienda: se pregunta de quién es y no carga sola.
+      expect((await w.codes())[1]).toEqual(expect.arrayContaining(['error', 'supplier_not_found']));
+      await w.load();
+      expect((await w.orders()).map((o) => [Number(o.total_amount), o.supplier_id])).toEqual([[100, seller.id]]);
     });
   });
 
