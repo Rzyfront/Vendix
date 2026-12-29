@@ -1,0 +1,42 @@
+# Probar Vendix Print en Android
+
+Necesitas un celular o tablet con Android 8 o más y una impresora térmica de 58 u 80 mm.
+
+## Instalar
+
+1. Pasa `vendix-print-android.apk` al equipo (cable, Drive o correo) y tócalo.
+2. Android pregunta si permites instalar apps de ese origen: acepta. Si Play Protect avisa que no conoce la app, elige
+   «Instalar de todas formas»: todavía no está en Play Store.
+3. ¿Ya tenías una versión anterior y no deja instalar? Desinstálala primero. Tendrás que vincular de nuevo.
+
+## Vincular
+
+1. En Vendix: **Configuración → Plantillas → Impresoras → «Vincular equipo»**. Aparece un código.
+2. En el equipo abre **Vendix Print**, escribe el código y toca **Vincular**. Acepta las notificaciones.
+3. Si aparece «Que Android no la cierre», toca **Permitir**. En Xiaomi, Samsung, Huawei y otras hay un segundo paso:
+   «Inicio automático» y batería «Sin restricciones».
+
+## Agregar la impresora
+
+Toca **Agregar** y elige cómo está conectada:
+
+- **Red o wifi:** la IP de la impresora (sale al encenderla con el botón de avance presionado) y el puerto 9100.
+- **Bluetooth:** emparéjala antes en los ajustes de Android (PIN 0000 o 1234).
+- **Cable USB:** con un adaptador OTG. Android pide permiso: marca que la use siempre.
+
+Toca el botón **80 mm** si tu rollo es de 58 mm. Después toca **Imprimir prueba**: deben verse bien las tildes, las eñes y los dos bordes.
+
+En Vendix, en la misma pantalla de Impresoras, elige qué sale en ella.
+
+## Qué revisar
+
+| Prueba | Debe pasar |
+| --- | --- |
+| Envía una comanda desde el celular de un mesero | Sale sola, sin tocar el equipo |
+| Apaga la pantalla 30 minutos y envía otra | Sale igual |
+| Apaga el wifi, envía dos y vuelve a encenderlo | Salen las dos, una vez cada una |
+| Quita el papel y envía una | No sale, el equipo avisa y Vendix deja reintentar |
+| Apaga y enciende el equipo, sin abrir la app | Aparece «Vendix Print está activo» e imprime |
+| Imprime un ticket con logo y un cierre de caja | Mismo diseño que en la vista previa |
+
+Si algo sale mal, envía una foto de la hoja y una captura de «Últimas impresiones», con la marca de la impresora y del equipo.

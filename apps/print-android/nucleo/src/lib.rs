@@ -273,6 +273,9 @@ impl Bridge {
     #[uniffi::constructor]
     pub fn open(folder: String, device: Device, android: Arc<dyn Android>) -> Result<Arc<Self>, Trouble> {
         // Falla solo si ya estaba puesto.
+        // `ring` compila para Android sin herramientas de más. El aviso es por no traer cifrado
+        // poscuántico: lo que negocia hoy con Vendix (X25519) sigue siendo seguro.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let data = PathBuf::from(folder);
         let file = data.join("ajustes.json");
@@ -382,7 +385,10 @@ impl Bridge {
         self.change(|s| {
             s.pairing = self.link.send(Msg::Pair(code)).is_ok();
             if !s.pairing {
-                s.say(true, "No se pudo abrir la cola de impresión. Cierra la app y ábrela de nuevo.");
+                s.say(
+                    true,
+                    "No se pudo abrir la cola de impresión. Cierra la app y ábrela de nuevo.",
+                );
             }
         });
     }
@@ -528,7 +534,11 @@ mod tests {
             Ok(())
         }
         fn connect(&self, _: String) -> Result<(), Trouble> {
-            if self.off { Err("Está apagada.".to_owned().into()) } else { Ok(()) }
+            if self.off {
+                Err("Está apagada.".to_owned().into())
+            } else {
+                Ok(())
+            }
         }
         fn send(&self, bytes: Vec<u8>) -> Result<(), Trouble> {
             if bytes.len() <= 3 {
@@ -537,7 +547,11 @@ mod tests {
             }
             let keep = self.cut.unwrap_or(bytes.len());
             lock(&self.paper).extend(&bytes[..keep]);
-            if self.cut.is_some() { Err("Se cortó.".to_owned().into()) } else { Ok(()) }
+            if self.cut.is_some() {
+                Err("Se cortó.".to_owned().into())
+            } else {
+                Ok(())
+            }
         }
         fn receive(&self, _: u32) -> Result<Option<u8>, Trouble> {
             Ok(lock(&self.answers).pop_front())
@@ -594,7 +608,11 @@ mod tests {
             cut: Some(4),
             ..Fake::default()
         };
-        assert!(cable::send(&cut, "Bluetooth 00:11:22:33:44:55", DATA).unwrap_err().doubtful);
+        assert!(
+            cable::send(&cut, "Bluetooth 00:11:22:33:44:55", DATA)
+                .unwrap_err()
+                .doubtful
+        );
         let off = Fake {
             off: true,
             ..Fake::default()
@@ -645,10 +663,12 @@ mod tests {
             ("Bluetooth 66:22:3C:4D:5E:6F", "POS-58", Roll::Mm58),
             ("USB 0416:5011", "USB Printing Support", Roll::Mm80),
         ]);
-        s.health.insert(s.settings.printers[0].key.clone(), (true, "Lista".into()));
+        s.health
+            .insert(s.settings.printers[0].key.clone(), (true, "Lista".into()));
         assert_eq!(s.reported(), None, "falta revisar una");
         let gone = "Desconectada. Revisa el cable y que esté encendida.";
-        s.health.insert(s.settings.printers[1].key.clone(), (false, gone.into()));
+        s.health
+            .insert(s.settings.printers[1].key.clone(), (false, gone.into()));
         let sent = json!({ "printers": s.reported().unwrap() });
         assert_eq!(sent, contract["peticiones"]["printers"]);
     }

@@ -41,14 +41,9 @@ jobs:
             apps/print-android/nucleo/target
           key: print-android-nucleo-${{ hashFiles('apps/print-android/nucleo/Cargo.lock') }}
       - name: Pruebas
-        run: cargo test
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: candado
-          path: apps/print-android/nucleo/Cargo.lock
+        run: cargo test --locked
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       # En la Mac del equipo no hay Rust: si el formato no cuadra, el arreglo queda listo
       # para aplicar en el artefacto «formato-android».
       - name: Formato

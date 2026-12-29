@@ -62,7 +62,7 @@ abstract class BuildCore @Inject constructor(private val exec: ExecOperations) :
                 "cargo", "ndk", "--platform", "26",
                 "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64",
                 "-o", output.get().asFile.path,
-                "build", "--release", "--lib",
+                "build", "--locked", "--release", "--lib",
             )
         }
     }
@@ -81,14 +81,14 @@ abstract class BuildBridge @Inject constructor(private val exec: ExecOperations)
         // De la biblioteca de este computador: a la de la app se le quitan los nombres.
         exec.exec {
             workingDir(folder)
-            commandLine("cargo", "build", "--features", "bindgen")
+            commandLine("cargo", "build", "--locked", "--features", "bindgen")
         }
         val library = folder.get().asFile.resolve("target/debug").listFiles()!!
             .first { it.name.matches(Regex("""libvendix_print_android\.(so|dylib)""")) }
         exec.exec {
             workingDir(folder)
             commandLine(
-                "cargo", "run", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
+                "cargo", "run", "--locked", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
                 "generate", library.path, "--language", "kotlin", "--no-format",
                 "--out-dir", output.get().asFile.path,
             )

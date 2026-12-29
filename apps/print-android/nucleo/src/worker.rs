@@ -67,9 +67,20 @@ fn put(android: &dyn Android, s: &Sheet, allowed_at: SystemTime, printer: Option
         return Err("Vendix Print para Android solo imprime en rollo. Las hojas necesitan Windows.".into());
     }
     let printer = printer.ok_or("Esa impresora ya no está agregada en este equipo.")?;
-    let head = head(s.paper_width_mm, printer.dpi.or_else(|| s.dpi.and_then(Dpi::of)), 0, None);
+    let head = head(
+        s.paper_width_mm,
+        printer.dpi.or_else(|| s.dpi.and_then(Dpi::of)),
+        0,
+        None,
+    );
     let layout = direct_layout(s.paper_width_mm, head);
-    let image = draw(android, s.html.clone(), html::fit_js(layout, &s.document()), layout, head)?;
+    let image = draw(
+        android,
+        s.html.clone(),
+        html::fit_js(layout, &s.document()),
+        layout,
+        head,
+    )?;
     let copies = s.copies.clamp(1, MAX_COPIES) as usize;
     deliver(android, printer, &escpos::render_image(&image, head).repeat(copies))
 }
