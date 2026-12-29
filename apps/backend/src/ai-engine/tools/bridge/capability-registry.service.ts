@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ApiCatalogService, CatalogEntry } from './api-catalog.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { PAYMENT_DISCLAIMER_TEXT } from '../../../domains/store/payment-validation/disclaimer/payment-disclaimer';
+import { breakdownLines } from '../../../domains/store/dispatch-routes/utils/stop-payment-breakdown';
 
 /**
  * A single thing the user can do, in their own vocabulary.
@@ -158,26 +159,57 @@ export function typedToolRefusal(method: string, path: string): string | undefin
 const given = (value: unknown) =>
   value !== undefined && value !== null && String(value).trim() !== '';
 
+/** The two methods of «Recargar saldo»: any other text would miss the drawer. */
+const TOP_UP_METHODS = ['cash', 'bank_transfer'];
+
 /**
- * Money a customer hands over whose DTO leaves the method optional (the screen
- * already picks one): said through the assistant it would be saved as cash, or
- * without a trace in the drawer. `true`: the method is missing.
+ * Money a customer hands over whose DTO leaves the method optional: said through
+ * the assistant it would be saved as cash, or without a trace in the drawer.
+ * `missing`: the method is not there (or is not one the route knows).
+ * `send`: the field and the values to send.
  */
 const MONEY_IN_WITHOUT_METHOD: Record<
   string,
-  (body: Record<string, unknown>) => boolean
+  { missing: (body: Record<string, unknown>) => boolean; send: string }
 > = {
-  'POST store/layaway': (body) =>
-    Number(body.down_payment_amount) > 0 && !given(body.down_payment_method_id),
-  'POST store/layaway/:id/payment': (body) =>
-    !given(body.store_payment_method_id),
-  'POST store/wallets/:customerId/topup': (body) => !given(body.payment_method),
-  'POST store/reservations': ({ deposit }) => {
-    const desk = deposit as Record<string, unknown> | null | undefined;
-    return desk?.mode === 'desk' && !given(desk.method);
+  'POST store/layaway': {
+    missing: (body) =>
+      Number(body.down_payment_amount) > 0 && !given(body.down_payment_method_id),
+    send: 'down_payment_method_id, el número del medio de pago de la tienda',
   },
-  'POST store/reservations/:id/deposit-payment': (body) => !given(body.method),
+  'POST store/layaway/:id/payment': {
+    missing: (body) => !given(body.store_payment_method_id),
+    send: 'store_payment_method_id, el número del medio de pago de la tienda',
+  },
+  'POST store/wallets/:customerId/topup': {
+    missing: (body) => !TOP_UP_METHODS.includes(String(body.payment_method)),
+    send: 'payment_method: cash (efectivo) o bank_transfer (transferencia, Nequi, tarjeta o cualquier otro que entre al banco)',
+  },
+  'POST store/reservations': {
+    missing: ({ deposit }) => {
+      const desk = deposit as Record<string, unknown> | null | undefined;
+      return desk?.mode === 'desk' && !given(desk.method);
+    },
+    send: 'deposit.method: cash, bank_transfer o card',
+  },
+  'POST store/reservations/:id/deposit-payment': {
+    missing: (body) => !given(body.method),
+    send: 'method: cash, bank_transfer o card',
+  },
+  'POST store/dispatch-routes/:id/stops/:stopId/settle': {
+    missing: (body) =>
+      (body.result === 'delivered' || body.result === 'partial') &&
+      Number(body.collected_amount || 0) + Number(body.anticipo_amount || 0) > 0 &&
+      breakdownLines(body.payment_breakdown).length === 0 &&
+      // Any other word («efectivo») is saved as it comes and the route's
+      // expected cash does not count it.
+      !STOP_METHOD_NAMES.has(body.payment_method),
+    send: 'payment_method: cash, transfer o card',
+  },
 };
+
+const ASK_METHOD =
+  'pregúntale a la persona si el dinero entró en efectivo, por transferencia o por otro medio';
 
 /** Why this payment cannot be proposed yet: nobody said how the money came in. */
 export function missingMethodRefusal(
@@ -185,9 +217,56 @@ export function missingMethodRefusal(
   path: string,
   body: Record<string, unknown> | undefined,
 ): string | undefined {
-  return MONEY_IN_WITHOUT_METHOD[`${method} ${path}`]?.(body ?? {})
-    ? 'Falta el medio de pago: pregúntale a la persona si el dinero entró en efectivo, por transferencia o por otro medio, y envíalo en el campo del medio de pago de esa ruta. No lo supongas.'
+  const rule = MONEY_IN_WITHOUT_METHOD[`${method} ${path}`];
+  return rule?.missing(body ?? {})
+    ? `Falta el medio de pago: ${ASK_METHOD}, y envíalo en ${rule.send}. No lo supongas.`
     : undefined;
+}
+
+/** Methods of a route stop, as the person reads them. */
+export const STOP_METHOD_NAMES: ReadonlyMap<unknown, string> = new Map([
+  ['cash', 'Efectivo'],
+  ['transfer', 'Transferencia'],
+  ['card', 'Tarjeta'],
+]);
+
+/** One stop that brings money, with the method said for it (if any). */
+export interface CollectedStop {
+  name: string;
+  method: unknown;
+}
+
+/** The `stops` of a route write; a multipart route may carry them as text. */
+export function stopsOf(
+  body: Record<string, unknown> | undefined,
+): Record<string, unknown>[] {
+  let stops = body?.stops;
+  if (typeof stops === 'string') {
+    try {
+      stops = JSON.parse(stops);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(stops)
+    ? stops.filter((stop) => !!stop && typeof stop === 'object')
+    : [];
+}
+
+/**
+ * Closing a whole route: every stop that brings money says how it was paid.
+ * Without it the server takes cash, which is what the screen shows to correct.
+ */
+export function stopMethods(
+  stops: CollectedStop[],
+): { refusal: string } | { shown: string } {
+  const label = (stop: CollectedStop) => STOP_METHOD_NAMES.get(stop.method);
+  const missing = stops.filter((stop) => !label(stop));
+  return missing.length
+    ? {
+        refusal: `Falta el medio de pago de ${missing.map((stop) => stop.name).join(', ')}: ${ASK_METHOD}, y envíalo en payment_method de cada parada dentro de stops (cash, transfer o card). La vista previa supone efectivo: no lo copies sin preguntar. En el cierre rápido, con los medios ya dichos pide otra vez la vista previa (quick-close/preview) con esos stops y envía su token nuevo en preview_token: el anterior ya no sirve.`,
+      }
+    : { shown: stops.map((stop) => `${stop.name}: ${label(stop)}`).join(' · ') };
 }
 
 /** Same risk as the payment assistant screen (`autoRiskText`). */

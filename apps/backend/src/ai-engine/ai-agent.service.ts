@@ -20,6 +20,7 @@ import {
   estimateAgentInputTokens,
   historicalAssistantProse,
 } from './context/agent-context-budget';
+import { turnContextSlot } from './context/turn-context-slot';
 import {
   FREE_DISCOVERY_ROUNDS_PER_TURN,
   maximumRecoveryReplans,
@@ -50,7 +51,7 @@ import { validateToolArgs } from './tools/tool-args.validator';
 import { isReadManyCall } from './tools/read-many';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
   AgentTraceService,
   AgentOutcome,
@@ -749,6 +750,13 @@ export function deferredWriteMessage(batchOffered: boolean): string {
   return batchOffered
     ? 'No se propuso ni se ejecutó: un turno solo admite una escritura suelta. Cuando la persona apruebe la anterior, junta TODAS las escrituras que falten en UNA sola llamada a propose_write_batch (una sola aprobación); no las propongas una por una.'
     : 'Pendiente: esta escritura se propondrá tras la aprobación de la anterior. No se ejecutó; vuelve a proponerla en el siguiente turno.';
+}
+
+/** The message comes with a file, or names one by its id (`att_41`). */
+function bringsAttachment(params: AgentRunParams): boolean {
+  return /\batt_\w+/.test(
+    `${params.goal} ${params.variables?.turn_attachments ?? ''}`,
+  );
 }
 
 /**
@@ -2174,6 +2182,12 @@ export class AIAgentService {
     let uncertainEffect = false;
     const startTime = Date.now();
     const isVex = params.agent_key === 'vex';
+    const cacheSessionKey =
+      isVex && params.app_key && params.conversation_id
+        ? createHash('sha256')
+            .update(`vex:${RequestContextService.getStoreId()}:${params.conversation_id}`)
+            .digest('hex')
+        : undefined;
     const plannedMax = isVex
       ? VEX_PLANNED_MAX_ITERATIONS
       : PLANNED_MAX_ITERATIONS;
@@ -2347,6 +2361,11 @@ export class AIAgentService {
         // almacenamiento (el historial del chat no trae tool_calls).
         {
           history: params.recent_tool_names ?? recentToolNames(params.messages),
+          // QUI-1474: Vex carries the shop index, so it loads a smaller set.
+          ...(isVex && {
+            lean: true,
+            needed: bringsAttachment(params) ? ['read_attachment'] : [],
+          }),
         },
       );
     }
@@ -2496,7 +2515,10 @@ export class AIAgentService {
     if (routingSession) {
       // Static rules first, then the shop index (stable per authority): both
       // stay in the cacheable prefix; the per-turn goal lives in user turns.
-      const digest = this.toolRouter!.buildToolIndexDigest(routingAuthority);
+      const digest = this.toolRouter!.buildToolIndexDigest(
+        routingAuthority,
+        { lean: routingSession.lean },
+      );
       // Discovery tools are named only when this authority grants them: a
       // principal without search_tools that is told to use it spends rounds
       // on AI_AGENT_TOOL_NOT_ALLOWED (roku cashier-like roles, 43 tools).
@@ -2718,6 +2740,10 @@ export class AIAgentService {
       ),
     );
     if (remembered) messages.push({ role: 'system', content: remembered });
+
+    // What changes on every message (the clock) goes here, after everything
+    // that repeats, so the repeated part keeps its cached price.
+    if (isVex && params.app_key) messages.push(turnContextSlot());
 
     messages.push({
       role: 'user',
@@ -3184,6 +3210,7 @@ export class AIAgentService {
           tool_choice: (filteredTools.length > 0 ? 'auto' : undefined) as
             | 'auto'
             | undefined,
+          ...(cacheSessionKey ? { cacheSessionKey } : {}),
         };
 
         // Route through `run()` whenever an application exists: it is the only

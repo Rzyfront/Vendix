@@ -126,12 +126,15 @@ describe('AICostReportPanelComponent (T5)', () => {
 
 describe('Precio por modelo en la config del motor (T5, R21)', () => {
   it('muestra settings.pricing por millón de tokens', () => {
-    expect(pricingPerMillion({ pricing: { input_per_1k: 0.00027, output_per_1k: 0.0011 } })).toEqual({
+    expect(
+      pricingPerMillion({ pricing: { input_per_1k: 0.00027, output_per_1k: 0.0011, speech_per_1k_chars: 0.06 } }),
+    ).toEqual({
       price_input_per_m: 0.27,
       price_output_per_m: 1.1,
+      price_speech_per_m: 60,
     });
-    expect(pricingPerMillion({})).toEqual({ price_input_per_m: null, price_output_per_m: null });
-    expect(pricingPerMillion(undefined)).toEqual({ price_input_per_m: null, price_output_per_m: null });
+    expect(pricingPerMillion({})).toEqual({ price_input_per_m: null, price_output_per_m: null, price_speech_per_m: null });
+    expect(pricingPerMillion(undefined)).toEqual({ price_input_per_m: null, price_output_per_m: null, price_speech_per_m: null });
   });
 
   it('guarda por 1k tokens y conserva las tarifas de caché', () => {
@@ -143,6 +146,16 @@ describe('Precio por modelo en la config del motor (T5, R21)', () => {
       output_per_1k: 0.0011,
     });
     expect(settings['thinking']).toBe(false);
+  });
+
+  it('la tarifa de la voz se guarda por 1k caracteres y solo cambia si el campo se muestra', () => {
+    const settings: Record<string, any> = {};
+    applyPricingPerMillion(settings, null, null, '60');
+    expect(settings['pricing']).toEqual({ speech_per_1k_chars: 0.06 });
+    applyPricingPerMillion(settings, null, null);
+    expect(settings['pricing']).toEqual({ speech_per_1k_chars: 0.06 });
+    applyPricingPerMillion(settings, null, null, null);
+    expect(settings['pricing']).toBeUndefined();
   });
 
   it('campos vacíos quitan la tarifa y un pricing vacío se elimina', () => {

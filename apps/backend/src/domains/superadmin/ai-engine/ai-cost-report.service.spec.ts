@@ -122,6 +122,17 @@ describe('AICostReportService (T5, R21, R27)', () => {
     expect(report.by_store).toEqual([]);
   });
 
+  it('cuenta sin precio la voz entregada con costo cero, que nunca tiene tokens (QUI-1474)', async () => {
+    const { service, sqls } = build({});
+    await service.getReport({});
+    for (const name of ['totals', 'store', 'model', 'tool', 'agent']) {
+      const text = sqls[name].text.replace(/\s+/g, ' ');
+      expect(text).toMatch(/FILTER \(WHERE l\.cost_usd = 0 AND \(.+ > 0 OR \(l\.status = 'success'/);
+      expect(text).toContain("FROM ai_engine_configs WHERE model_type = 'speech'");
+      expect(text).toContain("FROM ai_engine_applications WHERE model_type = 'speech'");
+    }
+  });
+
   describe('costReportRange', () => {
     const now = new Date('2026-12-02T12:00:00.000Z');
 
@@ -156,7 +167,7 @@ describe('AIEngineController cost-report (T5)', () => {
     const report = { totals: {} };
     const costs = { getReport: jest.fn().mockResolvedValue(report) };
     const responses = { success: jest.fn((data, message) => ({ data, message })) };
-    const controller = new AIEngineController({} as any, {} as any, responses as any, costs as any);
+    const controller = new AIEngineController({} as any, {} as any, responses as any, costs as any, {} as any, {} as any);
     const res: any = await controller.getCostReport({
       date_from: '2026-11-01T05:00:00.000Z',
       date_to: '2026-12-01T04:59:59.999Z',

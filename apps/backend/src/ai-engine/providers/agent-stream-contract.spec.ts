@@ -46,6 +46,15 @@ describe('H provider terminal contract', () => {
       calls,
     );
   });
+  it('accepts an authorized tool that was not loaded; the agent loop checks its arguments', () => {
+    const calls = [call('deferred', 'a', '{"x":1}')];
+    expect(
+      validateAgentToolCalls(calls, [tool('a')], [tool('deferred')]),
+    ).toEqual(calls);
+    expect(() =>
+      validateAgentToolCalls([call('other')], [tool('a')], [tool('deferred')]),
+    ).toThrow('unoffered');
+  });
   it.each(['[]', 'null', '1', 'true', '"s"'])(
     'rejects non-object completed arguments %s',
     (args) => {

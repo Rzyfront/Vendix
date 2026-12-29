@@ -50,11 +50,13 @@ import {
 /**
  * T5 (R21): the engine prices a call with `settings.pricing` (USD per 1k
  * tokens) only when the provider did not report its cost. The modal shows it
- * per million tokens, the unit providers publish.
+ * per million tokens, the unit providers publish. Voice (`speech_per_1k_chars`)
+ * goes per million characters, for the same reason.
  */
 export function pricingPerMillion(settings?: Record<string, any> | null): {
   price_input_per_m: number | null;
   price_output_per_m: number | null;
+  price_speech_per_m: number | null;
 } {
   const perMillion = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -63,18 +65,21 @@ export function pricingPerMillion(settings?: Record<string, any> | null): {
   return {
     price_input_per_m: perMillion(settings?.['pricing']?.input_per_1k),
     price_output_per_m: perMillion(settings?.['pricing']?.output_per_1k),
+    price_speech_per_m: perMillion(settings?.['pricing']?.speech_per_1k_chars),
   };
 }
 
 /**
  * Writes the per-million prices back as `pricing.input_per_1k` /
  * `output_per_1k`, keeping any other pricing key (cache rates). Empty fields
- * remove their rate; an empty `pricing` is removed.
+ * remove their rate; an empty `pricing` is removed. The voice rate is only
+ * touched when its argument is given (the field shows for voice models).
  */
 export function applyPricingPerMillion(
   settings: Record<string, any>,
   inputPerMillion: unknown,
   outputPerMillion: unknown,
+  speechPerMillion?: unknown,
 ): void {
   const pricing: Record<string, unknown> = { ...(settings['pricing'] ?? {}) };
   const perThousand = (value: unknown) => {
@@ -88,6 +93,11 @@ export function applyPricingPerMillion(
   else pricing['input_per_1k'] = input;
   if (output === null) delete pricing['output_per_1k'];
   else pricing['output_per_1k'] = output;
+  if (speechPerMillion !== undefined) {
+    const speech = perThousand(speechPerMillion);
+    if (speech === null) delete pricing['speech_per_1k_chars'];
+    else pricing['speech_per_1k_chars'] = speech;
+  }
   if (Object.keys(pricing).length > 0) settings['pricing'] = pricing;
   else delete settings['pricing'];
 }
@@ -373,6 +383,17 @@ export function applyPricingPerMillion(
             ></app-input>
           </div>
 
+          @if (isSpeech()) {
+            <app-input
+              formControlName="price_speech_per_m"
+              label="Precio de la voz (US$ / 1 M caracteres)"
+              type="number"
+              [control]="form.get('price_speech_per_m')"
+              [disabled]="isSubmitting()"
+              helpText="Sin este precio, el costo de la voz queda en cero si el proveedor no lo informa"
+            ></app-input>
+          }
+
           <!-- Embeddings -->
           @if (isEmbedding()) {
             <div
@@ -616,6 +637,11 @@ export class AIEngineConfigModalComponent implements OnChanges {
   private extraCapabilities = signal<AIModelType[]>([]);
 
   isAudio = computed(() => this.currentModelType() === 'audio');
+  isSpeech = computed(
+    () =>
+      this.currentModelType() === 'speech' ||
+      this.extraCapabilities().includes('speech'),
+  );
   isEmbedding = computed(() => this.currentModelType() === 'embedding');
   isImage = computed(
     () =>
@@ -661,6 +687,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
     max_tokens: [null],
     price_input_per_m: [null as number | null, [Validators.min(0)]],
     price_output_per_m: [null as number | null, [Validators.min(0)]],
+    price_speech_per_m: [null as number | null, [Validators.min(0)]],
     embedding_model: [''],
     dimensions: [null],
     encoding_format: [''],
@@ -915,6 +942,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
       settings,
       raw.price_input_per_m,
       raw.price_output_per_m,
+      this.isSpeech() ? raw.price_speech_per_m : undefined,
     );
     settings['thinking'] = !!raw.thinking;
     settings['supports_vision'] = !!raw.supports_vision;
@@ -976,6 +1004,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
       max_tokens: null,
       price_input_per_m: null,
       price_output_per_m: null,
+      price_speech_per_m: null,
       embedding_model: '',
       dimensions: null,
       encoding_format: '',

@@ -1,3 +1,4 @@
+import { withFailureCause } from './provider-failure';
 import {
   AIMessage,
   AIProvider,
@@ -174,7 +175,9 @@ export class MinimaxSpeechProvider implements AIProvider {
       });
 
       if (!response.ok) {
-        throw new Error(await this.readTransportError(response));
+        throw Object.assign(new Error(await this.readTransportError(response)), {
+          status: response.status,
+        });
       }
 
       const json = (await response.json()) as {
@@ -214,11 +217,11 @@ export class MinimaxSpeechProvider implements AIProvider {
         error: buffer.length ? undefined : 'MiniMax returned an empty audio buffer',
       };
     } catch (error: any) {
-      return {
+      return withFailureCause({
         success: false,
         model,
         error: error.message || 'MiniMax speech request failed',
-      };
+      }, error);
     }
   }
 

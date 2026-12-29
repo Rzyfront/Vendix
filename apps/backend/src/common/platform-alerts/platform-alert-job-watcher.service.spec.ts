@@ -1,4 +1,5 @@
 import { Queue } from 'bullmq';
+import { PROVIDER_HOLD_KEY } from '../queue/provider-hold';
 import { PlatformAlertJobWatcherService, WORKER_HEARTBEAT_KEY } from './platform-alert-job-watcher.service';
 
 /** Instancia de `Queue` sin conexión: solo los métodos que lee el barrido. */
@@ -116,7 +117,8 @@ describe('PlatformAlertJobWatcherService', () => {
         origin: 'event:product.updated',
         entityType: 'product',
         entityId: 123,
-        aiFeature: 'rag_embeddings',
+        // Indexar no consume cupo de IA: el aviso no debe hablar del plan.
+        aiFeature: null,
       },
     });
     expect(JSON.stringify(capture.mock.calls[0][0])).not.toContain('Kit de freno');
@@ -151,6 +153,21 @@ describe('PlatformAlertJobWatcherService', () => {
       severity: 'critical',
       errorType: 'queue_without_worker',
     });
+  });
+
+  it('en espera por el proveedor de IA no es una cola trabada (QUI-1478)', async () => {
+    const now = 60 * 60_000;
+    queues = [
+      fakeQueue('ai-embedding', {
+        getJobCounts: jest.fn().mockResolvedValue({ wait: 4, prioritized: 0, active: 0 }),
+        getJobs: jest.fn().mockResolvedValue([{ id: '1', timestamp: now - 10 * 60_000, delay: 0 }]),
+      }),
+    ];
+    store.set(PROVIDER_HOLD_KEY, '{}');
+    const watcher = build();
+    await watcher.sweepQueues(now);
+    await watcher.sweepQueues(now + 60_000);
+    expect(capture).not.toHaveBeenCalled();
   });
 
   it('latido: sin latido reciente alerta grave; con latido cierra la alerta', async () => {
