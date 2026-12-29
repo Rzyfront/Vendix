@@ -1,0 +1,275 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+// The real module pulls the email stack; the services only need `capture`.
+jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
+  PlatformAlertService: class PlatformAlertService {},
+}));
+
+import { readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { Workbook, ValueType } from 'exceljs';
+import * as request from 'supertest';
+import { RequestContextService } from '@common/context/request-context.service';
+import { closeTwoStoreHarness, describeTwoStores, withTwoStores, type TwoStoreHarness } from '../../../../../test/imports/two-store.harness';
+import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
+import { importArchiveExportKey } from './import-archive-export.service';
+import { EXPORT, OWNER, PAYROLL, READ, SALES, SALES_TABLE, archiveQueryWorld } from './import-archive-query.world-spec';
+import { importArchiveChunkKey } from './import-archive-writer.service';
+
+/**
+ * u6-04 · descargar en Excel el archivo histórico (odd/tasks/
+ * importador-universal.md §18.2, §18.5; D21, S25, S20), contra Postgres real.
+ *
+ * Como dueño de un negocio que se cambió a Vendix, quiero bajar en Excel las
+ * ventas de mi sistema anterior, con todas sus columnas y con lo que pasó con
+ * cada fila, para dárselas a mi contador.
+ *
+ * Pasos en pantalla: «Datos del sistema anterior» → «Ventas» → filtro por año →
+ * «Descargar» → «Estamos armando el archivo» → abro el Excel.
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
+ */
+type World = Awaited<ReturnType<typeof archiveQueryWorld>>;
+
+const BASE = '/api/store/imports/archive';
+
+async function within(fn: (w: World, h: TwoStoreHarness) => Promise<void>): Promise<void> {
+  await withTwoStores(async (h) => {
+    const w = await archiveQueryWorld(h);
+    try {
+      await fn(w, h);
+    } finally {
+      await w.app.close();
+    }
+  });
+}
+
+const http = (w: World) => request(w.app.getHttpServer());
+const ask = (w: World, set: number, filter: Record<string, unknown> = {}) => http(w).post(`${BASE}/${set}/export`).send(filter);
+const file = (w: World, id: string) =>
+  http(w).get(`${BASE}/exports/${id}/file`).buffer(true).parse((res, done) => {
+    const chunks: Buffer[] = [];
+    res.on('data', (c: Buffer) => chunks.push(c));
+    res.on('end', () => done(null, Buffer.concat(chunks)));
+  });
+const jobOf = (w: World, id: string) => w.queue.jobs.get(`import-archive-export-${id}`);
+const leftovers = () => readdirSync(tmpdir()).filter((name) => name.startsWith('vendix-archive-export-'));
+
+async function sheetOf(body: Buffer) {
+  const book = new Workbook();
+  await book.xlsx.load(body as any);
+  const [sheet, ...more] = book.worksheets;
+  expect(more).toEqual([]);
+  const rows: unknown[][] = [];
+  sheet.eachRow({ includeEmpty: true }, (row) => rows.push(Array.from({ length: sheet.columnCount }, (_, i) => row.getCell(i + 1).value)));
+  return { sheet, rows };
+}
+
+const sales = (n: number, year = 2025) =>
+  Array.from({ length: n }, (_, i) => [`FV-${i + 1}`, `${year}-0${(i % 9) + 1}-10`, i % 2 ? '52123456' : '900123456', 'Cliente', String(1000 + i), 'Ana']);
+const out = () => ({ outcome: 'out_of_scope', failure_code: 'historical_sales' });
+
+describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
+  jest.setTimeout(180_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  it('pedir, armar y descargar: todas las filas y columnas como venían, su estado y su motivo; queda en la auditoría', async () => {
+    await within(async (w, h) => {
+      const { run, sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(1_200)], table: SALES_TABLE, result: out }]);
+      const { data } = (await ask(w, sets[0]).expect(202)).body;
+      expect(data).toMatchObject({ archive_id: sets[0], status: 'queued', rows: 1_200, expires_at: null });
+      expect(data.file_name).toMatch(/^Ventas_históricas_.*_\d{4}-\d{2}-\d{2}\.xlsx$/);
+      await http(w).get(`${BASE}/exports/${data.export_id}/file`).expect(409);
+
+      await w.work(jobOf(w, data.export_id));
+      const status = (await http(w).get(`${BASE}/exports/${data.export_id}`).expect(200)).body.data;
+      expect(status).toMatchObject({ status: 'ready', rows_done: 1_200, expires_at: expect.any(String) });
+
+      const res = await file(w, data.export_id).expect(200);
+      expect(res.headers['content-disposition']).toContain('attachment;');
+      expect(res.headers['cache-control']).toBe('no-store');
+      const { rows } = await sheetOf(res.body);
+      expect(rows[0]).toEqual(['Fila', 'Estado', 'Detalle', ...SALES]);
+      expect(rows.slice(1)).toEqual(sales(1_200).map((cells, i) => [i + 2, 'Solo consulta', 'Ventas históricas: todavía no se carga aquí.', ...cells]));
+
+      // Encrypted, under the prefix S3 empties in 4 days; nothing is left on the disk of the worker.
+      const key = importArchiveExportKey(h.a, data.export_id);
+      expect(w.bucket.versionsOf(key).at(-1)).toMatchObject({ sse: 'AES256' });
+      expect(key.startsWith(`imports/${h.a.organization_id}/${h.a.store_id}/`)).toBe(true);
+      expect(leftovers()).toEqual([]);
+
+      for (const action of ['import.archive_export_requested', 'import.archive_export_downloaded']) {
+        const [log, ...more] = await w.audits(action);
+        expect(more).toEqual([]);
+        expect(log).toMatchObject({
+          user_id: h.a.user_id, store_id: h.a.store_id, resource: 'import_run', resource_id: run.id,
+          metadata: { archive_id: sets[0], export_id: data.export_id, rows: 1_200, filters: [] },
+        });
+      }
+    });
+  });
+
+  it('una celda y un nombre de columna que empiezan por = salen como texto; un número negativo y un cero a la izquierda, idénticos', async () => {
+    await within(async (w, h) => {
+      const lines = [
+        ['=HYPERLINK("http://x")', '@SUM(A1)', 'Código', 'Saldo'],
+        ['=1+1', '+1-1', '007', '-5'],
+        ['@SUM(A1:A2)', '-2+3', '0,50', '+573001234567'],
+      ];
+      const { sets } = await w.keep(h.a, [{ lines, result: () => ({ outcome: 'error', failure_code: 'price_invalid' }) }]);
+      const { data } = (await ask(w, sets[0]).expect(202)).body;
+      await w.work(jobOf(w, data.export_id));
+      const { sheet, rows } = await sheetOf((await file(w, data.export_id).expect(200)).body);
+      expect(rows.map((r) => r.slice(3))).toEqual([
+        [`'=HYPERLINK("http://x")`, `'@SUM(A1)`, 'Código', 'Saldo'],
+        [`'=1+1`, `'+1-1`, '007', '-5'],
+        [`'@SUM(A1:A2)`, `'-2+3`, '0,50', '+573001234567'],
+      ]);
+      sheet.eachRow((row) => row.eachCell((cell) => expect(cell.type).not.toBe(ValueType.Formula)));
+    });
+  });
+
+  it('con los filtros de la búsqueda: solo esas filas, y el documento buscado no queda en la cola ni en la auditoría', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(1_100)], table: SALES_TABLE, result: out }]);
+      const filter = { document: '52.123.456', date_from: '2025-02-01', date_to: '2025-02-28' };
+      const { data } = (await ask(w, sets[0], filter).expect(202)).body;
+      const wanted = sales(1_100).flatMap((cells, i) => (cells[2] === '52123456' && cells[1].startsWith('2025-02') ? [i + 2] : []));
+      expect(data.rows).toBe(wanted.length);
+      const job = jobOf(w, data.export_id);
+      await w.work(job);
+      const { rows } = await sheetOf((await file(w, data.export_id).expect(200)).body);
+      expect(rows.slice(1).map((r) => r[0])).toEqual(wanted);
+      expect(JSON.stringify([job.data, await w.audits('import.archive_export_requested')])).not.toMatch(/52\.?123\.?456/);
+      await ask(w, sets[0], { document: '99999999' }).expect(409);
+    });
+  });
+
+  it('el trabajo corre con la tienda, la organización y la persona que lo pidió, y no toca el contexto de nadie más', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);
+      const { data } = (await ask(w, sets[0]).expect(202)).body;
+      const job = jobOf(w, data.export_id);
+      const seen: unknown[] = [];
+      const real = w.downloads.build.bind(w.downloads);
+      jest.spyOn(w.downloads, 'build').mockImplementation(async (...args) => {
+        const { store_id, organization_id, user_id } = RequestContextService.getContext()!;
+        seen.push({ store_id, organization_id, user_id });
+        return real(...args);
+      });
+      const other = { ...h.b, is_super_admin: false, is_owner: false, roles: [], permissions: [], request_id: 'otra' } as any;
+      await RequestContextService.runIsolated(other, async () => {
+        const working = w.work(job);
+        expect(RequestContextService.getContext()?.store_id).toBe(h.b.store_id);
+        await working;
+        expect(RequestContextService.getContext()?.store_id).toBe(h.b.store_id);
+      });
+      expect(seen).toEqual([{ store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id }]);
+      expect((RequestContextService as any).currentContext?.store_id).not.toBe(h.a.store_id);
+    });
+  });
+
+  it('un trabajo de otra tienda no arma nada con estos datos, y nadie más descarga el archivo', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out }]);
+      const { data } = (await ask(w, sets[0]).expect(202)).body;
+      const job = jobOf(w, data.export_id);
+      for (const store of [h.b, h.c]) {
+        const { store_id, organization_id, user_id } = store;
+        await expect(w.processor.process({ ...job, data: { ...job.data, store_id, organization_id, user_id } })).rejects.toThrow('is not of store');
+      }
+      expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports/'))).toEqual([]);
+      await w.work(job);
+
+      const colleague = (await h.insert('users', { organization_id: h.a.organization_id, username: 'otra', email: 'otra@harness.test', first_name: 'Otra', last_name: 'P', password: 'x' })) as number;
+      for (const enter of [() => w.as(h.b), () => w.as(h.c), () => w.as(h.a, OWNER, colleague)]) {
+        enter();
+        await http(w).get(`${BASE}/exports/${data.export_id}`).expect(404);
+        await file(w, data.export_id).expect(404);
+      }
+      w.as(h.b);
+      await ask(w, sets[0]).expect(404);
+    });
+  });
+
+  it('pide los dos permisos, y el de Nómina cuando toca: también al descargar lo que ya estaba armado', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [
+        { lines: [SALES, ...sales(3)], table: SALES_TABLE, result: out },
+        { lines: [['Nombre', 'Salario'], ['Ana', '2000000']], table: { unsupported_kind: SETTLED_PAYROLL.kind }, result: () => ({ outcome: 'out_of_scope' }) },
+      ]);
+      for (const permissions of [['store:imports:read', READ], ['store:imports:read', EXPORT], ['store:pos:access']]) {
+        w.as(h.a, permissions);
+        await ask(w, sets[0]).expect(403);
+      }
+      expect(w.queue.add).not.toHaveBeenCalled();
+      w.as(h.a, [READ, EXPORT]);
+      await ask(w, sets[0]).expect(202);
+      await ask(w, sets[1]).expect(403);
+
+      w.as(h.a);
+      const { data } = (await ask(w, sets[1]).expect(202)).body;
+      await w.work(jobOf(w, data.export_id));
+      w.as(h.a, OWNER.filter((p) => !PAYROLL.includes(p)));
+      await file(w, data.export_id).expect(403);
+      w.as(h.a, OWNER.filter((p) => p !== READ));
+      await file(w, data.export_id).expect(403);
+      expect(await w.audits('import.archive_export_downloaded')).toEqual([]);
+    });
+  });
+
+  it('pedir dos veces lo mismo es una sola descarga mientras se arma; ya lista, se arma otra vez con el estado de hoy', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [['SKU'], ['A'], ['B']], result: (n) => ({ outcome: 'created', entity: 'products', entity_id: n }) }]);
+      const first = (await ask(w, sets[0]).expect(202)).body.data;
+      expect((await ask(w, sets[0]).expect(202)).body.data.export_id).toBe(first.export_id);
+      expect(w.queue.add).toHaveBeenCalledTimes(1);
+      await w.work(jobOf(w, first.export_id));
+
+      await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id }, data: { state: 'reverted' } });
+      expect((await ask(w, sets[0]).expect(202)).body.data).toMatchObject({ export_id: first.export_id, status: 'queued' });
+      await w.work(jobOf(w, first.export_id));
+      const { rows } = await sheetOf((await file(w, first.export_id).expect(200)).body);
+      expect(rows.slice(1).map((r) => r[1])).toEqual(['Carga deshecha', 'Carga deshecha']);
+    });
+  });
+
+  it('una fila suprimida sale vacía y una celda más larga que las de Excel se corta y lo dice', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ lines: [['SKU', 'Nota'], ['A', 'x'.repeat(40_000)], ['B', 'Laura 52123456']], result: out }]);
+      await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 3 }, data: { state: 'erased' } });
+      const { data } = (await ask(w, sets[0]).expect(202)).body;
+      await w.work(jobOf(w, data.export_id));
+      const { rows } = await sheetOf((await file(w, data.export_id).expect(200)).body);
+      expect((rows[1][4] as string).length).toBe(32_767);
+      expect(rows[1][4]).toMatch(/x… \(sigue en el archivo original\)$/);
+      expect(rows[2]).toEqual([3, 'Dato eliminado a solicitud', 'Dato eliminado a solicitud', null, null]);
+    });
+  });
+
+  it('lo que todavía se está guardando no se descarga a medias, y si S3 falla el trabajo falla sin dejar nada', async () => {
+    await within(async (w, h) => {
+      const { run, sources, sets } = await w.keep(h.a, [{ lines: [SALES, ...sales(700)], table: SALES_TABLE, result: out }]);
+      await h.tx.import_archives.updateMany({ where: { id: sets[0], store_id: h.a.store_id }, data: { status: 'writing' } });
+      await ask(w, sets[0]).expect(409);
+      await h.tx.import_archives.updateMany({ where: { id: sets[0], store_id: h.a.store_id }, data: { status: 'complete' } });
+
+      const { data } = (await ask(w, sets[0]).expect(202)).body;
+      const second = importArchiveChunkKey(run, sources[0], 's1', 1);
+      let reads = 0;
+      w.hooks.before = (name, input) => {
+        // The first look is only for the names of its columns.
+        if (name === 'GetObjectCommand' && input.Key === second && ++reads === 2) throw new Error('S3 down');
+      };
+      await expect(w.work(jobOf(w, data.export_id))).rejects.toThrow();
+      expect(w.bucket.liveKeys().filter((k) => k.startsWith('imports/'))).toEqual([]);
+      expect(leftovers()).toEqual([]);
+      expect((await http(w).get(`${BASE}/exports/${data.export_id}`).expect(200)).body.data.status).toBe('failed');
+      await file(w, data.export_id).expect(409);
+      // Asked for again, it is made.
+      w.hooks.before = undefined;
+      await ask(w, sets[0]).expect(202);
+      await w.work(jobOf(w, data.export_id));
+      await file(w, data.export_id).expect(200);
+    });
+  });
+});

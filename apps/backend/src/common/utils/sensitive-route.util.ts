@@ -7,6 +7,8 @@ export function redactSensitiveRoute(value: unknown, requestUrl?: unknown): stri
       '$1[REDACTED]',
     )
     .replace(/([?&](?:token|stream_ticket)=)[^&#]*/gi, '$1[REDACTED]')
+    // Documento de un tercero que se busca en el archivo histórico (u6-04).
+    .replace(/(\/store\/imports\/archive\/[^?#]*\?(?:[^#]*&)?document=)[^&#]*/gi, '$1[REDACTED]')
     // Llaves de Vendix, vayan donde vayan.
     .replace(/vdx_(?:live|test|mcp|mcpat|mcprt)_[\w-]+/g, '[REDACTED]');
   if (typeof requestUrl === 'string') {

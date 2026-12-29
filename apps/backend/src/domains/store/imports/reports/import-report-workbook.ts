@@ -1,4 +1,5 @@
-import { PassThrough } from 'stream';
+import { once } from 'events';
+import { PassThrough, type Writable } from 'stream';
 import { stream } from 'exceljs';
 import type { Cell } from 'exceljs';
 import { textCell, type ImportReportCell } from './import-report-cells';
@@ -20,7 +21,7 @@ export interface ImportReportSheet {
   name: string;
   headers: string[];
   /** Rows of cells; an iterable is consumed once, row by row. */
-  rows: Iterable<ImportReportCell[]>;
+  rows: Iterable<ImportReportCell[]> | AsyncIterable<ImportReportCell[]>;
   widths?: number[];
 }
 
@@ -75,7 +76,16 @@ export async function buildImportReportWorkbook(sheets: readonly ImportReportShe
     output.on('end', resolve);
     output.on('error', reject);
   });
+  await writeImportReportWorkbook(output, sheets);
+  await done;
+  return Buffer.concat(chunks);
+}
 
+/** Rows written before waiting for `output` to take what it has. */
+const DRAIN_EVERY = 500;
+
+/** The same workbook into any stream (a file, when it is too big to hold); ends `output`. */
+export async function writeImportReportWorkbook(output: Writable, sheets: readonly ImportReportSheet[]): Promise<void> {
   const workbook = new stream.xlsx.WorkbookWriter({ stream: output, useStyles: true, useSharedStrings: false });
   workbook.creator = 'Vendix';
   workbook.created = new Date();
@@ -98,15 +108,14 @@ export async function buildImportReportWorkbook(sheets: readonly ImportReportShe
     header.commit();
 
     let rowNumber = 2;
-    for (const cells of sheet.rows) {
+    for await (const cells of sheet.rows) {
       const row = worksheet.getRow(rowNumber++);
       cells.forEach((value, colIndex) => writeCell(row.getCell(colIndex + 1), value));
       row.commit();
+      if (rowNumber % DRAIN_EVERY === 0 && output.writableNeedDrain) await once(output, 'drain');
     }
     worksheet.commit();
   }
 
   await workbook.commit();
-  await done;
-  return Buffer.concat(chunks);
 }
