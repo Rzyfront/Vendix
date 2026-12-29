@@ -1,3 +1,4 @@
+import { absorbInclusiveLine, dianLineExtension } from '@money-kernel/dian-money';
 import {
   aggregatePreviewTaxBreakdown,
   aggregatePreviewTotals,
@@ -284,6 +285,51 @@ describe('invoice-line-math — preview en centavos con trunc+absorb (A.3)', () 
       expect(math.total).toBe(3000);
       expect(math.unclosedResidualCents).toBe(0);
     });
+  });
+
+  // Esta pantalla repite la regla en centavos enteros: si cambia en el núcleo y
+  // no aquí (o al revés), se nota en esta comparación.
+  describe('paridad con el núcleo que guarda la factura (QUI-1490)', () => {
+    const cases: Array<[string, TaxSelection[]]> = [
+      ['IVA 19 %', [iva19Incl()]],
+      ['IVA 5 %', [iva19Incl({ rate: 5 })]],
+      ['INC 8 %', [incl(8)]],
+      ['IVA 19 % + INC 8 %', [incl(8), iva19Incl()]],
+      ['IVA 19 % dentro + INC 8 % fuera', [iva19Incl(), incl(8, { is_inclusive: false })]],
+    ];
+    const lines = [
+      ...Array.from({ length: 291 }, (_, i) => ({ quantity: 1, unit_price: 10000 + i * 1000 })),
+      { quantity: 4, unit_price: 40000 },
+      { quantity: 3, unit_price: 50000, discount_amount: 10000 },
+      { quantity: 1.3333, unit_price: 45990 },
+      { quantity: 0.1111, unit_price: 45990 },
+      { quantity: 5, unit_price: 18000, price_unit_quantity: 12 },
+    ];
+
+    for (const [name, taxes] of cases) {
+      it(`${name}: misma base, mismas cuotas y mismo centavo suelto`, () => {
+        const different = lines.filter((line) => {
+          const screen = computeLineMath({ ...line, taxes });
+          const saved = absorbInclusiveLine({
+            gross: dianLineExtension(line),
+            rates: taxes.map((tax) => ({
+              rate: tax.rate,
+              rate_basis: 'percent',
+              tax_type: tax.tax_type,
+              is_inclusive: tax.is_inclusive === true,
+            })),
+          });
+          return (
+            screen.baseCents !== saved.base.times(100).toNumber() ||
+            screen.settledCents !== saved.settled_cents ||
+            screen.taxes.some(
+              (tax, index) => tax.cents !== saved.quotas[index].quota.times(100).toNumber(),
+            )
+          );
+        });
+        expect(different).toEqual([]);
+      });
+    }
   });
 
   describe('mixto: primero se despeja, lo adicional suma encima', () => {
