@@ -3528,13 +3528,13 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
       });
 
       it.each([
-        ['nada', []],
-        // Weak evidence of a kardex: it does not contradict what the person said.
-        ['algo dudoso', ['Fecha', 'SKU', 'Producto', 'Cantidad']],
-      ])('compras de otro sistema, que solo su perfil reconoce (sus columnas dicen %s): en «Compras» se aceptan y de ahí no salen', async (_what, headers) => {
+        ['de otro sistema, que solo su perfil reconoce', 'siigo', []],
+        // Weak evidence does not contradict what the person said.
+        ['con columnas que lo dejan en duda', null, ['Fecha', 'Proveedor', 'Producto', 'Cantidad']],
+      ])('compras %s: en «Compras» se aceptan y de ahí no salen', async (_what, source_system, headers) => {
         const w = modules();
         const column_map = headers.map((header, i) => ({ column_index: i, header, field: null, decided_by: 'rule' }));
-        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', source_system: 'siigo', locator: 'Reporte', column_map }]);
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', source_system, locator: 'Reporte', column_map }]);
         await move(w, run, rows[0].id, 'purchase_orders');
         const table = w.db.rows('import_tables', { id: rows[0].id })[0] as any;
         expect(await asUser(AUTHOR, () => w.view.historyMayGoTo(run, table, 'purchase_orders'))).toBe(true);

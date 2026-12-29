@@ -289,16 +289,26 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['Hoja1', ['Nombre', 'Cedula', 'Anticipo de nomina', 'Fecha']],
       ['Hoja1', ['Trabajador', 'Vale', 'Fecha']],
       ['Hoja1', ['Funcionario', 'Cédula', 'Anticipo']],
-      // Whoever it was given to, by what they do or only by name.
-      ['Hoja1', ['Vendedor', 'Anticipo', 'Fecha']],
-      ['Hoja1', ['Mesero', 'Vale', 'Fecha']],
-      ['Vales de personal', ['Nombre', 'Valor', 'Fecha']],
-      ['Hoja1', ['Nombre', 'Anticipo', 'Fecha']],
     ])('una hoja visible con anticipos («%s»: %s), aunque se deje por fuera: 403 sin permiso de nómina, 200 con él', async (sheet, headers) => {
       const { run, source } = await loaded();
       await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '1020304050', 'x', '200000', '4'][i])]], undefined, sheet);
       expect(await status(run, source)).toBe(403);
       expect(await status(run, source, PAYROLL)).toBe(200);
+    });
+
+    // Given to somebody known by what they do or only by name: the mark does not say of whom, so both.
+    it.each([
+      ['Hoja1', ['Vendedor', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Mesero', 'Vale', 'Fecha']],
+      ['Vales de personal', ['Nombre', 'Valor', 'Fecha']],
+      ['Hoja1', ['Nombre', 'Anticipo', 'Fecha']],
+    ])('una hoja visible con anticipos a alguien por su oficio o su nombre («%s»: %s): 403 sin los dos permisos, 200 con ellos', async (sheet, headers) => {
+      const { run, source } = await loaded();
+      const [table] = await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '200000', '2026-01-02'][i])]], undefined, sheet);
+      expect(table.is_payroll).toBe(true);
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
     it('empleados con lo que se les prestó: piden los dos permisos, aunque de la hoja no quede ninguna columna', async () => {
