@@ -64,7 +64,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
   let wide: WritableSignal<boolean>;
   let panel: WritableSignal<boolean>;
   let closeScope: (() => void) | null;
-  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number>; groups?: ImportRowErrorGroup[]; left?: number; rowsFail?: boolean };
+  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number>; groups?: ImportRowErrorGroup[]; left?: number; rowsFail?: boolean; editsLost?: number };
   let queries: string[];
 
   beforeEach(() => {
@@ -162,8 +162,17 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     fixture.detectChanges();
     await answerReads();
   };
+  /** Cuántas correcciones se irían; responde lo pendiente y dice por qué páginas preguntó. */
+  const answerEditsLost = async (): Promise<string[]> => {
+    const found = http.match((req) => req.method === 'GET' && req.url === `${RUN}/edits-lost`);
+    for (const request of found) request.flush(ok({ edits_lost: server.editsLost ?? 0 }));
+    if (found.length) await settle();
+    fixture.detectChanges();
+    return found.map(({ request }) => request.params.toString());
+  };
   const accept = async (method: string, path: string, next: Partial<ImportReviewView> = {}, answer: object = {}): Promise<TestRequest> => {
     await settle();
+    await answerEditsLost();
     const request = http.expectOne((req) => req.method === method && req.url === `${RUN}${path}`);
     server.view = { ...server.view, ...next, revision: server.view.revision + 1 };
     request.flush(ok({ revision: server.view.revision, updated: 1, ...answer }));
@@ -555,6 +564,71 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(flat(document.activeElement)).toBe('Ver documento');
     });
 
+    describe('dejar páginas por fuera con filas corregidas (u5-41)', () => {
+      const lost = (): HTMLElement | null => el().querySelector('app-import-edits-lost-confirm');
+      const waiting = importSourceFixture({ ...invoicePdf, pages_unread: [2] });
+
+      it('«Excluir página» con 2 correcciones: lo avisa antes; cancelar no quita nada y confirmar sí', async () => {
+        await open({ sources: [invoicePdf], tables: [invoice()] });
+        await press(byText('Ver documento'));
+        await answerReads();
+        server.editsLost = 2;
+        await press(byText('Excluir página', el().querySelector('app-import-page-viewer aside')!));
+        expect(await answerEditsLost()).toEqual(['source_id=1&pages=1']);
+        expect(flat(lost())).toContain('Perderás 2 ediciones');
+        http.expectNone(`${RUN}/sources/1/pages/exclude`);
+        await press(byText('Cancelar', lost()!));
+        expect(lost()).toBeNull();
+        http.expectNone(`${RUN}/sources/1/pages/exclude`);
+
+        await press(byText('Excluir página', el().querySelector('app-import-page-viewer aside')!));
+        await answerEditsLost();
+        await press(byText('Excluir', lost()!));
+        const out = await accept('POST', '/sources/1/pages/exclude', {}, { rows_removed: 4 });
+        expect(out.request.body).toEqual({ revision: 5, pages: [1] });
+        expect(lost()).toBeNull();
+      });
+
+      it('sin correcciones no hay paso nuevo; si no se puede saber, no se quita nada y lo dice', async () => {
+        await open({ sources: [invoicePdf], tables: [invoice()] });
+        await press(byText('Ver documento'));
+        await answerReads();
+        const aside = el().querySelector<HTMLElement>('app-import-page-viewer aside')!;
+        await press(byText('Excluir página', aside));
+        http.expectOne((req) => req.url === `${RUN}/edits-lost`).flush({ message: 'x' }, { status: 500, statusText: 'x' });
+        await answerReads();
+        http.expectNone(`${RUN}/sources/1/pages/exclude`);
+        expect(toast.error).toHaveBeenCalledOnceWith('No pudimos revisar si perderías correcciones; intenta de nuevo');
+        await press(byText('Excluir página', aside));
+        await accept('POST', '/sources/1/pages/exclude', {}, { rows_removed: 4 });
+        expect(lost()).toBeNull();
+      });
+
+      it('«Seguir sin IA» con 2 correcciones en una página a medio leer: lo avisa antes', async () => {
+        await open({
+          status: 'needs_input',
+          needs_input_reason: 'ai_unavailable',
+          ai_plan_enabled: false,
+          can_confirm: false,
+          tables: [invoice()],
+          sources: [waiting],
+          available_actions: ['manual_entry', 'skip_ai'],
+        });
+        server.editsLost = 2;
+        await press(byText('Seguir sin IA', strip('ai_unavailable')!));
+        expect(await answerEditsLost()).toEqual(['']);
+        expect(flat(lost())).toContain('Perderás 2 ediciones');
+        http.expectNone(`${RUN}/ai-read`);
+        await press(byText('Seguir sin IA', lost()!));
+        const skip = http.expectOne(`${RUN}/ai-read`);
+        expect(skip.request.body).toEqual({ mode: 'skip', revision: 5 });
+        server.view = { ...server.view, status: 'ready', needs_input_reason: null, revision: 6, available_actions: [], sources: [invoicePdf] };
+        skip.flush(ok({ revision: 6, status: 'ready', needs_input_reason: null }));
+        await answerReads();
+        expect(lost()).toBeNull();
+      });
+    });
+
     it('solo líneas para un asistente: «Llevar a la orden de compra» navega sin confirmar ni escribir', async () => {
       const url = '/admin/orders/purchase-orders/new?import=imp_test_1';
       await open({
@@ -869,6 +943,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       );
       await open({ can_confirm: false, available_actions: ['exclude_pages'], sources: [a, b] });
       await press(byText('Excluir estas páginas', strip('failed_ai')!));
+      await answerEditsLost();
+      await answerEditsLost();
       http.expectOne(`${RUN}/sources/1/pages/exclude`).flush({ message: 'x' }, { status: 500, statusText: 'x' });
       const second = await accept('POST', '/sources/2/pages/exclude', { sources: [a, { ...b, pages_failed_ai: [] }] }, { rows_removed: 0 });
       expect(second.request.body).toEqual({ revision: 5, pages: [2] });
@@ -916,6 +992,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(flat(zone)).toContain('Tu plan no incluye saldo de IA');
       expect(flat(zone).toLowerCase()).not.toContain('recarga');
       await press(byText('Seguir sin IA', zone));
+      expect(await answerEditsLost()).toEqual(['']);
       const skip = http.expectOne(`${RUN}/ai-read`);
       expect(skip.request.body).toEqual({ mode: 'skip', revision: 5 });
       server.view = { ...server.view, status: 'ready', needs_input_reason: null, revision: 6, available_actions: [], sources: [{ ...photo, pages_unread: [] }] };

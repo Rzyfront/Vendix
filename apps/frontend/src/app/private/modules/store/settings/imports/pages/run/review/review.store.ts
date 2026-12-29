@@ -30,6 +30,7 @@ import {
   type ImportRowsBulkEdit,
   type ImportRowsPage,
 } from '../../../services/review.api';
+import type { ImportPagesOfSource } from '../../../services/import-run.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { type ImportManualTable, ImportRunStore } from '../../../state/import-run.store';
 import { importAddLayoutOp } from './layout-ops';
@@ -429,6 +430,12 @@ export class ReviewStore {
   /** «18 coinciden · 6 nuevas» of a relation still not saved. */
   relationCounts(tableId: string, relation: { column: string; to_target: ImportRelationTarget; to_field: string }): Observable<ImportRelationCounts> {
     return this.api.relationPreview(this.view()?.public_id ?? '', tableId, relation);
+  }
+
+  /** Corrections that would go with those pages, or with «Seguir sin IA», once the edits on their way are saved. */
+  async editsLost(asked?: readonly ImportPagesOfSource[]): Promise<number | null> {
+    await this.queue;
+    return this.run.editsLost(asked);
   }
 
   /** Rows that left with the pages; `null` when it was not saved. */

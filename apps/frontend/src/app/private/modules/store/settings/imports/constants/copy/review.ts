@@ -557,6 +557,13 @@ export const IMPORT_REVIEW_COPY = {
     origin: { sheet: '', pdf_text: 'Leído del PDF', ai: 'Leído por IA', manual: 'Escrito a mano' },
   },
 
+  // Corrections that go with the pages left out (how many: `reread.replaced`)
+  editsLost: {
+    exclude: { title: '¿Excluir y perder tus correcciones?', confirm: 'Excluir' },
+    skip_ai: { title: '¿Seguir sin IA y perder tus correcciones?', confirm: 'Seguir sin IA' },
+    error: 'No pudimos revisar si perderías correcciones; intenta de nuevo',
+  },
+
   // Reading again with AI
   reread: {
     improveTitle: 'Mejorar con IA',

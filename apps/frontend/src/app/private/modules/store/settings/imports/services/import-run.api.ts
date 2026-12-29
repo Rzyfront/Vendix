@@ -26,6 +26,12 @@ export interface ImportCreateContext {
   scope?: 'organization';
 }
 
+/** Pages of one file. */
+export interface ImportPagesOfSource {
+  source_id: number;
+  pages: readonly number[];
+}
+
 /** Progress of one file upload: `percent` 0..100, then `done` with its source. */
 export type ImportUploadProgress =
   | { kind: 'progress'; percent: number }
@@ -138,6 +144,19 @@ export class ImportRunApi {
   removeSource(publicId: string, sourceId: number, revision: number): Observable<unknown> {
     const params = new HttpParams({ fromObject: { revision } });
     return this.http.delete(`${this.base}/${encodeURIComponent(publicId)}/sources/${sourceId}`, { params });
+  }
+
+  /**
+   * Corrections of the person that would go with those pages of a file or,
+   * without them, with every page still waiting for the AI. Nothing changes.
+   */
+  editsLost(publicId: string, asked?: ImportPagesOfSource): Observable<number> {
+    const params = new HttpParams({
+      fromObject: asked ? { source_id: asked.source_id, pages: asked.pages.join(',') } : {},
+    });
+    return this.http
+      .get<ApiEnvelope<{ edits_lost: number }>>(`${this.base}/${encodeURIComponent(publicId)}/edits-lost`, { params })
+      .pipe(map((res) => res.data.edits_lost));
   }
 
   /**
