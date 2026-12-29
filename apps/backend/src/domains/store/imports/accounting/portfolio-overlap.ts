@@ -14,7 +14,9 @@ import { readEntryChains } from './entry-reversal-chain';
  * Answers of the `portfolio_overlap` card. The amounts go in the value, so
  * with others the card asks again:
  *
- * - of the portfolio: `included:<entries>:<documents>` (the entries already
+ * - of the portfolio: `included:<entries>:<documents>` (the entries, without
+ *   what other loads used, and every sheet of the import that counts on them;
+ *   they already
  *   have it: the documents load without one) or `post:<entries>` (with their
  *   entry);
  * - of the entries: `exclude` or `load:<account>=<net>/<portfolio>+…`.
@@ -153,12 +155,22 @@ async function liveOf<T extends { id: number | null }>(db: Db, scope: EntityScop
  * historical entries of these books already had them, and are still there.
  * `run_id`: only the ones of that import. `moved_by`: only the ones whose
  * account is moved by these items of historical entries, in every store that
- * keeps the same books.
+ * keeps the same books. `books`: what other loads already used of the balance
+ * the entries leave in an account (u5-39).
  */
 export async function portfolioInsideHistory(
   db: Db,
   tenant: { store_id: number } | { organization_id: number },
-  { run_id, items, moved_by }: { run_id?: number; items?: readonly number[]; moved_by?: readonly number[] } = {},
+  { run_id, items, moved_by, books, other_than, table_id }: {
+    run_id?: number;
+    items?: readonly number[];
+    moved_by?: readonly number[];
+    /** Only the ones of that account of 4 digits, in every store that keeps that accounting. */
+    books?: { accounting_entity_id: number; prefix: string };
+    /** Every import but this one. */
+    other_than?: number;
+    table_id?: string;
+  } = {},
 ): Promise<{ documents: number; amount: Prisma.Decimal }> {
   const [found] = await importScopedQueryRaw<{ documents: number; amount: Prisma.Decimal | null }[]>(
     db,
@@ -168,8 +180,13 @@ export async function portfolioInsideHistory(
         AND f."kind" = 'accounting_entry' AND f."ref_status" = 'skipped_by_decision'
         ${run_id === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" = ${run_id}`}
         ${items === undefined ? Prisma.empty : Prisma.sql`AND i."id" = ANY(${items.map(BigInt)}::bigint[])`}
+        ${other_than === undefined ? Prisma.empty : Prisma.sql`AND i."run_id" <> ${other_than}`}
+        ${table_id === undefined ? Prisma.empty : Prisma.sql`AND i."table_id" = ${BigInt(table_id)}`}
+        ${books === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "accounting_entities" n
+          WHERE n."id" = ${books.accounting_entity_id} AND n."organization_id" = i."organization_id" AND (n."store_id" IS NULL OR n."store_id" = i."store_id"))`}
         AND EXISTS (SELECT 1 FROM "import_decisions" d WHERE d."run_id" = i."run_id" AND d."table_id" = i."table_id" AND d."kind" = ${PORTFOLIO_OVERLAP_KIND}
           AND d."status" = 'resolved' AND starts_with(COALESCE(d."chosen" ->> 'value', d."chosen" #>> '{}'), 'included:')
+          ${books === undefined ? Prisma.empty : Prisma.sql`AND d."suggested" #>> '{details,account}' = ${books.prefix}`}
           ${moved_by === undefined ? Prisma.empty : Prisma.sql`AND EXISTS (SELECT 1 FROM "import_run_items" h
             JOIN "accounting_entries" e ON e."id" = h."entity_id" AND e."organization_id" = i."organization_id"
             JOIN "accounting_entities" n ON n."id" = e."accounting_entity_id" AND (n."store_id" IS NULL OR n."store_id" = i."store_id")

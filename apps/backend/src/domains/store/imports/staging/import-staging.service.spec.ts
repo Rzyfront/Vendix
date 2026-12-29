@@ -973,17 +973,19 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const BALANCE_MAP = [{ column_index: 0, header: 'Cuenta', field: 'account_code', decided_by: 'rule' }];
       const PORTFOLIO_MAP = [{ column_index: 0, header: 'Saldo', field: 'balance', decided_by: 'rule' }];
       const D17 = 'opening_includes_subledgers';
+      const YES = 'yes:100.00:100.00';
+      const ANSWER = `${D17}:receivables`;
       const DOUBLE = 'opening_double_count';
       const option = (value: string) => ({ value, label: value });
 
       /** Balance and receivables of one run; the cards and D17 are what each test says. */
       async function opening() {
-        const question = { options: [option('yes'), option('no')], suggested: 'yes', subject: 'run', details: { message: '¿Ya incluyen…?' } };
-        const subledgersCard = jest.fn(async (): Promise<typeof question | null> => question);
+        const question = { options: [option(YES), option('no')], suggested: YES, column: 'receivables', subject: 'run', details: { message: '¿Ya incluyen…?' } };
+        const subledgersCards = jest.fn(async (): Promise<(typeof question)[]> => [question]);
         const decisionCards = jest.fn(async (_scope: { decisions: Record<string, string> }): Promise<unknown[]> => []);
         const balance = {
           ...fakeHandler({ key: 'opening_balances', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['opening_balance'] }),
-          decisionCards, decisionKinds: [DOUBLE], subledgersCard,
+          decisionCards, decisionKinds: [DOUBLE], subledgersCards,
         };
         const portfolio = fakeHandler({ key: 'receivables_opening', fields: [field('balance', 'Saldo', true, ['saldo'])], matchKeys: [], movements: ['opening_balance'] });
         const w = build({ handlers: [balance as any, portfolio] });
@@ -1006,7 +1008,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         const decide = (card: any, value: string, typed_confirmation?: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
         const seen = () => (portfolio.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
-        return { w, run, tableId, portfolioId, question, subledgersCard, decisionCards, again, cards, decide, seen };
+        return { w, run, tableId, portfolioId, question, subledgersCards, decisionCards, again, cards, decide, seen };
       }
 
       it('D17 se pregunta una vez, sin tabla; al responderla la leen las demás tablas', async () => {
@@ -1014,25 +1016,43 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         await t.again();
         expect(t.cards(D17)).toEqual([expect.objectContaining({ table_id: null, status: 'open', impact: 'high', chosen: null })]);
         expect(fresh(t.w, t.run).status).not.toBe('ready');
-        await t.decide(t.cards(D17)[0], 'yes');
-        expect(t.seen()).toMatchObject({ [D17]: 'yes' });
+        await t.decide(t.cards(D17)[0], YES);
+        expect(t.seen()).toMatchObject({ [ANSWER]: YES });
         // The same question keeps the answer.
         await t.again();
-        expect(t.cards(D17)).toEqual([expect.objectContaining({ status: 'resolved', chosen: { value: 'yes' } })]);
+        expect(t.cards(D17)).toEqual([expect.objectContaining({ status: 'resolved', chosen: { value: YES } })]);
       });
 
       it('D17: si el balance ya es otro se pregunta otra vez; si ya no hay qué preguntar, la tarjeta y su respuesta se van', async () => {
         const t = await opening();
-        await t.decide(t.cards(D17)[0], 'yes');
-        t.subledgersCard.mockResolvedValue({ ...t.question, subject: 'live:7' });
+        await t.decide(t.cards(D17)[0], YES);
+        t.subledgersCards.mockResolvedValue([{ ...t.question, subject: 'live:7' }]);
         await t.again();
         expect(t.cards(D17)[0]).toMatchObject({ status: 'open', chosen: null });
-        expect(t.seen()).not.toHaveProperty(D17);
+        expect(t.seen()).not.toHaveProperty(ANSWER);
         await t.decide(t.cards(D17)[0], 'no');
-        t.subledgersCard.mockResolvedValue(null);
+        t.subledgersCards.mockResolvedValue([]);
         await t.again();
         expect(t.cards(D17)).toEqual([]);
-        expect(t.seen()).not.toHaveProperty(D17);
+        expect(t.seen()).not.toHaveProperty(ANSWER);
+      });
+
+      it('D17: una tarjeta por inventario, clientes y proveedores; cada respuesta va por su lado y con diferencia pide CARGAR (u5-39)', async () => {
+        const t = await opening();
+        const short = { ...t.question, column: 'payables', options: [option('yes:80.00:100.00'), option('no')], suggested: null as unknown as string };
+        t.subledgersCards.mockResolvedValue([t.question, short]);
+        await t.again();
+        const of = (column: string) => t.cards(D17).find((c: any) => c.suggested.column === column);
+        expect(t.cards(D17)).toHaveLength(2);
+        await t.decide(of('receivables'), 'no');
+        expect(of('payables')).toMatchObject({ status: 'open' });
+        await expect(t.decide(of('payables'), 'yes:80.00:100.00')).rejects.toThrow();
+        await t.decide(of('payables'), 'yes:80.00:100.00', 'CARGAR');
+        expect(t.seen()).toMatchObject({ [ANSWER]: 'no', [`${D17}:payables`]: 'yes:80.00:100.00' });
+        // Other figures: only that one asks again.
+        t.subledgersCards.mockResolvedValue([t.question, { ...short, options: [option('yes:80.00:90.00'), option('no')] }]);
+        await t.again();
+        expect([of('receivables')?.status, of('payables')?.status]).toEqual(['resolved', 'open']);
       });
 
       it('anticipos (u6-09): una tarjeta por cuenta para toda la importación; la que declara de más pide CARGAR, y si el balance cambia se pregunta otra vez', async () => {
@@ -1097,11 +1117,11 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       });
 
       it('responder D17 valida una sola vez la hoja de existencias de la organización (u5-25)', async () => {
-        const question = { options: [option('yes'), option('no')], suggested: 'yes', subject: 'run', details: { message: '¿Ya incluyen…?' } };
-        const subledgersCard = jest.fn(async (..._args: unknown[]) => question);
+        const question = { options: [option(YES), option('no')], suggested: YES, column: 'receivables', subject: 'run', details: { message: '¿Ya incluyen…?' } };
+        const subledgersCards = jest.fn(async (..._args: unknown[]) => [{ ...question, column: 'stock' }]);
         const balance = {
           ...fakeHandler({ key: 'opening_balances', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['opening_balance'] }),
-          subledgersCard,
+          subledgersCards,
         };
         const stock = {
           ...fakeHandler({ key: 'org_inventory_adjustments', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [], movements: ['initial_stock'] }),
@@ -1116,12 +1136,12 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.validation.revalidateTable(await w.access.reload(run), tableId);
           await w.decisions.settle(await w.access.reload(run));
         });
-        expect(subledgersCard).toHaveBeenLastCalledWith(expect.anything(), run.id, [7]);
+        expect(subledgersCards).toHaveBeenLastCalledWith(expect.anything(), run.id, [7], expect.any(Function));
         const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open')!;
         stock.validateRows.mockClear();
-        await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'yes' } as any));
+        await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: YES } as any));
         expect(stock.validateRows).toHaveBeenCalledTimes(1);
-        expect((stock.validateRows.mock.calls as any[])[0][1].decisions).toMatchObject({ [D17]: 'yes' });
+        expect((stock.validateRows.mock.calls as any[])[0][1].decisions).toMatchObject({ [`${D17}:stock`]: YES });
       });
 
       it('doble conteo: cada cuenta tiene su tarjeta y su respuesta, y se van por separado', async () => {
@@ -1351,6 +1371,12 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(w.decisions.toView(beside as any).requires_typed_confirmation).toBe(true);
       expect(w.decisions.requiresTypedConfirmation('opening_exists', 'replace:41+0a1b2c3d')).toBe(true);
       expect(w.decisions.requiresTypedConfirmation('opening_exists', 'skip')).toBe(false);
+    });
+
+    it('«No está en el archivo» con saldo en su grupo (§6.4): cargar así pide CARGAR; los lados de las cuentas, no', async () => {
+      const w = build({ handlers: [products, balances] });
+      expect(['absent_ok:0a1b2c3d', 'load_anyway', 'sides_ok:0a1b2c3d', 'discount', 'not_in_file'].map((v) => w.decisions.requiresTypedConfirmation('opening_double_count', v)))
+        .toEqual([true, true, false, false, false]);
     });
 
     it('inventario inicial (§6.5.1): elegir otras cargas de la tarjeta no pide CARGAR, pero vuelve a preguntar con sus cifras; una que no muestra, no', async () => {

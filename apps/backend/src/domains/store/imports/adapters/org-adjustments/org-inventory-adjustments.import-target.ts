@@ -28,11 +28,11 @@ import type {
 } from '../../contracts/import-target-handler.types';
 import { PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../../staging/staging.types';
-import { subledgersStoresOfRun, type SubledgersStores } from '../import-subledgers-answer';
+import { isSubledgersYes, subledgersStoresOfRun, type SubledgersStores } from '../import-subledgers-answer';
 import {
   INVENTORY_ADJUSTMENT_IMPORT_FIELDS,
   INVENTORY_APPROVAL_DECISION,
-  INVENTORY_NO_ENTRY_DECISION,
+  INVENTORY_SUBLEDGERS_KEY,
   ImportApprovalRequiredError,
   InventoryAdjustmentsImportTarget,
   decisionReader,
@@ -229,8 +229,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   override readonly revertPermission =
     IMPORT_TARGET_PERMISSIONS.org_inventory_adjustments.revert as readonly string[];
 
-  /** The opening balances, once registered (D17). */
-  private readonly balances: NonNullable<ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[4]>;
   /** Catalog of the page each transaction is writing: its stores share it. */
   private readonly pages = new WeakMap<object, OrgCatalog>();
   /** Until when the accounts of a store (`organization:store`) are known to work. */
@@ -248,7 +246,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     requests?: ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[5],
   ) {
     super(prisma, adjustments, reversal, undefined, opening, requests);
-    this.balances = opening ?? (() => null);
   }
 
   // ── Tenant of a row ────────────────────────────────────────────────────────
@@ -275,15 +272,13 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return (await this.productStores(db, organizationId, [productId])).get(productId) ?? runStoreId;
   }
 
-  protected override stockStoreId(): number | null {
-    return RequestContextService.getStoreId() ?? null;
+  /** Its products are not of the import: the next try asks again. */
+  protected override get openingRetry(): string {
+    return 'Vuelve a intentar esta fila y responde otra vez';
   }
 
-  /** Of the store that holds the stock: only its own balance may already include it. */
-  protected override async asksSubledgers(tenant: { store_id: number; organization_id: number }, runId: number): Promise<boolean> {
-    const store = this.stockStoreId();
-    const card = await this.balances()?.subledgersCard(tenant, runId, [store]);
-    return !!card?.details.stores?.some(({ id }) => id === store);
+  protected override stockStoreId(): number | null {
+    return RequestContextService.getStoreId() ?? null;
   }
 
   /**
@@ -325,7 +320,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
 
   /** «Sí» of D17 is only about the stores its card named. */
   protected override async emitsInPreview(db: Db, scope: ImportValidateScope, location: LocationRow): Promise<boolean> {
-    if (scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value) return true;
+    if (!isSubledgersYes(scope.decisions?.[INVENTORY_SUBLEDGERS_KEY])) return true;
     if (scope.run_id === undefined) return false;
     const key = 'org_stock_answered';
     let stores = scope.pass?.get(key) as SubledgersStores | null | undefined;
@@ -862,7 +857,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
       const unit_cost = values.unit_cost ?? costs.of(product);
       out.initial.push({
         table_id, row_id, store_id, sku: values.sku, location_id: location.id, quantity: values.quantity, unit_cost,
-        emits: subledgersAnswer(answers, store_id) !== INVENTORY_NO_ENTRY_DECISION.value,
+        emits: !isSubledgersYes(subledgersAnswer(answers, store_id)),
       });
       costs.receive(product, location, values.quantity, unit_cost, shared);
     }

@@ -46,7 +46,7 @@ import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm
 import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
 import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-opening.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
-import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
+import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysTaxNotApproved } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
@@ -65,6 +65,7 @@ import {
   IMPORT_SUBLEDGERS_KIND,
   ImportStagingDecisionsService,
   decisionColumn,
+  type StagingDecisionRecord,
 } from './import-staging-decisions.service';
 import {
   IMPORT_LOOKUPS,
@@ -223,21 +224,19 @@ const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPEN
 
 /** Opening receivables, payables (u3-12) and customer balances (u6-09), and what each one looks at in the other tables of the run. */
 const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
-  receivables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
-  payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers'],
+  // Another sheet of the same portfolio: the two share what the historical entries leave.
+  receivables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers', 'receivables_opening'],
+  payables_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'suppliers', 'payables_opening'],
   wallets_opening: ['chart_of_accounts', OPENING_TARGET, ENTRIES_TARGET, 'customers'],
 };
 const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
 
 /** The opening balance target says whether the run has to ask D17 (§6.4). */
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCards'>;
 
 const WALLETS_TARGET = 'wallets_opening';
 /** The target of the customer balances says what to ask about the advances (§18.6.1). */
 type AsksAdvances = Pick<WalletsOpeningImportTarget, 'advancesCards'>;
-
-/** The organization stock target says to which stores its initial stock goes (u5-25). */
-type PlacesStock = Pick<OrgInventoryAdjustmentsImportTarget, 'initialStockStores'>;
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
@@ -660,7 +659,7 @@ export class ImportStagingValidationService {
     checkpoint?: () => Promise<void>,
     { answered = false, stock = true } = {},
   ): Promise<void> {
-    const asked = (await this.syncSubledgersCard(run)) || answered;
+    const asked = (await this.syncSubledgersCards(run)) || answered;
     // With another answer, no sheet keeps what it said before.
     const from = asked ? null : table;
     const sheets = (await this.prisma.import_tables.findMany({
@@ -668,6 +667,7 @@ export class ImportStagingValidationService {
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
+    let again = false;
     for (const sheet of sheets) {
       if (from && !stock) break;
       // It creates nothing: only the answer of D17 changes what its rows say.
@@ -675,8 +675,11 @@ export class ImportStagingValidationService {
       if (from && (sheet.id === from.id || (isInitialStockSheet(from) && sheet.id < from.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
+      again = true;
     }
     if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
+    // Those sheets may load another amount now. An answer that no longer holds leaves its card open: nothing loads until it is answered.
+    if (again) await this.syncSubledgersCards(run);
     // Before the portfolio, which asks about what they leave in its account.
     if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
     else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
@@ -710,25 +713,27 @@ export class ImportStagingValidationService {
   }
 
   /**
-   * Card D17 (§6.4): «¿Tus saldos contables ya incluyen el inventario y la
-   * cartera?», once for the whole run. Opened, refreshed or withdrawn when a
-   * table changes. Returns whether the answer in force is another one.
+   * Cards D17 (§6.4): «¿Tus saldos contables ya incluyen el inventario?», and
+   * the same of the receivables and of the payables, once each for the whole
+   * run. Opened, refreshed or withdrawn when a table changes. Returns whether
+   * an answer in force is another one.
    */
-  private async syncSubledgersCard(run: StagingRunRecord): Promise<boolean> {
+  private async syncSubledgersCards(run: StagingRunRecord): Promise<boolean> {
     const target = this.registry.get(OPENING_TARGET) as unknown as Partial<AsksSubledgers> | undefined;
-    if (!target?.subledgersCard) return false;
-    const before = await this.decisions.find(run.id, null, IMPORT_SUBLEDGERS_KIND);
-    const answer = before ? this.decisions.toView(before).chosen : null;
-    const stock = this.registry.get(ORG_STOCK_TARGET) as unknown as Partial<PlacesStock> | undefined;
-    const stores = await stock?.initialStockStores?.(run);
+    if (!target?.subledgersCards) return false;
+    const answersOf = (cards: readonly StagingDecisionRecord[]): string =>
+      JSON.stringify(cards.map((card) => this.decisions.toView(card)).flatMap(({ column, chosen }) => (chosen ? [[column, chosen]] : [])).sort());
+    const before = await this.decisions.ofRun(run.id, [IMPORT_SUBLEDGERS_KIND]);
     const tenant = { store_id: run.store_id, organization_id: run.organization_id };
-    const card = await target.subledgersCard(tenant, run.id, stores);
-    if (!card) {
-      if (before) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND);
-      return !!answer;
+    const cards = await target.subledgersCards(tenant, run.id, await subledgersPlaces(this.registry, run), () => comingSubledgers(this.registry, run));
+    for (const card of before) {
+      const column = decisionColumn(card.suggested);
+      if (!cards.some((c) => c.column === column)) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND, column);
     }
-    const saved = await this.decisions.ensure(run, { kind: IMPORT_SUBLEDGERS_KIND, table_id: null, impact: 'high', suggested_by: 'rule', ...card });
-    return (this.decisions.toView(saved).chosen ?? null) !== (answer ?? null);
+    for (const card of cards) {
+      await this.decisions.ensure(run, { kind: IMPORT_SUBLEDGERS_KIND, table_id: null, impact: 'high', suggested_by: 'rule', ...card });
+    }
+    return answersOf(await this.decisions.ofRun(run.id, [IMPORT_SUBLEDGERS_KIND])) !== answersOf(before);
   }
 
   /**

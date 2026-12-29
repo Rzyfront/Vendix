@@ -39,6 +39,8 @@ export interface RecordedAmount {
   third_party_tax_id: string | null;
   third_party_name: string | null;
   net: Decimal;
+  /** AAAA-MM-DD of the latest of those entries. */
+  until?: string;
 }
 
 /** One row of the balance that would load. */
@@ -53,7 +55,7 @@ export interface RecordedAccount {
   name: string;
   net: Decimal;
   sources: ReadonlySet<RecordedSource>;
-  /** Leaves of the file below it: the options of its selector. */
+  /** Leaves of the file below it or, without any, the ones of its same 4 digits: the options of its selector. */
   options: string[];
   /** Leaf of the file it is compared with; `null` = none yet, or not in the file. */
   leaf: string | null;
@@ -83,6 +85,11 @@ export function isBelow(code: string, above: string, parentOf: (code: string) =>
   return false;
 }
 
+/** Digits of the account two subaccounts of the same thing share (143501 and 143505). */
+export const ACCOUNT_GROUP_DIGITS = 4;
+export const sameGroup = (code: string, other: string): boolean =>
+  code.length >= ACCOUNT_GROUP_DIGITS && other.length >= ACCOUNT_GROUP_DIGITS && code.slice(0, ACCOUNT_GROUP_DIGITS) === other.slice(0, ACCOUNT_GROUP_DIGITS);
+
 /**
  * Each recorded account against the leaves of the file:
  * 1. it is one of them → that one;
@@ -90,6 +97,8 @@ export function isBelow(code: string, above: string, parentOf: (code: string) =>
  * 3. several or none → `asks`, until `chosen` names a leaf or {@link NOT_IN_FILE}.
  * `empty`: leaves the file brings at zero. They answer for an account when no
  * leaf with a balance does, and are offered when the person has to say it.
+ * Without any below, the ones that share its 4 digits are offered (143501 for
+ * 143505, PERLA-CARTERA N2): the person picks, also when there is only one.
  */
 export function attributeRecorded(
   recorded: readonly RecordedAmount[],
@@ -118,6 +127,7 @@ export function attributeRecorded(
     const options = all.filter((leaf) => isBelow(leaf, code, parentOf));
     const only = below.length === 1 ? below[0] : options.length === 1 ? options[0] : null;
     if (only) return { ...own, options, leaf: only, how: 'only_below' };
+    if (options.length === 0) options.push(...all.filter((leaf) => sameGroup(leaf, code)));
     const answer = chosen(code);
     if (answer === NOT_IN_FILE) return { ...own, options, leaf: null, how: 'absent' };
     if (answer && options.includes(answer)) return { ...own, options, leaf: answer, how: 'chosen' };
