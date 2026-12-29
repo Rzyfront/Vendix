@@ -764,8 +764,16 @@ export function judgeDraftLineSnapshot(
     .dividedBy(divisor)
     .minus(toDecimal(item?.discount_amount ?? 0));
 
+  // El MISMO neto que calculó el motor al guardar: truncado a centavos. Con el
+  // valor crudo el núcleo redondea, y una cantidad decimal (1,3333 × 45.990)
+  // esperaba un centavo que el motor nunca guarda (QUI-1490).
   const kernel = absorbInclusiveLine({
-    gross,
+    gross: dianLineExtension({
+      quantity: item?.quantity ?? 0,
+      unit_price: item?.unit_price ?? 0,
+      discount_amount: item?.discount_amount ?? 0,
+      price_unit_quantity: item?.price_unit_quantity,
+    }),
     quantity: item?.quantity ?? 0,
     unit_price: item?.unit_price ?? 0,
     discount_amount: item?.discount_amount ?? 0,
