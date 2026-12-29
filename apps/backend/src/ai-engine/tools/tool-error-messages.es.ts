@@ -1020,6 +1020,10 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   KITCHEN_TICKET_NOT_FOUND: 'Ticket de cocina no encontrado.',
   CASH_REGISTER_DISABLE_001:
     'No se puede deshabilitar la caja registradora: hay sesiones de caja abiertas. Ciérralas en Finanzas › Cajas antes de continuar.',
+  CASH_REGISTER_OPEN_SESSION_001:
+    'La caja tiene un turno abierto. Ciérralo antes de desactivarla.',
+  CASH_REGISTER_CODE_INACTIVE_001:
+    'Ese código es de una caja desactivada. Actívala de nuevo o usa otro código.',
   CASH_SESSION_EXPECTED_STALE_001:
     'El efectivo esperado cambió mientras contabas el arqueo. Revisa el resumen actualizado antes de cerrar la caja.',
   PLATFORM_FISCAL_SCOPE_MISSING:

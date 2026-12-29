@@ -11486,6 +11486,18 @@ export const ErrorCodes = {
       'Cannot disable the cash register module while the store has open cash register sessions',
   },
 
+  // Caja registradora — desactivar y volver a activar una caja (QUI-1509).
+  CASH_REGISTER_OPEN_SESSION_001: {
+    code: 'CASH_REGISTER_OPEN_SESSION_001',
+    httpStatus: 409,
+    devMessage: 'Cannot deactivate a cash register with an open session',
+  },
+  CASH_REGISTER_CODE_INACTIVE_001: {
+    code: 'CASH_REGISTER_CODE_INACTIVE_001',
+    httpStatus: 409,
+    devMessage: 'The code belongs to a deactivated cash register of the store',
+  },
+
   // Caja registradora — cierre contra un esperado rancio (QUI-572).
   // 409 y no 422: el payload es válido; lo que cambió es el estado del
   // servidor entre que el operario leyó la cifra y pulsó cerrar.
