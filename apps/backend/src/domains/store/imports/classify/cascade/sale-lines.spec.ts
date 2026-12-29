@@ -90,4 +90,51 @@ describe('Ventas anteriores en dos hojas · cascada real (u6-06)', () => {
     const stock: Sheet = { name: 'Productos', rows: [['SKU', 'Nombre', 'Precio de venta', 'Existencias'], ['A-1', 'Café', '1000', '5'], ['A-2', 'Té', '500', '3']] };
     expect((await classify([sales, stock]))[1]).toMatchObject({ target: { key: 'products' } });
   });
+
+  describe('un catálogo con sus filas numeradas no es de ventas', () => {
+    const numbers = Array.from({ length: 30 }, (_, i) => String(i + 1));
+    const plain: Sheet = { name: 'Ventas', rows: [HEADS, ...numbers.map((n, i) => [n, '2025-03-01', String(52123450 + i), `Cliente ${n}`, '3000', 'Ana'])] };
+    const list = (name: string, headers: string[], own: string[]): Sheet => ({
+      name,
+      rows: [headers, ...own.map((n, i) => [n, `A-${i}`, `Producto ${i}`, ...headers.slice(3).map((header, at) => (header === 'Categoría' ? 'Bebidas' : String(1000 * (at + 1) + i)))])],
+    });
+    const gap = ['1', '2', '4', '5', '6', '7'];
+
+    it.each<[string, string[], string[]]>([
+      ['Productos', ['No.', 'SKU', 'Nombre', 'Precio de venta', 'Existencias'], gap],
+      ['Productos', ['No.', 'Código', 'Producto', 'Precio', 'Cantidad'], gap],
+      ['Inventario', ['N°', 'Referencia', 'Descripción', 'Cantidad', 'Precio venta'], ['3', '1', '5', '2', '6', '4']],
+      ['Productos', ['No.', 'SKU', 'Nombre', 'Costo', 'Precio de venta', 'Existencias', 'Categoría'], gap],
+      ['Productos', ['No.', 'SKU', 'Nombre', 'Existencias', 'Precio de venta'], ['1', '2', '4', '5', '7']],
+      ['Inventario', ['No.', 'SKU', 'Nombre', 'Existencias', 'Precio de venta'], ['5', '4', '3', '2', '1']],
+      ['Productos', ['Orden', 'SKU', 'Nombre', 'Existencias', 'Precio de venta'], ['3', '1', '2', '5']],
+      ['Productos', ['Número', 'SKU', 'Nombre', 'Existencias', 'Precio de venta'], ['10', '11', '12']],
+      ['Productos', ['Consecutivo', 'SKU', 'Nombre', 'Precio de venta', 'Cantidad'], ['5', '2', '9']],
+      ['Hoja2', ['No.', 'SKU', 'Nombre', 'Existencias', 'Precio de venta'], gap],
+    ])('«%s» con %j queda como si estuviera sola, y se puede elegir su módulo', async (name, headers, own) => {
+      const sheet = list(name, headers, own);
+      const [[alone], next] = [await classify([sheet]), await classify([sheet, plain])];
+      expect(next[1].unsupported_kind).toBe('historical_sales');
+      expect(next[0]).toEqual(alone);
+      expect((await classify([sheet, plain], { person_targets: { '1|s0': 'products' } }))[0]).toMatchObject({ target: { key: 'products', decided_by: 'user' } });
+    });
+
+    it.each(['No.', 'N°', 'Número', 'Orden', 'Consecutivo'])('sin otra seña, «%s» se pregunta, y vale lo que la persona elija', async (header) => {
+      const sheet = list('Hoja2', [header, 'SKU', 'Nombre', 'Precio de venta', 'Cantidad'], ['5', '2', '9']);
+      const [asked] = await classify([sheet, plain]);
+      isAsked(asked);
+      expect(asked.target.key).toBeNull();
+      const card = asked.decisions.find((d) => d.kind === 'target')!;
+      expect(card.options.map((o) => o.value)).toContain('products');
+      expect((await classify([sheet, plain], { person_targets: { '1|s0': 'products' } }))[0]).toMatchObject({ target: { key: 'products', decided_by: 'user' } });
+      const [chosen] = await classify([sheet, plain], { person_targets: { '1|s0': 'unsupported:historical_sales' } });
+      expect(chosen.unsupported_kind).toBe('historical_sales');
+    });
+
+    it('con otra seña sí es de las ventas: el número se repite, o dice «Factura»', async () => {
+      const columns = ['SKU', 'Nombre', 'Precio de venta', 'Cantidad'];
+      isSales((await classify([list('Hoja2', ['No.', ...columns], ['5', '5', '2', '9']), plain]))[0]);
+      isSales((await classify([list('Hoja2', ['No. factura', ...columns], ['5', '2', '9']), plain]))[0]);
+    });
+  });
 });

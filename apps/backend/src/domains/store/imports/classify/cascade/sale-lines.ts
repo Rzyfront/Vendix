@@ -1,11 +1,15 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { SalesHistoryColumns, saleKey } from '../../archive/sales-history/sales-history-columns';
 import type { CascadeTableInput, CascadeTableResult } from './cascade.types';
-import { mentionsSupplier, tableNameOf } from './signatures';
+import { isListSheet, mentionsSupplier, tableNameOf } from './signatures';
 
 /** Of what the numbers of the products have to be among the ones of the sales: a few in common may be chance. */
 const MIN_SHARED = 0.5;
 const PURCHASES = /compra|proveedor/i;
+/** What there is of a product today is of a list, not of what was sold. */
+const ON_HAND = /\b(existencias?|exist|stock|stk|inventario|disponibles?)\b/;
+/** «Productos vendidos», «Productos por factura»: a list only by its first word. */
+const SOLD = /\b(vendid[oa]s?|ventas?|facturas?|facturad[oa]s?|detalles?)\b/;
 
 interface Numbered {
   columns: SalesHistoryColumns;
@@ -25,6 +29,13 @@ function numbered(table: CascadeTableInput): Numbered | null {
   return { columns, numbers };
 }
 
+export interface SaleLineTables {
+  /** They are past sales. */
+  sales: Set<string>;
+  /** They may be, or a list with its rows numbered: the person says. */
+  asked: Set<string>;
+}
+
 /**
  * The sheets with the products of past sales (§18.3, u6-06): «Factura, SKU,
  * Producto, Cantidad, Precio» says nothing of when nor to whom, so on its own
@@ -32,33 +43,37 @@ function numbered(table: CascadeTableInput): Numbered | null {
  * past sales, and with its same numbers, it is one of them. If its numbers are
  * also of purchases to suppliers, nobody decides.
  *
+ * A list of products next to the sales is never one of them, however its rows
+ * are numbered. And «No.» may count the rows of anything: it takes a second
+ * sign, a number of several rows or one with letters.
+ *
  * Only the sample of each sheet is compared.
  */
-export function saleLineTables(tables: readonly CascadeTableInput[], results: readonly CascadeTableResult[]): Set<string> {
+export function saleLineTables(tables: readonly CascadeTableInput[], results: readonly CascadeTableResult[]): SaleLineTables {
   const kindOf = new Map(results.map((result) => [result.table_id, result.unsupported_kind]));
   const heads = tables.filter((table) => ['historical_sales', 'purchases_history'].includes(kindOf.get(table.table_id) ?? ''));
-  const found = new Set<string>();
+  const found: SaleLineTables = { sales: new Set(), asked: new Set() };
   const numbersOf = new Map(heads.map((head) => [head, new Set(numbered(head)?.numbers.flatMap((number) => number ?? []))]));
   if (!heads.some((table) => kindOf.get(table.table_id) === 'historical_sales')) return found;
   for (const table of tables) {
     if (heads.includes(table) || !table.table) continue;
     const others = heads.filter((head) => head.source_id === table.source_id);
     if (others.length === 0) continue;
-    const headers = table.table.columns.map((c) => c.header);
-    if (headers.some(mentionsSupplier) || headers.some((header) => PURCHASES.test(headerKey(header))) || PURCHASES.test(table.sheet_name ?? tableNameOf(table.locator) ?? '')) continue;
+    const headers = table.table.columns.map((c) => headerKey(c.header));
+    const sheet = table.sheet_name ?? tableNameOf(table.locator) ?? '';
+    if (table.table.columns.some((c) => mentionsSupplier(c.header)) || [...headers, sheet].some((name) => PURCHASES.test(name))) continue;
+    if (headers.some((header) => ON_HAND.test(header)) || (isListSheet(sheet) && !SOLD.test(headerKey(sheet)))) continue;
     const lines = numbered(table);
     if (!lines?.columns.hasLines) continue;
     const own = lines.numbers.filter((number) => number !== null);
     // «No.» that counts the rows: 1, 2, 3…
     if (own.length === 0 || (own.length > 1 && lines.numbers.every((number, at) => number?.[0] === String(at + 1)))) continue;
-    const shares = (head: CascadeTableInput): boolean => {
-      const theirs = numbersOf.get(head)!;
-      const distinct = new Map(own.map((number) => [number[0], number]));
-      const shared = [...distinct.values()].filter((number) => number.some((key) => theirs.has(key)));
-      return shared.length >= distinct.size * MIN_SHARED;
-    };
-    const kinds = new Set(others.filter(shares).map((head) => kindOf.get(head.table_id)));
-    if (kinds.size === 1 && kinds.has('historical_sales')) found.add(table.table_id);
+    const distinct = new Map(own.map((number) => [number[0], number]));
+    const sharedWith = (head: CascadeTableInput) => [...distinct.values()].filter((number) => number.some((key) => numbersOf.get(head)!.has(key)));
+    const matching = others.filter((head) => sharedWith(head).length >= distinct.size * MIN_SHARED);
+    if (matching.length === 0 || matching.some((head) => kindOf.get(head.table_id) !== 'historical_sales')) continue;
+    const sure = !lines.columns.genericNumber || distinct.size < own.length || matching.some((head) => sharedWith(head).some(([key]) => /[A-Z]/.test(key)));
+    (sure ? found.sales : found.asked).add(table.table_id);
   }
   return found;
 }

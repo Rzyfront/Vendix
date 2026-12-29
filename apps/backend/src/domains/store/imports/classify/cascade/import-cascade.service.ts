@@ -339,7 +339,7 @@ export class ImportCascadeService {
     // The products of past sales in a sheet of their own (§18.3, u6-06): as any
     // other history, no module takes them and nobody is asked.
     const sold = saleLineTables(input.tables, results);
-    for (const w of work.filter(({ input: table, rule }) => sold.has(table.table_id) && !rule.profile)) {
+    for (const w of work.filter(({ input: table, rule }) => sold.sales.has(table.table_id) && !rule.profile)) {
       const at = results.findIndex((r) => r.table_id === w.input.table_id);
       results[at] = {
         ...this.unsupportedResult(emptyResult(w.input), 'historical_sales', 'rule'),
@@ -347,6 +347,13 @@ export class ImportCascadeService {
         stock_history: true,
       };
       work.splice(work.indexOf(w), 1);
+    }
+    // «No.» may be the number of the sale or count the rows of a list: what the person already said stays.
+    for (const [at, w] of work.entries()) {
+      if (!sold.asked.has(w.input.table_id) || w.rule.profile || w.targetBy === 'user') continue;
+      const { candidates } = w.rule;
+      const open = { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates, undecided: true } as const;
+      work[at] = this.startWork(w.input, open, specs);
     }
 
     // ── C ──
