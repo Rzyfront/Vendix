@@ -61,7 +61,11 @@ const EMAIL = [
 const LINK = [
   /\b(https?|ftp)\s*:\s*\/\//,
   /\bwww\s*\./,
-  /[a-z0-9-]\.(com|co|net|org|edu|gov|info|biz|online|store|shop|site|io|app|dev|xyz|ly)(?![a-z0-9])/,
+  /[a-z0-9-]\.(com|co|net|org|edu|gov|info|biz|online|store|shop|site|io|app|dev|xyz|ly|link|tv|club|be|page)(?![a-z0-9])/,
+  // «me», «la» y «es» también empiezan frase cuando falta el espacio («Fácil.Me gustó»):
+  // son enlace si no sigue otra palabra o si antes se invita a entrar.
+  /[a-z0-9-]\.(me|la|es)(?![a-z0-9])(?![^\S\n]+["«“¿¡(]*[a-z0-9])/,
+  /\b(sigue(me|nos) en|entra (a|en)|visita(me|nos)?|mira|pagina|web|link|enlace)[\s:]+[a-z0-9-]+\.(me|la|es)(?![a-z0-9])/,
   /[a-z0-9-]\.[a-z]{2,}\/[a-z0-9]/,
   /\b(punto|dot)\s+(com|net|org|co)\b/,
 ];
@@ -70,11 +74,25 @@ const LONG_NUMBER = /\p{Nd}(?:(?:,|[\s.\-_()/*+]{0,3})\p{Nd}){6,}/u;
 const DOCUMENT =
   /\b(cc|c\.\s?c\.?|cedula|nit|pasaporte|dni|tarjeta de identidad)[^a-z0-9]{0,6}(?:(?:numero|nro|num|no|es|de|la|mi|n)\b[^a-z0-9]{0,4}){0,3}[a-z]{0,3}\d(?:[.\-\s]?\d){4,}/;
 
-/** Plata y fechas no son un dato personal: «$ 1.250.000», «29/12/2026». */
-function withoutMoneyAndDates(text: string): string {
+/**
+ * Un monto de hasta nueve cifras, con o sin centavos. Con diez ya puede ser un celular o
+ * una cédula, aunque lleve «$» o «pesos».
+ */
+const AMOUNT =
+  /(?:\d{1,3}(?:(?:\.\d{3}){1,2}(?:,\d{1,2})?|(?:,\d{3}){1,2}(?:\.\d{1,2})?)|\d{1,7}[.,]\d{1,2}|\d{1,8})/
+    .source;
+const MONEY = [
+  new RegExp(`\\$\\s?${AMOUNT}(?![.,]?\\d)`, 'g'),
+  new RegExp(`(?<![\\d.,])${AMOUNT}\\s*(?:pesos|cop)\\b`, 'g'),
+];
+
+/** La plata no es un dato personal: «$ 1.250.000», «80.000 pesos». */
+const withoutMoney = (text: string): string =>
+  MONEY.reduce((rest, pattern) => rest.replace(pattern, ' plata '), text);
+
+/** Las fechas tampoco: «29/12/2026». */
+function withoutDates(text: string): string {
   return text
-    .replace(/\$\s?(?:\d{1,3}(?:[.,]\d{3})+|\d{1,8})(?!\d)/g, ' plata ')
-    .replace(/(?<![\d.,])(?:\d{1,3}(?:[.,]\d{3})+|\d{1,8})\s*(?:pesos|cop)\b/g, ' plata ')
     .replace(/(?<!\d)\d{1,2}([/-])\d{1,2}\1(?:19|20)\d{2}(?!\d)/g, ' fecha ')
     .replace(/(?<!\d)(?:19|20)\d{2}-\d{1,2}-\d{1,2}(?!\d)/g, ' fecha ');
 }
@@ -87,11 +105,13 @@ export function communityTextProblem(text: string, author?: PersonName | null): 
   if (has(HTML)) return COMMUNITY_TEXT_PROBLEMS.html;
   if (has(EMAIL)) return COMMUNITY_TEXT_PROBLEMS.email;
   if (has(LINK)) return COMMUNITY_TEXT_PROBLEMS.link;
-  const digits = withoutMoneyAndDates(probe).replace(
+  const digits = withoutDates(probe).replace(
     /\b(cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b/g,
     (word) => NUMBER_WORDS[word],
   );
-  if (LONG_NUMBER.test(digits) || DOCUMENT.test(digits)) return COMMUNITY_TEXT_PROBLEMS.number;
+  // El documento va antes de quitar la plata: «cc 10.001.000 pesos» sigue siendo una cédula.
+  if (DOCUMENT.test(digits) || LONG_NUMBER.test(withoutMoney(digits)))
+    return COMMUNITY_TEXT_PROBLEMS.number;
   return mentionsFullName(text, author) ? COMMUNITY_TEXT_PROBLEMS.name : null;
 }
 

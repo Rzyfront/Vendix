@@ -17,7 +17,6 @@ import { excerpt, readCommunityText, type PersonName } from './community-text';
 import type { LearningQuestionDto } from './dto/learning-community.dto';
 
 const COMMENTS_PAGE = 20;
-const ANSWERED_MAX = 100;
 const PENDING_MAX = 20;
 /** Pantalla de Súper Admin a la que lleva el aviso de una pregunta. */
 export const LEARNING_INBOX_PATH = '/super-admin/learning-routes/questions';
@@ -70,6 +69,7 @@ export class LearningCommunityService {
     private readonly platform: PlatformNotificationsService,
   ) {}
 
+  /** Con `cursor` solo se piden más comentarios: las preguntas ya llegaron con la primera. */
   async view(
     session: LearningSession,
     routeId: number,
@@ -85,18 +85,22 @@ export class LearningCommunityService {
         select: { stars: true },
       }),
       this.comments(routeId, me, cursor),
-      this.prisma.learning_route_questions.findMany({
-        where: { route_id: routeId, learner_id: me.id, status: 'pending' },
-        orderBy: [...NEWEST],
-        take: PENDING_MAX,
-        select: QUESTION_SELECT,
-      }),
-      this.prisma.learning_route_questions.findMany({
-        where: { route_id: routeId, status: 'answered' },
-        orderBy: [{ answered_at: 'desc' }, { id: 'desc' }],
-        take: ANSWERED_MAX,
-        select: QUESTION_SELECT,
-      }),
+      cursor
+        ? []
+        : this.prisma.learning_route_questions.findMany({
+            where: { route_id: routeId, learner_id: me.id, status: 'pending' },
+            orderBy: [...NEWEST],
+            take: PENDING_MAX,
+            select: QUESTION_SELECT,
+          }),
+      // Sin tope: lo respondido lo ven siempre todos, y cada una la respondió una persona.
+      cursor
+        ? []
+        : this.prisma.learning_route_questions.findMany({
+            where: { route_id: routeId, status: 'answered' },
+            orderBy: [{ answered_at: 'desc' }, { id: 'desc' }],
+            select: QUESTION_SELECT,
+          }),
     ]);
     return {
       me: { alias: me.alias },

@@ -102,7 +102,7 @@ Tienda, en `/api/store/help/learning-routes/:id`:
 
 | Método | Ruta | Recibe | Devuelve |
 | --- | --- | --- | --- |
-| GET | `/community` | `cursor?` | `LearningCommunity` |
+| GET | `/community` | `cursor?` | `LearningCommunity`; con `cursor` solo trae más comentarios (`questions` vacío) |
 | PUT | `/rating` | `{ stars }` de 1 a 5 | `LearningRatingSummary` |
 | POST | `/comments` | `{ body }` | `LearningComment` |
 | DELETE | `/comments/:publicId` | | |
@@ -141,6 +141,7 @@ Súper Admin, en `/api/superadmin/learning-routes`:
 - [ ] T6 Cierre de punta a punta (`rutas-cierre`)
 
 ## Log
+- 2026-12-29 · Comunidad, corrección 1: el filtro reconoce más enlaces y no toma por plata un número de diez cifras; responder una pregunta oculta ya no la publica; las respondidas se ven todas, sin tope.
 - 2026-12-29 · Comunidad: calificaciones, comentarios, preguntas, bandeja de Súper Admin, avisos y borrador con IA. Para el cierre: enlazar el panel desde el visor y la página de comunidad desde la ruta.
 - 2026-12-29 · Corrección 1: examen sin respuestas hacia la tienda, con calificación en el servidor y resultado guardado; tiempo con videos en bloque; borrado de videos en uso; voz atrasada; estado del comentario para Súper Admin.
 - 2026-12-29 · Base lista. La migración corrió dos veces seguidas en un Postgres 15 desechable, con una serie anterior adentro que quedó igual, y el resultado coincide con el esquema de Prisma.

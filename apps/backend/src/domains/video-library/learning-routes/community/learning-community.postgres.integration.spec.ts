@@ -432,10 +432,40 @@ describeDestructiveE2E('Comunidad de las rutas contra Postgres real (QUI-1503)',
     expect(asked!.slide_title).toBe('Vieja');
     await expect(answer(asked!.id, 'x', true)).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
     await inbox.hideQuestion(asked!.id);
-    expect((await inbox.showQuestion(asked!.id)).data).toMatchObject({ status: 'pending' });
+    // Quien tenía la bandeja abierta desde antes no la publica al responder.
+    await expect(answer(asked!.id, 'Sí.')).rejects.toMatchObject({
+      errorCode: 'SYS_CONFLICT_001',
+      response: expect.objectContaining({ message: expect.stringContaining('ocultó') }),
+    });
+    expect((await view(betoThere(), route)).questions).toEqual([]);
+    expect(storeOut).toEqual([]);
+    expect((await inbox.showQuestion(asked!.id)).data).toMatchObject({
+      status: 'pending',
+      answer: null,
+    });
     await expect(ask(anaHere(), route, '¿Otra?', randomUUID())).rejects.toMatchObject({
       errorCode: 'SYS_VALIDATION_001',
     });
+  });
+
+  it('las respondidas se ven todas, y «ver más comentarios» no las vuelve a mandar', async () => {
+    const route = await newRoute();
+    const learner = await learners.ensure({ user_id: beto, store_id: shopB });
+    const at = new Date();
+    await prisma.learning_route_questions.createMany({
+      data: Array.from({ length: 130 }, (_, i) => ({
+        route_id: route,
+        learner_id: learner.id,
+        body: `P${i}`,
+        answer: 'Sí.',
+        status: 'answered',
+        created_at: at,
+        answered_at: at,
+      })),
+    });
+    const comment = await say(anaHere(), route, 'Corta.');
+    expect((await view(anaHere(), route)).questions).toHaveLength(130);
+    expect((await view(anaHere(), route, comment!.id)).questions).toEqual([]);
   });
 
   it('Súper Admin oculta y devuelve un comentario', async () => {

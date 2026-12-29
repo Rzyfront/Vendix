@@ -21,7 +21,10 @@ describe('Comunidad de las rutas en Súper Admin (QUI-1503)', () => {
       UserRole.SUPER_ADMIN,
     ]);
     const { prototype } = LearningCommunityAdminController;
-    for (const name of Object.getOwnPropertyNames(prototype)) {
+    // `constructor` es la clase misma, que sí lleva el rol.
+    const handlers = Object.getOwnPropertyNames(prototype).filter((name) => name !== 'constructor');
+    expect(handlers.length).toBeGreaterThan(0);
+    for (const name of handlers) {
       const handler = prototype[name as keyof typeof prototype];
       expect(Reflect.getMetadata(ROLES_KEY, handler)).toBeUndefined();
     }

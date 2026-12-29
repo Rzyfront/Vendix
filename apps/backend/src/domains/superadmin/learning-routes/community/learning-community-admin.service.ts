@@ -141,9 +141,13 @@ export class LearningCommunityAdminService {
       this.refuse('Quita el nombre de quien preguntó: esta respuesta la ven todas las tiendas.');
 
     const now = new Date();
-    // La condición va en la escritura: si dos responden a la vez, solo entra una.
+    // La condición va en la escritura: si dos responden a la vez, solo entra una; y si
+    // alguien la ocultó mientras tanto, responderla no la publica.
     const { count } = await this.prisma.learning_route_questions.updateMany({
-      where: { id: question.id, answered_at: dto.edit ? { not: null } : null },
+      where: {
+        id: question.id,
+        ...(dto.edit ? { answered_at: { not: null } } : { status: 'pending', answered_at: null }),
+      },
       data: {
         answer,
         answered_by_id: adminId,
@@ -151,13 +155,17 @@ export class LearningCommunityAdminService {
         ...(!dto.edit && { status: 'answered', answered_at: now }),
       },
     });
-    if (!count)
+    if (!count) {
+      const { answered_at } = await this.question(publicId);
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
         dto.edit
           ? 'Esa pregunta todavía no tiene respuesta.'
-          : 'Otra persona del equipo ya respondió esta pregunta. Actualiza la bandeja para verla.',
+          : answered_at
+            ? 'Otra persona del equipo ya respondió esta pregunta. Actualiza la bandeja para verla.'
+            : 'Otra persona del equipo ocultó esta pregunta. Vuelve a mostrarla para responderla.',
       );
+    }
     if (!dto.edit) await this.notifyAsker(question, answer);
     return toInboxItem(await this.question(publicId));
   }
