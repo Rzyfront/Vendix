@@ -252,6 +252,7 @@ export interface ImportHistoryItem {
               class="with-vex"
               icon="history"
               [title]="copy.emptyTitle"
+              [description]="copy.emptyDescription"
               [showActionButton]="false"
               [secondaryActionText]="canImport() ? copy.emptyAction : ''"
               (secondaryActionClick)="startImport()"

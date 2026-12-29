@@ -39,6 +39,7 @@ export const IMPORT_COMMON_COPY = {
   loading: 'Cargando la importación',
   connectionLost: 'Perdimos la conexión; seguimos intentando',
   notFoundTitle: 'No encontramos esta importación',
+  notFoundDescription: 'Revisa el enlace o búscala en tu historial.',
   notFoundAction: 'Ir al historial',
   networkErrorTitle: 'No pudimos cargar la importación',
   networkErrorDescription: 'Revisa tu conexión e intenta de nuevo.',

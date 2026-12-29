@@ -234,9 +234,11 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('si el recuento no cuadra, lo dice; no lo arregla', async () => {
       await open(done({ tally: tallyOf(tableTally(412, { created: 369, existing: 40, error: 2 })) }));
-      expect(clean(el().querySelector('[data-testid="count"] [role="alert"]'))).toContain(
-        'El recuento no cuadra: tu archivo trajo 412 filas y aquí suman 411',
-      );
+      const alert = el().querySelector('[data-testid="mismatch"][role="alert"]')!;
+      expect(clean(alert)).toContain('El recuento no cuadra: tu archivo trajo 412 filas y aquí suman 411');
+      // Up, before the rest of the detail: nobody has to scroll to know it.
+      expect(alert.previousElementSibling!.querySelector('h1')).not.toBeNull();
+      expect(part('count')).not.toContain('no cuadra');
     });
 
     it('una tabla sin recuento muestra el aviso del servidor', async () => {

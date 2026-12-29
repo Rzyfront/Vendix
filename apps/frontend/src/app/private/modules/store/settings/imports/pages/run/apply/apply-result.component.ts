@@ -59,6 +59,7 @@ interface ResultMood {
 const MODULE_ROUTES: Partial<Record<ImportTargetKey, { route: string; label: string }>> = {
   products: { route: '/admin/products', label: IMPORT_APPLY_COPY.seeModule.products },
   customers: { route: '/admin/customers/all', label: IMPORT_APPLY_COPY.seeModule.customers },
+  suppliers: { route: '/admin/inventory/suppliers', label: IMPORT_APPLY_COPY.seeModule.suppliers },
 };
 
 /** Entries still being made: the accounting engine answers after the load ends. */
@@ -242,6 +243,11 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           </div>
         </section>
 
+        @if (mismatch(); as text) {
+          <div role="alert" data-testid="mismatch">
+            <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
+          </div>
+        }
         @for (notice of notices(); track notice.code) {
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle" data-testid="notice">{{
             notice.message
@@ -357,11 +363,6 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
         <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4" data-testid="count">
           <h2 class="text-sm font-bold text-text-primary">{{ copy.countTitle }}</h2>
           @if (run.tally; as tally) {
-            @if (mismatch(); as text) {
-              <div role="alert">
-                <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
-              </div>
-            }
             <ul class="flex flex-col gap-2 text-sm">
               @for (table of tables(); track table.id) {
                 <li class="flex flex-col gap-0.5" [attr.data-table]="table.id">

@@ -25,7 +25,6 @@ import type { ImportRunView } from '../../../../../../../../shared/constants/imp
 import { ImportConfirmModalComponent } from '../../../components/import-confirm-modal/import-confirm-modal.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { ImportVexBannerComponent } from '../../../components/import-vex-banner/import-vex-banner.component';
-
 import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
@@ -101,6 +100,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
           <app-empty-state
             icon="alert-circle"
             [title]="copy.notFoundTitle"
+            [description]="copy.notFoundDescription"
             [actionButtonText]="copy.notFoundAction"
             actionButtonIcon="history"
             (actionClick)="goToHistory()"
