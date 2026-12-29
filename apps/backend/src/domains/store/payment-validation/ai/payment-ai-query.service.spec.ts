@@ -303,7 +303,7 @@ describe('PaymentAiQueryService.get', () => {
 
   it('una referencia no validable: 400 PAYVAL_INVALID_REF', async () => {
     const t = build();
-    await expect(t.service.get('wallet_topup:1')).rejects.toMatchObject({ errorCode: 'PAYVAL_INVALID_REF' });
+    await expect(t.service.get('gift_card:1')).rejects.toMatchObject({ errorCode: 'PAYVAL_INVALID_REF' });
   });
 });
 

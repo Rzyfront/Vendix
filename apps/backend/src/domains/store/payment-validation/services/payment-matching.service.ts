@@ -255,7 +255,7 @@ export class PaymentMatchingService {
         channel: row.channel ?? null,
         customer_name: row.customer_name ?? null,
         bank_account_id: row.bank_account_id != null ? Number(row.bank_account_id) : null,
-        receipt_reference: source.source_type === 'ar_payment' ? (row.reference ?? null) : null,
+        receipt_reference: ['ar_payment', 'wallet_topup'].includes(source.source_type) ? (row.reference ?? null) : null,
         order_id: row.order_id != null ? Number(row.order_id) : null,
         pending_basis: false,
         resubmitted_at: row.receipt_uploaded_at ?? null,
