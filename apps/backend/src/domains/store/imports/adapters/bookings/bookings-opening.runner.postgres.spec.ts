@@ -410,6 +410,70 @@ describeDestructiveE2E('u6-11 · reservas futuras por el runner real (Postgres)'
     expect(await bookingsOf(store)).toHaveLength(2);
   });
 
+  it('un rango en «Hora» deja la cita de 10:00 a 11:00, no a la hora en que termina', async () => {
+    const { store, cita } = await ready();
+    const { seen } = await load(store, [cita({ time: '10:00 a. m. - 11:00 a. m.' }), cita({ time: '2:00 - 3:00 pm' })]);
+    expect(seen.rows).toEqual([['create'], ['error', 'invalid_time']]);
+    expect((await bookingsOf(store)).map((b) => [b.start_time, b.end_time])).toEqual([['10:00', '11:00']]);
+  });
+
+  // ── Responsable ──────────────────────────────────────────────────────────
+
+  /** Open every day, and Ana and Luis work the hours of the store. */
+  async function salon() {
+    const at = await ready();
+    const week = Object.fromEntries(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((d) => [d, { open: '08:00', close: '18:00' }]));
+    await db().store_settings.create({ data: { store_id: at.store.store_id, settings: { pos: { business_hours: week } } } });
+    await db().products.update({ where: { id: at.corte.id }, data: { booking_mode: 'provider_required' } });
+    await db().service_providers.updateMany({ where: { store_id: at.store.store_id }, data: { uses_store_hours: true } });
+    const luis = await providerOf(at.store, 'Luis Mora', [at.corte], { uses_store_hours: true });
+    return { ...at, luis };
+  }
+
+  it('sin responsable se asigna uno libre, sin quitarle la hora a la fila que sí lo nombra', async () => {
+    const { store, ana, luis, cita } = await salon();
+    const rosa = await customerOf(store, 'Rosa');
+    const { job } = await load(store, [cita({ provider: null }), cita({ customer_document: rosa.document_number })]);
+    expect(await messagesOf(job)).toEqual([[], []]);
+    expect((await bookingsOf(store)).map((b) => [b.customer_id, b.provider_id]).sort((x, y) => x[1] - y[1])).toEqual([[rosa.id, ana.id], [expect.any(Number), luis.id]]);
+  });
+
+  it('también cuando la fila que lo nombra está en otra página', async () => {
+    const { store, ana, luis, cita } = await salon();
+    const rosa = await customerOf(store, 'Rosa');
+    // One page is 25 rows: the ones between are of other days.
+    const between = Array.from({ length: 24 }, (_, i) => cita({ date: day(6 + Math.floor(i / 8)), time: `${9 + (i % 8)}:00` }));
+    const { job } = await load(store, [cita({ provider: null }), ...between, cita({ customer_document: rosa.document_number })]);
+    expect((await messagesOf(job)).flat()).toEqual([]);
+    const same = await bookingsOf(store, { date: new Date(`${day(5)}T00:00:00.000Z`) });
+    expect(same.map((b) => [b.provider_id, b.customer_id === rosa.id])).toEqual([[luis.id, false], [ana.id, true]]);
+  });
+
+  it('con todos ocupados la fila dice por qué, y no entra sin responsable', async () => {
+    const { store, cita } = await salon();
+    const others = [await customerOf(store, 'Rosa'), await customerOf(store, 'Marta')].map((c) => c.document_number);
+    const { job } = await load(store, [cita({ provider: null, advance: 20_000 }), cita({ customer_document: others[0] }), cita({ customer_document: others[1], provider: 'Luis Mora' })]);
+    expect(await bookingsOf(store)).toHaveLength(2);
+    const [left] = await messagesOf(job);
+    expect(left[left.length - 1]).toMatch(/^Ningún profesional de «Corte» está libre el .* de 10:00 a 11:00.* Traía un anticipo de \$20\.000: cárgalo como «Saldos a favor»\.$/);
+  });
+
+  it('una hora fuera del horario de la tienda entra con su responsable y un aviso', async () => {
+    const { store, cita } = await salon();
+    const { seen } = await load(store, [cita({ time: '2:30' })]);
+    expect(seen.rows).toEqual([['create', 'booking_out_of_hours']]);
+    expect(await bookingsOf(store)).toHaveLength(1);
+  });
+
+  it('un servicio con cupos recibe los que caben y el que sobra dice por qué', async () => {
+    const { store } = await salon();
+    await serviceOf(store, 'Yoga', { booking_mode: 'free_booking', booking_slot_capacity: 2 });
+    const people = [await customerOf(store, 'Uno'), await customerOf(store, 'Dos'), await customerOf(store, 'Tres')];
+    const { job } = await load(store, people.map((c) => ({ date: day(5), time: '10:00', service: 'Yoga', customer_document: c.document_number })));
+    expect(await bookingsOf(store)).toHaveLength(2);
+    expect((await messagesOf(job)).map((m) => m.length)).toEqual([0, 0, 1]);
+  });
+
   // ── Servicio ─────────────────────────────────────────────────────────────
 
   it('servicio inexistente: pregunta cuál es y carga con el que se eligió; sin respuesta no entra', async () => {
@@ -425,6 +489,34 @@ describeDestructiveE2E('u6-11 · reservas futuras por el runner real (Postgres)'
 
     const again = await createRun(store, [cita({ service: 'Uñas', time: '16:00' })]);
     expect((await review(store, again)).rows).toEqual([['error', 'service_missing']]);
+  });
+
+  it('un servicio y un cliente de esta misma importación: la cita entra con ellos cuando ya se cargaron', async () => {
+    const { store } = await ready();
+    const job = await createRun(store, [{ date: day(5), time: '10:00', service: 'Masaje', customer_name: 'Nora Gil' }, { date: day(5), time: '12:00', service: 'Piedras', customer_name: 'Nora Gil' }]);
+    const tenant = { store_id: store.store_id, organization_id: store.organization_id, run_id: job.run_id };
+    const source = await db().import_sources.findFirstOrThrow({ where: { run_id: job.run_id } });
+    const sheet = async (key: string, target_key: string, rows: Row[]) => {
+      const table = await db().import_tables.create({
+        data: { ...tenant, source_id: source.id, table_key: key, target_key, movement: 'create', status: 'applied', row_ledger: { first_row: 1, last_row: rows.length } },
+      });
+      await db().import_staging_rows.createMany({
+        data: rows.map((data, i) => ({ ...tenant, table_id: table.id, row_ref: `${source.id}:${key}:${i + 1}`, row_number: i + 1, action: 'create', status: 'valid', data })),
+      });
+    };
+    const mine = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+    await sheet('s2', 'services', [{ name: 'Masaje' }, { name: 'Piedras' }]);
+    await sheet('s3', 'customers', [{ first_name: 'Nora', last_name: 'Gil' }]);
+    const rows = (await db().import_staging_rows.findMany({ where: { table_id: mine.id }, orderBy: { id: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+    const checked: any[] = await inStore(store, () => (registry.require(KEY) as any).validateRows(rows, { table_id: String(mine.id), decisions: {}, pass: new Map() }));
+    expect(checked.map((r) => [r.action, r.issues])).toEqual([['create', []], ['create', []]]);
+
+    // Their sheets go first; «Piedras» failed in its own.
+    const masaje = await serviceOf(store, 'Masaje');
+    const nora = await customerOf(store, 'Nora');
+    await db().users.update({ where: { id: nora.id }, data: { last_name: 'Gil' } });
+    await execute(store, job);
+    expect((await bookingsOf(store)).map((b) => [b.product_id, b.customer_id])).toEqual([[masaje.id, nora.id]]);
   });
 
   // ── Zona horaria ─────────────────────────────────────────────────────────
@@ -504,6 +596,72 @@ describeDestructiveE2E('u6-11 · reservas futuras por el runner real (Postgres)'
     expect(agenda).toHaveLength(2);
     expect((await itemsOf(job)).map((i) => [i.entity, i.entity_id, i.action])).toEqual(agenda.map((b) => [KEY, b.id, 'created']));
     expect(await statusOf(job)).toBe('completed');
+  });
+
+  it('la hora de la cita pasa antes de «Continuar»: la que ya se creó se reconoce y se puede deshacer', async () => {
+    const { store, cita } = await ready();
+    const today = day(0);
+    const fake = (iso: string) => jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'hrtime', 'performance', 'queueMicrotask'] });
+    let job!: ImportApplyJobData;
+    try {
+      // 08:00 in Bogotá; the booking is at 08:30.
+      fake(`${today}T13:00:00.000Z`);
+      job = await createRun(store, [cita({ date: today, time: '08:30' })]);
+      await review(store, job);
+      const tx = new DyingTransactions(prisma);
+      const handler = registry.require(KEY) as any;
+      const write = handler.applyPage.bind(handler);
+      const spy = jest.spyOn(handler, 'applyPage').mockImplementation(async (...args: unknown[]) => {
+        const out = await write(...args);
+        tx.written = true;
+        return out;
+      });
+      await expect(execute(store, job, tx)).rejects.toThrow('worker killed');
+      spy.mockRestore();
+      // 09:00.
+      fake(`${today}T14:00:00.000Z`);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'queued', apply_job_id: JOB } });
+      // The page left it at the time of the database, not of this clock.
+      const [left] = await bookingsOf(store);
+      const mark = (await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } })).page_mark;
+      await db().bookings.update({ where: { id: left.id }, data: { created_at: new Date(mark.at[0]) } });
+      await execute(store, job);
+      expect((await itemsOf(job)).map((i) => [i.entity_id, i.action])).toEqual([[left.id, 'created']]);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(await bookingsOf(store)).toHaveLength(1);
+  });
+
+  it('una cita importada que se mueve recupera sus recordatorios', async () => {
+    const { store, cita } = await salon();
+    const tomorrow = day(1);
+    // 08:30 in Bogotá: the 24 h reminder of tomorrow at 10:00 is due today.
+    jest.useFakeTimers({ now: new Date(`${day(0)}T13:30:00.000Z`), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'hrtime', 'performance', 'queueMicrotask'] });
+    try {
+      await load(store, [cita({ date: tomorrow })]);
+      const [booking] = await bookingsOf(store);
+      const marks = () => db().booking_reminder_logs.findMany({ where: { booking_id: booking.id }, select: { reminder_key: true, channel: true } });
+      expect(await marks()).toEqual([{ reminder_key: '24h', channel: 'import' }]);
+      await inStore(store, () => reservations.reschedule(booking.id, { date: day(10), start_time: '10:00', end_time: '11:00' } as any));
+      expect(await marks()).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+    const due = new Date(`${day(9)}T00:00:00.000Z`).getTime();
+    expect((await reminders(store, due, due + 36 * 3_600_000)).map((r) => r.time_before)).toEqual(['24h']);
+  });
+
+  it('una cita de estación que queda pendiente lo dice en su fila', async () => {
+    const { store, cita } = await ready();
+    const create = reservations.create.bind(reservations);
+    jest.spyOn(reservations, 'create').mockImplementation(async (...args) => {
+      const booking = await create(...args);
+      return { ...(await db().bookings.update({ where: { id: booking.id }, data: { status: 'pending' } })) } as any;
+    });
+    const { job } = await load(store, [cita(), cita({ time: '12:00', status: 'Pendiente' })]);
+    expect(await statusOf(job)).toBe('completed');
+    expect(await messagesOf(job)).toEqual([[expect.stringContaining('La cita quedó pendiente')], []]);
   });
 
   it('deshacer cancela las citas sin avisar a nadie, y conserva la que ya se movió o se vendió', async () => {

@@ -1,4 +1,4 @@
-import { addDaysToDateString, bookingEndDateFor, bookingMinuteSpan, durationEnd, isMultiDaySpan, spansOverlap, toMinutes } from '@common/utils/schedule-window.util';
+import { addDaysToDateString, bookingEndDateFor, bookingMinuteSpan, coversSpan, durationEnd, isMultiDaySpan, spansOverlap, toMinutes, type ClockWindow } from '@common/utils/schedule-window.util';
 import type { FieldSpec, ImportDecisionKind, ImportRowIssue, ImportStagingRow } from '../../contracts/imports-contract';
 import { documentKey, nameKey, phoneKey } from '../../match/import-existing.core';
 import { cellText, parseNumberCell } from '../../normalize/value-parsers';
@@ -28,8 +28,8 @@ export const BOOKINGS_OPENING_FIELDS: readonly FieldSpec[] = [
     required: false,
     max_length: 40,
     synonyms: ['hora', 'hora cita', 'hora de la cita', 'hora inicio', 'hora de inicio', 'hora inicial', 'inicio', 'desde', 'time'],
-    examples: ['10:00', '2:30 p. m.'],
-    description: 'Hora en que empieza, en la hora de tu tienda.',
+    examples: ['10:00', '2:30 p. m.', '10:00 - 11:00'],
+    description: 'Hora en que empieza, en la hora de tu tienda. También puede decir en cuál termina.',
   },
   {
     key: 'end_time',
@@ -147,6 +147,8 @@ export interface BookableService {
   arrival: string | null;
   /** Several people share one hour of it: the writer counts them. */
   seats: boolean;
+  /** Requires a professional: without one in the row, the writer looks for who is free. */
+  assigns: boolean;
   /** Professionals that offer it. */
   providers: ReadonlySet<number>;
 }
@@ -262,6 +264,8 @@ export interface BookingsCatalog {
   /** In the zone of the store: `YYYY-MM-DD` and `HH:mm`. */
   today: string;
   now: string;
+  /** Hours the store opens, by weekday (0 = Sunday); `null` or empty = not known. */
+  hours: ReadonlyMap<number, ClockWindow[]> | null;
 }
 
 // ─── Rows ───────────────────────────────────────────────────────────────────
@@ -291,7 +295,7 @@ export interface BookingOutcome {
   action: 'create' | 'skip' | 'error';
   issues: ImportRowIssue[];
   booking: PlannedBooking | null;
-  /** What it brings paid in advance, when the booking enters. */
+  /** What it brings paid in advance, also when the booking does not enter. */
   advance: number;
 }
 
@@ -310,40 +314,88 @@ const issue = (field: string | undefined, code: string, message: string, severit
 const clock = (minutes: number): string => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 export const shownDay = (date: string): string => date.split('-').reverse().join('/');
 
-/**
- * The hour a cell says, as `HH:mm`: «10:00», «2:30 p. m.», «14h», «9 am»,
- * «2027-01-15T10:00» or the fraction of a day Excel keeps. `null` = it says
- * none, or one that can be read two ways («9»).
- */
-export function parseClock(raw: unknown): string | null {
-  const written = cellText(raw);
-  if (/^0?[.,]\d+$/.test(written)) {
-    const minutes = Math.round(Number(written.replace(',', '.')) * 1440);
-    return minutes < 1440 ? clock(minutes) : null;
-  }
-  const said = written.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[\s\u00a0\u202f]+/g, ' ').trim();
-  const found = /(?:^|[ t])(\d{1,2})(?:(?:[:h]|\.(?=\d{2}(?: ?[ap]| ?$)))(\d{2})(?::\d{2}(?:\.\d+)?)?| ?(h)(?:oras?|rs?)?)?(?: ?([ap])\.? ?m\.?)?(?: ?hrs?)?z?$/.exec(said);
-  if (!found) return null;
-  const [, hours, minutes, alone, half] = found;
-  if (minutes === undefined && !alone && !half) return null;
+/** «10:00», «9:05:00», «2:30 p. m.», «2.30 pm», «14h», «14h30», «9 am». */
+const HOUR = String.raw`(\d{1,2})(?:[:h](\d{2})(?::\d{2}(?:\.\d+)?)?|\.(\d{2})(?!\d)| ?(h)(?:oras?|rs?)?)?(?: ?([ap])\.? ?m\.?)?(?: ?hrs?)?`;
+/** Before the hour only a date may come: whatever else could be another hour. */
+const HOURS = new RegExp(
+  String.raw`^(?:(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})(?:t|,? ))?((?:de|desde)(?: las?)? )?${HOUR}(?: ?(?:[-\u2013\u2014/]|(?:a|hasta)(?: las?)?) ?${HOUR})?z?$`,
+);
+
+interface ReadHour {
+  minutes: number;
+  /** Neither «a. m.» nor «p. m.», and it could be either. */
+  open: boolean;
+  half: boolean;
+  /** «1h» is also how one writes a duration. */
+  bare_h: boolean;
+}
+
+function hourOf([hours, colon, dot, alone, half]: readonly (string | undefined)[]): ReadHour | null {
+  const minute = colon ?? dot;
+  if (hours === undefined || (minute === undefined && !alone && !half)) return null;
   let hour = Number(hours);
-  const minute = Number(minutes ?? 0);
   if (half) {
     if (hour < 1 || (hour > 12 && half === 'a')) return null;
     // «14:30 p. m.» is already in 24 hours.
     if (hour <= 12) hour = (hour % 12) + (half === 'p' ? 12 : 0);
   }
-  return hour > 23 || minute > 59 ? null : clock(hour * 60 + minute);
+  if (hour > 23 || Number(minute ?? 0) > 59) return null;
+  return { minutes: hour * 60 + Number(minute ?? 0), open: !half && hour >= 1 && hour <= 12, half: !!half, bare_h: !!alone };
 }
 
-/** What the status of the previous system means here. */
-export function readStatus(raw: unknown): { status: 'pending' | 'confirmed' } | { over: string } {
-  const said = nameKey(raw) ?? '';
-  if (/cancel|anulad|rechazad/.test(said)) return { over: 'cancelada' };
-  if (/no asist|no show|inasist|no se presento|incumplid/.test(said)) return { over: 'sin asistencia' };
-  if (/atendid|complet|finaliz|realizad|cumplid|terminad|cerrad/.test(said)) return { over: 'ya atendida' };
-  return { status: /pendient|por confirmar|sin confirmar|no confirmad/.test(said) ? 'pending' : 'confirmed' };
+/**
+ * The hours a cell says, as `HH:mm`: one («10:00», «2:30 p. m.», «14h»,
+ * «2027-01-15T10:00», the fraction of a day Excel keeps) or a range («10:00 -
+ * 11:00», «de 2:30 pm a 3:30 pm»). `null` = it says none, or it can be read
+ * two ways («9», «2:00 - 3:00 pm», «10:00 1h»): an hour is never guessed.
+ */
+export function parseHours(raw: unknown): { start: string; end: string | null } | null {
+  const written = cellText(raw);
+  if (/^0?[.,]\d+$/.test(written)) {
+    const minutes = Math.round(Number(written.replace(',', '.')) * 1440);
+    return minutes < 1440 ? { start: clock(minutes), end: null } : null;
+  }
+  const said = written.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[\s\u00a0\u202f]+/g, ' ').trim();
+  const found = HOURS.exec(said);
+  if (!found) return null;
+  const start = hourOf(found.slice(2, 7));
+  if (!start) return null;
+  if (found[7] === undefined) return found[1] ? null : { start: clock(start.minutes), end: null };
+  const end = hourOf(found.slice(7, 12));
+  if (!end || (end.bare_h && !start.bare_h)) return null;
+  // «2:00 - 3:00 pm»: the other one may be of the morning or of the afternoon.
+  if (start.half !== end.half && (start.open || end.open)) return null;
+  return { start: clock(start.minutes), end: clock(end.minutes) };
 }
+
+/** The hour of a cell that takes only one: a range is not one. */
+export function parseClock(raw: unknown): string | null {
+  const read = parseHours(raw);
+  return read && read.end === null ? read.start : null;
+}
+
+/** «No atendida» is not «Atendida». */
+const unless = (words_: string): RegExp => new RegExp(`(?<!(?:^| )(?:no|sin) (?:fue |ha sido )?)(?:${words_})`);
+const CANCELLED = unless('cancel|anulad|rechazad|eliminad|borrad|inactiv');
+const EXPIRED = unless('vencid|expirad|caducad');
+const MISSED = /no asist|no[ -]?show|inasist|no se presento|incumplid|ausente/;
+const ATTENDED = unless('atendid|asistio|asistid|complet|finaliz|realizad|cumplid|terminad|cerrad');
+
+/** What the status of the previous system means here; `unknown` = none of the known ones. */
+export function readStatus(raw: unknown): { status: 'pending' | 'confirmed'; unknown?: true } | { over: string } {
+  const said = nameKey(raw) ?? '';
+  if (CANCELLED.test(said)) return { over: 'cancelada' };
+  if (EXPIRED.test(said)) return { over: 'vencida' };
+  if (MISSED.test(said)) return { over: 'sin asistencia' };
+  if (ATTENDED.test(said)) return { over: 'ya atendida' };
+  if (/pendient|por confirmar|sin confirmar|no confirmad/.test(said)) return { status: 'pending' };
+  const known = said === '' || (/confirmad|agendad|programad|reservad|activ|aprobad|aceptad|vigente/.test(said) && !/reprogramad|(^| )(no|sin) /.test(said));
+  return { status: 'confirmed', ...(known ? {} : { unknown: true as const }) };
+}
+
+/** A reason that also says the money it brought, so it is not lost in silence. */
+export const withAdvance = (message: string, advance: number): string =>
+  advance > 0 ? `${message}${/[.!?]$/.test(message) ? '' : '.'} Traía un anticipo de $${formatAmount(advance)}: cárgalo como «Saldos a favor».` : message;
 
 // ─── Services ───────────────────────────────────────────────────────────────
 
@@ -428,18 +480,49 @@ function customerOf(data: Record<string, unknown>, customers: CustomerDirectory)
 
 // ─── Hours ──────────────────────────────────────────────────────────────────
 
-/** The first booking of the agenda this one cannot live with, and why. */
-export function clashOf(entry: AgendaEntry, agenda: Agenda, provider: BookingProvider | null): { code: string; field: string; message: string } | null {
+type Clash = { code: string; field: string; message: string; severity: 'error' | 'warning' };
+
+/**
+ * What of the agenda touches this booking: the professional is taken, or it
+ * is the same booking again (both keep it out); or the customer has another
+ * one then, which is only said: a father may book for himself and his son.
+ */
+export function clashOf(entry: AgendaEntry, agenda: Agenda, provider: BookingProvider | null): Clash | null {
   const span = bookingMinuteSpan(entry, entry.date);
   const at = (other: AgendaEntry) => `el ${shownDay(other.date)} de ${other.start_time} a ${other.end_time} (${other.label})`;
   const busy = agenda.near(entry).filter((other) => spansOverlap(span, bookingMinuteSpan(other, entry.date)));
   const own = provider && !provider.concurrent ? busy.find((other) => other.provider_id === provider.id) : undefined;
-  if (own) return { code: 'provider_busy', field: 'time', message: `${provider!.names[0]} ya tiene una cita ${at(own)}: no se carga para no dejarle dos a la misma hora.` };
+  if (own) return { code: 'provider_busy', field: 'time', severity: 'error', message: `${provider!.names[0]} ya tiene una cita ${at(own)}: no se carga para no dejarle dos a la misma hora.` };
   // Two people of one family book with one name: only with two professionals.
   const same = entry.person === null
-    ? undefined
-    : busy.find((other) => other.person === entry.person && !(entry.provider_id !== null && other.provider_id !== null && entry.provider_id !== other.provider_id));
-  return same ? { code: 'customer_busy', field: 'time', message: `Este cliente ya tiene una cita ${at(same)}: no se carga para no repetirla.` } : null;
+    ? []
+    : busy.filter((other) => other.person === entry.person && !(entry.provider_id !== null && other.provider_id !== null && entry.provider_id !== other.provider_id));
+  const again = same.find((other) => entry.product_id !== null && other.product_id === entry.product_id && other.date === entry.date && other.start_time === entry.start_time);
+  if (again) {
+    return { code: 'customer_busy', field: 'time', severity: 'error', message: `Este cliente ya tiene esta misma cita ${at(again)}: no se carga para no repetirla. Si son dos personas, escribe el nombre o el responsable de cada una.` };
+  }
+  return same.length > 0
+    ? { code: 'customer_busy', field: 'time', severity: 'warning', message: `Este cliente ya tiene otra cita ${at(same[0])}: revisa que no esté repetida.` }
+    : null;
+}
+
+/** «1 h», «14 h», «1 h 30 min», «10 min». */
+const length = (minutes: number): string =>
+  [Math.floor(minutes / 60) > 0 ? `${Math.floor(minutes / 60)} h` : '', minutes % 60 > 0 ? `${minutes % 60} min` : ''].filter(Boolean).join(' ');
+
+/** Hours that can be read well and still look wrong: they enter, and the row says it. */
+function oddHours(entry: AgendaEntry, service: BookableService | null, written_end: boolean, hours: BookingsCatalog['hours']): ImportRowIssue[] {
+  const { startMin, endMin } = bookingMinuteSpan(entry, entry.date);
+  const lasts = endMin - startMin;
+  const usual = service?.minutes ?? 0;
+  if (written_end && usual > 0 && (lasts > usual * 3 || lasts * 3 < usual)) {
+    return [issue('time', 'booking_length', `La cita dura ${length(lasts)} y «${service!.name}» dura ${length(usual)}: revisa si la hora es de la mañana o de la tarde.`, 'warning')];
+  }
+  const weekday = new Date(`${entry.date}T00:00:00.000Z`).getUTCDay();
+  if (hours && hours.size > 0 && !isMultiDaySpan(lasts) && !coversSpan(hours as Map<number, ClockWindow[]>, weekday, startMin, endMin)) {
+    return [issue('time', 'booking_out_of_hours', `De ${entry.start_time} a ${entry.end_time} tu tienda no está abierta ese día: revisa la hora de la cita.`, 'warning')];
+  }
+  return [];
 }
 
 // ─── Plan ───────────────────────────────────────────────────────────────────
@@ -448,7 +531,13 @@ export function clashOf(entry: AgendaEntry, agenda: Agenda, provider: BookingPro
 export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>, catalog: BookingsCatalog, answers: Readonly<Partial<Record<string, string>>>): BookingOutcome {
   const data = row.data ?? {};
   const issues: ImportRowIssue[] = [];
-  const out = (action: BookingOutcome['action'], ...more: ImportRowIssue[]): BookingOutcome => ({ action, issues: [...issues, ...more], booking: null, advance: 0 });
+  const advance = Math.max(0, data.advance === null || data.advance === undefined ? 0 : typeof data.advance === 'number' ? data.advance : parseNumberCell(cellText(data.advance)) ?? 0);
+  // Its reason carries what it brought paid; of several errors, the first: the load keeps that one.
+  const out = (action: BookingOutcome['action'], ...more: ImportRowIssue[]): BookingOutcome => {
+    const all = [...issues, ...more];
+    const why = action === 'skip' ? more[0] : all.find((i) => i.severity === 'error');
+    return { action, issues: all.map((i) => (i === why ? { ...i, message: withAdvance(i.message, advance) } : i)), booking: null, advance };
+  };
   const skip = (code: string, message: string, field?: string) => out('skip', issue(field, code, message, 'warning'));
 
   const date = text(data.date);
@@ -457,6 +546,7 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
   if ('over' in status) return skip('booking_over', `No se carga: la cita está ${status.over}. Queda en tus datos anteriores.`, 'status');
   const past = (when: string) => skip('booking_past', `No se carga: la cita era el ${when} y ya pasó. Queda en tus datos anteriores.`, 'date');
   if (date < catalog.today) return past(shownDay(date));
+  if (status.unknown) issues.push(issue('status', 'status_unknown', `No reconocemos el estado «${text(data.status)}»: la cita entra confirmada.`, 'warning'));
 
   // ── Service
   const named = text(data.service);
@@ -474,7 +564,8 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
 
   // ── Hour
   const written = text(data.time);
-  const start = written ? parseClock(written) : service?.arrival ?? null;
+  const read = written ? parseHours(written) : null;
+  const start = written ? read?.start ?? null : service?.arrival ?? null;
   if (!start) {
     issues.push(
       written
@@ -485,9 +576,12 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
   const minutes = service?.minutes || DEFAULT_MINUTES;
   let end = start ? durationEnd(date, start, minutes) : null;
   const until = text(data.end_time);
-  if (start && until && !isMultiDaySpan(minutes)) {
-    const last = parseClock(until);
-    if (!last || last === start) issues.push(issue('end_time', 'invalid_time', last ? 'La cita termina a la misma hora en que empieza.' : `«${until}» no es una hora clara: escríbela como 14:30 o 2:30 p. m.`));
+  const written_end = !isMultiDaySpan(minutes) && (!!until || !!read?.end);
+  if (start && written_end) {
+    const last = until ? parseClock(until) : read!.end;
+    if (!last) issues.push(issue('end_time', 'invalid_time', `«${until}» no es una hora clara: escríbela como 14:30 o 2:30 p. m.`));
+    else if (read?.end && read.end !== last) issues.push(issue('end_time', 'invalid_time', `«Hora» dice que termina a las ${read.end} y «Hora de fin» dice ${last}: deja una sola.`));
+    else if (last === start) issues.push(issue(until ? 'end_time' : 'time', 'invalid_time', 'La cita termina a la misma hora en que empieza.'));
     else end = { end_time: last, end_date: bookingEndDateFor(date, start, last) };
   }
   if (start && written && date === catalog.today && toMinutes(start) < toMinutes(catalog.now)) return past(`${shownDay(date)} a las ${start}`);
@@ -527,10 +621,6 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
     }
   }
 
-  const advance = data.advance === null || data.advance === undefined ? 0 : typeof data.advance === 'number' ? data.advance : parseNumberCell(cellText(data.advance)) ?? 0;
-  if (advance > 0) {
-    issues.push(issue('advance', 'advance_apart', `El anticipo de $${formatAmount(advance)} no entra con la cita: cárgalo como «Saldos a favor» para que el cliente lo pueda usar.`, 'warning'));
-  }
   if (issues.some((i) => i.severity === 'error') || !start || !end) return out('error');
 
   const entry: AgendaEntry = {
@@ -548,13 +638,22 @@ export function decideBooking(row: Pick<ImportStagingRow, 'row_number' | 'data'>
     (other) => other.stored && other.person !== null && other.person === entry.person && other.product_id === entry.product_id && other.date === date && other.start_time === start
       && (entry.provider_id === null || other.provider_id === entry.provider_id),
   );
-  if (twin) return { action: 'skip', issues: [issue(undefined, 'already_booked', `Ya está en tu agenda: es ${twin.label}.`, 'warning')], booking: null, advance: 0 };
+  if (twin) {
+    issues.length = 0;
+    return skip('already_booked', `Ya está en tu agenda: es ${twin.label}.`);
+  }
   const clash = clashOf(entry, catalog.agenda, provider);
-  if (clash) return out('error', issue(clash.field, clash.code, clash.message));
+  if (clash?.severity === 'error') return out('error', issue(clash.field, clash.code, clash.message));
+  if (clash) issues.push(issue(clash.field, clash.code, clash.message, 'warning'));
+  issues.push(...oddHours(entry, service, written_end, catalog.hours));
+  if (advance > 0) {
+    const how = customer ? 'cárgalo como «Saldos a favor» para que el cliente lo pueda usar.' : 'es un saldo a favor, y quien reserva no es cliente. Primero créalo en Clientes y luego cárgalo como «Saldos a favor».';
+    issues.push(issue('advance', 'advance_apart', `El anticipo de $${formatAmount(advance)} no entra con la cita: ${how}`, 'warning'));
+  }
   return {
     action: 'create',
     issues,
-    advance: Math.max(0, advance),
+    advance,
     booking: {
       product_id: entry.product_id,
       provider_id: entry.provider_id,

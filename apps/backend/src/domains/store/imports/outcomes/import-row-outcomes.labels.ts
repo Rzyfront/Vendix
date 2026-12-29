@@ -77,6 +77,8 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   // Proveedores
   tax_id_other_supplier: 'El NIT ya es de otro proveedor de la tienda.',
   tax_id_repeated_in_file: 'Otra fila del archivo trae el mismo NIT con otro código.',
+  // Reservas
+  booking_pending: 'La cita quedó pendiente: ábrela en Reservas para confirmarla.',
   // Cualquier columna
   required: 'Falta un dato obligatorio.',
   invalid: 'Un dato de la fila no es válido.',

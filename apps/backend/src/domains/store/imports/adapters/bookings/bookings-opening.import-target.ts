@@ -2,10 +2,12 @@ import { HttpException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService, type RequestContext } from '../../../../../common/context/request-context.service';
 import { dayLongServiceMinutes, isDateOnlyBooking, isPlanSale } from '../../../../../common/utils/service-rules.util';
-import { addDaysToDateString, bookingEndDateFor, bookingsOverlappingRangeWhere, daysReachedBy } from '../../../../../common/utils/schedule-window.util';
+import { addDaysToDateString, bookingEndDateFor, bookingMinuteSpan, bookingsOverlappingRangeWhere, daysReachedBy, spansOverlap } from '../../../../../common/utils/schedule-window.util';
 import { localDateString, localTimeString, resolveStoreTimezone } from '../../../../../common/utils/store-timezone.util';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { occupyingBookingWhere } from '../../../reservations/booking-occupancy.util';
+import { SLOT_UNAVAILABLE_MESSAGE } from '../../../reservations/booking-request-validator';
+import type { BusinessHoursService } from '../../../reservations/business-hours/business-hours.service';
 import { providerDisplayName } from '../../../reservations/providers/provider-name.util';
 import type { ReservationsService } from '../../../reservations/reservations.service';
 import type { ImportApplyPageCtx, ImportApplyRowResult } from '../../apply/import-apply.types';
@@ -13,6 +15,7 @@ import { importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { ApplyCtx, ApplyRowResult, ImportTargetHandler, ImportValidateScope, RevertCtx } from '../../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_PERMISSIONS,
+  type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
   type ImportRunItem,
@@ -39,7 +42,9 @@ import {
   ServiceDirectory,
   decideBooking,
   planBookings,
+  shownDay,
   storedPerson,
+  withAdvance,
   type AgendaEntry,
   type BookableService,
   type BookingCustomer,
@@ -56,6 +61,14 @@ export const BOOKINGS_REVERT_MESSAGE_KEY = 'imports.revert.bookings.cancelled';
 /** What the preview tells about the messages, before «Cargar». */
 export const QUIET_LOAD_NOTICE =
   'Hoy tus clientes no reciben ningún mensaje por esta carga: ni correos, ni WhatsApp, ni tus Flujos. Desde mañana sí salen los recordatorios normales de estas citas, según la configuración de tu tienda.';
+
+/** On a row whose booking the file says confirmed and its station left pending (`LOADED_NOTICES`). */
+const LEFT_PENDING: ImportRowIssue = {
+  code: 'booking_pending',
+  field: 'status',
+  message: 'La cita quedó pendiente, no confirmada: su estación puede pedir un anticipo. Ábrela en Reservas para confirmarla; mientras tanto no recibe recordatorios.',
+  severity: 'warning',
+};
 
 /** What somebody did with a booking since: it is no longer only of the import. */
 const USES: readonly ProbeDependent[] = (
@@ -107,7 +120,8 @@ function refusalOf(error: unknown): string | null {
  * - Two bookings at one hour with one person: the first row enters, the other
  *   one is an error with its reason, in the preview and again in the writer.
  *   An hour outside the schedule, with its professional, was already agreed
- *   with the customer: it enters. Without one, the writer looks for who is free.
+ *   with the customer: it enters with a warning. Without one, the writer looks
+ *   for who is free, after the rows that do name theirs.
  * - No order nor charge: what the file brings paid in advance is a balance in
  *   favour of the customer, which has its own target (`wallets_opening`) with
  *   its own permissions and entry; here it is only said, row by row.
@@ -135,6 +149,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly reservations: Pick<ReservationsService, 'create' | 'cancelImported'>,
+    private readonly businessHours: Pick<BusinessHoursService, 'loadStoreHours'>,
   ) {
     this.reader = new AccountingTableReader(prisma, KEY, () => null);
   }
@@ -192,6 +207,8 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
       agenda: new Agenda(await this.agendaOf(db, store_id, rows, today, services)),
       today,
       now: localTimeString(now, timezone).slice(0, 5),
+      // Only the preview warns of them.
+      hours: run_id === null ? null : await this.businessHours.loadStoreHours(store_id),
     };
   }
 
@@ -220,6 +237,7 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
       minutes: dayLongServiceMinutes(product) ?? product.service_duration_minutes,
       arrival: isDateOnlyBooking(product) ? product.service_arrival_time ?? '00:00' : null,
       seats: product.booking_slot_capacity !== null,
+      assigns: product.booking_mode === 'provider_required',
       providers: new Set(product.provider_services.map((p) => p.provider_id)),
     }));
   }
@@ -374,16 +392,21 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     const tenant = this.runTenant(ctx);
     const { decisions } = (ctx as ImportApplyPageCtx).options;
     const live = rows.filter((r) => r.action !== 'skip' && r.status !== 'excluded');
-    const catalog = live.length > 0 ? await this.catalog(ctx.tx, tenant, live, null) : null;
+    const ahead = await this.namedAhead(ctx.tx, tenant.store_id, live);
+    const catalog = live.length > 0 ? await this.catalog(ctx.tx, tenant, [...live, ...ahead], null) : null;
+    // Hours the rows of the next pages ask for, by name.
+    const wanted = catalog ? ahead.flatMap((row) => decideBooking(row, catalog, (decisions ?? {}) as Decisions).booking?.entry ?? []) : [];
     const results: ImportApplyRowResult[] = [];
-    for (const row of rows) {
+    // The ones that name who attends go first: a row without a name takes whoever is left.
+    const named = (row: ImportStagingRow) => (String(row.data?.provider ?? '').trim() ? 0 : 1);
+    for (const row of [...rows].sort((a, b) => named(a) - named(b))) {
       const row_id = BigInt(row.id);
       if (!catalog || row.action === 'skip' || row.status === 'excluded') {
         results.push({ row_id, status: 'skipped' });
         continue;
       }
       // Decided again, over the agenda as it is now.
-      const { action, issues, booking } = decideBooking(row, catalog, (decisions ?? {}) as Decisions);
+      const { action, issues, booking, advance } = decideBooking(row, catalog, (decisions ?? {}) as Decisions);
       if (action === 'skip') {
         results.push({ row_id, status: 'skipped', notices: issues });
         continue;
@@ -394,14 +417,70 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
         continue;
       }
       if (booking.product_id === null) {
-        results.push({ row_id, status: 'error', error: { code: 'service_missing', field: 'service', message: 'El servicio de esta cita no se cargó: revísalo en su hoja y vuelve a cargar.' } });
+        results.push({ row_id, status: 'error', error: { code: 'service_missing', field: 'service', message: withAdvance('El servicio de esta cita no se cargó: revísalo en su hoja y vuelve a cargar.', advance) } });
         continue;
       }
-      const written = await this.write(row_id, booking, booking.product_id, results);
-      results.push(written);
+      const service = catalog.services.all.find((s) => s.id === booking.product_id);
+      const written = await this.writeWithSomeone(row_id, booking, booking.product_id, service, catalog, wanted, results);
+      results.push(written.error ? { ...written, error: { ...written.error, message: withAdvance(written.error.message, advance) } } : written);
       if (written.status === 'created') catalog.agenda.add(booking.entry);
     }
     return results;
+  }
+
+  /**
+   * Rows of the next pages that name their professional on the days this page
+   * has rows without one: whoever they ask for is not given to these.
+   */
+  private async namedAhead(db: Db, store_id: number, live: readonly ImportStagingRow[]): Promise<ImportStagingRow[]> {
+    const days = [...new Set(live.filter((r) => !String(r.data?.provider ?? '').trim()).map((r) => String(r.data?.date ?? '')))];
+    if (days.length === 0) return [];
+    const found = await query<{ id: bigint; row_number: number; data: Record<string, unknown> }>(
+      db,
+      importScopedSql`SELECT s."id", s."row_number", s."data" FROM "import_staging_rows" s
+        WHERE s."table_id" = ${BigInt(live[0].table_id)} AND ${tenantSql({ store_id }, 's')} AND s."id" > ${BigInt(Math.max(...live.map((r) => r.id)))}
+          AND s."excluded" = false AND s."status" NOT IN ('excluded', 'error') AND s."action" = 'create'
+          AND s."data" ->> 'date' = ANY(${days}::text[]) AND btrim(coalesce(s."data" ->> 'provider', '')) <> ''
+        ORDER BY s."id"`,
+    );
+    return found.map((r) => ({ ...live[0], id: Number(r.id), row_ref: '', row_number: r.row_number, data: r.data }));
+  }
+
+  /**
+   * A booking without a professional, of a service that requires one: the
+   * writer takes the first who is free. When a row ahead asks for one of them
+   * at that hour, the others are tried by name; the writer checks each one.
+   */
+  private async writeWithSomeone(
+    row_id: bigint,
+    booking: PlannedBooking,
+    product_id: number,
+    service: BookableService | undefined,
+    catalog: BookingsCatalog,
+    wanted: readonly AgendaEntry[],
+    before: readonly ApplyRowResult[],
+  ): Promise<ImportApplyRowResult> {
+    if (booking.provider_id !== null || !service?.assigns) return this.write(row_id, booking, product_id, before);
+    const span = bookingMinuteSpan(booking.entry, booking.date);
+    const asked = new Set(wanted.filter((other) => spansOverlap(span, bookingMinuteSpan(other, booking.date))).map((other) => other.provider_id));
+    const offers = catalog.providers.filter((p) => p.is_active && service.providers.has(p.id));
+    const free = offers.filter((p) => p.concurrent || !asked.has(p.id));
+    let written: ImportApplyRowResult | null = null;
+    if (free.length === offers.length) written = await this.write(row_id, booking, product_id, before);
+    else {
+      for (const { id } of free) {
+        written = await this.write(row_id, { ...booking, provider_id: id }, product_id, before);
+        if (written.error?.code !== 'writer_rejected') break;
+      }
+    }
+    const nobody = !written || (written.error?.code === 'writer_rejected' && (free.length < offers.length || written.error.message === SLOT_UNAVAILABLE_MESSAGE));
+    if (!nobody) return written!;
+    const { date, start_time, end_time } = booking;
+    return {
+      row_id,
+      status: 'error',
+      error: { code: 'provider_busy', field: 'time', message: `Ningún profesional de «${service.name}» está libre el ${shownDay(date)} de ${start_time} a ${end_time}: cambia la hora o escribe quién la atiende.` },
+    };
   }
 
   /** The writer takes the store from the request: never another one than the run's. */
@@ -435,7 +514,8 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
         },
         { source: 'import', notify: false, status: booking.status, ...(booking.contact ? { contact: booking.contact } : {}) },
       );
-      return { row_id, status: 'created', entity_id: created.id };
+      const left_pending = booking.status === 'confirmed' && created.status === 'pending';
+      return { row_id, status: 'created', entity_id: created.id, ...(left_pending ? { notices: [LEFT_PENDING] } : {}) };
     } catch (error) {
       const refusal = refusalOf(error);
       if (refusal !== null) return { row_id, status: 'error', error: { code: 'writer_rejected', field: 'time', message: refusal } };
@@ -456,8 +536,9 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
     if (unmatched.length === 0) return out;
     const tenant = this.runTenant(ctx);
     const rows = unmatched as unknown as ImportStagingRow[];
-    // Without the agenda: their own bookings are in it.
-    const catalog = { ...(await this.catalog(ctx.tx, tenant, rows, null)), agenda: new Agenda() };
+    // Without the agenda: their own bookings are in it. Nor the cut of what already
+    // passed: the page created them when their hour was still to come.
+    const catalog = { ...(await this.catalog(ctx.tx, tenant, rows, null)), agenda: new Agenda(), today: '', now: '00:00' };
     const decisions = ((ctx as ImportApplyPageCtx).options?.decisions ?? {}) as Decisions;
     const left = await query<{ id: number; product_id: number; provider_id: number | null; customer_id: number | null; contact_name: string | null; contact_phone: string | null; date: string; start_time: string; end_time: string; status: string }>(
       ctx.tx,
@@ -482,7 +563,8 @@ export class BookingsOpeningImportTarget implements ImportTargetHandler, ImportA
       own.forEach((b) => claimed.add(b.id));
       // A station may leave pending the one the file says confirmed.
       const whole = own.length === 1 && own[0].end_time === booking.end_time && ['pending', 'confirmed'].includes(own[0].status);
-      out.set(row.id, whole ? { row_id: BigInt(row.id), status: 'created', entity_id: own[0].id } : null);
+      const notices = own[0].status === 'pending' && booking.status === 'confirmed' ? { notices: [LEFT_PENDING] } : {};
+      out.set(row.id, whole ? { row_id: BigInt(row.id), status: 'created', entity_id: own[0].id, ...notices } : null);
     }
     return out;
   }

@@ -5,6 +5,7 @@ import {
   CustomerDirectory,
   ServiceDirectory,
   parseClock,
+  parseHours,
   planBookings,
   readStatus,
   serviceCardColumn,
@@ -21,7 +22,7 @@ import {
  * entre a su hora con su persona, o que me digan por qué no.
  */
 const service = (id: number, name: string, extra: Partial<BookableService> = {}): BookableService => ({
-  id, name, sku: null, refused: null, minutes: 60, arrival: null, seats: false, providers: new Set([1, 2]), ...extra,
+  id, name, sku: null, refused: null, minutes: 60, arrival: null, seats: false, assigns: false, providers: new Set([1, 2]), ...extra,
 });
 const ana: BookingProvider = { id: 1, names: ['Ana Ruiz'], is_active: true, concurrent: false };
 const luis: BookingProvider = { id: 2, names: ['Luis Mora'], is_active: true, concurrent: false };
@@ -36,10 +37,11 @@ interface Setup {
   providers?: BookingProvider[];
   customers?: BookingCustomer[];
   agenda?: AgendaEntry[];
+  hours?: BookingsCatalog['hours'];
 }
-const catalog = ({ services = [service(10, 'Corte'), service(11, 'Tinte completo')], coming_services = [], providers = [ana, luis], customers = [juan], agenda = [] }: Setup = {}): BookingsCatalog => ({
+const catalog = ({ services = [service(10, 'Corte'), service(11, 'Tinte completo')], coming_services = [], providers = [ana, luis], customers = [juan], agenda = [], hours = null }: Setup = {}): BookingsCatalog => ({
   services: new ServiceDirectory(services), coming_services: new Set(coming_services), providers, customers: new CustomerDirectory(customers), agenda: new Agenda(agenda),
-  today: '2026-12-29', now: '15:00',
+  today: '2026-12-29', now: '15:00', hours,
 });
 const BASE = { date: '2027-01-15', time: '10:00', service: 'corte', provider: 'ana ruiz', customer_name: 'Juan Pérez' };
 const row = (data: Record<string, unknown>, n = 1): ImportStagingRow => ({
@@ -57,11 +59,57 @@ describe('u6-11 · reglas de las reservas futuras', () => {
     ['14h', '14:00'], ['14h30', '14:30'], ['2.30 pm', '14:30'], ['14:30 p. m.', '14:30'], ['2027-01-15T10:00', '10:00'], ['15/01/2027 10:00', '10:00'],
     ['0.4375', '10:30'], ['0,5', '12:00'], [0.4375, '10:30'],
     ['9', null], ['25:00', null], ['10:75', null], ['en la tarde', null], ['', null], ['14 am', null], [null, null],
+    // Never one of several, nor what comes after something that is not a date.
+    ['10:00 1h', null], ['10:00 - 11:00', null], ['cabina 3 10:00', null], ['de 10:00', null],
   ])('lee la hora «%s» como %s', (written, read) => expect(parseClock(written)).toBe(read));
 
   it.each([
+    ['10:00 - 11:00', '10:00', '11:00'], ['10:00-11:00', '10:00', '11:00'], ['10:00 – 11:00', '10:00', '11:00'], ['10:00 a 11:00', '10:00', '11:00'], ['de 10:00 a 11:00', '10:00', '11:00'],
+    ['10:00 a. m. - 11:00 a. m.', '10:00', '11:00'], ['de 2:30 pm a 3:30 pm', '14:30', '15:30'], ['2:00 pm - 3:00 pm', '14:00', '15:00'], ['8 am / 9 am', '08:00', '09:00'],
+    ['15/01/2027 10:00 - 11:00', '10:00', '11:00'], ['desde las 10:00 hasta las 11:00', '10:00', '11:00'], ['10h a 11h30', '10:00', '11:30'], ['10.30-11.30', '10:30', '11:30'],
+    ['14:00 - 3:00 pm', '14:00', '15:00'], ['15/01/2027 10:00', '10:00', null], ['2027-01-15T10:00:00.000Z', '10:00', null],
+  ])('lee «%s» desde las %s hasta %s', (written, start, end) => expect(parseHours(written)).toEqual({ start, end }));
+
+  it.each(['10:00 11:00 12:00', '10:00 - 11:00 - 12:00', '2:00 - 3:00 pm', '10:00 pm - 11:00', '10 - 11', '10 a 11:00', '10:00 - 1h', '10:00 1h', '10:00 - 25:00', '15/01/2027'])(
+    'no adivina «%s»', (written) => expect(parseHours(written)).toBeNull(),
+  );
+
+  it('un rango en «Hora» da el inicio y el fin; con «Hora de fin» no puede decir otra cosa', () => {
+    const { all, codes } = plan([
+      { time: '10:00 - 11:30' }, { time: '12:00 - 13:00', end_time: '13:00' }, { time: '14:00 - 15:00', end_time: '16:00' }, { time: '16:00', end_time: '16:00 - 17:00' }, { time: '2:00 - 3:00 pm' },
+    ]);
+    expect(codes).toEqual([['create'], ['create'], ['error', 'invalid_time'], ['error', 'invalid_time'], ['error', 'invalid_time']]);
+    expect(all.slice(0, 2).map((o) => [o.booking?.start_time, o.booking?.end_time])).toEqual([['10:00', '11:30'], ['12:00', '13:00']]);
+    expect(all[2].issues[0]).toMatchObject({ field: 'end_time', message: '«Hora» dice que termina a las 15:00 y «Hora de fin» dice 16:00: deja una sola.' });
+    expect(plan([{ time: '23:00 - 00:30' }]).all[0].booking).toMatchObject({ end_time: '00:30', entry: { end_date: '2027-01-16' } });
+  });
+
+  it('avisa cuando la cita dura mucho más o mucho menos que su servicio, o cae fuera del horario', () => {
+    const { all, codes } = plan([{ time: '11:00', end_time: '1:00' }]);
+    expect(codes).toEqual([['create', 'booking_length']]);
+    expect(all[0].issues[0].message).toBe('La cita dura 14 h y «Corte» dura 1 h: revisa si la hora es de la mañana o de la tarde.');
+    expect(plan([{ time: '11:00', end_time: '11:10' }, { time: '14:00', end_time: '15:30' }]).codes).toEqual([['create', 'booking_length'], ['create']]);
+    // 15/01/2027 is a Friday.
+    const hours = new Map([[5, [{ start_time: '08:00', end_time: '18:00' }]]]);
+    expect(plan([{ time: '2:30' }, { time: '9:00' }, { time: '17:30' }], { hours }).codes).toEqual([['create', 'booking_out_of_hours'], ['create'], ['create', 'booking_out_of_hours']]);
+    expect(plan([{ time: '2:30' }], { hours: new Map() }).codes).toEqual([['create']]);
+  });
+
+  it.each([
     ['', 'confirmed'], ['Confirmada', 'confirmed'], ['Agendada', 'confirmed'], ['Pendiente', 'pending'], ['Sin confirmar', 'pending'], ['No confirmada', 'pending'],
+    ['Activa', 'confirmed'], ['Reservado', 'confirmed'],
   ])('el estado «%s» entra como %s', (said, status) => expect(readStatus(said)).toEqual({ status }));
+
+  it.each([
+    ['Cancelada', 'cancelada'], ['Eliminada', 'cancelada'], ['Inactiva', 'cancelada'], ['Vencida', 'vencida'], ['Expirada', 'vencida'], ['No-show', 'sin asistencia'], ['Ausente', 'sin asistencia'],
+    ['No asistió', 'sin asistencia'], ['Asistió', 'ya atendida'], ['Atendida', 'ya atendida'],
+  ])('el estado «%s» no se carga: %s', (said, over) => expect(readStatus(said)).toEqual({ over }));
+
+  it('un estado que no se conoce, o «No atendida», entra y lo dice', () => {
+    for (const said of ['No atendida', 'No realizada', 'Sin atender', 'Reprogramada']) expect(readStatus(said)).toEqual({ status: 'confirmed', unknown: true });
+    const [found] = plan([{ status: 'No atendida' }]).all;
+    expect(found).toMatchObject({ action: 'create', issues: [{ code: 'status_unknown', severity: 'warning', message: 'No reconocemos el estado «No atendida»: la cita entra confirmada.' }] });
+  });
 
   it('una cita completa entra con su cliente, servicio, responsable y duración', () => {
     const [found] = plan([{ customer_name: null, customer_document: '1020304', notes: 'Alergia', status: 'Pendiente' }]).all;
@@ -81,8 +129,11 @@ describe('u6-11 · reglas de las reservas futuras', () => {
     expect(plan([{ time: '10:30' }], { agenda: [stored()], providers: [{ ...ana, concurrent: true }] }).codes).toEqual([['create']]);
   });
 
-  it('el mismo cliente no queda dos veces a una hora, salvo con dos profesionales distintos', () => {
-    expect(plan([{ provider: null }, { provider: null, service: 'Tinte completo' }]).codes).toEqual([['create'], ['error', 'customer_busy']]);
+  it('la misma cita dos veces no entra; dos distintas del mismo cliente a una hora entran con un aviso', () => {
+    const { all, codes } = plan([{ provider: null }, { provider: null }, { provider: null, service: 'Tinte completo' }]);
+    expect(codes).toEqual([['create'], ['error', 'customer_busy'], ['create', 'customer_busy']]);
+    expect(all[1].issues[0].message).toContain('Si son dos personas, escribe el nombre o el responsable de cada una.');
+    expect(all[2].issues[0]).toMatchObject({ severity: 'warning', message: expect.stringContaining('revisa que no esté repetida') });
     expect(plan([{}, { provider: 'Luis Mora' }]).codes).toEqual([['create'], ['create']]);
   });
 
@@ -189,6 +240,21 @@ describe('u6-11 · reglas de las reservas futuras', () => {
     expect(paid).toMatchObject({ action: 'create', advance: 50000 });
     expect(paid.issues[0]).toMatchObject({ code: 'advance_apart', severity: 'warning', field: 'advance' });
     expect(paid.issues[0].message).toContain('«Saldos a favor»');
+  });
+
+  it('una cita que no entra dice el anticipo que traía', () => {
+    const paid = 'Traía un anticipo de $50.000: cárgalo como «Saldos a favor».';
+    const { all } = plan([
+      { advance: 50000, date: '2026-12-28' }, { advance: 50000, status: 'Cancelada' }, { advance: '50.000', time: '9' }, { advance: 50000, date: null }, { advance: 50000 }, { status: 'Cancelada' },
+    ], { agenda: [stored({ person: '#7' })] });
+    expect(all.map((o) => o.issues.filter((i) => i.message.includes(paid)).length)).toEqual([1, 1, 1, 1, 1, 0]);
+    expect(all.map((o) => o.action)).toEqual(['skip', 'skip', 'error', 'error', 'skip', 'skip']);
+    expect(all[4].issues[0].message).toBe(`Ya está en tu agenda: es la reserva BKG-1. ${paid}`);
+  });
+
+  it('el anticipo de quien no es cliente dice que primero hay que crearlo', () => {
+    const [guest] = plan([{ advance: 50000, customer_name: 'Marta' }]).all;
+    expect(guest.issues.find((i) => i.code === 'advance_apart')?.message).toContain('Primero créalo en Clientes');
   });
 
   it('una tabla de miles de citas se decide en segundos', () => {
