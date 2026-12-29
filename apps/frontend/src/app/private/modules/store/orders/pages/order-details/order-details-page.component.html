@@ -167,6 +167,9 @@
       ({{ uvtThreshold()?.limit_cop | currency }}).
     </app-alert-banner>
   }
+  @if (order(); as openOrder) {
+    <app-order-auto-finish-note [order]="openOrder" />
+  }
   <!-- Bug 7 — banner para órdenes en estado `pending_delivery`. Informa al
        operador que la orden requiere despacho manual + entrega + finalizado
        (el estado ya no se auto-finaliza al cobrar). Los 2 botones wirean a

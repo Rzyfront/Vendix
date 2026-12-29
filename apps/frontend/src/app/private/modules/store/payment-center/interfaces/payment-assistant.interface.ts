@@ -56,6 +56,8 @@ export interface AssistantSettings {
   amount_tolerance_pct: number;
   auto_threshold: number;
   auto_max_amount: number;
+  /** «Finalizar la orden cuando se valide el pago» (QUI-1489). */
+  auto_finish_orders?: boolean;
   authorized_forwarder_email: string | null;
   last_notice_at: string | null;
   destination_bank_account_ids: number[];
@@ -77,6 +79,7 @@ export type AssistantSettingsUpdate = Partial<{
   notices_email_enabled: boolean;
   /** QUI-1197 F4 · «Mejorar precisión con IA». */
   ai_enabled: boolean;
+  auto_finish_orders: boolean;
   mode: AssistantMode;
   /** Required to turn the automatic validation on. */
   acknowledge_auto_risk: boolean;

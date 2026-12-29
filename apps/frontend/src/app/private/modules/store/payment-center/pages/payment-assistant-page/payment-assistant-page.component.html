@@ -87,6 +87,17 @@
       </details>
     </app-card>
 
+    <!-- QUI-1489 · What happens with the order once its payment is validated -->
+    <app-card [responsive]="true">
+      <h3 class="text-sm font-semibold text-text-primary">Después de validar el pago</h3>
+      <app-setting-toggle
+        label="Finalizar la orden cuando se valide el pago"
+        description="La orden se finaliza sola si está pagada completa y entregada. Si falta algo, espera y se finaliza cuando se complete. Aplica a los pagos que se validen desde que lo enciendas, con el asistente encendido o apagado."
+        [formControl]="autoFinishCtrl"
+        (changed)="onAutoFinishToggle($event)"
+      />
+    </app-card>
+
     <!-- 2 · Mails that send notices, each with its accounts and its own guide (QUI-1467) -->
     <app-notice-sources
       [canEdit]="canEdit()"

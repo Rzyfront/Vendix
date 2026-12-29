@@ -5,6 +5,7 @@ import { environment } from '../../../../../../environments/environment';
 import type { BankAccountOption } from '../../../../../shared/components/payment-collector/payment-collector.model';
 import type { BankAccountChanges } from '../../../../../shared/utils/bank-account-changes.util';
 import {
+  OrderAutoFinishStatus,
   Acknowledgements,
   BankNotice,
   CandidatesResult,
@@ -68,6 +69,13 @@ export class PaymentCenterService {
     return this.http
       .get<Envelope<TransferMark[]>>(`${this.base}/orders/${orderId}/verification`)
       .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
+  }
+
+  /** Why an order with its payment validated is still open; null when there is nothing to say. */
+  orderAutoFinish(orderId: number): Observable<OrderAutoFinishStatus | null> {
+    return this.http
+      .get<Envelope<OrderAutoFinishStatus | null>>(`${this.base}/orders/${orderId}/auto-finish`)
+      .pipe(map((r) => r?.data ?? null));
   }
 
   paymentCandidates(ref: string): Observable<CandidatesResult> {

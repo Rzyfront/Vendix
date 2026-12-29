@@ -153,6 +153,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
     expect(page.form.disabled).toBeTrue();
     expect(page.enabledCtrl.disabled).toBeTrue();
+    expect(page.autoFinishCtrl.disabled).toBeTrue();
     await page.onToggle('enabled', false);
     expect(api.update).not.toHaveBeenCalled();
   });
@@ -413,6 +414,20 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
     expect(api.update).toHaveBeenCalledWith({ enabled: false, notices_email_enabled: false });
     expect(page.enabledCtrl.value).toBeTrue();
+    expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('«Finalizar la orden» viene apagada, se guarda sola aunque el asistente esté apagado y vuelve atrás si falla (QUI-1489)', async () => {
+    const page = setup(settings()).componentInstance;
+    await flush();
+    expect(page.autoFinishCtrl.value).toBe(false);
+    api.update.and.returnValue(of(settings({ auto_finish_orders: true })));
+    await page.onAutoFinishToggle(true);
+    expect(api.update).toHaveBeenCalledOnceWith({ auto_finish_orders: true });
+    expect(page.autoFinishCtrl.value).toBe(true);
+    api.update.and.returnValue(throwError(() => new Error('sin conexión')));
+    await page.onAutoFinishToggle(false);
+    expect(page.autoFinishCtrl.value).toBe(true);
     expect(toast.error).toHaveBeenCalled();
   });
 
