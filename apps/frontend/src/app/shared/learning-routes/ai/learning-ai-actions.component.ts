@@ -92,7 +92,7 @@ export class LearningVoiceActionsComponent {
               class="vx-field mt-1 block w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm font-normal text-text-primary placeholder:text-text-secondary focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
               placeholder="Ej.: Una mesera toma un pedido en un restaurante lleno"
               data-testid="image-prompt"
-              [maxlength]="limit"
+              [attr.maxlength]="limit"
               [value]="prompt()"
               (input)="prompt.set($any($event.target).value)"
             ></textarea>

@@ -258,7 +258,7 @@ interface PieceRow {
             aria-label="Qué quieres que haga Vex"
             data-testid="ai-input"
             [placeholder]="session.turns().length || onlySlide() ? 'Pide un cambio…' : 'Describe la ruta…'"
-            [maxlength]="limit"
+            [attr.maxlength]="limit"
             [value]="text()"
             (input)="text.set($any($event.target).value)"
             (keydown.enter)="onEnter($event)"
