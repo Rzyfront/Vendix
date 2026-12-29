@@ -58,6 +58,7 @@ import {
   usageWithAsked,
   type ImportRereadBatch,
 } from '../../analysis/import-reread-rescue.service';
+import { isClassified } from '../../analysis/ai-table-groups';
 import { dropHalfBatch, isEmptiedTable, withoutEmptied } from '../../analysis/import-half-read';
 import { ImportAiTablesService } from '../../analysis/import-ai-tables.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
@@ -1153,10 +1154,9 @@ class ReadJob {
         // strip half) is not read yet: it goes `failed_ai` as a whole, and
         // `retry_pages` asks only its missing parts (dedup of saved parts).
         this.markProviderDown(item);
-        continue;
+      } else {
+        queue.unshift(...(await this.readItem(item)));
       }
-      const next = await this.readItem(item);
-      queue.unshift(...next);
       if (item.source.failedSource || !queue.some((w) => w.source === item.source)) {
         await this.release(item.source.row.id);
       }
@@ -2096,7 +2096,8 @@ class ReadJob {
       orderBy: { id: 'asc' },
       select: { id: true, table_key: true, document_header: true, decided_by: true },
     })) as { id: bigint; table_key: string; document_header: unknown; decided_by: unknown }[])
-      .filter((t) => !isStagingTableReplaced(t))
+      // One left without rows with its page does not load: the header would go with it.
+      .filter((t) => !isStagingTableReplaced(t) && !isEmptiedTable(t))
       .map((t) => ({ ...t, page: documentTablePage({ table_key: t.table_key, is_manual: false }) }))
       .filter((t): t is typeof t & { page: number } => t.page !== null && t.page <= page)
       .sort((a, b) => a.page - b.page);
@@ -2806,6 +2807,8 @@ class RereadJob extends ReadJob {
   private readonly touched = new Set<bigint>();
   /** With the last table of a batch, the other pages of the documents it changed (u4-07). */
   private readonly regrouped = new Map<bigint, readonly bigint[]>();
+  /** New tables of pages nobody ever classified and without another page to follow (u5-43). */
+  private readonly unclassified = new Set<bigint>();
   /** Something written could not be put in order here: the rescue does it from what is stored. */
   private unclosed = false;
 
@@ -2843,13 +2846,42 @@ class RereadJob extends ReadJob {
         `[ImportReread] run=${this.runRow.public_id} stopped: ${(error as Error)?.message ?? error}`,
       );
     }
-    if (!this.unclosed) await this.settle();
+    if (!this.unclosed) {
+      await this.classifyNew();
+      await this.settle();
+    }
     if (this.unclosed) throw new Error('IMPORT_REREAD_NOT_CLOSED');
     // Not counted now: the cap is checked again before confirming.
     const moved = await this.steady('row limit', () =>
       this.d.staging.closeAiRead(this.runRow as unknown as StagingRunRecord),
     );
     return moved ? { outcome: 'paused' } : { outcome: 'read' };
+  }
+
+  /**
+   * A page that left no table in the first reading was never classified: it
+   * goes through the cascade once, like the others did, with the module the
+   * import came from. What it cannot decide asks its module when the read
+   * closes (`closeAiRead`). The pages that had a module, an answer or a card
+   * are not here: nothing is classified, nor charged, twice.
+   */
+  private async classifyNew(): Promise<void> {
+    const { aiTables } = this.d;
+    if (!this.unclassified.size || !aiTables) return;
+    try {
+      await aiTables.classify(this.runRow as unknown as StagingRunRecord, {
+        checkpoint: async () => {
+          if (await this.ctx.isCancelled()) throw new StopReading({ outcome: 'read' });
+        },
+      });
+    } catch (error) {
+      if (error instanceof StopReading) throw error;
+      this.d.logger.error(
+        `[ImportReread] run=${this.runRow.public_id} new pages not classified: ${(error as Error)?.message ?? error}`,
+      );
+    }
+    // Their rows were validated without a module.
+    for (const id of this.unclassified) this.touched.add(id);
   }
 
   /**
@@ -3236,6 +3268,7 @@ class RereadJob extends ReadJob {
       tables.map((table) => table.headers),
     );
     const siblings = old.length ? [] : await this.siblingTables(source, entry);
+    const neverClassified = !!this.d.aiTables && (await this.isUnseen(old));
     /** New table that continues the old one, if any. */
     const next = old.map((_, j) => matched.indexOf(j)).map((i) => (i < 0 ? null : i));
     const headed = old.findIndex((t) => t.table.document_header != null);
@@ -3296,13 +3329,25 @@ class RereadJob extends ReadJob {
         const written = await this.d.staging.writeRows(staging, { id, source_id: source.row.id, table_key }, rows);
         // The staging writes nothing once the run left `analyzing`.
         if (written < rows.length) throw new StopReading({ outcome: 'read' });
-        if (!inherited.target_key && !ignored) await this.d.staging.askTarget(staging, id, this.targetOptions());
+        if (inherited.target_key || ignored) continue;
+        if (neverClassified && !(from && isClassified(from))) this.unclassified.add(id);
+        else await this.d.staging.askTarget(staging, id, this.targetOptions());
       }
     } catch (error) {
       await this.discard(swap.created);
       throw error;
     }
     return swap;
+  }
+
+  /** Neither the cascade nor the person ever said, or was asked, where the page goes. */
+  private async isUnseen(old: readonly StagedPageTable[]): Promise<boolean> {
+    if (old.some(({ table }) => table.target_key || isClassified(table) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status))) return false;
+    if (!old.length) return true;
+    const asked = await this.d.prisma.import_decisions.count({
+      where: { run_id: this.runRow.id, table_id: { in: old.map(({ table }) => table.id) }, kind: 'target', status: { not: 'obsolete' } },
+    });
+    return asked === 0;
   }
 
   /**
@@ -3588,6 +3633,7 @@ class RereadJob extends ReadJob {
 
   /** New tables that never took their place: they were never in the preview. */
   private async discard(ids: bigint[]): Promise<void> {
+    ids.forEach((id) => this.unclassified.delete(id));
     if (!ids.length) return;
     const written = { run_id: this.runRow.id, table_id: { in: ids } };
     try {

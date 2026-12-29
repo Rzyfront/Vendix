@@ -4,6 +4,10 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 }));
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import * as AdmZip from 'adm-zip';
@@ -151,7 +155,7 @@ const PRODUCT_FIELDS = fieldsFromBulkProfile(BULK_ENTITY_PROFILES.products);
 function setup(
   sources: SourceSeed[],
   script: Extract | Extract[],
-  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock; productFields?: readonly FieldSpec[] } = {},
+  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown; validateDocuments?: jest.Mock; productFields?: readonly FieldSpec[]; classify?: jest.Mock } = {},
 ) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
@@ -280,6 +284,7 @@ function setup(
       get: () => (opts.productFields ? { key: 'products', fields: opts.productFields } : undefined),
     } as never,
     { sleep },
+    opts.classify ? ({ classify: opts.classify } as never) : undefined,
   );
   const consent = opts.consent ?? consentFor(sources);
   const run = () => db.rows('import_runs', { id: RUN_ID })[0];
@@ -365,6 +370,62 @@ const tableRows = (h: { db: MemoryDb }, tableKey: string) => {
   const table = h.db.rows('import_tables').find((t) => t.table_key === tableKey);
   return table ? h.db.rows('import_staging_rows').filter((r) => r.table_id === table.id) : [];
 };
+
+/**
+ * Un PDF real de dos hojas dibujadas, por el camino de la lectura: se abre, se
+ * vacía el original y se pide la segunda hoja. En otro proceso de Node: Jest no
+ * puede cargar el módulo ES de pdf.js.
+ */
+function drawAfterRelease(): { original_bytes: number; opened: number; jpeg: Buffer } {
+  const script = `
+    const [reader, pages, pdfkit, worker] = process.argv.slice(1);
+    const { DocumentPagesService } = require(pages);
+    const { PdfPageRangePreparer, releaseDownload } = require(reader);
+    const { PDFDocument } = require(pdfkit);
+    const doc = new PDFDocument({ autoFirstPage: false });
+    const parts = [];
+    doc.on('data', (part) => parts.push(part));
+    doc.on('end', async () => {
+      const whole = Buffer.concat(parts);
+      // With memory of its own, like a download of S3.
+      const original = Buffer.from(new Uint8Array(whole).buffer);
+      globalThis.pdfjsWorker = await import(worker);
+      const documents = new DocumentPagesService();
+      let opened = 0;
+      const open = async () => {
+        opened += 1;
+        const pdf = await documents.openPdf(original);
+        releaseDownload(original);
+        return pdf;
+      };
+      const target = { organization_id: 1, store_id: 1, public_id: 'x', source_id: 1 };
+      const preparer = new PdfPageRangePreparer(documents, { putObjectEncrypted: async () => ({}) }, open, target, [2]);
+      const [page] = await preparer.get([2]);
+      await preparer.close();
+      process.stdout.write(JSON.stringify({ original_bytes: original.byteLength, opened, jpeg: page.images[0].split(',')[1] }));
+    });
+    for (const at of [100, 200]) doc.addPage({ size: 'A4' }).rect(at, at, 300, 300).fill('black');
+    doc.end();`;
+  const file = (name: string) => path.resolve(__dirname, name);
+  // As the other specs with the real pdf.js: some installs only bring the minified worker.
+  const build = path.dirname(require.resolve('pdfjs-dist/legacy/build/pdf.mjs'));
+  const worker = ['pdf.worker.mjs', 'pdf.worker.min.mjs'].map((f) => path.join(build, f)).find((f) => existsSync(f));
+  if (!worker) throw new Error('pdf.js worker module not found');
+  const root = file('../../../../../..');
+  const out = execFileSync(
+    process.execPath,
+    [
+      '-r', 'ts-node/register/transpile-only', '-r', 'tsconfig-paths/register', '-e', script,
+      file('page-range.preparer.ts'),
+      file('../../../../../common/ai-ingest/documents/document-pages.service.ts'),
+      file('../../../../../common/pdf/pdfkit.ts'),
+      pathToFileURL(worker).href,
+    ],
+    { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TS_NODE_PROJECT: path.join(root, 'tsconfig.json') } },
+  );
+  const result = JSON.parse(out) as { original_bytes: number; opened: number; jpeg: string };
+  return { ...result, jpeg: Buffer.from(result.jpeg, 'base64') };
+}
 
 const pages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
@@ -1843,7 +1904,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     const Weak = (globalThis as unknown as { WeakRef: new (o: object) => { deref(): object | undefined } }).WeakRef;
 
     /** Lo que hay en memoria cada vez que el modelo recibe un lote. */
-    function watched(sources: SourceSeed[], answer: Extract | Extract[] = ok()) {
+    function watched(sources: SourceSeed[], answer: Extract | Extract[] = ok(), opts: Parameters<typeof setup>[2] = {}) {
       const scripts = Array.isArray(answer) ? [...answer] : null;
       const open = new Set<object>();
       const downloads: Buffer[] = [];
@@ -1858,7 +1919,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
           live_pages: handed.filter((ref) => ref.deref()).length,
         });
         return (scripts ? (scripts.shift() ?? ok()) : (answer as Extract))(o);
-      });
+      }, opts);
       const download = h.s3.downloadFile.getMockImplementation()!;
       h.s3.downloadFile.mockImplementation(async (key) => {
         const copy = Buffer.from(await download(key));
@@ -2008,6 +2069,62 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.calls).toHaveLength(0);
       expect(downloads.map((b) => b.byteLength)).toEqual([0]);
     });
+
+    it('al volver a leer páginas de dos archivos, el primero ya está suelto cuando empieza el segundo (u5-43)', async () => {
+      const accepted_at = '2026-12-20T09:00:00.000Z';
+      const asked = (id: number): SourceSeed => ({
+        id,
+        format: 'pdf',
+        pending: [],
+        body: bigPdf(),
+        ai_batches: [{ pages: [1], mode: 'reread', estimate: 4_500, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: `import:${PUBLIC_ID}:s${id}:1:2`, status: 'in_flight', accepted_by: 5, accepted_at }],
+      });
+      const { h, open, seen, handed } = watched([asked(11), asked(12)]);
+      for (const id of [11, 12]) h.source(id).pages_total = 6;
+      honourRunState(h);
+      expect(await h.reader.read({ ...h.ctx(), consent: null, reread: { accepted_at } })).toEqual({ outcome: 'read' });
+
+      expect(h.calls).toHaveLength(2);
+      // Solo la página del archivo que se está leyendo.
+      expect(seen.map((x) => x.live_pages)).toEqual([1, 1]);
+      expect(seen.map((x) => x.original_bytes)).toEqual([0, 0]);
+      expect(open.size).toBe(0);
+      expect(handed).toHaveLength(2);
+      expect([11, 12].map((id) => h.batches(id).map((b) => b.status))).toEqual([['saved'], ['saved']]);
+    });
+
+    it('con el proveedor caído, los PDF se sueltan antes de clasificar y quedan fallidas las mismas páginas (u5-43)', async () => {
+      const at: { open: number; live_pages: number }[] = [];
+      const classify = jest.fn(async () => {
+        await collect();
+        at.push({ open: w.open.size, live_pages: w.handed.filter((ref) => ref.deref()).length });
+      });
+      const w = watched(
+        [11, 12].map((id) => ({ id, format: 'pdf' as const, pending: pages(1, 24), body: bigPdf() })),
+        [ok(), async () => { throw timeout(); }, async () => { throw timeout(); }],
+        { classify },
+      );
+      await w.h.reader.read(w.h.ctx());
+
+      expect(w.h.calls).toHaveLength(3);
+      // Se cayó con el primero abierto: le quedaban páginas por dibujar.
+      expect(w.seen.map((x) => x.open)).toEqual([1, 1, 1]);
+      expect(at).toEqual([{ open: 0, live_pages: 0 }]);
+      const failedPages = (id: number) => w.h.source(id).pages_failed_ai.map((p: { page: number; code: string }) => [p.page, p.code]);
+      expect(failedPages(11)).toEqual(pages(3, 24).map((n) => [n, 'provider_error']));
+      expect(failedPages(12)).toEqual(pages(1, 24).map((n) => [n, 'provider_error']));
+    });
+
+    it('un PDF real se dibuja igual después de vaciar el original (u5-43)', async () => {
+      const { original_bytes, opened, jpeg } = drawAfterRelease();
+      expect(original_bytes).toBe(0);
+      expect(opened).toBe(1);
+      const { width, height } = await sharp(jpeg).metadata();
+      expect(Math.min(width ?? 0, height ?? 0)).toBeGreaterThan(300);
+      // Se dibujó lo que trae la hoja, no una en blanco.
+      const { channels } = await sharp(jpeg).stats();
+      expect([channels[0].min < 60, channels[0].max > 200]).toEqual([true, true]);
+    }, 90_000);
 
     it('un archivo pequeño comparte memoria con otros en Node: no se toca', () => {
       const neighbor = Buffer.from('vecino');
@@ -2524,6 +2641,19 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await read();
       expect(lines.document_header).toMatchObject([{ key: 'Total', value: '5.000' }]);
       expect(h.batches(11)).toMatchObject([{ status: 'saved' }]);
+    });
+
+    it('si la tabla de la página anterior quedó vacía al dejarla por fuera, los datos del documento van a la última que sí se carga (u5-43)', async () => {
+      const { h, table, read } = rereading([batch([3])], ok(150, () => ({
+        document_kind: 'list',
+        document_header: [{ key: 'Total', value: '5.000', page: 3 }],
+        tables: [],
+      })));
+      const lines = table('ai-p1', 1, [['Arroz', '1.000']], { status: 'pending' });
+      const emptied = table('ai-p2', 2, [], { status: 'pending', decided_by: { page_emptied: true } });
+      await read();
+      expect(lines.document_header).toMatchObject([{ key: 'Total', value: '5.000' }]);
+      expect(emptied.document_header ?? null).toBeNull();
     });
 
     it('una página de una factura: las otras páginas se leen antes del cambio y se validan una vez después (u4-07)', async () => {

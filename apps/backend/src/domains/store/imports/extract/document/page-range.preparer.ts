@@ -138,7 +138,12 @@ export class PdfPageRangePreparer {
   constructor(
     private readonly documents: Pick<DocumentPagesService, 'prepareForAi'>,
     private readonly store: PageObjectStore,
-    /** Downloads and opens the PDF: once, on the first range. */
+    /**
+     * Downloads and opens the PDF, on the first range. A normal reading asks
+     * for each range once and in order, so it is called once: the PDF is let go
+     * with the last range. Asking again for one already drawn would open it
+     * again, and download it with it.
+     */
     private readonly open: () => Promise<OpenedPdf>,
     private readonly target: PageObjectsTarget,
     pages: readonly number[],
