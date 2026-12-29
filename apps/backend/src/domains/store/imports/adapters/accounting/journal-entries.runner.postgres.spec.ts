@@ -1688,6 +1688,48 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
+    it('u5-57 · se acepta la diferencia de una cuenta y aparece otra pendiente en cero: carga sin volver a preguntar, y el mes se cierra', async () => {
+      const { store, job } = await halfLoaded();
+      const child = await createRun(store, [sheet(purchase('FC-2', 300))]);
+      await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id }, data: { excluded: true, status: 'excluded' } });
+      expect(await respond(store, child, { stock_difference: DIFFERENCE })).toEqual([]);
+      const [{ id, ...copy }] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'initial_stock_entries' } });
+      const second = await db().import_run_items.create({ data: { ...copy, table_id: (await tableOf(job, 1)).id, group_key: '1298' } });
+      for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
+        await db().import_run_effects.create({ data: { ...effect, item_id: second.id, amount: 0, value_before: 0 } });
+      }
+      await execute(store, child);
+      expect([await errorsOf(child), await statusOf(child), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([[], 'completed', []]);
+      const accepted = async (item_id: bigint) => (await db().import_run_effects.findMany({ where: { item_id } })).filter((e: any) => e.value_after !== null).map((e: any) => Number(e.value_after));
+      expect([await accepted(id), await accepted(second.id)]).toEqual([[300], []]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('u5-57 · una sola cuenta pendiente que ya no es la de hoy: la tarjeta y el resultado la nombran', async () => {
+      const { store, job } = await halfLoaded();
+      const other = await db().chart_of_accounts.findFirstOrThrow({
+        where: { accounting_entity_id: store.entity, code: { startsWith: '14' }, NOT: { code: { startsWith: '1435' } }, accepts_entries: true, is_active: true }, orderBy: { code: 'asc' },
+      });
+      const child = await createRun(store, [sheet(purchase('FC-2', 300))]);
+      await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id }, data: { excluded: true, status: 'excluded' } });
+      const card = async () => (await preview(store, child)).cards.find((c) => c.kind === 'stock_difference')!.message;
+      const told = async () => {
+        await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+        return (await noticesOf(job, 'initial_stock_missing', 1))[0];
+      };
+      expect([await card(), await told()]).toEqual([expect.not.stringContaining('en la cuenta'), expect.not.stringContaining('en la cuenta')]);
+      const mappings = module.get(AccountMappingService);
+      const resolve = mappings.resolve.bind(mappings);
+      jest.spyOn(mappings, 'resolve').mockImplementation(async (input: any) => {
+        const found: any = await resolve(input);
+        return /inventory/.test(input.mapping_key) && found?.account_code?.startsWith('1435') ? { ...found, account_id: other.id, account_code: other.code } : found;
+      });
+      expect([await card(), await told()]).toEqual([expect.stringContaining('$300 menos en la cuenta 1435'), expect.stringContaining('Faltan $300 de inventario en la cuenta 1435')]);
+    });
+
     it('Q2 · la carga se cancela entre dos hojas: el aviso y el cierre nombran «Continuar»', async () => {
       const store = await readyStore();
       await stock(store, [1_000]);
@@ -1780,6 +1822,23 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
       expect([await chainOf(lost.entries[0]), await chainOf(normal.entries[0]), await inventory(store)]).toEqual([[], ['posted'], 1_000]);
       expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual(said);
+    });
+
+    it('u5-57 · el aviso de la carga inicial en otra cuenta sigue mientras quede un asiento vivo, y se va cuando se deshacen todos', async () => {
+      const store = await readyStore();
+      const lost = await stock(store, [400]);
+      await elsewhere(store, lost.entries[0], '110505');
+      const job = await load(store, [sheet([...pair('CE-1', 10), ...pair('CE-2', 20, '10/11/2026')])]);
+      const told = [expect.stringMatching(/1 carga inicial.*110505/)];
+      expect([(await historical(store)).length, await noticesOf(job, 'initial_stock_elsewhere')]).toEqual([2, told]);
+      await setMonth(store, 'Octubre 2026', 'closed');
+      await undo(store, job);
+      expect((await itemsOf(job)).map((i) => i.revert_status).sort()).toEqual(['blocked', 'reverted']);
+      expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual(told);
+      await setMonth(store, 'Octubre 2026', 'open');
+      await undo(store, job);
+      expect((await itemsOf(job)).map((i) => i.revert_status)).toEqual(['reverted', 'reverted']);
+      expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual([]);
     });
 
     it('N3 · el archivo mueve inventario solo en otra cuenta del grupo: aviso con la cuenta y su valor, sin reversión', async () => {
