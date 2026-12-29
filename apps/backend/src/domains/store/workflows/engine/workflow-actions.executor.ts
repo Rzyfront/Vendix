@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
   WORKFLOW_ACTION_CATALOG,
+  WORKFLOW_ADVERTISING_YES,
   WorkflowDefinitionV1,
   WorkflowVendixActionName,
   applyComputedFields,
@@ -9,9 +11,14 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { resolveUserStorePermissions } from '../../../../common/utils/user-store-permissions.util';
+import {
+  advertisingWaitsUntil,
+  isAdvertisingTemplate,
+} from '../../../../messaging/advertising-window';
 import { WorkflowEventsService } from './workflow-events.service';
 import { systemIdempotencyKey } from './workflow-idempotency';
 import {
+  WorkflowDeferredError,
   WorkflowIdempotencyConflict,
   WorkflowInstanceRow,
   WorkflowNonRetryableError,
@@ -164,6 +171,9 @@ export class WorkflowActionsExecutor {
       }
       const publisher = await this.resolvePublisher(instance);
       requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
+      // Before the claim: nothing was tried yet.
+      const waitsUntil = await this.advertisingWait(action, row.store_id, map);
+      if (waitsUntil) throw new WorkflowDeferredError(waitsUntil);
       const claimed = spec.idempotency === 'at_most_once';
       if (claimed) await this.claimEffect(row);
       try {
@@ -276,6 +286,27 @@ export class WorkflowActionsExecutor {
     }
     const publisher = await this.resolvePublisher(instance);
     requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
+    const waitsUntil = await this.advertisingWait(action, instance.store_id, map);
+    if (waitsUntil) {
+      // The AI does not wait: the same action is left in the outbox for then.
+      await this.prisma.withoutScope().workflow_outbox.create({
+        data: {
+          store_id: instance.store_id,
+          instance_id: instance.id,
+          kind: 'action',
+          payload: {
+            action,
+            map_resolved: map,
+            stage_key: instance.current_stage_key,
+          } as Prisma.InputJsonValue,
+          available_at: waitsUntil,
+        },
+      });
+      return {
+        record_id: null,
+        data: { sent: false, waits_until: waitsUntil.toISOString(), reason: 'Horario legal de publicidad' },
+      };
+    }
     try {
       return await this.invoke(action, instance, publisher, { map });
     } catch (e) {
@@ -284,6 +315,32 @@ export class WorkflowActionsExecutor {
       }
       throw e;
     }
+  }
+
+  /**
+   * QUI-1495: until when this action waits because it sends advertising
+   * outside the legal hours. Advertising is an email the flow marks as such,
+   * or a WhatsApp whose template Meta approved as MARKETING («Enviar WhatsApp
+   * con plantilla» goes through the outbound queue, which checks it itself).
+   */
+  private async advertisingWait(
+    action: WorkflowVendixActionName,
+    storeId: number,
+    map: Record<string, unknown>,
+  ): Promise<Date | null> {
+    const waitsUntil = advertisingWaitsUntil();
+    if (!waitsUntil) return null;
+    if (action === 'vendix.whatsapp.send') {
+      const name = String(map.template ?? '').trim();
+      const language = String(map.language ?? '').trim();
+      const advertising = await isAdvertisingTemplate(this.prisma.withoutScope(), {
+        store_id: storeId,
+        name,
+        language,
+      });
+      return advertising ? waitsUntil : null;
+    }
+    return map.advertising === WORKFLOW_ADVERTISING_YES ? waitsUntil : null;
   }
 
   /** Calls the handler in the instance's store as the publisher. */

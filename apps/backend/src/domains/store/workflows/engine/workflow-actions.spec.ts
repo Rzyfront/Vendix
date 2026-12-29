@@ -8,7 +8,8 @@ import {
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WORKFLOW_ACTION_CATALOG, WORKFLOW_VENDIX_ACTIONS } from '@common/workflows/contract';
 import { ActionOutboxRow, WorkflowActionsExecutor } from './workflow-actions.executor';
-import { WorkflowNonRetryableError, WorkflowUnconfirmedEffectError } from './workflow-engine.types';
+import { freezeDate } from '../../../../testing/freeze-date';
+import { WorkflowDeferredError, WorkflowNonRetryableError, WorkflowUnconfirmedEffectError } from './workflow-engine.types';
 import { WorkflowActionInputError } from './actions/workflow-action.types';
 import { WorkflowPeopleActions } from './actions/people.actions';
 import { WorkflowPurchasingActions } from './actions/purchasing.actions';
@@ -319,6 +320,52 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
     await inStore(() => executor.execute(outboxRow('vendix.purchase_order.create_draft', {})));
     expect(actionEvents('action_executed')[0].payload).toMatchObject({
       created_id: 501, warnings: ['Noviembre está cerrado.'],
+    });
+  });
+
+  describe('QUI-1495 · horario legal de la publicidad', () => {
+    const MONDAY_OPENING = new Date('2026-10-26T12:00:00Z');
+    const sendEmail = jest.fn();
+    const email = { to: 'ana@shop.co', subject: 'Hola', body: 'Hola' };
+    const promo = { ...email, advertising: 'Sí' };
+
+    beforeEach(() => {
+      // Sunday, 10 a. m. in Colombia.
+      freezeDate('2026-10-25T15:00:00Z');
+      mockPublisherPermissions.mockResolvedValue([WORKFLOW_ACTION_CATALOG['vendix.email.send'].permission]);
+      sendEmail.mockReset().mockResolvedValue({ record_id: null });
+      (executor as any).handlers['vendix.email.send'] = sendEmail;
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it('un correo marcado como publicidad espera a la apertura, sin marcarse como hecho', async () => {
+      const row = outboxRow('vendix.email.send', promo);
+      const wait = await inStore(() => executor.execute(row)).catch((e) => e);
+      expect(wait).toBeInstanceOf(WorkflowDeferredError);
+      expect(wait.until).toEqual(MONDAY_OPENING);
+      expect(sendEmail).not.toHaveBeenCalled();
+
+      freezeDate(MONDAY_OPENING.toISOString());
+      await inStore(() => executor.execute(row));
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('un aviso sale a cualquier hora', async () => {
+      await inStore(() => executor.execute(outboxRow('vendix.email.send', email)));
+      await inStore(() => executor.execute(outboxRow('vendix.email.send', { ...email, advertising: 'No' })));
+      expect(sendEmail).toHaveBeenCalledTimes(2);
+    });
+
+    it('la IA del flujo no lo envía: lo deja en espera y dice hasta cuándo', async () => {
+      const result = await inStore(() => executor.runCapability('vendix.email.send', instance() as any, promo));
+      expect(result).toMatchObject({ data: { sent: false, waits_until: MONDAY_OPENING.toISOString() } });
+      expect(sendEmail).not.toHaveBeenCalled();
+      expect(kit.db.table('workflow_outbox').filter((o) => o.kind === 'action')).toEqual([
+        expect.objectContaining({
+          available_at: MONDAY_OPENING,
+          payload: expect.objectContaining({ action: 'vendix.email.send', map_resolved: promo }),
+        }),
+      ]);
     });
   });
 
