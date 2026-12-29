@@ -342,6 +342,7 @@ export abstract class TableAccountActions {
    */
   readonly addItemsBlockedReason = computed<string | null>(() => {
     if (this.hasFinancialSplit()) return this.splitLockedAddReason;
+    if (this.awaitsTransfer()) return AWAITING_TRANSFER_REASON;
     const state = this.session()?.order?.state;
     return this.isAccountSettled() && state != null && state !== 'draft'
       ? ACCOUNT_CHARGED_ADD_REASON

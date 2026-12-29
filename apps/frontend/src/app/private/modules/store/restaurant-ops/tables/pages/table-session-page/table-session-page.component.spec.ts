@@ -1917,6 +1917,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.isPayOpen()).toBeFalse();
       expect(api.payTableSession).not.toHaveBeenCalled();
       expect(toast.warning).toHaveBeenCalledWith('Transferencia por verificar en Pagos');
+      component.openAddItems();
+      expect(component.isAddItemsOpen()).toBeFalse();
+      expect(component.addItemsBlockedReason()).toBe('Transferencia por verificar en Pagos');
     });
 
     it('«No cerrar mesa» deja la mesa abierta, sin cambios', async () => {

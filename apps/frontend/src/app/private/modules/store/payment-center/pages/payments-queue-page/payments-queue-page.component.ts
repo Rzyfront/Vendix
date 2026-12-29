@@ -268,7 +268,7 @@ export class PaymentsQueuePageComponent implements OnInit {
         `${withWarning} ${withWarning === 1 ? 'pago quedó verificado' : 'pagos quedaron verificados'}, pero un efecto posterior no se completó. Revisa sus órdenes.`,
       );
     }
-    if (failures.length) this.toast.error(failures.slice(0, 3).join(' · '), 'Algunos pagos no se validaron', 6000);
+    if (failures.length) this.toast.error(failures.slice(0, 3).join(' · '), 'Algunos pagos no se verificaron', 6000);
     this.load();
   }
 

@@ -222,7 +222,7 @@ export const SETTINGS_FIELDS = {
       ],
       warning: ({ value }) =>
         value<string>('transfer_verification.on_charge', 'close') === 'wait'
-          ? 'La venta queda pendiente de pago hasta que verifiques la transferencia'
+          ? 'La venta queda pendiente hasta verificar la transferencia; después finalizas la orden. No aplica a cuentas divididas, recepción del hotel ni estaciones.'
           : '',
     },
     {
