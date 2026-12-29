@@ -35,6 +35,7 @@ const line = (
     ...extra,
   }) as unknown as CartItem;
 
+const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 const soap = () => line(1, 11900, 10000, [0.19], 3);
 const cookie = () => line(2, 5000, 5000, []);
 const bread = () => line(3, 10800, 10000, [0.08], 2);
@@ -127,7 +128,6 @@ describe('contra las funciones del servidor', () => {
       seed = (seed * 48271) % 2147483647;
       return seed % max;
     };
-    const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
     const RATES = [[], [0.19], [0.05], [0.08], [0.19, 0.08]];
 
     for (let n = 0; n < 400; n++) {
