@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { OrderItemChangesService } from './order-item-changes.service';
 import { OrdersService } from '../orders.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
+import { PRODUCT_COUPON_CASES, burger, productCouponValidation } from '../../../../testing/product-coupon.fixture';
 import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
 
 const ORDER_ID = 100;
@@ -1217,6 +1218,21 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const cp = ctx.coupons.validate.mock.calls[0][0];
     expect(cp.items).toEqual([expect.objectContaining({ product_id: 11, line_total: 10000 })]);
     expect(cp.cart_subtotal).toBe(10000);
+  });
+
+  it.each(PRODUCT_COUPON_CASES)('QUI-1492) al quitar otro producto, el cupón sigue en el suyo: $name', async (test) => {
+    const rows = test.lines.map((l, i) => mkLine(i + 1, {
+      product_id: l.product_id, quantity: 1, unit_price: l.base, final_unit_price: l.gross, total_price: l.base,
+      tax_rate: l.tax.tax_rate, tax_amount_item: l.tax.tax_amount, discount_amount: 1,
+      order_item_taxes: [{ id: i + 1, ...l.tax }],
+    }));
+    const ctx = build([...rows, mkLine(3, { discount_amount: 1 })], { discount_amount: 3, coupon_code: 'PREMIO', coupon_id: 9 });
+    ctx.promotionEngine.quoteDiscounts.mockResolvedValue(test.quote);
+    ctx.coupons.validate.mockImplementation(productCouponValidation(burger.product_id, burger.gross) as any);
+    const { totals } = await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 3 }] });
+    expect((await ctx.coupons.validate.mock.results[0].value).discount_amount).toBe(test.coupon);
+    expect(totals.after.tax).toBeCloseTo(test.tax, 2);
+    expect(test.lines.reduce((s, l) => s + l.base, 0) + totals.after.tax - totals.after.discount).toBeCloseTo(test.paid, 2);
   });
 
   it('QUI-1435) la promoción recibe las unidades de una caja, y ninguna de una lista de cliente', async () => {

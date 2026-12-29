@@ -17,6 +17,7 @@ import {
   deriveRoleScope,
   resolveNewRoleOwnership,
 } from '@common/utils/role-scope.util';
+import { hideLoyaltyPermissions } from '../loyalty/settings/loyalty-platform';
 import {
   CreateStoreRoleDto,
   UpdateStoreRoleDto,
@@ -434,6 +435,7 @@ export class StoreRolesService {
       where: {
         name: { startsWith: 'store:' },
         status: 'active',
+        ...(await hideLoyaltyPermissions(this.prisma)),
       },
       orderBy: { name: 'asc' },
     });

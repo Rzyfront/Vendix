@@ -2,6 +2,7 @@ import {
   WorkflowDefinitionRow,
   WorkflowInstanceStatus,
 } from '../interfaces/workflow.interfaces';
+import { formatColombiaDateTime } from '../../customers/crm/shared/crm.utils';
 import { workflowCapability } from '../../../../../shared/workflows/contract/workflow-contract';
 
 /** Name of a catalog capability for the history (its key when unknown). */
@@ -82,6 +83,8 @@ export const EVENT_LABEL: Record<string, string> = {
   action_executed: 'Acción ejecutada',
   action_failed: 'Acción fallida',
   action_retried: 'Acción reenviada',
+  action_deferred: 'Espera el horario de publicidad',
+  action_skipped: 'No se envió',
   error_routed: 'Enviada a la ruta de error',
   migrated: 'Solicitud migrada',
   ai_step_completed: 'Paso de IA completado',
@@ -129,6 +132,12 @@ function confidencePercent(value: unknown): string {
     : '';
 }
 
+/** Why an action that waited for the hours of advertising did not go out (QUI-1495). */
+const SKIPPED_REASON: Record<string, string> = {
+  cancelled: 'la solicitud se canceló mientras esperaba',
+  opted_out: 'el cliente pidió no recibir publicidad mientras esperaba',
+};
+
 /** QUI-1419: warnings of a done action (" — El gasto quedó aprobado, pero…"). */
 function warningsText(value: unknown): string {
   return Array.isArray(value) && value.length > 0 ? ` — ${value.map(text).join(' ')}` : '';
@@ -168,6 +177,12 @@ export function eventDescription(
       return `${label}: ${text(p['action'])}${warningsText(p['warnings'])}`;
     case 'action_retried':
       return `${label}: ${text(p['action'])}`;
+    case 'action_deferred':
+      return `${label}: ${capabilityText(p['action'])} sale el ${formatColombiaDateTime(text(p['waits_until']))}, hora de Colombia`;
+    case 'action_skipped': {
+      const reason = SKIPPED_REASON[text(p['reason'])];
+      return `${label}: ${capabilityText(p['action'])}${reason ? ' — ' + reason : ''}`;
+    }
     case 'error_routed':
       return `${label}: ${text(p['action'])}`;
     case 'signature_declined':

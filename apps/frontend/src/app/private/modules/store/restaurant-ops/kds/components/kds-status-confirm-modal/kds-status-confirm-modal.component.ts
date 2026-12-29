@@ -5,6 +5,7 @@ import {
   DestroyRef,
   inject,
   input,
+  linkedSignal,
   OnInit,
   output,
   signal,
@@ -19,11 +20,13 @@ import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-t
 import type { KitchenTicket, KitchenTicketItem, KitchenTicketStatus } from '../../interfaces';
 import { KdsClockService } from '../../services/kds-clock.service';
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
-import { isDishDone } from '../../utils/kds-item-progress.util';
+import { isDeliveryOnlyTicket, isDishDone } from '../../utils/kds-item-progress.util';
 import {
   addonLabels,
   awaitsStatusChange,
+  confirmTargetStatus,
   KdsConfirmAction,
+  KdsItemChange,
   KdsStatusConfirmation,
   recipeLines,
   ticketDestination,
@@ -44,7 +47,8 @@ const STATUS_LABELS: Record<KitchenTicketStatus, string> = {
 };
 
 /**
- * QUI-1457 — la cocina revisa el ticket antes de «Iniciar» o «Listo».
+ * QUI-1457 / QUI-1504 — la cocina revisa el ticket antes de cambiar su estado:
+ * «Iniciar», «Listo», «Entregar» o devolverlo al paso anterior.
  *
  * Solo sirve para verificar: no quita ingredientes. No guarda nada: avisa al
  * tablero lo confirmado. Se crea al abrir y se destruye al cerrar, así que lo
@@ -65,30 +69,42 @@ export class KdsStatusConfirmModalComponent implements OnInit {
 
   readonly ticket = input.required<KitchenTicket>();
   readonly action = input.required<KdsConfirmAction>();
-  readonly saving = input(false);
-  /** Por qué no se guardó; lo marcado sigue en pantalla. */
-  readonly problem = input<string | null>(null);
+  /** Entregar o desmarcar UNA línea: la ventana muestra solo esa. */
+  readonly itemId = input<number>();
+  /** Platos que ya salen tocados: el último pendiente, o lo que no se guardó antes. */
+  readonly initialMarks = input<readonly KdsItemChange[]>([]);
+  /** QUI-1458 — «Entregas automáticas» encendida. */
+  readonly autoDelivery = input(false);
+  /** Aviso de un toque que no se tomó como confirmación. */
+  readonly notice = input<string | null>(null);
 
   readonly confirmed = output<KdsStatusConfirmation>();
-  /** Cambió una marca con un envío sin confirmar. */
-  readonly edited = output<void>();
   readonly dismissed = output<void>();
 
   readonly isReady = computed(() => this.action() === 'ready');
+  /** Estado del ticket al abrir: si cambia de paso, ya no hay nada que confirmar. */
+  private readonly from = linkedSignal<KitchenTicketStatus, KitchenTicketStatus>({
+    source: () => this.ticket().status,
+    computation: (status, previous) => previous?.value ?? status,
+  });
+  /** De qué estado a cuál pasa el ticket, o la línea si es una sola. */
+  readonly current = computed<KitchenTicketStatus>(() => {
+    const { items, status } = this.ticket();
+    const line = this.action() === 'deliver' && items?.find((item) => item.id === this.itemId());
+    return line ? line.status : status;
+  });
   readonly target = computed<KitchenTicketStatus>(() =>
-    this.isReady() ? 'ready' : 'in_preparation',
+    confirmTargetStatus(this.ticket(), this.action(), this.autoDelivery()),
   );
   /** Otra pantalla ya movió el ticket: no se cambia dos veces. */
   readonly moved = computed(
     () =>
-      !this.saving() &&
-      !awaitsStatusChange(this.ticket(), this.action()) &&
-      !this.hasPendingCorrection(),
+      !awaitsStatusChange(this.ticket(), {
+        action: this.action(),
+        from: this.from(),
+        itemId: this.itemId(),
+      }),
   );
-  readonly canClose = computed(() => {
-    const free = !this.saving();
-    return () => free;
-  });
 
   readonly destination = computed(() => ticketDestination(this.ticket()));
   readonly details = computed(() => {
@@ -118,8 +134,6 @@ export class KdsStatusConfirmModalComponent implements OnInit {
   // ─── platos ─────────────────────────────────────────────────────────
   /** Lo que la persona tocó aquí; lo demás sigue al ticket en vivo. */
   private readonly marks = signal<ReadonlyMap<number, boolean>>(new Map());
-  /** Lo que se tocó con un envío sin confirmar: vale aunque ese envío sí haya llegado. */
-  private readonly corrected = signal<ReadonlySet<number>>(new Set());
   private lastMark: { id: number; at: number } | null = null;
   private readonly opened = signal<ReadonlyMap<number, string>>(new Map());
   private readonly openRecipes = signal<ReadonlySet<number>>(new Set());
@@ -127,6 +141,14 @@ export class KdsStatusConfirmModalComponent implements OnInit {
   private readonly liveItems = computed(() =>
     (this.ticket().items ?? []).filter((item) => item.status !== 'cancelled'),
   );
+  /** Las que cambian: al entregar, las que ya se entregaron no se repiten. */
+  private readonly shownItems = computed(() => {
+    const only = this.itemId();
+    if (only !== undefined) return this.liveItems().filter((item) => item.id === only);
+    return this.action() === 'deliver'
+      ? this.liveItems().filter((item) => item.status !== 'delivered')
+      : this.liveItems();
+  });
   /** Platos que estaban al abrir la ventana y ya no: se avisan. */
   readonly cancelledNames = computed(() => {
     const live = new Set(this.liveItems().map((item) => item.id));
@@ -137,13 +159,12 @@ export class KdsStatusConfirmModalComponent implements OnInit {
     const marks = this.marks();
     const recipes = this.openRecipes();
     const verified = this.verified();
-    const corrected = this.corrected();
     // Domicilio o para llevar completo: ya lo dice el título.
     const served = ['home_delivery', 'direct_delivery'].includes(
       this.ticket().order?.delivery_type ?? '',
     );
     const saidByTitle = served && this.ticket().table_id == null;
-    return this.liveItems().map((item) => {
+    return this.shownItems().map((item) => {
       const detail = verified?.get(item.order_item_id);
       const lines = recipeLines(detail, item.quantity);
       const named = detail?.excluded_components ?? [];
@@ -159,10 +180,8 @@ export class KdsStatusConfirmModalComponent implements OnInit {
         note: item.notes?.trim() || null,
         isDeliveryOnly: item.is_delivery_only === true,
         isTakeaway: !saidByTitle && item.order_item?.is_takeaway === true,
-        locked: item.status === 'delivered' && !corrected.has(item.id),
-        checked:
-          (item.status === 'delivered' && !corrected.has(item.id)) ||
-          (marks.get(item.id) ?? isDishDone(item)),
+        locked: item.status === 'delivered',
+        checked: item.status === 'delivered' || (marks.get(item.id) ?? isDishDone(item)),
         removed: named.map((component) => component.name),
         /** Le quitaron algo que no sabemos nombrar, aunque sea uno: hay que decirlo. */
         missesRemoved: (item.exclusions ?? []).some((e) => !known.has(e.component_product_id)),
@@ -181,36 +200,29 @@ export class KdsStatusConfirmModalComponent implements OnInit {
   /** Primero los desmarcados: si no, el ticket pasaría por «Listo» y avisaría al mesero. */
   private readonly changes = computed(() => {
     const marks = this.marks();
-    const corrected = this.corrected();
     return this.liveItems()
-      .filter((item) => item.status !== 'delivered' || corrected.has(item.id))
+      .filter((item) => item.status !== 'delivered')
       .map((item) => ({ itemId: item.id, ready: marks.get(item.id) ?? isDishDone(item), item }))
-      // Uno desmarcado tras «Sin confirmar» se envía siempre: el envío anterior pudo
-      // llegar sin que aquí se sepa. Si ya estaba sin marcar, el servidor no cambia nada.
-      .filter(
-        ({ ready, item }) => ready !== isDishDone(item) || (!ready && corrected.has(item.id)),
-      )
+      .filter(({ ready, item }) => ready !== isDishDone(item))
       .map(({ itemId, ready }) => ({ itemId, ready }))
       .sort((a, b) => Number(a.ready) - Number(b.ready));
   });
 
-  /**
-   * El envío sin confirmar sí llegó y el ticket quedó listo (o se entregó solo), pero aquí
-   * ya se había desmarcado un plato: falta guardar esa corrección.
-   */
-  private readonly hasPendingCorrection = computed(() => {
-    const status = this.ticket().status;
-    if (!this.isReady() || (status !== 'ready' && status !== 'delivered')) return false;
-    const corrected = this.corrected();
-    return this.changes().some(({ itemId, ready }) => !ready && corrected.has(itemId));
-  });
-
   readonly canConfirm = computed(() => {
-    if (this.saving() || this.moved() || this.dishes().length === 0) return false;
+    if (this.moved() || this.dishes().length === 0) return false;
     return !this.isReady() || this.allChecked() || this.changes().length > 0;
   });
   readonly confirmLabel = computed(() => {
-    if (!this.isReady()) return 'Empezar a preparar';
+    switch (this.action()) {
+      case 'start':
+        return 'Empezar a preparar';
+      case 'deliver':
+        return 'Entregar';
+      case 'revert':
+        return this.itemId() === undefined
+          ? `Devolver a ${this.statusLabel(this.target())}`
+          : 'Desmarcar plato';
+    }
     const count = this.checkedCount();
     if (count === 0) return this.changes().length > 0 ? 'Guardar cambios' : 'Marcar listos';
     return count === 1 ? 'Marcar 1 listo' : `Marcar ${count} listos`;
@@ -221,10 +233,11 @@ export class KdsStatusConfirmModalComponent implements OnInit {
   readonly recipesState = signal<'loading' | 'ready' | 'failed'>('loading');
 
   ngOnInit(): void {
+    this.marks.set(new Map(this.initialMarks().map(({ itemId, ready }) => [itemId, ready])));
     const items = this.liveItems();
     this.opened.set(new Map(items.map((item) => [item.id, `${item.quantity} × ${dishName(item)}`])));
     const first = items.find((item) => item.is_delivery_only !== true);
-    if (!this.isReady() && first) this.openRecipes.set(new Set([first.id]));
+    if (this.action() === 'start' && first) this.openRecipes.set(new Set([first.id]));
     this.loadRecipes();
   }
 
@@ -253,34 +266,27 @@ export class KdsStatusConfirmModalComponent implements OnInit {
   }
 
   toggleMark(dish: { id: number; checked: boolean; locked: boolean }): void {
-    if (dish.locked || this.saving() || this.moved()) return;
+    if (dish.locked || this.moved()) return;
     // El segundo toque de un doble toque no deshace el primero.
     const now = Date.now();
     if (this.lastMark?.id === dish.id && now - this.lastMark.at < DOUBLE_TAP_MS) return;
     this.lastMark = { id: dish.id, at: now };
     this.marks.update((marks) => new Map(marks).set(dish.id, !dish.checked));
-    this.noteEdit([dish.id]);
   }
 
   markAll(): void {
-    const ids = this.liveItems().map((item) => item.id);
-    this.marks.set(new Map(ids.map((id) => [id, true])));
-    this.noteEdit(ids);
-  }
-
-  private noteEdit(ids: readonly number[]): void {
-    if (!this.problem()) return;
-    this.corrected.update((prev) => new Set([...prev, ...ids]));
-    this.edited.emit();
+    this.marks.set(new Map(this.liveItems().map((item) => [item.id, true])));
   }
 
   confirm(): void {
     if (!this.canConfirm()) return;
-    this.confirmed.emit(
-      !this.isReady() || this.allChecked()
-        ? { kind: 'ticket' }
-        : { kind: 'items', changes: this.changes() },
-    );
+    const changes = this.changes();
+    const ticket = this.ticket();
+    // Un pendiente con platos va plato por plato: así también se inicia (receta y comanda).
+    const skipsStart = ticket.status === 'pending' && !isDeliveryOnlyTicket(ticket);
+    const byDish =
+      this.isReady() && changes.length > 0 && (skipsStart || !this.allChecked());
+    this.confirmed.emit(byDish ? { kind: 'items', changes } : { kind: 'ticket' });
   }
 
   statusLabel(status: KitchenTicketStatus): string {

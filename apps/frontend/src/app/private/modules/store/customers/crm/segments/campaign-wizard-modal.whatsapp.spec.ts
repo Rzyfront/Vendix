@@ -91,7 +91,8 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
   };
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['estimateCampaign', 'activeCoupons']);
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['estimateCampaign', 'activeCoupons', 'campaignSendWindow']);
+    api.campaignSendWindow.and.returnValue(of({ allowed: true, reason: null, send_at: '2026-10-27T15:00:00Z' }));
     api.estimateCampaign.and.returnValue(of(ESTIMATE));
     api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
     const templates = jasmine.createSpyObj<WhatsappTemplatesService>('WhatsappTemplatesService', ['list', 'sync']);

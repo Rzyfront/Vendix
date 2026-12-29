@@ -117,6 +117,53 @@
   border: 1px solid rgba(239, 68, 68, 0.25);
 }
 
+/* QUI-1504 — cambios que no se guardaron: siempre a la vista, sin tapar las ventanas. */
+.kds-board__unsaved {
+  position: sticky;
+  bottom: 0.75rem;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0 0.5rem;
+}
+
+.kds-unsaved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--color-error);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+
+  app-icon {
+    flex-shrink: 0;
+    color: var(--color-error);
+  }
+
+  &__text {
+    flex: 1 1 14rem;
+    min-width: 0;
+    margin: 0;
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+
+    strong {
+      display: block;
+    }
+  }
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+}
+
 .kds-board__reconnect {
   margin-left: auto;
   font-weight: 600;

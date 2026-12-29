@@ -40,6 +40,7 @@ import {
   templateLanguageLabel,
   templateOption,
 } from '../crm-inbox-templates.utils';
+import { formatColombiaDateTime } from '../../shared/crm.utils';
 
 /**
  * QUI-1337 · Template to send on WhatsApp: a searchable list of the approved
@@ -117,6 +118,19 @@ import {
                       Completa todos los datos para poder enviarla.
                     </p>
                   }
+                </div>
+              }
+              @if (waitsUntil(); as until) {
+                <div
+                  class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-text-primary"
+                  role="status"
+                  data-testid="template-advertising-wait"
+                >
+                  <app-icon name="calendar-clock" [size]="16" class="mt-0.5 shrink-0"></app-icon>
+                  <p>
+                    Es publicidad y ahora no se puede enviar. Si la envías, saldrá el
+                    <strong>{{ until }}</strong>, la siguiente hora permitida.
+                  </p>
                 </div>
               }
               @if (preview(); as design) {
@@ -215,6 +229,12 @@ export class TemplatePickerModalComponent {
     const template = this.selected();
     return template ? designWithValues(template, this.values()) : null;
   });
+  /** Advertising outside the legal hours says when it goes out before sending it (QUI-1495). */
+  protected readonly waitsUntil = computed(() =>
+    this.selected()?.category === 'MARKETING'
+      ? formatColombiaDateTime(this.catalog()?.advertising_waits_until)
+      : '',
+  );
   protected readonly complete = computed(() => {
     const template = this.selected();
     const values = this.values();

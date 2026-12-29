@@ -1,3 +1,4 @@
+import { freezeDate } from '../../../../../testing/freeze-date';
 import { MessagingPricesService } from '../../../../../messaging/pricing/messaging-prices.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors';
@@ -6,7 +7,12 @@ import type { SegmentRecipientRow } from '../segments/crm-segment-query.service'
 
 const STORE = 1;
 const USER = 9;
-const FUTURE = new Date(Date.now() + 86_400_000);
+// Tuesday and Wednesday, 10 a. m. in Colombia: inside the legal hours of advertising.
+const NOW = '2026-10-27T15:00:00Z';
+const FUTURE = new Date('2026-10-28T15:00:00Z');
+
+beforeEach(() => freezeDate(NOW));
+afterEach(() => jest.useRealTimers());
 
 const recipient = (id: number, overrides: Partial<SegmentRecipientRow> = {}): SegmentRecipientRow => ({
   id,
@@ -1570,6 +1576,61 @@ describe('CrmCampaignsService', () => {
       expect(data.map((row) => row.failure_reason)).toEqual(['Se llegó al tope mensual de SMS de la tienda.', null]);
       // The query itself runs against Postgres in `campaign-recipients.postgres.integration.spec`.
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('QUI-1495 · horario legal de la publicidad', () => {
+    const SUNDAY = '2026-10-25T15:00:00Z';
+    const MONDAY_OPENING = new Date('2026-10-26T12:00:00Z');
+
+    it('enviar un domingo la deja programada para el lunes a las 7, sin empezar', async () => {
+      freezeDate(SUNDAY);
+      const { service, prisma, events } = setup();
+      await asStore(() => service.send(30, 0.015));
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 30, status: 'draft' }),
+        data: { status: 'scheduled', scheduled_at: MONDAY_OPENING, estimated_cost: 0.015 },
+      });
+      expect(events.emit).not.toHaveBeenCalledWith(CRM_CAMPAIGN_DISPATCH_EVENT, expect.anything());
+    });
+
+    it('una fecha elegida fuera del horario se guarda en la siguiente hora permitida', async () => {
+      const { service, prisma } = setup();
+      await asStore(() =>
+        service.create({
+          name: 'Festivo',
+          channel: 'sms',
+          segment_id: 4,
+          body: 'Hola {first_name}',
+          // Monday 2 November, a holiday.
+          scheduled_at: '2026-11-02T15:00:00Z',
+        } as never),
+      );
+      expect(prisma.crm_campaigns.create.mock.calls[0][0].data.scheduled_at).toEqual(
+        new Date('2026-11-03T12:00:00Z'),
+      );
+    });
+
+    it('dice cuándo saldrá antes de confirmar', () => {
+      const { service } = setup();
+      expect(service.sendWindow()).toMatchObject({ allowed: true, send_at: new Date(NOW) });
+      expect(service.sendWindow('2026-11-01T15:00:00Z')).toEqual({
+        allowed: false,
+        reason: 'sunday',
+        send_at: new Date('2026-11-03T12:00:00Z'),
+      });
+    });
+
+    it('una campaña a medias dice hasta cuándo espera lo que falta', async () => {
+      freezeDate(SUNDAY);
+      const { service, prisma } = setup({
+        campaign: draft({ status: 'sending', started_at: new Date(), recipients_total: 3 }),
+      });
+      prisma.crm_messages.groupBy.mockResolvedValue([
+        { campaign_id: 30, status: 'sent', _count: { _all: 1 } },
+        { campaign_id: 30, status: 'queued', _count: { _all: 2 } },
+      ]);
+      expect(await asStore(() => service.get(30))).toMatchObject({ waiting_until: MONDAY_OPENING });
     });
   });
 });

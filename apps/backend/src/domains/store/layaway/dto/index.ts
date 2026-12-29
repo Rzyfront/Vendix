@@ -131,6 +131,7 @@ export class CreateLayawayDto {
   @Type(() => Number)
   down_payment_amount?: number;
 
+  /** Obligatorio con cuota inicial (`LAY_PAYMENT_METHOD_REQUIRED_001`). */
   @IsOptional()
   @IsInt()
   @Type(() => Number)
@@ -205,6 +206,10 @@ export class MakeLayawayPaymentDto {
   @Type(() => Number)
   installment_id?: number;
 
+  /**
+   * Obligatorio: lo exige el servicio (`LAY_PAYMENT_METHOD_REQUIRED_001`), con un
+   * mensaje que la persona entiende.
+   */
   @IsOptional()
   @IsInt()
   @Type(() => Number)

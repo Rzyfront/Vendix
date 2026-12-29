@@ -198,6 +198,7 @@ import {
 import type { ChargeLineTaxes } from './interfaces/charge-line-taxes.interface';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
+import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
@@ -214,7 +215,9 @@ import {
 import {
   applyGrossDiscountRetax,
   distributeAmount,
+  hasCouponByLine,
   resolveGrossDiscountByLine,
+  resolveGrossPromotionByLine,
   type GrossDiscountableLine,
   type GrossDiscountSplit,
 } from '../taxes/utils/order-discount-tax.util';
@@ -5210,11 +5213,15 @@ export class PaymentsService {
      * ubicar: cae al precio declarado.
      */
     lineGross: ReadonlyArray<number | null> = [],
+    /** Promoción que le tocó a cada línea de `dto.items`; `null` = sin ubicar. */
+    linePromotion: ReadonlyArray<number | null> = [],
   ): Promise<{
     coupon_id: number | null;
     coupon_code: string | null;
     discount_amount: number;
     kept_inactive?: true;
+    /** Cupón por índice de `dto.items`; ausente = entre toda la venta. */
+    discount_by_item?: number[];
   }> {
     // Un código que resultó ser una PROMOCIÓN ya se cotizó en el motor de
     // promociones (`calculatePosPromotionQuote`): aquí no es cupón.
@@ -5271,10 +5278,12 @@ export class PaymentsService {
         0,
         this.roundMoney(productsSubtotalGross - promotionsDiscount),
       );
-      const cartItems = (dto.items || [])
-        .map((item, index) => ({ item, resolved: lineGross[index] ?? null }))
-        .filter(({ item }) => item.product_id)
-        .map(({ item, resolved }) => {
+      const couponLines = (dto.items || [])
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => item.product_id);
+      const cartItems = couponLines
+        .map(({ item, index }) => {
+          const resolved = lineGross[index] ?? null;
           // F-017 — el cupón se evalúa contra el BRUTO, la cifra que el
           // cliente ve en pantalla y sobre la que se le prometió el
           // descuento. `final_unit_price` YA es bruto; el fallback tenía que
@@ -5305,6 +5314,7 @@ export class PaymentsService {
                         (item as any).price_unit_quantity,
                       )),
               ),
+            promotion_discount: linePromotion[index] ?? 0,
           };
         });
 
@@ -5339,11 +5349,17 @@ export class PaymentsService {
       const discount = this.roundMoney(
         Math.min(validation.discount_amount || 0, remainingSubtotal),
       );
+      const byItem = couponDiscountByLine(
+        validation.discount_by_line,
+        dto.items?.length ?? 0,
+        (itemIndex) => couponLines[itemIndex]?.index,
+      );
 
       return {
         coupon_id: validation.coupon_id,
         coupon_code: validation.code,
         discount_amount: discount,
+        ...(byItem ? { discount_by_item: byItem } : {}),
         ...(validation.kept_inactive ? { kept_inactive: true as const } : {}),
       };
     } catch (error) {
@@ -5445,7 +5461,9 @@ export class PaymentsService {
           totalGrossDiscount,
           lines.map((l) => l.grossOriginal),
         );
-    const retax = applyGrossDiscountRetax(lines, grossDiscountByLine);
+    const retax = applyGrossDiscountRetax(lines, grossDiscountByLine, {
+      keepUntouchedTax: hasCouponByLine(split, lines.length),
+    });
 
     orderItems.forEach((item, i) => {
       const lineResult = retax.lines[i];
@@ -5478,17 +5496,20 @@ export class PaymentsService {
    * línea: promoción por línea desde la cotización del motor (`line_id` =
    * índice original de `dto.items`) y cupón agregado. `lineIndexOfDtoItem`
    * traduce ese índice al de la línea que se retaxa (`null` = sin ubicar, y
-   * entonces se conserva el reparto por bruto).
+   * entonces se conserva el reparto por bruto). `couponByLine` ya viene por
+   * línea que se retaxa; `null` = el cupón se reparte entre toda la venta.
    */
   private buildPosDiscountSplit(
     promotionQuote: Partial<PromotionQuoteResult> | null | undefined,
     couponDiscount: number,
     lineCount: number,
     lineIndexOfDtoItem: (dtoIndex: number) => number | null,
+    couponByLine: number[] | null = null,
   ): GrossDiscountSplit {
     return {
       promotionTotal: this.roundMoney(Number(promotionQuote?.total_discount) || 0),
       couponTotal: this.roundMoney(Number(couponDiscount) || 0),
+      couponByLine,
       promotionByLine: promotionDiscountByLine(
         promotionQuote,
         lineCount,
@@ -7482,12 +7503,22 @@ export class PaymentsService {
       { items: persistedQuoteItems, lineOffset: existingItems.length },
       newItems,
     );
+    // F1: el motor cotizó el arreglo combinado `[...existingItems,
+    // ...newItems]` y su `line_id` ya es el índice de la línea que se retaxa.
+    const tableLineCount = existingItems.length + newItems.length;
+    const tableLineOf = (lineIndex: number) =>
+      lineIndex < tableLineCount ? lineIndex : null;
+    const tablePromotion = resolveGrossPromotionByLine(
+      [...existingItems, ...newItems].map((item) => this.posLineGross(item)),
+      this.buildPosDiscountSplit(promotionQuote, 0, tableLineCount, tableLineOf),
+    );
     const couponInfo = await this.calculatePosCouponDiscount(
       dto,
       newSubtotalGross,
       promotionQuote.total_discount,
       session.order_id ?? null,
       newItems.map((item) => this.posLineGross(item)),
+      tablePromotion.slice(existingItems.length),
     );
     const totalGrossDiscount = this.roundMoney(
       promotionQuote.total_discount + couponInfo.discount_amount,
@@ -7500,14 +7531,16 @@ export class PaymentsService {
     // YA persistidas (`existingItems`) reciben `tx.order_items.update()` /
     // `tx.order_item_taxes.update()`; las nuevas se mutan en memoria antes
     // del `tx.orders.update` de abajo.
-    // F1: el motor cotizó el arreglo combinado `[...existingItems,
-    // ...newItems]` y su `line_id` ya es el índice de la línea que se retaxa.
     const tableDiscountSplit = this.buildPosDiscountSplit(
       promotionQuote,
       couponInfo.discount_amount,
-      existingItems.length + newItems.length,
-      (lineIndex) =>
-        lineIndex < existingItems.length + newItems.length ? lineIndex : null,
+      tableLineCount,
+      tableLineOf,
+      couponDiscountByLine(
+        couponInfo.discount_by_item,
+        tableLineCount,
+        (dtoIndex) => existingItems.length + dtoIndex,
+      ),
     );
     const retaxResult = await this.retaxMergedPosOrderItemsForTableClose(
       tx,
@@ -8928,12 +8961,27 @@ export class PaymentsService {
           undefined,
           chargedRows,
         );
+        // Venta nueva: `orderItems[i]` es `dto.items[i]`. Orden adoptada: el
+        // motor cotizó `dto.items` y el retax corre sobre las persistidas.
+        const discountLines = existingOrder ? adoptedItems : orderItems;
+        const discountLineOf = (dtoIndex: number) =>
+          adoptedLineOf ? (adoptedLineOf[dtoIndex] ?? null) : dtoIndex;
+        const linePromotion = resolveGrossPromotionByLine(
+          discountLines.map((row) => this.posLineGross(row)),
+          this.buildPosDiscountSplit(
+            promotionQuote,
+            0,
+            discountLines.length,
+            discountLineOf,
+          ),
+        );
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
           calculatedSubtotalGross,
           promotionQuote.total_discount,
           existingOrder?.id ?? null,
           chargedRows.map((row) => (row ? this.posLineGross(row) : null)),
+          items.map((_, index) => linePromotion[discountLineOf(index) ?? -1] ?? null),
         );
 
         const totalGrossDiscount = this.roundMoney(
@@ -8949,14 +8997,16 @@ export class PaymentsService {
         // arriba). `orders.discount_amount` cambia de semántica: antes era
         // el descuento en BRUTO, ahora es SOLO la parte de BASE.
         // F1: la promoción de producto/categoría/escala va sólo a sus líneas.
-        // Venta nueva: `orderItems[i]` es `dto.items[i]`. Orden adoptada: el
-        // motor cotizó `dto.items` y el retax corre sobre las persistidas.
         const discountSplit = this.buildPosDiscountSplit(
           promotionQuote,
           couponInfo.discount_amount,
-          existingOrder ? adoptedItems.length : orderItems.length,
-          (dtoIndex) =>
-            adoptedLineOf ? (adoptedLineOf[dtoIndex] ?? null) : dtoIndex,
+          discountLines.length,
+          discountLineOf,
+          couponDiscountByLine(
+            couponInfo.discount_by_item,
+            discountLines.length,
+            discountLineOf,
+          ),
         );
         const retaxResult = existingOrder
           ? await this.retaxMergedPosOrderItemsForTableClose(
