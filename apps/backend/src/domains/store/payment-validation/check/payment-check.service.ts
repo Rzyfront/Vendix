@@ -26,7 +26,7 @@ import {
   PaymentCheckSaleOption,
 } from '../contracts/payment-check.contract';
 import { ReceiptHandoffReading } from '../contracts/receipt-handoff.contract';
-import { ResolvedAssistantSettings, parseValidatableRef } from '../payment-validation.types';
+import { type PaymentSourceType, ResolvedAssistantSettings, parseValidatableRef } from '../payment-validation.types';
 import { LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { normalizeReference } from '../services/payment-scoring';
 import { PaymentReceiptUploadService } from '../services/payment-receipt-upload.service';
@@ -788,7 +788,12 @@ export class PaymentCheckService {
     const charged = await this.chargedPayments([
       ...new Set([...prints.map((print) => print.ref), ...applied.map((row) => row.applied_payment_ref as string)]),
     ]);
-    return charged.find((use) => use.payment_ref === askedRef) ?? charged[0] ?? null;
+    const own = charged.find((use) => use.payment_ref === askedRef);
+    // Cobrada pero por verificar (QUI-1488): su propio comprobante no cuenta como ya usado.
+    if (own && (await this.matching.isPendingValidation(own.payment_ref).catch(() => false))) {
+      return charged.find((use) => use !== own) ?? null;
+    }
+    return own ?? charged[0] ?? null;
   }
 
   private async isCharged(ref: string): Promise<boolean> {
@@ -826,6 +831,10 @@ export class PaymentCheckService {
     const charged = [
       ...payments.map((p) => ({ ref: `order_payment:${p.id}`, at: p.paid_at ?? p.updated_at, by: p.collected_by_user_id })),
       ...requests.map((r) => ({ ref: `payment_request:${r.id}`, at: r.paid_at ?? r.updated_at, by: r.confirmed_by_user_id })),
+      // Los demás orígenes solo llegan aquí ya cobrados.
+      ...records
+        .filter((r) => r.source_type !== 'order_payment' && r.source_type !== 'payment_request')
+        .map((r) => ({ ref: `${r.source_type}:${r.source_id}`, at: r.validated_at, by: r.validated_by_user_id })),
     ];
     return charged
       .map(({ ref, at, by }) => {
@@ -861,7 +870,7 @@ export class PaymentCheckService {
 
   /** Ventas por validar con ese valor exacto; la indicada, si se preguntó por una. */
   private async saleOptions(amount: number, onlyRef: string | null): Promise<PaymentCheckSaleOption[]> {
-    const pending = (await this.matching.loadPendingPayments())
+    const pending = (await this.matching.loadPendingPayments({ from: new Date(Date.now() - COLLECTED_OPTIONS_MS) }))
       .filter((p) => Math.abs(p.amount - amount) < 0.01 && (!onlyRef || p.ref === onlyRef))
       .sort((a, b) => b.registered_at.getTime() - a.registered_at.getTime())
       .slice(0, MAX_SALE_OPTIONS);
@@ -878,7 +887,7 @@ export class PaymentCheckService {
     }));
   }
 
-  /** «Mesa 12», «Orden #A-104» o «Anticipo #7». */
+  /** «Mesa 12», «Orden #A-104», «Anticipo #7» o «Abono de separado #3». */
   private async saleLabels(payments: LoadedPayment[]): Promise<Map<string, string>> {
     const labels = new Map<string, string>();
     const orderIds = payments.flatMap((p) => (p.order_id ? [p.order_id] : []));
@@ -894,8 +903,8 @@ export class PaymentCheckService {
       const number = orders.find((o) => o.id === payment.order_id)?.order_number ?? payment.order_id;
       labels.set(
         payment.ref,
-        payment.source_type === 'payment_request'
-          ? `Anticipo #${payment.source_id}`
+        payment.source_type !== 'order_payment'
+          ? `${SOURCE_LABELS[payment.source_type]} #${payment.source_id}`
           : table
             ? /^\d/.test(table) ? `Mesa ${table}` : table
             : `Orden #${number}`,
@@ -999,6 +1008,19 @@ export class PaymentCheckService {
     });
   }
 }
+
+/** Hasta cuándo se ofrece como venta una transferencia ya cobrada por verificar. */
+const COLLECTED_OPTIONS_MS = 7 * 24 * 3600_000;
+
+const SOURCE_LABELS: Record<Exclude<PaymentSourceType, 'order_payment'>, string> = {
+  payment_request: 'Anticipo',
+  layaway_payment: 'Abono de separado',
+  lodging_payment: 'Pago de reserva',
+  lodging_deposit: 'Depósito de reserva',
+  service_deposit: 'Anticipo de reserva',
+  ar_payment: 'Abono de cartera',
+  route_stop: 'Cobro en ruta',
+};
 
 /** El pago que la persona ya eligió en esta consulta. */
 const pickedIn = (row: Row): number | null => (row.answer as { picked_notice_id?: number } | null)?.picked_notice_id ?? null;

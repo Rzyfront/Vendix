@@ -20,6 +20,7 @@ const state = (patch: Partial<TableAccountState> = {}): TableAccountState => ({
   split: false,
   settled: false,
   paidReason: 'La cuenta ya está pagada',
+  awaitingTransfer: false,
   pendingBalance: 0,
   addItemsBlockedReason: null,
   hasCustomer: false,
@@ -79,6 +80,14 @@ describe('acciones de una mesa (QUI-1389)', () => {
     expect(reason({ split: true, settled: true }, 'split')).toBeNull();
     expect(reason({ pendingBalance: 50 }, 'room-charge')).toContain('ya tiene pagos');
     expect(reason({ pendingBalance: 50 }, 'pay')).toBeNull();
+  });
+
+  it('QUI-1488: con la transferencia por verificar no se cobra, divide ni carga a la habitación', () => {
+    for (const id of ['pay', 'split', 'room-charge']) {
+      expect(reason({ awaitingTransfer: true }, id)).withContext(id).toBe('Transferencia por verificar en Pagos');
+    }
+    expect(reason({ awaitingTransfer: true }, 'close')).toBeNull();
+    expect(ids(buildTableMenuActions(state({ awaitingTransfer: true }), all))).not.toContain('pay');
   });
 
   it('mesa sin cuenta: lo que corresponde a su estado', () => {

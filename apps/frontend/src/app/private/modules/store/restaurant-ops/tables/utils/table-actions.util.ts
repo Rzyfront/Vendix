@@ -55,6 +55,8 @@ export interface TableAccountState {
   /** No queda nada por cobrar. */
   settled: boolean;
   paidReason: string;
+  /** QUI-1488 — ya se cobró por transferencia y falta verificarla en Pagos. */
+  awaitingTransfer: boolean;
   /** Lo que falta cuando ya hay pagos; 0 si no aplica. */
   pendingBalance: number;
   addItemsBlockedReason: string | null;
@@ -63,6 +65,7 @@ export interface TableAccountState {
 }
 
 export const ACCOUNT_PAID_REASON = 'La cuenta ya está pagada';
+export const AWAITING_TRANSFER_REASON = 'Transferencia por verificar en Pagos';
 export const ACCOUNT_CHARGED_ADD_REASON =
   'La cuenta ya se cobró. Cierra la mesa y ábrela de nuevo para agregar productos.';
 export const PARTIALLY_PAID_ROOM_REASON = 'La cuenta ya tiene pagos: cobra lo que falta';
@@ -78,7 +81,11 @@ export function buildTableAccountActions(state: TableAccountState): TableAccount
   const actions: TableAccountAction[] = [];
   const { split, settled } = state;
   const empty = !state.hasItems;
-  const paidReason = settled ? state.paidReason : undefined;
+  const paidReason = settled
+    ? state.paidReason
+    : state.awaitingTransfer
+      ? AWAITING_TRANSFER_REASON
+      : undefined;
   const emptyReason = empty ? EMPTY_ACCOUNT_REASON : undefined;
 
   if (state.checkoutEnabled) {
@@ -86,7 +93,7 @@ export function buildTableAccountActions(state: TableAccountState): TableAccount
       id: 'pay',
       label: split ? 'Cobrar cuentas' : 'Cobrar',
       icon: 'credit-card',
-      disabled: empty || settled,
+      disabled: empty || !!paidReason,
       disabledReason: paidReason ?? emptyReason,
     });
   }
@@ -110,7 +117,7 @@ export function buildTableAccountActions(state: TableAccountState): TableAccount
 
   if (state.checkoutEnabled) {
     // «Ver cuentas» sigue disponible en una división ya pagada.
-    const splitPaid = settled && !split;
+    const splitPaid = !!paidReason && !split;
     actions.push({
       id: 'split',
       label: split ? 'Ver cuentas' : 'Dividir cuenta',
@@ -127,7 +134,7 @@ export function buildTableAccountActions(state: TableAccountState): TableAccount
       id: 'room-charge',
       label: 'Cargar a habitación',
       icon: 'bed-double',
-      disabled: empty || split || settled || partial,
+      disabled: empty || split || !!paidReason || partial,
       disabledReason:
         paidReason ??
         (partial ? PARTIALLY_PAID_ROOM_REASON : undefined) ??
@@ -242,6 +249,7 @@ export function accountStateFromSummary(
     split: false,
     settled: account?.money?.payment_state === 'paid',
     paidReason: ACCOUNT_PAID_REASON,
+    awaitingTransfer: false,
     pendingBalance: account?.money?.payment_state === 'partial' ? account.money.balance_due : 0,
     addItemsBlockedReason: null,
     hasCustomer: !!session?.customer_label?.trim(),

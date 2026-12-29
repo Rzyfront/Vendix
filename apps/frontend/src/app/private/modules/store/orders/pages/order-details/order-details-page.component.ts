@@ -33,6 +33,7 @@ import {
   isManualPaymentMethod,
 } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
+import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -1610,7 +1611,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
+  imports: [PanelClockPipe, PanelDatePipe, AppImageDirective, ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TransferMarkComponent, TablePaymentModalComponent,
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -5135,7 +5136,10 @@ export class OrderDetailsPageComponent {
           : '';
         // Un abono solo en línea aún no registra dinero: no se anuncia como pagado.
         const paymentRecorded = res.payment_recorded !== false;
-        if (paymentRecorded) {
+        const awaiting = res.awaiting_transfer === true;
+        if (awaiting) {
+          this.toastService.success(`Transferencia por verificar: la orden sigue pendiente de pago${changeMsg}`);
+        } else if (paymentRecorded) {
           this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
         } else if (!isCredit) {
           this.toastService.success('Queda por cobrar al entregar');
@@ -5145,7 +5149,7 @@ export class OrderDetailsPageComponent {
         this.loadData();
         // QUI-1303: si la orden es de mesa y la sesión sigue abierta,
         // ofrecer cerrarla (después del pago, sin tocar el cobro).
-        if (paymentRecorded) this.maybeOfferCloseTableAfterPayment();
+        if (paymentRecorded && !awaiting) this.maybeOfferCloseTableAfterPayment();
       },
       error: (err: unknown) => {
         this.isProcessingAction.set(false);

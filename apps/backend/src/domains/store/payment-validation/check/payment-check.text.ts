@@ -142,8 +142,8 @@ function applyLine(answer: PaymentCheckAnswer, { can_validate, offer_apply = tru
   if (answer.applied_to) return `Ya quedó aplicado ${toSale(answer.applied_to.order_label)}.`;
   if (!can_validate) return 'Para aplicarlo a una venta, pídeselo a quien valida los pagos.';
   const [first, ...rest] = answer.sale_options;
-  if (!first) return 'No hay una venta por validar con ese valor: queda por asignar en Pagos. Si es de una mesa u orden abierta, registra primero ahí la transferencia.';
-  if (!offer_apply) return 'Aplícalo a su venta en Vendix, en Pagos › Por validar.';
+  if (!first) return 'No hay una venta por verificar con ese valor: queda por asignar en Pagos. Si es de una mesa u orden abierta, registra primero ahí la transferencia.';
+  if (!offer_apply) return 'Aplícalo a su venta en Vendix, en Pagos › Por verificar.';
   return rest.length ? '¿A cuál venta lo aplico?' : `¿Lo aplico ${toSale(first.order_label)}?`;
 }
 

@@ -80,6 +80,8 @@ export interface StoreSettings {
   crm?: CrmSettings;
   /** Conciliación bancaria nueva (QUI-1330). */
   bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
+  /** QUI-1488 — transferencias por verificar. Ausente = cerrar la venta y alertar a los 10 minutos. */
+  transfer_verification?: { on_charge?: 'close' | 'wait'; alert_minutes?: number };
   /** QUI-1465 — anuncio de pagos en voz alta. Ausente = apagado. */
   payment_voice?: PaymentVoiceSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
@@ -1235,6 +1237,8 @@ export interface PaymentVoiceSettings {
   detail?: 'amount' | 'bank' | 'table' | 'customer';
   /** Ausentes = encendidos. */
   announce_confirmed?: boolean;
+  /** «Transferencia por verificar» al registrarla. Ausente = lo mismo que `announce_confirmed`. */
+  announce_unverified?: boolean;
   announce_repeated?: boolean;
   announce_review?: boolean;
 }

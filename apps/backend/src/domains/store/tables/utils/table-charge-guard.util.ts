@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { isAwaitingBank } from '../../payment-validation/awaited-transfer.util';
 import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 
 /**
@@ -22,6 +23,16 @@ export function assertNoOrderChargeInProgress(order: {
   if (order.state !== 'processing' || order.updated_at == null) return;
   if (Date.now() - new Date(order.updated_at).getTime() < CHARGE_CLAIM_WINDOW_MS) {
     throw new VendixHttpException(ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001);
+  }
+}
+
+/**
+ * QUI-1488 — «Esperar la confirmación»: con una transferencia por verificar, otro
+ * cobro de la cuenta se la cobraría dos veces al cliente.
+ */
+export function assertNoTransferAwaited(payments: ReadonlyArray<Parameters<typeof isAwaitingBank>[0]>): void {
+  if (payments.some(isAwaitingBank)) {
+    throw new VendixHttpException(ErrorCodes.POS_TABLE_AWAITING_TRANSFER_001);
   }
 }
 

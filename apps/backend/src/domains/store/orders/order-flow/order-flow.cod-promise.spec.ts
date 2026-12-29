@@ -15,10 +15,12 @@ jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
  */
 const COD = 9;
 const CASH = 1;
+const TRANSFER = 2;
 const TOTAL = 100000;
 const METHODS: Record<number, { type: string; processing_mode: string }> = {
   [COD]: { type: 'cash_on_delivery', processing_mode: 'ON_DELIVERY' },
   [CASH]: { type: 'cash', processing_mode: 'DIRECT' },
+  [TRANSFER]: { type: 'bank_transfer', processing_mode: 'ONLINE' },
 };
 
 function harness(overrides: Record<string, any> = {}, settings: unknown = undefined) {
@@ -272,6 +274,39 @@ describe('payOrder — contra entrega desde «Registrar Pago»', () => {
     expect(settled(h.payments)).toBe(TOTAL);
     expect(h.cash).toHaveBeenCalledTimes(1);
     expect(new Prisma.Decimal(h.row.remaining_balance).toNumber()).toBe(0);
+  });
+});
+
+/** QUI-1488 — como cajero, un segundo intento no puede dañar la transferencia que ya espera al banco. */
+describe('payOrder — con una transferencia que espera al banco', () => {
+  beforeEach(() => {
+    mockRequestContext({ store_id: 4, organization_id: 1, user_id: 7 });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('otra transferencia con propina se rechaza y el total queda igual', async () => {
+    const h = harness(
+      {
+        state: 'pending_payment', delivery_type: 'direct_delivery', remaining_balance: TOTAL,
+        tip_amount: 0, tip_type: null, tip_value: null, tip_waiter_id: null,
+        payments: [{
+          id: 40, state: 'pending', amount: TOTAL, withheld_amount: 0, store_payment_method_id: TRANSFER,
+          gateway_response: { metadata: { awaiting_bank: true } },
+        }],
+      },
+      { transfer_verification: { on_charge: 'wait' }, pos: { tips: { enabled: true } } },
+    );
+
+    await expect(
+      h.pay(TRANSFER, { tip_type: 'fixed', tip_value: 5000, tip_amount: 5000 }),
+    ).rejects.toMatchObject({ errorCode: 'PAY_AWAIT_ONE_TRANSFER_001' });
+
+    expect(h.prisma.orders.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ grand_total: TOTAL + 5000 }) }),
+    );
+    expect(h.row).toMatchObject({ state: 'pending_payment', grand_total: TOTAL, tip_amount: 0, tip_type: null });
+    expect(h.payments).toHaveLength(1);
+    expect(h.payments[0]).toMatchObject({ state: 'pending', amount: TOTAL });
   });
 });
 

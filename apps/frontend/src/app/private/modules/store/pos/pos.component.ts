@@ -3532,7 +3532,9 @@ export class PosComponent {
           this.refreshReadyToPayOrder({
             onRefreshOk: () => {
               this.toastService.success(
-                response?.payment_recorded === false
+                response?.awaiting_transfer
+                  ? 'Transferencia por verificar: la orden sigue pendiente de pago'
+                  : response?.payment_recorded === false
                   ? 'Queda por cobrar al entregar'
                   : 'Pago registrado correctamente',
               );
@@ -3779,7 +3781,9 @@ export class PosComponent {
       this.showOrderConfirmation.set(true);
       const successMessage = paymentData.isCreditSale
         ? 'Venta a crédito procesada correctamente'
-        : 'Venta procesada correctamente';
+        : saved.awaiting_transfer
+          ? 'Venta pendiente: falta verificar la transferencia'
+          : 'Venta procesada correctamente';
 
       this.toastService.success(successMessage);
       this.clearCartAfterCompletedSale();

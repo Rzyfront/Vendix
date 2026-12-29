@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
 import { COLOMBIAN_BANKS } from '../../../common/banks/colombian-banks';
 import { RequestContextService } from '../../../common/context/request-context.service';
@@ -12,6 +13,7 @@ import type {
   PaymentAttemptBlockedEvent,
   PaymentConfirmedEvent,
 } from '../payment-validation/contracts/payment-events.contract';
+import { paymentSourceSql } from '../payment-validation/services/payment-source.sql';
 import { parseValidatableRef } from '../payment-validation/payment-validation.types';
 import { isAddiLink } from '../payments/utils/addi-attempt.util';
 import {
@@ -70,7 +72,7 @@ interface SavedPayment {
   announced: boolean;
   /** Dinero que la tienda ya tenía: un anticipo aplicado o retenido. No entró nada ahora. */
   already_held: boolean;
-  /** Transferencia que el equipo anotó como recibida, sin comparar con el banco. */
+  /** Transferencia recibida que nadie ha comparado con el banco. */
   unverified: boolean;
   amount: number;
   currency: string;
@@ -82,7 +84,7 @@ interface ChargeDetails {
   payment_type?: string;
   /** Cuenta dividida. */
   financial_request?: object;
-  metadata?: { is_pos_payment?: boolean };
+  metadata?: { is_pos_payment?: boolean; awaiting_bank?: boolean };
   service_rental?: { payment_request_id?: number; in_person?: boolean };
   /** Anticipo aplicado a una cuenta, o retenido porque el cliente no llegó. */
   service_deposit?: object;
@@ -148,7 +150,7 @@ export class PaymentVoiceService {
   /** Un cobro que no pasó por Pagos. Lo que se dice sale del pago guardado, no del aviso. */
   async publishReceived(storeId: number, ref: string): Promise<void> {
     const voice = await this.settings(storeId);
-    if (!voice.enabled || !voice.announce_confirmed) return;
+    if (!voice.enabled || (!voice.announce_confirmed && !voice.announce_unverified)) return;
     let place = await this.place(storeId, ref, null);
     for (const delay of RECHECK_DELAYS_MS) {
       if (place.saved && (place.saved.received || !place.saved.announced)) break;
@@ -157,10 +159,11 @@ export class PaymentVoiceService {
     }
     const { saved } = place;
     if (!saved?.received || !saved.announced || !(saved.amount > 0)) return;
-    if (!(await this.firstNotice(storeId, ref, place))) return;
+    if (!(saved.unverified ? voice.announce_unverified : voice.announce_confirmed)) return;
+    if (!(await this.firstNotice(storeId, ref, place, saved.unverified))) return;
     await this.publish(
       {
-        event_id: `confirmed:${ref}:received`,
+        event_id: `${saved.unverified ? 'registered' : 'confirmed'}:${ref}:received`,
         store_id: storeId,
         payment_ref: ref,
         // Un aviso reenviado mucho después no suena: cuenta desde que entró el pago.
@@ -178,9 +181,10 @@ export class PaymentVoiceService {
   /**
    * Validar en Pagos también avisa como cobro recibido: el primero de los dos lo
    * anuncia. Con la fecha del pago: revertido y vuelto a validar, suena otra vez.
+   * «Por verificar» va aparte: después de él sí suena «Pago confirmado».
    */
-  private async firstNotice(storeId: number, ref: string, place: PaymentPlace): Promise<boolean> {
-    const key = `payvoice:published:${storeId}:${ref}:${place.saved?.paid_at?.getTime() ?? 0}`;
+  private async firstNotice(storeId: number, ref: string, place: PaymentPlace, unverified = false): Promise<boolean> {
+    const key = `payvoice:${unverified ? 'registered' : 'published'}:${storeId}:${ref}:${place.saved?.paid_at?.getTime() ?? 0}`;
     return (await this.redis.set(key, '1', 'EX', EVENT_TTL_SECONDS, 'NX')) === 'OK';
   }
 
@@ -324,7 +328,12 @@ export class PaymentVoiceService {
       : null;
     const noticeBank = COLOMBIAN_BANKS.find((bank) => bank.code === notice?.bank)?.name ?? null;
 
-    if (source_type !== 'order_payment') {
+    const verified = !!use || (await this.isVerified(storeId, source_type, source_id));
+
+    if (source_type !== 'order_payment' && source_type !== 'payment_request') {
+      return this.placeOutsideOrders(storeId, source_type, source_id, noticeBank, verified);
+    }
+    if (source_type === 'payment_request') {
       const request = await this.prisma.payment_requests.findFirst({
         where: { id: source_id, store_id: storeId },
         select: {
@@ -347,7 +356,7 @@ export class PaymentVoiceService {
           received: request.status === 'paid',
           announced: true,
           already_held: false,
-          unverified: false,
+          unverified: !gateway && !verified,
           amount: Number(request.amount),
           currency: request.currency,
           paid_at: request.paid_at,
@@ -414,15 +423,55 @@ export class PaymentVoiceService {
       customer:
         order.customer_alias ?? [order.users?.first_name, order.users?.last_name].filter(Boolean).join(' '),
       saved: {
-        received: RECEIVED_STATES.includes(payment.state),
+        // La que espera al banco se registró y suena «por verificar» (QUI-1488).
+        received: RECEIVED_STATES.includes(payment.state) || (payment.state === 'pending' && !!details.metadata?.awaiting_bank),
         // El cobro que nace de una solicitud pagada ya se anunció con ella.
         announced:
           ANNOUNCED_METHODS.includes(type) && !alreadyHeld && !details.service_rental?.payment_request_id,
         already_held: alreadyHeld,
-        unverified: type === 'bank_transfer' && !use && registeredByStaff(details),
+        unverified: type === 'bank_transfer' && !verified,
         amount: Number(payment.amount),
         currency: payment.currency ?? 'COP',
         paid_at: payment.paid_at,
+      },
+    };
+  }
+
+  private async isVerified(storeId: number, source_type: string, source_id: number): Promise<boolean> {
+    const record = await this.prisma.payment_validation_records.findFirst({
+      where: { store_id: storeId, source_type, source_id },
+      select: { status: true },
+    });
+    return record?.status === 'validated';
+  }
+
+  /** Separados, cartera, reservas y rutas: solo suenan sus transferencias. */
+  private async placeOutsideOrders(
+    storeId: number,
+    source_type: string,
+    source_id: number,
+    noticeBank: string | null,
+    verified: boolean,
+  ): Promise<PaymentPlace> {
+    const [row] = await this.prisma.withoutScope().$queryRaw<
+      Array<{ amount: unknown; currency: string | null; paid_at: Date | null; bank: string | null; customer_name: string | null }>
+    >(Prisma.sql`${paymentSourceSql(storeId)}
+      SELECT u.amount, u.currency, u.effective_at AS paid_at, u.bank_account_name AS bank, u.customer_name
+        FROM u WHERE u.source_type = ${source_type} AND u.source_id = ${source_id} AND u.collected`);
+    if (!row) return NO_PLACE;
+    return {
+      ...NO_PLACE,
+      in_store: true,
+      bank: noticeBank ?? row.bank,
+      customer: row.customer_name,
+      saved: {
+        received: true,
+        announced: true,
+        already_held: false,
+        unverified: !verified,
+        amount: Number(row.amount),
+        currency: row.currency ?? 'COP',
+        paid_at: row.paid_at,
       },
     };
   }

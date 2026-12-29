@@ -117,7 +117,7 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     expect(text).toContain('Ir a la orden');
     expect(text).toContain('Valor exacto, 2 minutos de diferencia');
     expect(text).toContain('85/100');
-    expect(text).toContain('Validar con este aviso');
+    expect(text).toContain('Verificar con este aviso');
     expect(visible(fixture)).toEqual(['reject', 'validate']);
   });
 
@@ -125,7 +125,7 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     permissions = ['store:payments:view'];
     const fixture = setup(detail());
     expect(visible(fixture)).toEqual([]);
-    expect((fixture.nativeElement.textContent as string)).not.toContain('Validar con este aviso');
+    expect((fixture.nativeElement.textContent as string)).not.toContain('Verificar con este aviso');
   });
 
   it('a validated order payment can be reverted only by an admin', () => {
@@ -152,7 +152,7 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
         history: [{ at: '2026-12-08T16:00:00.000Z', action: 'auto_validated', actor: null, reason: 'Puntaje 100. Valor exacto' }],
       }),
     );
-    expect(fixture.componentInstance.validationLabel()).toBe('Validado por el asistente');
+    expect(fixture.componentInstance.validationLabel()).toBe('Verificado por el asistente');
     expect(visible(fixture)).toEqual(['revert']);
     fixture.detectChanges();
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
@@ -166,7 +166,7 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     );
     fixture.detectChanges();
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('Por qué no se validó solo');
+    expect(text).toContain('Por qué no se verificó solo');
     expect(text).toContain('El valor supera el tope de tu tienda.');
   });
 
@@ -313,6 +313,43 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     fixture.componentInstance.load();
     late.next(detail({ amount: 1 }));
     expect(fixture.componentInstance.detail()?.amount).toBe(70000);
+  });
+
+  describe('QUI-1488: una transferencia ya cobrada', () => {
+    const verified = { state: 'validated' as const, source: 'manual', validated_by: null, validated_at: '2026-12-08T16:00:00.000Z', rejected_by: null, rejected_at: null, reason: null, score: null, explanation: null };
+    const labelOf = (fixture: ReturnType<typeof setup>, id: string) =>
+      fixture.componentInstance.headerActions().find((action) => action.id === id)?.label;
+
+    it('por verificar: se verifica o se marca «No llegó», venga de donde venga', () => {
+      const fixture = setup(detail({ ref: 'ar_payment:5', source_type: 'ar_payment', source_id: 5, state: 'succeeded', collected: true }));
+      expect(fixture.componentInstance.validationLabel()).toBe('Por verificar');
+      expect(visible(fixture)).toEqual(['reject', 'validate']);
+      expect(labelOf(fixture, 'reject')).toBe('No llegó');
+    });
+
+    it('«No llegó» explica qué hacer y todavía se puede verificar', () => {
+      const fixture = setup(detail({ state: 'succeeded', collected: true, validation_state: 'rejected' }));
+      expect(fixture.componentInstance.validationLabel()).toBe('No llegó');
+      expect(fixture.nativeElement.querySelector('[data-testid="not-arrived"]').textContent).toContain('anula el pago o haz la devolución');
+      expect(visible(fixture)).toEqual(['validate']);
+    });
+
+    it('sin avisos del banco: «Sin verificar» y ofrece conectarlo', () => {
+      const fixture = setup(detail({ state: 'succeeded', collected: true, bank_connected: false }));
+      api.paymentCandidates.and.returnValue(of({ assistant_enabled: false, candidates: [] }));
+      fixture.componentInstance.load();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.validationLabel()).toBe('Sin verificar');
+      expect(fixture.nativeElement.querySelector('[data-testid="connect-bank"]')).not.toBeNull();
+    });
+
+    it('revertir no anula el pago, así que no depende del estado de la orden', () => {
+      roles = ['admin'];
+      const paid = { state: 'succeeded', order_state: 'finished', validation_state: 'validated' as const, collected: true, validation: verified };
+      expect(visible(setup(detail({ ...paid, revert_voids_payment: false })))).toEqual(['revert']);
+      TestBed.resetTestingModule();
+      expect(visible(setup(detail({ ...paid, revert_voids_payment: true })))).toEqual([]);
+    });
   });
 
   it('order state is shown in Spanish', () => {

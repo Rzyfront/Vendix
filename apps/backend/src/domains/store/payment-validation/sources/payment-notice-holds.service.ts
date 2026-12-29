@@ -288,7 +288,9 @@ export class PaymentNoticeHoldsService {
   ): Promise<Pick<StoreAnswer, 'has_sale' | 'rivals'>> {
     if (data.amount == null || !data.occurred_at) return { has_sale: false, rivals: null };
     const settings = await this.matching.getSettings();
-    const pending = await this.matching.loadPendingPayments();
+    const pending = await this.matching.loadPendingPayments(
+      this.matching.salesNear([{ occurred_at: data.occurred_at }], settings),
+    );
     const salesFor = (amount: number, occurredAt: Date, accountIds: number[]): LoadedPayment[] =>
       pending.filter(
         (payment) =>

@@ -16,6 +16,7 @@ import {
   PaymentCenterSummary,
   RevertResult,
   StoreBankAccount,
+  TransferMark,
   ValidateResult,
 } from '../interfaces/payment-center.interface';
 
@@ -60,6 +61,13 @@ export class PaymentCenterService {
     return this.http
       .get<Envelope<PaymentCenterDetail>>(`${this.base}/payments/${encodeURIComponent(ref)}`)
       .pipe(map((r) => r.data));
+  }
+
+  /** Mark of every transfer of an order. */
+  orderVerification(orderId: number): Observable<TransferMark[]> {
+    return this.http
+      .get<Envelope<TransferMark[]>>(`${this.base}/orders/${orderId}/verification`)
+      .pipe(map((r) => (Array.isArray(r?.data) ? r.data : [])));
   }
 
   paymentCandidates(ref: string): Observable<CandidatesResult> {

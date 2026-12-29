@@ -1,0 +1,66 @@
+import type { Prisma } from '@prisma/client';
+import type { OrderHistoryService } from '../orders/order-history/order-history.service';
+
+interface AwaitedPayment {
+  state?: string | null;
+  gateway_response?: unknown;
+  receipt_uploaded_at?: Date | string | null;
+}
+
+type AwaitedMetadata = { awaiting_bank?: boolean; bank_rejected_at?: string };
+
+const metadataOf = (payment: AwaitedPayment): AwaitedMetadata =>
+  (payment.gateway_response as { metadata?: AwaitedMetadata } | null)?.metadata ?? {};
+
+/** QUI-1488 — transferencia de «Esperar la confirmación» rechazada en Pagos y sin un comprobante nuevo. */
+export function isRejectedAwaitedTransfer(payment: AwaitedPayment): boolean {
+  const { awaiting_bank, bank_rejected_at } = metadataOf(payment);
+  if (payment.state !== 'pending' || awaiting_bank !== true || !bank_rejected_at) return false;
+  const receiptAt = payment.receipt_uploaded_at;
+  return !receiptAt || new Date(receiptAt).getTime() <= new Date(bank_rejected_at).getTime();
+}
+
+/** QUI-1488 — la venta sigue esperando que esta transferencia llegue al banco. */
+export function isAwaitingBank(payment: AwaitedPayment): boolean {
+  return (
+    payment.state === 'pending' &&
+    metadataOf(payment).awaiting_bank === true &&
+    !isRejectedAwaitedTransfer(payment)
+  );
+}
+
+/** `gateway_response` de una transferencia en espera que Pagos acaba de rechazar. */
+export function withBankRejection(gatewayResponse: unknown, at: Date): Prisma.InputJsonObject {
+  const response = (gatewayResponse ?? {}) as Prisma.InputJsonObject;
+  return {
+    ...response,
+    metadata: { ...((response.metadata as Prisma.InputJsonObject) ?? {}), bank_rejected_at: at.toISOString() },
+  };
+}
+
+/**
+ * Antes de volver a cobrar: anula las transferencias en espera que Pagos rechazó.
+ * Si quedaran pendientes, la nueva no se podría verificar.
+ */
+export async function cancelRejectedAwaitedTransfers(
+  tx: Prisma.TransactionClient,
+  history: Pick<OrderHistoryService, 'record'> | undefined,
+  order: { id: number; store_id: number; organization_id?: number | null },
+  payments: ReadonlyArray<AwaitedPayment & { id: number; amount: unknown }>,
+): Promise<void> {
+  for (const payment of payments.filter(isRejectedAwaitedTransfer)) {
+    const { count } = await tx.payments.updateMany({
+      where: { id: payment.id, order_id: order.id, state: 'pending' },
+      data: { state: 'cancelled', updated_at: new Date() },
+    });
+    if (count !== 1) continue;
+    await history?.record(tx, {
+      orderId: order.id,
+      storeId: order.store_id,
+      organizationId: order.organization_id ?? undefined,
+      type: 'payment_cancelled',
+      paymentId: payment.id,
+      amount: Number(payment.amount),
+    });
+  }
+}

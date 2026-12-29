@@ -9,20 +9,32 @@
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../common/errors/error-codes';
 
-/** Orígenes que pueden validarse. Separe y reservas solo se listan. */
-export type PaymentSourceType = 'order_payment' | 'payment_request';
-
-/** Orígenes del listado unificado. */
-export type PaymentListSource =
+/** Dinero que recibe la tienda y que puede compararse con el banco. */
+export type PaymentSourceType =
   | 'order_payment'
   | 'payment_request'
   | 'layaway_payment'
-  | 'lodging_payment';
+  | 'lodging_payment'
+  | 'lodging_deposit'
+  | 'service_deposit'
+  | 'ar_payment'
+  | 'route_stop';
+
+/** Orígenes del listado unificado: desde QUI-1488 todos pueden verificarse. */
+export type PaymentListSource = PaymentSourceType;
 
 export const VALIDATABLE_SOURCES: readonly PaymentSourceType[] = [
   'order_payment',
   'payment_request',
+  'layaway_payment',
+  'lodging_payment',
+  'lodging_deposit',
+  'service_deposit',
+  'ar_payment',
+  'route_stop',
 ];
+
+export const REF_PATTERN = new RegExp(`^(${VALIDATABLE_SOURCES.join('|')}):([1-9]\\d{0,9})$`);
 
 export interface PaymentRef {
   source_type: PaymentListSource;
@@ -31,9 +43,7 @@ export interface PaymentRef {
 
 /** `order_payment:123` → `{ source_type, source_id }`; 400 si no es válida. */
 export function parsePaymentRef(ref: string): PaymentRef {
-  const match = /^(order_payment|payment_request|layaway_payment|lodging_payment):([1-9]\d{0,9})$/.exec(
-    String(ref ?? '').trim(),
-  );
+  const match = REF_PATTERN.exec(String(ref ?? '').trim());
   const id = match ? Number(match[2]) : NaN;
   if (!match || !Number.isSafeInteger(id) || id > 2147483647) {
     throw new VendixHttpException(ErrorCodes.PAYVAL_INVALID_REF);
@@ -45,13 +55,9 @@ export function formatPaymentRef(ref: PaymentRef): string {
   return `${ref.source_type}:${ref.source_id}`;
 }
 
-/** Igual que `parsePaymentRef` pero exige un origen validable. */
+/** Referencia de un pago que puede verificarse. */
 export function parseValidatableRef(ref: string): { source_type: PaymentSourceType; source_id: number } {
-  const parsed = parsePaymentRef(ref);
-  if (!(VALIDATABLE_SOURCES as readonly string[]).includes(parsed.source_type)) {
-    throw new VendixHttpException(ErrorCodes.PAYVAL_INVALID_REF);
-  }
-  return parsed as { source_type: PaymentSourceType; source_id: number };
+  return parsePaymentRef(ref);
 }
 
 /** Estado de validación expuesto por la API. */

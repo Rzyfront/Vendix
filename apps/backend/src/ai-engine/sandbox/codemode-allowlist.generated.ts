@@ -122,7 +122,7 @@ export const CODEMODE_ALLOWLIST: readonly CodeModeAllowlistEntry[] = Object.free
   { name: 'list_lodging_seasons', domain: 'lodging', version: '1', permissions: ['store:lodging:rates:read'], parameters_hash: '7a34c44cd20ed9dea172912faa584be9aa1107dfa802220633d9cad3b05f2333' },
   { name: 'list_membership_plans', domain: 'memberships', version: '1', permissions: ['store:membership_plans:read'], parameters_hash: 'f874f787dd1f21edff4b25e9063f3153d3b06fc0c584aab0fd6f16d6d058083d' },
   { name: 'list_memberships', domain: 'memberships', version: '1', permissions: ['store:memberships:read'], parameters_hash: '007246859131c004e1d0c06e620a574c7a36f089f93206ffc824b3e3d292a086' },
-  { name: 'list_notifications', domain: 'notifications', version: '1', permissions: ['store:notifications:read'], parameters_hash: '2a0b4594d1ff0639ff752d15e88851681df9927d041ca932d206d039c6a34015' },
+  { name: 'list_notifications', domain: 'notifications', version: '1', permissions: ['store:notifications:read'], parameters_hash: '05b8e1609db5d5eada914bafd0ed3d0f3f1248a9837d435a0c3bc4387b4f534c' },
   { name: 'list_orders', domain: 'orders', version: '1', permissions: ['store:orders:read'], parameters_hash: '69115e48c4094ebe246f52e48423ebcd5700757b72f640565a0af5aae46a4b6c' },
   { name: 'list_payables', domain: 'receivables-payables', version: '1', permissions: ['store:accounts_payable:read'], parameters_hash: 'c2069f474f7fd48e16e78dbabea18abe55e868d9637a25613bf0f487ec61b0f9' },
   { name: 'list_payment_methods', domain: 'payments', version: '1', permissions: ['store:settings:read'], parameters_hash: '7a34c44cd20ed9dea172912faa584be9aa1107dfa802220633d9cad3b05f2333' },

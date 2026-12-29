@@ -251,8 +251,11 @@ export function buildBlindCloseEmail(
     ...(r.transfers
       ? [
           'TRANSFERENCIAS',
-          `Confirmadas (${r.transfers.confirmed.count}): ${money(r.transfers.confirmed.total)}`,
-          `Faltan por confirmar (${r.transfers.missing.count}): ${money(r.transfers.missing.total)}`,
+          `Verificadas (${r.transfers.confirmed.count}): ${money(r.transfers.confirmed.total)}`,
+          `Por verificar (${r.transfers.missing.count}): ${money(r.transfers.missing.total)}`,
+          ...(r.transfers.not_arrived?.count
+            ? [`No llegó (${r.transfers.not_arrived.count}): ${money(r.transfers.not_arrived.total)}`]
+            : []),
           'Así estaban al generar este reporte. Solo ventas de este turno.',
           '',
         ]

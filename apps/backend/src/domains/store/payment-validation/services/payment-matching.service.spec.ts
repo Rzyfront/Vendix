@@ -71,6 +71,7 @@ function build() {
     payment_requests: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     payment_validation_records: { findMany: jest.fn().mockResolvedValue([]) },
     store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
+    withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
   };
   return { prisma, service: new PaymentMatchingService(prisma) };
 }
@@ -329,7 +330,7 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
 
   it('referencia de origen no validable: 400 PAYVAL_INVALID_REF', async () => {
     const { service } = build();
-    await expect(service.candidatesForPayment('layaway_payment:1')).rejects.toMatchObject({
+    await expect(service.candidatesForPayment('wallet_topup:1')).rejects.toMatchObject({
       errorCode: 'PAYVAL_INVALID_REF',
     });
   });

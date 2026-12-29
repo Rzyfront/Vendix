@@ -402,12 +402,15 @@
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts
+**/payment-center/components/transfer-mark/transfer-mark.component.spec.ts
 **/payment-center/interfaces/bank-guide.interface.spec.ts
+**/payment-center/interfaces/payment-center.interface.spec.ts
 **/payment-center/pages/bank-guide-page/bank-guide-page.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/pages/payment-voice-page/payment-voice-page.component.spec.ts
 **/payment-center/pages/payments-protected-page/payments-protected-page.component.spec.ts
+**/payment-center/payment-center-rules.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
 **/payroll/components/advances/advance-detail/advance-detail.component.spec.ts

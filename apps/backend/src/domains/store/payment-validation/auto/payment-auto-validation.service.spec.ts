@@ -149,13 +149,13 @@ function build() {
     payment_ai_analyses: { findMany: async () => state.analyses },
     ...Object.fromEntries(
       OUTSIDE_ORDERS.map((name) => [name, {
-        findMany: async ({ where }: any) =>
-          state.outside === name && fits(where.amount, state.outsideAmount) ? [{ payment_method: state.receivableMethod }] : [],
-        findFirst: async (args: any) => {
+        findMany: async (args: any) => {
           const where = ownFilter(args.where);
           const filter = name === 'dispatch_route_stops' ? where.OR[0].collected_amount : where.amount;
-          return state.outside === name && fits(filter, state.outsideAmount) ? { id: 77 } : null;
+          return state.outside === name && fits(filter, state.outsideAmount) ? [{ id: 77, payment_method: state.receivableMethod }] : [];
         },
+        findFirst: async (args: any) =>
+          state.outside === name && fits(ownFilter(args.where).amount, state.outsideAmount) ? { id: 77 } : null,
       }]),
     ),
   };
@@ -176,6 +176,8 @@ function build() {
     ) as any;
 
   const prisma = wrap(() => undefined);
+  // Lo ya cobrado sale de la fuente única (QUI-1488); aquí no hay nada.
+  prisma.withoutScope = () => ({ $queryRaw: async () => [] });
   const tx = wrap((name, args) => {
     const owner = OWNED_TABLES[name];
     if (owner && args?.where?.[owner]?.store_id !== STORE) throw new Error(`lectura sin tienda dentro de la transacción: ${name}`);
@@ -185,6 +187,7 @@ function build() {
   });
   const locks: string[] = [];
   tx.$queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    if (!Array.isArray(strings)) return [];
     const sql = strings.join('?');
     locks.push(/bank_payment_notices/.test(sql) ? 'notice' : 'settings');
     expect(values).toContain(STORE);
