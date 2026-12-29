@@ -210,11 +210,17 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
       ).length,
   );
 
-  /** Filas decoradas con `in_use` (la que toma el generador) para tabla y cards. */
+  /**
+   * Filas decoradas para tabla y cards: `in_use` (la que toma el generador) y
+   * los textos `range` y `validity`. Van en la fila y no en un `transform`
+   * porque la tabla pinta «—» sin llamarlo cuando la propiedad no existe.
+   */
   readonly rows = computed(() => {
     const inUse = this.store.inUse();
     return this.store.resolutions().map((r) => ({
       ...r,
+      range: `${r.range_from} – ${r.range_to}`,
+      validity: `${r.valid_from?.slice(0, 10) || '—'} → ${r.valid_to?.slice(0, 10) || '—'}`,
       in_use: !r.archived_at && isResolutionInUse(r, inUse),
       state_label: r.archived_at ? 'Archivada' : r.is_test_numbering ? 'Pruebas' : r.is_active ? 'Activa' : 'Inactiva',
     }));
@@ -227,27 +233,14 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
       label: 'Tipo',
       transform: (v) => this.docTypeLabel(v as PlatformResolutionDocumentType),
     },
-    {
-      key: 'range',
-      label: 'Rango autorizado',
-      transform: (_v, item: PlatformResolution) =>
-        `${item.range_from} – ${item.range_to}`,
-    },
+    { key: 'range', label: 'Rango autorizado' },
     {
       key: 'current_number',
       label: 'Consecutivo actual',
       align: 'right',
       transform: (v) => String(v),
     },
-    {
-      key: 'validity',
-      label: 'Vigencia',
-      transform: (_v, item: PlatformResolution) => {
-        const from = item.valid_from ? item.valid_from.slice(0, 10) : '—';
-        const to = item.valid_to ? item.valid_to.slice(0, 10) : '—';
-        return `${from} → ${to}`;
-      },
-    },
+    { key: 'validity', label: 'Vigencia' },
     {
       key: 'in_use',
       label: 'Numeración',
