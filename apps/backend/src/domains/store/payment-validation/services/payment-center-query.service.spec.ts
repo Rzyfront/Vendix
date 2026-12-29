@@ -272,10 +272,10 @@ describe('PaymentCenterQueryService', () => {
     it('solo pendientes validables y los más antiguos primero', async () => {
       mockRows();
       await run(() => service.queue({}));
-      const { sql, values } = dataQuery();
+      const { sql } = dataQuery();
       expect(sql).toContain("u.validation_state = 'pending'");
-      expect(sql).toMatch(/u\.source_type IN \((\$\d+,?)+\)/);
-      expect(values).toEqual(expect.arrayContaining(['order_payment', 'payment_request', 'layaway_payment', 'ar_payment', 'route_stop']));
+      // QUI-1488: toda transferencia se verifica, sin importar de dónde viene.
+      expect(sql).not.toContain('u.source_type IN');
       expect(sql.replace(/\s+/g, ' ')).toContain('ORDER BY u.collected ASC, u.registered_at ASC, u.source_type ASC, u.source_id ASC');
     });
 
