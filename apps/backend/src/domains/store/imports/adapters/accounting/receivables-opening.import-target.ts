@@ -293,13 +293,30 @@ const chosenIn = (card: ImportTargetCard, value: string | undefined): boolean =>
 const list = (names: readonly string[], max = 5): string => `${names.slice(0, max).join(', ')}${names.length > max ? ` y ${names.length - max} más` : ''}`;
 
 /** The party a row names: by its tax id, else by its exact name when nobody else has it. */
-function matchParty(tax_id: string | null, name: string | null, byDigits: ReadonlyMap<string, PortfolioParty[]>, byName: ReadonlyMap<string, PortfolioParty[]>): PortfolioParty[] {
+export function matchParty(tax_id: string | null, name: string | null, byDigits: ReadonlyMap<string, PortfolioParty[]>, byName: ReadonlyMap<string, PortfolioParty[]>): PortfolioParty[] {
   const { digits } = partyTaxId(tax_id);
   const own = digits ? byDigits.get(digits) ?? [] : [];
   if (own.length > 0 || !name) return own;
   const named = byName.get(partyNameKey(name)) ?? [];
   // Somebody with that name and ANOTHER document is another person.
   return digits ? named.filter((p) => !partyTaxId(p.tax_id).digits) : named;
+}
+
+/** The people by document and by name, for {@link matchParty}. */
+export function partyIndex(parties: readonly PortfolioParty[]): { byDigits: Map<string, PortfolioParty[]>; byName: Map<string, PortfolioParty[]> } {
+  const byDigits = new Map<string, PortfolioParty[]>();
+  const byName = new Map<string, PortfolioParty[]>();
+  const put = (map: Map<string, PortfolioParty[]>, key: string, party: PortfolioParty) => {
+    const known = map.get(key);
+    if (!known) map.set(key, [party]);
+    else if (!known.includes(party)) known.push(party);
+  };
+  for (const party of parties) {
+    const { digits } = partyTaxId(party.tax_id);
+    if (digits) put(byDigits, digits, party);
+    for (const name of party.names) if (name.trim()) put(byName, partyNameKey(name), party);
+  }
+  return { byDigits, byName };
 }
 
 /** Repeated documents the card lists by name. */
@@ -366,6 +383,44 @@ function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: P
   return equal;
 }
 
+/**
+ * People the rows name and the store does not have: the person creates them or
+ * leaves their rows out. Marks those rows. `what`: what is left out with them.
+ */
+export function missingPartiesCard<T extends { action: 'create' | 'skip' | 'error'; issues: ImportRowIssue[] }>(
+  missing: ReadonlyMap<string, { label: string; rows: readonly number[] }>,
+  rows: Map<number, T>,
+  chosen: string | undefined,
+  party: PortfolioTexts['party'],
+  what: 'documentos' | 'saldos',
+  leftOut: (issues: ImportRowIssue[]) => T,
+): ImportTargetCard {
+  const labels = [...missing.values()].map((m) => m.label).sort((a, b) => a.localeCompare(b));
+  const one = missing.size === 1;
+  const leave = OPENING_VALUES.leave_out([...missing.keys()].sort());
+  for (const { label, rows: ids } of missing.values()) {
+    for (const id of ids) {
+      const outcome = rows.get(id)!;
+      if (chosen === leave) {
+        rows.set(id, leftOut([issue(undefined, 'excluded_by_decision', `No se carga: «${label}» no existe y elegiste dejar fuera sus ${what}.`, 'warning')]));
+      } else {
+        outcome.action = 'error';
+        outcome.issues.push(issue('party_tax_id', 'party_missing', `${party.the[0].toUpperCase()}${party.the.slice(1)} «${label}» no existe en Vendix.`));
+      }
+    }
+  }
+  return {
+    kind: 'relation',
+    impact: 'high',
+    message: `${one ? `1 ${party.one} no existe` : `${missing.size} ${party.many} no existen`} en Vendix: ${list(labels)}`,
+    options: [
+      { value: OPENING_VALUES.fix, label: `Voy a ${one ? 'crearlo' : 'crearlos'}`, description: `Agrega la hoja de ${party.many} a esta importación, o ${one ? 'créalo' : 'créalos'} en ${party.where}.` },
+      { value: leave, label: `Dejar fuera sus ${what}`, description: 'No se cargan; el resto de la tabla sí.' },
+    ],
+    details: { count: missing.size, rows: [...missing.values()].reduce((n, m) => n + m.rows.length, 0) },
+  };
+}
+
 export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
   const { decisions, cutoff, texts } = input;
   const cards: ImportTargetCard[] = [];
@@ -411,18 +466,7 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
 
   if (input.overlap) cards.push(input.overlap);
 
-  const byDigits = new Map<string, PortfolioParty[]>();
-  const byName = new Map<string, PortfolioParty[]>();
-  const put = (map: Map<string, PortfolioParty[]>, key: string, party: PortfolioParty) => {
-    const known = map.get(key);
-    if (!known) map.set(key, [party]);
-    else if (!known.includes(party)) known.push(party);
-  };
-  for (const party of input.parties) {
-    const { digits } = partyTaxId(party.tax_id);
-    if (digits) put(byDigits, digits, party);
-    for (const name of party.names) if (name.trim()) put(byName, partyNameKey(name), party);
-  }
+  const { byDigits, byName } = partyIndex(input.parties);
 
   const missing = new Map<string, { label: string; rows: number[] }>();
   const partyKeys = new Map<number, string>();
@@ -511,32 +555,7 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
 
   // They must exist: the person fixes them or leaves their documents out.
   if (missing.size > 0) {
-    const labels = [...missing.values()].map((m) => m.label).sort((a, b) => a.localeCompare(b));
-    const one = missing.size === 1;
-    const leave = OPENING_VALUES.leave_out([...missing.keys()].sort());
-    const card: ImportTargetCard = {
-      kind: 'relation',
-      impact: 'high',
-      message: `${one ? `1 ${texts.party.one} no existe` : `${missing.size} ${texts.party.many} no existen`} en Vendix: ${list(labels)}`,
-      options: [
-        { value: OPENING_VALUES.fix, label: `Voy a ${one ? 'crearlo' : 'crearlos'}`, description: `Agrega la hoja de ${texts.party.many} a esta importación, o ${one ? 'créalo' : 'créalos'} en ${texts.party.where}.` },
-        { value: leave, label: 'Dejar fuera sus documentos', description: 'No se cargan; el resto de la tabla sí.' },
-      ],
-      details: { count: missing.size, rows: [...missing.values()].reduce((n, m) => n + m.rows.length, 0) },
-    };
-    cards.push(card);
-    const left_out = decisions.relation === leave;
-    for (const { label, rows: ids } of missing.values()) {
-      for (const id of ids) {
-        const outcome = rows.get(id)!;
-        if (left_out) {
-          rows.set(id, { action: 'skip', issues: [issue(undefined, 'excluded_by_decision', `No se carga: «${label}» no existe y elegiste dejar fuera sus documentos.`, 'warning')], document: null });
-        } else {
-          outcome.action = 'error';
-          outcome.issues.push(issue('party_tax_id', 'party_missing', `${texts.party.the[0].toUpperCase()}${texts.party.the.slice(1)} «${label}» no existe en Vendix.`));
-        }
-      }
-    }
+    cards.push(missingPartiesCard(missing, rows, decisions.relation, texts.party, 'documentos', (issues) => ({ action: 'skip', issues, document: null })));
   }
 
   const repeated = repeatedDocuments(rows, input, partyKeys);
@@ -730,6 +749,118 @@ export function groupedEvents(tx: Prisma.TransactionClient): { tx: Prisma.Transa
   };
 }
 
+/**
+ * The date of the table, else the one of the balance of this import, else
+ * the one of the live opening: they are the same accounts.
+ */
+export async function portfolioCutoff(db: Db, reader: AccountingTableReader, tenant: Tenant, entity_id: number | null, info: TableInfo, chosen: string | null, may_create: boolean): Promise<OpeningCutoff> {
+  const own = openingHeaderDate(info.document_header);
+  const of = (dates: typeof own, answer: string | null) => openingCutoff(db, reader, tenant, entity_id, dates, answer, may_create);
+  if (own.assigned || own.detected) return of(own, chosen);
+  const balance = await balanceOfRun(db, reader, tenant.store_id, info.run_id);
+  if (balance) {
+    const cutoff = await of(openingHeaderDate(balance.document_header), balance.answers.period ?? null);
+    // The balance asks for its date, or its period, once for both.
+    return { ...cutoff, card: null };
+  }
+  const live = entity_id === null
+    ? undefined
+    : (await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).find((o) => o.status === 'posted');
+  if (live) {
+    const cutoff = await of({ assigned: null, detected: live.entry_date }, chosen);
+    if (!cutoff.error) return cutoff;
+  }
+  return of(own, chosen);
+}
+
+/** What the card of the repeated ones listed when the person answered it. */
+export async function answeredRepeats(db: Db, store_id: number, run_id: number, table_id: string): Promise<AnsweredRepeats | undefined> {
+  const [card] = await query<{ suggested: unknown }>(
+    db,
+    importScopedSql`SELECT d."suggested" FROM "import_decisions" d
+      WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')}
+        AND d."kind" = 'opening_double_count' AND d."status" = 'resolved'
+      ORDER BY d."id" DESC LIMIT 1`,
+  );
+  if (!card) return undefined;
+  const suggested = record(card.suggested);
+  const { accounts, count } = record(suggested.details);
+  return {
+    keys: Array.isArray(accounts) ? accounts.map(String) : [],
+    count: Number(count ?? 0),
+    mark: typeof suggested.subject === 'string' ? suggested.subject : null,
+  };
+}
+
+/** Where the people of a sheet come from. */
+export interface PartySource extends Pick<PortfolioKind, 'party_target' | 'party_document' | 'upsert_updates_party'> {
+  storedParties(db: Db, tenant: Tenant, digits: readonly string[], names: readonly string[]): Promise<PortfolioParty[]>;
+  /** A person of the sheet of customers or suppliers of this import. */
+  comingParty(data: Record<string, unknown>): Omit<PortfolioParty, 'id'>;
+}
+
+/**
+ * The people the rows may name: the ones of the store and, in the preview,
+ * the ones the sheet of this import creates or changes.
+ */
+export async function portfolioParties(db: Db, source: PartySource, tenant: Tenant, run_id: number, rows: readonly ImportStagingRow[], loading: boolean): Promise<PortfolioParty[]> {
+  const digits = new Set<string>();
+  const names = new Set<string>();
+  for (const { data } of rows) {
+    const tax_id = partyTaxId(text(data?.party_tax_id)).digits;
+    const name = text(data?.party_name);
+    if (tax_id) digits.add(tax_id);
+    if (name) names.add(partyNameKey(name));
+  }
+  if (digits.size + names.size === 0) return [];
+  const stored = await source.storedParties(db, tenant, [...digits], [...names]);
+  if (loading) return stored;
+  const coming = await query<{ data: Record<string, unknown> | null; match_key: string | null; existing_id: number | null; matched_by: string | null; choice: string; raw: unknown }>(
+    db,
+    importScopedSql`SELECT r."data", r."match_key", r."existing_id", r."matched_by", r."existing_choice" AS choice, r."raw" FROM "import_staging_rows" r
+      JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+      WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND t."target_key" = ${source.party_target}
+        AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+        AND r."excluded" = false AND r."status" NOT IN ('excluded', 'error') AND r."action" NOT IN ('skip', 'error')
+      ORDER BY r."id"`,
+  );
+  const documents = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
+  const byKey = new Map<string, PortfolioParty>();
+  const out = [...stored];
+  for (const { data, match_key, existing_id, matched_by, choice, raw } of coming) {
+    const party: PortfolioParty = { id: existing_id === null ? null : Number(existing_id), ...source.comingParty(data ?? {}) };
+    const own = partyTaxId(party.tax_id).digits;
+    // The preview already said which rows update a record of the store (`match/import-existing.core.ts`):
+    // that is one person, with the document it ends with. The others create another one, whatever their name.
+    const updated = party.id === null ? undefined : out.find((p) => p.id === party.id);
+    const chosen = isChangingChoice(choice);
+    // «Actualizar» and «Reemplazar»: the «antes y después» of the row, which is what its sheet writes.
+    const change = chosen ? shownChanges(raw)?.changes.find((c) => c.field === source.party_document) : undefined;
+    if (updated) {
+      updated.names.push(...party.names);
+      if (change) updated.tax_id = text(change.after);
+      else if (own && !chosen && (source.upsert_updates_party || !partyTaxId(updated.tax_id).digits)) updated.tax_id = party.tax_id;
+      const kept = partyTaxId(updated.tax_id).digits;
+      if (kept) documents.add(kept);
+      continue;
+    }
+    // A record of the store that keeps another document: nobody will have the one of the row.
+    const written = !!change || (!chosen && source.upsert_updates_party);
+    if (party.id !== null && !written && digits.has(own) && matched_by !== IMPORT_MATCHED_OTHER_STORE) continue;
+    if (own && documents.has(own)) continue;
+    // And so are two rows that its own sheet loads as one (two addresses, the same email).
+    const same = !own && match_key ? byKey.get(match_key) : undefined;
+    if (same) {
+      same.names.push(...party.names);
+      continue;
+    }
+    if (own) documents.add(own);
+    else if (match_key) byKey.set(match_key, party);
+    out.push(party);
+  }
+  return out;
+}
+
 export abstract class OpeningPortfolioImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
   private readonly logger = new Logger(this.constructor.name);
   private readonly reader: AccountingTableReader;
@@ -784,93 +915,21 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     return ['cutoff_date'];
   }
 
+  private partySource(): PartySource {
+    return {
+      party_target: this.kind.party_target,
+      party_document: this.kind.party_document,
+      upsert_updates_party: this.kind.upsert_updates_party,
+      storedParties: (db, tenant, digits, names) => this.storedParties(db, tenant, digits, names),
+      comingParty: (data) => this.comingParty(data),
+    };
+  }
+
   private base(): Db {
     return this.deps.prisma.withoutScope() as unknown as Db;
   }
 
   // ── Reads ──────────────────────────────────────────────────────────────────
-
-  /**
-   * The date of the table, else the one of the balance of this import, else
-   * the one of the live opening: they are the same accounts.
-   */
-  private async cutoffOf(db: Db, tenant: Tenant, entity_id: number | null, info: TableInfo, chosen: string | null, may_create: boolean): Promise<OpeningCutoff> {
-    const own = openingHeaderDate(info.document_header);
-    const of = (dates: typeof own, answer: string | null) => openingCutoff(db, this.reader, tenant, entity_id, dates, answer, may_create);
-    if (own.assigned || own.detected) return of(own, chosen);
-    const balance = await balanceOfRun(db, this.reader, tenant.store_id, info.run_id);
-    if (balance) {
-      const cutoff = await of(openingHeaderDate(balance.document_header), balance.answers.period ?? null);
-      // The balance asks for its date, or its period, once for both.
-      return { ...cutoff, card: null };
-    }
-    const live = entity_id === null
-      ? undefined
-      : (await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).find((o) => o.status === 'posted');
-    if (live) {
-      const cutoff = await of({ assigned: null, detected: live.entry_date }, chosen);
-      if (!cutoff.error) return cutoff;
-    }
-    return of(own, chosen);
-  }
-
-  private async partiesOf(db: Db, tenant: Tenant, run_id: number, rows: readonly ImportStagingRow[], loading: boolean): Promise<PortfolioParty[]> {
-    const digits = new Set<string>();
-    const names = new Set<string>();
-    for (const { data } of rows) {
-      const tax_id = partyTaxId(text(data?.party_tax_id)).digits;
-      const name = text(data?.party_name);
-      if (tax_id) digits.add(tax_id);
-      if (name) names.add(partyNameKey(name));
-    }
-    if (digits.size + names.size === 0) return [];
-    const stored = await this.storedParties(db, tenant, [...digits], [...names]);
-    if (loading) return stored;
-    const coming = await query<{ data: Record<string, unknown> | null; match_key: string | null; existing_id: number | null; matched_by: string | null; choice: string; raw: unknown }>(
-      db,
-      importScopedSql`SELECT r."data", r."match_key", r."existing_id", r."matched_by", r."existing_choice" AS choice, r."raw" FROM "import_staging_rows" r
-        JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
-        WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND t."target_key" = ${this.kind.party_target}
-          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
-          AND r."excluded" = false AND r."status" NOT IN ('excluded', 'error') AND r."action" NOT IN ('skip', 'error')
-        ORDER BY r."id"`,
-    );
-    const documents = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
-    const byKey = new Map<string, PortfolioParty>();
-    const out = [...stored];
-    for (const { data, match_key, existing_id, matched_by, choice, raw } of coming) {
-      const party: PortfolioParty = { id: existing_id === null ? null : Number(existing_id), ...this.comingParty(data ?? {}) };
-      const own = partyTaxId(party.tax_id).digits;
-      // The preview already said which rows update a record of the store (`match/import-existing.core.ts`):
-      // that is one person, with the document it ends with. The others create another one, whatever their name.
-      const updated = party.id === null ? undefined : out.find((p) => p.id === party.id);
-      const chosen = isChangingChoice(choice);
-      // «Actualizar» and «Reemplazar»: the «antes y después» of the row, which is what its sheet writes.
-      const change = chosen ? shownChanges(raw)?.changes.find((c) => c.field === this.kind.party_document) : undefined;
-      if (updated) {
-        updated.names.push(...party.names);
-        if (change) updated.tax_id = text(change.after);
-        else if (own && !chosen && (this.kind.upsert_updates_party || !partyTaxId(updated.tax_id).digits)) updated.tax_id = party.tax_id;
-        const kept = partyTaxId(updated.tax_id).digits;
-        if (kept) documents.add(kept);
-        continue;
-      }
-      // A record of the store that keeps another document: nobody will have the one of the row.
-      const written = !!change || (!chosen && this.kind.upsert_updates_party);
-      if (party.id !== null && !written && digits.has(own) && matched_by !== IMPORT_MATCHED_OTHER_STORE) continue;
-      if (own && documents.has(own)) continue;
-      // And so are two rows that its own sheet loads as one (two addresses, the same email).
-      const same = !own && match_key ? byKey.get(match_key) : undefined;
-      if (same) {
-        same.names.push(...party.names);
-        continue;
-      }
-      if (own) documents.add(own);
-      else if (match_key) byKey.set(match_key, party);
-      out.push(party);
-    }
-    return out;
-  }
 
   /** Documents of the store with the number of one of the rows, imported or born from a sale or a purchase. A cancelled one does not count. */
   private async existingOf(db: Db, tenant: Tenant, rows: readonly ImportStagingRow[], parties: readonly PortfolioParty[]): Promise<PortfolioExisting[]> {
@@ -900,25 +959,6 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     }));
   }
 
-  /** Repeated documents the person said yes or no to. */
-  private async answeredRepeats(db: Db, store_id: number, run_id: number, table_id: string): Promise<AnsweredRepeats | undefined> {
-    const [card] = await query<{ suggested: unknown }>(
-      db,
-      importScopedSql`SELECT d."suggested" FROM "import_decisions" d
-        WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')}
-          AND d."kind" = 'opening_double_count' AND d."status" = 'resolved'
-        ORDER BY d."id" DESC LIMIT 1`,
-    );
-    if (!card) return undefined;
-    const suggested = record(card.suggested);
-    const { accounts, count } = record(suggested.details);
-    return {
-      keys: Array.isArray(accounts) ? accounts.map(String) : [],
-      count: Number(count ?? 0),
-      mark: typeof suggested.subject === 'string' ? suggested.subject : null,
-    };
-  }
-
   /** D17 = «Sí», said of the books of this store: the card of a file with stock of several names whose it is. */
   private async balanceHasThem(db: Db, store_id: number, run_id: number, decisions: Partial<Record<string, string>>): Promise<boolean> {
     return decisions[SUBLEDGERS] === 'yes' && (await this.answeredHere(db, store_id, run_id));
@@ -933,17 +973,17 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
     const shared = await storesSharingBooks(db, this.deps.fiscalScope, tenant.organization_id);
-    const cutoff = await this.cutoffOf(db, tenant, entity_id, info, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
+    const cutoff = await portfolioCutoff(db, this.reader, tenant, entity_id, info, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
     const posts = !(await this.balanceHasThem(db, tenant.store_id, info.run_id, decisions));
     const own = await mappedAccount(this.deps.mappings, tenant, entity_id, this.kind.mapping_key, accounts);
     const equity = await mappedAccount(this.deps.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts);
-    const parties = await this.partiesOf(db, tenant, info.run_id, rows, loading);
+    const parties = await portfolioParties(db, this.partySource(), tenant, info.run_id, rows, loading);
     const input: PortfolioPlanInput = {
       rows,
       parties,
       existing: await this.existingOf(db, tenant, rows, parties),
       kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
-      answered_repeats: loading ? await this.answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
+      answered_repeats: loading ? await answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
       decisions,
       cutoff,
       accounting_excluded: info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude,
@@ -1377,30 +1417,13 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
   }
 }
 
-/** §5.3.4 «CxC de apertura». */
-export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget {
-  constructor(deps: PortfolioDeps, private readonly receivables: Pick<AccountsReceivableService, 'createFromEvent'>) {
-    super(
-      {
-        key: 'receivables_opening',
-        documents: 'accounts_receivable',
-        party_target: 'customers',
-        party_type: 'customer',
-        party_document: 'document_number',
-        upsert_updates_party: false,
-        receipt_key: 'ar_id',
-        source_type: 'import_opening_receivable',
-        mapping_key: RECEIVABLES_KEY,
-        side: 'debit',
-        entry_label: 'Cartera de apertura',
-        fields: RECEIVABLES_OPENING_FIELDS,
-        texts: { party: { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' }, account: 'Cuentas por cobrar', movement: 'venta' },
-      },
-      deps,
-    );
-  }
+/** The customers an opening sheet names: receivables and balances in their favour. */
+export const OPENING_CUSTOMERS: PartySource = {
+  party_target: 'customers',
+  party_document: 'document_number',
+  upsert_updates_party: false,
 
-  protected async storedParties(db: Db, tenant: Tenant, digits: readonly string[], names: readonly string[]): Promise<PortfolioParty[]> {
+  async storedParties(db: Db, tenant: Tenant, digits: readonly string[], names: readonly string[]): Promise<PortfolioParty[]> {
     const found = await query<{ id: number; tax_id: string | null; legal_name: string | null; name: string }>(
       db,
       importScopedSql`WITH wanted AS (SELECT unnest(${[...digits]}::text[]) AS digits), people AS (
@@ -1415,13 +1438,45 @@ export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget
         ORDER BY p."id"`,
     );
     return found.map((p) => ({ id: Number(p.id), tax_id: p.tax_id, names: [p.legal_name ?? '', p.name] }));
-  }
+  },
 
-  protected comingParty(data: Record<string, unknown>): Omit<PortfolioParty, 'id'> {
+  comingParty(data: Record<string, unknown>): Omit<PortfolioParty, 'id'> {
     return {
       tax_id: text(data.document_number),
       names: [text(data.legal_name), text(data.full_name), [text(data.first_name), text(data.last_name)].filter(Boolean).join(' ')].filter((n): n is string => !!n),
     };
+  },
+};
+
+/** §5.3.4 «CxC de apertura». */
+export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget {
+  constructor(deps: PortfolioDeps, private readonly receivables: Pick<AccountsReceivableService, 'createFromEvent'>) {
+    super(
+      {
+        key: 'receivables_opening',
+        documents: 'accounts_receivable',
+        party_target: OPENING_CUSTOMERS.party_target,
+        party_type: 'customer',
+        party_document: OPENING_CUSTOMERS.party_document,
+        upsert_updates_party: OPENING_CUSTOMERS.upsert_updates_party,
+        receipt_key: 'ar_id',
+        source_type: 'import_opening_receivable',
+        mapping_key: RECEIVABLES_KEY,
+        side: 'debit',
+        entry_label: 'Cartera de apertura',
+        fields: RECEIVABLES_OPENING_FIELDS,
+        texts: { party: { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' }, account: 'Cuentas por cobrar', movement: 'venta' },
+      },
+      deps,
+    );
+  }
+
+  protected storedParties(db: Db, tenant: Tenant, digits: readonly string[], names: readonly string[]): Promise<PortfolioParty[]> {
+    return OPENING_CUSTOMERS.storedParties(db, tenant, digits, names);
+  }
+
+  protected comingParty(data: Record<string, unknown>): Omit<PortfolioParty, 'id'> {
+    return OPENING_CUSTOMERS.comingParty(data);
   }
 
   protected createDocument(tx: Db, { party_id, ...document }: NewPortfolioDocument): Promise<{ id: number }> {
