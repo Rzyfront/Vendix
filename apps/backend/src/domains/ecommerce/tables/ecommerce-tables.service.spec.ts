@@ -863,7 +863,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         ...prismaMock.stores,
         findUnique: jest.fn().mockResolvedValue({ industries: ['restaurant'] }),
       };
-      prismaMock.store_settings.findFirst.mockResolvedValue({
+      prismaMock.store_settings.findFirst = jest.fn().mockResolvedValue({
         settings: { restaurant: { kitchen_auto_fire } },
       });
       prismaMock.orders.findFirst.mockResolvedValue({ order_number: 'ORD5', order_items: [{ id: 1 }] });
