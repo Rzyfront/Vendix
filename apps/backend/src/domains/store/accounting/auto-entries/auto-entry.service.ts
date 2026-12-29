@@ -1070,7 +1070,7 @@ export interface TransferLossBooking {
   from_store_id?: number;
   to_store_id?: number;
   user_id?: number;
-  /** Cuándo se registró; el reintento lo manda para no cambiar el asiento de mes. */
+  /** Solo en el reintento: cuándo se registró, para no cambiar el asiento de mes. */
   occurred_at?: Date;
 }
 
@@ -2795,10 +2795,32 @@ export class AutoEntryService {
   }
 
   /**
+   * Retry that keeps the day of the document. When its month was closed meanwhile it
+   * is registered today, as any late entry, instead of staying pending forever.
+   */
+  private async postLateEntry(event: AutoEntryEventData) {
+    try {
+      return await this.postAutoEntry(event);
+    } catch (error) {
+      if (
+        !event.entry_date ||
+        !(error instanceof VendixHttpException) ||
+        error.errorCode !== ErrorCodes.FISCAL_PERIOD_CLOSED.code
+      ) {
+        throw error;
+      }
+      return this.postAutoEntry({ ...event, entry_date: undefined });
+    }
+  }
+
+  /**
    * QUI-1419 — reintento de un asiento de la bandeja. Un costo devuelto entra hasta el tope
    * de ese momento; `null` si ya no queda: la fila sigue abierta y no se cambia.
    */
   async postRetriedEntry(event: AutoEntryEventData) {
+    if (['stock_transfer.lost', 'stock_transfer.recovered'].includes(event.source_type)) {
+      return this.postLateEntry(event);
+    }
     const sale = await this.returnedCostSale(event);
     if (!sale) return this.postAutoEntry(await this.inAwaitedBook(event));
     return this.withReturnableCost(
@@ -19569,8 +19591,9 @@ export class AutoEntryService {
       holder == null && shared_books ? undefined : bearer;
 
     const event_data = this.transferLossEvent(data, header_store_id);
-    const entry_date = await this.instantEntryDate(data.occurred_at, bearer);
-    if (entry_date) event_data.entry_date = entry_date;
+    // Queda en el pendiente: si el asiento falla ya con sus líneas, el reintento lo
+    // deja en el día de la pérdida y no en el suyo.
+    event_data.entry_date = await this.resolveEntryDate(bearer, data.occurred_at);
 
     const post = async () => {
       if (amount <= 0) {
@@ -19663,7 +19686,7 @@ export class AutoEntryService {
         user_id: payload.user_id,
         occurred_at: event.created_at,
       },
-      (event_data) => this.postAutoEntry(event_data),
+      (event_data) => this.postLateEntry(event_data),
     );
   }
 
@@ -19913,7 +19936,12 @@ export class AutoEntryService {
           return { event_data, entry: null };
         }
 
-        return { event_data, entry: await this.createAutoEntry(event_data) };
+        return {
+          event_data,
+          entry: leg.occurred_at
+            ? await this.postLateEntry(event_data)
+            : await this.createAutoEntry(event_data),
+        };
       } catch (cause) {
         const error = cause instanceof Error ? cause : new Error(String(cause));
         if (!this.errors_in_tray.has(error)) {
@@ -20061,21 +20089,7 @@ export class AutoEntryService {
         amount,
       ),
     };
-    let entry: Awaited<ReturnType<AutoEntryService['postAutoEntry']>>;
-    try {
-      entry = await this.postAutoEntry(event_data);
-    } catch (error) {
-      // The month of the transfer was closed meanwhile: it is registered today,
-      // as any late entry, instead of staying pending forever.
-      if (
-        !payload.entry_date ||
-        !(error instanceof VendixHttpException) ||
-        error.errorCode !== ErrorCodes.FISCAL_PERIOD_CLOSED.code
-      ) {
-        throw error;
-      }
-      entry = await this.postAutoEntry({ ...event_data, entry_date: undefined });
-    }
+    const entry = await this.postLateEntry(event_data);
     if (entry) {
       await this.linkIntercompanyTransfer({
         organization_id,
