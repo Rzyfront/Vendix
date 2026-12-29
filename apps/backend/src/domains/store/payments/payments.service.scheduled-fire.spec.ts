@@ -820,6 +820,8 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
 
   it('QUI-1507: solo bebidas en cocina física se cierra igual que hoy y la caja recibe su comanda', async () => {
     arrange(false, false);
+    // Ningún plato que cocinar: el envío a cocina no sale.
+    (kitchenFire as any).prepareFireContext.mockResolvedValue(null);
     (kitchenFire as any).sendDeliveryLinesInTx.mockResolvedValueOnce({
       createdTicketIds: [500],
       joinedTicketIds: [],

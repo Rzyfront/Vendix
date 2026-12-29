@@ -427,7 +427,7 @@ describe('queueCorrectionInTx', () => {
       const t = setup({ ...ON, kds_delivery_mode: 'selected' });
       const { printers } = t.linkAgent(STORE, 'Cocina');
       t.route(STORE, 'kitchen_ticket', printers[0]);
-      t.db.add('stores', { id: STORE, industries: ['restaurant'] });
+      t.db.add('stores', { id: STORE, store_id: STORE, industries: ['restaurant'] });
       const row = t.db.add('kitchen_tickets', {
         id: 90, store_id: STORE, order_id: 500, kds_id: 1, daily_number: null, status: 'delivered',
         auto_printed_at: null, items: [], ...ticket,
