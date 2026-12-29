@@ -291,6 +291,12 @@ const WRITER_CHUNK = 100;
 /** Parent SKUs per query: a whole table may name more than the 32.767 parameters Postgres takes. */
 const PARENT_LOOKUP_CHUNK = 5_000;
 
+/** Filter of the products of the store with one of `skus`, ignoring capitals: many of them read the store once, not once each. */
+async function withSku(db: ExistingRawClient, store_id: number, skus: string[]): Promise<Prisma.productsWhereInput> {
+  if (skus.length < MANY_VALUES) return { OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' } })) };
+  return { id: { in: await idsByText(db, { store_id }, 'products', [[{ column: 'sku', values: skus }]]) } };
+}
+
 /** Length of `products.slug`. */
 const SLUG_MAX = 255;
 
@@ -1078,14 +1084,6 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     return { ...buildGroups(merged, storeProducts, this.parsers, facts), data: new Map(merged.map((row) => [row.id, row.data])) };
   }
 
-  /** Filter of the products of the store with one of `skus`, ignoring capitals. */
-  private async withSku(skus: string[]): Promise<Prisma.productsWhereInput> {
-    if (skus.length < MANY_VALUES) return { OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' } })) };
-    const { store_id } = requestReadScope(this.key);
-    const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
-    return { id: { in: await idsByText(db, { store_id }, 'products', [[{ column: 'sku', values: skus }]]) } };
-  }
-
   /** Non-archived store products whose SKU some row names as its parent. */
   async storeParents(tableRows: readonly TableRow[]): Promise<Map<string, StoreProductRef>> {
     const skus = [
@@ -1101,7 +1099,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         ...((await this.prisma.products.findMany({
           where: {
             state: { not: 'archived' },
-            ...(await this.withSku(skus.slice(i, i + PARENT_LOOKUP_CHUNK))),
+            ...(await withSku(this.prisma.withoutScope() as unknown as ExistingRawClient, requestReadScope(this.key).store_id, skus.slice(i, i + PARENT_LOOKUP_CHUNK))),
           },
           select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
         })) as StoreProductRow[]),
@@ -2300,7 +2298,7 @@ export class ProductsImportTargetAdapter
     const live = new Set<string>();
     if (skus.length > 0 && movement !== 'upsert') {
       const found = (await ctx.tx.products.findMany({
-        where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+        where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(ctx.tx, storeId, skus)) },
         select: { sku: true },
       })) as { sku: string | null }[];
       for (const p of found) {
@@ -3198,7 +3196,7 @@ export class ProductsImportTargetAdapter
     const out = new Map<string, StoreProductRef>();
     if (skus.length === 0) return out;
     const found = (await tx.products.findMany({
-      where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+      where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(tx, storeId, skus)) },
       select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
     })) as StoreProductRow[];
     for (const p of found) {
@@ -3441,7 +3439,7 @@ export class ProductsImportTargetAdapter
     const liveBySku = new Map<string, number>();
     if (skus.length > 0) {
       const live = (await ctx.tx.products.findMany({
-        where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+        where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(ctx.tx, storeId, skus)) },
         select: { id: true, sku: true },
       })) as { id: number; sku: string | null }[];
       for (const p of live) {

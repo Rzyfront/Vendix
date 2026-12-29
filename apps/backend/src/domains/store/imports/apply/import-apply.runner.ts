@@ -437,6 +437,8 @@ interface LoadState {
   processed: number;
   total: number;
   delta: ImportApplyCountersDelta;
+  /** Events of the last page, sent while the next one is written; never rejects. */
+  emitting?: Promise<void>;
 }
 
 /**
@@ -983,8 +985,13 @@ export class ImportApplyRunner {
     return importStockHandler(this.registry);
   }
 
+  /**
+   * One emission at a time: it reads the `emit_pending` effects of the whole
+   * run, so two at once would send the same event twice.
+   */
   private async afterCommit(handler: ImportApplyHandler, state: LoadState): Promise<void> {
     if (!handler.afterCommit) return;
+    await state.emitting;
     try {
       await handler.afterCommit(state.run.public_id, state.data);
     } catch (error) {
@@ -1456,8 +1463,20 @@ export class ImportApplyRunner {
     return { rows: out, rejected };
   }
 
-  /** Pages of whole groups, one transaction each (§3.5 `atomicity: 'page'`). */
+  /** Pages of whole groups, one transaction each (§3.5 `atomicity: 'page'`). However it ends, the events of its pages are out. */
   private async applyPages(
+    plan: ImportApplyTablePlan,
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<LoopStop | null> {
+    try {
+      return await this.writePages(plan, decisions, state);
+    } finally {
+      await state.emitting;
+    }
+  }
+
+  private async writePages(
     plan: ImportApplyTablePlan,
     decisions: Partial<Record<string, string>>,
     state: LoadState,
@@ -1568,8 +1587,7 @@ export class ImportApplyRunner {
       plan.table.page_mark = remainingMark(plan.table.page_mark, rows);
       state.delta = addDelta(state.delta, page.delta);
       state.processed += rows.length + (next.held ?? 0);
-      await this.afterCommit(handler, state);
-      if (page.stock) await this.afterStockCommit(state);
+      await this.emitWhileWriting(handler, !!page.stock, state);
       await this.progress(state, plan.target);
       const renewed = (await this.renewAfterCommit(state)) ?? (await this.loadLateStock(plan, page.late ?? [], decisions, state));
       if (renewed) return renewed;
@@ -1701,6 +1719,21 @@ export class ImportApplyRunner {
       this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} (all or nothing): ${(cause as Error)?.message}`, (cause as Error)?.stack);
       return { kind: 'infra', code: 'apply_infra' };
     }
+  }
+
+  /**
+   * The events of a page (the accounting entries of its stock) go out while the
+   * next one is written, in the order of the pages and one behind at most: a
+   * page waits here for the events of the one before it.
+   */
+  private async emitWhileWriting(handler: ImportApplyHandler, stock: boolean, state: LoadState): Promise<void> {
+    await state.emitting;
+    // Its own state: these two do not wait for the promise they are part of.
+    const own = { ...state, emitting: undefined };
+    state.emitting = (async () => {
+      await this.afterCommit(handler, own);
+      if (stock) await this.afterStockCommit(own);
+    })();
   }
 
   /** Events of the stock a page derived (e.g. the entry of each initial stock). */
