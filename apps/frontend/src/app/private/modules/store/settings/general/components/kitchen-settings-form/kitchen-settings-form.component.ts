@@ -55,7 +55,7 @@ const AUTO_FIRE_ORIGINS: readonly AutoFireOrigin[] = [
   { id: 'tables_auto_fire_on_add', label: 'Mesas', hint: 'Al agregar productos a la cuenta' },
   { id: 'qr_auto_fire', label: 'QR de la mesa', hint: 'Lo que pide el cliente desde su celular' },
   { id: 'counter', label: 'Caja', hint: 'Lo cobrado siempre va a cocina; apagado, imprime el equipo que cobra' },
-  { id: 'online', label: 'Tienda en línea', hint: 'Al quedar pagado o confirmado' },
+  { id: 'online', label: 'Tienda en línea', hint: 'Al quedar pagado; contra entrega, al pedir' },
   { id: 'delivery_chat', label: 'Domicilios y pedidos por chat', hint: 'Al crear la orden desde la conversación' },
   { id: 'scheduled', label: 'Programados', hint: 'Al empezar la hora elegida' },
   { id: 'vex', label: 'Vex y flujos', hint: 'Lo que crean el asistente y los flujos' },
@@ -182,9 +182,6 @@ export class KitchenSettingsForm {
     return `«${status.device?.name}»${status.device?.is_online ? '' : ', que ahora no tiene Vendix abierto'}`;
   });
 
-  /** Mesas y QR como estaban antes de encender: apagar los devuelve. */
-  private before: Pick<KitchenSettingsValue, 'tables_auto_fire_on_add' | 'qr_auto_fire'> | null = null;
-
   /** Estaciones activas: solo se piden la primera vez que se ve el híbrido. */
   readonly stations = signal<KdsStation[]>([]);
   readonly stationsLoading = signal(false);
@@ -212,20 +209,28 @@ export class KitchenSettingsForm {
     return this.settings().kitchen_auto_fire?.sources?.[id] !== false;
   }
 
-  /** Encender cubre todos los orígenes; después se puede apagar alguno. */
+  /**
+   * Encender cubre todos los orígenes; después se puede apagar alguno. Mesas y QR
+   * se guardan como estaban para que apagar los devuelva, aunque sea otro día.
+   */
   setAutoFire(enabled: boolean): void {
-    const { tables_auto_fire_on_add, qr_auto_fire } = this.settings();
+    const { tables_auto_fire_on_add, qr_auto_fire, kitchen_auto_fire } = this.settings();
     if (enabled) {
-      this.before = {
+      const before = {
         tables_auto_fire_on_add: tables_auto_fire_on_add === true,
         qr_auto_fire: qr_auto_fire === true,
       };
+      this.emit({
+        kitchen_auto_fire: { enabled, before },
+        tables_auto_fire_on_add: true,
+        qr_auto_fire: true,
+      });
+      return;
     }
     this.emit({
       kitchen_auto_fire: { enabled },
-      ...(enabled
-        ? { tables_auto_fire_on_add: true, qr_auto_fire: true }
-        : (this.before ?? { tables_auto_fire_on_add: false, qr_auto_fire: false })),
+      tables_auto_fire_on_add: kitchen_auto_fire?.before?.tables_auto_fire_on_add === true,
+      qr_auto_fire: kitchen_auto_fire?.before?.qr_auto_fire === true,
     });
   }
 
@@ -236,7 +241,7 @@ export class KitchenSettingsForm {
     }
     const current = this.settings().kitchen_auto_fire;
     this.emit({
-      kitchen_auto_fire: { enabled: true, sources: { ...current?.sources, [id]: on } },
+      kitchen_auto_fire: { ...current, enabled: true, sources: { ...current?.sources, [id]: on } },
     });
   }
 

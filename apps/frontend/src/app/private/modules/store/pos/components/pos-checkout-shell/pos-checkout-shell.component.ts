@@ -4486,6 +4486,8 @@ export class PosCheckoutShellComponent {
             this.kitchenTicketPrint.printAfterFire(
               fireRes?.kitchen_ticket_ids ??
                 (fireRes ? [fireRes.kitchen_ticket_id] : []),
+              undefined,
+              orderId,
             );
           } else {
             this.toastService.success('Orden creada');

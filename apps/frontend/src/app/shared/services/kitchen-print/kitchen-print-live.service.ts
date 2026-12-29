@@ -157,20 +157,24 @@ export class KitchenPrintLiveService {
     else void this.printWaiting();
   }
 
-  /** El equipo marcado reclama y saca lo que espera, de a una tanda. */
+  /** El equipo marcado saca lo que espera, de a una: reclama la siguiente al terminar. */
   private async printWaiting(): Promise<void> {
     const key = kitchenPrintDeviceKey();
     if (!this.started() || !this.isPrintingDevice() || this.printing || !key) return;
     this.printing = true;
     try {
-      const { is_device, tasks } = await this.call(
-        this.http.post<{ data: { is_device: boolean; tasks: KitchenPrintClaim[] } }>(
-          `${this.baseUrl}/device/claim`,
-          { device_key: key },
-        ),
-      );
-      if (!is_device) this.lastStatus = 0;
-      for (const task of tasks) await this.print(task);
+      let tasks: KitchenPrintClaim[];
+      do {
+        const claimed = await this.call(
+          this.http.post<{ data: { is_device: boolean; tasks: KitchenPrintClaim[] } }>(
+            `${this.baseUrl}/device/claim`,
+            { device_key: key },
+          ),
+        );
+        if (!claimed.is_device) this.lastStatus = 0;
+        tasks = claimed.tasks;
+        for (const task of tasks) await this.print(task);
+      } while (tasks.length > 0 && this.started());
     } catch {
       // Lo que no se alcanzó a reclamar sigue esperando.
     } finally {

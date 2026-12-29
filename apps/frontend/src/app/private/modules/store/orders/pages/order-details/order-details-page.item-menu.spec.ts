@@ -742,7 +742,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       });
       t.respond();
       expect(t.sel().size).toBe(0);
-      expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41]);
+      expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41], undefined, 900);
     });
 
     it('lote sin selección: envía todos los pendientes', () => {
@@ -763,7 +763,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       });
       t.respond();
       expect([...t.sel()]).toEqual([3]);
-      expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41]);
+      expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41], undefined, 900);
     });
   });
 });

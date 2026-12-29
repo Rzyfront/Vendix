@@ -148,13 +148,16 @@ export class KitchenTicketPrintService {
   /**
    * Impresion automatica tras el envio a cocina. Fisica: como siempre. Hibrida
    * con «Al enviar a cocina»: imprime solo lo que el backend le asigna a este
-   * equipo. En el resto de casos es un no-op.
+   * equipo. En el resto de casos es un no-op. `orderId`: además le dice a quien
+   * pidió si la comanda que imprime el servidor ya salió (QUI-1484).
    */
   printAfterFire(
     ticketIds: Array<number | null | undefined> | null | undefined,
     onFailure?: PrintFailureHandler,
+    orderId?: number | null,
   ): void {
     if (!ticketIds?.length) return;
+    this.followOrder(orderId);
     if (this.isPhysicalKitchen() && this.autoFire()) {
       const valid = [...new Set(ticketIds.filter((id): id is number => id != null))];
       void this.claimAndPrint(valid, onFailure);

@@ -76,7 +76,13 @@ describe('KitchenPrintLiveService', () => {
     );
     const finish = http.expectOne((r) => r.url.endsWith('/tasks/3/finish'));
     expect(finish.request.body).toEqual({ claim_id: 'c1', ok: true });
+    // La siguiente se reclama solo cuando esta terminó: su plazo no corre antes.
+    http.expectNone((r) => r.url.endsWith('/device/claim'));
     finish.flush({ data: null });
+    await settle();
+    http
+      .expectOne((r) => r.url.endsWith('/device/claim'))
+      .flush({ data: { is_device: true, tasks: [] } });
     await settle();
   });
 

@@ -149,18 +149,22 @@ describe('KitchenSettingsForm', () => {
       toggle(q('auto-fire')).click();
       expect(emitted[0]).toEqual(
         jasmine.objectContaining({
-          kitchen_auto_fire: { enabled: true }, tables_auto_fire_on_add: true, qr_auto_fire: true,
+          kitchen_auto_fire: {
+            enabled: true, before: { tables_auto_fire_on_add: false, qr_auto_fire: false },
+          },
+          tables_auto_fire_on_add: true, qr_auto_fire: true,
         }),
       );
     });
 
-    it('apagar en la misma sesión devuelve mesas y QR a como estaban', () => {
+    it('apagar devuelve mesas y QR a como estaban, también después de recargar', () => {
       const { q, emitted, fixture } = build({ tables_auto_fire_on_add: true });
       toggle(q('auto-fire')).click();
-      fixture.componentRef.setInput('settings', emitted[0]);
-      fixture.detectChanges();
-      toggle(q('auto-fire')).click();
-      expect(emitted[1]).toEqual(
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      const reloaded = build(JSON.parse(JSON.stringify(emitted[0])));
+      toggle(reloaded.q('auto-fire')).click();
+      expect(reloaded.emitted[0]).toEqual(
         jasmine.objectContaining({
           kitchen_auto_fire: { enabled: false }, tables_auto_fire_on_add: true, qr_auto_fire: false,
         }),

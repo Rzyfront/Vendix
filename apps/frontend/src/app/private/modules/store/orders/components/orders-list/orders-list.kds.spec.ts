@@ -216,7 +216,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     kitchen.fireOrderItems.and.returnValue(of({ kitchen_ticket_ids: [55, 56] }));
     ticketPrint.printAfterFire.and.callFake((_ids, failed) => { failed(); failed(); });
     const item = await enableKitchen(); component.kitchenAction.action(item); component.kitchenAction.action(item);
-    expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([55, 56], jasmine.any(Function));
+    expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([55, 56], jasmine.any(Function), 12);
     expect(toast.warning).toHaveBeenCalledTimes(1); expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1);
   });
   it('si nadie contestó la comanda, pide mirar la impresora antes de repetir', async () => {

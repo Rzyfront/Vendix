@@ -585,6 +585,8 @@ export type KitchenAutoFireSource = 'counter' | 'online' | 'delivery_chat' | 'sc
 export interface KitchenAutoFireSettings {
   enabled?: boolean;
   sources?: Partial<Record<KitchenAutoFireSource, boolean>>;
+  /** Tables and QR as they were before turning it on: turning it off restores them. */
+  before?: { tables_auto_fire_on_add?: boolean; qr_auto_fire?: boolean };
 }
 
 /** Hotelería (H0.5): check-in/check-out hours (`HH:mm`) and RNT number. */
