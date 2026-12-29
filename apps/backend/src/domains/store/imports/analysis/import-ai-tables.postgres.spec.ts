@@ -41,6 +41,7 @@ import { ImportCascadeService } from '../classify/cascade/import-cascade.service
 import { IMPORT_ANALYZE_AI_QUEUE, IMPORT_ANALYZE_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_RUN_ACTIVE_STATUSES } from '../contracts/imports-contract';
 import { FULL_IMPORT_SCOPE, useImportScope } from '../contracts/testing/import-scope.testing';
 import { PageRereadService } from '../extract/document/page-reread.service';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE } from '../archive/import-archive-export.service';
 import { ImportsModule } from '../imports.module';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { stagingEditLease } from '../staging/import-run-access.service';
@@ -242,7 +243,7 @@ const extract = async (o: Row) => {
     { provide: S3Service, useValue: s3 },
     { provide: REDIS_CLIENT, useValue: redis },
     { provide: ClassifierClientService, useValue: classifier },
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => ({
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => ({
       provide: getQueueToken(name),
       useValue: queueOf(name),
     })),
@@ -252,7 +253,7 @@ const extract = async (o: Row) => {
     S3Service,
     REDIS_CLIENT,
     ClassifierClientService,
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => getQueueToken(name)),
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => getQueueToken(name)),
   ],
 })
 class OutsideModule {}

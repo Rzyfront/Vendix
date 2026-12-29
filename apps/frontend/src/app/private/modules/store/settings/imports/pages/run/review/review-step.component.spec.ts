@@ -443,7 +443,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(byText('Subir otro archivo', empty)).toBeDefined();
     expect(empty.textContent).toContain('100 fuera de alcance');
     expect(el().querySelector('[data-testid="primary"]')).toBeNull();
-    expect(el().textContent).toContain('Ventas históricas: Se podrá cargar en la próxima versión. Tu archivo queda guardado.');
+    expect(el().textContent).toContain('Ventas históricas: Se guarda para consulta');
   });
 
   it('aviso contable: cuántos asientos, su total y sus cuentas; el bloqueo lleva a Mapeo de cuentas y frena', async () => {

@@ -25,6 +25,7 @@ import { ClassifierClientService } from '../../../../ai-engine/classifier/classi
 import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { CustomersBulkImportHandler } from '../../bulk-import/handlers/customers-bulk-import.handler';
@@ -51,8 +52,10 @@ import { ImportsController } from '../imports.controller';
 import { ImportsModule } from '../imports.module';
 import { ImportApplySignals } from '../apply/import-apply.ports';
 import { ImportApplyProcessor } from '../apply/import-apply.processor';
+import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { BullImportArchiveQueue, ImportArchiveQueue } from '../apply/import-archive-job';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE } from '../archive/import-archive-export.service';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportSplitService } from '../split/import-split.service';
@@ -198,7 +201,7 @@ const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null,
     { provide: S3Service, useValue: s3 },
     { provide: REDIS_CLIENT, useValue: redis },
     { provide: ClassifierClientService, useValue: aiEngine },
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => ({
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => ({
       provide: getQueueToken(name),
       useValue: queue,
     })),
@@ -208,7 +211,7 @@ const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null,
     S3Service,
     REDIS_CLIENT,
     ClassifierClientService,
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => getQueueToken(name)),
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => getQueueToken(name)),
   ],
 })
 class OutsideModule {}
@@ -529,27 +532,24 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(said.filter((text) => text.includes(`(xlsx_extract, importación ${run.id})`)).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('una tabla que nadie reconoce llega con todas sus filas y se mapea a mano', async () => {
+  it('una tabla que nadie reconoce se guarda para consulta; con «Cambiar destino» llega con todas sus filas y se mapea a mano (u6-03)', async () => {
     const run = await analyzed(a, {
       'raro.csv': csv([['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]),
     });
-    // A low-impact question (§13.2) leaves the run in review, but it cannot load.
-    expect(await runOf(run)).toMatchObject({ status: 'ready' });
-    expect((await review(a, run)).can_confirm).toBe(false);
-    const [table] = await tablesOf(run);
-    expect(table.target_key).toBeNull();
-    expect((await rowsOf(run, table)).map((r) => r.raw.cells)).toEqual([['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]);
-    const [card] = await openCards(run);
-    expect(card).toMatchObject({ kind: 'target', impact: 'low' });
-    expect((card.options as Row[]).map((o) => o.value)).toEqual(expect.arrayContaining(['products', 'customers']));
+    expect(await openCards(run)).toEqual([]);
+    const view = await review(a, run);
+    expect(view).toMatchObject({ status: 'ready', confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables[0]).toMatchObject({ unsupported_kind: 'other', destination: 'archive', received_rows: 2 });
+    expect(view.tables[0].move_to).toEqual(expect.arrayContaining(['products', 'customers']));
 
-    // «Es de productos» and the columns by hand.
-    const staging = app.get(ImportStagingService);
-    const revision = async () => (await runOf(run)).revision as number;
-    await inStore(a, async () =>
-      staging.decide(run.public_id, card.id, { revision: await revision(), value: 'products' } as any),
-    );
-    expect((await tablesOf(run))[0].target_key).toBe('products');
+    // «Cambiar destino» → Productos, «Analizar» and the columns by hand.
+    const [aside] = await tablesOf(run);
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, aside.id, { revision, target_key: 'products' }));
+    expect((await review(a, run)).can_confirm).toBe(false);
+    await reanalyze(a, run);
+    const [table] = await tablesOf(run);
+    expect(table.target_key).toBe('products');
+    expect((await rowsOf(run, table)).map((r) => r.raw.cells)).toEqual([['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]);
     await setColumn(a, run, table, 'Alfa', 'name');
     await setColumn(a, run, table, 'Beta', 'sku');
     expect((await rowsOf(run)).map((r) => r.data)).toEqual([
@@ -827,9 +827,11 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const rare = [['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']];
     const run = await analyzed(a, { 'raro.csv': csv(rare) });
     const [source] = await sourcesOf(run);
+    const [aside] = await tablesOf(run);
+    // Nobody knows it: it is only kept until the person says what it is (u6-03).
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, aside.id, { revision, target_key: 'products' }));
+    await reanalyze(a, run);
     const [table] = await tablesOf(run);
-    const [card] = await openCards(run);
-    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'products' } as any));
     await setColumn(a, run, table, 'Alfa', 'name');
     await setColumn(a, run, table, 'Beta', 'sku');
     await editCell(a, run, table, (await rowsOf(run))[0], 'Alfa', 'Nombre a mano');
@@ -1313,6 +1315,106 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await review(a, run)).toMatchObject({ confirm_mode: 'load', can_confirm: true });
     await confirmRun(a, run);
     expect((await runOf(run)).status).toBe('queued');
+  });
+
+  /**
+   * u6-03 · como dueño que sube el libro de su otro sistema, quiero que lo que
+   * no tiene módulo se guarde para consulta, para confirmarlo sin responder
+   * nada y sin que cree facturas, órdenes, abonos ni inventario.
+   */
+  it('u6-03 · Ventas, Cotizaciones, Kardex, Compras anteriores y una hoja desconocida: se confirma, las cinco quedan en el archivo y ningún módulo cambia', async () => {
+    const MODULES = [
+      ...['products', 'store_users', 'orders', 'sales_orders', 'invoices', 'quotations', 'payments', 'purchase_orders'],
+      ...['inventory_movements', 'inventory_adjustments', 'stock_levels', 'accounting_entries'],
+    ];
+    const written = async () =>
+      Promise.all(MODULES.map(async (name) => [name, (await db().$queryRawUnsafe(`SELECT count(*)::int AS n FROM "${name}"`))[0].n]));
+    const before = await written();
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Ventas: [['CUFE', 'No. factura', 'Fecha', 'Cliente', 'Total'], ['abc', 'FV-1', '2025-11-01', 'Ana', 9000]],
+        Cotizaciones: [['Número', 'Fecha', 'Cliente', 'Teléfono', 'Total'], [12, '2025-11-01', 'Ana', '3001112233', 9000]],
+        Kardex: [['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad'], ['2025-11-01', 'A1', 'Café', 'Entrada', 10], ['2025-11-02', 'A1', 'Café', 'Salida', 3]],
+        'Compras anteriores': [['Fecha', 'Proveedor', 'Producto', 'Cantidad', 'Costo'], ['2025-11-01', 'Granos', 'Café', 10, 5000]],
+        Encuesta: [['Pregunta', 'Respuesta', 'Puntaje'], ['¿Volverías?', 'Sí', 5]],
+      }),
+    });
+    const KINDS = ['historical_sales', 'quotes', 'inventory_movements', 'purchases_history', 'other'];
+    const view = await review(a, run);
+    expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables.map((t: Row) => [t.destination, t.unsupported_kind])).toEqual(KINDS.map((kind) => ['archive', kind]));
+    expect(await openCards(run)).toEqual([]);
+
+    await confirmRun(a, run);
+    const job = jobs.at(-1)!;
+    const { apply_job_id } = await runOf(run);
+    await app.get(ImportApplyRunner, { strict: false }).execute(job as any, apply_job_id ?? 'job');
+    expect((await runOf(run)).archive_status).toBe('pending');
+    await app.get(ImportArchiveWriterService, { strict: false }).execute({ id: run.id, store_id: a.store_id });
+    const kept = await db().import_archives.findMany({ where: { run_id: run.id }, include: { entries: true }, orderBy: { id: 'asc' } });
+    expect(kept.map((t: Row) => [t.kind, t.status, t.entries.length])).toEqual(KINDS.map((kind, i) => [kind, 'complete', i === 2 ? 2 : 1]));
+    expect(await written()).toEqual(before);
+  });
+
+  it('u6-03 · facturas ya hechas que también hablan de una cotización, una placa o un empleado: nadie pregunta, ningún módulo las recibe y se confirman como archivo', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Vehículos: [['Factura', 'Fecha', 'Placa', 'Marca', 'Total'], ['FV-1', '2025-11-01', 'ABC123', 'Mazda', 9000]],
+        Cotizaciones: [['Factura', 'Fecha', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total'], ['FV-2', '2025-11-01', 'Ana', '900123456', 9000, 1710, 10710]],
+        Hoja1: [['Factura', 'Fecha', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total', 'Cotización'], ['FV-3', '2025-11-01', 'Ana', '900123456', 9000, 1710, 10710, 'C-8']],
+        Hoja2: [['No. factura', 'Fecha', 'Total', 'Empleado', 'Vale'], ['FV-4', '2025-11-01', 9000, 'Ana Ruiz', 2000]],
+      }),
+    });
+    expect(await openCards(run)).toEqual([]);
+    const view = await review(a, run);
+    expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables.map((t: Row) => [t.destination, t.unsupported_kind, t.move_to])).toEqual(Array(4).fill(['archive', 'historical_sales', []]));
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => t.is_payroll)).toEqual([false, false, false, true]);
+    for (const table of tables) {
+      for (const target_key of ['products', 'customers', 'inventory_adjustments']) {
+        const error = await edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key })).then(() => null, (e: any) => e);
+        expect(error?.getStatus?.()).toBe(422);
+      }
+    }
+    await confirmRun(a, run);
+    expect((await runOf(run)).status).toBe('queued');
+  });
+
+  it('u6-03 · «Prenda, Talla, Color, Cantidad» sin módulo que la explique: se pregunta y no se confirma sola', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({ Inventario: [['Prenda', 'Talla', 'Color', 'Cantidad'], ['Camisa', 'M', 'Azul', 4], ['Falda', 'S', 'Negro', 2]] }),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: null, deferred_kind: null });
+    expect((await openCards(run)).map((c) => c.kind)).toContain('target');
+    expect((await review(a, run)).can_confirm).toBe(false);
+  });
+
+  it('u6-03 · planes separe y citas de más de 200 filas: basta una vigente al final, o una para hoy, para que no sean historial', async () => {
+    const today = localDateString(new Date(), 'America/Bogota');
+    const PLAN = ['Cliente', 'Artículo', 'Plazo', 'Total', 'Estado'];
+    const AGENDA = ['Fecha', 'Hora', 'Cliente', 'Servicio'];
+    const plans = (last: string) => [PLAN, ...Array.from({ length: 200 }, (_, i) => [`Cliente ${i}`, 'Nevera', 30, 9000, 'Entregado']), ['Rosa Zea', 'Nevera', 30, 9000, last]];
+    const agenda = (last: string) => [AGENDA, ...Array.from({ length: 200 }, (_, i) => ['2025-01-02', '10:00', `Cliente ${i}`, 'Corte']), [last, '10:00', 'Rosa Zea', 'Corte']];
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        'Planes separe': plans('Vigente'),
+        'Separes viejos': plans('Entregado'),
+        Citas: agenda('2099-01-02'),
+        'Citas de hoy': agenda(today),
+        'Citas viejas': agenda('2025-01-03'),
+      }),
+    });
+    const KINDS = ['layaway_opening', 'layaway_history', 'bookings_opening', 'bookings_opening', 'bookings_history'];
+    expect((await tablesOf(run)).map((t) => t.deferred_kind ?? t.unsupported_kind)).toEqual(KINDS);
+    expect((await review(a, run)).tables.map((t: Row) => t.deferred_kind ?? t.unsupported_kind)).toEqual(KINDS);
+  });
+
+  it('u6-03 · una hoja sin encabezados no va sola al archivo: nadie sabe qué es y se pregunta', async () => {
+    const run = await analyzed(a, { 'libro.xlsx': xlsx({ Datos: [[1, 2, 3], [4, 5, 6], [7, 8, 9]] }) });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: null, deferred_kind: null });
   });
 
   it('B1 · repetidos desde el archivo: el producto de la tienda sale «Ya existe» y la «María» de la segunda hoja, «Posible repetido»', async () => {

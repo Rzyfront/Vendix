@@ -186,7 +186,10 @@ export const IMPORT_REVIEW_COPY = {
   importSheetAs: (name: string): string => `¿Qué datos tiene «${name}»?`,
   cancel: 'Cancelar',
   hiddenSheet: 'Hoja oculta: no se carga. Si la necesitas, muéstrala en Excel y vuelve a subir el archivo',
-  unsupported: (label: string): string => `${label}: Se podrá cargar en la próxima versión. Tu archivo queda guardado.`,
+  /** A sheet of the archive (§18.3); one nobody knew has no name of its own. */
+  archived: (label: string | null): string => `${label ?? 'Este tipo de dato'}: Se guarda para consulta`,
+  changeDestination: 'Cambiar destino',
+  changeDestinationOf: (name: string): string => `Cambiar destino de ${name}`,
   deferred: (label: string): string => `${label}: aún no se importa aquí`,
   useTemplate: 'Usar Carga con plantilla',
 

@@ -85,7 +85,9 @@ export function importReceivedText({ status, message }: NonNullable<ImportReview
 export function importTableFate(table: ImportReviewTable): string {
   const copy = IMPORT_REVIEW_COPY;
   if (table.unsupported_kind === 'hidden_sheet') return copy.hiddenSheet;
-  if (table.unsupported_kind) return copy.unsupported(IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind]);
+  if (table.unsupported_kind) {
+    return copy.archived(table.unsupported_kind === 'other' ? null : IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind]);
+  }
   if (table.ignored_reason) return copy.ignored[table.ignored_reason];
   if (table.deferred_kind) return copy.deferred(IMPORT_TARGET_LABELS[table.deferred_kind]);
   if (table.left_out) return copy.leftOutTable;

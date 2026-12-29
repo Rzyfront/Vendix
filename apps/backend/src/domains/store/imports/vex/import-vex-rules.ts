@@ -185,7 +185,7 @@ export function importTableNote(table: StagingTableView): string | null {
   }
   if (table.unsupported_kind) {
     const label = table.unsupported_kind === 'other' ? 'Este tipo de dato' : IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind];
-    return `${label}: Se podrá cargar en la próxima versión. Tu archivo queda guardado`;
+    return `${label}: Se guarda para consulta`;
   }
   if (table.deferred_kind) return `${IMPORT_TARGET_LABELS[table.deferred_kind]}: aún no se importa aquí`;
   return table.left_out || table.ignored_reason ? 'No se carga' : null;

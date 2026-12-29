@@ -61,6 +61,10 @@ export interface ImportReceivedDocument {
 export interface ImportReviewTable extends ImportTableView {
   columns?: ImportReviewTableColumn[];
   existing?: ImportExistingCounts;
+  /** Only kept, in the archive of the import: «Se guarda para consulta» (§18.3). */
+  destination?: 'archive';
+  /** Modules «Cambiar destino» may offer for a table of the archive; none when it goes to no module. */
+  move_to?: ImportTargetKey[];
   /** «No importar esta hoja»: the person left it out and it can come back. */
   left_out?: true;
   /** Opened by hand for a page and still with nothing written in it, blank rows included. */
