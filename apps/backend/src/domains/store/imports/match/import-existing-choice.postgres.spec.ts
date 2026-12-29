@@ -13,6 +13,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { ImportArchiveRepository } from '../archive/import-archive.repository';
@@ -1910,6 +1911,31 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       await loadLate(a, p, { afterPage: () => stocked(a, old[1].id, 5) });
       expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([12, 5]);
       expect(await reasons(p)).toEqual([null, 'stock_moved']);
+    });
+
+    it('un conteo que baja existencias, sin tiempo dentro del registro del movimiento: la ronda siguiente lo carga una sola vez (u5-51)', async () => {
+      const a = await createStore('A');
+      const old = await product(a, { stock_quantity: 10 });
+      const p = await preview(a, 'products', FIELDS, [[old.sku, old.name, 1_000, 4]]);
+      await chooseAll(a, p, 'update');
+      const real = InventoryTransactionsService.prototype.createTransaction;
+      const started = Date.now.bind(Date);
+      let ahead = 0;
+      jest.spyOn(Date, 'now').mockImplementation(() => started() + ahead);
+      let calls = 0;
+      jest.spyOn(InventoryTransactionsService.prototype, 'createTransaction').mockImplementation(async function (this: InventoryTransactionsService, data, tx) {
+        calls += 1;
+        if (calls === 1) ahead += 14_000;
+        return real.call(this, data, tx);
+      });
+      await loadLate(a, p);
+      expect(calls).toBe(2);
+      expect(await stockOf(old.id)).toBe(4);
+      expect(await reasons(p)).toEqual([null]);
+      const where = { product_id: old.id };
+      expect([
+        await db().inventory_adjustments.count({ where }), await db().inventory_movements.count({ where }), await db().inventory_transactions.count({ where }),
+      ]).toEqual([1, 1, 1]);
     });
 
     it('un conteo que no dice de qué cantidad parte no se escribe después de su página: queda con su aviso', async () => {

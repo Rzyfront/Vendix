@@ -22,9 +22,23 @@ export const isLockTimeout = (error: unknown): boolean => {
   return code === '55P03' || /lock timeout|\b55P03\b/i.test(String(message ?? ''));
 };
 
+/**
+ * A write of the stock came back without its row (`SYS_BUSY_001` of the
+ * writer). With the code Prisma gives a transaction that closed, whoever
+ * repeats a page for the moment repeats it for this too.
+ */
+export class ImportStockWriteLostError extends Error {
+  readonly code = 'P2028';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ImportStockWriteLostError';
+  }
+}
+
 /** The stock did not go in because of the moment, not of its data: it is worth another try. */
 export const isStockWorthRetrying = (error: unknown): boolean =>
-  error instanceof ImportStockTimeOverError || isDeadlock(error) || isLockTimeout(error);
+  error instanceof ImportStockTimeOverError || error instanceof ImportStockWriteLostError || isDeadlock(error) || isLockTimeout(error);
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as { then?: unknown } | null)?.then === 'function';
@@ -41,6 +55,38 @@ export function watchDbFailure<T extends object>(db: T): { db: T; failure: () =>
     first ??= error;
     throw error;
   };
+  const note = (error: unknown): void => {
+    first ??= error;
+  };
+  /**
+   * A query of Prisma starts when somebody waits for it. Started here, the
+   * first one of a `Promise.all` would run with nobody waiting for it when the
+   * second one cannot even be built, and its failure would reach the process.
+   */
+  const lazy = (query: PromiseLike<unknown>): PromiseLike<unknown> => {
+    const then: PromiseLike<unknown>['then'] = (done, failed) =>
+      query.then(done, (error: unknown) => {
+        note(error);
+        if (failed) return failed(error);
+        throw error;
+      });
+    const own: Record<PropertyKey, unknown> = {
+      then,
+      catch: (failed?: (error: unknown) => unknown) => then(undefined, failed),
+      finally: (end?: () => unknown) =>
+        then(
+          async (value) => { await end?.(); return value; },
+          async (error) => { await end?.(); throw error; },
+        ),
+    };
+    return new Proxy(query, {
+      get: (target, key) => {
+        if (Object.hasOwn(own, key)) return own[key];
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  };
   const watch = <R extends object>(source: R): R =>
     new Proxy(source, {
       get: (target, key) => {
@@ -55,7 +101,11 @@ export function watchDbFailure<T extends object>(db: T): { db: T; failure: () =>
           return (...args: unknown[]): unknown => {
             try {
               const out = call.apply(target, args);
-              return isThenable(out) ? Promise.resolve(out).catch(fail) : out;
+              if (!isThenable(out)) return out;
+              if (!(out instanceof Promise)) return lazy(out);
+              // Already running: its failure is noted, and whoever waits for it still gets it.
+              out.catch(note);
+              return out;
             } catch (error) {
               return fail(error);
             }

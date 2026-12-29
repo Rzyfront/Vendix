@@ -29,6 +29,11 @@ function copyOf(value: unknown): unknown {
  * The memory is of this client: it ends with the page and never goes from one
  * store to another, because the question keeps its own filters. A write to one
  * of those tables forgets it. Balances, products and costs are never kept.
+ *
+ * Before adding a table: only writes made with its Prisma model forget what
+ * was read. Direct SQL (`$executeRaw`, `$queryRaw`) and a ROLLBACK TO
+ * SAVEPOINT do not, so a table that a page writes that way, or that may go
+ * back with a savepoint, would keep on answering what is no longer there.
  */
 export function rememberFixedReads<T extends object = ImportApplyDb>(tx: T): T {
   const known = new Map<string, Promise<unknown>>();
