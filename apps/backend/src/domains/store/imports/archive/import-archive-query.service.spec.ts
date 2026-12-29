@@ -921,4 +921,36 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       expect(await texts(sets[0])).toEqual(settled);
     });
   });
+
+  it('un conjunto se abre con lo que su hoja traía encima de la tabla, sin repetir los encabezados; de otra tienda o sin permiso, no (u6-05)', async () => {
+    await within(async (w, h) => {
+      const titles = [['Ferretería Sol SAS'], ['Ventas de 2023', '', 'Sede Norte']];
+      const rows = FOUR.lines.slice(1);
+      const { run, sets } = await w.keep(h.a, [
+        {
+          ...FOUR,
+          lines: [...titles, SALES, ...rows],
+          result: (n) => (n > 3 ? { outcome: 'out_of_scope', failure_code: 'historical_sales' } : null),
+          table: {
+            ...SALES_TABLE,
+            column_map: SALES.map((header, column_index) => ({ column_index, header })),
+            row_ledger: { received: rows.length, first_row: 4, last_row: 3 + rows.length, discarded: [] },
+          },
+        },
+        FOUR,
+        { lines: [['Nombre', 'Salario'], ['Ana', '2000000']], table: { unsupported_kind: SETTLED_PAYROLL.kind }, result: () => ({ outcome: 'out_of_scope' }) },
+      ]);
+      const { data } = (await get(w, `/${sets[0]}`).expect(200)).body;
+      expect(data).toMatchObject({ id: sets[0], label: 'Ventas históricas', row_count: 4, columns: SALES, import: { public_id: run.public_id }, missing_permissions: [] });
+      expect(data.above).toEqual(titles);
+      expect((await get(w, `/${sets[1]}`).expect(200)).body.data.above).toEqual([]);
+      const [listed] = (await get(w, '', { limit: 100 }).expect(200)).body.data.filter((s: any) => s.id === sets[0]);
+      expect(listed).not.toHaveProperty('above');
+
+      w.as(h.a, [READ]);
+      await get(w, `/${sets[2]}`).expect(403);
+      w.as(h.b);
+      await get(w, `/${sets[0]}`).expect(404);
+    });
+  });
 });

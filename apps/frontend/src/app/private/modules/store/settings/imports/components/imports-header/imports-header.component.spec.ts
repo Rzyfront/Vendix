@@ -95,4 +95,22 @@ describe('ImportsHeader (u5-53)', () => {
     el().querySelector<HTMLButtonElement>('app-button button')!.click();
     expect(back).toHaveBeenCalledTimes(1);
   });
+
+  it('con pasos y las tres secciones nada se encima a 1280 px; sin pasos se lee el nombre de las tres (u6-05)', async () => {
+    document.body.appendChild(el());
+    fixture.componentRef.setInput('tabs', [
+      { id: 'new', label: 'Nueva importación', shortLabel: 'Nueva', icon: 'plus', route: '/new' },
+      { id: 'history', label: 'Historial', icon: 'history', route: '/history' },
+      { id: 'archive', label: 'Datos del sistema anterior', shortLabel: 'Anteriores', icon: 'archive', route: '/archive' },
+    ]);
+    const name = (): number => el().querySelector('[data-tab-id="archive"] span')!.getBoundingClientRect().width;
+    at(1);
+    await onImportScreen(1280, 800, () => {
+      expect(name()).toBe(0);
+      const steps = el().querySelector('ol')!.getBoundingClientRect();
+      expect(steps.right).toBeLessThanOrEqual(el().querySelector('nav')!.getBoundingClientRect().left);
+    });
+    at(null);
+    await onImportScreen(1280, 800, () => expect(name()).toBeGreaterThan(0));
+  });
 });
