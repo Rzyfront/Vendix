@@ -8,7 +8,7 @@ import { isDateOnlyBooking } from '../common/utils/service-rules.util';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Maps time_before strings to milliseconds */
-const TIME_BEFORE_MS: Record<string, number> = {
+export const BOOKING_REMINDER_TIMES_MS: Record<string, number> = {
   '30m': 30 * 60 * 1000,
   '1h': 60 * 60 * 1000,
   '2h': 2 * 60 * 60 * 1000,
@@ -41,7 +41,7 @@ export class BookingRemindersJob {
         new Date(
           new Date(Date.now() + ms).toISOString().split('T')[0],
         );
-      const reach = Object.values(TIME_BEFORE_MS);
+      const reach = Object.values(BOOKING_REMINDER_TIMES_MS);
       const withBookings = await this.prisma.bookings.groupBy({
         by: ['store_id'],
         where: {
@@ -82,7 +82,7 @@ export class BookingRemindersJob {
               ];
 
         for (const rule of rules) {
-          const ms = TIME_BEFORE_MS[rule.time_before];
+          const ms = BOOKING_REMINDER_TIMES_MS[rule.time_before];
           if (!ms) {
             this.logger.warn(`Unknown time_before value: ${rule.time_before}`);
             continue;

@@ -33,7 +33,7 @@ import {
 } from './dto';
 import { AvailabilityService, type AvailableProvider } from './availability.service';
 import { OrdersService } from '../orders/orders.service';
-import { resolveStoreTimezone, localDateString, localTimeString } from '@common/utils/store-timezone.util';
+import { resolveStoreTimezone, localDateString, localTimeString, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 import { S3Service } from '@common/services/s3.service';
 import {
   PriceResolverService,
@@ -80,6 +80,7 @@ import {
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 import { BOOKING_STATUS_LABELS } from './reservations-export.service';
+import { BOOKING_REMINDER_TIMES_MS } from '../../../jobs/booking-reminders.job';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
 function planLineItem<T extends { unit_price: number }>(
@@ -98,6 +99,23 @@ const RESCHEDULE_DURATION_SELECT = {
   rental_pricing_mode: true,
   requires_station: true,
 } satisfies Prisma.productsSelect;
+
+/**
+ * u6-11 — a booking the importer brings from the previous system. Internal:
+ * never read from an HTTP body.
+ */
+export interface ImportedBookingOptions {
+  source?: 'import';
+  /** `false`: no `booking.created` (messages) nor its Flujos trigger, and no reminder on the day of the load. */
+  notify?: boolean;
+  /** Status it is born with (`source: 'import'` only): the agenda of the store already had it. */
+  status?: 'pending' | 'confirmed';
+  /** Who booked, when it is not a customer of the store (`source: 'import'` only). */
+  contact?: { name: string | null; phone: string | null; email: string | null };
+}
+
+/** `booking_reminder_logs.channel` of a reminder that is not sent because it was due on the day of the load. */
+const IMPORT_REMINDER_CHANNEL = 'import';
 
 @Injectable()
 export class ReservationsService {
@@ -267,6 +285,10 @@ export class ReservationsService {
    * `options.createCustomer` (QUI-1095, storefront guest without an account): creates the
    * booking's customer. It runs only after every request and slot check passed, so a
    * refused booking leaves no guest customer behind.
+   *
+   * `options.source: 'import'` (u6-11): see {@link ImportedBookingOptions}. Its professional is
+   * always checked, also on a service that books freely, and one that requires a professional
+   * never enters without one.
    */
   async create(
     input: CreateBookingDto,
@@ -274,8 +296,10 @@ export class ReservationsService {
       checkoutPlanLine?: boolean;
       storefrontDirect?: boolean;
       createCustomer?: () => Promise<number>;
-    } = {},
+    } & ImportedBookingOptions = {},
   ) {
+    const imported = options.source === 'import';
+    const silent = options.notify === false;
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) {
@@ -342,10 +366,8 @@ export class ReservationsService {
     // QUI-1068: no booking starts before the store's local today (today is
     // allowed even if the hour already passed, for walk-in customers). Checked
     // before any write and regardless of skip_availability_check.
-    const storeToday = localDateString(
-      new Date(),
-      await resolveStoreTimezone(this.prisma, store_id),
-    );
+    const storeTimezone = await resolveStoreTimezone(this.prisma, store_id);
+    const storeToday = localDateString(new Date(), storeTimezone);
     if (dto.date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
     }
@@ -476,7 +498,11 @@ export class ReservationsService {
         // Ticket A r2: without a departure, a package with a professional checks its agenda.
         planHasDeparture: planBooking?.departureId != null,
       });
-    const shouldSkipAvailability = !availabilityChecked;
+    // An import has nobody in front to pick another hour: its professional is always checked.
+    const shouldSkipAvailability = !availabilityChecked && !(imported && resolvedProviderId);
+    if (imported && !resolvedProviderId && product.booking_mode === booking_mode_enum.provider_required) {
+      await this.assertNoFreeProviderNeeded(store_id, dto.product_id);
+    }
 
     // QUI-1095: the guest customer is created only now, once the slot passed. A station
     // service also needs a free station: checked here without writing, the same as the
@@ -693,7 +719,17 @@ export class ReservationsService {
               end_date: endDateValue ? new Date(endDateValue) : null,
               // D9: no end yet; the coordinator fills end_time/end_date when it allocates.
               is_open_ended: isOpenEnded,
-              status: booking_status_enum.pending,
+              // A station decides its own confirmation (its deposit): see below.
+              status: imported && options.status === 'confirmed' && !product.requires_station
+                ? booking_status_enum.confirmed
+                : booking_status_enum.pending,
+              ...(imported && options.contact
+                ? {
+                    contact_name: options.contact.name,
+                    contact_phone: options.contact.phone,
+                    contact_email: options.contact.email,
+                  }
+                : {}),
               channel: dto.channel || 'pos',
               // CP-POS-SVC-PERF-001 — cart-line anchor surfaced by the
               // POS scheduler so future re-orders can reattach the same
@@ -773,14 +809,18 @@ export class ReservationsService {
           }
 
           // Flujos P1.1: booking.created in the same transaction
-          await recordTriggerEvent(tx, 'booking.created', {
-            store_id: created.store_id,
-            booking_id: created.id,
-            booking_number: created.booking_number,
-            customer_id: created.customer_id,
-            date: created.date,
-            start_time: created.start_time,
-          });
+          if (silent) {
+            await this.skipRemindersOfToday(tx, created, storeTimezone);
+          } else {
+            await recordTriggerEvent(tx, 'booking.created', {
+              store_id: created.store_id,
+              booking_id: created.id,
+              booking_number: created.booking_number,
+              customer_id: created.customer_id,
+              date: created.date,
+              start_time: created.start_time,
+            });
+          }
 
           // The open-ended end is only known after allocation (and a desk deposit confirms the booking): re-read it.
           const finalBooking = isOpenEnded || startedDeposit
@@ -955,8 +995,12 @@ export class ReservationsService {
       this.tablesService.announceTableChanged(store_id, dto.table_id);
     }
 
+    if (imported && options.status === 'confirmed' && product.requires_station) {
+      booking = await this.confirmImportedStation(booking);
+    }
+
     // 7. Emitir evento
-    this.eventEmitter.emit('booking.created', {
+    if (!silent) this.eventEmitter.emit('booking.created', {
       store_id,
       booking_id: booking.id,
       booking_number: booking.booking_number,
@@ -988,6 +1032,71 @@ export class ReservationsService {
       };
     }
     return booking;
+  }
+
+  /**
+   * u6-11 — the reminders of a booking just loaded that the job would send on
+   * the day of the load are marked as done, so no customer hears from the
+   * store that day; the ones of the following days go out as always. Both
+   * readings of the hour count: the job takes it in the zone of the server.
+   */
+  private async skipRemindersOfToday(
+    tx: Prisma.TransactionClient,
+    booking: { id: number; store_id: number; date: Date; start_time: string },
+    timezone: string,
+  ): Promise<void> {
+    const day = booking.date.toISOString().slice(0, 10);
+    const at = (date: string, time: string): number => {
+      const [year, month, dayOfMonth] = date.split('-').map(Number);
+      const [hour, minute] = time.split(':').map(Number);
+      return zonedWallClockToUtc(year, month, dayOfMonth, hour, minute, 0, 0, timezone).getTime();
+    };
+    const tomorrow = at(addDaysToDateString(localDateString(new Date(), timezone), 1), '00:00');
+    const start = Math.min(at(day, booking.start_time), new Date(`${day}T${booking.start_time}:00`).getTime());
+    const due = Object.entries(BOOKING_REMINDER_TIMES_MS).filter(([, before]) => start - before < tomorrow);
+    if (due.length === 0) return;
+    await tx.booking_reminder_logs.createMany({
+      data: due.map(([reminder_key]) => ({
+        booking_id: booking.id,
+        store_id: booking.store_id,
+        reminder_key,
+        channel: IMPORT_REMINDER_CHANNEL,
+      })),
+    });
+  }
+
+  /**
+   * u6-11 — a service that requires a professional got none: fine when the
+   * store has none for it, refused when all of them are busy (the panel lets
+   * the person see it and choose; an import cannot).
+   */
+  private async assertNoFreeProviderNeeded(storeId: number, productId: number): Promise<void> {
+    const offered = await this.prisma.provider_services.findMany({
+      where: { product_id: productId, provider: { store_id: storeId } },
+      select: { provider: { select: { is_active: true } } },
+    });
+    if (offered.some(({ provider }) => provider.is_active)) throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
+  }
+
+  /** u6-11 — like `confirm`, without telling anybody; one whose station still asks for money stays pending. */
+  private async confirmImportedStation<T extends { id: number }>(booking: T): Promise<T> {
+    try {
+      await this.reservationDeposits?.assertChargeMet(booking.id, 'confirmar');
+      return (await this.transition(booking.id, 'confirmed')) as unknown as T;
+    } catch (error) {
+      // The booking is already in the agenda: it must reach the import as created.
+      this.logger.warn(`Imported booking ${booking.id} stays pending: ${(error as Error).message}`);
+      return booking;
+    }
+  }
+
+  /**
+   * u6-11 — undo of an import: the booking is cancelled and frees its hour,
+   * without `booking.cancelled`, so the customer is not told about a mistake
+   * of the load. The caller checks that nobody used it since.
+   */
+  async cancelImported(id: number): Promise<void> {
+    await this.transition(id, 'cancelled');
   }
 
   /**
