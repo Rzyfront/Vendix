@@ -417,7 +417,7 @@ export class ImportSplitService implements ImportSplitStage {
     }
 
     const staged = await this.stagedRows(run.id);
-    if ((await rowsToLoad(this.prisma, run.id)) <= IMPORT_MAX_ROWS) {
+    if ((await this.loadRows(run.id)) <= IMPORT_MAX_ROWS) {
       await clearSplitMark(this.prisma, run);
       return { kind: 'not_needed' };
     }
@@ -749,6 +749,10 @@ export class ImportSplitService implements ImportSplitStage {
         this.logger.warn(`[ImportSplit] run=${run.public_id} source=${source.id} not counted: ${(error as Error)?.message ?? error}`);
       }
     }
+  }
+
+  private loadRows(runId: number): Promise<number> {
+    return rowsToLoad(this.prisma, runId);
   }
 
   private stagedRows(runId: number): Promise<number> {
