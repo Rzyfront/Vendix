@@ -34,6 +34,7 @@ src/ai-engine/tools/domains/exogenous-vex.tools.spec.ts
 src/ai-engine/tools/domains/fiscal.tools.spec.ts
 src/ai-engine/tools/domains/inventory.tools.spec.ts
 src/ai-engine/tools/domains/invoicing.tools.spec.ts
+src/ai-engine/tools/domains/kitchen.tools.spec.ts
 src/ai-engine/tools/domains/marketing.tools.spec.ts
 src/ai-engine/tools/domains/memberships.tools.spec.ts
 src/ai-engine/tools/domains/orders.tools.spec.ts
