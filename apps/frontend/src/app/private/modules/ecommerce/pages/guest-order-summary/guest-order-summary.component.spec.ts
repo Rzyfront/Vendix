@@ -11,6 +11,7 @@ import { OrderReviewsService } from '../../services/order-reviews.service';
 import { GuestOrderPrintService } from '../../services/guest-order-print.service';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { OrderProgress } from '../../../../../shared/utils/order-progress.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 
 const SUMMARY: GuestOrderSummary = {
@@ -30,7 +31,9 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
   let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'warning'>>;
   let config: Record<string, unknown>;
   let queryParams: Record<string, string>;
-  let sse: { connect: jasmine.Spy; disconnect: jasmine.Spy; markReceiptUploaded: jasmine.Spy };
+  let sse: { connect: jasmine.Spy; disconnect: jasmine.Spy; markReceiptUploaded: jasmine.Spy; applyOrder: jasmine.Spy };
+  const liveProgress = signal<OrderProgress | null>(null);
+  const connectionState = signal('idle');
   const uploadResponse = { success: true, data: { payment_id: 63, has_receipt: true, receipt_content_type: 'application/pdf', receipt_uploaded_at: '2026-10-07T19:00:00Z' } };
   const file = () => new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
 
@@ -45,7 +48,8 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
     printer = jasmine.createSpyObj('GuestOrderPrintService', ['printVoucher']);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     config = {}; queryParams = {};
-    sse = { connect: jasmine.createSpy('connect'), disconnect: jasmine.createSpy('disconnect'), markReceiptUploaded: jasmine.createSpy('markReceiptUploaded') };
+    sse = { connect: jasmine.createSpy('connect'), disconnect: jasmine.createSpy('disconnect'), markReceiptUploaded: jasmine.createSpy('markReceiptUploaded'), applyOrder: jasmine.createSpy('applyOrder') };
+    liveProgress.set(null); connectionState.set('idle');
     TestBed.configureTestingModule({ providers: [
       provideZonelessChangeDetection(),
       { provide: AccountService, useValue: account }, { provide: CheckoutService, useValue: checkout },
@@ -55,7 +59,7 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
       { provide: DomSanitizer, useValue: { bypassSecurityTrustResourceUrl: (value: string) => value } },
       { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ token: 'guest-token' }), get queryParamMap() { return convertToParamMap(queryParams); } } } },
       { provide: OrderReviewsService, useValue: { getStatusByToken: () => throwError(() => new Error('reviews off')), getStatusByOrder: () => throwError(() => new Error('reviews off')) } },
-      { provide: GuestOrderSseService, useValue: { ...sse, orderState: signal(null), deliveryType: signal(null), kitchenByProduct: signal({}), paymentsLive: signal([]), eta: signal(null), connectionState: signal('idle'), prefersReducedMotion: signal(false) } },
+      { provide: GuestOrderSseService, useValue: { ...sse, orderState: signal(null), progress: liveProgress, deliveryType: signal(null), kitchenByProduct: signal({}), paymentsLive: signal([]), eta: signal(null), connectionState, prefersReducedMotion: signal(false) } },
     ] });
     // Shallow view only: actual component inputs/computed/effect/lifecycle are
     // compiled by Angular, without rendering the heavyweight invoice/SSE widgets.
@@ -165,6 +169,38 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
     queryParams = { success: 'true' }; create(false);
     expect(component.justPurchased()).toBeTrue(); expect(component.trackingShown()).toBeTrue(); expect(component.etaVisible()).toBeTrue();
     expect(sse.connect).toHaveBeenCalled(); expect(checkout.getGuestOrderSummary).toHaveBeenCalledWith('guest-token');
+  });
+
+  it('QUI-1486: el avance llega en vivo al invitado, no retrocede y la cancelación sí se ve', () => {
+    const at = (stage: OrderProgress['stage']): OrderProgress => ({ kitchen: true, fulfillment: 'delivery', stage });
+    create(false); expect(component.progress()?.stage).toBe('confirmed');
+    for (const [live, shown] of [['ready', 'ready'], ['preparing', 'ready'], ['on_the_way', 'on_the_way'], ['completed', 'completed'], ['cancelled', 'cancelled']] as const) {
+      liveProgress.set(at(live)); fixture.detectChanges();
+      expect(component.progress()?.stage).withContext(live).toBe(shown);
+    }
+  });
+
+  it('QUI-1486: sin conexión, la consulta de respaldo pasa por el mismo camino que el vivo', () => {
+    create(false);
+    (sse.connect.calls.mostRecent().args[2] as () => void)();
+    expect(checkout.getGuestOrderSummary).toHaveBeenCalledTimes(2);
+    expect(sse.applyOrder).toHaveBeenCalledWith(SUMMARY.order as unknown as Record<string, unknown>);
+  });
+
+  it('QUI-1486: sin cocina no se muestra ningún estado de preparación por producto', () => {
+    const item = { product_name: 'Camisa', quantity: 1, unit_price: 100, total_price: 100, kitchen_status: 'ready' };
+    const withKitchen = (kitchen: boolean): GuestOrderSummary => ({ ...withItems([item]), order: { ...withItems([item]).order, progress: { kitchen, fulfillment: 'pickup', stage: 'preparing' } } });
+    create(); fixture.componentRef.setInput('summaryInput', withKitchen(false));
+    expect(component.kitchenStateFor(component.summary()!.order.items[0])).toBeNull();
+    fixture.componentRef.setInput('summaryInput', withKitchen(true));
+    expect(component.kitchenStateFor(component.summary()!.order.items[0])).toBe('ready');
+    expect(component.kitchenPrepLine('delivered')).toBe('Preparación: Listo');
+  });
+
+  it('QUI-1486: «En vivo» también aparece en la cuenta, solo con conexión real', () => {
+    create(); expect(component.sseLiveVisible()).toBeFalse();
+    connectionState.set('reconnecting'); expect(component.sseLiveLabel()).toBe('Reconectando…');
+    connectionState.set('open'); expect(component.sseLiveVisible()).toBeTrue(); expect(component.sseLiveLabel()).toBe('En vivo');
   });
 
   it('does not fetch or connect guest SSE in embedded mode', () => {

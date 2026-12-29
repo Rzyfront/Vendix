@@ -4,6 +4,7 @@ import { Observable } from 'rxjs';
 import { TenantConfig } from '../../../../core/models/tenant-config.interface';
 import { TenantFacade } from '../../../../core/store';
 import { environment } from '../../../../../environments/environment';
+import { OrderProgress } from '../../../../shared/utils/order-progress.util';
 import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 export interface UserProfile {
@@ -109,6 +110,8 @@ export interface OrderDetail extends Order {
   shipping_cost: number;
   shipping_address: any;
   invoice_url: string | null;
+  /** QUI-1486: avance calculado por el servidor (igual que el invitado). */
+  progress?: OrderProgress | null;
   /** Canal de la orden (`ecommerce`/`whatsapp`/…); el mapper lo normaliza. */
   channel?: string | null;
   /** ETA persistido + MAX agregado + gate fiscal + tienda (paridad guest). */
