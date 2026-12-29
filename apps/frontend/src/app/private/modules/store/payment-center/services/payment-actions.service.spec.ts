@@ -187,7 +187,7 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(await service.validate(item, 4)).toBeTrue();
     // One confirmation for validating plus one for the risks.
     expect(dialog.confirm).toHaveBeenCalledTimes(2);
-    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Confirma el aviso antes de validar');
+    expect(dialog.confirm.calls.mostRecent().args[0].title).toBe('Confirma el aviso antes de verificar');
     expect(api.validate.calls.argsFor(1)).toEqual([item.ref, { notice_id: 4, acknowledge_untrusted: true, acknowledge_warnings: true }]);
   });
 
