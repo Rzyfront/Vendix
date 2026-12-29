@@ -441,6 +441,8 @@ export interface LearningComment {
 /** SOLO Súper Admin: el que borró su autor no se lista. */
 export interface LearningCommentAdminItem extends Omit<LearningComment, 'mine'> {
   status: 'visible' | 'hidden';
+  route_id: number;
+  route_title: string;
 }
 
 export interface LearningQuestion {
@@ -485,6 +487,20 @@ export interface LearningQuestionInboxItem {
   roles: LearningRole[];
   person_name: string | null;
   store_name: string | null;
+}
+
+/** SOLO Súper Admin: contador del menú y filtro por ruta. */
+export interface LearningCommunitySummary {
+  pending: number;
+  answered: number;
+  hidden: number;
+  /** Rutas con preguntas o comentarios. */
+  routes: { id: number; title: string; pending: number }[];
+}
+
+/** Borrador que propone la IA. No guarda ni envía nada: lo hace una persona. */
+export interface LearningAnswerDraft {
+  answer: string;
 }
 
 // ── IA (la implementa rutas-ia) ─────────────────────────────────────────────

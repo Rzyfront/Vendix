@@ -16,6 +16,7 @@ import {
   IMPORT_AI_APP_KEYS,
   linkImportDocumentExtractVisionConfig,
 } from './import-ai.application';
+import { LEARNING_ANSWER_DRAFT_APPLICATION } from './learning-answer-draft.application';
 import { CRM_CHAT_ORDER_DRAFT_APPLICATION } from './crm-chat-order-ai.application';
 import { VEX_CONVERSATION_APPLICATIONS } from './vex-conversation.application';
 import { BANK_RECONCILIATION_CAUSES_APPLICATION } from './bank-reconciliation-ai.application';
@@ -163,6 +164,8 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     WORKFLOW_DOCUMENT_EXTRACT_APPLICATION,
     WORKFLOW_AI_STEP_APPLICATION,
     WORKFLOW_INSIGHTS_SUMMARY_APPLICATION,
+    // QUI-1503 — borrador de respuesta en las rutas de aprendizaje.
+    LEARNING_ANSWER_DRAFT_APPLICATION,
     // QUI-1215: nodos de WhatsApp de los flujos (resumen y respuestas).
     WORKFLOW_WA_AGENT_APPLICATION,
     // Vex tie-breaker classifier and agent guardrail: inactive, no config.

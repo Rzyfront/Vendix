@@ -1,0 +1,85 @@
+import {
+  COMMUNITY_TEXT_PROBLEMS as PROBLEM,
+  cleanCommunityText,
+  communityTextProblem,
+  excerpt,
+  mentionsFullName,
+  readCommunityText,
+} from './community-text';
+
+describe('Filtro de comentarios y preguntas (QUI-1503)', () => {
+  const problem = (text: string) => communityTextProblem(cleanCommunityText(text));
+
+  it.each([
+    'Muy clara la parte de dividir la cuenta.',
+    '¿Puedo pasar un pedido de una mesa a otra?',
+    'La vi 3 veces y tardé 10 minutos.',
+    'El total era $ 1.250.000 y cobré 80.000 pesos.',
+    'Cobré 12500000 pesos el 29/12/2026 a las 8:00.',
+    'Uno o dos ejemplos más y queda perfecta.',
+    'Me gustó <3',
+    'Si la base < 100 no cuadra, ¿qué hago?',
+    'En ese punto como que me perdí.',
+    'Vendí una arroba de papa en la caja 4.',
+    'Fácil.Me gustó mucho.Es corta.',
+    'La mesa 12, la 13 y la 14.',
+    '👩‍🍳 ¡Excelente!',
+  ])('deja pasar: %s', (text) => {
+    expect(problem(text)).toBeNull();
+  });
+
+  it.each([
+    ['escríbeme a persona@example.com', PROBLEM.email],
+    ['persona @ example . com', PROBLEM.email],
+    ['persona arroba example punto com', PROBLEM.email],
+    ['persona(at)example.com', PROBLEM.email],
+    ['sígueme en @persona.demo', PROBLEM.email],
+    ['ｐｅｒｓｏｎａ＠ｅｘａｍｐｌｅ', PROBLEM.email],
+    ['mira https://example.com/x', PROBLEM.link],
+    ['mira example.com', PROBLEM.link],
+    ['entra a www.example', PROBLEM.link],
+    ['wa.me/abc', PROBLEM.link],
+    ['example punto com', PROBLEM.link],
+    ['exam\u200bple.c\u200bom', PROBLEM.link],
+    ['llámame al 300 000 0000', PROBLEM.number],
+    ['+57 (300) 000-00-00', PROBLEM.number],
+    ['3.0.0.0.0.0.0.0.0.0', PROBLEM.number],
+    ['300\u200b0000\u200b000', PROBLEM.number],
+    ['３０００００００００', PROBLEM.number],
+    ['tres cero cero cero cero cero cero cero cero cero', PROBLEM.number],
+    ['1.000.000.001', PROBLEM.number],
+    ['mi cédula es 10001', PROBLEM.number],
+    ['C.C. 10.001', PROBLEM.number],
+    ['pasaporte XX00001', PROBLEM.number],
+    ['<b>hola</b>', PROBLEM.html],
+    ['<img src=x onerror=alert(1)>', PROBLEM.html],
+    ['<script', PROBLEM.html],
+    ['&lt;b&gt;', PROBLEM.html],
+    [' \u200b\n ', PROBLEM.empty],
+  ])('rechaza y explica: %s', (text, expected) => {
+    expect(problem(text)).toBe(expected);
+  });
+
+  it('no deja salir el nombre y apellido de quien escribe, y sí una palabra parecida', () => {
+    const person = { first_name: 'Rosa María', last_name: 'Demo Prueba' };
+    for (const text of ['Soy Rosa Demo', 'soy ROSA MARIA DEMO PRUEBA', 'Att: Rosa  Démo.'])
+      expect(communityTextProblem(text, person)).toBe(PROBLEM.name);
+    expect(communityTextProblem('El botón rosa de la demo', person)).toBeNull();
+    expect(mentionsFullName('Rosa', { first_name: 'Rosa', last_name: null })).toBe(false);
+  });
+
+  it('limpia sin cambiar lo que se quiso decir', () => {
+    expect(cleanCommunityText('  Hola\t a \u202etodos\r\n\r\n\r\n\r\nbien\u0000 ')).toBe(
+      'Hola a todos\n\nbien',
+    );
+    expect(excerpt('una\nlínea')).toBe('una línea');
+    expect(excerpt('a'.repeat(200))).toHaveLength(140);
+  });
+
+  it('mide después de limpiar y lanza la frase', () => {
+    expect(readCommunityText(` ${'a'.repeat(5)} `, 5)).toBe('aaaaa');
+    expect(() => readCommunityText('aaaaaa', 5)).toThrow(
+      'Es muy largo: puedes escribir hasta 5 caracteres.',
+    );
+  });
+});
