@@ -41,8 +41,9 @@ async function takenOut(db: Db, run: { id: number; store_id: number }, going: re
   return new Map(found.map((f) => [f.code, new Prisma.Decimal(f.net)]));
 }
 
-/** «el balance que lo trae», «los asientos históricos que lo traen»: who moves these accounts now in the books of the store. */
-async function broughtBy(db: Db, run: { id: number; store_id: number }, account_codes: readonly string[]): Promise<string> {
+/** «el balance que lo trae», «los asientos históricos que lo traen»: who moves these accounts now in the books of the store; `null` = no import does any more. */
+async function broughtBy(db: Db, run: { id: number; store_id: number }, account_codes: readonly string[]): Promise<string | null> {
+  if (account_codes.length === 0) return 'el balance o los asientos que lo traen';
   const found = await query<{ source: string }>(
     db,
     importScopedSql`SELECT DISTINCT e."source_type" AS source FROM "import_runs" r
@@ -51,7 +52,8 @@ async function broughtBy(db: Db, run: { id: number; store_id: number }, account_
       JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
       WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')} AND c."code" = ANY(${[...account_codes]}::text[])`,
   );
-  if (found.length !== 1) return 'el balance o los asientos que lo traen';
+  if (found.length === 0) return null;
+  if (found.length > 1) return 'el balance o los asientos que lo traen';
   return found[0].source === HISTORICAL_SOURCE ? 'los asientos históricos que lo traen' : 'el balance que lo trae';
 }
 
@@ -77,5 +79,8 @@ export async function advancesLeftNotice(db: Db, run: { id: number; store_id: nu
   if (without.count === 0) return null;
   const it = without.count === 1 ? 'lo' : 'los';
   const who = await broughtBy(db, run, [...new Set(left.flatMap((a) => a.account_code ?? []))]);
-  return `${advancesWithoutEntryText(without, may_read)} porque tu contabilidad ya ${it} traía: si ${it} deshaces, contabilidad seguirá mostrando ese anticipo. Ajústalo con un asiento o deshaz también ${who}.`;
+  const text = `${advancesWithoutEntryText(without, may_read)} porque tu contabilidad ya ${it} traía`;
+  // Whoever brought it was undone: there is nothing else to send the person to undo.
+  if (who === null) return `${text}, pero lo que ${it} traía ya no está. Revisa si contabilidad todavía muestra ese anticipo; si es así, ajústalo con un asiento.`;
+  return `${text}: si ${it} deshaces, contabilidad seguirá mostrando ese anticipo. Ajústalo con un asiento o deshaz también ${who}.`;
 }

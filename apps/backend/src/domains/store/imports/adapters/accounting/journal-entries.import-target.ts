@@ -1334,7 +1334,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
 
   /** Customer balances without entry in an account these entries move (u6-09), but the ones that are undone with them (`going`). */
   private async advancesMovedBy(db: Db, run: { id: number; organization_id: number; store_id: number }, undoing: readonly number[], going: readonly number[]): Promise<AdvancesWithoutEntry> {
-    const none = { count: 0, amount: new Prisma.Decimal(0) };
+    const none = { count: 0, plans: 0, amount: new Prisma.Decimal(0) };
     if (undoing.length === 0) return none;
     const shared = await storesSharingBooks(db, this.fiscalScope, run.organization_id);
     const tenant = shared === null ? { store_id: run.store_id } : { organization_id: run.organization_id };
