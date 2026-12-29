@@ -666,6 +666,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   LAY_FIND_001: 'El plan separe no fue encontrado.',
   LAY_STATE_001:
     'No se puede realizar esta acción en el estado actual del plan.',
+  LAY_PAYMENT_METHOD_REQUIRED_001:
+    'Falta el medio de pago: elige cómo entró el dinero.',
   LAY_PAYMENT_001: 'El monto del pago excede el saldo pendiente.',
   LAY_INSTALLMENT_001:
     'La suma de las cuotas no coincide con el saldo pendiente.',

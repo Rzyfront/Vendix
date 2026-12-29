@@ -19,6 +19,7 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
   };
 
   const makeTx = (methodType: string | null) => ({
+    $executeRaw: jest.fn().mockResolvedValue(1),
     layaway_plans: {
       findUnique: jest.fn().mockResolvedValue(PLAN),
       update: jest.fn().mockResolvedValue({}),
@@ -105,11 +106,49 @@ describe('LayawayService.makePayment — movimiento de caja (B04)', () => {
     expect(tx.layaway_plans.update).not.toHaveBeenCalled();
   });
 
-  it('sin método elegido no se asume efectivo', async () => {
-    const tx = makeTx(null);
-    const record = jest.fn();
-    await build(tx, record).makePayment(12, { amount: 50000 } as any);
-    expect(record).not.toHaveBeenCalled();
+  describe('QUI-1498 — el medio de pago es obligatorio', () => {
+    const missing = { errorCode: 'LAY_PAYMENT_METHOD_REQUIRED_001' };
+
+    it('un abono sin medio se rechaza antes de abrir la tx', async () => {
+      const service = build(makeTx(null), jest.fn());
+      await expect(
+        service.makePayment(12, { amount: 50000 } as any),
+      ).rejects.toMatchObject(missing);
+      expect((service as any).prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('una cuota inicial sin medio se rechaza antes de abrir la tx', async () => {
+      const service = build(makeTx(null), jest.fn());
+      await expect(
+        service.create({ customer_id: 3, items: [], down_payment_amount: 20000 } as any),
+      ).rejects.toMatchObject(missing);
+      expect((service as any).prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('un medio que no es de la tienda se rechaza y no avisa a nadie', async () => {
+      const tx = makeTx(null);
+      const service = build(tx, jest.fn());
+      await expect(
+        service.makePayment(12, { amount: 50000, store_payment_method_id: 99 } as any),
+      ).rejects.toMatchObject(missing);
+      expect(tx.store_payment_methods.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 99, store_id: 10 } }),
+      );
+      expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('si la transacción no se guarda, contabilidad no recibe el aviso', async () => {
+      const tx = makeTx('cash');
+      const service = build(tx, jest.fn());
+      (service as any).prisma.$transaction.mockImplementation(async (fn: any) => {
+        await fn(tx);
+        throw new Error('no se guardó');
+      });
+      await expect(
+        service.makePayment(12, { amount: 50000, store_payment_method_id: 4 } as any),
+      ).rejects.toThrow('no se guardó');
+      expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
+    });
   });
 
   describe('QUI-893 — gate de caja antes de la tx', () => {

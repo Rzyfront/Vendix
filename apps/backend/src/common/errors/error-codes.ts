@@ -6619,6 +6619,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Elige cómo se le devuelve el dinero al cliente.',
   },
+  // QUI-1498 — la cuota inicial y cada abono dicen por dónde entró el dinero.
+  LAY_PAYMENT_METHOD_REQUIRED_001: {
+    code: 'LAY_PAYMENT_METHOD_REQUIRED_001',
+    httpStatus: 400,
+    devMessage: 'Falta el medio de pago: elige cómo entró el dinero.',
+  },
   LAY_PAYMENT_001: {
     code: 'LAY_PAYMENT_001',
     httpStatus: 400,

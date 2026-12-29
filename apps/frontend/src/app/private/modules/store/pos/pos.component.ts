@@ -162,6 +162,7 @@ import type { BusinessHours } from '../../../../core/models/store-settings.inter
 import { QuotationsService } from '../quotations/services/quotations.service';
 import { LayawayApiService } from '../layaway/services/layaway.service';
 import { LayawayConfigModalComponent } from './components/layaway-config-modal/layaway-config-modal.component';
+import type { LayawayConfigResult } from './components/layaway-config-modal/layaway-config-modal.component';
 import { CreateLayawayRequest } from '../layaway/interfaces/layaway.interface';
 import {
   PosCashRegisterService,
@@ -824,14 +825,17 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
       }
 
       @defer (when showLayawayConfigModal()) {
-        <app-layaway-config-modal
-          [cartItems]="cartState()?.items || []"
-          [cartTotal]="cartSummary().total"
-          [customer]="selectedCustomer()"
-          [isSaving]="loading()"
-          (save)="onLayawayConfigSave($event)"
-          (close)="onLayawayConfigClosed()"
-        ></app-layaway-config-modal>
+        <!-- El @defer no se deshace: sin el @if no cierra ni vuelve a abrir en limpio. -->
+        @if (showLayawayConfigModal()) {
+          <app-layaway-config-modal
+            [cartItems]="cartState()?.items || []"
+            [cartTotal]="cartSummary().total"
+            [customer]="selectedCustomer()"
+            [isSaving]="loading()"
+            (save)="onLayawayConfigSave($event)"
+            (close)="onLayawayConfigClosed()"
+          ></app-layaway-config-modal>
+        }
       }
     </div>
     <!--
@@ -2865,12 +2869,11 @@ export class PosComponent {
     this.showLayawayConfigModal.set(true);
   }
 
-  onLayawayConfigSave(config: any): void {
-    if (!this.cartState() || !this.selectedCustomer()) return;
+  onLayawayConfigSave(config: LayawayConfigResult): void {
+    // Un segundo toque no crea otro plan ni recibe dos veces el abono inicial.
+    if (this.loading() || !this.cartState() || !this.selectedCustomer()) return;
 
     this.loading.set(true);
-    this.showLayawayConfigModal.set(false);
-    this.focusSearchSoon();
 
     const items = this.cartState()!.items.map((item) => ({
       product_id:
@@ -2887,6 +2890,7 @@ export class PosComponent {
     const dto: CreateLayawayRequest = {
       customer_id: this.selectedCustomer()!.id,
       down_payment_amount: config.down_payment_amount || 0,
+      down_payment_method_id: config.down_payment_method_id,
       notes: config.notes || undefined,
       internal_notes: config.internal_notes || undefined,
       items,
@@ -2907,6 +2911,7 @@ export class PosComponent {
           this.toastService.success(
             `Plan Separé ${planNumber} creado correctamente`,
           );
+          this.onLayawayConfigClosed();
           this.onClearCart();
           this.router.navigate(['/admin/orders/layaway']);
         },

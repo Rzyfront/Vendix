@@ -48,6 +48,8 @@ const TERMINAL_LAYAWAY_STATES = ['completed', 'cancelled'] as const;
 const isTerminalLayawayState = (state: string | null | undefined): boolean =>
   (TERMINAL_LAYAWAY_STATES as readonly string[]).includes(state ?? '');
 
+type LayawayEvent = [name: string, payload: Record<string, unknown>];
+
 @Injectable()
 export class LayawayService {
   constructor(
@@ -61,8 +63,8 @@ export class LayawayService {
 
   /**
    * B04: el efectivo de la cuota inicial y de los abonos entra al cajón del
-   * usuario que lo recibe, dentro de la tx del pago. Sin método elegido no se
-   * puede saber si fue efectivo: no se asume. Devuelve el tipo del método, que
+   * usuario que lo recibe, dentro de la tx del pago. QUI-1498: sin un medio de
+   * pago de la tienda no se recibe dinero. Devuelve el tipo del método, que
    * decide si el asiento va a Caja o a Bancos.
    */
   private async recordCashIn(
@@ -76,26 +78,41 @@ export class LayawayService {
       plan_number: string;
       notes: string;
     },
-  ) {
-    if (!input.store_payment_method_id) return undefined;
-    const method = await tx.store_payment_methods.findFirst({
-      where: { id: input.store_payment_method_id },
-      select: { system_payment_method: { select: { type: true } } },
-    });
-    const type = method?.system_payment_method?.type;
+  ): Promise<string> {
+    const method = input.store_payment_method_id
+      ? await tx.store_payment_methods.findFirst({
+          where: {
+            id: input.store_payment_method_id,
+            store_id: input.store_id,
+          },
+          select: { system_payment_method: { select: { type: true } } },
+        })
+      : null;
+    if (!method) {
+      throw new VendixHttpException(ErrorCodes.LAY_PAYMENT_METHOD_REQUIRED_001);
+    }
+    const type = method.system_payment_method.type;
     if (input.user_id) {
       await this.movementsService.recordModuleCashMovement(tx, {
         store_id: input.store_id,
         user_id: input.user_id,
         direction: 'in',
         amount: input.amount.toNumber(),
-        payment_method: type ?? null,
+        payment_method: type,
         source_type: 'layaway_payment',
         source_id: input.layaway_payment_id,
         reference: `${input.notes} ${input.plan_number}`,
       });
     }
     return type;
+  }
+
+  /**
+   * Avisa después de guardar: quien escucha registra asientos y mensajes por su
+   * cuenta, y un pago que se deshizo no puede dejar un asiento.
+   */
+  private emitAll(events: LayawayEvent[]): void {
+    for (const [name, payload] of events) this.eventEmitter.emit(name, payload);
   }
 
   // ===== CREATE =====
@@ -113,12 +130,18 @@ export class LayawayService {
 
     // QUI-893 — la cuota inicial es un cobro: gate único de caja antes de la tx.
     if (Number(dto.down_payment_amount ?? 0) > 0) {
+      if (!dto.down_payment_method_id) {
+        throw new VendixHttpException(
+          ErrorCodes.LAY_PAYMENT_METHOD_REQUIRED_001,
+        );
+      }
       await this.sessionsService.assertSessionForSales(
         context?.user_id ?? undefined,
       );
     }
 
-    return this.prisma.$transaction(async (tx: any) => {
+    const events: LayawayEvent[] = [];
+    const created = await this.prisma.$transaction(async (tx: any) => {
       // 1. Generar plan_number
       const last_plan = await tx.layaway_plans.findFirst({
         where: { store_id },
@@ -335,7 +358,7 @@ export class LayawayService {
             notes: 'Cuota inicial (down payment)',
           },
         });
-        await this.recordCashIn(tx, {
+        const payment_method = await this.recordCashIn(tx, {
           store_id,
           user_id: context?.user_id,
           store_payment_method_id: dto.down_payment_method_id,
@@ -344,17 +367,35 @@ export class LayawayService {
           plan_number,
           notes: 'Cuota inicial separado',
         });
+        // QUI-1498 — mismo asiento que un abono, con evento propio: crear el
+        // separado ya tiene su aviso y no debe salir además el de «abono recibido».
+        events.push([
+          'layaway.down_payment_received',
+          {
+            store_id,
+            organization_id: context?.organization_id,
+            plan_id: plan.id,
+            plan_number,
+            payment_id: down_row.id,
+            amount: down_payment.toNumber(),
+            customer_id: dto.customer_id,
+            payment_method,
+          },
+        ]);
       }
 
-      // 9. Emitir evento
-      this.eventEmitter.emit('layaway.created', {
-        store_id,
-        organization_id: context?.organization_id,
-        plan_id: plan.id,
-        plan_number,
-        customer_id: dto.customer_id,
-        total_amount: total_amount.toNumber(),
-      });
+      // 9. Avisar al terminar la transacción
+      events.push([
+        'layaway.created',
+        {
+          store_id,
+          organization_id: context?.organization_id,
+          plan_id: plan.id,
+          plan_number,
+          customer_id: dto.customer_id,
+          total_amount: total_amount.toNumber(),
+        },
+      ]);
 
       // 10. Retornar plan completo
       return tx.layaway_plans.findUnique({
@@ -374,6 +415,8 @@ export class LayawayService {
         },
       });
     });
+    this.emitAll(events);
+    return created;
   }
 
   // ===== FIND ALL =====
@@ -511,12 +554,21 @@ export class LayawayService {
   async makePayment(plan_id: number, dto: MakeLayawayPaymentDto) {
     const context = RequestContextService.getContext();
 
+    if (!dto.store_payment_method_id) {
+      throw new VendixHttpException(ErrorCodes.LAY_PAYMENT_METHOD_REQUIRED_001);
+    }
+
     // QUI-893 — gate único de caja antes de la tx (cualquier método).
     await this.sessionsService.assertSessionForSales(
       context?.user_id ?? undefined,
     );
 
-    return this.prisma.$transaction(async (tx: any) => {
+    const events: LayawayEvent[] = [];
+    const received = await this.prisma.$transaction(async (tx: any) => {
+      // QUI-1498 — dos abonos a la vez van uno tras otro: el segundo lee la
+      // cuota ya pagada y el saldo nuevo, y se rechaza en vez de duplicarse.
+      await tx.$executeRaw`SELECT id FROM layaway_plans WHERE id = ${plan_id} AND store_id = ${context?.store_id ?? null} FOR UPDATE`;
+
       // 1. Obtener plan
       const plan = await tx.layaway_plans.findUnique({
         where: { id: plan_id },
@@ -576,7 +628,7 @@ export class LayawayService {
           layaway_installment_id: target_installment?.id || null,
           amount,
           currency: plan.currency,
-          store_payment_method_id: dto.store_payment_method_id || null,
+          store_payment_method_id: dto.store_payment_method_id,
           transaction_id: dto.transaction_id || null,
           state: 'succeeded',
           paid_at: new Date(),
@@ -641,17 +693,20 @@ export class LayawayService {
         },
       });
 
-      // 8. Emitir eventos
-      this.eventEmitter.emit('layaway.payment_received', {
-        store_id: plan.store_id,
-        organization_id: context?.organization_id,
-        plan_id: plan.id,
-        plan_number: plan.plan_number,
-        payment_id: payment.id,
-        amount: amount.toNumber(),
-        customer_id: plan.customer_id,
-        payment_method,
-      });
+      // 8. Avisar al terminar la transacción
+      events.push([
+        'layaway.payment_received',
+        {
+          store_id: plan.store_id,
+          organization_id: context?.organization_id,
+          plan_id: plan.id,
+          plan_number: plan.plan_number,
+          payment_id: payment.id,
+          amount: amount.toNumber(),
+          customer_id: plan.customer_id,
+          payment_method,
+        },
+      ]);
 
       if (is_completed) {
         // Entrega de los productos: baja stock con movimiento y cierra reserva.
@@ -666,18 +721,23 @@ export class LayawayService {
           data: { state: 'paid', paid_at: new Date(), updated_at: new Date() },
         });
 
-        this.eventEmitter.emit('layaway.completed', {
-          store_id: plan.store_id,
-          organization_id: context?.organization_id,
-          plan_id: plan.id,
-          plan_number: plan.plan_number,
-          customer_id: plan.customer_id,
-          total_amount: plan.total_amount,
-        });
+        events.push([
+          'layaway.completed',
+          {
+            store_id: plan.store_id,
+            organization_id: context?.organization_id,
+            plan_id: plan.id,
+            plan_number: plan.plan_number,
+            customer_id: plan.customer_id,
+            total_amount: plan.total_amount,
+          },
+        ]);
       }
 
       return payment;
     });
+    this.emitAll(events);
+    return received;
   }
 
   /**

@@ -829,6 +829,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   LAY_FIND_001: 'El plan separe no fue encontrado.',
   LAY_STATE_001:
     'No se puede realizar esta acción en el estado actual del plan.',
+  LAY_PAYMENT_METHOD_REQUIRED_001:
+    'Falta el medio de pago: elige cómo entró el dinero.',
   LAY_PAYMENT_001: 'El monto del pago excede el saldo pendiente.',
   LAY_REFUND_METHOD_REQUIRED_001: 'Elige cómo se le devuelve el dinero al cliente.',
   RETURN_ORDER_SALES_USE_REFUND_001:

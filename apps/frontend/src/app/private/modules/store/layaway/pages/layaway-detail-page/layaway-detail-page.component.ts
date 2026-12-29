@@ -66,6 +66,13 @@ export class LayawayDetailPageComponent {
   paymentNotes = signal('');
   isProcessingPayment = signal(false);
   paymentMethods = signal<any[]>([]);
+  paymentMethodsLoading = signal(true);
+  canSubmitPayment = computed(
+    () =>
+      !this.isProcessingPayment() &&
+      this.paymentAmount() > 0 &&
+      this.paymentMethodId() !== null,
+  );
 
   // Cancel modal
   showCancelModal = signal(false);
@@ -107,7 +114,9 @@ export class LayawayDetailPageComponent {
         next: (response: any) => {
           const methods = response.data || response;
           this.paymentMethods.set(Array.isArray(methods) ? methods : []);
+          this.paymentMethodsLoading.set(false);
         },
+        error: () => this.paymentMethodsLoading.set(false),
       });
   }
 
@@ -231,13 +240,14 @@ export class LayawayDetailPageComponent {
   submitPayment(): void {
     const installment = this.selectedInstallment();
     const plan = this.plan();
-    if (!installment || !plan) return;
+    const methodId = this.paymentMethodId();
+    if (!installment || !plan || methodId === null || !this.canSubmitPayment()) return;
 
     this.isProcessingPayment.set(true);
     this.layaway_service.makePayment(plan.id, {
       installment_id: installment.id,
       amount: this.paymentAmount(),
-      store_payment_method_id: this.paymentMethodId() || undefined,
+      store_payment_method_id: methodId,
       transaction_id: this.paymentReference() || undefined,
       notes: this.paymentNotes() || undefined,
     }).subscribe({
