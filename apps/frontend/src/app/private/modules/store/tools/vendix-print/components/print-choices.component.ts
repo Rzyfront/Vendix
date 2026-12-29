@@ -246,6 +246,11 @@ export class PrintChoicesComponent {
       note = `Este equipo no tiene impresora de ${paper === 'sheet' ? 'hojas' : 'rollo'}.`;
     } else if (others) {
       note = `Hoy sale en ${others}.`;
+    } else if (
+      scopeId !== null &&
+      all.some((r) => r[field!] === null && printersOfRoute(r).some((id) => this.mine().has(id)))
+    ) {
+      note = `Ya sale aquí, con todas las ${field === 'kds_id' ? 'áreas' : 'cajas'}.`;
     } else if (scopeId === null && all_ && !this.agent().prints_all) {
       note = `Hoy sale en «${all_.name}», que imprime todo.`;
     }

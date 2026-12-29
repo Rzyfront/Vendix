@@ -401,6 +401,16 @@ describe('VendixPrintPage', () => {
       });
     });
 
+    it('un área sin la suya dice que ya sale con todas', async () => {
+      const stations = [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }];
+      await openChoices({ ...NONE, stations }, [
+        route({ format_type: 'kitchen_ticket' }),
+        route({ id: 2, format_type: 'kitchen_ticket', kds_id: 2 }),
+      ]);
+      expect(line('kitchen_ticket-1').text).toContain('Ya sale aquí, con todas las áreas.');
+      expect(line('kitchen_ticket-2').text).not.toContain('Ya sale aquí');
+    });
+
     it('las copias se guardan en su regla', async () => {
       await openChoices(NONE, [route({ format_type: 'cash_session_close' })]);
       line('cash_session_close-all').selectors[0].valueChange.emit(2);
