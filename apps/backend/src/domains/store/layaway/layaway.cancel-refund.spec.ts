@@ -17,6 +17,7 @@ describe('LayawayService.cancel — refund method (QUI-893 B2)', () => {
     customer_id: 3,
     state: 'active',
     paid_amount: 60000,
+    remaining_amount: 40000,
   };
 
   const build = (
@@ -28,9 +29,11 @@ describe('LayawayService.cancel — refund method (QUI-893 B2)', () => {
   ) => {
     const plan = { ...PLAN, ...opts.plan };
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: plan.id }]),
       layaway_plans: {
         findUnique: jest.fn().mockResolvedValue(plan),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({}),
       },
       layaway_installments: { updateMany: jest.fn().mockResolvedValue({}) },
     };
@@ -188,6 +191,42 @@ describe('LayawayService.cancel — refund method (QUI-893 B2)', () => {
     const { service, movements } = build();
     await service.cancel(12, { cancellation_reason: 'x', cancellation_fee: 60000 });
     expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1498 — nadie se entera de lo que no se guardó', () => {
+    it.each([
+      ['cancelar', 'layaway.cancelled'],
+      ['completar', 'layaway.completed'],
+    ])('%s avisa solo después de guardar', async (action, name) => {
+      const run = (service: LayawayService) =>
+        action === 'cancelar'
+          ? service.cancel(12, { cancellation_reason: 'x', refund_method: 'wallet' })
+          : service.complete(12);
+      const prepare = () => {
+        const built = build({ plan: { remaining_amount: 0 } });
+        Object.assign(built.service, { consumeReservedStock: jest.fn() });
+        return built;
+      };
+
+      const failed = prepare();
+      failed.prisma.$transaction.mockImplementation(async (fn) => {
+        await fn(failed.tx);
+        throw new Error('no se guardó');
+      });
+      await expect(run(failed.service)).rejects.toThrow('no se guardó');
+      expect(failed.eventEmitter.emit).not.toHaveBeenCalled();
+
+      const saved = prepare();
+      let emittedInside = -1;
+      saved.prisma.$transaction.mockImplementation(async (fn) => {
+        const result = await fn(saved.tx);
+        emittedInside = saved.eventEmitter.emit.mock.calls.length;
+        return result;
+      });
+      await run(saved.service);
+      expect(emittedInside).toBe(0);
+      expect(saved.eventEmitter.emit.mock.calls.map(([event]) => event)).toEqual([name]);
+    });
   });
 
   const cancelledEvents = (eventEmitter: { emit: jest.Mock }) =>

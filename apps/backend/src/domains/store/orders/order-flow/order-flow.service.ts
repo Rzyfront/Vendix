@@ -335,7 +335,7 @@ import type { KeptCouponResult, OpenOrderCoupon } from '../../promotions/open-or
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
 import { OrderHistoryService } from '../order-history/order-history.service';
-import type { OrderEventSource } from '../order-history/order-history.types';
+import type { ItemDeliveryOrigin, OrderEventSource } from '../order-history/order-history.types';
 import {
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
@@ -7683,7 +7683,16 @@ export class OrderFlowService {
       returnOrder = true,
       automatic = false,
       trigger,
-    }: { returnOrder?: boolean; automatic?: boolean; trigger?: AutoDeliveryTrigger } = {},
+      from,
+      stationName,
+    }: {
+      returnOrder?: boolean;
+      automatic?: boolean;
+      trigger?: AutoDeliveryTrigger;
+      /** QUI-1505: desde qué pantalla se entregó; queda en el historial. */
+      from?: ItemDeliveryOrigin;
+      stationName?: string | null;
+    } = {},
   ) {
     // 1. Orden debe existir en la tienda del contexto: 404 si no se encuentra
     //    o no pertenece al scope. Solo lo que usan las compuertas de abajo.
@@ -7903,10 +7912,12 @@ export class OrderFlowService {
           type: 'item_delivered',
           orderItemId,
           actorUserId: userId,
-          ...(automatic || stockCost > 0
+          ...(automatic || from || stockCost > 0
             ? {
                 payload: {
                   ...(automatic ? { automatic: true } : {}),
+                  ...(from ? { from } : {}),
+                  ...(stationName ? { station_name: stationName } : {}),
                   ...(stockCost > 0 ? { [DELIVERED_STOCK_COST_KEY]: stockCost } : {}),
                 },
               }

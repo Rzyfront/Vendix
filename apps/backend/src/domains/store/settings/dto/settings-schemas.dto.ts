@@ -1745,6 +1745,38 @@ export class HospitalitySettingsDto {
   guest_email_post_stay_review?: boolean;
 }
 
+/** QUI-1505 — «Qué se entrega desde cocina»: un interruptor por tipo de pedido. */
+export class KdsDeliverableTypesDto {
+  @ApiProperty({ example: false, required: false, description: 'Mesa. Default false.' })
+  @IsOptional()
+  @IsBoolean()
+  table?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Mostrador. Default true.' })
+  @IsOptional()
+  @IsBoolean()
+  counter?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Para llevar. Default true.' })
+  @IsOptional()
+  @IsBoolean()
+  takeaway?: boolean;
+
+  @ApiProperty({ example: true, required: false, description: 'Domicilio. Default true.' })
+  @IsOptional()
+  @IsBoolean()
+  home_delivery?: boolean;
+
+  @ApiProperty({
+    example: true,
+    required: false,
+    description: 'Programados. Default true. A scheduled order also needs its own type on.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  scheduled?: boolean;
+}
+
 /** QUI-1301 — impresión de comandas en cocina híbrida. */
 export class HybridPrintingSettingsDto {
   @ApiProperty({
@@ -1932,6 +1964,17 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsBoolean()
   kds_confirm_status_change?: boolean;
+
+  @ApiProperty({
+    type: () => KdsDeliverableTypesDto,
+    required: false,
+    description:
+      'QUI-1505 — «Qué se entrega desde cocina». Which orders the KDS screen may mark as delivered. Interface only: permissions do not change and the server never rejects a delivery because of it. Merged key by key.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => KdsDeliverableTypesDto)
+  kds_deliverable_types?: KdsDeliverableTypesDto;
 
   @ApiProperty({
     enum: ['off', 'selected', 'all'],

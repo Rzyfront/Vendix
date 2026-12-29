@@ -87,3 +87,18 @@ describe('RestaurantSettingsDto.kds_confirm_status_change', () => {
     expect(errors[0]?.property).toBe('kds_confirm_status_change');
   });
 });
+
+describe('RestaurantSettingsDto.kds_deliverable_types (QUI-1505)', () => {
+  it('por defecto cocina entrega todo menos mesa; acepta uno solo y rechaza lo que no sea sí o no', async () => {
+    expect(getDefaultStoreSettings().restaurant?.kds_deliverable_types).toEqual({
+      table: false,
+      counter: true,
+      takeaway: true,
+      home_delivery: true,
+      scheduled: true,
+    });
+    expect(await check({ kds_deliverable_types: { counter: false } })).toHaveLength(0);
+    const errors = await check({ kds_deliverable_types: { counter: 'no' } });
+    expect(errors[0]?.property).toBe('kds_deliverable_types');
+  });
+});

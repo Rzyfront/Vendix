@@ -34,7 +34,7 @@ const CLASSIC_STYLES: PrintStylesDefinition = {
   compact_mode: true,
 };
 
-/** Lo que cambia el diseño; `paper` y `v` no. */
+/** Lo que cambia el diseño; `paper`, `v` y `show_item_values` no. */
 const DESIGN_KEYS = ['sections', 'columns', 'styles', 'logo', 'company_block', 'tokens', 'custom_template'] as const;
 
 type Sections = ReadonlyArray<{ layout?: string }> | undefined;
@@ -78,7 +78,14 @@ export function resolveKitchenSheetMerge(
   if (!usesKitchenSheet(base) || usesKitchenSheet(overrides)) return { base, overrides };
   if (DESIGN_KEYS.every((key) => isEmpty(overrides[key]))) return { base, overrides };
   if (isUntouchedClassic(overrides)) {
-    return { base, overrides: { v: overrides.v, ...(overrides.paper ? { paper: overrides.paper } : {}) } };
+    return {
+      base,
+      overrides: {
+        v: overrides.v,
+        ...(overrides.paper ? { paper: overrides.paper } : {}),
+        ...('show_item_values' in overrides ? { show_item_values: overrides.show_item_values } : {}),
+      },
+    };
   }
   return { base: { ...base, sections: CLASSIC_KITCHEN_SECTIONS }, overrides };
 }

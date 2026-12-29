@@ -49,6 +49,10 @@ import type {
 } from '../../../../../../../core/models/store-settings.interface';
 import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
+import {
+  resolveKdsDeliverableTypes,
+  type KdsDeliverableTypes,
+} from '../../utils/kds-deliverable-types';
 import { VoiceModeSelectorComponent } from '../../../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
@@ -267,6 +271,50 @@ export class KdsManagePageComponent implements OnInit {
         error: (e) => {
           this.pendingConfirm.set(null);
           this.fail(e, 'No se pudo guardar la confirmación de la cocina');
+        },
+      });
+  }
+
+  // ------------------------------- qué se entrega desde cocina (QUI-1505)
+  readonly deliverableOptions: ReadonlyArray<{
+    key: keyof KdsDeliverableTypes;
+    label: string;
+    hint: string;
+  }> = [
+    { key: 'table', label: 'Mesa', hint: 'Cuentas abiertas en una mesa o estación' },
+    { key: 'counter', label: 'Mostrador', hint: 'Ventas de caja sin mesa' },
+    { key: 'takeaway', label: 'Para llevar', hint: 'Lo marcado «Para llevar», también en una mesa' },
+    { key: 'home_delivery', label: 'Domicilio', hint: 'Pedidos que se envían' },
+    { key: 'scheduled', label: 'Programados', hint: 'También necesitan encendido su propio tipo' },
+  ];
+  /** El interruptor en vuelo; `null` = manda lo guardado. */
+  private readonly pendingDeliverable = signal<Partial<KdsDeliverableTypes> | null>(null);
+  readonly savingDeliverable = computed(() => this.pendingDeliverable() !== null);
+  readonly deliverableTypes = computed<KdsDeliverableTypes>(() => ({
+    ...resolveKdsDeliverableTypes(
+      this.storeSettings.settings()?.restaurant?.kds_deliverable_types,
+    ),
+    ...this.pendingDeliverable(),
+  }));
+  /** QUI-1458 — con «Entregas automáticas» casi nada espera un «Entregar». */
+  readonly autoDelivery = computed(
+    () => this.storeSettings.settings()?.restaurant?.auto_delivery === true,
+  );
+
+  /** Solo se envía el que cambió: el servidor conserva los demás. */
+  setDeliverableType(key: keyof KdsDeliverableTypes, enabled: boolean): void {
+    if (this.savingDeliverable()) return;
+    const change: Partial<KdsDeliverableTypes> = { [key]: enabled };
+    this.pendingDeliverable.set(change);
+    const restaurant: Partial<RestaurantSettings> = { kds_deliverable_types: change };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingDeliverable.set(null),
+        error: (e) => {
+          this.pendingDeliverable.set(null);
+          this.fail(e, 'No se pudo guardar qué se entrega desde cocina');
         },
       });
   }

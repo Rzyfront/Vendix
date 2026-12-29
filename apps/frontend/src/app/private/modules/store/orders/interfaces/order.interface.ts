@@ -1585,6 +1585,8 @@ export type OrderEventType =
   | 'item_ready'
   // QUI-1458 — payload {automatic: true} si la hizo «Entregas automáticas».
   | 'item_delivered'
+  // QUI-1505 — entregado desde la pantalla de cocina sin mesa abierta: payload {station_name, order_item_ids}.
+  | 'kitchen_delivered'
   // QUI-1458 — no se pudo entregar solo: payload {product_name, reason}.
   | 'item_auto_delivery_failed'
   // QUI-1458 — aún no se entrega solo: payload {product_name, waits_for: confirmation|sent|payment}.

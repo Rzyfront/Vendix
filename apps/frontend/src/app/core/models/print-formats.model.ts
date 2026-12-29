@@ -245,6 +245,8 @@ export interface PrintFormatDefinition {
   styles?: PrintStylesDefinition;
   tokens?: PrintTokenDefinition[];
   custom_template?: string;
+  /** QUI-1506: kitchen ticket only, prints the value of each product. Absent = off. */
+  show_item_values?: boolean;
 }
 
 export interface StorePrintFormatSummary {

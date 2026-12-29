@@ -3118,43 +3118,69 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       );
     });
 
-    it('paso 3 — ticket de mesa se bloquea completo con KITCHEN_TICKET_NOT_TAKEAWAY', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('ready', [takeawayItem(11, false), takeawayItem(12, false)]),
+    /** QUI-1505 — la entrega del mesero, reducida a que cierra el ticket. */
+    const waiterDelivery = (ticket: any) => {
+      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(ticket);
+      prismaMock.order_items.findMany.mockResolvedValue([]);
+      const deliverOrderItem = jest.fn().mockImplementation(async () => {
+        prismaMock.kitchen_tickets.findFirst.mockResolvedValue({ ...ticket, status: 'delivered' });
+      });
+      jest.spyOn(service as any, 'resolveOrderSync').mockReturnValue({ deliverOrderItem });
+      return () => deliverOrderItem.mock.calls.map(([order, item]: any[]) => [order, item]);
+    };
+
+    it.each([
+      ['de mesa', false],
+      ['mixto', true],
+    ])('QUI-1505 — un ticket %s con la mesa abierta va por el camino del mesero', async (_l, takeaway) => {
+      const delivered = waiterDelivery(
+        makeTicket('ready', [takeawayItem(11, takeaway), takeawayItem(12, false)]),
       );
-      // B16 (release-855): the guard only applies with an OPEN table session.
       prismaMock.table_sessions.findFirst.mockResolvedValue({ id: 9 });
 
-      const err = await service.markDelivered(555).catch((e) => e);
+      await expect(service.markDelivered(555)).resolves.toMatchObject({ status: 'delivered' });
 
-      expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY' });
-      const body = (err as any).getResponse?.() ?? {};
-      expect((err as VendixHttpException).getStatus()).toBe(422);
-      expect(body.message).toContain('Entrégalos desde la mesa');
-      expect(body.details).toMatchObject({
-        hint: 'Solo los platos para llevar se entregan en cocina',
-      });
+      expect(delivered()).toEqual([[100, 21], [100, 22]]);
+      // Ni el ticket ni las líneas se sellan por otro lado.
       expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();
-      expect(
-        prismaMock.kitchen_ticket_items.updateMany,
-      ).not.toHaveBeenCalled();
+      expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
     });
 
-    it('QUI-1192 — un ticket de una atención de estación activa se entrega desde la estación, no desde cocina', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('ready', [takeawayItem(11, false)]),
-      );
+    it('QUI-1505 — una atención de estación activa se entrega igual que una mesa', async () => {
+      const delivered = waiterDelivery(makeTicket('ready', [takeawayItem(11, false)]));
       prismaMock.table_sessions.findFirst.mockResolvedValue(null);
       prismaMock.service_sessions.findFirst.mockResolvedValue({ id: 30 });
 
-      const err = await service.markDelivered(555).catch((e) => e);
+      await service.markDelivered(555);
 
-      expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY' });
+      expect(delivered()).toEqual([[100, 21]]);
       expect(prismaMock.service_sessions.findFirst).toHaveBeenCalledWith({
         where: { order_id: 100, status: { in: ['open', 'paused'] } },
         select: { id: true },
       });
-      expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1505 — sin mesa, queda en el historial quién entregó y desde qué cocina', async () => {
+      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
+        makeTicket('ready', [takeawayItem(11, true)]),
+      );
+      prismaMock.kitchen_ticket_items.findMany.mockResolvedValue([{ order_item_id: 21 }]);
+      prismaMock.kitchen_tickets.findMany.mockResolvedValue([{ status: 'delivered' }]);
+      prismaMock.order_items.findMany.mockResolvedValue([{ id: 21 }]);
+      prismaMock.kds = { findFirst: jest.fn().mockResolvedValue({ name: 'Cocina' }) };
+      const record = jest.fn().mockResolvedValue(null);
+      (service as any).orderHistoryService = { record };
+
+      await service.markDelivered(555);
+
+      expect(record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({
+          orderId: 100,
+          type: 'kitchen_delivered',
+          payload: { ticket_id: 555, order_item_ids: [21], station_name: 'Cocina' },
+        }),
+      );
     });
 
     it('QUI-1192 — con la atención de estación ya cerrada, cocina puede entregar', async () => {
@@ -3168,22 +3194,6 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
 
       await expect(service.markDelivered(555)).resolves.toMatchObject({ id: 555 });
       expect(prismaMock.kitchen_tickets.update).toHaveBeenCalled();
-    });
-
-    it('paso 3 — ticket mixto (una fila no-takeaway) se bloquea completo', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('ready', [takeawayItem(11, true), takeawayItem(12, false)]),
-      );
-      // B16 (release-855): the guard only applies with an OPEN table session.
-      prismaMock.table_sessions.findFirst.mockResolvedValue({ id: 9 });
-
-      const err = await service.markDelivered(555).catch((e) => e);
-
-      expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_NOT_TAKEAWAY' });
-      expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();
-      expect(
-        prismaMock.kitchen_ticket_items.updateMany,
-      ).not.toHaveBeenCalled();
     });
 
     it('B16 (release-855) — mostrador/domicilio sin sesión de mesa: cocina entrega aunque no haya is_takeaway', async () => {

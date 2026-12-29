@@ -478,6 +478,18 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
     expect(label({})).toBe('Estado: Entregada → Finalizada');
   });
 
+  it('QUI-1505: el historial dice desde dónde se entregó', () => {
+    const label = (event_type: OrderEvent['event_type'], payload: Record<string, unknown> | null) =>
+      orderEventLabel(baseEvent({ event_type, payload }), formatAmount);
+    expect(label('item_delivered', null)).toBe('Ítem entregado');
+    expect(label('item_delivered', { from: 'order' })).toBe('Entregado desde la orden');
+    expect(label('item_delivered', { from: 'table' })).toBe('Entregado desde la mesa');
+    expect(label('item_delivered', { from: 'station' })).toBe('Entregado desde la estación');
+    expect(label('item_delivered', { from: 'kitchen', station_name: 'Barra' })).toBe('Entregado desde cocina · Barra');
+    expect(label('kitchen_delivered', { station_name: null })).toBe('Entregado desde cocina');
+    expect(label('item_delivered', { automatic: true, from: 'kitchen' })).toBe('Entregado automáticamente');
+  });
+
   it('orderEventLabel arma payment_registered con monto y método cuando el payload los trae', () => {
     const evt = baseEvent({ event_type: 'payment_registered', amount: 5000, payload: { method: 'cash' } });
     expect(orderEventLabel(evt, formatAmount)).toBe('Pago registrado — $5000 — cash');

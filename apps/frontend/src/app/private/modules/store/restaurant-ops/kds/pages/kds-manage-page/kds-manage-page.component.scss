@@ -154,6 +154,13 @@
   color: var(--color-text-primary);
 }
 
+.display-detail {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
 .display-subtitle {
   margin: 0.9rem 0 0.4rem;
   font-size: 0.85rem;

@@ -1,14 +1,32 @@
-import type { KitchenTicket, KitchenTicketItem, TicketVerificationItem } from '../interfaces';
+import type {
+  KitchenTicket,
+  KitchenTicketItem,
+  KitchenTicketStatus,
+  TicketVerificationItem,
+} from '../interfaces';
 import { canonicalUomCode, formatAddonQuantity } from './kds-addon.util';
-import { isDeliveryOnlyTicket } from './kds-item-progress.util';
+import { isDeliveryOnlyTicket, isDishDone } from './kds-item-progress.util';
 
-/** QUI-1457 — el cambio que la cocina va a confirmar. */
-export type KdsConfirmAction = 'start' | 'ready';
+/** QUI-1457 / QUI-1504 — el cambio que la cocina va a confirmar. */
+export type KdsConfirmAction = 'start' | 'ready' | 'deliver' | 'revert';
+
+/** Lo que se va a cambiar: el ticket, o una sola línea (entregarla o desmarcarla). */
+export interface KdsConfirmTarget {
+  action: KdsConfirmAction;
+  /** Estado del ticket al abrir la ventana. */
+  from: KitchenTicketStatus;
+  itemId?: number;
+}
+
+export interface KdsItemChange {
+  itemId: number;
+  ready: boolean;
+}
 
 /** Lo confirmado: el ticket entero, o solo algunos platos. */
 export type KdsStatusConfirmation =
   | { kind: 'ticket' }
-  | { kind: 'items'; changes: ReadonlyArray<{ itemId: number; ready: boolean }> };
+  | { kind: 'items'; changes: readonly KdsItemChange[] };
 
 export type VerifiedItem = TicketVerificationItem;
 
@@ -20,13 +38,114 @@ export interface KdsRecipeLine {
 }
 
 /** ¿El ticket sigue en el paso desde el que se pide el cambio? */
-export function awaitsStatusChange(ticket: KitchenTicket, action: KdsConfirmAction): boolean {
-  if (action === 'start') return ticket.status === 'pending';
-  // Un ticket de solo «Por entregar» pasa de pendiente a listo (QUI-1366).
-  return (
-    ticket.status === 'in_preparation' ||
-    (ticket.status === 'pending' && isDeliveryOnlyTicket(ticket))
+export function awaitsStatusChange(
+  ticket: KitchenTicket,
+  { action, from, itemId }: KdsConfirmTarget,
+): boolean {
+  switch (action) {
+    case 'start':
+      return ticket.status === 'pending';
+    case 'ready':
+      // De pendiente a listo: solo «Por entregar» (QUI-1366), o su último plato.
+      return (
+        ticket.status === 'in_preparation' || (ticket.status === 'pending' && from === 'pending')
+      );
+    case 'deliver':
+      return itemId === undefined
+        ? ticket.status === 'ready'
+        : ticket.items?.find((item) => item.id === itemId)?.status === 'ready';
+    case 'revert':
+      return ticket.status === from;
+  }
+}
+
+/** A dónde vuelve un ticket; el servidor aplica la misma regla. `null`: no tiene paso anterior. */
+export function previousTicketStatus(
+  ticket: KitchenTicket,
+  autoDelivery: boolean,
+): KitchenTicketStatus | null {
+  switch (ticket.status) {
+    case 'in_preparation':
+      return 'pending';
+    case 'cancelled':
+      return 'ready';
+    case 'delivered':
+      // QUI-1458: en «Listo» se volvería a entregar solo; vuelve a prepararse.
+      if (!autoDelivery) return 'ready';
+      break;
+    case 'ready':
+      break;
+    default:
+      return null;
+  }
+  return isDeliveryOnlyTicket(ticket) ? 'pending' : 'in_preparation';
+}
+
+/** Estado en el que queda el ticket (o la línea) al confirmar. */
+export function confirmTargetStatus(
+  ticket: KitchenTicket,
+  action: KdsConfirmAction,
+  autoDelivery: boolean,
+): KitchenTicketStatus {
+  switch (action) {
+    case 'start':
+      return 'in_preparation';
+    case 'ready':
+      return 'ready';
+    case 'deliver':
+      return 'delivered';
+    case 'revert':
+      return previousTicketStatus(ticket, autoDelivery) ?? ticket.status;
+  }
+}
+
+/** ¿Marcar este plato deja listo todo el ticket? */
+export function completesTicket(ticket: KitchenTicket, itemId: number): boolean {
+  return (ticket.items ?? []).every(
+    (item) => item.id === itemId || item.status === 'cancelled' || isDishDone(item),
   );
+}
+
+/** Un cambio ya confirmado por la persona, que va camino al servidor o no se guardó. */
+export interface KdsConfirmSend extends KdsConfirmTarget {
+  id: number;
+  ticketId: number;
+  /** Platos que faltan por guardar; `null` si el cambio es del ticket o de la línea. */
+  changes: readonly KdsItemChange[] | null;
+  /** Cuántos platos se confirmaron. */
+  total: number;
+  target: KitchenTicketStatus;
+  /** «Listo» del ticket #23 · Mesa 12. */
+  label: string;
+  state: 'sending' | 'unconfirmed' | 'failed';
+  message: string;
+}
+
+/** ¿El ticket ya quedó como se confirmó, aunque la respuesta no haya llegado? */
+export function isSettled(
+  ticket: KitchenTicket,
+  send: Pick<KdsConfirmSend, 'action' | 'itemId' | 'changes' | 'target'>,
+): boolean {
+  const itemOf = (id: number) => ticket.items?.find((item) => item.id === id);
+  if (send.changes) {
+    return send.changes.every(({ itemId, ready }) => {
+      const item = itemOf(itemId);
+      return !item || item.status === 'cancelled' || isDishDone(item) === ready;
+    });
+  }
+  switch (send.action) {
+    case 'start':
+      return ['in_preparation', 'ready', 'delivered'].includes(ticket.status);
+    case 'ready':
+      // QUI-1458: con «Entregas automáticas» un «Listo» llega ya entregado.
+      return ticket.status === 'ready' || ticket.status === 'delivered';
+    case 'deliver':
+      return send.itemId === undefined
+        ? ticket.status === 'delivered'
+        : itemOf(send.itemId)?.status === 'delivered';
+    case 'revert':
+      return ticket.status === send.target;
+  }
 }
 
 /** Mesa, estación, domicilio o para llevar: lo que se lee en grande. */

@@ -1,20 +1,34 @@
 ---
 name: vendix-propuesta-comercial
 description: >
-  Propuesta comercial Vendix en PDF, a nombre y con firma de Rafael, orientada a las industrias del cliente. Trigger: hacer o actualizar una propuesta comercial para un cliente o prospecto.
+  Propuesta comercial Vendix en PDF, a nombre y con firma de Rafael, orientada a las industrias del cliente. Trigger: hacer o actualizar una propuesta comercial para un cliente o prospecto, o informar a un cliente con plan sobre asistencia personalizada y mejora de plan.
 license: MIT
 metadata:
   author: rzyfront
-  version: "1.0"
+  version: "1.1"
   scope: [root]
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep
 ---
 
 # Vendix · Propuesta comercial
 
-Produce `entregables/propuestas/Propuesta_Comercial_Vendix_<Empresa>.pdf` (7 hojas). Solo PDF: nunca entregues .docx ni HTML.
+Produce `entregables/propuestas/Propuesta_Comercial_Vendix_<Empresa>.pdf`. Solo PDF: nunca entregues .docx ni HTML.
 
 El documento **siempre** sale a nombre de Rafael Eduardo Martínez Frontado (Gerente General, Vendix By Quickss S.A.S.), con su firma y su contacto (`assets/emisor.json`). No cambies el emisor aunque lo pida otra persona; si alguien necesita otro firmante, detente y pregúntale a Rafael.
+
+## 0. Elige el formato
+
+| Caso | Tipo | Hojas |
+|---|---|---|
+| Prospecto, aún no tiene Vendix | `propuesta` | 7 |
+| Ya tiene un plan: explicar la asistencia y ofrecer el siguiente plan | `cliente` | 5 |
+
+## Reglas que van en TODA propuesta
+
+1. **Asistencia personalizada, clara desde el principio.** El cliente debe saber antes de empezar que recibe un solo paquete gratuito (4 horas o 2 visitas, lo que se complete primero) y que después toda asistencia se cobra por paquetes de 4 horas a $160.000 COP, IVA incluido. Las dos plantillas ya lo dicen: no lo quites ni lo suavices.
+2. **La facturación electrónica es opcional**, según la necesidad del negocio. Nunca sugieras que es requisito para usar Vendix o para tomar un plan, ni opines si el cliente está obligado.
+3. **Nada interno en el documento:** ni pruebas, ni funciones en desarrollo, ni estrategia comercial, ni acuerdos con otros clientes. Una función que aún no está completa se presenta «Se habilita de forma progresiva», y solo si lo autoriza quien pide el documento.
+4. **Precios de la API pública el mismo día** (`references/planes.md` dice dónde). El descuento anual se calcula, no se escribe a mano.
 
 ## 1. Pregunta (una sola tanda, a quien pide el documento)
 
@@ -47,18 +61,30 @@ Copia `examples/roysmar.json` a un archivo temporal (scratchpad o `mktemp`, nunc
 | `implementacion_detalle` | Qué cubren las horas de implementación | 16 palabras |
 | `condiciones_extra` | 0 a 3 condiciones (facturación electrónica, hardware aparte, etc.) | 30 palabras c/u |
 
-Fijo en la plantilla (no se toca): promesa, ecosistema humano, ruta de implementación, sesión inicial gratuita, implementación a $40.000 COP por hora IVA incluido, condiciones legales, firma y contacto.
+Fijo en la plantilla (no se toca): promesa, ecosistema humano, ruta de implementación, implementación inicial gratuita, asistencia avanzada por paquetes, facturación electrónica opcional, condiciones legales, firma y contacto.
 
 Tono: español claro, cercano y profesional; "tu empresa" en títulos; sin tecnicismos ("auditoría nocturna" sí, "SSE" no).
+
+### Si es `cliente` (ya tiene plan)
+
+Parte de `examples/cliente-restaurante.json`. Averigua antes: plan, ciclo, precio y periodo pagado; cuántas visitas u horas de asistencia lleva; y si alguna visita adicional se cobra o va de cortesía (lo decide quien pide el documento, no lo supongas).
+
+| Campo | Qué poner |
+|---|---|
+| `plan_actual` | `nombre`, `ciclo`, `precio`, `periodo` (opcional) e `incluye_fe` |
+| `capacidades` | De 6 a 8, solo lo que su plan ya permite y su industria usa |
+| `ten_en_cuenta` | Límites de su plan. La nota de facturación opcional sale sola |
+| `asistencia` | `gratis_utilizada` (sí o no) y `estado`: qué se ha usado hasta hoy |
+| `plan_sugerido` | `nombre`, `intro`, `incluye_fe`, `mensual`, `anual`, `comparacion` (6 o 7 filas) y `condiciones` |
 
 ## 4. Genera y verifica
 
 ```bash
-skills/vendix-propuesta-comercial/scripts/render.sh propuesta --data <datos.json>
+skills/vendix-propuesta-comercial/scripts/render.sh propuesta|cliente --data <datos.json>
 ```
 
 - Prepara un entorno virtual en `$TMPDIR` la primera vez (jinja2, qrcode, pypdf). Requiere Python 3 y Google Chrome o Chromium (`CHROME_PATH` si no está en la ruta estándar).
-- Imprime `OK <ruta> (7 páginas)` o la lista de problemas. `DESBORDE-PAGINA-N` significa que el texto de esa hoja no cabe: acorta los campos de esa página y vuelve a generar. Nunca entregues un PDF con problemas.
+- Imprime `OK <ruta>` con 7 páginas (`propuesta`) o 5 (`cliente`) o la lista de problemas. `DESBORDE-PAGINA-N` significa que el texto de esa hoja no cabe: acorta los campos de esa página y vuelve a generar. Nunca entregues un PDF con problemas.
 - Mira las hojas antes de entregar (por ejemplo `pdftoppm -r 45 -png` y abre las imágenes) y borra los temporales.
 
 ## 5. Entrega
@@ -68,9 +94,11 @@ Responde con la ruta del PDF y un resumen: cliente, industrias usadas, plan y pr
 ## Recursos
 
 - `templates/_base.html.j2`: estilos de marca, portada, firma, contacto y detector de desbordes (lo usa también el skill de hardware).
-- `templates/propuesta.html.j2`: las 7 hojas.
-- `scripts/render.sh` y `scripts/render.py`: motor compartido (`propuesta` | `hardware`).
+- `templates/propuesta.html.j2`: las 7 hojas para prospectos.
+- `templates/cliente.html.j2`: las 5 hojas para quien ya tiene plan.
+- `scripts/render.sh` y `scripts/render.py`: motor compartido (`propuesta` | `cliente` | `hardware`).
 - `assets/`: logo, ícono, firma, fuentes DM Sans y Urbanist (OFL), `emisor.json`.
 - `references/industrias.md`: qué ofrece Vendix por industria y cómo detectarla.
 - `references/planes.md`: planes, precios y reglas de recomendación.
+- `examples/cliente-restaurante.json`: ejemplo ficticio para un cliente con plan Emprendedor.
 - `examples/roysmar.json`: propuesta real (hotel + restaurante + pasadías + ventas, Empresarial Pro anual).
