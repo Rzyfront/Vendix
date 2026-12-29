@@ -256,7 +256,7 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /super-admin/dashboard /marketing/shell-noindex.html
 /guias/cierre-de-caja /marketing/guias/cierre-de-caja/index.html
 /guias/no-existe /marketing/guias/no-existe/index.html
-/guias/cierre-de-caja/ /marketing/shell.html
+/guias/cierre-de-caja/ 301:https://vendix.online/guias/cierre-de-caja
 /guias/cierre-de-caja /guias/cierre-de-caja tienda-demo.vendix.online
 /legal/terminos /index.html tienda-demo.vendix.online
 /ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke tienda-demo.vendix.online
