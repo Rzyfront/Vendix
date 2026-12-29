@@ -21,12 +21,16 @@
 **«Esperar la confirmación»** aplica al cobrar una venta en caja, en mesa o con «Registrar pago». Lo que ya se entregó, abonos, crédito, cuentas divididas, separados, cartera, reservas y rutas se registra y se verifica después.
 
 ## Tasks
-- [ ] T1 Datos y fuente única
-- [ ] T2 Verificar, «No llegó», revertir y validación automática
-- [ ] T3 Alerta, voz y ajuste por tienda
-- [ ] T4 «Esperar la confirmación» en caja y en «Registrar pago»
-- [ ] T5 Cierre de caja y Plata protegida
-- [ ] T6 Pantallas
+- [x] T1 Datos y fuente única
+- [x] T2 Verificar, «No llegó», revertir y validación automática
+- [x] T3 Alerta, voz y ajuste por tienda
+- [x] T4 «Esperar la confirmación» en caja y en «Registrar pago»
+- [x] T5 Cierre de caja y Plata protegida
+- [x] T6 Pantallas
 - [ ] T7 Pruebas y PR
 
 ## Log
+- 2026-12-29 · Backend y pantallas listos. Una venta que espera la confirmación sigue el mismo camino de `confirmPayment` cuando Pagos la verifica.
+- 2026-12-29 · «Esperar» no aplica a abonos, crédito, retenciones, ventas que reemplazan otra, contra entrega ni órdenes ya entregadas: se cobran y se verifican después. Con dos transferencias en un cobro se pide cobrar una sola (`PAY_AWAIT_ONE_TRANSFER_001`).
+- 2026-12-29 · La alerta se marca en `payment_validation_records.alerted_at` con candado, así que dos servidores o un reinicio no la repiten. Solo mira las últimas 24 horas.
+- 2026-12-29 · Fuera de alcance: recargas de billetera (el método solo queda en un texto) y la voz de separados iniciales y paradas de ruta.
