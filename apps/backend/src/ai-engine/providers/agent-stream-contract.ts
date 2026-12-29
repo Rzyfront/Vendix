@@ -44,15 +44,25 @@ export function canonicalAgentTools(
   return [...tools];
 }
 
-/** Validate the entire batch before exposing even its first executable call. */
+/**
+ * Validate the entire batch before exposing even its first executable call.
+ * `authorized`: tools of the turn that were not loaded (`deferredTools`). A
+ * call to one of them is legal (hard rule); its arguments are checked by the
+ * agent loop, which answers with the signature instead of ending the turn.
+ */
 export function validateAgentToolCalls(
   calls: AIToolCall[],
   tools: AIToolDefinition[] | undefined,
+  authorized?: AIToolDefinition[],
 ): AIToolCall[] {
   const ids = new Set<string>();
   const offered = new Map(
     (tools ?? []).map((tool) => [tool.function.name, tool]),
   );
+  const callable = new Set([
+    ...offered.keys(),
+    ...(authorized ?? []).map((tool) => tool.function.name),
+  ]);
   const normalized: AIToolCall[] = [];
   for (const call of calls) {
     const suppliedName = call.function?.name;
@@ -60,12 +70,12 @@ export function validateAgentToolCalls(
     // resolve only against this inference's offered working set, never a wider
     // global registry or a fuzzy/guessed alias.
     const suffix = suppliedName?.slice(suppliedName.lastIndexOf('.') + 1);
-    const name = offered.has(suppliedName) ? suppliedName : suffix;
+    const name = callable.has(suppliedName) ? suppliedName : suffix;
     if (
       !call.id ||
       ids.has(call.id) ||
       call.type !== 'function' ||
-      !offered.has(name)
+      !callable.has(name)
     )
       throw new Error('Invalid or unoffered completed tool call');
     ids.add(call.id);
@@ -79,12 +89,15 @@ export function validateAgentToolCalls(
       throw new Error('Completed tool arguments must be an object');
     // Same supported schema subset as the registry. Parse creates a private
     // copy because the edge validator coerces numeric strings in place.
-    const validation = validateToolArgs(
-      name,
-      offered.get(name)!.function.parameters,
-      args as Record<string, unknown>,
-    );
-    if (!validation.ok)
+    const definition = offered.get(name);
+    if (
+      definition &&
+      !validateToolArgs(
+        name,
+        definition.function.parameters,
+        args as Record<string, unknown>,
+      ).ok
+    )
       throw new Error('Completed tool arguments violate the offered schema');
     normalized.push({
       ...call,

@@ -9,6 +9,9 @@ import {
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { Prisma } from '@prisma/client';
+import { formatFailureCause } from './providers/provider-failure';
+import { describeFailure } from './provider-health/failure-labels';
+import { AiProviderSignalsService } from './provider-health/ai-provider-signals.service';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import {
   AILogEntry,
@@ -26,12 +29,16 @@ export const APP_HEALTH_DEFAULT_DAYS = 7;
 /** Widest window the board accepts (one aggregate scan, never rows). */
 export const APP_HEALTH_MAX_DAYS = 92;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Same rule as `isPlanRefusal`: a plan or quota limit is not a failure. */
+const PLAN_REFUSAL_SQL = Prisma.raw(`'^(SUBSCRIPTION_[0-9]|AI_POOL_)'`);
 
 /** Raw aggregate row; Postgres COUNT/SUM come back as bigint. */
 interface AppHealthSqlRow {
   app_key: string | null;
   total_calls: bigint | number;
   error_calls: bigint | number;
+  plan_blocked_calls?: bigint | number;
+  main_failure?: string | null;
   truncated_calls: bigint | number;
   validation_failed_calls: bigint | number;
   avg_prompt_tokens: number | string | null;
@@ -49,6 +56,22 @@ export interface AICacheLogFields {
   cache_creation_tokens?: number;
 }
 
+/**
+ * Whole prompt of the rows: `prompt_tokens` holds what was charged at full
+ * price and the cached part has its own columns, so the totals add them.
+ */
+function promptTotal(sum: {
+  prompt_tokens?: number | null;
+  cache_read_tokens?: number | null;
+  cache_creation_tokens?: number | null;
+}): number {
+  return (
+    (sum.prompt_tokens ?? 0) +
+    (sum.cache_read_tokens ?? 0) +
+    (sum.cache_creation_tokens ?? 0)
+  );
+}
+
 @Injectable()
 export class AILoggingService {
   private readonly logger = new Logger(AILoggingService.name);
@@ -57,9 +80,16 @@ export class AILoggingService {
     private readonly prisma: GlobalPrismaService,
     @Inject(CACHE_MANAGER) private readonly cache: Cache,
     @Optional() private readonly trace?: AgentTraceService,
+    // QUI-1478: every AI call ends here, so this is where the health monitor
+    // learns that a provider accepted or refused.
+    @Optional() private readonly signals?: AiProviderSignalsService,
   ) {}
 
-  async logRequest(entry: AILogEntry & AICacheLogFields): Promise<void> {
+  /** Id of the written row, or `undefined` when it could not be written. */
+  async logRequest(
+    entry: AILogEntry & AICacheLogFields,
+  ): Promise<number | undefined> {
+    void this.signals?.note(entry.config_id, entry.status, entry.failure);
     try {
       const correlation = this.trace?.currentTraceContext();
       const externalId =
@@ -72,7 +102,7 @@ export class AILoggingService {
         externalId && !this.isUuid(externalId)
           ? hashTraceValue(externalId)
           : undefined;
-      await this.prisma.ai_engine_logs.create({
+      const row = await this.prisma.ai_engine_logs.create({
         select: { id: true },
         data: {
           request_id: requestId,
@@ -117,6 +147,7 @@ export class AILoggingService {
           store_id: entry.store_id,
           user_id: entry.user_id,
           model: entry.model,
+          provider: entry.provider?.slice(0, 80),
           prompt_tokens: entry.prompt_tokens,
           completion_tokens: entry.completion_tokens,
           cache_read_tokens: entry.cache_read_tokens ?? 0,
@@ -124,19 +155,43 @@ export class AILoggingService {
           cost_usd: entry.cost_usd,
           latency_ms: entry.latency_ms,
           status: entry.status,
-          // Provider error messages may echo prompts, URLs and credentials.
-          error_message: entry.error_message
-            ? '[redacted]'
-            : entry.error_message,
+          // Provider error messages may echo prompts, URLs and credentials:
+          // only the safe code and the HTTP status are kept (QUI-1478).
+          error_message:
+            formatFailureCause(entry.failure) ??
+            (entry.error_message ? '[redacted]' : entry.error_message),
           input_preview: undefined,
           finish_reason: this.safeFinishReason(entry.finish_reason),
           attempt: this.safeAttempt(entry.attempt),
           validation_error: this.safeValidationError(entry.validation_error),
         },
       });
+      return row?.id;
     } catch (error: any) {
       // Prisma errors may contain the rejected data, including legacy previews.
       this.logger.error('Failed to log AI request');
+      return undefined;
+    }
+  }
+
+  /**
+   * Cost of a call whose provider answers it later (voice through OpenRouter,
+   * QUI-1474). Only fills a row that still has none. Best effort.
+   */
+  async completeCost(
+    id: number,
+    late: { cost_usd: number; provider?: string },
+  ): Promise<void> {
+    try {
+      await this.prisma.ai_engine_logs.updateMany({
+        where: { id, cost_usd: 0 },
+        data: {
+          cost_usd: Number(late.cost_usd.toFixed(8)),
+          ...(late.provider ? { provider: late.provider.slice(0, 80) } : {}),
+        },
+      });
+    } catch {
+      this.logger.warn('Failed to complete the cost of an AI request');
     }
   }
 
@@ -259,6 +314,8 @@ export class AILoggingService {
         _sum: {
           prompt_tokens: true,
           completion_tokens: true,
+          cache_read_tokens: true,
+          cache_creation_tokens: true,
           cost_usd: true,
           latency_ms: true,
         },
@@ -271,6 +328,8 @@ export class AILoggingService {
         _sum: {
           prompt_tokens: true,
           completion_tokens: true,
+          cache_read_tokens: true,
+          cache_creation_tokens: true,
           cost_usd: true,
         },
       }),
@@ -281,6 +340,8 @@ export class AILoggingService {
         _sum: {
           prompt_tokens: true,
           completion_tokens: true,
+          cache_read_tokens: true,
+          cache_creation_tokens: true,
           cost_usd: true,
         },
         _avg: { latency_ms: true },
@@ -297,10 +358,10 @@ export class AILoggingService {
       total_requests: totalRequests,
       successful_requests: successCount,
       failed_requests: totalRequests - successCount,
-      total_prompt_tokens: aggregates._sum.prompt_tokens ?? 0,
+      total_prompt_tokens: promptTotal(aggregates._sum),
       total_completion_tokens: aggregates._sum.completion_tokens ?? 0,
       total_tokens:
-        (aggregates._sum.prompt_tokens ?? 0) +
+        promptTotal(aggregates._sum) +
         (aggregates._sum.completion_tokens ?? 0),
       total_cost_usd: Number(aggregates._sum.cost_usd ?? 0),
       avg_latency_ms: Math.round(Number(aggregates._avg.latency_ms ?? 0)),
@@ -308,14 +369,14 @@ export class AILoggingService {
         model: m.model ?? 'unknown',
         count: m._count.id,
         total_tokens:
-          (m._sum.prompt_tokens ?? 0) + (m._sum.completion_tokens ?? 0),
+          promptTotal(m._sum) + (m._sum.completion_tokens ?? 0),
         total_cost_usd: Number(m._sum.cost_usd ?? 0),
       })),
       by_app_key: byAppKey.map((a) => ({
         app_key: a.app_key ?? 'unknown',
         count: a._count.id,
         total_tokens:
-          (a._sum.prompt_tokens ?? 0) + (a._sum.completion_tokens ?? 0),
+          promptTotal(a._sum) + (a._sum.completion_tokens ?? 0),
         total_cost_usd: Number(a._sum.cost_usd ?? 0),
         avg_latency_ms: Math.round(Number(a._avg.latency_ms ?? 0)),
       })),
@@ -326,7 +387,8 @@ export class AILoggingService {
   }
 
   /**
-   * Per-app health board (super admin): calls, % error, % cut
+   * Per-app health board (super admin): calls, % error with its main cause
+   * (plan refusals apart), % cut
    * (`finish_reason = 'length'`), % rejected by validation and average tokens
    * per call, in ONE aggregate query (no rows reach memory). Default window:
    * the last {@link APP_HEALTH_DEFAULT_DAYS} days; wider than
@@ -359,9 +421,12 @@ export class AILoggingService {
       SELECT app_key,
              COUNT(*) AS total_calls,
              COUNT(*) FILTER (WHERE status = 'error') AS error_calls,
+             COUNT(*) FILTER (WHERE status = 'error' AND error_message ~ ${PLAN_REFUSAL_SQL}) AS plan_blocked_calls,
+             MODE() WITHIN GROUP (ORDER BY error_message)
+               FILTER (WHERE status = 'error' AND error_message !~ ${PLAN_REFUSAL_SQL}) AS main_failure,
              COUNT(*) FILTER (WHERE finish_reason = 'length') AS truncated_calls,
              COUNT(*) FILTER (WHERE validation_error IS NOT NULL) AS validation_failed_calls,
-             AVG(prompt_tokens) AS avg_prompt_tokens,
+             AVG(prompt_tokens + cache_read_tokens + cache_creation_tokens) AS avg_prompt_tokens,
              AVG(completion_tokens) AS avg_completion_tokens
         FROM ai_engine_logs
        WHERE created_at >= ${dateFrom}
@@ -384,19 +449,24 @@ export class AILoggingService {
 
   private toHealthRow(row: AppHealthSqlRow): AIAppHealthRow {
     const total = Number(row.total_calls) || 0;
-    const errors = Number(row.error_calls) || 0;
+    const planBlocked = Number(row.plan_blocked_calls ?? 0) || 0;
+    const errors = Math.max(0, (Number(row.error_calls) || 0) - planBlocked);
     const truncated = Number(row.truncated_calls) || 0;
     const invalid = Number(row.validation_failed_calls) || 0;
     const avgPrompt = Math.round(Number(row.avg_prompt_tokens ?? 0) || 0);
     const avgCompletion = Math.round(
       Number(row.avg_completion_tokens ?? 0) || 0,
     );
+    // Rates are over the calls that did try: a plan refusal never tried.
+    const attempted = total - planBlocked;
     const rate = (part: number) =>
-      total > 0 ? Math.round((part / total) * 1000) / 10 : 0;
+      attempted > 0 ? Math.round((part / attempted) * 1000) / 10 : 0;
     return {
       app_key: row.app_key ?? 'unknown',
       total_calls: total,
       error_calls: errors,
+      plan_blocked_calls: planBlocked,
+      main_failure: errors > 0 ? describeFailure(row.main_failure) : null,
       truncated_calls: truncated,
       validation_failed_calls: invalid,
       error_rate: rate(errors),
@@ -437,6 +507,8 @@ export class AILoggingService {
         _sum: {
           prompt_tokens: true,
           completion_tokens: true,
+          cache_read_tokens: true,
+          cache_creation_tokens: true,
           cost_usd: true,
         },
       }),
@@ -447,6 +519,8 @@ export class AILoggingService {
         _sum: {
           prompt_tokens: true,
           completion_tokens: true,
+          cache_read_tokens: true,
+          cache_creation_tokens: true,
           cost_usd: true,
         },
       }),
@@ -456,14 +530,14 @@ export class AILoggingService {
       organization_id: organizationId,
       total_requests: aggregates._count.id,
       total_tokens:
-        (aggregates._sum.prompt_tokens ?? 0) +
+        promptTotal(aggregates._sum) +
         (aggregates._sum.completion_tokens ?? 0),
       total_cost_usd: Number(aggregates._sum.cost_usd ?? 0),
       by_store: byStore.map((s) => ({
         store_id: s.store_id!,
         count: s._count.id,
         total_tokens:
-          (s._sum.prompt_tokens ?? 0) + (s._sum.completion_tokens ?? 0),
+          promptTotal(s._sum) + (s._sum.completion_tokens ?? 0),
         total_cost_usd: Number(s._sum.cost_usd ?? 0),
       })),
     };

@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1474 proveedor que atendió cada llamada de IA (20270622090500) ---
+  // Se escribe en cada llamada de IA: sin la migración se pierde el registro.
+  'ai_engine_logs.provider',
   // --- QUI-1475 recargas de IA en tres tamaños (20270622110000) ---
   // Prisma las nombra en cada lectura de recargas: sin la migración, la bolsa de IA falla.
   'store_ai_topups.offer_code',

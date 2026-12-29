@@ -128,14 +128,18 @@ export class AiPoolDetailService {
     );
   }
 
-  /** Text and document use of the store by app, person and Colombian day. */
+  /**
+   * Text and document use of the store by app, person and Colombian day. The
+   * balance is charged with the whole prompt and its cached part has its own
+   * columns (QUI-1474).
+   */
   private async usageLog(storeId: number, from: Date, until: Date) {
     try {
       const rows = await this.prisma.$queryRaw<UsageLogRow[]>(Prisma.sql`
         SELECT app_key,
                user_id,
                to_char(created_at - INTERVAL '5 hours', 'YYYY-MM-DD') AS day,
-               SUM(prompt_tokens + completion_tokens) AS tokens,
+               SUM(prompt_tokens + cache_read_tokens + cache_creation_tokens + completion_tokens) AS tokens,
                COUNT(DISTINCT request_id) AS uses
           FROM ai_engine_logs
          WHERE store_id = ${storeId}

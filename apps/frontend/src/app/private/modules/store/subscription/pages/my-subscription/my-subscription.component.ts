@@ -617,7 +617,7 @@ import { AiTopupModalComponent } from '../../components/ai-topup';
         (isOpenChange)="onTopupOpenChange($event)"
         [topupId]="returnedTopupId()"
         [initialView]="returnedTopupId() ? 'offer' : 'history'"
-        (purchased)="usageDetail()?.load()"
+        (purchased)="onTopupPurchased()"
       ></app-ai-topup-modal>
     </div>
   `,
@@ -1082,10 +1082,9 @@ export class MySubscriptionComponent implements OnInit {
   readonly cancelModalOpen = signal(false);
 
   readonly topupOpen = signal(false);
-  /** Not there without a plan. A credited top-up changes its balance. */
-  protected readonly usageDetail = viewChild(AiUsageDetailComponent);
   /** `?recarga=<id>`: the bank (PSE) sent the person back from paying it. */
   readonly returnedTopupId = signal<number | null>(null);
+  private readonly aiUsage = viewChild(AiUsageDetailComponent);
 
   /** Fecha de fin del periodo actual, expuesta al wizard de cancelación. */
   readonly cancellationPeriodEnd = computed(
@@ -1105,6 +1104,11 @@ export class MySubscriptionComponent implements OnInit {
   openTopupHistory(): void {
     this.returnedTopupId.set(null);
     this.topupOpen.set(true);
+  }
+
+  /** The payment was confirmed with the page already loaded: show its balance. */
+  onTopupPurchased(): void {
+    this.aiUsage()?.load();
   }
 
   onTopupOpenChange(open: boolean): void {

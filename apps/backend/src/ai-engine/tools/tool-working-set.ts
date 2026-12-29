@@ -46,6 +46,156 @@ export const CORE_DISCOVERY: readonly string[] = [
 ];
 
 /**
+ * Vex (QUI-1474): discovery that leaves the always-loaded core. It stays
+ * authorized, named in the shop index with its arguments, found by
+ * search_tools and callable by name (hard rule). `call_endpoint` stays in the
+ * core: it is how a saved long result is read.
+ */
+export const VEX_ON_DEMAND: Readonly<Record<string, string>> = {
+  list_capabilities:
+    'qué puede hacer esta persona y qué datos pide un proceso; {} o {domain, action}',
+  write_endpoint:
+    'crear, cambiar o borrar en una ruta de list_endpoints cuando no hay herramienta propia; {path, method, body}',
+};
+
+/**
+ * What a lean turn takes out of the fixed core. `read_attachment` is an
+ * operational tool: the index already lists it, and it is loaded from the
+ * start when the message brings a file.
+ */
+export const LEAN_OFF_CORE: ReadonlySet<string> = new Set([
+  ...Object.keys(VEX_ON_DEMAND),
+  'read_attachment',
+]);
+
+/** Vex: how many tools one message preloads. The rest is asked for. */
+export const VEX_PREFETCH = {
+  /** The message reads as a question: reads and blocks, never a write. */
+  question: 5,
+  /** The message orders a change, or it is not clear that it only asks. */
+  change: 6,
+  /** Each new plan step. */
+  planStep: 3,
+  /** search_tools lists up to five and loads these; the others by name. */
+  search: 3,
+  /** Reloaded from the recent messages, with what usually comes next. */
+  history: 6,
+} as const;
+
+const ASKS =
+  /[¿?]|\b(cuant[oa]s?|cual(es)?|quien(es)?|muestra(me)?|muestrame|lista(me)?|dame|dime|analiza(me)?|compara(me|los|las)?|resumen|revisa(me)?|explica(me)?|explicame|reporte|informe|cruza)\b/;
+/** «créame», «bórralo», «envíaselo», «ponerles»: pronouns glued to the order. */
+const PRONOUNS = '(?:me|te|se|nos)?(?:l[aeo]s?)?';
+/** Orders, without accents; the pronouns are added to every one of them. */
+const ORDER_FORMS = [
+  'crear?|registr[ao]r?|sub[ei]r?|baj[ae]r?|cambi[ae]r?|ajust[ae]r?|cuadr[ae]r?|prepar[ae]r?',
+  'pon(?:er)?|agreg(?:ar?|ue)|anad(?:e|ir)|quitar?|borrar?|eliminar?|archivar?|cierra|cerrar|abre|abrir',
+  'pagar?|cobrar?|mandar?|enviar?|emit(?:e|ir)|facturar?|anular?|cancelar?|devuelve|devolver|reembolsar?',
+  'mueve|mover|asignar?|aprueba|aprobar|rechazar?|haz|hacer|hagas?|guardar?|actualizar?|corrige|corregir',
+  'recuerda|anotar?|programar?|activar?|desactivar?|configurar?|conectar?|importar?|cargar?|etiquetar?',
+  'marcar?|convierte|convertir|trasladar?|despachar?|recib(?:e|ir)|ayuda|vender?|agendar?|reservar?',
+  'sacar?|arreglar?|completar?',
+].join('|');
+/**
+ * «¿me creas…?». Only forms that are not also a noun: «facturas», «reservas»,
+ * «marcas» or «cargas» appear in plain questions.
+ */
+const ORDER_AS_REQUEST =
+  'creas|registras|quitas|agregas|borras|eliminas|cambias|ajustas|envias|mandas|pones|anulas|cancelas|actualizas';
+const ORDERS = new RegExp(
+  `\\b(?:(?:${ORDER_FORMS})${PRONOUNS}|${ORDER_AS_REQUEST}|quiero|necesito|puedes|podrias)\\b`,
+);
+/** Verbs that ask to be told or shown something: they are not an order. */
+const TELLS =
+  'busca|mira|muestra|ensena|lista|dime|dame|cuenta|explica|analiza|compara|revisa|calcula|resume|consulta|verifica|detalla|describe|ordena|agrupa|filtra|suma|cruza|estima|proyecta';
+/**
+ * «¿me apruebas…?», «¿le subes…?», «¿la cierras?»: a pronoun and a verb in the
+ * second person, whatever the verb. «las»/«los» stay out: they are articles.
+ */
+const REQUEST = new RegExp(
+  `\\b(?:me|te|nos|les?|l[ao])(?: l[aeo]s?)? (?!(?:${TELLS}|dice|da|ayuda|recomienda|sugiere|aconseja|debe)s\\b|(?:demas|antes|despues|menos|ademas|entonces)\\b)[a-z]{3,}[ae]s\\b`,
+);
+/** What is given to a customer: «dame un informe» asks, «dame un cupón» orders. */
+const GIVEN =
+  'cupon|descuento|rebaja|bono|promocion|cita|turno|reserva|enlace|link';
+/**
+ * Orders the shapes above miss. Each one is tied to its context because the
+ * bare word is also a question: «¿quién compra más?», «dale, ¿cuánto vendí?»,
+ * «¿cuánto podemos gastar?», «¿los clientes?».
+ */
+const ORDERS_IN_CONTEXT = new RegExp(
+  [
+    // «¿podemos aplicar un descuento?», not «¿podemos ver…?».
+    `(?<!\\b(?:cuant[oa]s?|que|como|cuando|donde) )\\bpodemos (?!(?:${TELLS}|mostra|ve|sabe)r\\b)[a-z]+r(?:l[aeo]s?)?\\b`,
+    // «¿y si le subimos 5 %?»
+    '\\b(?:y|que tal) si (?:se )?l[aeo]s? [a-z]{2,}[aei]mos\\b',
+    // «¿los apruebas?»: verbs that are not also a plural noun.
+    '\\bl[ao]s (?:apruebas|publicas|subes|cierras|rechazas|archivas|mueves|pagas|cobras|pasas|asignas|despachas|duplicas|imprimes)\\b',
+    // «dame un cupón», «dale descuento a Ana», «dale 10 % a Ana».
+    `\\bda(?:me|nos|les?)(?: un[oa]?)? (?:(?:${GIVEN})\\b|\\d+(?:[.,]\\d+)? ?%)`,
+    // «pídele 20 al proveedor», «cómpralas».
+    '\\b(?:pide|compra)(?:me|nos|se)?l[aeo]s?\\b|\\b(?:pide|compra)(?:me|nos)\\b',
+    // «si hay menos de 10 pide 20 más», «si no, compra más».
+    '\\bsi (?:no|hay|quedan?|faltan?)\\b[^.;?!]{0,40}\\b(?:pide|compra) (?:mas|\\d+|otr[oa]s?)\\b',
+  ].join('|'),
+);
+/** First words that end like an imperative and are not one. */
+const NOT_IMPERATIVE =
+  'cuales|para|hasta|sobre|entre|desde|durante|ante|contra|ayer|ahora|donde|fuera|cerca|sale|sabe|existe|hace|tiene|queda|falta|esta|este|cada|que|caja|mesa|sede|bodega|venta|compra|nomina';
+/**
+ * The message starts by ordering, whatever the verb: «edita la lista…»,
+ * «transfiere 5 unidades…», «dame de alta…». The shape is a word ending like an
+ * imperative or an infinitive plus an article, «a» or a number; a noun is
+ * followed by «de» («venta de hoy») and does not match.
+ */
+const STARTS_ORDERING = new RegExp(
+  '^[^a-z0-9]*(?:(?:hola|oye|vex|buen[oa]s|dias|tardes|noches|gracias|listo|ok|por favor|porfa)[^a-z0-9]+)*' +
+    '(?:da(?:me|les?|nos|r|rles?)? de (?:alta|baja)\\b|' +
+    `(?!(?:(?:${TELLS}|mostra)r?${PRONOUNS}|${NOT_IMPERATIVE})\\b)` +
+    '[a-z]{2,}(?:[ae]|[aei]r)(?:(?:me|se|nos)?l[aeo]s?\\b| (?:el|la|los|las|un|una|unos|unas|al?|\\d+)\\b))',
+);
+
+/**
+ * Whether the message reads as a question. It decides LOADING, never
+ * permission: a wrong «yes» leaves the write out of the first list, still
+ * callable by its name in the same round.
+ *
+ * It recognises common order shapes, not every order. Known misses: a bare
+ * verb inside a question («¿cierras la caja?») and an order with an unlisted
+ * verb after a query («revisa la orden 12 y confírmala», «¿cuánto vendí ayer?
+ * Liquida la nómina»). Do not chase them
+ * verb by verb: each one costs at most a round to load the tool.
+ */
+export function onlyAsks(message: string): boolean {
+  const text = message
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return (
+    ASKS.test(text) &&
+    ![ORDERS, REQUEST, ORDERS_IN_CONTEXT, STARTS_ORDERING].some((order) =>
+      order.test(text),
+    )
+  );
+}
+
+/**
+ * Append-only order of the offered list inside one turn: what was already
+ * offered keeps its place and the new goes last, so the part the provider has
+ * cached stays byte-identical. Names no longer offered simply drop out.
+ */
+export function keepOfferedOrder(
+  previous: readonly string[] | undefined,
+  names: readonly string[],
+): string[] {
+  if (!previous?.length) return [...names];
+  const current = new Set(names);
+  const kept = previous.filter((name) => current.has(name));
+  const known = new Set(kept);
+  return [...kept, ...names.filter((name) => !known.has(name))];
+}
+
+/**
  * F10/T61: progressive discovery switch. Off by default; with it off the core,
  * the turn tool list and the `describe_tool` registration are exactly the
  * pre-F10 ones. Read at call time so a test or a restart flips it.

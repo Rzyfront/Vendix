@@ -17,8 +17,10 @@ import { currentRequestUserId } from '../queue/job-origin';
 import { PlatformIncidentService } from '../incidents/platform-incident.service';
 import {
   PLATFORM_INCIDENT_REPORTED_EVENT,
+  type PlatformIncidentInput,
   type PlatformIncidentReportedEvent,
 } from '../incidents/platform-incident.types';
+import { PROVIDER_OUTAGE_KEY } from '../queue/provider-hold';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { PlatformOrgService } from '../services/platform-org.service';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -36,6 +38,7 @@ import {
   severityOf,
 } from './platform-alert-format';
 import {
+  isAiFailure,
   PLAN_LIMIT_CODES,
   canEscalate,
   classifyPlanLimit,
@@ -89,9 +92,14 @@ const PLAN_LIMIT_ERROR_TYPES = Object.keys(PLAN_LIMIT_CODES);
  * avisa de una venta pagada sin factura o de una entidad fiscal inconsistente;
  * eso no se arregla solo porque deje de repetirse. Mientras siga la condición
  * queda una sola alerta y un solo ticket; se cierra a mano o al cerrar el
- * ticket.
+ * ticket. `ai_provider` (QUI-1478) la cierra su propia revisión. `ai_topup`
+ * (QUI-1475) es dinero por devolver: la cierra quien lo devuelve.
  */
-const PERSISTENT_CONDITION_SOURCES = ['fiscal'];
+const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider', 'ai_topup'];
+/** Se avisan una sola vez y nada los repite: si el aviso no salió, se reenvía. */
+const RESENT_SOURCES = ['ai_provider', 'ai_topup'];
+/** Espera antes de reenviar uno de esos avisos. */
+const RESEND_AFTER_MS = 2 * 60_000;
 
 const SEVERITY_RANK: Record<PlatformAlertSeverity, number> = {
   info: 0,
@@ -488,13 +496,24 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     if (alert.ticket_number && alert.source !== 'incident') {
       await this.syncTicketRepetitions(alert);
     }
-    if (alert.severity === 'critical' || resolution === 'manual') {
+    // QUI-1478: un aviso del proveedor de IA siempre dice cuándo terminó, salvo
+    // que lo reemplace uno más urgente del mismo problema.
+    const announces =
+      alert.severity === 'critical' ||
+      resolution === 'manual' ||
+      alert.source === 'ai_provider';
+    if (announces && resolution !== 'superseded') {
       await this.telegram.send(
         formatResolutionMessage(alert, resolution, this.settings.envLabel),
         { replyToMessageId: alert.telegram_message_id },
       );
     }
     return alert;
+  }
+
+  /** ¿Sigue abierto el episodio de una clave de agrupación? */
+  async isGroupOpen(groupKey: string): Promise<boolean> {
+    return (await this.findOpen(fingerprintOf(groupKey))) !== null;
   }
 
   /** Cierra el episodio abierto de una clave de agrupación, si lo hay. */
@@ -598,6 +617,55 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         await this.syncTelegram(alert);
       }
     }
+
+    await this.resendUnsentAlerts(now);
+  }
+
+  /**
+   * QUI-1478: un aviso de `RESENT_SOURCES` se abre una sola vez y nada lo
+   * repite. Si Telegram, el ticket y el correo fallaron en ese momento (o el
+   * proceso murió a mitad), aquí se intenta de nuevo hasta que salga.
+   */
+  private async resendUnsentAlerts(now: Date): Promise<void> {
+    const unsent = await this.prisma.platform_alerts.findMany({
+      where: {
+        status: 'open',
+        source: { in: RESENT_SOURCES },
+        // Quien la abrió puede estar enviándola todavía.
+        first_seen_at: { lt: new Date(now.getTime() - RESEND_AFTER_MS) },
+      },
+      take: SWEEP_BATCH,
+    });
+    for (const alert of unsent) {
+      const data: Prisma.platform_alertsUpdateInput = {};
+      if (alert.severity === 'critical' && !alert.ticket_number) {
+        // No repite correo ni ticket: `report` recuerda los que ya salieron.
+        const ticketNumber = await this.openIncident(alert);
+        if (ticketNumber) data.ticket_number = ticketNumber;
+      } else if (alert.severity === 'critical') {
+        // El ticket se abrió, pero su correo pudo fallar.
+        await this.incidents.resendOwedEmail(await this.incidentOf(alert));
+      }
+      if (!alert.telegram_message_id && this.telegram.isEnabled()) {
+        const messageId = await this.telegram.send(
+          formatAlertMessage(
+            alert,
+            this.settings.envLabel,
+            await this.contextOf(alert),
+          ),
+        );
+        if (messageId) {
+          data.telegram_message_id = messageId;
+          data.notified_occurrences = alert.occurrences;
+        }
+      }
+      if (Object.keys(data).length > 0) {
+        await this.prisma.platform_alerts.update({
+          where: { id: alert.id },
+          data,
+        });
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -655,10 +723,50 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     current.lastAt = next.lastAt;
   }
 
+  /**
+   * QUI-1478: con el proveedor de IA caído, las demás fallas de IA suman
+   * repeticiones y tiendas afectadas a ESE aviso, que ya dice la causa y qué
+   * hacer, en vez de abrir uno por trabajo.
+   */
+  private async groupUnderOutage(
+    observation: Observation,
+  ): Promise<PlatformAlertRow | null> {
+    if (!isAiFailure(observation.event)) return null;
+    try {
+      const outage = await this.redis.get(PROVIDER_OUTAGE_KEY);
+      const open = outage ? await this.findOpen(fingerprintOf(outage)) : null;
+      if (!open) return null;
+      const stores = new Set([
+        ...open.affected_store_ids,
+        ...observation.storeIds,
+      ]);
+      const alert = await this.prisma.platform_alerts.update({
+        where: { id: open.id },
+        data: {
+          occurrences: { increment: observation.count },
+          last_seen_at:
+            observation.lastAt > open.last_seen_at
+              ? observation.lastAt
+              : open.last_seen_at,
+          affected_store_ids: [...stores].slice(0, MAX_AFFECTED_STORES),
+        },
+      });
+      await this.syncTelegram(alert);
+      return alert;
+    } catch (error) {
+      this.logger.warn(
+        `Falla de IA sin agrupar: ${(error as Error)?.message}`,
+      );
+      return null;
+    }
+  }
+
   /** Inserta o suma al episodio abierto y dispara los avisos que tocan. */
   private async persist(
     observation: Observation,
   ): Promise<PlatformAlertRecordResult> {
+    const grouped = await this.groupUnderOutage(observation);
+    if (grouped) return { alert: grouped, opened: false };
     const { fingerprint, event, count, lastAt } = observation;
     const details: Prisma.InputJsonObject = {
       ...(event.details as Record<string, string | number | boolean>),
@@ -819,12 +927,17 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
 
   /** Ticket + correo a soporte de QUI-1009: uno por episodio. */
   private async openIncident(alert: PlatformAlertRow): Promise<string | null> {
+    const result = await this.incidents.report(await this.incidentOf(alert));
+    return result.ticketNumber;
+  }
+
+  private async incidentOf(alert: PlatformAlertRow): Promise<PlatformIncidentInput> {
     const platformOrgId = await this.platformOrg
       .getPlatformOrganizationId()
       .catch(() => null);
     const source = SOURCE_LABELS[alert.source] ?? alert.source;
     const context = await this.contextOf(alert);
-    const result = await this.incidents.report({
+    return {
       dedupeKey: `api-monitor:alert:${alert.id}`,
       source: API_MONITOR_INCIDENT_SOURCE,
       severity: 'critical',
@@ -851,8 +964,7 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
       userId: null,
       errorCode: alert.error_type,
       correlationId: `alerta-${alert.id}`,
-    });
-    return result.ticketNumber;
+    };
   }
 
   /** «Repeticiones: N» del ticket que abrió el bot, al día. */

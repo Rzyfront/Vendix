@@ -326,6 +326,7 @@ function setup() {
     (reference: string, cents: number, currency: string) => `${reference}|${cents}|${currency}`,
   );
   const planAdvice = { forOffers: jest.fn(async () => ({})) };
+  const alerts = { capture: jest.fn() };
   const service = new AiTopupService(
     db.prisma,
     platformGw as any,
@@ -333,8 +334,9 @@ function setup() {
     factory as any,
     new AiTopupOffersService(db.prisma),
     planAdvice as any,
+    alerts as any,
   );
-  return { ...db, service, wompiProcessor, client, platformGw, factory, planAdvice };
+  return { ...db, service, alerts, wompiProcessor, client, platformGw, factory, planAdvice };
 }
 
 describe('AiTopupService.purchase — charge and credit', () => {
@@ -1206,8 +1208,33 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     });
   });
 
+  it('a payment made twice tells support once, however many times Wompi repeats it', async () => {
+    const { service, client, rows, alerts } = setup();
+    await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+    await service.handleWebhookEvent(rows[0].reference, later);
+    expect(alerts.capture).not.toHaveBeenCalled();
+
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [...txn('APPROVED').data, ...txn('APPROVED', { id: 'txn-extra' }).data],
+    } as any);
+    await service.handleWebhookEvent(rows[0].reference, later);
+    await service.handleWebhookEvent(rows[0].reference, later);
+
+    expect(alerts.capture).toHaveBeenCalledTimes(1);
+    expect(alerts.capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'ai_topup',
+        severity: 'critical',
+        storeId: 1,
+        groupKey: `ai_topup|double_approval|${rows[0].id}`,
+        details: expect.objectContaining({ 'Pagos por devolver': 1, 'Valor de la recarga': 25_000 }),
+      }),
+    );
+  });
+
   it('two approvals found at once: one is credited and the other is kept for support', async () => {
-    const { service, client, rows } = setup();
+    const { service, client, rows, alerts } = setup();
     await service.purchase(1, window(), T0);
     client.getTransactionsByReference.mockResolvedValue({
       data: [...txn('APPROVED').data, ...txn('APPROVED', { id: 'txn-extra' }).data],
@@ -1219,6 +1246,7 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
       gateway_transaction_id: 'txn-w',
       metadata: { extra_approvals: ['txn-extra'] },
     });
+    expect(alerts.capture).toHaveBeenCalledTimes(1);
     expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
   });
 
@@ -1318,7 +1346,7 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
       const { Logger } = jest.requireActual('@nestjs/common');
       const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       try {
-        const { service, client, rows } = await returned();
+        const { service, client, rows, alerts } = await returned();
         client.getTransactionsByReference.mockResolvedValue(both('VOIDED', 'APPROVED'));
         await service.handleWebhookEvent(rows[0].reference, at(2));
 
@@ -1330,6 +1358,7 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
         expect(
           errorSpy.mock.calls.some((c) => String(c[0]).includes('AI_TOPUP_DOUBLE_APPROVAL')),
         ).toBe(true);
+        expect(alerts.capture).toHaveBeenCalledTimes(1);
         expect((await service.getActiveBalance(1, at(2))).tokens).toBe(0);
 
         // Support gives it back: nothing is left to return.

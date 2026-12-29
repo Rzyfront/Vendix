@@ -1,117 +1,88 @@
-import { EmbeddingEventsListener } from './embedding-events.listener';
+import {
+  EmbeddingEventsListener,
+  ORDER_COMMIT_WAIT_MS,
+} from './embedding-events.listener';
 
-describe('EmbeddingEventsListener - products.bulk_updated', () => {
+/** QUI-1478: the event only says WHICH record changed; the text is read later. */
+describe('EmbeddingEventsListener', () => {
   let listener: EmbeddingEventsListener;
   let queue: { add: jest.Mock; addBulk: jest.Mock };
-  let prisma: { products: { findMany: jest.Mock } };
 
   beforeEach(() => {
     queue = {
       add: jest.fn().mockResolvedValue({}),
       addBulk: jest.fn().mockResolvedValue([]),
     };
-    prisma = { products: { findMany: jest.fn() } };
-    listener = new EmbeddingEventsListener(queue as any, prisma as any);
+    listener = new EmbeddingEventsListener(queue as any);
   });
 
-  it('relee con filtro store_id e ids y encola N jobs con el contenido compuesto', async () => {
-    prisma.products.findMany.mockResolvedValue([
-      {
-        id: 1,
-        name: 'Harina',
-        description: 'Fina',
-        product_categories: [{ categories: { name: 'Despensa' } }],
-      },
-      { id: 2, name: 'Arroz', description: null, product_categories: [] },
-    ]);
+  const queued = () => queue.addBulk.mock.calls.flatMap(([jobs]) => jobs);
 
+  it('una edición masiva encola un job por producto, sin repetidos', async () => {
     await listener.handleProductsBulkUpdated({
       store_id: 9,
-      organization_id: 3,
       product_ids: [1, 2, 2],
     });
-
-    const where = prisma.products.findMany.mock.calls[0][0].where;
-    expect(where).toEqual(
-      expect.objectContaining({ store_id: 9, id: { in: [1, 2] } }),
-    );
-    expect(where.state).toEqual({ not: 'archived' });
-
     expect(queue.addBulk).toHaveBeenCalledTimes(1);
-    const jobs = queue.addBulk.mock.calls[0][0];
-    expect(jobs).toHaveLength(2);
-    expect(jobs[0]).toEqual({
+    expect(queued()).toHaveLength(2);
+    expect(queued()[0]).toEqual({
       name: 'embed',
       data: {
         store_id: 9,
-        organization_id: 3,
         entity_type: 'product',
         entity_id: 1,
-        content: 'Harina. Fina. Category: Despensa',
         triggered_by_user_id: null,
         source: 'event:products.bulk_updated',
       },
-      opts: expect.objectContaining({
-        attempts: 2,
-        removeOnComplete: { count: 500 },
-        removeOnFail: { count: 100 },
-      }),
+      opts: expect.objectContaining({ attempts: 5 }),
     });
-    expect(jobs[1].data.content).toBe('Arroz');
   });
 
-  it('no consulta ni encola con la lista vacía', async () => {
-    await listener.handleProductsBulkUpdated({
-      store_id: 9,
-      organization_id: 3,
-      product_ids: [],
-    });
-    expect(prisma.products.findMany).not.toHaveBeenCalled();
-    expect(queue.addBulk).not.toHaveBeenCalled();
-  });
-
-  it('un error del queue no se propaga', async () => {
-    prisma.products.findMany.mockResolvedValue([
-      { id: 1, name: 'Harina', description: null, product_categories: [] },
+  it('un cambio de cliente también se indexa', async () => {
+    const event = { store_id: 9, customer_id: 4 } as any;
+    await listener.handleCustomerUpdated(event);
+    await listener.handleCustomerContactChanged(event);
+    expect(
+      queued().map((job) => [job.data.entity_type, job.data.entity_id]),
+    ).toEqual([
+      ['customer', 4],
+      ['customer', 4],
     ]);
-    queue.addBulk.mockRejectedValue(new Error('redis down'));
-
-    await expect(
-      listener.handleProductsBulkUpdated({
-        store_id: 9,
-        organization_id: 3,
-        product_ids: [1],
-      }),
-    ).resolves.toBeUndefined();
   });
 
-  it('un error de lectura no se propaga', async () => {
-    prisma.products.findMany.mockRejectedValue(new Error('db down'));
-    await expect(
-      listener.handleProductsBulkUpdated({
-        store_id: 9,
-        organization_id: 3,
-        product_ids: [1],
-      }),
-    ).resolves.toBeUndefined();
+  it('una orden espera a que la venta quede guardada; un producto no', async () => {
+    await listener.handleOrderCreated({ store_id: 9, order_id: 5 });
+    await listener.handleProductCreated({ store_id: 9, product_id: 6 });
+    const [order, product] = queued();
+    expect(order.opts).toMatchObject({
+      attempts: 5,
+      delay: ORDER_COMMIT_WAIT_MS,
+    });
+    expect(product.opts.delay).toBeUndefined();
+  });
+
+  it('no encola con la lista vacía ni sin tienda', async () => {
+    await listener.handleProductsBulkUpdated({ store_id: 9, product_ids: [] });
+    await listener.handleOrderCreated({
+      store_id: undefined as any,
+      order_id: 1,
+    });
     expect(queue.addBulk).not.toHaveBeenCalled();
   });
-});
 
-describe('EmbeddingEventsListener - expense.approved', () => {
+  it('un error de la cola no se propaga al cambio que lo disparó', async () => {
+    queue.addBulk.mockRejectedValue(new Error('redis down'));
+    await expect(
+      listener.handleProductUpdated({ store_id: 9, product_id: 1 }),
+    ).resolves.toBeUndefined();
+  });
+
   it('un documento soporte de la plataforma no indexa el gasto de una tienda con el mismo id', async () => {
-    const findFirst = jest.fn();
-    const add = jest.fn();
-    const listener = new EmbeddingEventsListener(
-      { add } as any,
-      { expenses: { findFirst } } as any,
-    );
     await listener.handleExpenseSettled({
-      store_id: undefined as any,
+      store_id: 9,
       expense_id: 7,
       expense_kind: 'vendor_support_document',
     });
-    expect(findFirst).not.toHaveBeenCalled();
-    expect(add).not.toHaveBeenCalled();
+    expect(queue.addBulk).not.toHaveBeenCalled();
   });
 });

@@ -47,6 +47,9 @@ function resolveMap(
   const out: Record<string, string | WorkflowAssigneeDef> = {};
   for (const [key, value] of Object.entries(map ?? {})) {
     if (typeof value === 'string') {
+      // A fixed text left blank is an input nobody chose, as if it were not in
+      // the map. A field that resolves to nothing does stay, as ''.
+      if (!value.trim()) continue;
       out[key] = resolveTokens(value, { fields: data, instance });
     } else if (typeof value === 'number' || typeof value === 'boolean') {
       out[key] = String(value);

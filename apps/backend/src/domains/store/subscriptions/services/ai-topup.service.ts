@@ -1,8 +1,9 @@
 import { randomBytes } from 'crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { PlatformAlertService } from '../../../../common/platform-alerts/platform-alert.service';
 import { WompiProcessor } from '../../payments/processors/wompi/wompi.processor';
 import { WompiClientFactory } from '../../payments/processors/wompi/wompi.factory';
 import {
@@ -234,6 +235,7 @@ export class AiTopupService {
     private readonly wompiClientFactory: WompiClientFactory,
     private readonly offers: AiTopupOffersService,
     private readonly planAdvice: AiTopupPlanAdviceService,
+    @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
   // ------------------------------------------------------------------
@@ -543,13 +545,15 @@ export class AiTopupService {
           t.amount_in_cents === this.amountInCents(row),
       );
       if (standing) {
+        const extra = this.extraApprovals(txns, String(standing.id));
+        this.reportExtraApprovals(row, extra);
         await this.prisma.store_ai_topups.updateMany({
           where: { id: row.id, state: 'paid' },
           data: {
             gateway_transaction_id: String(standing.id),
             metadata: {
               ...this.metadataOf(row),
-              extra_approvals: this.extraApprovals(txns, String(standing.id)),
+              extra_approvals: extra,
               returned_transaction_id: row.gateway_transaction_id,
             },
             updated_at: now,
@@ -601,7 +605,7 @@ export class AiTopupService {
     const unchanged = extra.length === known.length && extra.every((id) => known.includes(id));
     if (unchanged && !inProcess && !metadata[AI_TOPUP_RECHECK_OWED]) return;
 
-    if (extra.some((id) => !known.includes(id))) this.logDoubleApproval(row, extra);
+    this.reportExtraApprovals(row, extra);
     const saved = await this.prisma.store_ai_topups.updateMany({
       where: { id: row.id, state: 'reversed', updated_at: row.updated_at },
       data: {
@@ -1071,7 +1075,7 @@ export class AiTopupService {
     const extra = this.extraApprovals(txns, row.gateway_transaction_id);
     const givenBack = txns.length > 0 && this.knownExtraApprovals(row).length > 0;
     if (!extra.length && !givenBack) return;
-    if (extra.length) this.logDoubleApproval(row, extra);
+    this.reportExtraApprovals(row, extra);
     await this.prisma.store_ai_topups.updateMany({
       where: { id: row.id, state: 'paid' },
       data: {
@@ -1081,11 +1085,41 @@ export class AiTopupService {
     });
   }
 
-  private logDoubleApproval(row: TopupRow, extra: string[]): void {
+  /**
+   * Tells support (monitoring bot: Telegram, ticket and e-mail) that the store
+   * paid money that gives no tokens. Only for approvals not noted on the row
+   * yet: the cron and Wompi's repeated webhooks look at the same ones again.
+   */
+  private reportExtraApprovals(row: TopupRow, extra: string[]): void {
+    const known = this.knownExtraApprovals(row);
+    const fresh = extra.filter((id) => !known.includes(id));
+    if (!fresh.length) return;
     this.logger.error(
       `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} state=${row.state} ` +
         `credited=${row.gateway_transaction_id} extra=${extra.join(',')}`,
     );
+    this.alerts?.capture({
+      source: 'ai_topup',
+      process: 'Recargas de IA',
+      errorType: 'ai_topup_double_approval',
+      severity: 'critical',
+      title: `Pago de más en la recarga de IA #${row.id}`,
+      message:
+        'El banco aprobó más de un pago de la misma recarga y lo que sobra no suma tokens. Devuélvelo a la tienda desde Wompi: los pagos salen con la misma referencia.',
+      details: {
+        'Recarga (id)': row.id,
+        'Pagos por devolver': extra.length,
+        'Valor de la recarga': Number(row.amount),
+        Moneda: row.currency,
+      },
+      storeId: row.store_id,
+      groupKey: ['ai_topup', 'double_approval', row.id].join('|'),
+      context: {
+        module: 'Mi Suscripción',
+        action: 'recargar IA',
+        origin: 'ai_topup:double_approval',
+      },
+    });
   }
 
   /** Second payments already noted on the row for support. */
@@ -1433,9 +1467,9 @@ export class AiTopupService {
       if (after.state === 'paid') {
         await this.recordExtraApprovals(after, txns, now);
       } else {
-        this.logger.error(
-          `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} ` +
-            `txns=${approvals.map((t) => t.id).join(',')}`,
+        this.reportExtraApprovals(
+          after,
+          approvals.map((t) => String(t.id)),
         );
       }
     }
