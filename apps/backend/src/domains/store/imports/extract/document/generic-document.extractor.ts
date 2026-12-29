@@ -58,7 +58,7 @@ import {
   usageWithAsked,
   type ImportRereadBatch,
 } from '../../analysis/import-reread-rescue.service';
-import { isClassified } from '../../analysis/ai-table-groups';
+import { aiTablePeers, isClassified } from '../../analysis/ai-table-groups';
 import { dropHalfBatch, isEmptiedTable, withoutEmptied } from '../../analysis/import-half-read';
 import { ImportAiTablesService } from '../../analysis/import-ai-tables.service';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
@@ -70,6 +70,7 @@ import {
   type StagingLayoutOp,
   type StagingRowDoubt,
   type StagingRunRecord,
+  type StagingTableRecord,
 } from '../../staging/staging.types';
 import { decisionColumn } from '../../staging/import-staging-decisions.service';
 import {
@@ -2855,6 +2856,8 @@ class RereadJob extends ReadJob {
     const moved = await this.steady('row limit', () =>
       this.d.staging.closeAiRead(this.runRow as unknown as StagingRunRecord),
     );
+    // The closing is what asks the module of a page nobody classified: without it, the rescue does.
+    if (moved === undefined && this.unclassified.size) throw new Error('IMPORT_REREAD_NOT_CLOSED');
     return moved ? { outcome: 'paused' } : { outcome: 'read' };
   }
 
@@ -3340,12 +3343,22 @@ class RereadJob extends ReadJob {
     return swap;
   }
 
-  /** Neither the cascade nor the person ever said, or was asked, where the page goes. */
+  /**
+   * Neither the cascade nor the person ever said, or was asked, where the page
+   * goes. One question speaks for all the pages of its group, and one that was
+   * withdrawn (its pages were left out) was asked all the same (u5-43).
+   */
   private async isUnseen(old: readonly StagedPageTable[]): Promise<boolean> {
     if (old.some(({ table }) => table.target_key || isClassified(table) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status))) return false;
     if (!old.length) return true;
+    const tables = (await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    const group = old.flatMap(({ table }) => [table.id, ...aiTablePeers(tables, table).map((t) => t.id)]);
     const asked = await this.d.prisma.import_decisions.count({
-      where: { run_id: this.runRow.id, table_id: { in: old.map(({ table }) => table.id) }, kind: 'target', status: { not: 'obsolete' } },
+      where: { run_id: this.runRow.id, table_id: { in: group }, kind: 'target' },
     });
     return asked === 0;
   }

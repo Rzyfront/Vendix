@@ -419,6 +419,24 @@ describe('ImportRereadRescueService (u4-06)', () => {
     expect(w.hooks.afterMove).toHaveBeenCalledTimes(1);
   });
 
+  it('una página nueva sin módulo: el rescate no la devuelve a revisión sin su pregunta (u5-43)', async () => {
+    const w = build();
+    const table = w.db.insert('import_tables', { run_id: 1, store_id: STORE, organization_id: ORG, source_id: 11, table_key: 'ai-p3', status: 'pending', target_key: null, row_count: 1, column_map: [{ column_index: 0, header: 'Producto' }] });
+    w.db.insert('import_staging_rows', { run_id: 1, store_id: STORE, organization_id: ORG, table_id: table.id, row_number: 1, row_ref: '11:ai-p3:f1', raw: { cells: ['nuevo 3'] } });
+    const closing = jest.spyOn(ImportStagingWriterService.prototype, 'closeAiRead').mockRejectedValue(new Error('db down'));
+    const ensure = jest.spyOn(w.decisions, 'ensure').mockRejectedValue(new Error('db down'));
+    try {
+      await w.sweep();
+      expect(w.run.status).toBe('analyzing');
+      ensure.mockRestore();
+      await w.sweep();
+    } finally {
+      closing.mockRestore();
+    }
+    expect(w.run).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+    expect(w.db.rows('import_decisions', { status: 'open' }).map((d) => [d.kind, d.table_id])).toEqual([['target', table.id]]);
+  });
+
   it('u6-23: la revisión de las otras páginas de la factura quedó a medias: la tabla no vuelve como revisada con el mismo número de filas', async () => {
     const w = build();
     // Page 1 was replaced in an earlier batch; table 2 kept its rows and its count.

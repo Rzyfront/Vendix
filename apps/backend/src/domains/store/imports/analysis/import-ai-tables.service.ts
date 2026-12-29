@@ -105,7 +105,10 @@ export class ImportAiTablesService {
       }
       // The person left out the ones there were, or is already being asked.
       if (group.some(isLeftOutByPerson) || asking.size) continue;
-      const [first, ...rest] = fresh;
+      // Nothing to look at, nor to charge, in a page left without rows (u5-43).
+      const first = await this.firstWithRows(run.id, fresh);
+      if (!first) continue;
+      const rest = fresh.filter((t) => t !== first);
       try {
         const { k_bad_answers, k_stopped } = await this.runCascade(run, first, fresh, sources.get(first.source_id), previous);
         previous = { k_bad_answers, ...(k_stopped && STOPS_THE_PASS.includes(k_stopped) ? { k_stopped } : {}) };
@@ -178,6 +181,13 @@ export class ImportAiTablesService {
       });
       table.column_map = column_map as unknown as AiTable['column_map'];
     }
+  }
+
+  private async firstWithRows(runId: number, tables: readonly AiTable[]): Promise<AiTable | undefined> {
+    for (const table of tables) {
+      if ((await this.prisma.import_staging_rows.count({ where: { run_id: runId, table_id: table.id } })) > 0) return table;
+    }
+    return undefined;
   }
 
   /** The same cascade of the spreadsheets, over one table that speaks for its group. */

@@ -2578,6 +2578,21 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       });
     });
 
+    it('una página nueva sin clasificar y sin poder cerrar la lectura: pasa al rescate, no queda sin módulo ni pregunta (u5-43)', async () => {
+      const { h, read } = rereading([batch([3])], ok());
+      h.source(11).pages_failed_ai = [{ page: 3, code: 'provider_error' }];
+      (h.reader as any).aiTables = { classify: jest.fn().mockRejectedValue(new Error('db down')) };
+      jest.spyOn(ImportStagingWriterService.prototype, 'closeAiRead').mockRejectedValue(new Error('db down'));
+      try {
+        await expect(read()).rejects.toThrow('IMPORT_REREAD_NOT_CLOSED');
+      } finally {
+        jest.restoreAllMocks();
+      }
+      // The paid answer is not lost.
+      expect(h.batches(11)).toMatchObject([{ status: 'saved', pages: [3] }]);
+      expect(h.db.rows('import_staging_rows').map((r) => r.raw.cells[0])).toEqual(['Producto pág 3']);
+    });
+
     describe('una página que falló y ahora se lee (§7.6)', () => {
       const failedPage = (h: ReturnType<typeof setup>) => {
         h.source(11).pages_failed_ai = [{ page: 3, code: 'provider_error' }];

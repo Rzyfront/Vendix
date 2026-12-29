@@ -1041,7 +1041,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect(await targetsOf(theirs)).toHaveLength(1);
     });
 
-    it('volver a leer la página de una pregunta que se retiró no la clasifica otra vez (u5-43)', async () => {
+    it('volver a leer las páginas de una pregunta que sigue abierta no las clasifica otra vez (u5-43)', async () => {
       printed = unclear;
       const run = await imported(a, { 'factura.pdf': scanned(2) });
       expect(await cards(run)).toHaveLength(1);
@@ -1049,6 +1049,52 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       for (const n of [1, 2]) await reread(a, run, n);
       expect(cascade).not.toHaveBeenCalled();
       expect(await cards(run)).toHaveLength(1);
+    });
+
+    it('excluir las páginas retira su pregunta; al volver a leerlas preguntan una sola vez y no se clasifican otra vez; dos tiendas (u5-43)', async () => {
+      printed = unclear;
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      const theirs = await imported(b, { 'factura.pdf': scanned(2) });
+      const before = await everything(b);
+      const run = await imported(a, { 'factura.pdf': scanned(2) });
+      expect(await cards(run)).toHaveLength(1);
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [1, 2] }));
+      expect(await cards(run)).toHaveLength(0);
+      expect(await cards(run, 'target', 'obsolete')).toHaveLength(1);
+
+      // Today nobody can ask for a page that was left out; its mark goes, so the reader does get it.
+      await expect(reread(a, run, 2)).rejects.toMatchObject({ errorCode: 'IMPORT_AI_RANGE_INVALID' });
+      const { ai_batches } = await db().import_sources.findUniqueOrThrow({ where: { id: source.id } });
+      await db().import_sources.update({ where: { id: source.id }, data: { ai_batches: ai_batches.filter((b: Row) => b.status !== 'excluded') } });
+      cascade.mockClear();
+      // The question was over the page 1: the 2 never had one of its own.
+      for (const n of [2, 1]) {
+        await reread(a, run, n);
+        expect(await cards(run)).toHaveLength(1);
+      }
+
+      expect(cascade).not.toHaveBeenCalled();
+      expect((await rowsOf(run)).length).toBe(4);
+      await answer(a, run, (await cards(run))[0], 'purchase_orders');
+      expect((await tablesOf(run)).filter((t) => t.status !== 'skipped').map((t) => t.target_key)).toEqual(['purchase_orders', 'purchase_orders']);
+      expect(await everything(b)).toBe(before);
+      expect(await cards(theirs)).toHaveLength(1);
+    });
+
+    it('al leer una página nueva, la factura que se dejó por fuera, ya sin filas, no se manda a clasificar (u5-43)', async () => {
+      printed = (page) => (page === 3 ? { headers: [], no_table: true } : { headers: UNCLEAR, header: invoice('FE-100') });
+      const failing = jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      const run = await imported(a, { 'facturas.pdf': scanned(3) });
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [1, 2] }));
+      failing.mockRestore();
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run');
+
+      printed = () => ({ headers: UNCLEAR, header: invoice('FE-200') });
+      await reread(a, run, 3);
+
+      expect(cascade.mock.calls.map(([input]) => input.tables.map((t) => t.table_key))).toEqual([['ai-p3']]);
     });
 
     it('«Seguir sin IA» quita la página a medias que tenía la única pregunta: las que quedan preguntan; dos tiendas (u5-43)', async () => {
