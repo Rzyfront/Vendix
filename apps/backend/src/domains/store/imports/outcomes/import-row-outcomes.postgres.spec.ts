@@ -24,6 +24,7 @@ import {
 } from '../runs/import-run.pg-fixtures-spec';
 import { ImportReportsService } from '../reports/import-reports.service';
 import { ImportRowOutcomesService } from './import-row-outcomes.service';
+import { recordItemRows } from '../adapters/accounting/accounting-table-reader';
 import { countTaxesNotChanged, saveLoadedRows, settleRowOutcomes, writeOutcomesOutsideTheLoad } from './import-row-outcomes.store';
 
 /**
@@ -505,6 +506,40 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       expect((await runRow(h, run.id)).counters).toMatchObject({ created: 100, errors: 150 });
       const { public_id } = await as(h.a, () => env.control.retryErrors(run.public_id));
       expect((await h.tx.import_runs.findFirstOrThrow({ where: { public_id, store_id: h.a.store_id } })).row_count).toBe(150);
+    });
+  });
+
+  it('guardar en su ítem las filas de un asiento grande lee solo esas filas, no las de todas las tiendas (u5-38)', async () => {
+    await withTwoStores(async (h) => {
+      const n = 5_000;
+      const stage = (store: typeof h.a, spec: { run: { id: number }; table: unknown }, count: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status, data)
+           SELECT $1, $2, $3, $4, 'big:' || n, n, 'create', 'valid', jsonb_build_object('n', n) FROM generate_series(1, ${count}) n`,
+          spec.run.id, store.store_id, store.organization_id, spec.table,
+        );
+      const [other, spec] = [await setupRun(h, h.b, []), await setupRun(h, h.a, [])];
+      // As after an upload: the statistics only know the other store. Undone with the transaction.
+      await stage(h.b, other, 300);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      await stage(h.a, spec, n);
+      const [item] = await h.tx.$queryRawUnsafe<{ id: bigint }[]>(
+        `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, row_ref, entity, entity_id, action, movement, undo_mode)
+         VALUES ($1, $2, $3, $4, 'big:1', 'opening_balances', 1, 'posted', 'opening_balance', 'exact') RETURNING id`,
+        spec.run.id, h.a.store_id, h.a.organization_id, spec.table,
+      );
+      const rows = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY id DESC', spec.table);
+      const strange = await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 LIMIT 3', other.table);
+      /** Rows of whole-table reads in this transaction. */
+      const walked = async (): Promise<number> =>
+        (await h.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT seq_tup_read::int AS n FROM pg_stat_xact_user_tables WHERE relid = 'import_staging_rows'::regclass`))[0].n;
+      const before = await walked();
+      await recordItemRows(h.tx as any, h.a.store_id, [...strange, ...rows].map(({ id }) => ({ item_id: item.id, row_id: Number(id) })));
+      expect(await walked()).toBe(before);
+      const [saved] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT jsonb_array_length(normalized_row)::int AS n, normalized_row -> 0 AS first, normalized_row -> -1 AS last FROM import_run_items WHERE id = $1`, item.id);
+      // In the order of the file, and nothing of the other store.
+      expect(saved).toEqual({ n, first: { row_ref: 'big:1', data: { n: 1 } }, last: { row_ref: `big:${n}`, data: { n } } });
     });
   });
 
