@@ -210,6 +210,39 @@ describe('PlatformInvoicePaymentsService', () => {
     expect(evidences[1].metadata.paid_at).toBe('2026-10-01');
   });
 
+  it('without knowing if the month is closed, no payment is saved', async () => {
+    const { service, emitter, client, evidences } = build({ total: 1000 });
+    client.fiscal_periods.findFirst.mockRejectedValue(new Error('sin conexión'));
+    await expect(
+      service.registerPayment(7, dto(1000), null, { bookInOpenMonth: true }),
+    ).rejects.toThrow('sin conexión');
+    expect(evidences).toHaveLength(0);
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+  });
+
+  it('books once a system payment that was saved but never announced', async () => {
+    const { service, emitter, client, evidences } = build({ total: 1000 });
+    client.accounting_entries.findFirst.mockResolvedValue(null);
+    await service.registerPayment(7, dto(400), 3);
+    await service.registerPayment(7, { ...dto(600), payment_method: 'wompi' }, null);
+    client.accounting_entries.findFirst.mockResolvedValue({ id: 900 });
+    emitter.emitAsync.mockClear();
+
+    await service.bookUnbooked(7);
+    await service.bookUnbooked(7);
+    expect(emitter.emitAsync).toHaveBeenCalledTimes(1);
+    expect(emitter.emitAsync).toHaveBeenCalledWith(
+      'platform_invoice.payment_received',
+      expect.objectContaining({
+        evidence_id: evidences[1].id,
+        amount: 600,
+        payment_method: 'wompi',
+        paid_at: '2026-10-01',
+      }),
+    );
+    expect(evidences.map((e) => e.metadata.journal_entry_id)).toEqual([null, 900]);
+  });
+
   it('computeCollectionStatus: overdue when due_date < today and balance > 0', () => {
     const base = {
       state: 'accepted' as const,

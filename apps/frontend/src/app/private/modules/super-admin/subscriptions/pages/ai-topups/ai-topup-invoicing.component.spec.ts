@@ -26,6 +26,7 @@ describe('AiTopupInvoicingComponent (QUI-1502)', () => {
     purchased_at: '2026-12-20T12:00:00Z',
     state: null,
     last_error: null,
+    is_new_invoice: false,
     invoice_number: null,
     credit_note_number: null,
     ...extra,
@@ -146,7 +147,10 @@ describe('AiTopupInvoicingComponent (QUI-1502)', () => {
   it('off, it still lets an issued invoice be finished or credited, but not a new one', () => {
     settings = { ...settings, vat: 'excluded' };
     const { page } = create();
-    expect(page.canRetryNow(row({ state: 'pending' }))).toBeFalse();
+    expect(page.canRetryNow(row({ state: 'pending', is_new_invoice: true }))).toBeFalse();
+    const sent = row({ state: 'pending' });
+    expect(page.canRetryNow(sent)).toBeTrue();
+    expect(page.stateLabel(sent)).toContain('se reintenta sola');
     expect(page.canRetryNow(row({ state: 'credit_attention' }))).toBeTrue();
 
     const unfinished = row({ state: 'issued', last_error: 'sin cuenta' });
@@ -159,7 +163,7 @@ describe('AiTopupInvoicingComponent (QUI-1502)', () => {
   it('off, it does not promise that a pending invoice is retried', () => {
     settings = { ...settings, enabled: true, vat: 'excluded' };
     const { page } = create();
-    const pending = row({ state: 'pending' });
+    const pending = row({ state: 'pending', is_new_invoice: true });
     expect(page.stateLabel(pending)).toContain('se reintenta sola');
     page.settings.set({ ...settings, enabled: false });
     expect(page.stateLabel(pending)).toContain('la facturación está apagada');

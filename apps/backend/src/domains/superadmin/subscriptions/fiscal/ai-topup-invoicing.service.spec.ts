@@ -90,7 +90,11 @@ function setup(
     ai_topup_invoices: {
       findUnique: jest.fn(async () => ({ ...row })),
       findUniqueOrThrow: jest.fn(async () => ({ ...row })),
-      findMany: jest.fn(async () => [{ id: 1 }]),
+      findMany: jest.fn(async ({ where }: any) => {
+        const states = where.state.in ?? [where.state];
+        const isHeld = where.id?.notIn?.includes(row.id);
+        return states.includes(row.state) && !isHeld ? [{ ...row }] : [];
+      }),
       update: jest.fn(async ({ data }: any) => apply(data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const states = where.state?.in ?? [where.state];
@@ -117,7 +121,11 @@ function setup(
           docs.find((d) => d.idempotency_key === where.idempotency_key) ?? null,
       ),
       findUniqueOrThrow: jest.fn(async ({ where }: any) => docs.find((d) => d.id === where.id)),
-      findMany: jest.fn(async () => notesDocs().slice().reverse()),
+      findMany: jest.fn(async ({ where }: any) =>
+        where.idempotency_key
+          ? docs.filter((d) => where.idempotency_key.in.includes(d.idempotency_key))
+          : notesDocs().slice().reverse(),
+      ),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const doc = docs.find((d) => d.id === where.id);
         if (!doc || doc.transmission_status !== where.transmission_status) return { count: 0 };
@@ -163,6 +171,7 @@ function setup(
   const payments = {
     listPayments: jest.fn(async (): Promise<any[]> => []),
     registerPayment: jest.fn(async (..._args: any[]): Promise<void> => undefined),
+    bookUnbooked: jest.fn(async (..._args: any[]): Promise<void> => undefined),
     registerRefund: jest.fn(async (..._args: any[]): Promise<void> => undefined),
   };
   const delivery = { deliverInvoice: jest.fn(async () => undefined) };
@@ -316,6 +325,31 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
     part.payments.listPayments.mockResolvedValue([{ amount: '10000.00', reference: null }]);
     await part.run();
     expect(part.payments.registerPayment.mock.calls[0][1]).toMatchObject({ amount: 15_000 });
+
+    const sameReference = setup();
+    sameReference.payments.listPayments.mockResolvedValue([
+      { amount: '10000.00', reference: 'vendix_aitopup_1_x' },
+    ]);
+    await sameReference.run();
+    expect(sameReference.payments.registerPayment.mock.calls[0][1]).toMatchObject({
+      amount: 15_000,
+    });
+  });
+
+  it('a payment saved in a run that was cut short is booked before it counts as registered', async () => {
+    const t = setup();
+    t.payments.listPayments.mockResolvedValue([
+      { amount: '25000.00', reference: 'vendix_aitopup_1_x' },
+    ]);
+    t.payments.bookUnbooked.mockRejectedValueOnce(new Error('sin conexión'));
+    await t.run();
+    expect(t.row).toMatchObject({ payment_registered_at: null, last_error: 'sin conexión' });
+
+    await t.run();
+    expect(t.payments.bookUnbooked).toHaveBeenLastCalledWith(500);
+    expect(t.payments.registerPayment).not.toHaveBeenCalled();
+    expect(t.row.payment_registered_at).not.toBeNull();
+    expect(t.row.last_error).toBeNull();
   });
 
   it('the credit note goes out even if the payment cannot be booked, which is retried', async () => {
@@ -366,8 +400,8 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
       const { where } = t.prisma.store_ai_topups.findMany.mock.calls[0][0];
       return where.invoice.is.OR.at(-1);
     };
-    expect(await held(false)).toEqual({ state: { in: ['pending'] } });
-    expect(await held(true)).toEqual({ state: { in: [] } });
+    expect(await held(false)).toEqual({ id: { in: [1] } });
+    expect(await held(true)).toEqual({ id: { in: [] } });
   });
 
   it('without fiscal data it waits and spends no number', async () => {
@@ -431,6 +465,43 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
     expect(off.docs).toHaveLength(0);
     expect(off.row.attempts).toBe(0);
     await expect(off.service.retry(7, 1)).rejects.toThrow('apagada');
+  });
+
+  it('unanswered, then switched off: the same invoice is still confirmed, booked and emailed', async () => {
+    const t = setup({ answers: ['down', 'accepted'] });
+    await t.run();
+    expect(t.row.state).toBe('pending');
+    t.settings.enabled = false;
+    await t.run();
+    expect(t.fiscal.createPlatformInvoice).toHaveBeenCalledTimes(1);
+    expect(t.payments.registerPayment).toHaveBeenCalledTimes(1);
+    expect(t.delivery.deliverInvoice).toHaveBeenCalledTimes(1);
+    expect(t.row).toMatchObject({ state: 'issued', last_error: null });
+  });
+
+  it('off, «Reintentar» finishes a rejected one accepted from Facturación, but takes no new number', async () => {
+    const t = setup({ answers: ['rejected', 'accepted'] });
+    await t.run();
+    t.settings.enabled = false;
+    await expect(t.service.retry(7, 1)).rejects.toThrow('apagada');
+    expect(t.docs[0].transmission_status).toBe('rejected');
+
+    t.settle(t.docs[0]);
+    await t.service.retry(7, 1);
+    await t.run();
+    expect(t.invoices()).toHaveLength(1);
+    expect(t.payments.registerPayment).toHaveBeenCalledTimes(1);
+    expect(t.row).toMatchObject({ state: 'issued', emission: 1 });
+  });
+
+  it('off after asking for a new number: that one waits, the rejected one does not count', async () => {
+    const t = setup({ answers: ['rejected', 'accepted'] });
+    await t.run();
+    await t.service.retry(7, 1);
+    t.settings.enabled = false;
+    await t.run();
+    expect(t.invoices()).toHaveLength(1);
+    expect(t.row).toMatchObject({ state: 'pending', emission: 2 });
   });
 
   it('a payment that cannot be booked does not hold the email back, and can be retried', async () => {

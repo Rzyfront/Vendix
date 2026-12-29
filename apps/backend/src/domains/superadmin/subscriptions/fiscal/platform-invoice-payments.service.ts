@@ -354,6 +354,11 @@ export class PlatformInvoicePaymentsService {
         );
       }
 
+      // Asked before saving: if it fails, there is no payment left half booked.
+      const bookedOn = options.bookInOpenMonth
+        ? await this.openBookingDay(tx, transmission, dto.paid_at)
+        : dto.paid_at;
+
       const evidence = await tx.fiscal_evidences.create({
         data: {
           organization_id: transmission.organization_id,
@@ -376,42 +381,77 @@ export class PlatformInvoicePaymentsService {
           },
         },
       });
-      return { evidence, transmission };
+      return { evidence, transmission, bookedOn };
     });
 
-    const { evidence, transmission } = created;
+    return this.bookPayment(created.evidence, created.transmission, created.bookedOn);
+  }
 
-    const event: PlatformInvoicePaymentReceivedEvent = {
+  /**
+   * Books the payments the SYSTEM saved and could not announce, because it was
+   * cut short in between. Those typed by a person are left as they are. Asking
+   * twice is harmless: the entry belongs to the evidence of the payment.
+   */
+  async bookUnbooked(transmissionId: number): Promise<void> {
+    const db = this.prisma.withoutScope();
+    const rows = await db.fiscal_evidences.findMany({
+      where: { fiscal_transmission_id: transmissionId, evidence_type: 'payment_receipt' },
+      orderBy: { id: 'asc' },
+    });
+    const unbooked = (rows as any[]).filter(
+      ({ metadata: m }) =>
+        m?.kind === PLATFORM_INVOICE_PAYMENT_KIND &&
+        m.payment_method === 'wompi' &&
+        !m.journal_entry_id,
+    );
+    if (unbooked.length === 0) return;
+    const transmission = await db.fiscal_transmissions.findUniqueOrThrow({
+      where: { id: transmissionId },
+      select: {
+        id: true,
+        organization_id: true,
+        accounting_entity_id: true,
+        document_number: true,
+      },
+    });
+    for (const evidence of unbooked) {
+      const bookedOn = await this.openBookingDay(db, transmission, evidence.metadata.paid_at);
+      await this.bookPayment(evidence, transmission, bookedOn);
+    }
+  }
+
+  /** Announces a saved payment and links its entry to it. */
+  private async bookPayment(
+    evidence: any,
+    transmission: {
+      id: number;
+      organization_id: number;
+      accounting_entity_id: number;
+      document_number: string;
+    },
+    bookedOn: string,
+  ): Promise<PlatformInvoicePayment> {
+    const paid = evidence.metadata as Record<string, any>;
+    const entry = await this.book(PLATFORM_INVOICE_PAYMENT_EVENT, {
       organization_id: transmission.organization_id,
       accounting_entity_id: transmission.accounting_entity_id,
       evidence_id: evidence.id,
       transmission_id: transmission.id,
       document_number: transmission.document_number,
-      amount: Number(centsToString(amountCents)),
-      payment_method: dto.payment_method,
-      paid_at: options.bookInOpenMonth
-        ? await this.openBookingDay(transmission, dto.paid_at)
-        : dto.paid_at,
-      reference: dto.reference ?? null,
-      user_id: userId,
-    };
-    const entry = await this.book(PLATFORM_INVOICE_PAYMENT_EVENT, event);
-
-    let journalEntryId: number | null = null;
+      amount: Number(centsToString(toCents(paid.amount))),
+      payment_method: paid.payment_method,
+      paid_at: bookedOn,
+      reference: paid.reference ?? null,
+      user_id: paid.registered_by_user_id ?? null,
+    });
+    const metadata = { ...paid, journal_entry_id: entry?.id ?? null };
     if (entry) {
-      journalEntryId = entry.id;
       await this.prisma.withoutScope().fiscal_evidences.update({
         where: { id: evidence.id },
-        data: {
-          metadata: { ...(evidence.metadata as object), journal_entry_id: entry.id },
-        },
+        data: { metadata },
       });
     }
-
-    return this.mapPayment({
-      ...evidence,
-      metadata: { ...(evidence.metadata as object), journal_entry_id: journalEntryId },
-    });
+    return this.mapPayment({ ...evidence, metadata });
   }
 
   /**
@@ -446,7 +486,7 @@ export class PlatformInvoicePaymentsService {
       where: { id: transmissionId },
       select: { organization_id: true, accounting_entity_id: true, document_number: true },
     });
-    const bookedOn = await this.openBookingDay(transmission, refundedAt);
+    const bookedOn = await this.openBookingDay(db, transmission, refundedAt);
 
     for (const evidence of pending) {
       const paid = evidence.metadata as Record<string, any>;
@@ -477,10 +517,11 @@ export class PlatformInvoicePaymentsService {
 
   /** That day, or today when accounting already closed its month or year. */
   private async openBookingDay(
+    client: Parameters<typeof findClosedPeriodCovering>[0],
     transmission: { organization_id: number; accounting_entity_id: number },
     day: string,
   ): Promise<string> {
-    const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
+    const closed = await findClosedPeriodCovering(client, {
       organization_id: transmission.organization_id,
       accounting_entity_id: transmission.accounting_entity_id,
       date: new Date(`${day}T00:00:00.000Z`),

@@ -44,18 +44,23 @@ const MAX_RETRY_MS = 6 * 60 * 60 * 1000;
 const ALERT_AT_ATTEMPT = 5;
 /** Booking the payment and the email are given up after this many tries. */
 const FOLLOW_UP_ATTEMPTS = 5;
+/** States with work left to do. */
+const WORKABLE = ['pending', 'issued', 'credit_pending'];
 /** Actor of what the system does by itself. */
 const SYSTEM_ACTOR = 0;
 
-type Transmission = {
-  id: number;
-  organization_id: number;
-  document_number: string;
-  transmission_status: string;
-  dian_status: string;
-  provider_response: Prisma.JsonValue | null;
-  error_message: string | null;
-};
+/** Without the signed XML, which weighs hundreds of KB. */
+const TRANSMISSION_SELECT = {
+  id: true,
+  organization_id: true,
+  document_number: true,
+  idempotency_key: true,
+  transmission_status: true,
+  dian_status: true,
+  provider_response: true,
+  error_message: true,
+} satisfies Prisma.fiscal_transmissionsSelect;
+type Transmission = Prisma.fiscal_transmissionsGetPayload<{ select: typeof TRANSMISSION_SELECT }>;
 
 /** `uncertain`: the DIAN may have it, so only the same number can be resent. */
 type Verdict = 'accepted' | 'rejected' | 'uncertain';
@@ -86,7 +91,7 @@ type Topup = Prisma.store_ai_topupsGetPayload<{ select: typeof TOPUP_SELECT }>;
  *    time later, until the DIAN answers. Only a real rejection stops it.
  *  - Nothing is sent unless the platform invoices in production: development
  *    and tests never reach the DIAN. The switch holds back new invoices; what
- *    was already invoiced is still booked, emailed and credited without it.
+ *    already took a number is still confirmed, booked, emailed and credited.
  */
 @Injectable()
 export class AiTopupInvoicingService {
@@ -122,10 +127,10 @@ export class AiTopupInvoicingService {
 
   /** Cron entry point. Returns how many rows it worked on. */
   async processDue(now: Date = new Date()): Promise<number> {
-    const states = await this.workableStates();
-    if (states.length === 0) return 0;
+    const held = await this.heldBack();
+    if (!held) return 0;
     const due = await this.prisma.ai_topup_invoices.findMany({
-      where: this.claimable(now, states),
+      where: this.claimable(now, held),
       orderBy: { next_attempt_at: 'asc' },
       take: BATCH,
       select: { id: true },
@@ -137,27 +142,34 @@ export class AiTopupInvoicingService {
     return worked;
   }
 
-  /** A new invoice needs the switch; undoing or finishing an issued one does not. */
-  private async workableStates(): Promise<string[]> {
-    if (!(await this.billingProfile.platformInvoicingLive())) return [];
-    const { enabled } = await this.queue.getSettings();
-    return enabled ? ['pending', 'issued', 'credit_pending'] : ['issued', 'credit_pending'];
+  /**
+   * Rows that wait for the switch: the ones without a document yet. Once there
+   * is one, the DIAN may have it, so it is finished with the switch off too.
+   * `null`: Vendix is not invoicing in production and nothing moves.
+   */
+  private async heldBack(): Promise<number[] | null> {
+    if (!(await this.billingProfile.platformInvoicingLive())) return null;
+    if ((await this.queue.getSettings()).enabled) return [];
+    const pending = await this.prisma.ai_topup_invoices.findMany({ where: { state: 'pending' } });
+    const documents = await this.invoicesOf(pending);
+    return pending.filter((row) => !documents.has(row.id)).map((row) => row.id);
   }
 
-  private claimable(now: Date, states: string[]): Prisma.ai_topup_invoicesWhereInput {
+  private claimable(now: Date, held: number[]): Prisma.ai_topup_invoicesWhereInput {
     return {
-      state: { in: states },
+      id: { notIn: held },
+      state: { in: WORKABLE },
       next_attempt_at: { lte: now },
       OR: [{ locked_until: null }, { locked_until: { lt: now } }],
     };
   }
 
   async process(id: number): Promise<boolean> {
-    const states = await this.workableStates();
-    if (states.length === 0) return false;
+    const held = await this.heldBack();
+    if (!held || held.includes(id)) return false;
     const now = new Date();
     const claimed = await this.prisma.ai_topup_invoices.updateMany({
-      where: { id, ...this.claimable(now, states) },
+      where: { ...this.claimable(now, held), id },
       data: {
         locked_until: new Date(now.getTime() + LEASE_MS),
         attempts: { increment: 1 },
@@ -296,11 +308,41 @@ export class AiTopupInvoicingService {
         document_type: 'sales_invoice',
         idempotency_key: this.keyOf(row),
       },
+      select: TRANSMISSION_SELECT,
     });
   }
 
+  /** The same for several rows, by the id of the row. */
+  private async invoicesOf(rows: ai_topup_invoices[]): Promise<Map<number, Transmission>> {
+    if (rows.length === 0) return new Map();
+    const found = await this.prisma.fiscal_transmissions.findMany({
+      where: {
+        source_type: 'platform_invoice',
+        document_type: 'sales_invoice',
+        idempotency_key: { in: rows.map((row) => this.keyOf(row)) },
+      },
+      select: TRANSMISSION_SELECT,
+    });
+    const byKey = new Map(found.map((t) => [t.idempotency_key, t] as const));
+    return new Map(
+      rows.flatMap((row) => {
+        const invoice = byKey.get(this.keyOf(row));
+        return invoice ? [[row.id, invoice] as const] : [];
+      }),
+    );
+  }
+
+  /** Whether what is left to do is to issue a new invoice, or a new number. */
+  private isNewInvoice(state: string | undefined, found: Transmission | null): boolean {
+    if (state === 'attention') return !found || this.verdict(found) === 'rejected';
+    return state === 'pending' && !found;
+  }
+
   private loadTransmission(id: number): Promise<Transmission> {
-    return this.prisma.fiscal_transmissions.findUniqueOrThrow({ where: { id } });
+    return this.prisma.fiscal_transmissions.findUniqueOrThrow({
+      where: { id },
+      select: TRANSMISSION_SELECT,
+    });
   }
 
   private async createInvoice(row: ai_topup_invoices, topup: Topup): Promise<Transmission> {
@@ -451,11 +493,13 @@ export class AiTopupInvoicingService {
     invoice: Transmission,
   ): Promise<void> {
     if (row.payment_registered_at) return;
+    // Saved in a run that was cut short before it reached the books.
+    await this.inPlatform(invoice, () => this.payments.bookUnbooked(invoice.id));
     const known = await this.payments.listPayments(invoice.id);
     // Someone may have registered it by hand, with another reference or in part.
     const registered = known.reduce((sum, p) => sum + toCents(p.amount), 0);
     const missing = toCents(topup.amount) - registered;
-    if (missing > 0 && !known.some((p) => p.reference === topup.reference)) {
+    if (missing > 0) {
       await this.inPlatform(invoice, () =>
         this.payments.registerPayment(
           invoice.id,
@@ -619,8 +663,7 @@ export class AiTopupInvoicingService {
 
   async list(view: AiTopupInvoiceListView, page: number, limit: number) {
     // Held back by the switch: nothing moves them until a person acts.
-    const workable = view === 'attention' ? await this.workableStates() : [];
-    const held = ['pending', 'credit_pending'].filter((s) => !workable.includes(s));
+    const held = view === 'attention' ? await this.heldBack() : [];
     const where: Prisma.store_ai_topupsWhereInput =
       view === 'undecided'
         ? { state: 'paid', invoice: { is: null } }
@@ -637,7 +680,7 @@ export class AiTopupInvoicingService {
                       state: { in: ['pending', 'credit_pending'] },
                       attempts: { gte: ALERT_AT_ATTEMPT },
                     },
-                    { state: { in: held } },
+                    held ? { id: { in: held } } : { state: { in: ['pending', 'credit_pending'] } },
                   ],
                 },
               },
@@ -653,7 +696,10 @@ export class AiTopupInvoicingService {
       }),
       this.prisma.store_ai_topups.count({ where }),
     ]);
-    const views = await this.queue.viewsFor(rows.map((r) => r.id));
+    const [views, documents] = await Promise.all([
+      this.queue.viewsFor(rows.map((r) => r.id)),
+      this.invoicesOf(rows.flatMap((r) => (r.invoice ? [r.invoice] : []))),
+    ]);
     const items = rows.map((r) => ({
       topup_id: r.id,
       store_name: r.store.name,
@@ -661,6 +707,11 @@ export class AiTopupInvoicingService {
       purchased_at: r.purchased_at,
       state: r.invoice?.state ?? null,
       last_error: r.invoice?.last_error ?? null,
+      // Only these need the switch to go on.
+      is_new_invoice: this.isNewInvoice(
+        r.invoice?.state,
+        documents.get(r.invoice?.id ?? 0) ?? null,
+      ),
       invoice_number: views.get(r.id)?.number ?? null,
       credit_note_number: views.get(r.id)?.credit_note_number ?? null,
     }));
@@ -712,18 +763,19 @@ export class AiTopupInvoicingService {
   /**
    * Tries again now. A rejected invoice is issued anew, with the current data
    * of the store: the rejected number never became an invoice. If it was resent
-   * from Facturación meanwhile, that same one goes on: never a second one. The
-   * VAT stays the one of the sale, unless Vendix can no longer charge it.
+   * from Facturación meanwhile, that same one goes on: never a second one, and
+   * without needing the switch. The VAT stays the one of the sale, unless Vendix
+   * can no longer charge it.
    */
   async retry(topupId: number, userId: number | null): Promise<void> {
     const row = await this.prisma.ai_topup_invoices.findUnique({ where: { topup_id: topupId } });
-    const isNewInvoice = row?.state === 'pending' || row?.state === 'attention';
+    const found = row ? await this.findInvoice(row) : null;
+    const isNewInvoice = this.isNewInvoice(row?.state, found);
     await this.requireOn(isNewInvoice);
     const now = new Date();
-    const rejected = row?.state === 'attention' ? await this.findInvoice(row) : null;
-    const anew = rejected !== null && (await this.retire(rejected));
+    const anew = isNewInvoice && found !== null && (await this.retire(found));
     const newVat =
-      (anew || row?.state === 'pending') && row?.vat && !(await this.canCharge(row.vat))
+      (anew || (isNewInvoice && !found)) && row?.vat && !(await this.canCharge(row.vat))
         ? { vat: (await this.queue.getSettings()).vat }
         : {};
     const next = { ...newVat, attempts: 0, next_attempt_at: now, updated_at: now };
@@ -760,8 +812,11 @@ export class AiTopupInvoicingService {
   }
 
   private async requireOn(isNewInvoice = true): Promise<void> {
-    const states = await this.workableStates();
-    if (states.includes(isNewInvoice ? 'pending' : 'credit_pending')) return;
+    const [live, { enabled }] = await Promise.all([
+      this.billingProfile.platformInvoicingLive(),
+      this.queue.getSettings(),
+    ]);
+    if (live && (enabled || !isNewInvoice)) return;
     throw new VendixHttpException(
       ErrorCodes.AI_TOPUP_011,
       isNewInvoice

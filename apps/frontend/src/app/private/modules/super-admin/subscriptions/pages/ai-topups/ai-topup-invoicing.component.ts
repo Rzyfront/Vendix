@@ -357,8 +357,7 @@ export class AiTopupInvoicingComponent {
 
   /** The switch only holds back new invoices, not what was already issued. */
   canRetryNow(row: AiTopupInvoiceRow): boolean {
-    const isNewInvoice = row.state === 'pending' || row.state === 'attention';
-    return isNewInvoice ? this.canSend() : !!this.settings()?.live;
+    return row.is_new_invoice ? this.canSend() : !!this.settings()?.live;
   }
 
   private isUnfinished(row: AiTopupInvoiceRow): boolean {
@@ -371,7 +370,7 @@ export class AiTopupInvoicingComponent {
     if (row.state === 'pending' && settings && !settings.live) {
       return 'En espera: la facturación de Vendix no está en producción';
     }
-    if (row.state === 'pending' && settings && !settings.enabled) {
+    if (row.state === 'pending' && row.is_new_invoice && settings && !settings.enabled) {
       return 'En espera: la facturación está apagada';
     }
     return row.state ? STATE_LABELS[row.state] : 'Pagada, sin factura';

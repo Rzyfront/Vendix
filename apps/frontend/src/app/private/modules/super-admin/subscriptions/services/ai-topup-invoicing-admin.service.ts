@@ -35,6 +35,8 @@ export interface AiTopupInvoiceRow {
   /** `null`: paid without an invoice and nobody has decided yet. */
   state: AiTopupInvoiceState | null;
   last_error: string | null;
+  /** Still without a valid invoice at the DIAN: it only goes on with the switch on. */
+  is_new_invoice: boolean;
   invoice_number: string | null;
   credit_note_number: string | null;
 }

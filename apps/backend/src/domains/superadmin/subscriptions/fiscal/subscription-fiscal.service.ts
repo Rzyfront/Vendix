@@ -2315,7 +2315,7 @@ export class SubscriptionFiscalService {
             city_name: dto.customer.city ?? null,
             department_code: dto.customer.department_code ?? null,
             department_name: null,
-            country_code: 'CO',
+            country_code: dto.customer.country_code ?? 'CO',
             postal_code: null,
           }
         : null,
@@ -2380,7 +2380,7 @@ export class SubscriptionFiscalService {
             city: dto.customer.city ?? null,
             city_code: dto.customer.city_code ?? null,
             department_code: dto.customer.department_code ?? null,
-            country_code: 'CO',
+            country_code: dto.customer.country_code ?? 'CO',
           }
         : null,
       customer_document_type: customerDocumentType,
@@ -6675,6 +6675,7 @@ export class SubscriptionFiscalService {
         city: address?.city_name,
         city_code: address?.city_code,
         department_code: address?.department_code,
+        country_code: address?.country_code?.trim().toUpperCase() || 'CO',
       },
     };
   }

@@ -555,3 +555,57 @@ describe('Plataforma fase 2 — 6) PDF: NETO A PAGAR', () => {
     expect(amount).toBe(50);
   });
 });
+
+describe('Plataforma — país de la dirección del cliente (QUI-1502)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('una organización con dirección en el exterior se factura con su país, sin municipio', async () => {
+    const service = makeService({
+      withoutScope: () => ({
+        organizations: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 10,
+            legal_name: 'Comercial Ejemplo S.A.S.',
+            tax_id: '900123456-8',
+            document_type: '31',
+            person_type: '1',
+            tax_regime: '49',
+            fiscal_responsibilities: ['R-99-PN'],
+            email: 'compras@example.com',
+            addresses: [
+              {
+                address_line1: '100 Main St',
+                address_line2: null,
+                city: 'Miami',
+                state_province: 'Florida',
+                country_code: 'us',
+                postal_code: null,
+                municipality_code: null,
+                is_primary: true,
+                type: 'billing',
+              },
+            ],
+          }),
+        },
+      }),
+    });
+    const { customer, missing } = await service.organizationAsCustomer(10);
+    expect(missing).toEqual([]);
+    expect(customer).toMatchObject({ city: 'Miami', country_code: 'US' });
+
+    const r = await run(baseDto({ customer }));
+    expect(r.error).toBe(STOP);
+    expect(r.providerData.customer_address).toMatchObject({ city: 'Miami', country_code: 'US' });
+  });
+
+  it('sin país, la dirección sigue siendo colombiana', async () => {
+    const { customer } = baseDto();
+    const r = await run(
+      baseDto({
+        customer: { ...customer, address_line: 'Calle 1', city: 'Medellín', city_code: '05001' },
+      }),
+    );
+    expect(r.error).toBe(STOP);
+    expect(r.providerData.customer_address.country_code).toBe('CO');
+  });
+});
