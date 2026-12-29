@@ -304,7 +304,7 @@ export class ImportStagingService {
         },
       });
       await this.validation.revalidateRows(bumped, tableId, [row.id]);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { revision: bumped.revision };
     });
   }
@@ -343,11 +343,13 @@ export class ImportStagingService {
     const byRef = new Map(columns.map((c) => [c.ref, c]));
     const filterColumn = body.filter.column ? byRef.get(body.filter.column) : undefined;
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
+    // Its reasons are of a field: without one, the rows would be the ones of any column with that code.
+    if (filterColumn && !filterColumn.field) throw invalid('Esa columna no tiene un dato asignado. Asígnalo antes de cambiar sus filas.');
     if (body.set && !byRef.has(body.set.column)) throw invalid('La columna no existe en esta tabla.');
 
     // The rows the screen counts for the reason: a notice with the same code
     // in the same data is not one of them (u5-31).
-    const reasonField = filterColumn ? (filterColumn.field ?? undefined) : body.filter.field;
+    const reasonField = filterColumn ? (filterColumn.field as string) : body.filter.field;
     const ids =
       reasonField !== undefined
         ? await this.repo.rowsWithReason(this.access.tenantOf(run), run.id, tableId, {
@@ -442,7 +444,7 @@ export class ImportStagingService {
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
       else if (updated > 0 && isDocumentTable(table)) await this.validation.validateDocuments(bumped, table.source_id);
-      await this.decisions.settle(bumped);
+      await this.settle(bumped);
       return { updated, revision: bumped.revision };
     });
   }

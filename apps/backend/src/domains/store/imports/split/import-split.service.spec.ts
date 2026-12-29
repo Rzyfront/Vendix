@@ -664,6 +664,48 @@ describe('ImportSplitService · páginas sin resolver (u5-34)', () => {
     expect(close).toHaveBeenCalledTimes(waits ? 1 : 0);
   });
 
+  describe('un PDF con la página 1 ya resuelta y la 2 y la 3 esperando a la IA (u5-43)', () => {
+    const notice = { row_limit: { rows: 60_000, max: 50_000, split_max: 100_000, can_split: null } };
+    const book = { id: 1, row_count_estimate: 60_000, lane: 'fast' };
+    const pdf = { id: 2, row_count_estimate: null, lane: 'ai', format_class: 'pdf', pages_pending: [2, 3] };
+    const byHand = { id: 9n, source_id: 2, table_key: 'm1', locator: manualPageLocator(1), status: 'ready', is_manual: true, row_count: 2 };
+    const rows = { id: 1n, source_id: 1, status: 'ready', row_count: 60_000 };
+    const written = { ...pdf, pages_failed_ai: [{ page: 1, code: 'skipped' }], ai_batches: null };
+    const read = { ...pdf, pages_failed_ai: [], ai_batches: [{ pages: [1], status: 'saved' }] };
+
+    // 0 = no file: the PDF is not read again and its two pages still go to the AI.
+    it.each([
+      ['escrita a mano, y el Excel sin sus filas: solo se lee el Excel', written, [byHand], {}, [1]],
+      ['escrita a mano, y el Excel ya en la vista previa: no se lee ningún archivo', written, [byHand, rows], {}, [0]],
+      ['leída por la IA: tampoco se vuelve a pedir ni a cobrar', read, [], {}, [1]],
+      ['y el PDF esperando «Analizar»: ese sí se lee, como antes', written, [byHand], { pending_analysis_sources: [2] }, [2, 1]],
+    ])('%s', async (_what, source, tables, context, reads) => {
+      const h = unitHarness({ run: { ...reviewing, error_detail: notice, context }, sources: [book, source], tables, staged: 60_000 });
+      await expect(h.service.requestSplit(PUBLIC_ID)).resolves.toEqual({ public_id: PUBLIC_ID });
+      const [first] = h.prisma.import_runs.updateMany.mock.calls as any[][];
+      expect(first[0].data).toEqual({ context: { pending_analysis_sources: reads } });
+      expect(h.lifecycle.analyze).toHaveBeenCalledTimes(1);
+      expect(h.access.edit).not.toHaveBeenCalled(); // `cutNow`
+    });
+  });
+
+  it('50.100 filas con 200 excluidas: por cargar caben en una sola, y «Dividir» no corta (u5-43)', async () => {
+    const h = unitHarness();
+    const run = { ...h.run, split_group_id: GROUP, split_part: 1 };
+    h.prisma.import_runs.findFirst.mockImplementation(async (args: any) => (args.where.split_group_id ? null : run));
+    h.prisma.import_staging_rows.count.mockImplementation((async (args: any) => (args.where.excluded === false ? 49_900 : 50_100)) as never);
+    await expect(h.service.closeStructure({ id: 10 })).resolves.toEqual({ kind: 'not_needed' });
+  });
+
+  it('el aviso decía que no cabía ni dividida y ya no es así: «Dividir» vuelve a contar (u5-43)', async () => {
+    const row_limit = { rows: 100_500, max: 50_000, split_max: 100_000, can_split: false, reason: 'Hay 100.500 filas por cargar' };
+    const run = { ...reviewing, error_detail: { row_limit, split_waits: 'unsolved_pages' } };
+    const h = unitHarness({ run, sources: [sheet, { ...photo, pages_pending: [] }], staged: 60_000, tables: [{ id: 1n, source_id: 1, status: 'ready', row_count: 60_000 }] });
+    const close = jest.spyOn(h.service, 'closeStructure').mockResolvedValue({ kind: 'split', row_limit: { ...row_limit, can_split: true } } as never);
+    await expect(h.service.requestSplit(PUBLIC_ID)).resolves.toEqual({ public_id: PUBLIC_ID });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('excluida la página, si ya cabe en una sola importación, «Dividir» cierra la tarjeta sin cortar ni volver a leer', async () => {
     const reason = 'Quedaron páginas sin leer. Antes de dividir, vuelve a leerlas, escríbelas a mano o exclúyelas.';
     const row_limit = { ...reviewing.error_detail.row_limit, reason };

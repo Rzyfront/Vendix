@@ -21,9 +21,8 @@ import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   importLoadRowLimit,
   importSplitAsked,
-  importRowLimitOptions,
 } from '../extract/tabular/tabular-limits';
-import { refreshNotice, releaseNotice, waitsForUnsolvedPages } from '../split/import-split-notice';
+import { refreshNotice, releaseNotice, rowLimitCard, rowsToLoad, waitsForUnsolvedPages } from '../split/import-split-notice';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -381,12 +380,9 @@ export class ImportStagingWriterService {
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     await this.askUndecided(run, new Set());
     await this.checkDocuments(run);
-    const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    let limit = importLoadRowLimit(rows);
+    const limit = importLoadRowLimit(await rowsToLoad(this.prisma, run.id));
     const noticed = await this.noticed(run.id);
     if (noticed && !limit) await releaseNotice(this.prisma, this.decisions, noticed);
-    // More than the two parts hold: the card says so and there is nothing to divide.
-    if (noticed && limit?.can_split === null) limit = await refreshNotice(this.prisma, noticed, limit);
     // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
     const cutPending = !noticed && limit?.can_split === null && (await this.splitPending(run.id));
     if (!limit || cutPending) {
@@ -394,13 +390,8 @@ export class ImportStagingWriterService {
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;
     }
-    await this.decisions.ensure(run, {
-      kind: 'row_limit',
-      table_id: null,
-      impact: 'high',
-      options: importRowLimitOptions(limit),
-      details: { ...limit },
-    });
+    if (noticed) await refreshNotice(this.prisma, this.decisions, noticed, limit);
+    else await this.decisions.ensure(run, rowLimitCard(limit));
     await this.moveToDecisions(run);
     return true;
   }

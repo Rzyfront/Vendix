@@ -53,7 +53,7 @@ export function analysisSourcesOf(context: unknown): number[] {
 }
 
 /** In `analysis_sources`: no file by name (an empty list means all of them). */
-const NO_SOURCE = 0;
+export const NO_SOURCE = 0;
 
 /** What tells whether the AI, or the person in its place, already went through a file. */
 export type RetriedSource = Pick<FastLaneSourceRow, 'id' | 'lane' | 'pages_pending'> & { ai_batches?: unknown; pages_failed_ai?: unknown };
@@ -67,7 +67,7 @@ const hasAny = (value: unknown): boolean => Array.isArray(value) && value.length
  * person wrote (`withUnsolvedPages`). The ones still pending stay pending
  * ({@link pendingAiWork}).
  */
-const isSettledByAi = (source: RetriedSource): boolean =>
+export const isSettledByAi = (source: RetriedSource): boolean =>
   hasAny(source.ai_batches) || (source.lane === 'ai' && (!hasAny(source.pages_pending) || hasAny(source.pages_failed_ai)));
 
 /**

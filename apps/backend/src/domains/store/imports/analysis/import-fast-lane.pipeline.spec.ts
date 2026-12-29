@@ -699,6 +699,16 @@ describe('ImportFastLanePipeline · «Reintentar análisis» cuando no cupo (u5-
       expect(w.h.analysed()).toEqual([[2, []]]);
     });
 
+    it('«Dividir» no nombra ningún archivo: no se lee ninguno y se piden solo la 2 y la 3', async () => {
+      const sources = [{ ...source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), lane: 'ai', format_class: 'pdf' }];
+      writeFirstPage(sources);
+      const w = world(sources, { pending_analysis_sources: [0] }, [byHand]);
+      const { result, read } = await w.press(true);
+      expect(read).toEqual([]);
+      expect(result.ai_work).toEqual([{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }]);
+      expect(sources[0]).toMatchObject({ pages_pending: [2, 3] });
+    });
+
     it('si se quitó el Excel y la lista queda vacía, igual; y nunca entra el archivo de otra tienda', async () => {
       const foreign = { ...csv(8), store_id: 8 };
       const sources = [source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), csv(2), foreign];

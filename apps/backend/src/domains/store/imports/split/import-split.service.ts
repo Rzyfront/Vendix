@@ -21,6 +21,7 @@ import {
   type ImportTargetKey,
 } from '../contracts/imports-contract';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
+import { isSettledByAi, NO_SOURCE } from '../analysis/analysis-sources';
 import { downloadSource } from '../analysis/import-analysis-pipeline';
 import { readLedgerOf } from '../archive/import-rows-archive';
 import { BankStatementImportTarget } from '../adapters/bank-statements/bank-statement.import-target';
@@ -53,6 +54,7 @@ import {
 import {
   clearSplitMark,
   hasUnsolvedPages,
+  rowsToLoad,
   splitSources,
   splitStagedRows,
   unreadFiles,
@@ -250,13 +252,15 @@ export class ImportSplitService implements ImportSplitStage {
     if (run.status !== 'uploaded' && (await this.hasUnsolvedPages(run.id, live_ids))) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, UNSOLVED_PAGES_MESSAGE, { reason: 'unsolved_pages' });
     }
-    const impossible = [limit, noticed].find((l) => l?.can_split === false);
+    // The notice of the pages keeps the rows of its last edit: the cut counts them again and says why not.
+    const solved = waitsForUnsolvedPages(run.error_detail);
+    const impossible = [limit, solved ? undefined : noticed].find((l) => l?.can_split === false);
     if (impossible) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ROW_LIMIT, impossible.reason, { row_limit: impossible });
     }
     if (run.status !== 'uploaded') {
       const staged = await this.stagedRows(run.id);
-      if (staged <= IMPORT_MAX_ROWS && noticed?.can_split !== null) {
+      if (staged <= IMPORT_MAX_ROWS && noticed?.can_split !== null && !solved) {
         throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       }
       // A file waiting for «Analizar» may already have the rows of another of
@@ -268,12 +272,15 @@ export class ImportSplitService implements ImportSplitStage {
       // the cut runs now and nothing is read again.
       // Also when the card only waited for some pages: leaving them out may have
       // brought it under the cap, and then there is nothing to cut nor to read.
-      const solved = waitsForUnsolvedPages(run.error_detail);
       if ((staged > IMPORT_MAX_ROWS || solved) && !unread.length) return this.cutNow(run);
       // The analysis stopped at the cap without the rows of some file: only
       // those are read, so what was reviewed of the others stays.
       // With none waiting and all of them unread, the analysis already reads all.
-      if (unread.length && (waiting.length || unread.length < live_ids.length)) await this.leavePending(run, unread);
+      // Never a file the AI, or the person, already went through: it would ask
+      // for its pages again. The ones it still waits for go to the AI (u5-43).
+      const settled = new Set((await this.sourcesOf(run.id)).filter(isSettledByAi).map((s) => s.id));
+      const reads = (unread.length ? unread : live_ids).filter((id) => waiting.includes(id) || !settled.has(id));
+      if (waiting.length || reads.length < live_ids.length) await this.leavePending(run, reads.length ? reads : [NO_SOURCE]);
     }
     await this.mark(run);
     // The one analysis of the file (u2-04 `analyze`): a retry after a queue
@@ -410,7 +417,7 @@ export class ImportSplitService implements ImportSplitStage {
     }
 
     const staged = await this.stagedRows(run.id);
-    if (staged <= IMPORT_MAX_ROWS) {
+    if ((await rowsToLoad(this.prisma, run.id)) <= IMPORT_MAX_ROWS) {
       await clearSplitMark(this.prisma, run);
       return { kind: 'not_needed' };
     }
