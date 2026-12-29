@@ -4424,7 +4424,7 @@ describe('PaymentsService', () => {
       });
 
       it.each([
-        ['un domicilio espera el cobro', { delivery_type: 'home_delivery' }],
+        ['un domicilio espera el cobro', { delivery_type: 'home_delivery', shipping_method_id: 4 }],
         ['lo del chat lo pide quien crea la orden', { chat_origin: { conversation_id: 1 } }],
       ])('%s', async (_name, dto) => {
         const { result, asked } = await save(dto);

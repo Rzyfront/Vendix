@@ -7496,7 +7496,7 @@ describe('OrdersService', () => {
         mockEventEmitter.emit.mockClear();
         const read = mockPrismaService.orders.findFirst.getMockImplementation();
         mockPrismaService.orders.findFirst.mockImplementation(async (args: any) =>
-          args?.select?.service_session_id
+          args?.select?.delivery_type
             ? { channel: 'pos', delivery_type: 'direct_delivery', service_session_id: null, ...order }
             : read?.(args),
         );
