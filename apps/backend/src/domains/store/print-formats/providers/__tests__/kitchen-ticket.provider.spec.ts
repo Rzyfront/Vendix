@@ -14,7 +14,7 @@
  *  8. Nota informal de la mesa (QUI-898): viaja como `document.table_note`
  *     y la comanda la imprime en el bloque de notas.
  */
-import { KitchenTicketDataProvider, kitchenItemLines } from '../kitchen-ticket.provider';
+import { KitchenTicketDataProvider, kitchenItemLines, kitchenItemValue } from '../kitchen-ticket.provider';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
 
 describe('KitchenTicketDataProvider', () => {
@@ -459,6 +459,59 @@ describe('KitchenTicketDataProvider', () => {
       const kitchen = await fetch({});
       expect(kitchen.round).toBeUndefined();
       expect(kitchen.several_areas).toBe(false);
+    });
+  });
+
+  describe('QUI-1506: valor de cada producto', () => {
+    const line = (over: any = {}) => ({
+      is_takeaway: false,
+      quantity: 2,
+      unit_price: '21000',
+      total_price: '42000',
+      discount_amount: null,
+      tax_amount_item: null,
+      cancelled_at: null,
+      order_item_taxes: [],
+      ...over,
+    });
+    const value = (quantity: number, over: any = {}, status = 'pending') =>
+      kitchenItemValue(item(1, status, { quantity, order_item: line(over) }));
+
+    it('2 hamburguesas de 18.000 con una adición de 3.000 cada una valen 42.000', () => {
+      expect(value(2)).toBe(42000);
+    });
+
+    it('repartida en varias comandas, solo la parte de esta', () => {
+      expect(value(1)).toBe(21000);
+    });
+
+    it('impuesto y descuento guardados en la línea; por peso, el total de la línea', () => {
+      expect(
+        value(2, { total_price: '40000', tax_amount_item: '1600', order_item_taxes: [{ tax_amount: '3200' }] }),
+      ).toBe(43200);
+      expect(value(2, { discount_amount: '5000' })).toBe(37000);
+      expect(value(300, { quantity: 300, weight: '0.3', unit_price: '50000', total_price: '15000' })).toBe(15000);
+    });
+
+    it('una cortesía vale 0, por precio o por descuento completo', () => {
+      expect(value(2, { unit_price: '0', total_price: '0' })).toBe(0);
+      expect(value(2, { discount_amount: '42000' })).toBe(0);
+    });
+
+    it('lo cancelado no lleva valor y nunca pasa de lo que quedó en la orden', () => {
+      expect(value(2, {}, 'cancelled')).toBeUndefined();
+      expect(value(2, { cancelled_at: new Date() })).toBeUndefined();
+      expect(value(3)).toBe(42000);
+    });
+
+    it('viaja en la comanda, no en la hoja de corrección', async () => {
+      const items = [item(1, 'pending', { quantity: 2, order_item: line() })];
+      const { provider } = build({ mode: 'virtual', ticket: ticketRow({ items }) });
+      const normal = await provider.fetchDocumentData(3, 1);
+      expect(normal.items[0]).toMatchObject({ total_price: 0, kitchen: { value: 42000 } });
+      const correction = await provider.fetchDocumentData(3, '1:correction:1:1');
+      expect(correction.items[0].kitchen?.cancelled).toBeDefined();
+      expect(correction.items[0].kitchen?.value).toBeUndefined();
     });
   });
 
